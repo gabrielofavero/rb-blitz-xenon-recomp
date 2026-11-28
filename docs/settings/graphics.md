@@ -123,10 +123,22 @@ setup and that saved preferences remain available in Help & Options. The notice
 is consumed once per recovery boot, including render-profile allocation recovery.
 Song-load crash recovery also uses Fast startup and retains its existing message.
 
-Mobile hides Resolution and offers Render Scale with Audio-style Interface and
-Gameplay buttons. Selecting a button opens one bottom native ten-dot wheel;
-its ten heights are evenly calculated from 720 to the device source height,
-with each label showing the scale ratio and pixel height. Displays at or below
+Mobile hides Resolution and offers Manual and Performance on Render Scale.
+At startup, iOS reports app memory headroom, Metal working-set limits and
+thermal state. A bounded Metal copy test estimates transfer throughput.
+Quality appears when the assessment permits a higher Gameplay tier than
+Performance. Both preserve the 720p Interface source floor. Presets display
+their running tiers and mode changes apply on reopen. The copy measurement
+screens tiers for available GPU bandwidth. Game cadence still requires
+full-song device measurements.
+
+Manual preserves its two saved tiers across mode changes. Candidate changes
+and restoring Manual check the current memory budget, planned capacity and
+estimated allocation overlap. High-risk selections open a native crash
+confirmation with Cancel focused. Continue saves the selection. The two
+Manual buttons open a native ten-dot wheel with evenly spaced source heights
+from 720 to the device source height. Each label shows the scale ratio and
+pixel height. Displays at or below
 720 have one native stop. Click selects a stop, drag clamps at endpoints,
 mouse-wheel detents adjust the value, and touch hit height is at least 44 window
 units. Confirm/Cancel from the wheel returns to the buttons; Back from the

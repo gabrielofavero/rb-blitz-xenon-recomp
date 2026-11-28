@@ -70,11 +70,8 @@ param(
     # clicking and checking which screen opened, and the settings pages are asserted by screen.
     [int]$HelpOptionsRow = 1,
     [int]$StoreRow = 4,
-    # The merged Help & Options root's own rows are retail's two pages first: How to Play 0,
-    # Calibration 1, then our General 2 (measured 2026-10-22 from `settings_screen.cpp`'s root).
-    [int]$HelpGeneralRow = 2,
-    [int]$GeneralDlcRow = 2,
-    [int]$RhythmVerseRow = 0,
+    [int]$HelpGeneralRow = 0,
+    [int]$RhythmVerseRow = 4,
     # The main menu's own refresh row, in the fixture's layout (the store row is appended after it).
     [int]$RefreshRow = 3,
     [int]$BootTimeoutSec = 240,
@@ -579,18 +576,6 @@ function Invoke-EnableLeg {
             return
         }
         Add-Step 'enable: General opens' $true "row $HelpGeneralRow"
-        if (-not (ClickRow $GeneralDlcRow 'downloadable-content' -Wait 2) -or
-            -not (Wait-ForScreenName 'settings_dlc_screen' 15 'dlc page')) {
-            Add-Step 'enable: Downloadable Content opens' $false (Get-Screen)
-            return
-        }
-        Add-Step 'enable: Downloadable Content opens' $true "row $GeneralDlcRow"
-
-        $dlcText = Get-ScreenText 'dlc-rows.png'
-        # The four settings rows and the store submenu, in P9-3's order. `SONGS` is the Refresh Songs
-        # row (P9-12) - its `On` state is pinned by `rb_blitz_settings_screen_tests` and by the
-        # no-commit check below, because OCR may drop the value off a long line.
-        Assert-Label $dlcText @('RHYTHMVERSE', 'CACHE DLC', 'REFRESH', 'SONGS', 'DLC SCAN', 'DLC MENU') 'enable: DLC page has the five settings rows'
         if (-not (ClickRow $RhythmVerseRow 'rhythmverse' -Wait 2) -or
             -not (Wait-ForScreenName 'settings_rhythmverse_screen' 15 'RhythmVerse page')) {
             Add-Step 'enable: RhythmVerse submenu opens' $false (Get-Screen)
@@ -599,9 +584,7 @@ function Invoke-EnableLeg {
         Add-Step 'enable: RhythmVerse submenu opens' $true "row $RhythmVerseRow"
         $rvText = Get-ScreenText 'rhythmverse-rows.png'
         Assert-Label $rvText @('FILTERS') 'enable: the renamed filter is reachable'
-
-        $before = Wait-ForScreen 'dlc-before.png' 'RHYTHMVERSE' $ScreenTimeoutSec 'dlc page rows'
-        Add-Step 'enable: the master switch reads On with no committed value' ($before -match 'RHYTHMVERSE\s*:?\s*ON') (($before -replace '\s+', ' ').Trim())
+        Assert-Label $rvText @('STORE ACCESS', 'ENABLED') 'enable: Store Access is enabled with no committed value'
         Copy-Item -LiteralPath (Join-Path $profileDir 'settings.toml') -Destination (Join-Path $base 'profile-after-enable.toml') -Force
 
         # A read must not become a write: the fixture's file never named the master, so an absent
@@ -614,9 +597,9 @@ function Invoke-EnableLeg {
         Add-Step 'enable: the boot did not commit the refresh default' ($settingsText -notmatch '(?m)^\s*refresh_music_library\s*=') ($settingsText -replace "`r?`n", ' | ')
 
         Drive @('key:b', 'wait:2')
-        Add-Step 'enable: RhythmVerse Back returns to DLC' (Wait-ForScreenName 'settings_dlc_screen' 15 'back to DLC') (Get-Screen)
+        Add-Step 'enable: RhythmVerse Back returns to Game' (Wait-ForScreenName 'settings_general_screen' 15 'back to Game') (Get-Screen)
         # Leave the page before the process ends, so the boot's own shutdown path runs.
-        Drive @('key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:2')
+        Drive @('key:b', 'wait:2', 'key:b', 'wait:2')
         Save-Shot 'enable-back.png' | Out-Null
     } finally {
         Stop-Leg $proc

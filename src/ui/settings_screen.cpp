@@ -36,6 +36,13 @@ bool g_emitting_pause = false;
 // The one select row whose list belongs to the machine and whose *disappearance* is a decision
 // rather than a failure - see the `Kind::kSelect` branch in `BuildPanels`.
 constexpr char kRendererRowSetting[] = "graphics.renderer";
+constexpr char kRenderScaleMode[] = "graphics.mobile_render_scale_mode";
+constexpr char kRenderScaleWarningScreen[] = "settings_render_scale_warning_screen";
+constexpr char kRenderScaleWarningPath[] = "rbbz_scale_warning_path";
+constexpr char kRenderScaleReturnRow[] = "rbbz_scale_return_row";
+constexpr char kRenderScaleReopen[] = "settings_scale_reopen";
+constexpr char kRenderScaleRecommended[] = "settings_scale_recommended";
+constexpr char kRenderScaleAdaptiveQuery[] = "rbbz-settings/snapshot/render_scale.adaptive_available/b:1";
 
 // Small builders, so the definitions below read as the DTA they are.
 Node Sym(const std::string_view name) { return Node::Symbol(name); }
@@ -313,6 +320,7 @@ enum class Kind {
   kControllerCaptureConfirm,
   kControllerCaptureCancel,
   kRestoreDefaultsApply,
+  kRenderScaleConfirm,
 };
 
 struct Choice {
@@ -635,7 +643,6 @@ void ApplyDefaultTitle(PanelSpec* panel) {
       {"settings_general_panel", "GAME"},
       {"settings_launch_panel", "STARTUP"},
       {"settings_target_panel", "GAME VERSION"},
-      {"settings_dlc_panel", "EXTRA FEATURES"},
       {"settings_rhythmverse_panel", "RHYTHMVERSE"},
       {"settings_music_library_store_panel", "LIBRARY DISPLAY"},
       {"settings_rhythmverse_filter_panel", "RHYTHMVERSE FILTERS"},
@@ -643,6 +650,7 @@ void ApplyDefaultTitle(PanelSpec* panel) {
       {"settings_interface_panel", "MENUS & PROMPTS"},
       {"settings_labels_panel", "SETTINGS LABELS"},
       {"settings_main_menu_panel", "MAIN MENU"},
+      {"settings_pause_menu_panel", "PAUSE MENU"},
       {"settings_hud_panel", "HUD"},
       {"settings_hud_score_panel", "SCORE GOALS"},
       {"settings_hud_song_panel", "SONG PROGRESS"},
@@ -658,6 +666,7 @@ void ApplyDefaultTitle(PanelSpec* panel) {
       {"settings_aa_panel", "ANTI-ALIASING"},
       {"settings_gameplay_panel", "GAMEPLAY"},
       {"settings_tracks_panel", "TRACKS & GEMS"},
+      {"settings_note_precision_panel", "NOTE PRECISION"},
       {"settings_plots_panel", "SCENERY"},
   };
   if (panel == nullptr || !panel->title.empty()) {
@@ -1050,7 +1059,7 @@ std::vector<PanelSpec> AllPanels() {
       SubmenuRow("settings_achievements", "settings_achievements_screen", "Achievements & Unlocks", "Unlock content and manage achievement notifications"),
       SubmenuRow("settings_gameplay", "settings_gameplay_screen", "Gameplay", "Set HUD, camera, and scenery effects"),
       SubmenuRow("settings_interface", "settings_interface_screen", "Menus & Prompts", "Customize the main menu and how it behaves"),
-      SubmenuRow("settings_dlc", "settings_dlc_screen", "Extra Features", "Configure extra features added by this project"),
+      SubmenuRow("settings_rhythmverse_menu", "settings_rhythmverse_screen", "RhythmVerse", "Browse and install custom songs"),
       SubmenuRow("settings_restore_defaults", "settings_restore_defaults_screen", "Restore Settings", "Quick setting presets for restoring default behaviors")
   }});
 
@@ -1078,18 +1087,12 @@ std::vector<PanelSpec> AllPanels() {
                                         "Rock Band Blitz Demo", "The trial mode experience"),
                           }});
 
-  // Extra Features owns store and menu music.
-  out.push_back(PanelSpec{"settings_dlc_panel", "settings_dlc_screen", "settings_general_screen", MenuPanels(), {
-      SubmenuRow("settings_rhythmverse_menu", "settings_rhythmverse_screen", "RhythmVerse", "A massive custom song catalog that installs songs directly to your DLC folder"),
-      SubmenuRow("settings_menu_music", "settings_menu_music_screen", "Background Music", "Play a random song from your library in place of the default background music")
-  }});
-
   // The filter remains reachable with the master off. Both contexts use this same page. P9-11's
   // follow-up (2026-10-23) shortened the row to `Filters` and the page title to `RhythmVerse
   // Filters`: the store's own footer button reads the same word, and the page filters what the
   // store lists - searching is the Search row's job.
   out.push_back(PanelSpec{"settings_rhythmverse_panel", "settings_rhythmverse_screen",
-                          "settings_dlc_screen", MenuPanels(),
+                          "settings_general_screen", MenuPanels(),
                           {
                               BoolRow("settings_rhythmverse", "general.rhythmverse", "Store Access",
                                       ""),
@@ -1123,9 +1126,8 @@ std::vector<PanelSpec> AllPanels() {
       InvertedBoolRow("settings_hide_achievements", "general.hide_achievements", "Show Achievements", "Choose whether to get notified when you earn an achievement")
   }});
 
-  // Audio retains only the native sliders and save handlers; music features live under Game.
   out.push_back(PanelSpec{"settings_av_panel", "settings_av_screen", kRootScreen, MenuPanels(), {
-      RouteRow("settings_audio", "av_options_screen", "back_screen", "Audio", "Adjust track, effects, and bass volume"),
+      RouteRow("settings_audio", "av_options_screen", "back_screen", "Audio", "Adjust volume, bass, and background music"),
       SubmenuRow("settings_video_menu", "settings_video_screen", "Video", "Display and graphics settings")
   }});
   out.push_back(PanelSpec{"settings_video_panel", "settings_video_screen", "settings_av_screen", MenuPanels(), {
@@ -1173,11 +1175,14 @@ std::vector<PanelSpec> AllPanels() {
               "Use 16:9 resolutions (restart required)")}});
   out.push_back(PanelSpec{"settings_scale_panel", "settings_scale_screen",
       "settings_display_screen", MenuPanels(), {
+      SelectRow("settings_scale_mode", kRenderScaleMode, "Mode",
+                "Choose a render scale policy",
+                Choices({"manual", "Manual", "quality", "Quality", "performance", "Performance"})),
       SelectRow("settings_interface_scale", "graphics.interface_render_scale", "Interface",
-                "1.0 uses native device pixels and may require a restart",
+                "Set menu render detail",
                 Choices({"720", "720p", "760", "760p", "800", "800p", "840", "840p", "880", "880p", "920", "920p", "960", "960p", "1000", "1000p", "1040", "1040p", "10", "1.0 (1080p)"}), false, "i:"),
       SelectRow("settings_gameplay_scale", "graphics.gameplay_render_scale", "Gameplay",
-                "1.0 uses native device pixels and may require a restart",
+                "Set in-song render detail",
                 Choices({"720", "720p", "760", "760p", "800", "800p", "840", "840p", "880", "880p", "920", "920p", "960", "960p", "1000", "1000p", "1040", "1040p", "10", "1.0 (1080p)"}), false, "i:")},
       "../av_options/settings_scale.milo"});
 
@@ -1240,20 +1245,17 @@ std::vector<PanelSpec> AllPanels() {
                                          "Choose which gameplay HUD elements to display"),
                               SubmenuRow("settings_tracks_menu", "settings_tracks_screen",
                                          "Tracks & Gems",
-                                         "Set note and track appearance", true),
+                                         "Set note timing and appearance"),
                               SubmenuRow("settings_plots", "settings_plots_screen",
                                          "Scenery",
                                          "Choose scenery behind the track", true),
                           }});
 
-  // 4a. Tracks & Gems: the note-shape rows the provider owns.
   out.push_back(PanelSpec{"settings_tracks_panel", "settings_tracks_screen",
                           "settings_gameplay_screen", MenuPanels(),
                           {
-                              BoolRow("settings_precision", "gameplay.precision_mode",
-                                      "Precision Mode",
-                                      "Show note timing more precisely",
-                                      true),
+                              SubmenuRow("settings_note_precision", "settings_note_precision_screen",
+                                         "Note Precision", "Adjust how forgiving note hits are"),
                               BoolRow("settings_wiggles", "gameplay.disable_random_wiggles",
                                       "Stop Track Wiggles",
                                       "Stop random track and note wobble",
@@ -1266,6 +1268,17 @@ std::vector<PanelSpec> AllPanels() {
                                                  "Bolt"}),
                                         true),
                           }});
+  PanelSpec note_precision{"settings_note_precision_panel", "settings_note_precision_screen",
+                           "settings_tracks_screen", MenuPanels(), {
+      ChooseRow("settings_note_precision_loose", "gameplay.note_precision", "loose",
+                "Loose", "Allow earlier or later hits (restart to apply)"),
+      ChooseRow("settings_note_precision_default", "gameplay.note_precision", "default",
+                "Default", "Use standard note timing (restart to apply)"),
+      ChooseRow("settings_note_precision_precise", "gameplay.note_precision", "precise",
+                "Precise", "Require tighter timing (restart to apply)"),
+  }};
+  for (Row& row : note_precision.rows) row.mark_selected = true;
+  out.push_back(std::move(note_precision));
 
   // 4b. Plots & Skyboxes. Force Plot and Force Skybox are the payload's *boolean-with-submenu*
   // pair: its own row toggles, a panel behind it chooses, and the provider's file keeps the chosen
@@ -1297,6 +1310,7 @@ std::vector<PanelSpec> AllPanels() {
   // Interface: shortcut and library-tab visibility, with a separate page for prompts and labels.
   out.push_back(PanelSpec{"settings_interface_panel", "settings_interface_screen", "settings_general_screen", MenuPanels(), {
       SubmenuRow("settings_main_menu", "settings_main_menu_screen", "Main Menu", "Choose which main menu options to show"),
+      SubmenuRow("settings_pause_menu", "settings_pause_menu_screen", "Pause Menu", "Customize the pause menu"),
       SubmenuRow("settings_music_library_store", "settings_music_library_store_screen", "Library Display", "Choose which headers to show in your music library"),
       SubmenuRow("settings_labels_menu", "settings_labels_screen", "Settings Labels", "Choose whether and how to show captions like this one"),
       BoolRow("settings_offline", "interface.hide_offline_prompts", "Skip Offline Prompts", "Skip repeated offline mode warnings at startup")
@@ -1384,7 +1398,17 @@ std::vector<PanelSpec> AllPanels() {
       VisibilityRow("settings_mm_upgrade", "interface.hidden_main_menu.splash_upgrade", "Unlock Full Game", "Legacy prompt to buy the full game. Defunct")
   }});
 
-  out.push_back(PanelSpec{"settings_menu_music_panel", "settings_menu_music_screen", "settings_dlc_screen", MenuPanels(), {
+  out.push_back(PanelSpec{"settings_pause_menu_panel", "settings_pause_menu_screen",
+                         "settings_interface_screen", MenuPanels(), {
+      VisibilityRow("settings_pm_achievements", "interface.hide_pause_achievements", "Achievements",
+                    "View earned achievements"),
+      BoolRow("settings_pm_quick_restart", "interface.quick_restart", "Quick Restart",
+              "Keep your power-ups"),
+      VisibilityRow("settings_pm_exit", "interface.hide_pause_exit_game", "Exit Game",
+                    "Close the game"),
+  }});
+
+  out.push_back(PanelSpec{"settings_menu_music_panel", "settings_menu_music_screen", "av_options_screen", MenuPanels(), {
       BoolRow("settings_dlc_menu_songs", "general.dlc_menu_songs", "Music Source", "Use default or library music"),
       ElementVisibilityRow("settings_music_player", "interface.music_player", "Music Player", "See and switch the current song when library music is enabled"),
       BoolRow("settings_music_navigation", "interface.background_music_navigation", "Menu Music Navigation", "Switch or pause library or default music with your controller or keyboard"),
@@ -1392,16 +1416,29 @@ std::vector<PanelSpec> AllPanels() {
   }});
 
   // The confirmation scene is copied from the installation under our own name, as with the menu.
-  Row restart = InfoRow("settings_restart_now", "Restart now",
-                        "Restart to apply saved changes");
-  restart.kind = Kind::kRestart;
   Row close = InfoRow("settings_close", "Close", "Close this message");
   close.kind = Kind::kClose;
+  if (!g_configuration.hidden.contains(kRenderScaleMode) &&
+      !g_configuration.hidden.contains("graphics.interface_render_scale")) {
+    Row cancel = InfoRow("settings_render_scale_cancel", "Cancel", "");
+    cancel.kind = Kind::kClose;
+    Row apply = InfoRow("settings_render_scale_confirm", "Continue", "");
+    apply.kind = Kind::kRenderScaleConfirm;
+    out.push_back(PanelSpec{"settings_render_scale_warning_panel", kRenderScaleWarningScreen,
+        "settings_scale_screen", MenuPanels(), {std::move(cancel), std::move(apply)},
+        "../pause/settings_confirmation.milo", "settings_render_scale_warning"});
+  }
   Row ignore = InfoRow("settings_ignore_restart", "Ignore and Continue",
                        "Apply saved changes on a later restart");
   ignore.kind = Kind::kClose;
+  std::vector<Row> restart_rows{std::move(ignore)};
+  if (!g_configuration.manual_restart) {
+    Row restart = InfoRow("settings_restart_now", "Restart now", "Restart to apply saved changes");
+    restart.kind = Kind::kRestart;
+    restart_rows.push_back(std::move(restart));
+  }
   out.push_back(PanelSpec{"settings_restart_panel", "settings_restart_screen", kRootScreen,
-                         MenuPanels(), {ignore, restart}, "../pause/settings_confirmation.milo",
+                         MenuPanels(), std::move(restart_rows), "../pause/settings_confirmation.milo",
                          "settings_restart_message"});
   Row restore_cancel = InfoRow("settings_restore_cancel", "Cancel", "");
   restore_cancel.kind = Kind::kClose;
@@ -1471,6 +1508,8 @@ std::vector<PanelSpec> AllPanels() {
       if (row.setting == "guest.overscan") return true;
 #endif
       if (g_configuration.hidden.contains(row.setting)) return true;
+      if (row.setting == kRenderScaleMode &&
+          g_configuration.hidden.contains("graphics.interface_render_scale")) return true;
       if (const auto available = g_configuration.availability.find(row.setting);
           available != g_configuration.availability.end()) {
         row.description = "Unavailable: " + available->second;
@@ -1913,6 +1952,15 @@ Node ChangeSetting(const std::string_view setting, const std::string_view value,
                     commit}) : commit});
 }
 
+std::string ScaleApplicationQuery(std::string_view field, std::string_view setting,
+                                  std::string_view value) {
+  return Path("snapshot", "application." + std::string(field) + "." + std::string(setting), value);
+}
+
+std::string ScaleRiskQuery(const Row& row, const Choice& choice) {
+  return Path("snapshot", "render_scale.risk." + row.setting, WireValue(row, choice.token));
+}
+
 // The index of the choice a select row's symbol stands for. A select contributes one symbol per
 // choice (`<row>_<token>`), so the symbol is the whole identity a press carries back to us.
 size_t ChoiceIndexForSymbol(const Row& row, const std::string_view symbol) {
@@ -2028,6 +2076,9 @@ Node RowCase(const Row& row, const std::string_view symbol) {
                   CommitResult(g_emitting_pause, Leave())});
     case Kind::kControllerCaptureCancel:
       return Arr({Sym(symbol), Write(Path("invoke", "controller.capture_cancel", "-")), Leave()});
+    case Kind::kRenderScaleConfirm:
+      return Arr({Sym(symbol), Cmd({Sym("write_file"), Var(kRenderScaleWarningPath), Node::Int(0)}),
+                  Write(Path("commit", "-", "-")), CommitResult(g_emitting_pause, Leave())});
     case Kind::kRestart:
       return Arr({Sym(symbol), Write(Path("restart", "-", "-")),
           Cmd({Sym("if"), Cmd({Sym("!"), Cmd({Sym("file_exists"), Str(Path("snapshot", "restart.ok", "b:1"))})}),
@@ -2283,22 +2334,104 @@ Node MoveMember(const PanelSpec& panel, const char* name, const bool forward) {
   return Arr({Sym(name), Cmd({Sym("if"), Cmd({Sym("!"), Var("rbbz_settings_editing")}), std::move(body)})});
 }
 
-// The Audio scene owns the buttons, focus and bottom wheel. Values come from
-// the device's descriptor choices, never from a fixed Xbox 360 scale ladder.
+// The Audio scene owns the buttons, focus and bottom wheel. The automatic
+// rows show the running profiles, while the Manual wheels edit saved values.
 Node ScalePanelDefinition(const PanelSpec& panel) {
   constexpr auto slider = "track_sound_slider.sld";
   constexpr auto list = "checkbox.lst";
+  constexpr auto position = "rbbz_scale_step";
   Node unhandled = Node::Int(0); unhandled.tag = 0x06;
   const auto list_focus = Cmd({Var("this"), Sym("set_focus"), Str(list)});
-  const auto on_list = Cmd({Sym("=="), Cmd({Var("this"), Sym("focus_name")}), Sym(list)});
-  std::vector<Node> rows, preview{Sym("switch"), Cmd({Sym(list), Sym("selected_sym")})};
+  const auto focus_name = Cmd({Var("this"), Sym("focus_name")});
+  const auto on_list = Cmd({Sym("=="), focus_name, Sym(list)});
+  const auto on_wheel = Cmd({Sym("=="), focus_name, Sym(slider)});
+  const auto choice = Cmd({Sym(list), Sym("selected_sym")});
+  const auto hide_wheel = Cmd({Sym("do"),
+      Cmd({Sym(slider), Sym("set_showing"), Sym("FALSE")}),
+      Cmd({Sym("scale_value.lbl"), Sym("set_showing"), Sym("FALSE")})});
+  const auto open_wheel = Cmd({Sym("do"), Cmd({Var("this"), Sym("preview_scale")}),
+      Cmd({Sym(slider), Sym("set_showing"), Sym("TRUE")}),
+      Cmd({Sym("scale_value.lbl"), Sym("set_showing"), Sym("TRUE")}),
+      Cmd({Var("this"), Sym("set_focus"), Str(slider)})});
+  const auto exists = [](std::string_view path) { return Cmd({Sym("file_exists"), Str(path)}); };
+  const auto set = [](std::string_view var, Node value) {
+    return Cmd({Sym("set"), Var(var), std::move(value)});
+  };
+  const auto automatic = Cmd({Sym("||"),
+      exists(Path("snapshot", kRenderScaleMode, "t:quality")),
+      exists(Path("snapshot", kRenderScaleMode, "t:performance"))});
+  const auto mode = std::find_if(panel.rows.begin(), panel.rows.end(), [](const Row& row) {
+    return row.setting == kRenderScaleMode && row.kind == Kind::kSelect && !row.choices.empty();
+  });
+  const bool has_mode = mode != panel.rows.end();
+  const auto warn = [&](std::string_view path, size_t row) {
+    return Cmd({Sym("do"), set(kRenderScaleWarningPath, Str(path)),
+                set(kRenderScaleReturnRow, Node::Int(row)),
+                EnterScreen(g_emitting_pause ? PauseScreen(kRenderScaleWarningScreen)
+                                            : kRenderScaleWarningScreen)});
+  };
+  const auto populate = Cmd({Var("this"), Sym("populate_scale")});
+  std::vector<Node> literal;
+  std::vector<Node> fill{Sym("do")};
+  std::vector<Node> preview{Sym("switch"), choice};
+  std::vector<Node> select{Sym("switch"), choice};
+  std::vector<Node> left{Sym("switch"), choice};
+  std::vector<Node> right{Sym("switch"), choice};
   std::vector<Node> save_profiles{Sym("switch"), Var("rbbz_scale_active")};
+  auto pending_reopen = exists(ScaleApplicationQuery("pending", kRenderScaleMode, "b:1"));
+  const auto retain_running_choices = [&](const Row& row, const std::vector<std::string>& symbols,
+                                          const Node& enabled) {
+    std::vector<Node> keep{Sym("do")};
+    const auto& fallback = symbols.back();
+    for (size_t step = 0; step < row.choices.size(); ++step) {
+      const auto query = exists(ScaleApplicationQuery("running", row.setting,
+                                  WireValue(row, row.choices[step].token)));
+      keep.push_back(Cmd({Sym("if_else"), query, Drop(fallback), Drop(symbols[step])}));
+    }
+    for (const auto& symbol : symbols) literal.push_back(Sym(symbol));
+    fill.push_back(Cmd({Sym("if_else"), enabled, Cmd(std::move(keep)), DropAll(symbols)}));
+  };
+  if (has_mode) {
+    // The fallback is Manual for an older settings snapshot.
+    for (const auto& symbol : RowSymbols(*mode)) literal.push_back(Sym(symbol));
+    for (size_t index = 0; index < mode->choices.size(); ++index) {
+      const auto& current = mode->choices[index];
+      const std::string symbol = mode->symbol + "_" + SymbolToken(current.token);
+      if (current.token != "manual")
+        fill.push_back(Cmd({Sym("if_else"), exists(ChoiceQuery(*mode, current)),
+                           Drop(mode->symbol + "_manual"), Drop(symbol)}));
+      preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite(mode->symbol)})}));
+      const auto change = [&](const Choice& target) {
+        auto commit = ChangeSetting(mode->setting, WireValue(*mode, target.token), g_emitting_pause, populate);
+        if (target.token != "manual") return commit;
+        return Cmd({Sym("if_else"), exists(ScaleRiskQuery(*mode, target)),
+                    warn(ChoiceSet(*mode, target), 0), std::move(commit)});
+      };
+      const auto next = change(mode->choices[(index + 1) % mode->choices.size()]);
+      left.push_back(Arr({Sym(symbol), change(mode->choices[(index + mode->choices.size() - 1) %
+                                                            mode->choices.size()])}));
+      right.push_back(Arr({Sym(symbol), next}));
+      select.push_back(Arr({Sym(symbol), next}));
+    }
+  }
   for (size_t index = 0; index < panel.rows.size(); ++index) {
     const auto& row = panel.rows[index];
-    if (row.choices.empty()) continue;
-    rows.push_back(Sym(row.symbol));
+    if (row.setting == kRenderScaleMode || row.choices.empty()) continue;
+    literal.push_back(Sym(row.symbol));
+    if (has_mode) {
+      fill.push_back(Cmd({Sym("if"), automatic, Drop(row.symbol)}));
+      auto symbols = RowSymbols(row);
+      symbols.push_back(row.symbol + "_pending");
+      retain_running_choices(row, symbols, automatic);
+      for (const auto& symbol : symbols)
+        preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
+      pending_reopen = Cmd({Sym("||"), std::move(pending_reopen), Cmd({Sym("&&"),
+          Cmd({Sym("!"), automatic}),
+          exists(ScaleApplicationQuery("pending", row.setting, "b:1")),
+          exists(ScaleApplicationQuery("boundary", row.setting, "t:process_restart"))})});
+    }
     const auto display = [&](size_t step) {
-      return Cmd({Sym("do"), Cmd({Sym("set"), Var("rbbz_scale_step"), Node::Int(step)}),
+      return Cmd({Sym("do"), set(position, Node::Int(step)),
           Cmd({Sym("scale_value.lbl"), Sym("set_token_fmt"),
                Sym(row.symbol + "_" + SymbolToken(row.choices[step].token))})});
     };
@@ -2311,40 +2444,69 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
     for (size_t step = 0; step < row.choices.size(); ++step) {
       load.push_back(Cmd({Sym("if"), Cmd({Sym("file_exists"), Str(ChoiceQuery(row, row.choices[step]))}),
           Cmd({Sym("do"), Cmd({Sym(slider), Sym("set_current"), Node::Int(step)}), display(step)})}));
-      save.push_back(Arr({Node::Int(step), ChangeSetting(row.setting,
-          WireValue(row, row.choices[step].token), g_emitting_pause, display(step))}));
+      auto commit = ChangeSetting(row.setting, WireValue(row, row.choices[step].token),
+                                  g_emitting_pause, display(step));
+      if (has_mode)
+        commit = Cmd({Sym("if_else"), exists(ScaleRiskQuery(row, row.choices[step])),
+                      Cmd({Sym("do"), Cmd({Sym(slider), Sym("set_current"), Var(position)}),
+                           warn(ChoiceSet(row, row.choices[step]), index)}), std::move(commit)});
+      save.push_back(Arr({Node::Int(step), std::move(commit)}));
     }
     preview.push_back(Arr({Sym(row.symbol), Cmd(std::move(load))}));
+    select.push_back(Arr({Sym(row.symbol), open_wheel}));
     save_profiles.push_back(Arr({Node::Int(index), Cmd(std::move(save))}));
   }
-  const auto open = Cmd({Sym("do"), Cmd({Var("this"), Sym("preview_scale")}),
-      Cmd({Sym(slider), Sym("set_showing"), Sym("TRUE")}),
-      Cmd({Sym("scale_value.lbl"), Sym("set_showing"), Sym("TRUE")}),
-      Cmd({Var("this"), Sym("set_focus"), Str(slider)})});
-  const auto confirm = Cmd({Sym("if_else"), on_list, open, list_focus});
-  const auto cancel = Cmd({Sym("if_else"), on_list, Leave(), list_focus});
+  if (has_mode) {
+    literal.push_back(Sym(kRenderScaleReopen));
+    literal.push_back(Sym(kRenderScaleRecommended));
+    fill.push_back(Cmd({Sym("if_else"), std::move(pending_reopen), Drop(kRenderScaleRecommended),
+        Cmd({Sym("do"), Drop(kRenderScaleReopen), Cmd({Sym("if"),
+            Cmd({Sym("||"), Cmd({Sym("!"), automatic}), exists(kRenderScaleAdaptiveQuery)}),
+            Drop(kRenderScaleRecommended)})})}));
+    for (const auto* symbol : {kRenderScaleReopen, kRenderScaleRecommended})
+      preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
+  }
+  fill.insert(fill.begin() + 1, Arr({Var("rows"), Cmd({Sym("array"), Arr(std::move(literal))})}));
+  fill.push_back(Cmd({Sym(list), Sym("set_data"), Var("rows")}));
+  fill.push_back(Cmd({Sym(list), Sym("set_selected"), Var(kRenderScaleReturnRow)}));
+  fill.push_back(set(kRenderScaleReturnRow, Node::Int(0)));
+  fill.push_back(Cmd({Var("this"), Sym("preview_scale")}));
+  const auto close = has_mode ? Cmd({Sym("do"),
+      set(kRenderScaleReturnRow, Cmd({Sym(list), Sym("selected_pos")})), list_focus, populate})
+      : list_focus;
+  const auto confirm = Cmd({Sym("if_else"), on_list,
+                            Cmd({Var("this"), Sym("select_row")}), close});
+  const auto cancel = Cmd({Sym("if_else"), on_list, Leave(), close});
+  std::vector<Node> buttons{Sym("switch"), Var("action"),
+      Arr({Sym("kAction_Confirm"), confirm}), Arr({Sym("kAction_Start"), confirm}),
+      Arr({Sym("kAction_Cancel"), cancel}), Arr({Sym("kAction_ViewModify"), cancel})};
+  if (has_mode) {
+    // The slider still receives native left/right while it has focus.
+    left.push_back(unhandled);
+    right.push_back(unhandled);
+    buttons.push_back(Arr({Sym("kAction_Left"),
+                           Cmd({Sym("if_else"), on_list, Cmd(std::move(left)), unhandled})}));
+    buttons.push_back(Arr({Sym("kAction_Right"),
+                           Cmd({Sym("if_else"), on_list, Cmd(std::move(right)), unhandled})}));
+  }
+  buttons.push_back(unhandled);
   return Cmd({Sym("new"), Sym("UIPanel"), Sym(panel.name), Arr({Sym("file"), Str(panel.scene)}),
       Arr({Sym("focus"), Sym(list)}), GetFocusMember(),
+      Arr({Sym("populate_scale"), Cmd(std::move(fill))}),
       Arr({Sym("preview_scale"), Cmd(std::move(preview))}),
-      Arr({Sym("select_row"), open}),
+      Arr({Sym("select_row"), Cmd(std::move(select))}),
       Arr({Sym("enter"), Cmd({Sym("shell_sfx"), Sym("set_interceptor"), Var("this")}),
           Cmd({Sym("header.lbl"), Sym("set"), Sym("text_token"), Sym(panel.title_key)}),
           Cmd({Sym(list), Sym("set_showing"), Sym("TRUE")}),
-          Cmd({Sym(list), Sym("set_data"), Arr(std::move(rows))}),
-          Cmd({Sym(list), Sym("set_selected"), Node::Int(0)}),
           Cmd({Sym("sound_effects_slider.sld"), Sym("set_showing"), Sym("FALSE")}),
-          Cmd({Sym(slider), Sym("set_showing"), Sym("FALSE")}),
-          Cmd({Sym("scale_value.lbl"), Sym("set_showing"), Sym("FALSE")}),
-          Cmd({Var("this"), Sym("preview_scale")}), list_focus}),
+          hide_wheel, populate, list_focus}),
       Arr({Sym("SCROLL_MSG"), Cmd({Sym("if"), on_list,
           Cmd({Var("this"), Sym("preview_scale")})})}),
-      Arr({Sym("poll"), Cmd({Sym("if"), Cmd({Sym("!="), Var("rbbz_scale_step"),
-          Cmd({Sym(slider), Sym("current")})}), Cmd(std::move(save_profiles))})}),
+      Arr({Sym("poll"), Cmd({Sym("if"), Cmd({Sym("&&"), on_wheel,
+          Cmd({Sym("!="), Var(position), Cmd({Sym(slider), Sym("current")})})}),
+          Cmd(std::move(save_profiles))})}),
       Arr({Sym("exit"), HelpWrite(""), Cmd({Sym("shell_sfx"), Sym("clear_interceptor")})}),
-      Arr({Sym("BUTTON_DOWN_MSG"), Cmd({Sym("switch"), Var("action"),
-          Arr({Sym("kAction_Confirm"), confirm}), Arr({Sym("kAction_Start"), confirm}),
-          Arr({Sym("kAction_Cancel"), cancel}), Arr({Sym("kAction_ViewModify"), cancel}),
-          unhandled})})});
+      Arr({Sym("BUTTON_DOWN_MSG"), Cmd(std::move(buttons))})});
 }
 
 Node PanelDefinition(const PanelSpec& panel) {
@@ -2394,6 +2556,8 @@ Node PanelDefinition(const PanelSpec& panel) {
   if (panel.name == "settings_controller_capture_warning_panel" ||
       panel.name == "settings_controller_capture_warning_pause_panel")
     exit_member.kids.push_back(Write(Path("invoke", "controller.capture_cancel", "-")));
+  if (panel.message == "settings_render_scale_warning")
+    exit_member.kids.push_back(Cmd({Sym("set"), Var(kRenderScaleWarningPath), Str("")}));
   std::vector<Node> extras;
   extras.push_back(Arr({Sym("kAction_Up"), Cmd({Var("this"), Sym("move_up")})}));
   extras.push_back(Arr({Sym("kAction_Down"), Cmd({Var("this"), Sym("move_down")})}));
@@ -2582,7 +2746,10 @@ std::vector<std::string> RequestPaths() {
   };
   add(kProviderQuery);
   add(Path("commit", "-", "-"));
-  add(Path("restart", "-", "-"));
+  if (!g_configuration.manual_restart) {
+    add(Path("restart", "-", "-"));
+    add(Path("snapshot", "restart.ok", "b:1"));
+  }
   add(Path("snapshot", "linked.pending", "b:1"));
   add(Path("invoke", "linked.confirm", "-"));
   add(Path("invoke", "settings.restore_recommended", "-"));
@@ -2614,8 +2781,7 @@ std::vector<std::string> RequestPaths() {
   }
   // The restart prompt's state: true once this session has committed a change that needs one. Asked
   // by the merged root's Cancel, which is the only place the prompt belongs.
-  for (const auto* token : {"commit.ok", "restart.pending", "restart.ok",
-                             "controller.capture_pending"})
+  for (const auto* token : {"commit.ok", "restart.pending", "controller.capture_pending"})
     add(Path("snapshot", token, "b:1"));
   // And why a save failed, for the one page whose job is to say so. Derived from the panels that
   // declare a reason rather than listed by hand, so a new reason cannot be added without its probe
@@ -2627,7 +2793,24 @@ std::vector<std::string> RequestPaths() {
     }
   }
   for (const PanelSpec& panel : AllPanels()) {
+    const bool adaptive_scale = std::any_of(panel.rows.begin(), panel.rows.end(), [](const Row& row) {
+      return row.setting == kRenderScaleMode && row.kind == Kind::kSelect;
+    });
     for (const Row& row : panel.rows) {
+      if (adaptive_scale && row.setting == kRenderScaleMode) {
+        add(ScaleApplicationQuery("pending", row.setting, "b:1"));
+        add(kRenderScaleAdaptiveQuery);
+        for (const auto& choice : row.choices)
+          if (choice.token == "manual") add(ScaleRiskQuery(row, choice));
+      }
+      if (adaptive_scale && row.setting != kRenderScaleMode) {
+        add(ScaleApplicationQuery("pending", row.setting, "b:1"));
+        add(ScaleApplicationQuery("boundary", row.setting, "t:process_restart"));
+        for (const auto& choice : row.choices) {
+          add(ScaleApplicationQuery("running", row.setting, WireValue(row, choice.token)));
+          add(ScaleRiskQuery(row, choice));
+        }
+      }
       // A capture or path-action row carries its write in `path`, not in `setting`; the branches
       // below are the rows of this surface with no setting at all.
       if (row.setting == "guest.overscan" ||
@@ -3826,22 +4009,29 @@ bool ReplaceLocaleEntry(std::vector<dtb::Node>* nodes, const std::string_view ke
 std::vector<std::pair<std::string, std::string>> Labels() {
   std::vector<std::pair<std::string, std::string>> out;
 
+  out.emplace_back("settings_menu_music", "Background Music");
   out.emplace_back("settings_linked_message", "This change also changes linked settings. Continue?");
   out.emplace_back("settings_controller_capture_warning_message",
                    "Custom controller binds turn off presets. Set each controller action yourself. Continue?");
   for (const auto& prompt : settings::dependencies::Prompts())
     out.emplace_back("settings_linked_" + SymbolToken(prompt.key), prompt.text);
   out.emplace_back("settings_restart_message", "Settings saved. Restart the game to apply these changes.");
+  if (!g_configuration.manual_restart) {
+    out.emplace_back("settings_restart_error", "The game could not restart. Close this message and start the game again to apply your saved changes.");
+  }
   out.emplace_back("settings_restore_recommended_message", "Apply Recommended Settings and reset controls? Scores and earned achievements are kept.");
   out.emplace_back("settings_restore_vanilla_message", "Apply Vanilla Settings and reset controls? Scores and earned achievements are kept.");
   out.emplace_back("settings_display_confirm_message", "Keep this window mode? It will revert in 15 seconds.");
+  out.emplace_back("settings_render_scale_warning",
+                   "Blitz may crash with this render scale on this device. Continue?");
+  out.emplace_back(kRenderScaleReopen, g_configuration.manual_restart ? "Reopen to apply" : "Restart to apply");
+  out.emplace_back(kRenderScaleRecommended, "Fixed tiers");
   out.emplace_back("settings_display_preview_error", "The window mode could not be previewed. Try again.");
   out.emplace_back("settings_display_keep_error", "The window mode was not saved. Check the display and try again, or Revert.");
   out.emplace_back("settings_save_error_message", "Settings could not be saved. Check that the settings folder is writable, then try again.");
   out.emplace_back("settings_save_error_provider", "Saved, but the Ultimate mod's own settings file could not be written. Close this message and try again.");
   out.emplace_back("settings_save_error_conflict", "Something else changed the settings file. Close this message and try again.");
   out.emplace_back("settings_save_error_other", "Settings could not be saved. Close this message and try again; if it keeps failing, restart the game.");
-  out.emplace_back("settings_restart_error", "The game could not restart. Close this message and start the game again to apply your saved changes.");
   if (g_configuration.play_current_song && !g_configuration.menu_music_songs.empty()) {
     out.emplace_back("settings_play_unavailable", "The background song is not available to play. Please try again when another song starts.");
   }
@@ -3873,7 +4063,10 @@ std::vector<std::pair<std::string, std::string>> Labels() {
         add(row.symbol + "_off", row.off_label.empty() ? row.label : row.off_label);
       } else if (row.kind == Kind::kSelect) {
         if (row.setting == "graphics.interface_render_scale" ||
-            row.setting == "graphics.gameplay_render_scale") add(row.symbol, row.label);
+            row.setting == "graphics.gameplay_render_scale") {
+          add(row.symbol, row.label);
+          add(row.symbol + "_pending", row.label + ": Pending");
+        }
         for (const Choice& choice : row.choices) {
           add(row.symbol + "_" + SymbolToken(choice.token), row.label + ": " + choice.label);
         }
@@ -3997,12 +4190,33 @@ bool ReorganizeAudioPage(std::vector<Node>* nodes, std::string* reason) {
     if (reason) *reason = "unsupported native audio rows";
     return false;
   }
+
+  // Both Audio screens share the native panel. Each screen opens the music
+  // page with the scene and Back route for its own context.
+  for (const bool pause : {false, true}) {
+    const std::string_view audio = pause ? "av_options_pause_screen" : "av_options_screen";
+    auto screen = std::find_if(staged.begin(), staged.end(), [&](const Node& node) {
+      return node.tag == dtb::kCommand && node.kids.size() >= 3 &&
+             IsSymbol(node.kids[0], "new") && IsSymbol(node.kids[1], "UIScreen") &&
+             IsSymbol(node.kids[2], audio);
+    });
+    if (screen == staged.end()) {
+      if (reason) *reason = "missing native Audio screen: " + std::string(audio);
+      return false;
+    }
+    screen->kids.push_back(Arr({Sym("open_background_music"),
+        EnterScreen(pause ? "settings_menu_music_pause_screen" : "settings_menu_music_screen")}));
+  }
+
   rows.kids.erase(rows.kids.begin());
+  rows.kids.push_back(Sym("settings_menu_music"));
 
   Node& cases = selection.parent->kids[selection.index];
   std::erase_if(cases.kids, [](const Node& node) {
     return node.tag == dtb::kArray && !node.kids.empty() && IsSymbol(node.kids[0], "av_overscan");
   });
+  cases.kids.push_back(Arr({Sym("settings_menu_music"),
+      Cmd({Cmd({Sym("ui"), Sym("current_screen")}), Sym("open_background_music")})}));
   *nodes = std::move(staged);
   if (reason) reason->clear();
   return true;

@@ -75,12 +75,16 @@ bool g_configured = false;
 std::shared_mutex g_runtime_visibility_mutex;
 rb_blitz::menu_filter::RuntimeVisibility g_runtime_visibility;
 std::atomic<bool> g_runtime_menu_refresh_ready{false};
+std::atomic<bool> g_runtime_pause_menu_refresh_ready{false};
 std::atomic<unsigned> g_runtime_menu_query_logs{0};
 
 bool Visible(const rb_blitz::menu_filter::RuntimeVisibility& state, std::string_view row) {
   // Keep Play and the route back to settings available. Exit Game may be hidden on mobile.
   if (row == "splash_start" || row == "splash_options") return true;
   if (row == "splash_exit") return state.exit_game;
+  if (row == "pause_achievements") return state.pause_achievements;
+  if (row == "pause_exit_game") return state.pause_exit_game;
+  if (row == "pause_quick_restart") return state.quick_restart;
   if (row == "splash_dlc" && !state.refresh_songs) return false;
   if (row == "splash_play_current" && !state.play_current_song) return false;
   if (row == "splash_dlc_store" && !state.download_content) return false;
@@ -653,6 +657,13 @@ void Configure(bool settings_restart_boot) {
 const std::vector<std::string>& HiddenRows() { return g_settings.rows; }
 bool SkipOfflinePromptsEnabled() { return g_settings.skip_offline_prompts; }
 
+void ReadPauseMenuVisibility(RuntimeVisibility& visibility, const settings::Service& service) {
+  using settings::SettingId;
+  visibility.pause_achievements = !service.EffectiveValue(SettingId::kHidePauseAchievements).boolean;
+  visibility.pause_exit_game = !service.EffectiveValue(SettingId::kHidePauseExitGame).boolean;
+  visibility.quick_restart = service.EffectiveValue(SettingId::kQuickRestart).boolean;
+}
+
 void PublishRuntimeVisibility(RuntimeVisibility visibility) {
   std::unique_lock lock(g_runtime_visibility_mutex);
   g_runtime_visibility = std::move(visibility);
@@ -663,13 +674,18 @@ RuntimeVisibility SnapshotRuntimeVisibility() {
   return g_runtime_visibility;
 }
 
-void SetRuntimeMenuRefreshReady(bool ready) {
+void SetRuntimeMenuRefreshReady(bool ready, bool pause_ready) {
   g_runtime_menu_refresh_ready.store(ready, std::memory_order_release);
+  g_runtime_pause_menu_refresh_ready.store(pause_ready, std::memory_order_release);
   REXLOG_INFO("menu_filter: loaded menu refresh route {}", ready ? "ready" : "unavailable");
 }
 
 bool RuntimeMenuRefreshReady() {
   return g_runtime_menu_refresh_ready.load(std::memory_order_acquire);
+}
+
+bool RuntimePauseMenuRefreshReady() {
+  return g_runtime_pause_menu_refresh_ready.load(std::memory_order_acquire);
 }
 
 bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer) {
@@ -678,24 +694,25 @@ bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer) {
   if (!answer) return true;
   *answer = false;
   const auto suffix = path.substr(prefix.size());
-  if (suffix == "rows-applied" || suffix == "headers-applied") {
+  if (suffix == "rows-applied" || suffix == "headers-applied" || suffix == "pause-applied") {
+    using rb_blitz::settings::boot::MenuRefreshSurface;
+    const auto surface = suffix == "pause-applied" ? MenuRefreshSurface::kPause :
+        suffix == "rows-applied" ? MenuRefreshSurface::kRows : MenuRefreshSurface::kHeaders;
+    const bool ready = surface == MenuRefreshSurface::kPause
+        ? RuntimePauseMenuRefreshReady() : RuntimeMenuRefreshReady();
     uint64_t revision = 0;
     {
       std::shared_lock lock(g_runtime_visibility_mutex);
       revision = g_runtime_visibility.revision;
     }
-    if (RuntimeMenuRefreshReady()) {
+    if (ready) {
       if (auto* boot = rb_blitz::settings::boot::SettingsBoot::Current()) {
-        boot->AcknowledgeMenuRefresh(
-            suffix == "rows-applied"
-                ? rb_blitz::settings::boot::MenuRefreshSurface::kRows
-                : rb_blitz::settings::boot::MenuRefreshSurface::kHeaders,
-            revision);
+        boot->AcknowledgeMenuRefresh(surface, revision);
       }
     }
     if (g_runtime_menu_query_logs.fetch_add(1, std::memory_order_relaxed) < 64)
       REXLOG_INFO("menu_filter: guest {} rev={} route_ready={}", suffix, revision,
-                  RuntimeMenuRefreshReady());
+                  ready);
     return true;
   }
   std::shared_lock lock(g_runtime_visibility_mutex);

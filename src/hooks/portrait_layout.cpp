@@ -30,7 +30,7 @@ REX_HOOK_RAW(sub_824C8E88) {
       [base](uint32_t address) { return rex::memory::load_and_swap<uint32_t>(base + address); });
   if (rb_blitz::ui::portrait_dialog::SuppressDirectory(directory)) return;
   const auto panel_fit = drawing ? std::optional<rb_blitz::ui::PortraitFit>{} :
-      rb_blitz::input::PortraitPanelDrawFit(base, drawable);
+      rb_blitz::input::PortraitPanelDrawFit(ctx, base, drawable);
   if (!panel_fit) {
     __imp__sub_824C8E88(ctx, base);
     return;

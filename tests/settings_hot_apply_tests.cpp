@@ -187,7 +187,7 @@ void StrategyTableIsComplete() {
   // because its cvar was tagged reloadable (see src/settings/schema.cpp). A future session that
   // promotes another row must also record its evidence, and this expectation moves with it.
   CHECK_EQ(hot, 18);
-  CHECK_EQ(menu_return, 2);
+  CHECK_EQ(menu_return, 5);
   CHECK_EQ(next_song, 2);
   CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(SettingId::kShowTimer) ==
              ApplicationStrategy::kNextSong);

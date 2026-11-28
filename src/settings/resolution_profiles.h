@@ -178,9 +178,13 @@ inline int SelectedResolutionProfileDrawScale(DisplayMode interface_pixels, Disp
   return std::max(1, std::max(scale(interface_pixels), scale(gameplay_pixels)));
 }
 
+inline bool IsMobileResolutionProfile(SettingId id) {
+  return id == SettingId::kInterfaceRenderScale || id == SettingId::kGameplayRenderScale;
+}
+
 inline bool IsResolutionProfile(SettingId id) {
   return id == SettingId::kInterfaceResolution || id == SettingId::kGameplayResolution ||
-         id == SettingId::kInterfaceRenderScale || id == SettingId::kGameplayRenderScale;
+         IsMobileResolutionProfile(id);
 }
 
 // Recovery changes the effective profiles, preserving editable saved requests.

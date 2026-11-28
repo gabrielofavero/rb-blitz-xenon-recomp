@@ -116,6 +116,7 @@ struct MenuConfiguration {
   bool four_by_three = false;
   float portrait_aspect = 9.f / 16.f;
   bool trial_mode = false;
+  bool manual_restart = false;
   bool controller_layout_enabled = false;
   // The refresh shortcut's visibility. Its control stays reachable under Main Menu / Extra Items.
   bool refresh_row_on = false;
@@ -424,7 +425,7 @@ bool AppendPanelEnterStatements(std::vector<dtb::Node>* nodes, std::string_view 
 // 0x821F1678, three float arguments); the earlier `local_xfm` spelling did not move the list, and
 // the owner's capture from it showed Overscan off on entry (measured 2026-10-19, out/audio-fix/probe3).
 std::vector<dtb::Node> AudioPageEnterStatements();
-// Keep the three native audio rows and their save handlers; move Overscan to Display.
+// Keep the native audio controls, move Overscan to Display, and route to Background Music.
 bool ReorganizeAudioPage(std::vector<dtb::Node>* nodes, std::string* reason);
 
 // The statement an earlier P4 measurement appended to the retail store screen's `{enter}`. Retired

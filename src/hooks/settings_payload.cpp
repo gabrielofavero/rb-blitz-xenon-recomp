@@ -266,8 +266,24 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
       boot->SetMenuRows(std::move(rows));
     }
   }
+  constexpr char kScoring[] = "config/gen/scoring.dtb";
+  Bytes scoring;
   if (auto* boot = boot::SettingsBoot::Current(); boot && boot->service()) {
     ui::screen::MenuConfiguration configuration;
+    const std::string precision = boot->service()->EffectiveValue(SettingId::kNotePrecision).text;
+    Bytes original_scoring;
+    std::string scoring_reason;
+    if (read(kScoring, &original_scoring, &scoring_reason) &&
+        PatchNotePrecision(original_scoring, precision, &scoring, &scoring_reason)) {
+      if (scoring == original_scoring) scoring.clear();
+      REXLOG_INFO("settings_menu: note precision {}", precision);
+    } else {
+      configuration.hidden.insert("gameplay.note_precision");
+      REXLOG_WARN("settings_menu: note precision unavailable: {}", scoring_reason);
+    }
+#if defined(RB_BLITZ_IOS)
+    configuration.manual_restart = true;
+#endif
     configuration.controller_layout_enabled =
         rb_blitz::settings::InspectRuntimeSetting("enhancements_icon_schemes").active_value == "true";
     const auto& provider = ultimate::Provider();
@@ -411,6 +427,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
     visibility.rhythmverse = rhythmverse_setting;
     visibility.messages = configuration.show_messages;
     visibility.recommendations = configuration.show_recommendations;
+    menu_filter::ReadPauseMenuVisibility(visibility, *boot->service());
     menu_filter::PublishRuntimeVisibility(std::move(visibility));
     ui::screen::ConfigureMenu(std::move(configuration));
   }
@@ -428,6 +445,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
                         InterfacePortraitEnabled(), menu_filter::SkipOfflinePromptsEnabled(),
                         GameplayPortraitEnabled()))
     return fail();
+  if (!scoring.empty()) records[kScoring] = std::move(scoring);
   PumpStartupWindow(pump_startup_window);
   bool song_entry_patched = false;
   bool song_selection_patched = false;
@@ -444,12 +462,8 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
     }
     if (!song_entry_patched)
       REXLOG_WARN("settings_menu: Ultimate song-entry refresh unavailable: {}", reason);
-    // These scripts own the construction expressions for five more rows. Install a guarded
-    // trial before each original record; a receipt will show whether that record actually runs
-    // after a same-process edit. Nothing here changes the row's restart strategy.
+    // Track and scenery retain their guarded construction trials.
     for (const auto& [path, tokens] : std::array{
-             std::pair{"config/gen/scoring.dtb",
-                       std::span<const std::string_view>(ultimate_runtime::kScoringTokens)},
              std::pair{"config/gen/track.dtb",
                        std::span<const std::string_view>(ultimate_runtime::kTrackTokens)},
              std::pair{"config/gen/plot_info.dtb",
@@ -538,7 +552,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
   ultimate_runtime::SetSelectionRouteReady(song_selection_patched);
   if (song_entry_patched)
     REXLOG_INFO("settings_menu: Ultimate song-entry refresh installed in the mounted archive");
-  menu_filter::SetRuntimeMenuRefreshReady(refresh_routes.ready());
+  menu_filter::SetRuntimeMenuRefreshReady(refresh_routes.ready(), true);
   if (!refresh_routes.ready())
     REXLOG_WARN("settings_menu: menu-return refresh unavailable (rows={}, headers={}); "
                 "affected settings retain their restart requirement",

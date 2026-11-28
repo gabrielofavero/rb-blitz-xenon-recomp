@@ -5,6 +5,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
+#include <mutex>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 #include "settings/runtime_settings.h"
 #if defined(RB_BLITZ_IOS)
@@ -17,11 +22,126 @@
 REX_EXTERN(__imp__sub_82190218);
 REX_EXTERN(__imp__sub_82470248);
 
-
-
 namespace rb_blitz::diag::framerate_probe {
 namespace {
 using Clock = std::chrono::steady_clock;
+namespace trace = rex::diagnostics::compile_trace;
+
+rex::Setting<bool> probe_frame_timing{
+    &rb_blitz::settings::TitleSettingOwner("blitz.diagnostics"), "probe_frame_timing", false,
+    "Save bounded guest draw and swap timing at background entry on iOS and on title stop.",
+    rex::kRestart};
+
+// Two records per frame at 60 FPS retain about nine minutes in 4 MiB. Overwrite
+// the oldest entries so a capture can include the end of a longer session.
+constexpr size_t kFrameTimingCapacity = 65536;
+struct FrameTimingPoint {
+  uint64_t timestamp_us = 0;
+  uint64_t route_and_attempt = 0;
+  trace::Phase phase = trace::Phase::kUnknown;
+};
+
+struct FrameTimingRecord {
+  enum class Kind { kDraw, kSwap };
+  Kind kind;
+  uint64_t draw_id;
+  FrameTimingPoint begin;
+  FrameTimingPoint end;
+};
+
+struct FrameTimingCapture {
+  std::filesystem::path path;
+  std::vector<FrameTimingRecord> records;
+  uint64_t total = 0;
+  uint64_t anchor_steady_us = 0;
+  int64_t anchor_unix_us = 0;
+};
+
+std::mutex g_timing_mutex;
+std::mutex g_timing_file_mutex;
+std::atomic<uint64_t> g_capture_generation{0};
+std::atomic<uint64_t> g_draw_id{0};
+// The route and attempt ID share one atomic snapshot for swap callbacks
+// that happen off the guest main thread.
+constexpr unsigned kRouteBits = 8;
+constexpr uint64_t kRouteMask = (uint64_t{1} << kRouteBits) - 1;
+std::atomic<uint64_t> g_route_and_attempt{0};
+FrameTimingCapture g_capture;
+uint64_t g_next_capture_generation = 0;
+
+struct DrawContext {
+  uint64_t generation = 0;
+  uint64_t id = 0;
+};
+thread_local DrawContext g_current_draw;
+
+const char* PhaseName(trace::Phase phase) {
+  switch (phase) {
+    case trace::Phase::kBoot: return "boot";
+    case trace::Phase::kPreA: return "pre_a";
+    case trace::Phase::kPostALoading: return "post_a_loading";
+    case trace::Phase::kMenu: return "menu";
+    case trace::Phase::kSongLoading: return "song_loading";
+    case trace::Phase::kActiveSong: return "active_song";
+    case trace::Phase::kPaused: return "paused";
+    case trace::Phase::kUnknown:
+    case trace::Phase::kCount: return "unknown";
+  }
+  return "unknown";
+}
+
+const char* RouteName(uint64_t route_and_attempt) {
+  switch (static_cast<FrameRoute>(route_and_attempt & kRouteMask)) {
+    case FrameRoute::kUnknown: return "unknown";
+    case FrameRoute::kInterface: return "interface";
+    case FrameRoute::kTransition: return "transition";
+    case FrameRoute::kSongLoading: return "song_loading";
+    case FrameRoute::kActiveSong: return "active_song";
+    case FrameRoute::kPaused: return "paused";
+    case FrameRoute::kResults: return "results";
+  }
+  return "unknown";
+}
+
+FrameTimingPoint CaptureTimingPoint() {
+  return {trace::Now(), g_route_and_attempt.load(std::memory_order_relaxed),
+          trace::Enabled() ? trace::CurrentPhase() : trace::Phase::kUnknown};
+}
+
+void RecordFrameTiming(uint64_t generation, FrameTimingRecord record) {
+  std::lock_guard lock(g_timing_mutex);
+  if (g_capture_generation.load(std::memory_order_relaxed) != generation) return;
+  if (g_capture.records.size() < kFrameTimingCapacity)
+    g_capture.records.push_back(record);
+  else
+    g_capture.records[g_capture.total % kFrameTimingCapacity] = record;
+  ++g_capture.total;
+}
+
+class ScopedDrawTiming {
+ public:
+  ScopedDrawTiming() : generation_(g_capture_generation.load(std::memory_order_relaxed)) {
+    if (!generation_) return;
+    const uint64_t id = g_draw_id.fetch_add(1, std::memory_order_relaxed) + 1;
+    previous_draw_ = std::exchange(g_current_draw, DrawContext{generation_, id});
+    begin_ = CaptureTimingPoint();
+  }
+
+  ~ScopedDrawTiming() {
+    if (generation_) g_current_draw = previous_draw_;
+  }
+
+  void Complete() const {
+    if (!generation_) return;
+    RecordFrameTiming(generation_, {FrameTimingRecord::Kind::kDraw, g_current_draw.id,
+                                    begin_, CaptureTimingPoint()});
+  }
+
+ private:
+  uint64_t generation_;
+  FrameTimingPoint begin_;
+  DrawContext previous_draw_;
+};
 
 // The draw runs on the main guest thread. The present routine may also be reached
 // by a second graphics path, so keep its count atomic for the once-per-second read.
@@ -35,11 +155,115 @@ uint64_t g_previous_presents = 0;
 uint64_t g_previous_song_clock_samples = 0;
 Clock::time_point g_window_start{};
 bool g_started = false;
+
+void WriteFrameCapture(const FrameTimingCapture& capture) {
+  if (capture.records.empty()) return;
+
+  // The ordinal identifies this event within the capture. A zero draw ID
+  // leaves swaps from other guest threads unassociated.
+  const auto temporary = capture.path.parent_path() / ".guest-frame-timing.csv.tmp";
+  std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    REXLOG_WARN("frame_timing: could not open {}", temporary.string());
+    return;
+  }
+  out << "event_id,event,draw_id,begin_us,end_us,begin_phase,end_phase,"
+         "begin_route,end_route,begin_attempt,end_attempt,"
+         "anchor_steady_us,anchor_unix_us\n";
+  const uint64_t first = capture.total - capture.records.size();
+  for (uint64_t index = first; index < capture.total; ++index) {
+    const auto& record = capture.records[index % kFrameTimingCapacity];
+    out << index + 1 << ',' << (record.kind == FrameTimingRecord::Kind::kDraw ? "draw" : "swap")
+        << ',' << record.draw_id << ',' << record.begin.timestamp_us << ',' << record.end.timestamp_us
+        << ',' << PhaseName(record.begin.phase) << ',' << PhaseName(record.end.phase)
+        << ',' << RouteName(record.begin.route_and_attempt)
+        << ',' << RouteName(record.end.route_and_attempt)
+        << ',' << (record.begin.route_and_attempt >> kRouteBits)
+        << ',' << (record.end.route_and_attempt >> kRouteBits)
+        << ',' << capture.anchor_steady_us << ',' << capture.anchor_unix_us << '\n';
+  }
+  out.close();
+  if (out) {
+    std::error_code error;
+    std::filesystem::rename(temporary, capture.path, error);
+    if (error) {
+      REXLOG_WARN("frame_timing: could not replace {}: {}", capture.path.string(), error.message());
+      std::filesystem::remove(temporary, error);
+      return;
+    }
+    REXLOG_INFO("frame_timing: saved {} draw and swap records, {} overwritten: {}",
+                capture.records.size(), first, capture.path.string());
+  } else {
+    REXLOG_WARN("frame_timing: could not write {}", temporary.string());
+    std::error_code error;
+    std::filesystem::remove(temporary, error);
+  }
+}
 }  // namespace
+
+void StartFrameCapture(const std::filesystem::path& user_data_root) {
+  if (!probe_frame_timing.Get() || user_data_root.empty()) return;
+  const auto directory = user_data_root / "Diagnostics";
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error) {
+    REXLOG_WARN("frame_timing: could not create diagnostics directory: {}", error.message());
+    return;
+  }
+  std::lock_guard lock(g_timing_mutex);
+  g_capture = {};
+  g_capture.path = directory / "guest-frame-timing.csv";
+  g_capture.records.reserve(kFrameTimingCapacity);
+  g_capture.anchor_steady_us = trace::Now();
+  g_capture.anchor_unix_us = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  g_route_and_attempt.store(0, std::memory_order_relaxed);
+  g_capture_generation.store(++g_next_capture_generation, std::memory_order_release);
+}
+
+void CheckpointFrameCapture() {
+  if (!FrameCaptureActive()) return;
+  std::lock_guard file_lock(g_timing_file_mutex);
+  FrameTimingCapture capture;
+  {
+    std::lock_guard lock(g_timing_mutex);
+    if (!FrameCaptureActive()) return;
+    capture = g_capture;
+  }
+  WriteFrameCapture(capture);
+}
+
+void StopFrameCapture() {
+  if (!FrameCaptureActive()) return;
+  std::lock_guard file_lock(g_timing_file_mutex);
+  FrameTimingCapture capture;
+  {
+    std::lock_guard lock(g_timing_mutex);
+    if (!g_capture_generation.exchange(0, std::memory_order_relaxed)) return;
+    capture = std::exchange(g_capture, {});
+  }
+  WriteFrameCapture(capture);
+}
+
+bool FrameCaptureActive() {
+  return g_capture_generation.load(std::memory_order_relaxed) != 0;
+}
+
+void ObserveFrameRoute(FrameRoute route, uint64_t attempt_id) {
+  if (FrameCaptureActive())
+    g_route_and_attempt.store((attempt_id << kRouteBits) | static_cast<uint64_t>(route),
+                              std::memory_order_relaxed);
+}
 
 void CompleteGuestPresent() {
   if (rb_blitz::settings::title::probe_framerate.Get()) {
     g_guest_presents.fetch_add(1, std::memory_order_relaxed);
+  }
+  if (const auto generation = g_capture_generation.load(std::memory_order_relaxed)) {
+    const auto point = CaptureTimingPoint();
+    const uint64_t draw_id = g_current_draw.generation == generation ? g_current_draw.id : 0;
+    RecordFrameTiming(generation, {FrameTimingRecord::Kind::kSwap, draw_id,
+                                   point, point});
   }
 }
 
@@ -86,9 +310,11 @@ REX_HOOK_RAW(sub_82190218) {
 #if defined(RB_BLITZ_IOS)
   rb_blitz::platform::WaitForIOSForeground();
 #endif
+  const rb_blitz::diag::framerate_probe::ScopedDrawTiming frame_timing;
   rex::diagnostics::compile_trace::Scope trace_draw(
       rex::diagnostics::compile_trace::Event::kGuestWork, "guest.main_loop_draw", 0x82190218);
   __imp__sub_82190218(ctx, base);
+  frame_timing.Complete();
   trace_draw.Success();
   rb_blitz::diag::framerate_probe::CompleteIteration();
 }

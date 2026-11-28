@@ -2,13 +2,18 @@
 #include "settings/runtime_values.h"
 #include "diag/shader_trace.h"
 #include "diag/boot_heartbeat.h"
+#include "diag/framerate_probe.h"
 #include "graphics/preparation_loading.h"
+#include "loading/load_trace.h"
+#include "settings/mobile_song_observation.h"
 #include "settings/runtime_settings.h"
+#include "ui/portrait_menu.h"
 #include <rex/diagnostics/compile_trace.h>
 #include <rex/ppc/hook.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory/endian.h>
 #include <atomic>
+#include <mutex>
 #include <string>
 
 REX_EXTERN(__imp__sub_822CB0D0); // ServerConnectPanel::start_connect_process
@@ -25,6 +30,54 @@ std::atomic<bool> native_splash_ready{false};
 bool startup_finished = false;
 unsigned startup_budget = 16;
 std::string startup_context;
+
+using framerate_probe::FrameRoute;
+using settings::MobileSongRoute;
+std::mutex frame_route_mutex;
+settings::MobileSongObservationLifecycle frame_attempt;
+bool frame_game_panel = false;
+bool frame_controller_enabled = false;
+uint64_t frame_results_attempt = 0;
+uint64_t frame_won_attempt = 0;
+
+void PublishFrameRoute(FrameRoute route, MobileSongRoute song_route) {
+  const auto state = frame_attempt.Observe(loading::SongLoadGeneration(), song_route);
+  if (state.completed_attempt) frame_results_attempt = state.completed_attempt;
+  if (route != FrameRoute::kResults) frame_results_attempt = 0;
+  if (route == FrameRoute::kActiveSong && !state.sample_active) route = FrameRoute::kUnknown;
+  framerate_probe::ObserveFrameRoute(route, state.attempt_id ? state.attempt_id : frame_results_attempt);
+}
+
+void ObserveFrameScreen(std::string_view screen, std::string_view panel, bool transitioning) {
+  if (!framerate_probe::FrameCaptureActive()) return;
+  std::lock_guard lock(frame_route_mutex);
+  frame_game_panel = !transitioning && screen == "game_screen" && panel == "game_panel";
+  if (!frame_game_panel) frame_controller_enabled = false;
+  if (transitioning || screen.starts_with("trans_") || screen == "submit_results_screen") {
+    PublishFrameRoute(FrameRoute::kTransition, MobileSongRoute::kUnknown);
+  } else if (frame_game_panel && frame_controller_enabled) {
+    PublishFrameRoute(FrameRoute::kActiveSong, MobileSongRoute::kGameplay);
+  } else if (screen == "loading_screen" || frame_game_panel) {
+    PublishFrameRoute(FrameRoute::kSongLoading, MobileSongRoute::kUnknown);
+  } else if (panel == "pause_panel" || screen.starts_with("pause_") ||
+             (screen.starts_with("settings_") && screen.ends_with("_pause_screen"))) {
+    PublishFrameRoute(FrameRoute::kPaused, MobileSongRoute::kPause);
+  } else if (ui::PortraitResultsScreen(screen)) {
+    const bool completed =
+#if defined(RB_BLITZ_IOS)
+        frame_won_attempt && frame_won_attempt == loading::SongLoadGeneration();
+#else
+        true;
+#endif
+    PublishFrameRoute(FrameRoute::kResults,
+                      completed ? MobileSongRoute::kResults : MobileSongRoute::kAbandoned);
+  } else if (screen == "song_select_screen" || screen == "splash_screen") {
+    PublishFrameRoute(FrameRoute::kInterface, MobileSongRoute::kSelection);
+  } else {
+    PublishFrameRoute(screen.empty() ? FrameRoute::kUnknown : FrameRoute::kInterface,
+                      MobileSongRoute::kUnknown);
+  }
+}
 } // namespace
 void ResetBootState() {
   menu_seen = in_game_screen = startup_finished = false;
@@ -32,6 +85,13 @@ void ResetBootState() {
   native_splash_ready = false;
   startup_budget = 16;
   startup_context.clear();
+  {
+    std::lock_guard lock(frame_route_mutex);
+    frame_attempt = {};
+    frame_game_panel = frame_controller_enabled = false;
+    frame_results_attempt = 0;
+    frame_won_attempt = 0;
+  }
 }
 bool NativeStartupPanelReady() {
   return native_startup_panel_ready.load(std::memory_order_acquire);
@@ -74,6 +134,7 @@ void LogConfiguration() {
 }
 void ObserveScreen(std::string_view screen, std::string_view panel,
                    std::string_view focus, bool transitioning) {
+  ObserveFrameScreen(screen, panel, transitioning);
   if (!transitioning && !screen.empty() && !panel.empty())
     native_startup_panel_ready.store(true, std::memory_order_release);
   if (!transitioning && screen == "splash_screen" && panel == "splash_panel")
@@ -149,12 +210,36 @@ void ObserveScreen(std::string_view screen, std::string_view panel,
   }
 }
 void ObserveSongController(bool accepts_input) {
+  if (framerate_probe::FrameCaptureActive()) {
+    std::lock_guard lock(frame_route_mutex);
+    if (frame_game_panel && frame_controller_enabled != accepts_input) {
+      frame_controller_enabled = accepts_input;
+      PublishFrameRoute(accepts_input ? FrameRoute::kActiveSong : FrameRoute::kSongLoading,
+                        accepts_input ? MobileSongRoute::kGameplay : MobileSongRoute::kUnknown);
+    }
+  }
   if (!trace::Enabled() || !in_game_screen)
     return;
   if (accepts_input)
     trace::SetPhase(trace::Phase::kActiveSong, "song controller +52 enabled");
   else if (trace::CurrentPhase() == trace::Phase::kActiveSong)
     trace::SetPhase(trace::Phase::kSongLoading, "song controller disabled");
+}
+
+void InvalidateFrameCaptureRoute() {
+  if (!framerate_probe::FrameCaptureActive()) return;
+  std::lock_guard lock(frame_route_mutex);
+  frame_attempt.Invalidate(loading::SongLoadGeneration());
+  frame_game_panel = frame_controller_enabled = false;
+  frame_results_attempt = 0;
+  frame_won_attempt = 0;
+  framerate_probe::ObserveFrameRoute(FrameRoute::kUnknown, 0);
+}
+
+void ObserveFrameSongOutcome(bool won) {
+  if (!framerate_probe::FrameCaptureActive()) return;
+  std::lock_guard lock(frame_route_mutex);
+  frame_won_attempt = won ? loading::SongLoadGeneration() : 0;
 }
 } // namespace rb_blitz::diag::shader_trace
 

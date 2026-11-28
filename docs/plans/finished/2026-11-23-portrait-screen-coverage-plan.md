@@ -146,7 +146,7 @@ Compared registrations against portrait authoring, panel classification, and hos
   [notification layout](../../../src/ui/notification_overlay.cpp).
 - [Current safe-area/layout behavior](../../settings/graphics.md),
   [portrait library](../../engine/song-library-sorting.md#portrait-library), and
-  [earlier alignment delivery](../finished/2026-11-19-portrait-ui-alignment.md).
+  [earlier alignment delivery](2026-11-19-portrait-ui-alignment.md).
 
 The older graphics section titled “Portrait gameplay experiment” predates later
 menu adaptations; its generic “other menus” fallback statement is not a current

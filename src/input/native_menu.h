@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct PPCContext;
@@ -26,7 +27,7 @@ MenuPoint MenuWindowPointer(float x, float y, int width, int height);
 // Absolute guest UI positions authored by draw hooks share the panel's safe fit.
 MenuPoint PortraitDrawPoint(float x, float z);
 MenuPoint PortraitPanelTranslation();
-std::optional<ui::PortraitFit> PortraitPanelDrawFit(uint8_t* base, uint32_t drawable);
+std::optional<ui::PortraitFit> PortraitPanelDrawFit(PPCContext& ctx, uint8_t* base, uint32_t drawable);
 // Transition screens draw both library panels; each retains its own layout identity.
 void DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t drawable,
                        void (*draw)(PPCContext&, uint8_t*));
@@ -160,6 +161,40 @@ inline int SliderDragStepAt(MenuPoint point, const MenuBounds& bounds, int inter
   return SliderStepAt({std::clamp(point.x, bounds.left, bounds.right),
                        (bounds.top + bounds.bottom) / 2}, bounds, intervals);
 }
+
+// Keep the latest stop until the guest polls, even if the entire drag finished
+// between polls. A context change or cancellation discards any pending stop.
+class SliderTouchDrag {
+ public:
+  bool Begin(MenuPoint point, MenuBounds bounds, int intervals) {
+    const int step = SliderStepAt(point, bounds, intervals);
+    intervals_ = -1;
+    if (step < 0) return false;
+    bounds_ = bounds;
+    intervals_ = intervals;
+    step_ = step;
+    return true;
+  }
+  bool Update(MenuPoint point, bool released) {
+    if (intervals_ < 0) return false;
+    const int step = SliderDragStepAt(point, bounds_, intervals_);
+    if (step >= 0) step_ = step;
+    if (released) intervals_ = -1;
+    return true;
+  }
+  std::optional<int> TakeStep() { return std::exchange(step_, std::nullopt); }
+  bool Reset() {
+    const bool captured = intervals_ >= 0;
+    intervals_ = -1;
+    step_.reset();
+    return captured;
+  }
+
+ private:
+  MenuBounds bounds_;
+  int intervals_ = -1;
+  std::optional<int> step_;
+};
 
 // A pointer may open a slider through its button first. Keep the intended stop
 // until that focus change completes; never deliver it to another screen.

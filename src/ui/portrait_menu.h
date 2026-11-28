@@ -51,6 +51,9 @@ struct PortraitSplashLayout {
   float logo_scale, logo_x, logo_z;
   float title_logo_z;
   float start_scale, start_z;
+  // The label in start.but is the template for the song-loading prompt.
+  static constexpr float start_text_size = 28.63057f, start_text_width = 335, start_text_height = 50;
+  static constexpr float start_glyph_size = 33.40233f;
   float list_scale, menu_list_scale, list_z;
   float city_scale, city_z;
 };
@@ -87,7 +90,7 @@ inline PortraitSplashLayout PortraitSplash(float aspect) {
 inline constexpr float kPortraitMenuRowStep = 62.f;
 
 struct PortraitPauseLayout {
-  static constexpr int rows = 8;  // Includes the trial upgrade action.
+  static constexpr int rows = 9;  // Includes Quick Restart and the trial upgrade action.
   float width, height, title_size, title_z, list_scale, list_z;
 };
 
@@ -109,6 +112,19 @@ inline constexpr float kPortraitLibraryFooterTop = kPortraitLibraryFooterZ + kPo
 
 inline float PortraitLibraryWidth(float aspect) {
   return PortraitSplash(aspect).width * .92f;
+}
+
+struct PortraitCareerLeaderboardLayout {
+  float text_width, title_size, notice_size, icon_size;
+  static constexpr float title_z = 179, title_height = 64;
+  static constexpr float icon_z = 75;
+  static constexpr float notice_z = -58, notice_height = 152;
+};
+
+inline PortraitCareerLeaderboardLayout PortraitCareerLeaderboard(float aspect) {
+  const float width = PortraitSplash(aspect).width * .90f;
+  return {width, std::min(19.f, width / 12), std::min(18.f, width / 10.5f),
+          std::min(96.f, width * .48f)};
 }
 
 inline constexpr float kPortraitSongRowHeight = 55;
@@ -159,7 +175,7 @@ struct PortraitStoreOfferLabel {
 inline std::array<PortraitStoreOfferLabel, 6> PortraitStoreOfferLabels(
     const PortraitStoreOfferLayout& offer) {
   const float top = offer.CreditsTop();
-  return {{{"song.lbl", 143, 23, 32}, {"drm.lbl", 108, 15, 19},
+  return {{{"song.lbl", 147, 23, 23}, {"drm.lbl", 120, 15, 17},
            {"rating.lbl", top, 13, 16}, {"rating_description.lbl", top - 18, 12, 16},
            {"cost.lbl", top - 36, 12, 16}, {"cost_ps3.lbl", top - 54, 12, 16}}};
 }
@@ -243,17 +259,21 @@ inline PortraitPowerupsLayout PortraitPowerups(float aspect) {
   return {width, width / 360, width / 260};
 }
 
-inline float PortraitPromptScale(float aspect, bool error_popup = false) {
-  return std::min(PortraitSplash(aspect).width * .84f / (error_popup ? 640.f : 350.f), 1.f);
+inline float PortraitPromptScale(float aspect) {
+  return std::min(PortraitSplash(aspect).width * .84f / 350.f, 1.f);
 }
+
+// Centered within pause.lbl, above the first action in both layouts.
+inline constexpr float kConfirmationPromptBodyHeight = 120;
 
 struct PortraitSongLoadingLayout {
   float scene_scale;
   float tip_width, tip_size;
   float powerup_step, powerup_radius, powerup_name_width, powerup_name_size;
   float status_width, status_size;
-  static constexpr float tip_z = 100, tip_height = 188;
-  static constexpr float powerup_z = -36, powerup_name_height = 54;
+  static constexpr float tip_z = 142, tip_height = 188;
+  // Center the icon and its caption as a unit for a typical one-line name.
+  static constexpr float powerup_z = 12, powerup_name_height = 54;
   static constexpr float spinner_z = -138, status_z = -163, status_height = 60;
 };
 
@@ -371,11 +391,15 @@ inline bool PortraitControlsPanel(std::string_view panel) {
 
 // Confirmation scenes are also used by settings under private file aliases.
 // Recognize the authored scene so new prompts using that scene inherit portrait.
-inline bool PortraitPromptScene(std::string_view scene) {
+inline bool ConfirmationPromptScene(std::string_view scene) {
   return scene == "confirmation_message" || scene == "settings_confirmation" ||
-         scene == "settings_confirmation_pause" || scene == "error_general" ||
+         scene == "settings_confirmation_pause" ||
          scene == "../pause/settings_confirmation.milo" ||
          scene == "../pause/settings_confirmation_pause.milo";
+}
+
+inline bool PortraitPromptScene(std::string_view scene) {
+  return scene == "error_general" || ConfirmationPromptScene(scene);
 }
 
 inline bool PortraitStoreScreen(std::string_view screen) {
@@ -411,18 +435,53 @@ inline bool PortraitResultsBreakdown(std::string_view screen) {
   return screen == "results_breakdown_screen";
 }
 
+inline bool PortraitResultsBreakdownVisible(std::string_view screen) {
+  return PortraitResultsBreakdown(screen) ||
+      (screen.starts_with("trans_") && screen.ends_with("_results_breakdown_screen"));
+}
+
+inline constexpr std::array<std::string_view, 6> kPortraitResultsScreens{
+    "results_breakdown_screen", "song_results_screen", "career_results_screen",
+    "results_unlock_screen", "leaderboard_results_screen", "apology_results_screen"};
+
+inline bool PortraitResultsScreen(std::string_view screen) {
+  return std::ranges::find(kPortraitResultsScreens, screen) != kPortraitResultsScreens.end();
+}
+
+inline bool PortraitResultsTransition(std::string_view screen) {
+  if (!screen.starts_with("trans_")) return false;
+  screen.remove_prefix(6);
+  for (const auto name : kPortraitResultsScreens) {
+    if (screen.size() <= name.size()) continue;
+    if ((screen.starts_with(name) && screen[name.size()] == '_') ||
+        (screen.ends_with(name) && screen[screen.size() - name.size() - 1] == '_')) return true;
+  }
+  return false;
+}
+
+inline constexpr std::array kResultsInstruments{
+    std::pair{"D", "drums"}, std::pair{"B", "bass"}, std::pair{"G", "guitar"},
+    std::pair{"K", "key"}, std::pair{"V", "vocals"}};
+
 struct PortraitResultsLayout {
   float width;
   static constexpr float top = 226, bottom = -219;
-  static constexpr float title_z = 180, score_z = 119, stars_z = 71;
+  static constexpr float title_z = 180, score_z = 123, stars_z = 77;
   static constexpr float rail_top = 43, rail_bottom = -172;
   static constexpr float powerup_icon_z = -94, powerup_name_z = -132, powerup_score_z = -153;
   static constexpr float footer_z = -199, footer_height = 36, footer_gap = 6;
+  static constexpr float accuracy_title_z = 15, accuracy_value_x = 16;
+  static constexpr float accuracy_icon_x = -23, accuracy_icon_scale = 1.24f;
 
   float PowerupX(size_t index) const { return (float(index) - 1) * width / 3; }
   float PowerupScale() const { return std::min(.72f, (width / 3 - 8) / 75); }
-  float StarsScale() const { return std::min(.88f, (width - 8) / 280); }
+  float StarsScale() const { return std::min(.80f, (width - 8) / 280); }
   float RowZ(size_t index) const { return 24 - 26 * float(index); }
+  float AccuracyZ(size_t index) const { return -16 - 29 * float(index); }
+  float RailWidth() const { return width - 5; }
+  PortraitCalibrationAction Indicator(size_t index) const {
+    return {index ? 15.f : -15.f, -163, 22, 3};
+  }
   PortraitCalibrationAction Footer(size_t index, size_t count) const {
     const float cell = (width - footer_gap * float(count - 1)) / float(count);
     return {(float(index) - float(count - 1) / 2) * (cell + footer_gap),
@@ -447,7 +506,10 @@ inline std::string_view PortraitLibraryPanelScreen(std::string_view panel, bool 
 // prompts. Other menus keep their existing fitted presentation.
 inline bool PortraitSplashScreen(std::string_view screen, std::string_view panel,
                                 std::string_view scene = {}) {
-  return PortraitStoreScreen(screen) || PortraitLibraryTransition(screen) || PortraitResultsBreakdown(screen) ||
+  // Score submission has a centered spinner. Keep the compact target while
+  // switching to the interface profile and animating in the breakdown.
+  return PortraitStoreScreen(screen) || PortraitLibraryTransition(screen) ||
+         screen == "submit_results_screen" || PortraitResultsBreakdownVisible(screen) ||
          (screen == "splash_screen" && panel == "splash_panel") ||
          (screen == "autosave_warning_screen" && panel == "autosave_warning_panel") ||
          (screen == "server_connect_screen" && panel == "server_connect_panel") ||
@@ -460,6 +522,7 @@ inline bool PortraitSplashScreen(std::string_view screen, std::string_view panel
          (screen == "song_select_screen" && panel == "song_select_panel") ||
          (screen == "inbox_screen" && panel == "inbox_panel") ||
          (screen == "recommendation_screen" && panel == "recommendation_panel") ||
+         (screen == "career_leaderboard_screen" && panel == "career_leaderboard_panel") ||
          (screen == "powerup_select_screen" && panel == "powerup_select_panel") ||
          PortraitSettingsScene(scene) ||
          PortraitControlsScene(scene) ||

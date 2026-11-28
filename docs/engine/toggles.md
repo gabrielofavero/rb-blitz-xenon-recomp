@@ -46,6 +46,14 @@ the guest refresh or limit. These counts do not measure physical display
 scanout. See the [framerate expansion plan](../plans/todo/2026-10-25-framerate-expansion-plan.md)
 and [framerate_probe.cpp](../../src/diag/framerate_probe.cpp).
 
+`blitz.diagnostics.probe_frame_timing` (default **false**, restart-scoped)
+records completed guest draw and swap calls with elapsed draw time, route and
+song attempt. A 4 MiB rolling buffer holds about nine minutes at 60 draws and 60
+swaps per second. The diagnostic writes `Diagnostics/guest-frame-timing.csv`
+under the user data root at title stop and when iOS enters the background.
+Guest timestamps share a clock with the SDK compile trace. Display delivery
+and GPU execution time require a device trace.
+
 `audio_stream_catchup` (Audio, default **true on macOS**, **false elsewhere**,
 restart-scoped) uses bounded original guest polls, paired 128 KiB compressed reads
 and missed half-ring refill handling to prevent audio DMA replay after long

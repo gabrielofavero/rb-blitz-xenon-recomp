@@ -214,6 +214,17 @@ int main() {
         "guest reassignment replaces saved text even at the same address");
   Check(prompt.Update(original, true) == "TOUCH TO BEGIN", "scene reload captures the new label");
   Check(prompt.Update("TOUCH TO BEGIN", false) == original, "scene reload restores its own original");
+  rb_blitz::input::StartPromptText portrait_loading;
+  constexpr std::string_view splash = "PRESS <alt1>A</alt1> TO START";
+  Check(portrait_loading.Update(original, true, splash) == TouchStartPrompt(splash),
+        "portrait song loading shares the title's touch wording");
+  Check(portrait_loading.Update("TOUCH TO START", true) == "TOUCH TO START",
+        "portrait touch text remains stable after lookup");
+  Check(portrait_loading.Update("TOUCH TO START", false) == original,
+        "portrait loading restores its physical prompt");
+  constexpr std::string_view french_title = "APPUIE SUR <alt1>A</alt1> POUR DÉMARRER";
+  Check(portrait_loading.Update("APPUIE SUR <alt1>A</alt1> POUR CONTINUER", true, french_title) ==
+            TouchStartPrompt(french_title), "portrait loading follows the localized title prompt");
   using rb_blitz::input::TouchCalibrationInstruction;
   for (const auto& [physical, touch] : std::array<std::pair<std::string_view, std::string_view>, 7>{{
       {"Hear a drum hit, press the <alt1>A</alt1> button.", "Hear a drum hit, tap the screen."},

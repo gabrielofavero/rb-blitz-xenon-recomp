@@ -35,6 +35,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <atomic>
 #include <mutex>
@@ -52,6 +53,7 @@
 #include "settings/graphics_boot.h"
 #include "settings/hot_apply.h"
 #include "settings/migration.h"
+#include "settings/mobile_render_scale_policy.h"
 #include "settings/model.h"
 #include "settings/paths.h"
 #include "settings/service.h"
@@ -60,7 +62,7 @@
 
 namespace rb_blitz::settings::boot {
 
-enum class MenuRefreshSurface : uint8_t { kRows, kHeaders };
+enum class MenuRefreshSurface : uint8_t { kRows, kHeaders, kPause };
 
 // The licence masks the target translation writes. The same values the app's own default uses
 // (`license_mask = 1` means "this console owns the title"), and 0 is the emulated console that owns
@@ -113,7 +115,11 @@ class SettingsBoot {
   void SetResolutionFailureProbe(std::function<bool()> probe) { resolution_failure_probe_ = std::move(probe); }
   void SetResolutionFailureHandler(std::function<void()> handler) { resolution_failure_handler_ = std::move(handler); }
   void NoteGraphicsStartupFailure();
-  bool BeginResolutionProfileFrame(SettingId id, const Value& value);
+  bool BeginResolutionProfileFrame(SettingId id, const Value& value, DisplayMode source_pixels,
+                                   const GuestScreenPlan& frame);
+  bool MobileRenderScaleAutomatic() const {
+    return mobile_render_scale_mode_ != MobileRenderScaleMode::kManual;
+  }
   void MenuFrame();
   // Restore the player's shader compilation preference after the native
   // startup and content discovery have reached the usable menu.
@@ -188,6 +194,8 @@ class SettingsBoot {
   static void SetCurrent(SettingsBoot* boot);
 
  private:
+  bool MobileRenderScaleHighRisk(SettingId id, const Value& candidate) const;
+  Value BootResolutionProfile(SettingId id) const;
   // Applies one row's cvars at the config rank. `defer_unregistered` keeps the rows whose cvar does
   // not exist yet (the GPU plugin's) for AfterLoadXexImage, which is where the plugin has loaded.
   void ApplyRow(SettingId id, bool defer_unregistered);
@@ -228,6 +236,9 @@ class SettingsBoot {
   RenderPathLimits render_limits_;
   GuestScreenPlan screen_plan_;
   int profile_draw_scale_ = 0;
+  MobileRenderScaleMode mobile_render_scale_mode_ = MobileRenderScaleMode::kManual;
+  std::map<SettingId, Value> mobile_automatic_profiles_;
+  GraphicsValues mobile_automatic_recovery_request_;
   bool probe_render_active_ = false;
   GraphicsBootState graphics_boot_;
   bool graphics_recovered_ = false;
@@ -236,7 +247,7 @@ class SettingsBoot {
   std::function<void()> resolution_failure_handler_;
   bool resolution_allocation_failed_ = false;
   SettingId resolution_active_context_ = SettingId::kUnknown;
-  std::string resolution_active_fingerprint_;
+  std::array<int32_t, 5> resolution_active_frame_{};
   std::function<bool()> presented_probe_;
   unsigned menu_frames_ = 0;
   std::atomic<bool> menu_presented_{false};

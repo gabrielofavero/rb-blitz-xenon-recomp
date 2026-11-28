@@ -4,6 +4,10 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [mobile adaptive render scale plan](2026-11-27-mobile-adaptive-render-scale-plan.md)
+tracks iOS Render Scale modes, the native Manual confirmation and the device evidence
+required before automatic tiers can change during a session.
+
 The [ReXGlue v0.11.0 migration](../finished/2026-11-17-rexglue-v0.11-migration-plan.md) started
 on 2026-11-17. Production now pins SDK commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745` with the reviewed 65-patch stack and

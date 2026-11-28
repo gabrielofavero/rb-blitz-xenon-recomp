@@ -33,21 +33,22 @@ same tree in main-menu and in-song contexts.
 
 | Page | Entries in display order |
 | --- | --- |
-| Game | Startup; Achievements & Unlocks; Gameplay (Ultimate); Menus & Prompts; Extra Features; Restore Settings |
+| Game | Startup; Achievements & Unlocks; Gameplay; Menus & Prompts; RhythmVerse; Restore Settings |
 | Startup | Game Version; Fast Boot (Off / On); DLC Loading Threads; Song Load Timeout |
 | Game Version | Rock Band Blitz; Rock Band Blitz Ultimate (when installed); Rock Band Blitz Demo |
 | Achievements & Unlocks | Unlock All (Ultimate); Unlock Online Achievements (Ultimate); Show Achievements (On / Off); Main Menu Shortcut |
-| Gameplay (Ultimate) | Camera Angle; Game Speed; HUD; Tracks & Gems; Scenery |
+| Gameplay | Camera Angle (Ultimate); Game Speed (Ultimate); HUD; Tracks & Gems; Scenery (Ultimate) |
 | HUD | All HUD Elements; Score Goals; Song Progress; Player Feedback |
 | Score Goals | Gold Star Progress; Personal Best |
 | Song Progress | Song Progress Bar; Timer |
 | Player Feedback | Note Streak; Input Viewer |
-| Tracks & Gems | Precision Mode; Stop Track Wiggles; Gems |
+| Tracks & Gems | Note Precision; Stop Track Wiggles and Gems (Ultimate) |
+| Note Precision | Loose (150 ms); Default (115 ms); Precise (70 ms). Changes apply after restart. |
 | Scenery | Disable Plots; Force Plot; Force Skybox |
-| Menus & Prompts | Main Menu; Library Display; Settings Labels; Skip Offline Prompts |
-| Main Menu | Refresh Songs; Download Content; Leaderboards; Exit Game; Unlock Full Game |
+| Menus & Prompts | Main Menu; Pause Menu; Library Display; Settings Labels; Skip Offline Prompts |
+| Main Menu | Refresh Songs; Download Content; Leaderboards; Achievements; Exit Game; Unlock Full Game |
+| Pause Menu | Achievements; Quick Restart; Exit Game |
 | Library Display | Messages; Recommendations; Coins & Blitz Cred |
-| Extra Features | RhythmVerse; Background Music |
 | RhythmVerse | Store Access; Main Menu Shortcut; Filters |
 | Filters | Guitar; Bass; Drums; Vocals; Keys |
 | Background Music | Music Source (Default / Library); Music Player; Menu Music Navigation; Play Current Song |
@@ -67,9 +68,10 @@ same tree in main-menu and in-song contexts.
 | Each individual binding | Add Key; Replace; Reset |
 | Touch (mobile) | Pause Button; Lane Swipe (Inverted / Normal); Motion Deploy (Tilt / Shake / None) |
 | Audio / Video | Audio; Video |
-| Audio | Active Track Boost; Sound Effects Volume; Bass Boost |
+| Audio | Active Track Boost; Sound Effects Volume; Bass Boost; Background Music |
 | Video | Display; Graphics |
 | Display | Resolution (desktop) / Render Scale (mobile); Window Mode; Orientation; V-Sync; Overscan |
+| Render Scale (mobile) | Mode; Interface; Gameplay; apply or recommended-tier status when needed |
 | Graphics | Anti-Aliasing; Texture Filtering; Depth of Field (Ultimate); Renderer (Windows with multiple backends) |
 | Anti-Aliasing | None; Native (2x); FXAA; FXAA Extreme, subject to backend capabilities |
 | How to Play | Basic Tutorial; Advanced Tutorial |
@@ -88,8 +90,10 @@ Settings captions use compact wording for portrait screens, with a 48-character
 budget including deferred-apply notes. Font measurement still controls wrapping
 and ellipsis within the reserved caption strip at each text size.
 
-On iOS, Window Mode, Aspect Ratio, Render Scale, V-Sync, Overscan, and Renderer
-remain hidden/fixed by device policy. Orientation stays available. Linux/macOS
+On iOS, Window Mode, Aspect Ratio, V-Sync, Overscan and Renderer remain
+hidden/fixed by device policy. Render Scale and Orientation stay available.
+Render Scale uses native confirmation before switching to Manual or increasing
+a Manual tier. Linux/macOS
 use Vulkan and hide Renderer. Empty authored groups are pruned. Edition rules
 still mark Download Content unavailable in Demo and Unlock Full Game unavailable
 in full. Live game/UI navigation of this reorganization is unverified.
@@ -262,6 +266,11 @@ the visible effect and reversal are unverified.
 Shortcut and library-tab preferences use Visible/Hidden. Background Music uses Default/Library;
 Store Access uses Enabled/Disabled. Hiding the RhythmVerse shortcut does not disable the store.
 Controls, gameplay, graphics quality, and their deeper pages retain their previous organization.
+
+**Pause Menu** controls Achievements and Exit Game independently of the main menu.
+Exit Game defaults to Hidden on mobile. Quick Restart defaults to On and appears below
+Achievements. It reloads the current song with the same power-ups and starts as soon as
+loading finishes. Changes take effect when the pause list is rebuilt.
 
 Startup defaults to Normal: show startup logos, the splash screen, and "Press A to Start". Fast
 skips the native startup playlist (including Harmonix and Ultimate Mods logos),

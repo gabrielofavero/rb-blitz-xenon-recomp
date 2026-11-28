@@ -63,6 +63,7 @@ enum class SettingId : uint16_t {
   kForce16By9 = 33,
   kInterfaceOrientation = 34,
   kGameplayOrientation = 35,
+  kMobileRenderScaleMode = 36,
   // Interface
   kLetterbox = 40,
   kHideOfflinePrompts = 41,
@@ -80,7 +81,7 @@ enum class SettingId : uint16_t {
   kBackgroundMusicNavigation = 53,  // menu-music navigator; restart-built surface
   kMusicPlayer = 54,  // independent main-menu music-player visibility
   // Gameplay (Ultimate provider)
-  kPrecisionMode = 60,
+  kPrecisionMode = 60,  // legacy Ultimate preference
   kDisableRandomWiggles = 61,
   kCameraAngle = 62,
   kGameSpeed = 63,
@@ -112,7 +113,16 @@ enum class SettingId : uint16_t {
   kHideExitGame = 95,
   kTouchMotionDeploy = 96,
   kShowRunComparison = 97,
+  kNotePrecision = 98,
+  kHidePauseAchievements = 99,
+  kHidePauseExitGame = 100,
+  kQuickRestart = 101,
 };
+
+constexpr bool IsPauseMenuSetting(SettingId id) {
+  return id == SettingId::kHidePauseAchievements || id == SettingId::kHidePauseExitGame ||
+         id == SettingId::kQuickRestart;
+}
 
 enum class ValueKind : uint8_t { kNone = 0, kBool, kInt, kEnum, kString, kList, kResolution };
 
@@ -265,6 +275,7 @@ struct CapabilitySnapshot {
   // Populated only by a measured performance profile for this device/backend.
   // Display size or CPU count alone is never performance evidence.
   DisplayMode verified_sustainable_resolution;
+  bool mobile_quality_available = false;
   std::vector<int32_t> supported_render_scales = {1, 2, 3};
   int32_t recommended_render_scale = 1;
   rb_blitz::profile::LaunchTarget active_target = rb_blitz::profile::LaunchTarget::kCommon;

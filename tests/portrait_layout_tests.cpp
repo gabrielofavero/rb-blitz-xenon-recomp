@@ -7,6 +7,7 @@
 #include "input/native_menu.h"
 #include "input/portrait_panel.h"
 #include "settings/resolution_profiles.h"
+#include "settings/portrait_render_target.h"
 #include "settings/window_policy.h"
 
 #include <array>
@@ -30,7 +31,8 @@ bool rb_blitz::ui::portrait_dialog::SuppressDirectory(uint32_t directory) {
   return suppress_dialog && directory == kPanel - 156;
 }
 
-std::optional<rb_blitz::ui::PortraitFit> rb_blitz::input::PortraitPanelDrawFit(uint8_t*, uint32_t drawable) {
+std::optional<rb_blitz::ui::PortraitFit> rb_blitz::input::PortraitPanelDrawFit(
+    PPCContext&, uint8_t*, uint32_t drawable) {
   if (!eligible || drawable != kPanel) return {};
   return rb_blitz::ui::FitPortraitViewport(aspect, rb_blitz::ui::CurrentPortraitViewport());
 }
@@ -76,7 +78,7 @@ int main() {
   CHECK_EQ(snapshot.directory, 0u);
   CHECK_FALSE(snapshot.active);
   CHECK_TRUE(snapshot.screen == "game_screen");
-  BeginCase("portrait pause fits all eight native actions inside its panel");
+  BeginCase("portrait pause fits all nine native actions inside its panel");
   CHECK_TRUE(PortraitSplashScreen("game_screen", "pause_panel"));
   CHECK_FALSE(PortraitSplashScreen("game_screen", "game_panel"));
   for (const float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {
@@ -92,15 +94,38 @@ int main() {
   BeginCase("portrait score breakdown fits the ratings, scoring rows, powerups and footer");
   CHECK_TRUE(PortraitSplashScreen("results_breakdown_screen", "results_breakdown_panel"));
   CHECK_FALSE(PortraitSplashScreen("song_results_screen", "song_results_panel"));
+  CHECK_TRUE(PortraitResultsTransition("trans_submit_results_screen_results_breakdown_screen"));
+  CHECK_TRUE(PortraitResultsTransition("trans_results_breakdown_screen_song_select_screen"));
+  CHECK_FALSE(PortraitResultsTransition("trans_results_breakdown_screening_song_select_screen"));
+  BeginCase("score submission and the native results entrance retain a compact interface target");
+  for (const auto screen : {"submit_results_screen", "trans_submit_results_screen_results_breakdown_screen",
+                            "results_breakdown_screen"}) {
+    const bool authored = PortraitSplashScreen(screen, "");
+    const auto plan = rb_blitz::settings::ProfileGuestFrame({4322, 1988}, 3);
+    for (const bool gameplay_portrait : {false, true}) {
+      const bool compact = rb_blitz::settings::CompactPortraitContext(
+          false, false, true, gameplay_portrait, authored);
+      const auto results = rb_blitz::settings::CompactPortraitRenderTarget(plan, compact);
+      CHECK_EQ(results.guest_size.width, 305);
+      CHECK_EQ(results.guest_size.height, 663);
+      CHECK_FALSE(rb_blitz::settings::CompactPortraitContext(false, false, false, gameplay_portrait, authored));
+    }
+  }
+  BeginCase("portrait score breakdown elements fit inside the safe area");
   for (const float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {
     const auto layout = PortraitResults(aspect);
     CHECK_TRUE(layout.width < PortraitSplash(aspect).width);
+    CHECK_TRUE(layout.score_z - 17 > layout.stars_z + 22 * layout.StarsScale());
     CHECK_TRUE(layout.stars_z - 22 * layout.StarsScale() > layout.rail_top);
     CHECK_TRUE(layout.RowZ(0) + 8 < layout.rail_top);
     CHECK_TRUE(layout.RowZ(3) - 8 > layout.powerup_icon_z + 37.5f * layout.PowerupScale());
     CHECK_TRUE(layout.powerup_icon_z - 37.5f * layout.PowerupScale() > layout.powerup_name_z + 9);
     CHECK_TRUE(layout.PowerupX(2) + 37.5f * layout.PowerupScale() < layout.width / 2);
-    CHECK_TRUE(layout.powerup_score_z - 8 > layout.rail_bottom);
+    const auto indicator = layout.Indicator(0);
+    CHECK_TRUE(layout.powerup_score_z - 8 > indicator.z + indicator.height / 2);
+    CHECK_TRUE(indicator.z - indicator.height / 2 > layout.rail_bottom);
+    CHECK_TRUE(layout.accuracy_title_z + 8 < layout.rail_top);
+    CHECK_TRUE(layout.AccuracyZ(kResultsInstruments.size() - 1) - 12 > indicator.z);
     const auto continue_only = layout.Footer(0, 1);
     const auto left = layout.Footer(0, 2), right = layout.Footer(1, 2);
     Close(continue_only.x, 0);
@@ -146,6 +171,15 @@ int main() {
     Close(PortraitMessages(aspect).tabs_z, rail_center);
     Close(PortraitRecommendations(aspect).tabs_z, rail_center);
   }
+  BeginCase("portrait RhythmVerse title and artist leave room above the cover frame");
+  const auto offer = PortraitStoreOffer(201.f / 437);
+  const auto offer_labels = PortraitStoreOfferLabels(offer);
+  const auto& title = offer_labels[0];
+  const auto& artist = offer_labels[1];
+  CHECK_TRUE(title.name == "song.lbl" && artist.name == "drm.lbl");
+  CHECK_TRUE(title.top - title.height >= artist.top + 4);
+  // The frame reaches 2.7 units above the artwork.
+  CHECK_TRUE(artist.top - artist.height >= offer.art_top + 2.7f + 6);
   BeginCase("portrait powerups separate the complete song card, three choices and footer");
   CHECK_TRUE(PortraitSplashScreen("powerup_select_screen", "powerup_select_panel"));
   for (float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {

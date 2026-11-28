@@ -43,6 +43,7 @@
 #include "graphics/preparation_loading.h"
 #include "loading/crash_recovery.h"
 #if defined(RB_BLITZ_IOS)
+#include "diag/shader_trace.h"
 #include "platform/ios_runtime.h"
 #endif
 
@@ -623,25 +624,32 @@ void PersistProviderRows() {
 // the row's declared `value_kind` as the arbiter, so a wrong-kind value is refused rather than
 // coerced. It is the same function the store's own set path uses.
 
-void PublishTrialMenuVisibility(const std::map<::rb_blitz::settings::SettingId, ModelValue>& changed) {
+void PublishMenuVisibility(const std::map<::rb_blitz::settings::SettingId, ModelValue>& changed) {
   using ::rb_blitz::settings::SettingId;
   bool menu_changed = false;
+  bool pause_changed = false;
   for (const auto& [id, value] : changed) {
     (void)value;
+    pause_changed |= ::rb_blitz::settings::IsPauseMenuSetting(id);
     if (id == SettingId::kHiddenMainMenu || id == SettingId::kHideMainMenu ||
         id == SettingId::kRefreshMusicLibrary || id == SettingId::kPlayCurrentSong ||
         id == SettingId::kHideDownloadContent || id == SettingId::kHideExitGame ||
         id == SettingId::kShowMessages ||
         id == SettingId::kShowRecommendations) {
       menu_changed = true;
-      break;
     }
   }
-  if (!menu_changed) return;
+  if (!menu_changed && !pause_changed) return;
   const auto* boot = ::rb_blitz::settings::boot::SettingsBoot::Current();
   if (!boot || !boot->service()) return;
   const auto* service = boot->service();
   auto visibility = ::rb_blitz::menu_filter::SnapshotRuntimeVisibility();
+  if (pause_changed) ::rb_blitz::menu_filter::ReadPauseMenuVisibility(visibility, *service);
+  visibility.revision = service->revision();
+  if (!menu_changed) {
+    ::rb_blitz::menu_filter::PublishRuntimeVisibility(std::move(visibility));
+    return;
+  }
   visibility.exit_game = !service->EffectiveValue(SettingId::kHideExitGame).boolean;
   visibility.refresh_songs = service->EffectiveValue(SettingId::kRefreshMusicLibrary).boolean;
   visibility.play_current_song = service->EffectiveValue(SettingId::kPlayCurrentSong).boolean &&
@@ -660,7 +668,6 @@ void PublishTrialMenuVisibility(const std::map<::rb_blitz::settings::SettingId, 
       ::rb_blitz::menu_options::kDefaultRows);
   request.refresh_row_enabled = visibility.refresh_songs;
   visibility.hidden_rows = ::rb_blitz::settings::menu_compat::DecideHiddenRows(request).hidden;
-  visibility.revision = service->revision();
   const bool leaderboard_hidden = std::find(visibility.hidden_rows.begin(),
       visibility.hidden_rows.end(), "splash_leaderboard") != visibility.hidden_rows.end();
   REXLOG_INFO("settings_bridge: menu visibility rev={} selected={} hidden={} leaderboard_hidden={}",
@@ -702,15 +709,29 @@ void ApplyHotRows(bool force_restart) {
     return;
   }
 
-  if (!force_restart) PublishTrialMenuVisibility(changed);
+  if (!force_restart) PublishMenuVisibility(changed);
 
   auto* boot = ::rb_blitz::settings::boot::SettingsBoot::Current();
   ::rb_blitz::settings::HotApplyPlan plan = boot && boot->service()
       ? ::rb_blitz::settings::PlanHotApply(changed, boot->service()->descriptors())
       : ::rb_blitz::settings::PlanHotApply(changed, {});
-  if (!::rb_blitz::menu_filter::RuntimeMenuRefreshReady()) {
-    for (const auto& [id, value] : plan.deferred_menu) plan.pending_restart.push_back(id);
-    plan.deferred_menu.clear();
+  if (boot && boot->MobileRenderScaleAutomatic()) {
+    using ::rb_blitz::settings::SettingId;
+    // Manual requests can be edited while a switch to Manual awaits reopen.
+    // Keep them out of the running automatic profiles.
+    for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
+      if (plan.live.erase(id)) plan.pending_restart.push_back(id);
+  }
+  for (auto it = plan.deferred_menu.begin(); it != plan.deferred_menu.end();) {
+    const bool ready = ::rb_blitz::settings::IsPauseMenuSetting(it->first)
+        ? ::rb_blitz::menu_filter::RuntimePauseMenuRefreshReady()
+        : ::rb_blitz::menu_filter::RuntimeMenuRefreshReady();
+    if (ready) {
+      ++it;
+    } else {
+      plan.pending_restart.push_back(it->first);
+      it = plan.deferred_menu.erase(it);
+    }
   }
   const bool song_entry_ready = ultimate_runtime::CanRunSongEntry(
       ::rb_blitz::ultimate::Provider(), ultimate_runtime::SongEntryRouteReady(),
@@ -1169,6 +1190,11 @@ bool TakeWrite(PPCContext& ctx, uint8_t* base) {
 #if defined(RB_BLITZ_IOS)
   if (path == "rbbz-ios/game/enter" || path == "rbbz-ios/game/exit") {
     ::rb_blitz::platform::SetIOSInSong(path == "rbbz-ios/game/enter");
+    WriteResultCell(base, ctx.r3.u32, 0);
+    return true;
+  }
+  if (path == "rbbz-ios/game/won" || path == "rbbz-ios/game/lost") {
+    ::rb_blitz::diag::shader_trace::ObserveFrameSongOutcome(path == "rbbz-ios/game/won");
     WriteResultCell(base, ctx.r3.u32, 0);
     return true;
   }

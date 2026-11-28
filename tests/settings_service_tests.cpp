@@ -166,6 +166,40 @@ void TestStartupRoundTrip() {
   }
 }
 
+void TestNotePrecisionRoundTrip() {
+  BeginCase("Note Precision falls back to Ultimate's old value and persists native choices");
+  Scratch scratch;
+  const auto paths = Paths(scratch);
+  Service service(paths);
+  service.Boot(nullptr, {}, nullptr);
+  service.SetCapabilities(CapabilitySnapshot{});
+  constexpr auto id = SettingId::kNotePrecision;
+  CHECK_TRUE(service.EffectiveValue(id).text == "default");
+  CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kVisible);
+  service.SetProviderValues({{SettingId::kPrecisionMode, BoolV(false)}});
+  CHECK_TRUE(service.EffectiveValue(id).text == "default");
+  service.SetProviderValues({{SettingId::kPrecisionMode, BoolV(true)}});
+  CHECK_TRUE(service.EffectiveValue(id).text == "precise");
+  CHECK_FALSE(service.store().document().values.contains(id));
+  const auto txn = service.BeginEdit(service.revision());
+  CHECK_FALSE(service.Set(txn, id, EnumV("wide"), service.capability_revision()).ok);
+  CHECK_TRUE(service.Set(txn, id, EnumV("loose"), service.capability_revision()).ok);
+  const auto saved = service.Commit(txn);
+  CHECK_TRUE(saved.status == CommitStatus::kSaved && saved.restart_required);
+  CHECK_FALSE(saved.provider_written);
+
+  Service reloaded(paths);
+  reloaded.Boot(nullptr, {}, nullptr);
+  CHECK_TRUE(reloaded.EffectiveValue(id).text == "loose");
+  reloaded.SetProviderValues({{SettingId::kPrecisionMode, BoolV(true)}});
+  CHECK_TRUE(reloaded.EffectiveValue(id).text == "loose");
+  const auto restore = reloaded.BeginEdit(reloaded.revision());
+  CHECK_TRUE(reloaded.StageRestore(restore, Service::RestoreProfile::kRecommended).ok);
+  CHECK_TRUE(reloaded.Commit(restore).status == CommitStatus::kSaved);
+  CHECK_TRUE(reloaded.EffectiveValue(id).text == "default");
+  CHECK_TRUE(LoadSettingsDocument(paths.settings_file).document.values.at(id).text == "default");
+}
+
 void TestRefreshSongsDefaultAndOverride() {
   BeginCase("Refresh Songs: fresh profile defaults off and an explicit on choice survives reload");
   Scratch scratch;
@@ -342,7 +376,7 @@ void TestMotionDeployRoundTrip() {
 }
 
 void TestMobileDefaultsAndLaneSwipe() {
-  BeginCase("mobile hides Exit Game by default and persists both lane swipe modes");
+  BeginCase("mobile hides Exit Game in both menus by default and persists both lane swipe modes");
   Scratch scratch;
   const auto paths = Paths(scratch);
   for (const auto platform : {schema::HostPlatform::kIOS, schema::HostPlatform::kAndroid}) {
@@ -350,6 +384,9 @@ void TestMobileDefaultsAndLaneSwipe() {
     Service service(paths, release);
     service.Boot(nullptr, {}, nullptr);
     CHECK_TRUE(service.EffectiveValue(SettingId::kHideExitGame).boolean);
+    CHECK_TRUE(service.EffectiveValue(SettingId::kHidePauseExitGame).boolean);
+    CHECK_FALSE(service.EffectiveValue(SettingId::kHidePauseAchievements).boolean);
+    CHECK_TRUE(service.EffectiveValue(SettingId::kQuickRestart).boolean);
     CHECK_FALSE(service.EffectiveValue(SettingId::kShowRunComparison).boolean);
     constexpr auto id = SettingId::kTouchLaneSwipe;
     const auto* row = service.DescriptorFor(id);
@@ -373,9 +410,22 @@ void TestMobileDefaultsAndLaneSwipe() {
     CHECK_TRUE(service.Set(edit, SettingId::kHideExitGame, BoolV(false),
                            service.capability_revision()).ok);
     CHECK_TRUE(service.Commit(edit).restart_required);
+    const auto pause_edit = service.BeginEdit(service.revision());
+    CHECK_TRUE(service.Set(pause_edit, SettingId::kHidePauseExitGame, BoolV(false),
+                           service.capability_revision()).ok);
+    CHECK_TRUE(service.Set(pause_edit, SettingId::kHidePauseAchievements, BoolV(true),
+                           service.capability_revision()).ok);
+    CHECK_TRUE(service.Set(pause_edit, SettingId::kQuickRestart, BoolV(false),
+                           service.capability_revision()).ok);
+    const auto saved_pause = service.Commit(pause_edit);
+    CHECK_TRUE(saved_pause.status == CommitStatus::kSaved);
+    CHECK_FALSE(saved_pause.restart_required);
     Service reloaded(paths, release);
     reloaded.Boot(nullptr, {}, nullptr);
     CHECK_FALSE(reloaded.EffectiveValue(SettingId::kHideExitGame).boolean);
+    CHECK_FALSE(reloaded.EffectiveValue(SettingId::kHidePauseExitGame).boolean);
+    CHECK_TRUE(reloaded.EffectiveValue(SettingId::kHidePauseAchievements).boolean);
+    CHECK_FALSE(reloaded.EffectiveValue(SettingId::kQuickRestart).boolean);
     // Clear the file before checking the other platform's first-run default.
     std::error_code error;
     fs::remove(paths.settings_file, error);
@@ -385,6 +435,8 @@ void TestMobileDefaultsAndLaneSwipe() {
     Service desktop(paths, schema::SettingsForRelease(platform, "test"));
     desktop.Boot(nullptr, {}, nullptr);
     CHECK_FALSE(desktop.EffectiveValue(SettingId::kHideExitGame).boolean);
+    CHECK_FALSE(desktop.EffectiveValue(SettingId::kHidePauseExitGame).boolean);
+    CHECK_TRUE(desktop.EffectiveValue(SettingId::kQuickRestart).boolean);
     CHECK_TRUE(desktop.DescriptorFor(SettingId::kTouchLaneSwipe)->availability == Availability::kHidden);
     CHECK_TRUE(desktop.DescriptorFor(SettingId::kHideExitGame)->availability == Availability::kVisible);
   }
@@ -1879,9 +1931,71 @@ void TestResolutionProfileAspectBootPolicy() {
   }
 }
 
+void TestMobileRenderScaleModeMigration() {
+  BeginCase("mobile wheel preferences migrate to Manual and survive switching modes");
+  Scratch scratch;
+  const auto paths = Paths(scratch);
+  WriteFile(paths.settings_file,
+            "schema_version = 1\n[graphics]\ninterface_render_scale = 1988\n"
+            "gameplay_render_scale = 1565\ninterface_orientation = \"portrait\"\n"
+            "gameplay_orientation = \"landscape\"\n");
+  auto caps = Capabilities();
+  caps.primary_display_size = {2622, 1206};
+  caps.mobile_quality_available = true;
+  const auto release = schema::SettingsForRelease(schema::HostPlatform::kIOS, "test");
+  {
+    Service service(paths, release);
+    CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+    service.SetCapabilities(caps);
+    CHECK_TRUE(service.RequestedValue(SettingId::kMobileRenderScaleMode).text == "manual");
+    CHECK_TRUE(service.store().document().origins.at(SettingId::kMobileRenderScaleMode) ==
+               Origin::kManual);
+    for (const char* mode : {"quality", "performance", "manual", "performance"}) {
+      const auto txn = service.BeginEdit(service.revision());
+      CHECK_TRUE(service.Set(txn, SettingId::kMobileRenderScaleMode, EnumV(mode),
+                             service.capability_revision()).ok);
+      const auto result = service.Commit(txn);
+      CHECK_TRUE(result.status == CommitStatus::kSaved);
+      CHECK_TRUE(result.restart_required);
+      CHECK_TRUE(service.RequestedValue(SettingId::kMobileRenderScaleMode).text == mode);
+      CHECK_EQ(service.RequestedValue(SettingId::kInterfaceRenderScale).integer, 1988);
+      CHECK_EQ(service.RequestedValue(SettingId::kGameplayRenderScale).integer, 1565);
+    }
+  }
+  {
+    Service service(paths, release);
+    CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+    service.SetCapabilities(caps);
+    CHECK_TRUE(service.RequestedValue(SettingId::kMobileRenderScaleMode).text == "performance");
+    CHECK_EQ(service.RequestedValue(SettingId::kInterfaceRenderScale).integer, 1988);
+    CHECK_EQ(service.RequestedValue(SettingId::kGameplayRenderScale).integer, 1565);
+    CHECK_EQ(service.DescriptorFor(SettingId::kInterfaceRenderScale)->compiled_default.integer, 720);
+    CHECK_EQ(service.DescriptorFor(SettingId::kGameplayRenderScale)->compiled_default.integer, 720);
+    const auto edit = service.BeginEdit(service.revision());
+    CHECK_TRUE(service.Set(edit, SettingId::kMobileRenderScaleMode, EnumV("quality"),
+                           service.capability_revision()).ok);
+    CHECK_TRUE(service.Commit(edit).status == CommitStatus::kSaved);
+    caps.mobile_quality_available = false;
+    service.SetCapabilities(caps);
+    CHECK_TRUE(service.RequestedValue(SettingId::kMobileRenderScaleMode).text == "quality");
+    CHECK_TRUE(service.EffectiveValue(SettingId::kMobileRenderScaleMode).text == "performance");
+    const auto unsupported_edit = service.BeginEdit(service.revision());
+    CHECK_FALSE(service.Set(unsupported_edit, SettingId::kMobileRenderScaleMode, EnumV("quality"),
+                            service.capability_revision()).ok);
+    CHECK_EQ(service.RequestedValue(SettingId::kInterfaceRenderScale).integer, 1988);
+    CHECK_EQ(service.RequestedValue(SettingId::kGameplayRenderScale).integer, 1565);
+  }
+  const auto desktop = schema::BuildDescriptors(caps, schema::SettingsForRelease(
+      schema::HostPlatform::kMacOS, "test"));
+  for (const auto& descriptor : desktop)
+    if (descriptor.id == SettingId::kMobileRenderScaleMode)
+      CHECK_TRUE(descriptor.availability == Availability::kHidden);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  TestMobileRenderScaleModeMigration();
   TestVanillaResolutionProfilesAfterRestart();
   TestResolutionProfileAspectBootPolicy();
   TestOrientationProfiles();
@@ -1890,6 +2004,7 @@ int main(int argc, char** argv) {
   TestControllerSchemeRoundTrip();
   TestCommitRevalidatesCurrentCatalogAndOverride();
   TestStartupRoundTrip();
+  TestNotePrecisionRoundTrip();
   TestRefreshSongsDefaultAndOverride();
   TestLoadGuardRoundTrip();
   TestSettingsLabelSizeRoundTrip();

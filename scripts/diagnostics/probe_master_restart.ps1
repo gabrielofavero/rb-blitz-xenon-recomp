@@ -359,16 +359,15 @@ function Stop-Boot($Proc) {
     Refresh-LogText
 }
 
-# Current hierarchy: Game -> Extra Features -> RhythmVerse -> Filters.
-# The Ultimate-only Gameplay row is omitted from the retail Game page.
+# Game -> RhythmVerse -> Filters in both versions.
 $HelpOptionsRow = 3
 $HelpGeneralRow = 0
-$GeneralDlcRow = if ($UltimateMode -eq '0') { 3 } else { 4 }
+$RhythmVerseMenuRow = 4
 $RhythmVerseRow = 0
 $FilterRow = 2
 
 function Open-RhythmVerse([string]$Tag) {
-    if (-not (ClickRow 0 $Tag) -or
+    if (-not (ClickRow $RhythmVerseMenuRow $Tag) -or
         -not (Wait-ForScreenName 'settings_rhythmverse_screen' 15 $Tag)) {
         Add-Step "$Tag`: RhythmVerse opens" $false (Get-Screen)
         return $false
@@ -394,13 +393,8 @@ function Invoke-SessionLeg {
         Add-Step 'session: General opens' $false (Get-Screen)
         return
     }
-    if (-not (ClickRow $GeneralDlcRow 'dlc') -or
-        -not (Wait-ForScreenName 'settings_dlc_screen' 15 'dlc page')) {
-        Add-Step 'session: Downloadable Content opens' $false (Get-Screen)
-        return
-    }
     if (-not (Open-RhythmVerse 'rhythmverse-page')) { return }
-    $before = Wait-ForScreen 'dlc-before.png' 'RHYTHMVERSE' $ScreenTimeoutSec 'dlc page'
+    $before = Wait-ForScreen 'rhythmverse-before.png' 'RHYTHMVERSE' $ScreenTimeoutSec 'RhythmVerse page'
     Assert-Label $before @('STORE ACCESS', 'ENABLED') 'session: the master reads On before anything is touched'
 
     if (-not (ClickRow $FilterRow 'filter') -or
@@ -412,10 +406,10 @@ function Invoke-SessionLeg {
     Assert-Label $filterBefore @('GUITAR') 'session: the filter page draws Guitar'
     ClickRow 0 'guitar' | Out-Null
     $filterAfter = Get-ScreenText 'filter-after.png'
-    Assert-Label $filterAfter @('GUITAR', 'OFF') 'session: Guitar flipped Off on the page'
+    Assert-Label $filterAfter @('GUITAR', 'OPTIONAL') 'session: Guitar changed to Optional'
 
-    # Filter -> RhythmVerse -> Extra Features -> Game -> root -> leave. A leaf change must not ask for a restart.
-    Drive @('key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:3')
+    # Filters -> RhythmVerse -> Game -> Help & Options -> main menu.
+    Drive @('key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:3')
     $leftAfterLeaf = Wait-ForScreenName 'splash_screen' 25 'leave after a leaf'
     Add-Step 'session: leaving after a filter leaf returns to the main menu' $leftAfterLeaf (Get-Screen)
         Add-Step 'session: a filter leaf asks for no restart' ((Get-LogMatches 'settings_restart_screen') -eq 0) "$((Get-LogMatches 'settings_restart_screen')) restart prompt line(s)"
@@ -430,10 +424,6 @@ function Invoke-SessionLeg {
     if (-not (Wait-ForScreenName 'settings_general_screen' 15 'general-2')) {
         Add-Step 'session: General opens again' $false (Get-Screen); return
     }
-    ClickRow $GeneralDlcRow 'dlc-2' | Out-Null
-    if (-not (Wait-ForScreenName 'settings_dlc_screen' 15 'dlc page 2')) {
-        Add-Step 'session: Downloadable Content opens again' $false (Get-Screen); return
-    }
     if (-not (Open-RhythmVerse 'rhythmverse-page-2')) { return }
     $fetchesBefore = Get-LogMatches 'store_catalogue: fetching'
     ClickRow $RhythmVerseRow 'rhythmverse' | Out-Null
@@ -445,10 +435,10 @@ function Invoke-SessionLeg {
         Add-Step 'session: the linked change returns to RhythmVerse' $false (Get-Screen)
         return
     }
-    $dlcAfter = Get-ScreenText 'dlc-after.png'
-    Assert-Label $dlcAfter @('STORE ACCESS', 'DISABLED') 'session: the master flipped Off on the page'
+    $after = Get-ScreenText 'rhythmverse-after.png'
+    Assert-Label $after @('STORE ACCESS', 'DISABLED') 'session: the master flipped Off on the page'
 
-    Drive @('key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:2')
+    Drive @('key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:2')
     $prompt = Wait-ForScreenName 'settings_restart_screen' 25 'restart prompt'
     Add-Step 'session: leaving after a master change draws the restart prompt' $prompt (Get-Screen)
     # The prompt is logged once per entry as `native_mouse: screen=settings_restart_screen Ã¢â‚¬Â¦
@@ -502,12 +492,9 @@ function Invoke-NextBootLeg {
         } else {
             ClickRow $HelpGeneralRow 'general' | Out-Null
             Wait-ForScreenName 'settings_general_screen' 15 'general' | Out-Null
-            ClickRow $GeneralDlcRow 'dlc' | Out-Null
-            if ((Wait-ForScreenName 'settings_dlc_screen' 15 'dlc page') -and (Open-RhythmVerse 'rhythmverse-next-boot')) {
-                $page = Wait-ForScreen 'dlc-off.png' 'RHYTHMVERSE' $ScreenTimeoutSec 'dlc page'
+            if (Open-RhythmVerse 'rhythmverse-next-boot') {
+                $page = Wait-ForScreen 'rhythmverse-off.png' 'RHYTHMVERSE' $ScreenTimeoutSec 'RhythmVerse page'
                 Assert-Label $page @('STORE ACCESS', 'DISABLED') 'next boot: the master reads the committed Off'
-            } else {
-                Add-Step 'next boot: Downloadable Content opens' $false (Get-Screen)
             }
         }
     } finally {

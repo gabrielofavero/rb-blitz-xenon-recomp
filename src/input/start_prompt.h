@@ -46,10 +46,11 @@ struct StartPromptText {
   std::string original;
   std::string touch_text;
 
-  std::string Update(std::string_view actual, bool touch) {
+  std::string Update(std::string_view actual, bool touch, std::string_view touch_source = {}) {
     if (touch_text != actual) {
       original = actual;
-      touch_text = TouchStartPrompt(original);
+      touch_text = TouchStartPrompt(touch_source);
+      if (touch_text == touch_source) touch_text = TouchStartPrompt(original);
     }
     return touch ? touch_text : original;
   }

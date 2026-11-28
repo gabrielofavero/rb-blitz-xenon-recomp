@@ -43,6 +43,8 @@
 #include <string_view>
 #include <vector>
 
+namespace rb_blitz::settings { class Service; }
+
 namespace rb_blitz::menu_filter {
 
 // Logs what the filter will do, once, after the toggles are final: which edits
@@ -77,11 +79,16 @@ struct RuntimeVisibility {
   bool rhythmverse = false;
   bool messages = true;
   bool recommendations = false;
+  bool pause_achievements = true;
+  bool pause_exit_game = true;
+  bool quick_restart = true;
 };
+void ReadPauseMenuVisibility(RuntimeVisibility& visibility, const settings::Service& service);
 void PublishRuntimeVisibility(RuntimeVisibility visibility);
 RuntimeVisibility SnapshotRuntimeVisibility();
-void SetRuntimeMenuRefreshReady(bool ready);
+void SetRuntimeMenuRefreshReady(bool ready, bool pause_ready);
 bool RuntimeMenuRefreshReady();
+bool RuntimePauseMenuRefreshReady();
 bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer);
 
 }  // namespace rb_blitz::menu_filter

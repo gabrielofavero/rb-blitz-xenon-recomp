@@ -45,6 +45,7 @@ int main() {
   std::array<uint8_t, 512> memory{};
   rex::memory::store_and_swap<uint32_t>(memory.data() + 0x80 + 72, 3);
   const auto before = memory;
+  const auto initial_generation = rb_blitz::loading::SongLoadGeneration();
   using Hook = void (*)(PPCContext&, uint8_t*);
   const Hook hooks[] = {sub_822C3428, sub_822C3878, sub_822C38F8, sub_822C3F48};
   for (bool trace_on : {false, true}) {
@@ -68,5 +69,6 @@ int main() {
     }
     CHECK_MEM_EQ(memory.data(), before.data(), before.size());
   }
+  CHECK_EQ(rb_blitz::loading::SongLoadGeneration(), initial_generation + 2);
   return Finish();
 }

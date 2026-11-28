@@ -9,23 +9,27 @@
 namespace rb_blitz::input {
 
 struct GlyphEdgeVertex {
-  float x, u;
+  float position, texture;
 };
 
+enum class GlyphScrollAxis { kHorizontal, kVertical };
+
 // RndText emits each quad in top-left, bottom-left, bottom-right, top-right
-// order. Clip its horizontal edges and interpolate the atlas coordinate along
-// each edge so the cut glyph keeps its original proportions.
+// order. Interpolate the atlas coordinate along each clipped edge.
 inline std::array<GlyphEdgeVertex, 4> ClipMenuGlyph(
-    const std::array<GlyphEdgeVertex, 4>& glyph, float shift, float left, float right) {
+    const std::array<GlyphEdgeVertex, 4>& glyph, float shift, float low, float high,
+    GlyphScrollAxis axis = GlyphScrollAxis::kHorizontal) {
   auto clipped = glyph;
+  const std::size_t opposite = axis == GlyphScrollAxis::kVertical ? 1 : 3;
   for (std::size_t corner = 0; corner < glyph.size(); ++corner) {
     const auto& from = glyph[corner];
-    const auto& to = glyph[3 - corner];
-    const float x = from.x + shift;
-    clipped[corner].x = std::clamp(x, left, right);
-    if (x != clipped[corner].x && from.x != to.x) {
-      const float t = std::clamp((clipped[corner].x - x) / (to.x - from.x), 0.f, 1.f);
-      clipped[corner].u = std::lerp(from.u, to.u, t);
+    const auto& to = glyph[corner ^ opposite];
+    const float position = from.position + shift;
+    clipped[corner].position = std::clamp(position, low, high);
+    if (position != clipped[corner].position && from.position != to.position) {
+      const float t = std::clamp((clipped[corner].position - position) /
+                                 (to.position - from.position), 0.f, 1.f);
+      clipped[corner].texture = std::lerp(from.texture, to.texture, t);
     }
   }
   return clipped;

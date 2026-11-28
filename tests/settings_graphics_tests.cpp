@@ -1289,6 +1289,23 @@ void TestResolutionProfileCrashRecovery() {
       CHECK_TRUE(journal.Closed(&error));
     }
   }
+  BeginCase("automatic render refusal is isolated from the same Manual tiers");
+  const auto automatic_file = base / "automatic.toml";
+  auto automatic = requested;
+  automatic[SettingId::kMobileRenderScaleMode] = EnumV("quality");
+  {
+    ResolutionProfileState journal;
+    CHECK_TRUE(journal.Open(automatic_file, &error));
+    CHECK_FALSE(journal.Recover(automatic, &error));
+    CHECK_TRUE(journal.Begin(automatic, gameplay, "3403x1565/240x522@3", &error));
+    CHECK_TRUE(journal.Rejected(&error));
+  }
+  {
+    ResolutionProfileState journal;
+    CHECK_TRUE(journal.Open(automatic_file, &error));
+    CHECK_TRUE(journal.Recover(automatic, &error));
+    CHECK_FALSE(journal.Recover(requested, &error));
+  }
   CHECK_FALSE(fs::exists(file));
   fs::remove_all(base, code);
 }

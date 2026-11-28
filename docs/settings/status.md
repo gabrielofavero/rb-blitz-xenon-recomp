@@ -30,6 +30,16 @@ Signed-device high-resolution boot, visuals, touch and memory/performance remain
 unverified. Build/package and platform details are in the
 [delivery record](../plans/finished/2026-11-26-interface-render-memory.md).
 
+## Mobile Render Scale modes (2026-11-28)
+
+[tree] iOS assesses memory limits, thermal state and measured Metal transfer
+throughput when picking Performance and Quality tiers. It offers Quality
+when its Gameplay tier exceeds Performance. A native confirmation precedes
+Manual edits or restoration when the current memory assessment flags a risk.
+Existing wheels migrate to Manual and the presets show their running tiers.
+See the [adaptive scale plan](../plans/in-progress/2026-11-27-mobile-adaptive-render-scale-plan.md)
+for the iPhone 16 Pro capture, comparison points and pending rollout gates.
+
 ## Native render scale and recovery (2026-11-26)
 
 [tree] Render Scale uses Audio-style Interface/Gameplay buttons and one native

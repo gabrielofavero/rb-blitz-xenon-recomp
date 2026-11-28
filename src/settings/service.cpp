@@ -179,6 +179,17 @@ DocumentStatus Service::Boot(const Profile* legacy, const PathEntry& existing_pa
       *migration = result;
     }
   }
+  // A profile with saved wheels predates the selector. Keep both requests and
+  // make their ownership explicit so a later first-run policy cannot replace it.
+  if (schema::IsMobile(release_) && load_status_ == DocumentStatus::kOk &&
+      !store_.document().values.contains(SettingId::kMobileRenderScaleMode) &&
+      (store_.document().values.contains(SettingId::kInterfaceRenderScale) ||
+       store_.document().values.contains(SettingId::kGameplayRenderScale))) {
+    Value mode;
+    mode.kind = ValueKind::kEnum;
+    mode.text = "manual";
+    store_.MarkChanged(SettingId::kMobileRenderScaleMode, mode, Origin::kManual);
+  }
   const auto force = store_.document().values.find(SettingId::kForce16By9);
   force_16_by_9_at_boot_ = !schema::IsMobile(release_) &&
       force != store_.document().values.end() && force->second.kind == ValueKind::kBool &&
@@ -361,6 +372,14 @@ Value Service::RequestedValue(SettingId id) const {
       return it->second;
     }
   }
+  if (id == SettingId::kNotePrecision) {
+    const Value* legacy = CommittedProviderValue(SettingId::kPrecisionMode);
+    if (legacy && legacy->boolean) {
+      Value value = descriptor->compiled_default;
+      value.text = "precise";
+      return value;
+    }
+  }
   return descriptor->compiled_default;
 }
 
@@ -380,7 +399,8 @@ Source Service::SourceFor(SettingId id, bool provider_row) const {
     return origin != store_.document().origins.end() && origin->second == Origin::kAutomatic
                ? Source::kRecommendedFirstRun : Source::kSettingsFile;
   }
-  if (provider_row) {
+  if (provider_row ||
+      (id == SettingId::kNotePrecision && provider_values_.contains(SettingId::kPrecisionMode))) {
     return Source::kProvider;
   }
   if (const auto origin = store_.document().origins.find(id);
@@ -409,6 +429,15 @@ Value Service::ReconcileEffective(const Descriptor& descriptor, const Value& req
     if (corrected) *corrected = !ValueEquals(it->second, requested);
     if (correction_reason_key) *correction_reason_key = boot_correction_reasons_.at(descriptor.id);
     return it->second;
+  }
+  if (descriptor.id == SettingId::kMobileRenderScaleMode && requested.text == "quality" &&
+      std::none_of(descriptor.choices.begin(), descriptor.choices.end(),
+                   [](const Choice& choice) { return choice.token == "quality"; })) {
+    Value fallback = requested;
+    fallback.text = "performance";
+    if (corrected) *corrected = true;
+    if (correction_reason_key) *correction_reason_key = "settings.graphics.quality_for_device";
+    return fallback;
   }
   const Reconciler* reconciler = reconciler_ != nullptr ? reconciler_ : &default_reconciler_;
   Value compatible = requested;
@@ -586,6 +615,13 @@ ValidationResult Service::StageRestore(uint64_t txn, RestoreProfile profile) {
   for (const Descriptor& descriptor : descriptors_) {
     if (descriptor.widget == WidgetKind::kAction || external_.contains(descriptor.id)) continue;
     if (!IsProviderFileRow(descriptor.id)) {
+      if (descriptor.id == SettingId::kNotePrecision) {
+        // Persist Default when restoring a different value so a legacy Ultimate
+        // preference cannot take over again on a later boot.
+        if (!ValueEquals(RequestedValue(descriptor.id), descriptor.compiled_default))
+          defaults.emplace(descriptor.id, descriptor.compiled_default);
+        continue;
+      }
       if (descriptor.id == SettingId::kTarget && provider_ &&
           provider_->Readiness() == ProviderReadiness::kCompatible) {
         // A new installed profile selects Ultimate (the launcher's first-run target).
@@ -664,6 +700,7 @@ ValidationResult Service::StageRestore(uint64_t txn, RestoreProfile profile) {
         {SettingId::kHiddenMainMenu, hidden},
         {SettingId::kHideDownloadContent, boolean(false)},
         {SettingId::kHideExitGame, boolean(false)},
+        {SettingId::kQuickRestart, boolean(false)},
         {SettingId::kShowRunComparison, boolean(true)},
         {SettingId::kRhythmVerse, boolean(false)},
         {SettingId::kMusicPlayer, boolean(false)},

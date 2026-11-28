@@ -362,9 +362,9 @@ else()
         src/messages/messages_update_runtime.cpp)
     if(RBBLITZ_IOS)
         list(APPEND RBBLITZ_SOURCES src/store/store_apple.mm src/platform/ios_runtime.mm
-            src/platform/ios_display.mm)
+            src/platform/ios_display.mm src/platform/ios_render_budget.mm)
         set_source_files_properties(src/store/store_apple.mm src/platform/ios_runtime.mm
-            src/platform/ios_display.mm
+            src/platform/ios_display.mm src/platform/ios_render_budget.mm
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     else()
         list(APPEND RBBLITZ_SOURCES src/store/store_curl.cpp)
@@ -1762,6 +1762,9 @@ if(BUILD_TESTING)
     )
     target_include_directories(rb_blitz_settings_service_tests PRIVATE src)
     add_test(NAME settings_service COMMAND rb_blitz_settings_service_tests)
+    add_executable(rb_blitz_mobile_render_scale_policy_tests tests/mobile_render_scale_policy_tests.cpp)
+    target_include_directories(rb_blitz_mobile_render_scale_policy_tests PRIVATE src tests)
+    add_test(NAME mobile_render_scale_policy COMMAND rb_blitz_mobile_render_scale_policy_tests)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game/ultimate/gen/patch_xbox.hdr")
         add_test(NAME settings_restore_payload
                  COMMAND rb_blitz_settings_service_tests

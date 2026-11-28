@@ -916,7 +916,28 @@ void TestDisplayPreviewPersistsOnlyOnKeep() {
   CHECK_TRUE(h.service.EffectiveValue(SettingId::kDisplay).text == requested);
 }
 
+void TestRenderScaleRiskQuery() {
+  BeginCase("render risk asks about the typed candidate without staging a preference");
+  Harness h(schema::SettingsForRelease(schema::HostPlatform::kIOS, "test"));
+  unsigned queries = 0;
+  h.sink.SetRenderScaleRiskQuery([&](SettingId id, const Value& value) {
+    ++queries;
+    if (id == SettingId::kMobileRenderScaleMode) return value.text == "manual";
+    return id == SettingId::kGameplayRenderScale && value.integer == 1354;
+  });
+  const auto gameplay = h.service.RequestedValue(SettingId::kGameplayRenderScale);
+  CHECK_TRUE(h.Holds("render_scale.risk.graphics.gameplay_render_scale", WireValue::Int(1354)));
+  CHECK_FALSE(h.Holds("render_scale.risk.graphics.gameplay_render_scale", WireValue::Int(720)));
+  CHECK_TRUE(h.Holds("render_scale.risk.graphics.mobile_render_scale_mode", WireValue::Text("manual")));
+  CHECK_FALSE(h.Holds("render_scale.risk.graphics.gameplay_render_scale", WireValue::Bool(true)));
+  CHECK_FALSE(h.Holds("render_scale.risk.graphics.unknown", WireValue::Int(1354)));
+  CHECK_EQ(queries, 3u);
+  CHECK_TRUE(ValueEquals(h.service.RequestedValue(SettingId::kGameplayRenderScale), gameplay));
+  CHECK_FALSE(fs::exists(h.paths.settings_file));
+}
+
 int main() {
+  TestRenderScaleRiskQuery();
   TestRestoreDefaultsConfirmationAction();
   TestNamedRestoreProfiles();
   TestRestoreDefaultsRetryAfterConflict();

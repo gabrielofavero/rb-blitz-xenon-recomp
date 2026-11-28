@@ -56,6 +56,12 @@ std::string_view SettingIdToken(SettingId id) {
       return "touch_lane_swipe";
     case SettingId::kHideExitGame:
       return "hide_exit_game";
+    case SettingId::kHidePauseAchievements:
+      return "hide_pause_achievements";
+    case SettingId::kHidePauseExitGame:
+      return "hide_pause_exit_game";
+    case SettingId::kQuickRestart:
+      return "quick_restart";
     case SettingId::kShowRunComparison:
       return "show_run_comparison";
     case SettingId::kTouchButtons:
@@ -98,6 +104,8 @@ std::string_view SettingIdToken(SettingId id) {
       return "interface_render_scale";
     case SettingId::kGameplayRenderScale:
       return "gameplay_render_scale";
+    case SettingId::kMobileRenderScaleMode:
+      return "mobile_render_scale_mode";
     case SettingId::kForce16By9:
       return "force_16_by_9";
     case SettingId::kAspectRatio:
@@ -170,6 +178,8 @@ std::string_view SettingIdToken(SettingId id) {
       return "rhythmverse_keys";
     case SettingId::kPrecisionMode:
       return "precision_mode";
+    case SettingId::kNotePrecision:
+      return "note_precision";
     case SettingId::kDisableRandomWiggles:
       return "disable_random_wiggles";
     case SettingId::kCameraAngle:

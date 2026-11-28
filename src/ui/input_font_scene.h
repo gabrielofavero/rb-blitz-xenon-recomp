@@ -9,6 +9,20 @@
 #include <vector>
 
 namespace rb_blitz::ui::input_font {
+
+inline constexpr char kResultsSharedRecord[] = "ui/results_hub/gen/results_shared.milo_xbox";
+inline constexpr char kResultsBreakdownRecord[] = "ui/results_hub/gen/results_breakdown.milo_xbox";
+inline constexpr char kCareerResultsRecord[] = "ui/results_hub/gen/career_results.milo_xbox";
+inline constexpr char kCareerStatRecord[] = "ui/results_hub/gen/career_stat.milo_xbox";
+
+bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
+                                  const std::vector<uint8_t>& buttons, float aspect,
+                                  std::vector<uint8_t>* scene, std::string* error);
+bool PreparePortraitResultsBreakdown(const std::vector<uint8_t>& source,
+                                     const std::vector<uint8_t>& career,
+                                     const std::vector<uint8_t>& stats,
+                                     const std::vector<uint8_t>& buttons, float aspect,
+                                     std::vector<uint8_t>* scene, std::string* error);
 // Bind detached panel content to the directory fitted by the viewport draw hook.
 bool PreparePortraitCanvas(const std::vector<uint8_t>& source,
                            std::vector<uint8_t>* scene, std::string* error);
@@ -57,12 +71,9 @@ bool PreparePortraitStartupLogo(const std::vector<uint8_t>& source,
 bool PreparePortraitAutosave(const std::vector<uint8_t>& source, float aspect,
                             std::vector<uint8_t>* scene, std::string* error);
 inline constexpr char kAutosaveRecord[] = "ui/startup/gen/autosave_warning.milo_xbox";
-// Fit native confirmation/error content to portrait; preserve its shade and input.
+// Fit the shared confirmation scene with full-width buttons and independent text wrapping.
 bool PreparePortraitPrompt(const std::vector<uint8_t>& source, float aspect,
                            std::vector<uint8_t>* scene, std::string* error);
-// Settings confirmations use full-width native buttons independently of message sizing.
-bool PreparePortraitSettingsPrompt(const std::vector<uint8_t>& source, float aspect,
-                                   std::vector<uint8_t>* scene, std::string* error);
 bool PreparePortraitPromptList(const std::vector<uint8_t>& source,
                                const std::vector<uint8_t>& button_source,
                                std::vector<uint8_t>* scene, std::string* error);
@@ -152,6 +163,11 @@ bool PreparePortraitRecommendationLeaderboard(const std::vector<uint8_t>& source
 inline constexpr char kRecommendationsRecord[] = "ui/recommendations/gen/recommendations.milo_xbox";
 inline constexpr char kPortraitRecommendationListRecord[] = "ui/resource/lists/gen/portrait_recommendations.milo_xbox";
 inline constexpr char kPortraitRecommendationLeaderboardRecord[] = "ui/resource/lists/gen/portrait_rec_leaders.milo_xbox";
+inline constexpr char kCareerLeaderboardRecord[] = "ui/song_leaderboard/gen/career_leaderboard.milo_xbox";
+bool PreparePortraitCareerLeaderboard(const std::vector<uint8_t>& source,
+                                     const std::vector<uint8_t>& button_source,
+                                     const std::vector<uint8_t>& background_source, float aspect,
+                                     std::vector<uint8_t>* scene, std::string* error);
 bool PreparePortraitPowerups(const std::vector<uint8_t>& source,
                             const std::vector<uint8_t>& button_source, float aspect,
                             std::vector<uint8_t>* scene, std::string* error);

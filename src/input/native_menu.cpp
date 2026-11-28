@@ -77,6 +77,9 @@ REX_EXTERN(sub_824BA9F8);       // UILabel::LabelStyle
 REX_EXTERN(sub_824BAF98);       // UILabel::Update (text rectangle and style layout)
 REX_EXTERN(sub_824BC7D0);       // UILabel::SetText
 REX_EXTERN(__imp__sub_824BC7D0);
+REX_EXTERN(sub_8245C878);       // Symbol(out_slot, chars)
+REX_EXTERN(sub_82462FA0);       // Localize(Symbol, found, Locale*)
+REX_EXTERN(sub_824DC0B0);       // UISlider::SetCurrent
 REX_EXTERN(__imp__sub_824DC1E8); // UISlider::DrawShowing
 REX_EXTERN(__imp__sub_8229FD60); // RndText: cumulative UTF-16 advances during normal layout
 REX_EXTERN(sub_8220DB30);       // RndMesh::Sync
@@ -176,6 +179,30 @@ struct ReadingTarget {
   TouchListScroll scroll;
 };
 ReadingTarget reading_target;
+struct AudioSliderTarget {
+  uint32_t frame = 0;
+  MenuBounds bounds;
+  int intervals = -1;
+};
+AudioSliderTarget audio_slider_target;
+SliderTouchDrag audio_slider_touch;
+struct ResultsFooterHit { MenuBounds bounds; uint16_t button; };
+struct ResultsTouchTarget {
+  uint32_t frame = 0;
+  std::optional<MenuBounds> center;
+  std::array<std::optional<MenuBounds>, 2> indicators;
+  std::array<std::optional<ResultsFooterHit>, 2> footer;
+};
+struct ResultsTouchPress {
+  MenuPoint start;
+  float x, y;
+  bool moved = false;
+};
+ResultsTouchTarget results_target;
+std::optional<ResultsTouchPress> results_press;
+bool results_touch_active = false;
+bool results_accuracy = false;
+thread_local bool results_accuracy_visible = false;
 constexpr float kReadingLineStep = 18;
 thread_local uint32_t touch_draw_list = 0;
 thread_local float touch_draw_position = 0;
@@ -187,6 +214,10 @@ void ResetTouchScroll() {
   touch_scroll.Reset();
   touch_captured = false;
   reading_target = {};
+  audio_slider_target = {};
+  audio_slider_touch.Reset();
+  results_target = {};
+  results_press.reset();
 }
 struct PowerupInfoTarget {
   uint32_t screen = 0, focus = 0, frame = 0;
@@ -357,7 +388,10 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   }
   std::lock_guard lock(mutex);
   if (changed_context) ResetTouchScroll();
-  if (screen != current_screen) ++screen_generation;
+  if (screen != current_screen) {
+    ++screen_generation;
+    results_accuracy = false;
+  }
   current_screen = screen; current_focus = focus; menu_available = allowed;
   current_panel = panel;
   current_panel_dir = panel ? U32(base, panel + 52) : 0;
@@ -368,6 +402,8 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   ui::portrait_dialog::Observe(screen, panel, loaded_panel_dir,
       allowed && panel_name == "error_popup_panel");
   current_input_scope = input_scope;
+  results_touch_active = !input_scope && settings::InterfacePortraitEnabled() &&
+      ui::PortraitResultsBreakdown(name);
   dialog_scope = scope;
   observed_menu_frame = frame_number;
   if (current_screen_name != name) current_screen_name = name;
@@ -375,7 +411,8 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   gameplay_resolution_active = GameplayResolutionScreen(name, panel_name, focus_name);
   portrait_splash_active = ui::PortraitSplashScreen(name, panel_name, current_panel_scene) &&
       (!ui::PortraitStoreScreen(name) || ui::screen::CurrentMenuConfiguration().rhythmverse_row);
-  portrait_panel_state.Publish((ui::PortraitLibraryScreen(name) || ui::PortraitResultsBreakdown(name))
+  portrait_panel_state.Publish((ui::PortraitLibraryScreen(name) || ui::PortraitResultsBreakdown(name) ||
+                                name == "career_leaderboard_screen")
                                    ? loaded_panel_dir : current_panel_dir,
                                portrait_splash_active, name);
   current_panel_name = panel_name;
@@ -547,15 +584,59 @@ void CancelMenuTouch() {
   std::lock_guard lock(mutex);
   touch_scroll.Reset(); touch_captured = false;
   reading_target.scroll.Reset(); reading_target.captured = false;
+  audio_slider_target = {};
+  audio_slider_touch.Reset();
+  results_press.reset();
 }
 bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, double age_seconds) {
   std::lock_guard lock(mutex);
   const double now = TouchTime() - std::max(0.0, age_seconds);
   if (phase == MenuTouchPhase::kCancel || !queue.enabled()) {
-    const bool consumed = touch_captured || reading_target.captured;
+    const bool slider_captured = audio_slider_touch.Reset();
+    const bool consumed = touch_captured || reading_target.captured || slider_captured ||
+                          results_press.has_value();
     touch_scroll.Reset(); touch_captured = false;
     reading_target.scroll.Reset(); reading_target.captured = false;
+    results_press.reset();
     return consumed;
+  }
+  const bool slider_touch = phase == MenuTouchPhase::kDown
+      ? audio_slider_touch.Begin(point, audio_slider_target.bounds,
+          audio_slider_target.frame + 1 >= observed_menu_frame ? audio_slider_target.intervals : -1)
+      : audio_slider_touch.Update(point, phase == MenuTouchPhase::kUp);
+  if (slider_touch) {
+    menu_pointer = point;
+    return true;
+  }
+  if (results_touch_active) {
+    if (phase == MenuTouchPhase::kDown) results_press = ResultsTouchPress{point, x, y};
+    menu_pointer = point;
+    if (!results_press) return true;
+    const float dx = x - results_press->x, dy = y - results_press->y;
+    results_press->moved |= std::max(std::abs(dx), std::abs(dy)) > 12;
+    if (phase == MenuTouchPhase::kUp) {
+      const auto press = *results_press;
+      results_press.reset();
+      if (results_target.frame + 1 < observed_menu_frame) return true;
+      if (results_target.center && results_target.center->Contains(press.start) &&
+          std::abs(dx) >= 28 && std::abs(dx) >= 1.3f * std::abs(dy)) {
+        results_accuracy = dx < 0;
+      } else if (!press.moved) {
+        for (size_t i = 0; i < results_target.footer.size(); ++i) {
+          const auto& footer = results_target.footer[i];
+          if (footer && footer->bounds.Contains(press.start) && footer->bounds.Contains(point)) {
+            queue.Push(MouseAction::kAccept, point);
+            break;
+          }
+          const auto& indicator = results_target.indicators[i];
+          if (indicator && indicator->Contains(press.start) && indicator->Contains(point)) {
+            results_accuracy = i != 0;
+            break;
+          }
+        }
+      }
+    }
+    return true;
   }
   const bool reading_fresh = reading_target.screen == current_screen &&
       reading_target.focus == current_focus && reading_target.frame + 1 >= observed_menu_frame;
@@ -716,8 +797,10 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   bool idle = false, enabled = false;
   bool touching_view = false;
   std::optional<float> touch_position;
+  std::optional<int> audio_slider_step;
   {
     std::lock_guard lock(mutex);
+    results_accuracy_visible = results_accuracy;
     if (!queue.enabled() || !last_device::Current().using_touch ||
         reading_target.frame + 1 < frame_number) {
       reading_target.scroll.Reset(); reading_target.captured = false;
@@ -758,7 +841,12 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     event = queue.NextFrame(can_scroll);
     idle = !queue.Pending();
     enabled = queue.enabled();
+    if (enabled) audio_slider_step = audio_slider_touch.TakeStep();
+    else audio_slider_touch.Reset();
   }
+  // Update the native value before it handles Confirm (save) or Cancel (restore).
+  if (audio_slider_step)
+    rex::ppc::Call<void>(ctx, base, sub_824DC0B0, current_focus, *audio_slider_step);
   touch_draw_list = touch_position ? current_focus : 0;
   if (touch_position) {
     touch_draw_position = *touch_position;
@@ -803,6 +891,34 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     slider_button_click.reset();
   }
   if (!event) return;
+  const bool portrait_page = !current_input_scope && settings::InterfacePortraitEnabled();
+  if (portrait_page && ui::PortraitResultsTransition(current_screen_name)) return;
+  if (portrait_page && ui::PortraitResultsScreen(current_screen_name)) {
+    if (event->action != MouseAction::kAccept) return;
+    std::lock_guard lock(mutex);
+    if (ui::PortraitResultsBreakdown(current_screen_name)) {
+      if (results_target.frame + 1 != frame_number) return;
+      for (size_t i = 0; i < results_target.indicators.size(); ++i) {
+        const auto& indicator = results_target.indicators[i];
+        if (indicator && indicator->Contains(event->point)) {
+          results_accuracy_visible = results_accuracy = i != 0;
+          return;
+        }
+        const auto& footer = results_target.footer[i];
+        if (queue.enabled() && footer && footer->bounds.Contains(event->point)) {
+          queue.PulseButton(footer->button);
+          return;
+        }
+      }
+      return;
+    }
+    const auto button = HitMenuHint(event->point, hint_targets, current_screen, current_focus,
+                                    frame_number, current_input_scope);
+    // An empty click must never fall through to the mouse-to-Confirm mapping.
+    if (queue.enabled() && (button == MenuHintButton(1) || button == MenuHintButton(3)))
+      queue.PulseButton(button);
+    return;
+  }
   if (event->action == MouseAction::kUp || event->action == MouseAction::kDown) {
     std::lock_guard lock(mutex);
     if (reading_target.screen == current_screen && reading_target.focus == current_focus &&
@@ -860,8 +976,7 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
                   hint_targets.empty() ? 0 : hint_targets.back().frame, frame_number);
   }
   if (powerup_info) return;
-  // Sliders are UIComponents, with no UIListState to select or scroll. Route
-  // through their own directional handlers so their animation and value agree.
+  // Sliders are UIComponents, with no UIListState to select or scroll.
   const auto focus_name = ObjectName(base, ObjectBase(base, current_focus));
   const bool scale_page = current_panel_name == "settings_scale_panel" ||
                           current_panel_name == "settings_scale_pause_panel";
@@ -916,19 +1031,17 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     if (event->action == MouseAction::kUp) event->action = MouseAction::kRight;
     else if (event->action == MouseAction::kDown) event->action = MouseAction::kLeft;
     else if (event->action == MouseAction::kAccept) {
-      if (scale_page) return;
+      if (scale_page || last_device::Current().using_touch) return;
       // The guest's audio scene places the endpoints at these normalized
       // coordinates; MenuPointer accounts for window size, crop and overscan.
       const auto& slider = slider_geometries[focus_name == "sound_effects_slider.sld" ? 0 : 1];
       const auto bounds = slider.focus == current_focus && slider.screen == current_screen &&
           slider.frame + 1 == frame_number ? slider.bounds : MenuBounds{.284f, .86f, .716f, .97f};
-      const int step = SliderStepAt(event->point, bounds);
-      if (step < 0) return;
-      std::lock_guard lock(mutex);
-      // Clamp at the lower stop before advancing. Each pulse is acknowledged
-      // by the existing pad queue, including a release between equal directions.
-      for (int i = 0; i < 5; ++i) queue.Push(MouseAction::kLeft);
-      for (int i = 0; i < step; ++i) queue.Push(MouseAction::kRight);
+      const int count = int(U32(base, current_focus + 132));
+      if (count > 0) {
+        const int step = SliderStepAt(event->point, bounds, count - 1);
+        if (step >= 0) rex::ppc::Call<void>(ctx, base, sub_824DC0B0, current_focus, step);
+      }
       return;
     }
     if (event->action == MouseAction::kMove) return;
@@ -1116,41 +1229,50 @@ void RestoreMenuGlyphUpload(PPCContext& ctx, uint8_t* base, uint32_t label, bool
   menu_marquees.erase(found);
 }
 
-std::string_view PrepareMarqueeLabel(PPCContext& ctx, uint8_t* base, uint32_t label, float width) {
+std::string_view MarqueeLabelText(uint8_t* base, uint32_t label) {
   const auto address = U32(base, label + 80);
   if (!address) return {};
   const auto* chars = reinterpret_cast<const char*>(base + address);
   const std::string_view text(chars, strnlen(chars, 1024));
-  if (text.empty() || text.size() == 1024 || text.find_first_of("\r\n") != text.npos) return {};
+  return text.size() == 1024 ? std::string_view{} : text;
+}
+
+void UpdateMarqueeLabel(PPCContext& ctx, uint8_t* base, uint32_t label, bool keep_vertices) {
+  const bool previous = retain_marquee_vertices;
+  retain_marquee_vertices = keep_vertices;
+  rex::ScopeGuard restore([&] { retain_marquee_vertices = previous; });
+  GuestCall call(ctx, base);
+  rex::ppc::Call<void>(call.ctx, base, sub_824BAF98, label, uint32_t(0));
+}
+
+void RetainMarqueeGlyphs(PPCContext& ctx, uint8_t* base, uint32_t label) {
+  // RndText normally releases its CPU vertices after uploading them.
+  if (!VisitLabelGlyphQuads(label, [base](uint32_t at) { return U32(base, at); },
+                           [](uint32_t, uint32_t) { return true; }))
+    UpdateMarqueeLabel(ctx, base, label, true);
+}
+
+std::string_view PrepareMarqueeLabel(PPCContext& ctx, uint8_t* base, uint32_t label, float width) {
+  const auto text = MarqueeLabelText(base, label);
+  if (text.empty() || text.find_first_of("\r\n") != text.npos) return {};
   // The guest auto-fit width shrinks letters before the draw hook can measure
   // them. Clear that constraint on the live label and retain its height fit.
   if (U32(base, label + 84)) {
     Float(base, label + 84, 0);
     base[label + 178] = 1;
   }
-  const auto update = [&](bool keep_vertices) {
-    const bool previous = retain_marquee_vertices;
-    retain_marquee_vertices = keep_vertices;
-    rex::ScopeGuard restore([&] { retain_marquee_vertices = previous; });
-    GuestCall call(ctx, base);
-    rex::ppc::Call<void>(call.ctx, base, sub_824BAF98, label, uint32_t(0));
-  };
-  if (base[label + 178]) update(false);
-  if (F32(base, label + 152) > width &&
-      !VisitLabelGlyphQuads(label, [base](uint32_t at) { return U32(base, at); },
-                           [](uint32_t, uint32_t) { return true; })) {
-    // RndText normally releases its CPU vertices after the upload. Rebuild
-    // with a retained copy only for a label that needs to scroll.
-    update(true);
-  }
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, false);
+  if (F32(base, label + 152) > width) RetainMarqueeGlyphs(ctx, base, label);
   return text;
 }
 
 bool DrawMarqueeLabel(PPCContext& ctx, uint8_t* base, uint32_t label, std::string_view text,
-                      const std::array<float, 4>& ink, float center, float width,
-                      uint32_t surface, uint32_t row, void (*draw_label)(PPCContext&, uint8_t*)) {
-  const float text_width = ink[2] - ink[0];
-  if (text.empty() || !(width > 0 && text_width > width + .01f)) return false;
+                      const std::array<float, 4>& ink, float center, float extent,
+                      uint32_t surface, uint32_t row, void (*draw_label)(PPCContext&, uint8_t*),
+                      GlyphScrollAxis axis = GlyphScrollAxis::kHorizontal) {
+  const bool vertical = axis == GlyphScrollAxis::kVertical;
+  const float ink_extent = vertical ? ink[3] - ink[1] : ink[2] - ink[0];
+  if (text.empty() || !(extent > 0 && ink_extent > extent + .01f)) return false;
 
   if (menu_marquees.size() >= 128 && !menu_marquees.contains(label)) menu_marquees.clear();
   auto& state = menu_marquees[label];
@@ -1159,11 +1281,12 @@ bool DrawMarqueeLabel(PPCContext& ctx, uint8_t* base, uint32_t label, std::strin
     state = {{}, std::string(text), current_screen, surface, row, frame_number, state.clipped};
   }
   state.frame = frame_number;
-  const float scale = (ink[3] - ink[1]) / 16.f;
-  const float offset = state.marquee.Offset(text_width, width, scale, TouchTime());
-  const float left = center - width / 2, right = center + width / 2;
-  const float shift = left - ink[0] - offset;
-  constexpr uint32_t kVertexU = 64;
+  const float scale = vertical ? 1.f : (ink[3] - ink[1]) / 16.f;
+  const float offset = state.marquee.Offset(ink_extent, extent, scale, TouchTime());
+  const float low = center - extent / 2, high = center + extent / 2;
+  const float shift = vertical ? high - ink[3] + offset : low - ink[0] - offset;
+  const uint32_t position_offset = vertical ? 8 : 0;  // Z or X
+  const uint32_t texture_offset = vertical ? 68 : 64;  // V or U
   struct Edit {
     uint32_t mesh, vertices;
     std::array<GlyphEdgeVertex, 4> original, clipped;
@@ -1175,12 +1298,13 @@ bool DrawMarqueeLabel(PPCContext& ctx, uint8_t* base, uint32_t label, std::strin
         Edit edit{mesh, vertices, {}, {}};
         for (uint32_t corner = 0; corner < 4; ++corner) {
           const auto at = vertices + corner * kLabelVertexStride;
-          edit.original[corner] = {F32(base, at), F32(base, at + kVertexU)};
-          if (!std::isfinite(edit.original[corner].u)) return false;
+          edit.original[corner] = {F32(base, at + position_offset), F32(base, at + texture_offset)};
+          if (!std::isfinite(edit.original[corner].texture)) return false;
         }
-        if (edit.original[0].x == edit.original[3].x &&
-            edit.original[1].x == edit.original[2].x) return true;
-        edit.clipped = ClipMenuGlyph(edit.original, shift, left, right);
+        const unsigned opposite = vertical ? 1 : 3;
+        if (edit.original[0].position == edit.original[opposite].position &&
+            edit.original[2].position == edit.original[2 ^ opposite].position) return true;
+        edit.clipped = ClipMenuGlyph(edit.original, shift, low, high, axis);
         edits.push_back(edit);
         return true;
       });
@@ -1189,8 +1313,8 @@ bool DrawMarqueeLabel(PPCContext& ctx, uint8_t* base, uint32_t label, std::strin
   const auto write_quad = [&](uint32_t vertices, const auto& quad) {
     for (uint32_t corner = 0; corner < 4; ++corner) {
       const auto at = vertices + corner * kLabelVertexStride;
-      Float(base, at, quad[corner].x);
-      Float(base, at + kVertexU, quad[corner].u);
+      Float(base, at + position_offset, quad[corner].position);
+      Float(base, at + texture_offset, quad[corner].texture);
     }
   };
   // Restore the CPU geometry immediately. The graphics thread can consume
@@ -1208,6 +1332,31 @@ bool DrawMarqueeLabel(PPCContext& ctx, uint8_t* base, uint32_t label, std::strin
   state.clipped = true;
   draw_label(ctx, base);
   return true;
+}
+
+bool DrawConfirmationMessage(PPCContext& ctx, uint8_t* base, uint32_t label, std::string_view name) {
+  if (name != "pause.lbl") return false;
+  const auto header = ObjectBase(base, label);
+  const auto directory = header ? U32(base, header + 36) : 0;
+  if (!ui::ConfirmationPromptScene(ObjectName(base, ObjectBase(base, directory)))) return false;
+
+  // The scene centers its wrapped body above the actions in both orientations.
+  // Keep that center for fitting text and clip only the overflowing glyphs.
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, false);
+  constexpr float height = ui::kConfirmationPromptBodyHeight;
+  if (std::abs(F32(base, label + 156)) > height) {
+    const auto text = MarqueeLabelText(base, label);
+    if (!text.empty()) {
+      RetainMarqueeGlyphs(ctx, base, label);
+      const auto ink = InlineHelpGlyphBounds(label,
+          [base](uint32_t at) { return U32(base, at); },
+          [base](uint32_t at) { return F32(base, at); });
+      if (ink && DrawMarqueeLabel(ctx, base, label, text, *ink, 0, height, directory, 0,
+                                  __imp__sub_824BC668, GlyphScrollAxis::kVertical)) return true;
+    }
+  }
+  RestoreMenuGlyphUpload(ctx, base, label, true);
+  return false;
 }
 
 bool PortraitPowerupFooterRow(uint8_t* base) {
@@ -1229,7 +1378,8 @@ uint32_t SceneObject(PPCContext& ctx, uint8_t* base, uint32_t dir, const char* n
 
 bool PortraitMenuHintsAvailable(PPCContext& ctx, uint8_t* base, uint32_t owner) {
   if (!settings::InterfacePortraitEnabled()) return false;
-  if (drawing_results_panel == ResultsPanel::kShared) return owner != 0;
+  if (drawing_results_panel == ResultsPanel::kShared)
+    return ObjectName(base, ObjectBase(base, owner)) == "InlineHelp.ihp";
   if (!drawing_panel_screen.empty())
     UpdatePortraitPanelTranslation(ctx, base, owner + 4 + U32(base, U32(base, owner + 4) + 16));
   const auto header = ObjectBase(base, owner);
@@ -1266,6 +1416,12 @@ std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* b
   if (!settings::InterfacePortraitEnabled()) return entries;
   const auto header = ObjectBase(base, owner);
   const auto dir = header ? U32(base, header + 36) : 0;
+  if (drawing_results_panel == ResultsPanel::kShared && ObjectName(base, header) == "InlineHelp.ihp") {
+    std::vector<InlineHelpEntry> visible;
+    for (const auto action : {1u, 3u})
+      for (const auto& entry : entries) if (entry.action == action) visible.push_back(entry);
+    return visible;
+  }
   if (RecommendationFooter(ctx, base, dir)) return RecommendationFooterEntries(entries);
   if (PortraitStoreActive() && DrawScreenName() == "store_menu_screen" &&
       ObjectName(base, header) == "InlineHelp.ihp") {
@@ -1334,7 +1490,9 @@ void CaptureHintTarget(MenuBounds bounds, uint16_t button) {
 
 bool DrawPortraitFooterSurface(PPCContext& ctx, uint8_t* base, uint32_t dir,
                                const std::string& stem, size_t index, size_t count, bool reflow,
-                               bool visible = true) {
+                               bool visible = true,
+                               std::optional<ui::PortraitCalibrationAction> placement = {},
+                               std::optional<MenuBounds>* hit_bounds = nullptr, bool selected = false) {
   const auto portrait_draw_fit = hooks::PortraitDrawFit();
   bool hovered = false;
   for (bool border : {true, false}) {
@@ -1343,10 +1501,12 @@ bool DrawPortraitFooterSurface(PPCContext& ctx, uint8_t* base, uint32_t dir,
     if (!mesh) continue;
     const bool hub_arrow = !reflow && stem.starts_with("portrait_header_");
     const bool song_control = !reflow && (hub_arrow || stem == "portrait_sort" || stem == "portrait_search");
-    if (reflow || song_control) {
+    if (reflow || song_control || placement) {
       const auto aspect = ui::screen::CurrentMenuConfiguration().portrait_aspect;
       ui::PortraitCalibrationAction slot{};
-      if (song_control) {
+      if (placement) {
+        slot = *placement;
+      } else if (song_control) {
         const auto layout = ui::PortraitSongs(aspect);
         slot = hub_arrow ? ui::PortraitHubArrowTarget(layout, stem == "portrait_header_next") :
             ui::PortraitSongTool(aspect, stem == "portrait_search");
@@ -1370,6 +1530,9 @@ bool DrawPortraitFooterSurface(PPCContext& ctx, uint8_t* base, uint32_t dir,
       hovered = MenuFooterHovered(menu_pointer, *bounds, queue.enabled(),
           HostPointerIsTouch(), (HostMouseButtons() & 1) != 0);
       if (queue.enabled() && footer_touch_press.Draw(*bounds)) hovered = true;
+      if (results_touch_active && results_press && !results_press->moved &&
+          bounds->Contains(results_press->start)) hovered = true;
+      if (!border && hit_bounds) *hit_bounds = bounds;
     }
     // Header meshes only define a generous hit region; the native arrows draw themselves.
     if (!visible) continue;
@@ -1378,7 +1541,8 @@ bool DrawPortraitFooterSurface(PPCContext& ctx, uint8_t* base, uint32_t dir,
     const auto dirty = [&] {
       rex::memory::store_and_swap<uint32_t>(base + material + 520, U32(base, material + 520) | 1);
     };
-    if (hovered && !border && material) {
+    const bool highlight = (hovered || selected) && !border && material;
+    if (highlight) {
       for (size_t i = 0; i < prior.size(); ++i) prior[i] = U32(base, material + 44 + uint32_t(i) * 4);
       const auto color = SceneObject(ctx, base, dir, "portrait_action.color")
           ? ui::LoadingButtonColor(false, true) : ui::FooterButtonColor(false, true);
@@ -1386,7 +1550,7 @@ bool DrawPortraitFooterSurface(PPCContext& ctx, uint8_t* base, uint32_t dir,
       dirty();
     }
     rex::ScopeGuard restore([&] {
-      if (hovered && !border && material) {
+      if (highlight) {
         for (size_t i = 0; i < prior.size(); ++i)
           rex::memory::store_and_swap<uint32_t>(base + material + 44 + uint32_t(i) * 4, prior[i]);
         dirty();
@@ -1459,6 +1623,13 @@ void CaptureSlider(PPCContext& ctx, uint8_t* base, uint32_t slider) {
   const auto bounds = ProjectMesh(ctx, base, mesh);
   if (!bounds || bounds->right <= bounds->left || bounds->bottom <= bounds->top) return;
   slider_geometries[name == "sound_effects_slider.sld" ? 0 : 1] = {slider, current_screen, frame_number, *bounds};
+  if (current_panel_name == "av_options_panel" && slider == current_focus && !current_input_scope) {
+    const int count = int(U32(base, slider + 132));
+    const auto touch_bounds = SliderTouchBounds(*bounds, ui::CurrentPortraitViewport().height);
+    std::lock_guard lock(mutex);
+    if (queue.enabled() && count > 0)
+      audio_slider_target = {frame_number, touch_bounds, count - 1};
+  }
 }
 
 
@@ -2006,7 +2177,7 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
         drawing_footer->entries.front().label == label) {
       action_slot = layout.Footer(drawing_footer->index, drawing_footer->count);
       x = action_slot->x; z = action_slot->z;
-      width = action_slot->width - 8; height = 14;
+      width = action_slot->width - 12; height = 16;
       button = MenuHintButton(drawing_footer->entries.front().action);
     } else if (name == "song_title.lbl") {
       z = layout.title_z; height = 46;
@@ -2075,14 +2246,41 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
   const float ink_z = bottom + ink_height / 2;
   Float(base, world + 48, position.x - F32(base, world) * ink_x - F32(base, world + 32) * ink_z);
   Float(base, world + 56, position.y - F32(base, world + 8) * ink_x - F32(base, world + 40) * ink_z);
-  if (action_slot && button && menu_available && !current_input_scope) {
-    const auto style = rex::ppc::Call<uint32_t>(ctx, base, sub_824BA9F8, label, uint32_t(0));
-    if (style && F32(base, style + 36) > 0) {
-      const float half_width = action_slot->width * fit.scale / 2;
-      const float half_height = action_slot->height * fit.scale / 2;
-      if (const auto bounds = ProjectMenuBox(ctx, base, position.x - half_width, F32(base, world + 52),
-              position.y - half_height, 2 * half_width, 2 * half_height))
-        CaptureHintTarget(*bounds, button);
+  if (action_slot) {
+    const auto header = ObjectBase(base, drawing_footer->owner);
+    const auto dir = U32(base, header + 36);
+    const auto index = drawing_footer->index;
+    if (index == 0) {
+      ResultsTouchTarget target;
+      target.frame = frame_number;
+      target.center = ProjectMenuBox(ctx, base, fit.X(-layout.width / 2), 0,
+          fit.Z(layout.rail_bottom), layout.width * fit.scale,
+          (layout.rail_top - layout.rail_bottom) * fit.scale);
+      for (size_t i = 0; i < target.indicators.size(); ++i) {
+        const auto indicator = layout.Indicator(i);
+        DrawPortraitFooterSurface(ctx, base, dir, i == 0 ? "portrait_score_page" : "portrait_accuracy_page",
+            i, 2, false, true, indicator, nullptr, results_accuracy_visible == (i != 0));
+        target.indicators[i] = ProjectMenuBox(ctx, base, fit.X(indicator.x - 14), 0,
+            fit.Z(indicator.z - 7), 28 * fit.scale, 14 * fit.scale);
+      }
+      std::lock_guard lock(mutex);
+      results_target = target;
+    }
+    std::optional<MenuBounds> bounds;
+    const bool hovered = DrawPortraitFooterSurface(ctx, base, dir,
+        ui::PortraitFooterSurface(index, drawing_footer->count), index, drawing_footer->count,
+        false, true, action_slot, &bounds);
+    if (bounds && button && menu_available && !current_input_scope) {
+      const auto style = rex::ppc::Call<uint32_t>(ctx, base, sub_824BA9F8, label, uint32_t(0));
+      if (style && F32(base, style + 36) > 0) {
+        std::lock_guard lock(mutex);
+        if (index < results_target.footer.size() && results_target.frame == frame_number)
+          results_target.footer[index] = ResultsFooterHit{*bounds, button};
+      }
+    }
+    if (hovered) {
+      DrawBlackMenuCaption(ctx, base, label, SceneObject(ctx, base, dir, "portrait_caption_black.color"));
+      return true;
     }
   }
   __imp__sub_824BC668(ctx, base);
@@ -2099,6 +2297,7 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   DrawPresetArrows(ctx, base, label);
   const bool portrait = settings::InterfacePortraitEnabled();
   const bool settings_title = name == "header.lbl" && SettingsMenuPanel();
+  if (DrawConfirmationMessage(ctx, base, label, name)) return;
   if (!settings_title) RestoreMenuGlyphUpload(ctx, base, label, false);
   if (DrawPortraitResultsLabel(ctx, base, label, name)) return;
   if (DrawPortraitStoreDialogControl(ctx, base, label, name)) return;
@@ -2513,7 +2712,26 @@ void UpdateTouchPrompt(PPCContext& ctx, uint8_t* base, uint32_t label) {
     found = prompts.emplace(std::string(name), StartPromptText{}).first;
   }
   auto& prompt = found->second;
-  const auto desired = prompt.Update(actual, last_device::Current().using_touch);
+  const bool touch = last_device::Current().using_touch;
+  std::string_view touch_source;
+  if (touch && actual != prompt.touch_text && name == "loading_press_button" &&
+      settings::InterfacePortraitEnabled()) {
+    // Use the title's localized action for touch while retaining the loading token.
+    GuestCall lookup(ctx, base);
+    constexpr char start_token[] = "splash_press_start";
+    const uint32_t symbol_slot = lookup.scratch + 32;
+    std::memcpy(base + lookup.scratch, start_token, sizeof(start_token));
+    rex::ppc::Call<void>(lookup.ctx, base, sub_8245C878, symbol_slot, lookup.scratch);
+    constexpr uint32_t locale = 0x8298D810;
+    const auto translated = rex::ppc::Call<uint32_t>(lookup.ctx, base, sub_82462FA0,
+        U32(base, symbol_slot), uint32_t(0), locale);
+    if (translated) {
+      const auto* caption = reinterpret_cast<const char*>(base + translated);
+      const auto length = strnlen(caption, 4096);
+      if (length < 4096) touch_source = {caption, length};
+    }
+  }
+  const auto desired = prompt.Update(actual, touch, touch_source);
   if (desired == actual || desired.size() >= 4096) return;
   GuestCall call(ctx, base, uint32_t(256 + desired.size()));
   const uint32_t chars = call.ctx.r1.u32 + 128;
@@ -2747,7 +2965,22 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
     touch_scroll.Limit(target.maximum);
   }
 }
-std::optional<ui::PortraitFit> PortraitPanelDrawFit(uint8_t* base, uint32_t drawable) {
+static ResultsPanel PortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t dir,
+                                         const PortraitPanelState& panel) {
+  if (!dir || !ui::PortraitResultsBreakdownVisible(panel.screen)) return ResultsPanel::kNone;
+  const auto object = ObjectBase(base, dir);
+  const auto name = ObjectName(base, object);
+  if (name == "SharedResults") return ResultsPanel::kShared;
+  if (ui::PortraitResultsBreakdown(panel.screen)) {
+    if (panel.directory && object == ObjectBase(base, panel.directory)) return ResultsPanel::kBreakdown;
+  } else if (name == "PanelDir" && SceneObject(ctx, base, dir, "breakdown.ep")) {
+    // Native transition screens draw both panels before the breakdown owns focus.
+    return ResultsPanel::kBreakdown;
+  }
+  return ResultsPanel::kNone;
+}
+
+std::optional<ui::PortraitFit> PortraitPanelDrawFit(PPCContext& ctx, uint8_t* base, uint32_t drawable) {
   if (!settings::InterfacePortraitEnabled()) return {};
   const auto panel = portrait_panel_state.Snapshot();
   if (!panel.active) return {};
@@ -2756,8 +2989,10 @@ std::optional<ui::PortraitFit> PortraitPanelDrawFit(uint8_t* base, uint32_t draw
   const float aspect = ui::screen::CurrentMenuConfiguration().portrait_aspect;
   const auto viewport = ui::CurrentPortraitViewport();
   const float canvas_aspect = ui::PortraitSplash(aspect).width / 480;
-  if (ui::PortraitResultsBreakdown(panel.screen) &&
-      (name == "SharedResults" || (panel.directory && object == ObjectBase(base, panel.directory)))) {
+  if (ui::PortraitResultsBreakdownVisible(panel.screen)) {
+    const auto dir = PanelDirectoryFromDrawable(drawable,
+        [base](uint32_t address) { return U32(base, address); });
+    if (PortraitResultsPanel(ctx, base, dir, panel) == ResultsPanel::kNone) return {};
     const auto layout = ui::PortraitResults(aspect);
     return ui::FitPortraitViewport(canvas_aspect, viewport,
         ui::PortraitContentBounds{layout.width / 2, layout.top, layout.bottom});
@@ -2796,9 +3031,13 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
   // Use the native local transforms for this draw only. The same header and
   // frame are reused by the other results pages, and Flow owns their animation.
   struct SavedTransform { uint32_t object; std::array<uint8_t, 64> local; };
-  std::array<SavedTransform, 9> saved;
+  std::array<SavedTransform, 3> saved;
   size_t changed = 0;
+  std::array<std::pair<uint32_t, uint8_t>, 2> visibility;
+  size_t visibility_changed = 0;
   rex::ScopeGuard restore([&] {
+    for (size_t i = 0; i < visibility_changed; ++i)
+      base[visibility[i].first] = visibility[i].second;
     while (changed) {
       const auto& entry = saved[--changed];
       std::memcpy(base + entry.object + 8, entry.local.data(), entry.local.size());
@@ -2826,33 +3065,53 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
     if (!object || U32(base, object) != 0x82024C4C) return uint32_t(0);
     return object - 0x108;
   };
+  const auto showing = [&](uint32_t transform, bool visible) {
+    if (!transform) return;
+    // RndGroup's RndDrawable view is 64 bytes before its transform; Draw
+    // reads the showing byte 8 bytes into that view (82226F78).
+    const auto address = transform - 64 + 8;
+    visibility[visibility_changed++] = {address, base[address]};
+    base[address] = visible;
+  };
   const auto mesh_transform = [&](const char* name) {
     const auto mesh = SceneMesh(ctx, base, dir, name);
     return mesh ? mesh + 64 : 0;
   };
   if (drawing_results_panel == ResultsPanel::kShared) {
+    const auto cropped_dots = group("portrait_dots.grp");
+    if (cropped_dots) {
+      showing(group("dots.grp"), false);
+      showing(cropped_dots, true);
+    }
     const auto song = group("SongText.grp");
     const auto stars = group("Stars.grp");
-    if (song && stars)
-      place(stars, 0, layout.stars_z - F32(base, song + 64), layout.StarsScale(), layout.StarsScale());
-    // The retail frame is 545 x 203 mesh units. The lamp strips are 1024
-    // units wide, and use opposite orientations on the lower edge.
+    if (song && stars) {
+      const auto parent = rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, song);
+      const float parent_scale = F32(base, parent + 40);
+      if (std::abs(parent_scale) > .001f) {
+        // The five star directories have a native Z pivot about 99.2 units
+        // above Stars.grp. Position their artwork, including that offset.
+        const float pivot = 99.2f * F32(base, stars + 40) * layout.StarsScale();
+        const float z = (fit.Z(layout.stars_z) - F32(base, parent + 56)) / parent_scale - pivot;
+        place(stars, 0, z, layout.StarsScale(), layout.StarsScale());
+      }
+    }
+    // The native frame fills the space between the cropped lamp strips.
     if (const auto frame = mesh_transform("neon_panel.mesh")) {
       const float height = layout.rail_top - layout.rail_bottom;
       place(frame, 0, (layout.rail_top + layout.rail_bottom) / 2,
             layout.width / (545 * std::abs(F32(base, frame + 8))),
             height / (203 * std::abs(F32(base, frame + 40))));
     }
-    for (const auto& [name, z] : {std::pair{"dots_glass_top.mesh", layout.rail_top},
-                                {"dots_lights_top.mesh", layout.rail_top},
-                                {"dots_glass_bottom.mesh", layout.rail_bottom},
-                                {"dots_lights_bottom.mesh", layout.rail_bottom}}) {
-      if (const auto rail = mesh_transform(name)) {
-        const float ratio = (layout.width - 5) / (1024 * std::abs(F32(base, rail + 8)));
-        place(rail, 0, z, ratio, ratio);
-      }
+  } else if (results_accuracy_visible) {
+    const auto accuracy = group("portrait_accuracy.grp");
+    if (accuracy) {
+      showing(group("all.grp"), false);
+      showing(accuracy, true);
     }
-  } else if (const auto all = group("all.grp")) {
+  } else {
+    const auto all = group("all.grp");
+    if (!all) { draw(ctx, base); return; }
     // Parent.trans carries the native entrance/exit motion. Its settled
     // translation is +50 Z in transition.anim.
     const float settled_z = F32(base, all + 64) + 50;
@@ -2878,18 +3137,13 @@ void DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t drawable,
     drawing_panel_translation = previous_translation;
     drawing_results_panel = previous_results;
   });
-  if (ui::PortraitResultsBreakdown(panel.screen)) {
+  if (ui::PortraitResultsBreakdownVisible(panel.screen)) {
     const auto dir = PanelDirectoryFromDrawable(drawable,
         [base](uint32_t address) { return U32(base, address); });
-    if (dir) {
-      const auto object = ObjectBase(base, dir);
-      if (ObjectName(base, object) == "SharedResults") drawing_results_panel = ResultsPanel::kShared;
-      else if (panel.directory && object == ObjectBase(base, panel.directory))
-        drawing_results_panel = ResultsPanel::kBreakdown;
-      if (drawing_results_panel != ResultsPanel::kNone) {
-        DrawPortraitResultsPanel(ctx, base, dir, draw);
-        return;
-      }
+    drawing_results_panel = PortraitResultsPanel(ctx, base, dir, panel);
+    if (drawing_results_panel != ResultsPanel::kNone) {
+      DrawPortraitResultsPanel(ctx, base, dir, draw);
+      return;
     }
   }
   if (settings::InterfacePortraitEnabled() && ui::PortraitLibraryTransition(panel.screen)) {

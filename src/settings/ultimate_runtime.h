@@ -31,8 +31,6 @@ inline constexpr std::string_view kSelectionSetQuery = "rbbz-ultimate/selection-
 inline constexpr std::string_view kSelectionAppliedQuery = "rbbz-ultimate/selection-applied";
 inline constexpr std::string_view kConstructionSetPrefix = "rbbz-ultimate/construction-set/";
 
-inline constexpr std::array<std::string_view, 1> kScoringTokens = {
-    "gameplay.precision_mode"};
 inline constexpr std::array<std::string_view, 1> kTrackTokens = {
     "gameplay.disable_random_wiggles"};
 inline constexpr std::array<std::string_view, 3> kPlotTokens = {
@@ -42,7 +40,7 @@ inline bool IsConstructionBinding(const ultimate_adapter::RowBinding& binding) {
   const auto has = [&](std::span<const std::string_view> tokens) {
     return std::find(tokens.begin(), tokens.end(), binding.token) != tokens.end();
   };
-  return has(kScoringTokens) || has(kTrackTokens) || has(kPlotTokens);
+  return has(kTrackTokens) || has(kPlotTokens);
 }
 
 inline std::string ConstructionSetPath(std::string_view token) {

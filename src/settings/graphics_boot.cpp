@@ -9,6 +9,7 @@ constexpr SettingId kRows[] = {SettingId::kInterfaceOrientation, SettingId::kGam
                                SettingId::kForce16By9,
                                SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
                                SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale,
+                               SettingId::kMobileRenderScaleMode,
                                SettingId::kRenderer, SettingId::kResolution,
                                SettingId::kAntiAliasing, SettingId::kFiltering};
 std::string Signature(const GraphicsValues& values) {

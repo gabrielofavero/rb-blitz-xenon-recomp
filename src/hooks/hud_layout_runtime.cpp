@@ -351,9 +351,16 @@ void PlacePortraitHud(PPCContext& ctx, uint8_t* base, uint32_t transformable,
       rex::memory::store_and_swap<uint32_t>(base + offset + 8, std::bit_cast<uint32_t>(-basis_x));
     }
     // The slider frame spans [-14, 186] horizontally, and the moving pod
-    // reaches ten units above its pivot. Leave six units below the safe edge.
+    // reaches ten units above its pivot.
     x = -86.f * scale;
-    z = 234 - 10 * scale - PortraitTopInset();
+    const float top_inset = PortraitTopInset();
+    z = 234 - 10 * scale - top_inset;
+#if defined(RB_BLITZ_IOS)
+    // Use the padding under the cutout to clear the animated Blitz logo.
+    // Cap the lift at the inset to keep the pod inside the display edge.
+    constexpr float kProgressBarLift = 11.f;
+    z += std::min(kProgressBarLift, top_inset);
+#endif
   }
   else if (anchor.name == "remedial_help.grp") { x = 0; z = -190; }
   rex::memory::store_and_swap<uint32_t>(base + transformable + kWorldX,

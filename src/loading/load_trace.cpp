@@ -4,6 +4,7 @@
 #include "loading/load_trace.h"
 #include "loading/crash_recovery.h"
 
+#include <atomic>
 #include <chrono>
 
 #include "settings/runtime_settings.h"
@@ -22,6 +23,7 @@ REX_EXTERN(__imp__sub_822C3F48);
 namespace rb_blitz::loading {
 namespace {
 bool enabled = false; // configured once before guest launch
+std::atomic<uint64_t> song_load_generation{0};
 // Hooks run on their calling guest thread. Keeping each observation thread-local
 // avoids turning a trace into a cross-thread screen/object owner.
 struct Trace {
@@ -54,6 +56,8 @@ void ConfigureLoadTrace() {
   if (enabled) REXLOG_INFO("song_load: read-only lifecycle tracing enabled");
 }
 
+uint64_t SongLoadGeneration() { return song_load_generation.load(std::memory_order_relaxed); }
+
 void ObserveLoadFrame(uint8_t* base, uint32_t manager) {
   if (!enabled || !manager || !trace.active) return;
   const auto screen = U32(base, manager + 44);
@@ -74,6 +78,7 @@ void ObserveLoadFrame(uint8_t* base, uint32_t manager) {
 // These helpers observe the live object only inside its own method invocation.
 // No saved pointer is dereferenced after unload, and no host timer calls guests.
 void TraceBegin(uint8_t* base, uint32_t screen, uint32_t caller) {
+  song_load_generation.fetch_add(1, std::memory_order_relaxed);
   if (!enabled) return;
   ++trace.generation;
   trace.screen = screen;

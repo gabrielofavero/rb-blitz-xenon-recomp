@@ -225,6 +225,15 @@ std::vector<SchemaRow> BuildTable() {
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"graphics", "force_16_by_9"}, "resolution_profiles", "Force 16:9",
                      "Use 16:9 resolution options after restarting."));
+  {
+    auto d = Make(SettingId::kMobileRenderScaleMode, Category::kGraphics, Provider::kNative,
+                  WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("manual"));
+    d.choices = Choices({{"manual", "Manual"}, {"quality", "Quality"},
+                         {"performance", "Performance"}});
+    rows.push_back(Row(std::move(d), {"graphics", "mobile_render_scale_mode"},
+                       "render_scale_profiles", "Mode",
+                       "Choose manual or automatic render scale. Reopen to apply."));
+  }
   for (const auto& [id, key, label] : {
       std::tuple{SettingId::kInterfaceRenderScale, "interface_render_scale", "Interface"},
       std::tuple{SettingId::kGameplayRenderScale, "gameplay_render_scale", "Gameplay"}}) {
@@ -379,6 +388,18 @@ std::vector<SchemaRow> BuildTable() {
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"interface", "hide_exit_game"}, "main_menu_base", "Exit Game",
                      "Show or hide Exit Game. Restart to apply."));
+  rows.push_back(Row(Make(SettingId::kHidePauseAchievements, Category::kInterface, Provider::kNative,
+                          WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
+                     {"interface", "hide_pause_achievements"}, "pause_menu", "Achievements",
+                     "Show or hide Achievements in the pause menu."));
+  rows.push_back(Row(Make(SettingId::kQuickRestart, Category::kInterface, Provider::kNative,
+                          WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
+                     {"interface", "quick_restart"}, "pause_menu", "Quick Restart",
+                     "Restart the song with the same power-ups."));
+  rows.push_back(Row(Make(SettingId::kHidePauseExitGame, Category::kInterface, Provider::kNative,
+                          WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
+                     {"interface", "hide_pause_exit_game"}, "pause_menu", "Exit Game",
+                     "Show or hide Exit Game in the pause menu."));
   {
     Descriptor d = Make(SettingId::kTouchMotionDeploy, Category::kController, Provider::kNative,
                         WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("tilt"));
@@ -433,7 +454,14 @@ std::vector<SchemaRow> BuildTable() {
                        "Hidden Rows", "Which main-menu rows the hide master hides."));
   }
 
-  // --- Gameplay (Ultimate provider) ---------------------------------------
+  // --- Gameplay ------------------------------------------------------------
+  {
+    Descriptor d = Make(SettingId::kNotePrecision, Category::kGameplay, Provider::kNative,
+                        WidgetKind::kSubmenu, ValueKind::kEnum, EnumValue("default"));
+    d.choices = Choices({{"loose", "Loose"}, {"default", "Default"}, {"precise", "Precise"}});
+    rows.push_back(Row(std::move(d), {"gameplay", "note_precision"}, "tracks", "Note Precision",
+                       "Set how closely presses must match note timing."));
+  }
   rows.push_back(ProviderRow(Make(SettingId::kPrecisionMode, Category::kGameplay,
                                   Provider::kUltimate, WidgetKind::kBoolean, ValueKind::kBool,
                                   BoolValue(false)),
@@ -579,6 +607,7 @@ constexpr StrategyEntry kStrategies[] = {
      "guest frame boundary rebuilds render targets and resolve textures; visual acceptance pending"},
     {SettingId::kGameplayRenderScale, ApplicationStrategy::kHot,
      "guest frame boundary rebuilds render targets and resolve textures; visual acceptance pending"},
+    {SettingId::kMobileRenderScaleMode, ApplicationStrategy::kRestart, ""},
     {SettingId::kForce16By9, ApplicationStrategy::kRestart, ""},
     {SettingId::kResolution, ApplicationStrategy::kRestart, ""},
     {SettingId::kOrientation, ApplicationStrategy::kRestart, ""},
@@ -645,6 +674,12 @@ constexpr StrategyEntry kStrategies[] = {
      "restoring retail art in the Controls footer. The live log records GPU texture invalidation "
      "and button-sheet replacement (docs/settings/status.md, Layout selector)."},
     {SettingId::kHideExitGame, ApplicationStrategy::kRestart, ""},
+    {SettingId::kHidePauseAchievements, ApplicationStrategy::kMenuReturn,
+     "The pause panel rebuilds its native list and acknowledges the saved visibility at entry."},
+    {SettingId::kHidePauseExitGame, ApplicationStrategy::kMenuReturn,
+     "The pause panel rebuilds its native list and acknowledges the saved visibility at entry."},
+    {SettingId::kQuickRestart, ApplicationStrategy::kMenuReturn,
+     "The pause panel rebuilds its native list and acknowledges the saved visibility at entry."},
     {SettingId::kTouchLaneSwipe, ApplicationStrategy::kHot,
      "The touch event handler reads touch_lane_swipe before recognizing each swipe."},
     {SettingId::kTouchButtons, ApplicationStrategy::kHot,
@@ -653,6 +688,7 @@ constexpr StrategyEntry kStrategies[] = {
      "The accelerometer event handler reads touch_motion_deploy for every sample."},
     // Gameplay (Ultimate provider)
     {SettingId::kPrecisionMode, ApplicationStrategy::kRestart, ""},
+    {SettingId::kNotePrecision, ApplicationStrategy::kRestart, ""},
     {SettingId::kDisableRandomWiggles, ApplicationStrategy::kRestart, ""},
     {SettingId::kCameraAngle, ApplicationStrategy::kRestart, ""},
     {SettingId::kGameSpeed, ApplicationStrategy::kRestart, ""},
@@ -821,7 +857,8 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     }
     RowRule exit;
     exit.default_value = BoolValue(true);
-    release.rules.emplace(SettingId::kHideExitGame, std::move(exit));
+    release.rules.emplace(SettingId::kHideExitGame, exit);
+    release.rules.emplace(SettingId::kHidePauseExitGame, std::move(exit));
   }
   if (mobile_preview) {
     // Match the mobile menu without changing the host's window or graphics backend.
@@ -894,6 +931,9 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
   for (const SchemaRow& row : Rows()) {
     Descriptor descriptor = row.descriptor;
     FillChoiceSource(descriptor, caps);
+    if (descriptor.id == SettingId::kMobileRenderScaleMode &&
+        (release.platform != HostPlatform::kIOS || !caps.mobile_quality_available))
+      std::erase_if(descriptor.choices, [](const Choice& choice) { return choice.token == "quality"; });
     if (descriptor.id == SettingId::kInterfaceRenderScale || descriptor.id == SettingId::kGameplayRenderScale) {
       const auto orientation_id = descriptor.id == SettingId::kGameplayRenderScale
           ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
@@ -914,7 +954,9 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
         (descriptor.id == SettingId::kForce16By9 && IsMobile(release)) ||
         ((descriptor.id == SettingId::kInterfaceResolution || descriptor.id == SettingId::kGameplayResolution)
              ? IsMobile(release)
-             : (descriptor.id == SettingId::kInterfaceRenderScale || descriptor.id == SettingId::kGameplayRenderScale)
+             : (descriptor.id == SettingId::kInterfaceRenderScale ||
+                descriptor.id == SettingId::kGameplayRenderScale ||
+                descriptor.id == SettingId::kMobileRenderScaleMode)
                    && !IsMobile(release)))
       descriptor.availability = Availability::kHidden;
     if (descriptor.id == SettingId::kDlcScanThreads && !descriptor.choices.empty())

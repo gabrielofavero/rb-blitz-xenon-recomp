@@ -14,7 +14,7 @@ The table lists the English row names and their authored help captions in Help &
 | Game | Achievements & Unlocks | Unlock content and manage achievement notifications |
 | Game | Gameplay | Set HUD, camera, and scenery effects |
 | Game | Menus & Prompts | Customize the main menu and how it behaves |
-| Game | Extra Features | Configure extra features added by this project |
+| Game | RhythmVerse | Browse and install custom songs |
 | Game | Restore Settings | Quick setting presets for restoring default behaviors |
 | Game → Startup | Game Version | - |
 | Game → Startup | Fast Boot | Skip splash screens and the button press at startup |
@@ -29,7 +29,7 @@ The table lists the English row names and their authored help captions in Help &
 | Game → Gameplay | Camera Angle | - |
 | Game → Gameplay | Game Speed | - |
 | Game → Gameplay | HUD | Choose which gameplay HUD elements to display |
-| Game → Gameplay | Tracks & Gems | Set note and track appearance |
+| Game → Gameplay | Tracks & Gems | Set note timing and appearance |
 | Game → Gameplay | Scenery | Choose scenery behind the track |
 | Gameplay → HUD | All HUD Elements | Master toggle for hiding the entire gameplay HUD |
 | Gameplay → HUD | Score Goals | HUD elements about your score and stars |
@@ -42,9 +42,12 @@ The table lists the English row names and their authored help captions in Help &
 | HUD → Song Progress | Timer | A small "MM:SS / MM:SS" label that shows song progress |
 | HUD → Player Feedback | Note Streak | Show how many notes you've hit in a row |
 | HUD → Player Feedback | Input Viewer | Show live controller inputs |
-| Gameplay → Tracks & Gems | Precision Mode | Show note timing more precisely |
+| Gameplay → Tracks & Gems | Note Precision | Adjust how forgiving note hits are |
 | Gameplay → Tracks & Gems | Stop Track Wiggles | Stop random track and note wobble |
 | Gameplay → Tracks & Gems | Gems | Choose note style |
+| Tracks & Gems → Note Precision | Loose | Allow earlier or later hits (restart to apply) |
+| Tracks & Gems → Note Precision | Default | Use standard note timing (restart to apply) |
+| Tracks & Gems → Note Precision | Precise | Require tighter timing (restart to apply) |
 | Gameplay → Scenery | Disable Plots | Remove scenery behind the tracks, which can greatly improve performance |
 | Gameplay → Scenery | Force Plot | Override the song scenery |
 | Gameplay → Scenery | Force Skybox | Force a sky, or remove it entirely |
@@ -63,20 +66,14 @@ The table lists the English row names and their authored help captions in Help &
 | Menus & Prompts → Library Display | Coins & Blitz Cred | Currency from the game's online features. Defunct |
 | Menus & Prompts → Settings Labels | Enabled | Show captions like this one that describe settings |
 | Menus & Prompts → Settings Labels | Size | Choose the size of these captions |
-| Game → Extra Features | RhythmVerse | A massive custom song catalog that installs songs directly to your DLC folder |
-| Game → Extra Features | Background Music | Play a random song from your library in place of the default background music |
-| Extra Features → RhythmVerse | Store Access | - |
-| Extra Features → RhythmVerse | Main Menu Shortcut | If disabled, you can still open the store from the My Songs header |
-| Extra Features → RhythmVerse | Filters | Choose which instrument charts songs must have to appear in results |
+| Game → RhythmVerse | Store Access | - |
+| Game → RhythmVerse | Main Menu Shortcut | If disabled, you can still open the store from the My Songs header |
+| Game → RhythmVerse | Filters | Choose which instrument charts songs must have to appear in results |
 | RhythmVerse → Filters | Guitar | Hide songs without a guitar chart if set to Required |
 | RhythmVerse → Filters | Bass | Hide songs without a bass chart if set to Required |
 | RhythmVerse → Filters | Drums | Hide songs without a drums chart if set to Required |
 | RhythmVerse → Filters | Vocals | Hide songs without a vocals chart if set to Required |
 | RhythmVerse → Filters | Keys | Hide songs without a keys chart if set to Required |
-| Extra Features → Background Music | Music Source | Use default or library music |
-| Extra Features → Background Music | Music Player | See and switch the current song when library music is enabled |
-| Extra Features → Background Music | Menu Music Navigation | Switch or pause library or default music with your controller or keyboard |
-| Extra Features → Background Music | Play Current Song | Jump straight to the currently playing background song in your library |
 | Game → Restore Settings | Recommended Settings | Restore your settings to the defaults |
 | Game → Restore Settings | Vanilla Settings | Use settings that give you the closest experience to vanilla Rock Band Blitz |
 | Restore Settings → Either profile | Cancel | - |
@@ -137,11 +134,16 @@ The table lists the English row names and their authored help captions in Help &
 | Controls → Touch | Pause Button | Show the touch pause button |
 | Controls → Touch | Lane Swipe | Reverse lane swipes with Inverted |
 | Controls → Touch | Motion Deploy | Tilt or shake to deploy a power-up, or choose None to disable it |
-| Audio / Video | Audio | Adjust track, effects, and bass volume |
+| Audio / Video | Audio | Adjust volume, bass, and background music |
 | Audio / Video | Video | Display and graphics settings |
 | Audio / Video → Audio | Active Track Boost | Boost the active track volume |
 | Audio / Video → Audio | Sound Effects Volume | Adjust sound effects volume |
 | Audio / Video → Audio | Bass Boost | Add extra bass to the mix |
+| Audio / Video → Audio | Background Music | Choose music for the main menu |
+| Audio → Background Music | Music Source | Use default or library music |
+| Audio → Background Music | Music Player | See and switch the current song when library music is enabled |
+| Audio → Background Music | Menu Music Navigation | Switch or pause library or default music with your controller or keyboard |
+| Audio → Background Music | Play Current Song | Jump straight to the currently playing background song in your library |
 | Audio / Video → Video | Display | Set screen size, rotation, and V-Sync |
 | Audio / Video → Video | Graphics | Set smoothing, textures, and effects |
 | Video → Display | Resolution | Set menu and gameplay resolutions |

@@ -1,8 +1,8 @@
 # The main menu — option list, labels, offline prompts, refresh row, background music
 
 2026-11-17 [tree]: shortcut visibility now lives in Game > Menus & Prompts > Main
-Menu, except Achievements (Achievements & Unlocks), RhythmVerse (Extra Features >
-RhythmVerse), and Play Current Song (Extra Features > Background Music). Exit Game
+Menu, except Achievements (Game > Achievements & Unlocks), RhythmVerse (Game >
+RhythmVerse), and Play Current Song (Audio / Video > Audio > Background Music). Exit Game
 visibility is editable on every platform, keeping existing defaults. Recommended
 restores first-boot visibility; Vanilla shows retail shortcuts, hides port-only
 entries, disables RhythmVerse/library music, and restores offline prompts. Native

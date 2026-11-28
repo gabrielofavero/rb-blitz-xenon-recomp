@@ -136,7 +136,7 @@ class HelpOverlayDialog final : public rex::ui::DialogBase {
       text = capture_status;
     }
     // Off is invisible, not "drawn and empty", and the cvar is re-read here so the toggle is
-    // live - the probe overlay's rule, and what makes Game -> Extra Features -> Settings Labels a `hot` row.
+    // live, so changing Settings Labels takes effect immediately.
     if (text.empty() ||
         (!capturing && !searching &&
          !rb_blitz::settings::title::settings_help_overlay.Get())) {

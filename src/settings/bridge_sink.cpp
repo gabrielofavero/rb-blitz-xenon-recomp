@@ -1026,31 +1026,24 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
 }
 
 bool ServiceSink::Matches(const bridge::Request& request) const {
+  constexpr std::string_view risk_prefix = "render_scale.risk.";
+  if (request.setting.starts_with(risk_prefix)) {
+    if (!service_ || !render_scale_risk_query_) return false;
+    const auto id = schema::IdForToken(std::string_view(request.setting).substr(risk_prefix.size()));
+    const auto* descriptor = service_->DescriptorFor(id);
+    Value candidate;
+    return descriptor && ModelValueFromWire(*descriptor, request.value, &candidate) &&
+           render_scale_risk_query_(id, candidate);
+  }
   if (request.setting == "display.preview_active")
     return WireValuesEqual(WireValue::Bool(display_preview_hooks_.active &&
                                           display_preview_hooks_.active()), request.value);
   if (request.setting == "display.keep_ok")
     return WireValuesEqual(WireValue::Bool(display_keep_ok_), request.value);
-  constexpr std::string_view application_prefix = "application.";
-  if (service_ && request.setting.starts_with(application_prefix)) {
-    const std::string_view query = std::string_view(request.setting).substr(application_prefix.size());
-    const auto dot = query.find('.');
-    if (dot == std::string_view::npos) return false;
-    const SettingId id = schema::IdForToken(query.substr(dot + 1));
-    for (const FieldState& field : service_->GetSnapshot().fields) {
-      if (field.id != id) continue;
-      if (query.substr(0, dot) == "pending")
-        return WireValuesEqual(WireValue::Bool(field.application_phase != ApplyPhase::kApplied),
-                               request.value);
-      if (query.substr(0, dot) == "boundary")
-        return WireValuesEqual(WireValue::Text(std::string(ApplyBoundaryToken(field.application_boundary))),
-                               request.value);
-      if (query.substr(0, dot) == "phase")
-        return WireValuesEqual(WireValue::Text(std::string(ApplyPhaseToken(field.application_phase))),
-                               request.value);
-      return false;
-    }
-    return false;
+  if (request.setting.starts_with("application.") ||
+      request.setting == "render_scale.adaptive_available") {
+    WireValue current;
+    return Get(request.setting, &current) && WireValuesEqual(current, request.value);
   }
   if (request.setting == "controller.capture_pending")
     return WireValuesEqual(WireValue::Bool(input_store_ &&
@@ -1106,6 +1099,11 @@ bool ServiceSink::Acknowledged(const uint64_t request_id) const {
 }
 
 bool ServiceSink::Get(const std::string_view setting, WireValue* out) const {
+  if (setting == "render_scale.adaptive_available") {
+    // The presets use fixed tiers until device telemetry is qualified.
+    if (out) *out = WireValue::Bool(false);
+    return true;
+  }
   constexpr std::string_view application_prefix = "application.";
   if (service_ && setting.starts_with(application_prefix)) {
     const std::string_view query = setting.substr(application_prefix.size());
@@ -1127,6 +1125,7 @@ bool ServiceSink::Get(const std::string_view setting, WireValue* out) const {
         *out = WireValue::Text(std::string(ApplyPhaseToken(field.application_phase)));
         return true;
       }
+      if (query.substr(0, dot) == "running") return WireFromModelValue(field.running, out);
       return false;
     }
     return false;

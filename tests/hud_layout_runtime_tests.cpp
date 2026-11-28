@@ -532,7 +532,21 @@ int main() {
   Close(Float(cropped_progress + 0x78), -46.44);
   rb_blitz::ui::PublishPortraitViewport({402, 874, 0, 62, 402, 778});
   rb_blitz::hooks::PrepareHudSlider(slider_draw, memory, slider_base);
-  Close(Float(cropped_progress + 0x80), 228.6 - 62.0 / 874 * 480);
+  const double phone_top_inset = 62.0 / 874 * 480;
+#if defined(RB_BLITZ_IOS)
+  Close(Float(cropped_progress + 0x80), 228.6 - phone_top_inset + 11);
+  ShowProgressBar(cropped_progress);
+  draw_stats();
+  Close(Float(cropped_score + 0x78), -125);
+  Close(Float(cropped_score + 0x80), 228 - phone_top_inset);
+  Close(Float(cropped_stars + 0x78), cropped_star_x);
+  Close(Float(cropped_stars + 0x80), 228 - phone_top_inset);
+  rb_blitz::ui::PublishPortraitViewport({402, 874, 0, 10, 402, 830});
+  rb_blitz::hooks::PrepareHudSlider(slider_draw, memory, slider_base);
+  Close(Float(cropped_progress + 0x80), 228.6);
+#else
+  Close(Float(cropped_progress + 0x80), 228.6 - phone_top_inset);
+#endif
   rb_blitz::ui::PublishPortraitViewport({});
 
   BeginCase("portrait hides the localized Your Best caption only in the gameplay HUD");

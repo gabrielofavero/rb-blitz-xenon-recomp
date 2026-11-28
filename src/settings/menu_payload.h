@@ -36,6 +36,9 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                       bool portrait_interface = false,
                       bool skip_offline_prompts = false,
                       std::optional<bool> portrait_gameplay = std::nullopt);
+// Set the boot-time beatmatcher window for all difficulties in retail or Ultimate.
+bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view mode,
+                        std::vector<uint8_t>* patched, std::string* why);
 // Empty the native startup playlist and release its wait, before the guest boots.
 bool SkipStartupLogos(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Validate a normal boot's playlist while preserving the title's authored wait flag.

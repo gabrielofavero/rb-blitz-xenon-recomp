@@ -432,8 +432,6 @@ void TestRuntimeCommands() {
   {
     rb_blitz::test::BeginCase("Ultimate construction trials preserve installed consumers");
     for (const auto& [path, tokens] : std::array{
-             std::pair{"assets/game/360/config/gen/scoring.dtb",
-                       std::span<const std::string_view>(kScoringTokens)},
              std::pair{"assets/game/360/config/gen/track.dtb",
                        std::span<const std::string_view>(kTrackTokens)},
              std::pair{"assets/game/360/config/gen/plot_info.dtb",

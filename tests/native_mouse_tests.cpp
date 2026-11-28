@@ -356,20 +356,36 @@ int main() {
         {{10, .25f}, {10, .25f}, {30, .75f}, {30, .75f}}};
     const auto clipped = ClipMenuGlyph(glyph, -10, 5, 15);
     for (const auto corner : {0, 1}) {
-      CHECK_EQ(clipped[corner].x, 5.f);
-      CHECK_EQ(clipped[corner].u, .375f);
+      CHECK_EQ(clipped[corner].position, 5.f);
+      CHECK_EQ(clipped[corner].texture, .375f);
     }
     for (const auto corner : {2, 3}) {
-      CHECK_EQ(clipped[corner].x, 15.f);
-      CHECK_EQ(clipped[corner].u, .625f);
+      CHECK_EQ(clipped[corner].position, 15.f);
+      CHECK_EQ(clipped[corner].texture, .625f);
     }
     const auto hidden = ClipMenuGlyph(glyph, -50, 5, 15);
-    for (const auto& vertex : hidden) CHECK_EQ(vertex.x, 5.f);
+    for (const auto& vertex : hidden) CHECK_EQ(vertex.position, 5.f);
     const auto visible = ClipMenuGlyph(glyph, -10, -5, 25);
     for (size_t i = 0; i < glyph.size(); ++i) {
-      CHECK_EQ(visible[i].x, glyph[i].x - 10);
-      CHECK_EQ(visible[i].u, glyph[i].u);
+      CHECK_EQ(visible[i].position, glyph[i].position - 10);
+      CHECK_EQ(visible[i].texture, glyph[i].texture);
     }
+  }
+  BeginCase("dialog marquee clips the top and bottom of glyphs with matching texture coordinates");
+  {
+    const std::array<GlyphEdgeVertex, 4> glyph{
+        {{10, .25f}, {-10, .75f}, {-10, .75f}, {10, .25f}}};
+    const auto clipped = ClipMenuGlyph(glyph, 5, 0, 10, GlyphScrollAxis::kVertical);
+    for (const auto corner : {0, 3}) {
+      CHECK_EQ(clipped[corner].position, 10.f);
+      CHECK_EQ(clipped[corner].texture, .375f);
+    }
+    for (const auto corner : {1, 2}) {
+      CHECK_EQ(clipped[corner].position, 0.f);
+      CHECK_EQ(clipped[corner].texture, .625f);
+    }
+    const auto hidden = ClipMenuGlyph(glyph, 30, 0, 10, GlyphScrollAxis::kVertical);
+    for (const auto& vertex : hidden) CHECK_EQ(vertex.position, 10.f);
   }
   BeginCase("pause and native song confirmations retain the gameplay resolution");
   for (const auto screen : {"game_screen", "pause_confirm_quit_song_screen",
@@ -1181,6 +1197,25 @@ int main() {
   CHECK_TRUE(IsSettingsWheel("sound_effects_slider.sld"));
   CHECK_TRUE(IsSettingsWheel("track_sound_slider.sld"));
   CHECK_FALSE(IsSettingsWheel("options.lst"));
+  BeginCase("audio wheel touch applies the latest stop even when released between polls");
+  SliderTouchDrag wheel_touch;
+  CHECK_FALSE(wheel_touch.Begin({.5f, .4f}, padded, 5));
+  CHECK_FALSE(wheel_touch.Update({.5f, .5f}, false));
+  CHECK_FALSE(wheel_touch.TakeStep());
+  CHECK_TRUE(wheel_touch.Begin({.5f, .475f}, padded, 5));
+  CHECK_EQ(wheel_touch.TakeStep().value_or(-1), 3);
+  CHECK_TRUE(wheel_touch.Update({.1f, .8f}, false));
+  CHECK_TRUE(wheel_touch.Update({.9f, .8f}, true));
+  CHECK_EQ(wheel_touch.TakeStep().value_or(-1), 5);
+  CHECK_FALSE(wheel_touch.Update({.1f, .5f}, false));
+  CHECK_FALSE(wheel_touch.TakeStep());
+  CHECK_TRUE(wheel_touch.Begin({.3f, .5f}, padded, 3));
+  CHECK_TRUE(wheel_touch.Update({.7f, .5f}, true));
+  CHECK_EQ(wheel_touch.TakeStep().value_or(-1), 3);
+  CHECK_TRUE(wheel_touch.Begin({.5f, .5f}, padded, 5));
+  CHECK_TRUE(wheel_touch.Reset());
+  CHECK_FALSE(wheel_touch.Update({.7f, .5f}, true));
+  CHECK_FALSE(wheel_touch.TakeStep());
   BeginCase("profile aspect changes letterbox within the same ultrawide window");
   const auto native_frame = MenuPresentedRect(2560, 1080, 2560, 1080, true, false, 90, 90);
   const auto hd_frame = MenuPresentedRect(2560, 1080, 1280, 720, true, false, 90, 90);

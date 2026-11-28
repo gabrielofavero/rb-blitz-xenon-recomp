@@ -113,8 +113,7 @@ void rb_blitz::settings::SetBootPortraitFrame(uint32_t width, uint32_t height) {
   g_portrait_height = height;
 }
 void rb_blitz::settings::ConfigureOrientations(bool interface_portrait, bool gameplay_portrait) {
-  // Each fresh guest image starts with the original literal pool, even when
-  // iOS restarts the runtime without replacing the host process.
+  // Each fresh guest image starts with the original literal pool.
   g_written_layout_aspect = 0;
   g_interface_portrait = interface_portrait;
   g_gameplay_portrait = gameplay_portrait;
@@ -302,7 +301,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   };
   if (!base || !renderer || !plan.supported) return;
   if (auto* runtime = boot::SettingsBoot::Current();
-      runtime && !runtime->BeginResolutionProfileFrame(active, selected)) return;
+      runtime && !runtime->BeginResolutionProfileFrame(active, selected, pixels, plan)) return;
   const auto read = [&](uint32_t offset) { return LoadGuestBe32(base + renderer + offset); };
   const uint32_t w = plan.guest_size.width, h = plan.guest_size.height;
   const uint32_t flags = read(796);

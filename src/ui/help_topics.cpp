@@ -30,7 +30,7 @@ namespace {
 // the arrays the retail records fill their lists with.
 std::vector<std::string_view> RetailRows(const std::string_view screen) {
   if (screen == "av_options_screen" || screen == "av_options_pause_screen") {
-    return {"av_active_track_volume", "av_sound_volume", "av_bass_boost"};
+    return {"av_active_track_volume", "av_sound_volume", "av_bass_boost", "settings_menu_music"};
   }
   if (screen == "tutorials_screen" || screen == "tutorials_pause_screen") {
     return {"tutorialsong", "tutorialsong3"};
@@ -58,8 +58,6 @@ std::string TextForSymbol(const std::string_view symbol) {
   if (symbol.empty()) {
     return {};
   }
-  // The retail rows this table owns. Checked first because none of these names can be a generated
-  // row's (the generated ones are `settings_*` or the five adopted retail labels).
   if (symbol == "av_overscan") {
     return "Fill the screen to its edges";
   }
@@ -71,6 +69,9 @@ std::string TextForSymbol(const std::string_view symbol) {
   }
   if (symbol == "av_bass_boost") {
     return "Add extra bass to the mix";
+  }
+  if (symbol == "settings_menu_music") {
+    return "Choose music for the main menu";
   }
   if (symbol == "tutorialsong") {
     return "Learn the basics of Rock Band Blitz";
@@ -96,7 +97,7 @@ std::string CaptionFor(const Observation& observation) {
     return {};
   }
 
-  // The retail Audio page: three audio rows, plus the two sliders the volume rows open.
+  // Audio also gives captions to the two sliders the volume rows open.
   if (observation.screen == "av_options_screen" ||
       observation.screen == "av_options_pause_screen") {
     if (observation.focus == "track_sound_slider.sld") {

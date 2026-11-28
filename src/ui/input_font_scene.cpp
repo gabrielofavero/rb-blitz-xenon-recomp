@@ -973,6 +973,123 @@ bool PreparePortraitCanvas(const std::vector<uint8_t>& source,
   return PackStored(edited.Build(), scene, error);
 }
 
+bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
+                                  const std::vector<uint8_t>& buttons, float aspect,
+                                  std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, button_bytes;
+  if (!DecodeStream(source, &bytes, error, 16 * 1024 * 1024) ||
+      !DecodeStream(buttons, &button_bytes, error)) return false;
+  PortraitScene edited(bytes), templates(button_bytes);
+  const auto layout = ui::PortraitResults(aspect);
+  const float half_width = layout.RailWidth() / 2;
+  // Each rail is a native 1024 x 32 quad. Trim its X bounds and its U
+  // coordinates together to retain the bulb size, spacing and animated material.
+  constexpr float native_scale = .8421055f;
+  const float uv_span = half_width / (1024 * native_scale);
+  std::vector<std::string> rails;
+  for (const auto& [name, vertices, z] : {
+      std::tuple{"dots_glass_top.mesh", 234u, layout.rail_top},
+      {"dots_lights_top.mesh", 236u, layout.rail_top},
+      {"dots_glass_bottom.mesh", 237u, layout.rail_bottom},
+      {"dots_lights_bottom.mesh", 239u, layout.rail_bottom}}) {
+    const auto* original = edited.Find(name);
+    if (!original || original->data.size() < vertices + 4 * 36 ||
+        Be32(original->data.data() + vertices - 13) != 4)
+      return Fail(error, "results lamp strip geometry changed");
+    auto rail = *original;
+    for (size_t i = 0; i < 4; ++i) {
+      auto* vertex = rail.data.data() + vertices + i * 36;
+      const float x = std::bit_cast<float>(Be32(vertex));
+      if (std::abs(x) != 512 || vertex[16] != (x > 0 ? 0x3c : 0) || vertex[17] != 0)
+        return Fail(error, "results lamp strip UVs changed");
+      PutFloat(vertex, std::copysign(half_width / native_scale, x));
+      // Half-float UVs in [1/4, 1/2] and [1/2, 3/4] have distinct steps.
+      const auto u = x > 0 ? 0x3800 + std::lround(uv_span * 2048) :
+                            0x3800 - std::lround(uv_span * 4096);
+      vertex[16] = uint8_t(u >> 8);
+      vertex[17] = uint8_t(u);
+    }
+    for (const auto matrix : {size_t(0x15), size_t(0x45)}) {
+      PutFloat(rail.data.data() + matrix + 36, 0);
+      PutFloat(rail.data.data() + matrix + 44, z);
+    }
+    rail.name = std::string("portrait_") + name;
+    RenameSceneString(rail.data, name, rail.name);
+    rails.push_back(rail.name);
+    edited.objects.push_back(std::move(rail));
+  }
+  PortraitHiddenGroup(edited, templates, "portrait_dots.grp", rails);
+  edited.Before("dots.grp", {"portrait_dots.grp"});
+
+  for (size_t i = 0; i < 2; ++i) {
+    const auto footer = layout.Footer(i, 2);
+    PortraitSurface(edited, button_bytes, ui::PortraitFooterSurface(i, 2),
+                    footer.width, footer.height, footer.x, footer.z, {});
+    const auto indicator = layout.Indicator(i);
+    PortraitSurface(edited, button_bytes, i == 0 ? "portrait_score_page" : "portrait_accuracy_page",
+                    indicator.width, indicator.height, indicator.x, indicator.z, {});
+  }
+  return PackStored(edited.Build(), scene, error);
+}
+
+bool PreparePortraitResultsBreakdown(const std::vector<uint8_t>& source,
+                                     const std::vector<uint8_t>& career,
+                                     const std::vector<uint8_t>& stats,
+                                     const std::vector<uint8_t>& buttons, float aspect,
+                                     std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, career_bytes, stat_bytes, button_bytes;
+  if (!DecodeStream(source, &bytes, error) || !DecodeStream(career, &career_bytes, error) ||
+      !DecodeStream(stats, &stat_bytes, error) || !DecodeStream(buttons, &button_bytes, error)) return false;
+  PortraitScene edited(bytes), career_scene(career_bytes), stat_scene(stat_bytes), templates(button_bytes);
+  auto* parent = edited.Find("Parent.trans");
+  const auto* heading = career_scene.Find("accuracy_col_header.lbl");
+  const auto* yellow = career_scene.Find("BlitzYellow.color");
+  const auto* value = stat_scene.Find("accuracy.lbl");
+  const auto* icon = stat_scene.Find("track_icon.mesh");
+  const auto* material = stat_scene.Find("track_icon.mat");
+  if (!parent || !heading || !yellow || !value || !icon || !material)
+    return Fail(error, "results accuracy templates changed");
+  const float settled_z = std::bit_cast<float>(Be32(parent->data.data() + 0x11 + 44));
+  const auto layout = ui::PortraitResults(aspect);
+  constexpr std::string_view group_name = "portrait_accuracy.grp";
+  std::vector<std::string> members;
+  const auto add_label = [&](PortraitObject label, std::string name, float x, float z,
+                             float size, float width, uint32_t alignment) {
+    label.name = std::move(name);
+    PortraitPose(label, 1, x, z, group_name);
+    PortraitText(label, size, width, alignment);
+    members.push_back(label.name);
+    edited.objects.push_back(std::move(label));
+  };
+  edited.objects.push_back(*yellow);
+  add_label(*heading, "portrait_accuracy_title.lbl", 0, layout.accuracy_title_z,
+            16, layout.width - 20, 0x22);
+  for (size_t i = 0; i < ui::kResultsInstruments.size(); ++i) {
+    const std::string part = ui::kResultsInstruments[i].second;
+    const auto texture = "icon_" + part + ".tex";
+    const auto* image = stat_scene.Find(texture);
+    if (!image) return Fail(error, "results accuracy icon changed");
+    edited.objects.push_back(*image);
+    auto paint = *material;
+    paint.name = "portrait_" + part + ".mat";
+    RenameSceneString(paint.data, "icon_drums.tex", texture);
+    edited.objects.push_back(paint);
+    auto mesh = *icon;
+    mesh.name = "portrait_" + part + ".mesh";
+    RenameSceneString(mesh.data, "track_icon.mesh", mesh.name);
+    RenameSceneString(mesh.data, "track_icon.mat", paint.name);
+    PortraitPose(mesh, layout.accuracy_icon_scale, layout.accuracy_icon_x, layout.AccuracyZ(i), group_name);
+    members.push_back(mesh.name);
+    edited.objects.push_back(std::move(mesh));
+    add_label(*value, "portrait_accuracy_" + part + ".lbl", layout.accuracy_value_x,
+              layout.AccuracyZ(i), 21, 68, 0x21);
+  }
+  PortraitHiddenGroup(edited, templates, std::string(group_name), members);
+  auto* group = edited.Find(group_name);
+  PortraitPose(*group, 1, 0, -settled_z, "Parent.trans");
+  return PackStored(edited.Build(), scene, error);
+}
+
 bool PreparePortraitAutosave(const std::vector<uint8_t>& source, float aspect,
                             std::vector<uint8_t>* scene, std::string* error) {
   std::vector<uint8_t> bytes;
@@ -992,36 +1109,8 @@ bool PreparePortraitPrompt(const std::vector<uint8_t>& source, float aspect,
                            std::vector<uint8_t>* scene, std::string* error) {
   std::vector<uint8_t> bytes;
   if (!DecodeStream(source, &bytes, error)) return false;
-  const auto crc = Crc32(bytes.data(), bytes.size());
-  const bool confirmation = bytes.size() == 13645 && crc == 0x7EFF956D;
-  const bool popup = bytes.size() == 2803318 && crc == 0x6790B076;
-  if (!confirmation && !popup) return Fail(error, "portrait prompt source revision changed");
-  const float scale = ui::PortraitPromptScale(aspect, popup);
-  // Scale the content's transform parent. The confirmation's full-screen
-  // Shade.mesh belongs to its draw group but has no transform parent, so it
-  // continues dimming the entire portrait background.
-  const size_t matrix = confirmation ? 0x2DF8 : 0x2AC307;
-  for (size_t at : {matrix, matrix + 48})
-    for (size_t axis : {size_t(0), size_t(16), size_t(32)})
-      PutFloat(bytes.data() + at + axis, scale);
-  if (confirmation) {
-    // on.anim animates Group.grp::scale on every entry. Scale each vector key,
-    // preserving its times and easing, so the animation cannot undo the fit.
-    for (size_t key = 0; key < 3; ++key)
-      for (size_t axis = 0; axis < 3; ++axis) {
-        const size_t at = 0x32B7 + key * 16 + axis * 4;
-        PutFloat(bytes.data() + at, std::bit_cast<float>(Be32(bytes.data() + at)) * scale);
-      }
-  }
-  return PackStored(bytes, scene, error);
-}
-
-bool PreparePortraitSettingsPrompt(const std::vector<uint8_t>& source, float aspect,
-                                   std::vector<uint8_t>* scene, std::string* error) {
-  std::vector<uint8_t> bytes;
-  if (!DecodeStream(source, &bytes, error)) return false;
   if (bytes.size() != 13645 || Crc32(bytes.data(), bytes.size()) != 0x7EFF956D)
-    return Fail(error, "portrait settings prompt source revision changed");
+    return Fail(error, "portrait prompt source revision changed");
   PortraitScene edited(bytes);
   const float width = ui::PortraitSplash(aspect).width * .84f;
   // Retain Group.grp and its entrance animation at native scale. Message wrapping
@@ -1030,7 +1119,7 @@ bool PreparePortraitSettingsPrompt(const std::vector<uint8_t>& source, float asp
   PortraitPose(message, 1, 0, 66, "Group.grp");
   PortraitText(message, 16, width);
   auto& list = *edited.Find("options.lst");
-  PortraitPose(list, width / 364.5f, 0, -26, "Group.grp");
+  PortraitPose(list, width / ui::kPortraitMenuButtonWidth, 0, -26, "Group.grp");
   RenameSceneString(list.data, "../resource/lists/list_popup.milo",
                     "../resource/lists/portrait_prompt.milo");
   return PackStored(edited.Build(), scene, error);
@@ -1077,6 +1166,10 @@ bool PreparePortraitPause(const std::vector<uint8_t>& source,
                     "../resource/fonts/portrait_splash.milo");
   for (const char* name : {"pause.lst", "options.lst"}) {
     auto& list = *edited.Find(name);
+    // The stock main pause list has eight visible slots. Fit the additional
+    // action in portrait, including builds with the trial upgrade row.
+    if (list.name == "pause.lst")
+      PutBe32(list.data.data() + 0xD9, ui::PortraitPauseLayout::rows);  // UIList display_num
     PortraitPose(list, layout.list_scale, 0, layout.list_z, "Group.grp");
     RenameSceneString(list.data, "../resource/lists/list_popup.milo",
                       "../resource/lists/portrait_prompt.milo");
@@ -1518,10 +1611,18 @@ bool PreparePortraitSongLoading(const std::vector<uint8_t>& source, float aspect
   constexpr size_t wait_alpha_min_key = 0xE6;
   PutFloat(pulse.data() + wait_alpha_min_key, .72f);
 
-  place("loading.lbl", 0, layout.status_z, "splash.grp");
-  style("loading.lbl", layout.status_size, layout.status_width, middle_center, layout.status_height);
+  const auto splash = ui::PortraitSplash(aspect);
+  // The ready animation uses unit scale as its baseline. Fit the label style
+  // to the title prompt while keeping that transform for the native pulse.
+  place("loading.lbl", 0, splash.start_z, "splash.grp");
+  style("loading.lbl", splash.start_text_size * splash.start_scale,
+        splash.start_text_width * splash.start_scale, middle_center,
+        splash.start_text_height * splash.start_scale);
   auto& prompt = *edited.Find("loading.lbl");
-  PutFloat(font_style(prompt, buttons), layout.status_size * 1.05f / scale);
+  auto* glyph = font_style(prompt, buttons);
+  PutFloat(glyph, splash.start_glyph_size * splash.start_scale / scale);
+  PutFloat(glyph + 4, .1f);
+  PutFloat(glyph + 8, -.1f);
   RenameSceneString(prompt.data, "../resource/fonts/pentatonic.milo",
                     "../resource/fonts/pentatonic_regularcond.milo");
   return PackStored(edited.Build(), scene, error);
@@ -2315,6 +2416,48 @@ bool PreparePortraitRecommendationLeaderboard(const std::vector<uint8_t>& source
                    rank ? 22.f : score ? 52.f : layout.width - 102, 0x21);
     RenameSceneString(object.data, "../fonts/pentatonic_regularcond.milo", "../fonts/portrait_splash.milo");
   }
+  return PackStored(edited.Build(), scene, error);
+}
+
+bool PreparePortraitCareerLeaderboard(const std::vector<uint8_t>& source,
+                                     const std::vector<uint8_t>& button_source,
+                                     const std::vector<uint8_t>& background_source, float aspect,
+                                     std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, buttons, background;
+  if (!DecodeStream(source, &bytes, error) ||
+      !DecodeStream(button_source, &buttons, error) ||
+      !DecodeStream(background_source, &background, error)) return false;
+  if (bytes.size() != 3168684 || Crc32(bytes.data(), bytes.size()) != 0xE14AA67D)
+    return Fail(error, "portrait career leaderboard scene revision changed");
+  if (background.size() != 245092 || Crc32(background.data(), background.size()) != 0xE76A5615)
+    return Fail(error, "portrait career leaderboard title source revision changed");
+  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+    return Fail(error, "portrait career leaderboard button template revision changed");
+
+  const auto layout = ui::PortraitCareerLeaderboard(aspect);
+  PortraitScene edited(bytes), shared_background(background);
+  auto title = *shared_background.Find("lb_header.lbl");
+  PortraitPose(title, 1, 0, layout.title_z, "all.grp");
+  constexpr uint32_t center = 0x22;
+  PortraitText(title, layout.title_size, layout.text_width, center, layout.title_height);
+  edited.Before("Offline.grp", {title.name});
+  edited.objects.push_back(std::move(title));
+
+  PortraitPose(*edited.Find("Offline.grp"), 1, 0, 0, "all.grp");
+  constexpr float icon_quad_size = 256;
+  for (const char* name : {"network_icon.mesh", "neon.mesh"})
+    PortraitPose(*edited.Find(name), layout.icon_size / icon_quad_size, 0, layout.icon_z, "Offline.grp");
+  auto& notice = *edited.Find("offline.lbl");
+  PortraitPose(notice, 1, 0, layout.notice_z, "Offline.grp");
+  PortraitText(notice, layout.notice_size, layout.text_width, center, layout.notice_height);
+
+  const auto back = ui::PortraitFooterAction(aspect, 0, 1);
+  auto& help = *edited.Find("ihp_offline.ihp");
+  PortraitPose(help, 1, back.x, back.z, "Offline.grp");
+  RenameSceneString(help.data, "../resource/inline_help/default.milo",
+                    "../resource/inline_help/portrait_actions.milo");
+  PortraitSurface(edited, buttons, ui::PortraitFooterSurface(0, 1),
+                  back.width, back.height, back.x, back.z, {});
   return PackStored(edited.Build(), scene, error);
 }
 

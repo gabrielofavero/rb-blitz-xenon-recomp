@@ -1787,6 +1787,8 @@ void TestIOSAutoPause() {
       Node::Command({sym("new"), sym("GameScreen"), sym("game_screen"),
           Node::Array({sym("enter"), Node::Command({sym("original_enter")})}),
           Node::Array({sym("exit"), Node::Command({sym("original_exit")})}),
+          Node::Array({sym("game_won"), Node::Command({sym("original_won")})}),
+          Node::Array({sym("game_lost"), Node::Command({sym("original_lost")})}),
           Node::Array({sym("check_pause"), Node::Command({sym("native_pause_guard")})})})};
   std::string why;
   const auto before = roots;
@@ -1801,6 +1803,12 @@ void TestIOSAutoPause() {
   CheckStrEq(poll->kids[1].kids[0].text, "original_poll");
   CheckStrEq(enter->kids.back().kids[1].text, "rbbz-ios/game/enter");
   CheckStrEq(exit->kids.back().kids[1].text, "rbbz-ios/game/exit");
+  const auto* won = header_test::Method(roots, "game_screen", "game_won");
+  const auto* lost = header_test::Method(roots, "game_screen", "game_lost");
+  CheckStrEq(won->kids[1].kids[1].text, "rbbz-ios/game/won");
+  CheckStrEq(won->kids.back().kids[0].text, "original_won");
+  CheckStrEq(lost->kids[1].kids[1].text, "rbbz-ios/game/lost");
+  CheckStrEq(lost->kids.back().kids[0].text, "original_lost");
   const auto& request = poll->kids.back();
   CheckStrEq(request.kids[1].kids[1].kids[1].text, "can_pause");
   CheckStrEq(request.kids[1].kids[2].kids[1].text, "rbbz-ios/pause-request");
@@ -1930,7 +1938,6 @@ void TestPortraitSplash() {
   CHECK_TRUE(rb_blitz::ui::PortraitSettingsScene(rb_blitz::ui::screen::PanelScene("settings_restore_defaults_panel")));
   for (float aspect : {402.f / 874, 9.f / 16, .75f}) {
     CHECK_TRUE(rb_blitz::ui::PortraitPromptScale(aspect) * 350 <= rb_blitz::ui::PortraitSplash(aspect).width * .85f);
-    CHECK_TRUE(rb_blitz::ui::PortraitPromptScale(aspect, true) * 640 <= rb_blitz::ui::PortraitSplash(aspect).width * .85f);
   }
 
   BeginCase("portrait Start and main menu preserve logo pose across state changes without repeated writes");
@@ -2435,7 +2442,52 @@ void TestPortraitCanvas() {
   CHECK_TRUE(again == fitted);
 }
 
+void TestNotePrecisionScoring() {
+  using namespace rb_blitz::ui::dtb;
+  using rb_blitz::settings::PatchNotePrecision;
+  BeginCase("Note Precision changes only the native hit window in each difficulty");
+  const auto make_scoring = [](const Node& window) {
+    std::vector<Node> difficulties{Node::Symbol("per_difficulty")};
+    for (uint32_t i = 0; i < 4; ++i) {
+      difficulties.push_back(Node::Array({
+          Node::Array({Node::Symbol("beatmatch"),
+                       Node::Array({Node::Symbol("slop_window_ms"), window})}),
+          Node::Array({Node::Symbol("score"), Node::Int(i + 10)})}));
+    }
+    return Compile({Node::Array({Node::Symbol("test_scoring"), Node::Int(25)}),
+                    Node::Array(std::move(difficulties))}, RootHeader{1234, 1, 0});
+  };
+  const auto float_window = [](float ms) {
+    Node node;
+    node.tag = kFloat;
+    node.scalar = std::bit_cast<uint32_t>(ms);
+    return node;
+  };
+  const auto retail = make_scoring(float_window(115));
+  // Distinct branch values verify that Ultimate uses its own scoring data.
+  const auto ultimate = make_scoring(Node::Command({
+      Node::Symbol("if_else"), Node::Var("freq_ms"), Node::Int(72), float_window(116)}));
+  for (const auto [mode, retail_ms, ultimate_ms] : {
+           std::tuple{"loose", 150, 150}, std::tuple{"default", 115, 116},
+           std::tuple{"precise", 70, 72}}) {
+    std::vector<uint8_t> patched;
+    std::string why;
+    CHECK_TRUE(PatchNotePrecision(retail, mode, &patched, &why));
+    CHECK_TRUE(patched == make_scoring(float_window(retail_ms)));
+    CHECK_TRUE(PatchNotePrecision(ultimate, mode, &patched, &why));
+    CHECK_TRUE(patched == make_scoring(
+        std::string_view(mode) == "precise" ? Node::Int(ultimate_ms) : float_window(ultimate_ms)));
+  }
+  const auto unsupported = make_scoring(Node::Var("unknown"));
+  auto patched = retail;
+  std::string why;
+  CHECK_FALSE(PatchNotePrecision(unsupported, "loose", &patched, &why));
+  CHECK_FALSE(why.empty());
+  CHECK_TRUE(patched == retail);
+}
+
 int main(int argc, char** argv) {
+  TestNotePrecisionScoring();
   if (argc == 3 && std::string(argv[1]) == "check-render-scale-source") {
     namespace font = rb_blitz::ui::input_font;
     const auto u32 = [](const uint8_t* p) {
@@ -3385,8 +3437,9 @@ int main(int argc, char** argv) {
       CHECK_EQ(instructions, size_t{2});
     }
     BeginCase("portrait payload changes splash buttons, loading layouts and the existing gameplay HUD route");
-    CHECK_EQ(portrait.size(), landscape.size() + 32 + !landscape.contains("ui/gen/game.dtb") +
+    CHECK_EQ(portrait.size(), landscape.size() + 39 + !landscape.contains("ui/gen/game.dtb") +
         !landscape.contains("ui/loading/gen/loading.dtb") +
+        !landscape.contains("ui/results_hub/gen/song_results.dtb") +
         !landscape.contains(rb_blitz::ui::input_font::kHudRecord));
     for (const auto& [path, original] : landscape) {
       CHECK_TRUE(portrait.contains(path));
@@ -3400,6 +3453,7 @@ int main(int argc, char** argv) {
           path != "ui/gen/transition_screens.dtb" &&
           path != "ui/inbox/gen/inbox.dtb" &&
           path != "ui/recommendations/gen/recommendations.dtb" &&
+          path != "ui/results_hub/gen/song_results.dtb" &&
           path != "ui/powerup_select/gen/powerup_select.dtb" &&
           path != rb_blitz::ui::input_font::kPowerupSelectRecord &&
           path != rb_blitz::ui::input_font::kSongSelectRecord &&
@@ -3548,6 +3602,48 @@ int main(int argc, char** argv) {
     const auto group_members = [&](const std::vector<uint8_t>& data) {
       return u32(data.data() + 0xAB + object_parent(data, 0x21).size());
     };
+    BeginCase("portrait results keep native lamps and put accuracy inside the breakdown scene");
+    {
+      const auto shared = stored_objects(portrait.at(font::kResultsSharedRecord));
+      CHECK_EQ(group_members(shared.at("portrait_dots.grp")), 4u);
+      CHECK_FALSE(object_showing(shared.at("portrait_dots.grp"), 0x21));
+      const auto& crop = shared.at("portrait_dots_glass_top.mesh");
+      const auto& original = shared.at("dots_glass_top.mesh");
+      const auto vertex = [](const auto& mesh) { return mesh.data() + mesh.size() - (409 - 234); };
+      const auto layout = rb_blitz::ui::PortraitResults(config.portrait_aspect);
+      CHECK_EQ(u32(vertex(original)), std::bit_cast<uint32_t>(512.f));
+      CHECK_TRUE(std::abs(2 * .8421055f * std::bit_cast<float>(u32(vertex(crop))) -
+                           layout.RailWidth()) < .001f);
+      const auto right_uv = uint16_t(vertex(crop)[16] << 8 | vertex(crop)[17]);
+      CHECK_TRUE(right_uv > 0x3800 && right_uv < 0x3c00);
+      for (const char* slot : {"portrait_confirm", "portrait_back", "portrait_score_page", "portrait_accuracy_page"})
+        CHECK_TRUE(shared.contains(std::string(slot) + ".mesh"));
+      const auto scene = stored_objects(portrait.at(font::kResultsBreakdownRecord));
+      CHECK_EQ(group_members(scene.at("portrait_accuracy.grp")), 11u);
+      CHECK_FALSE(object_showing(scene.at("portrait_accuracy.grp"), 0x21));
+      const auto load_results = [&](const char* file) {
+        const auto& bytes = portrait.at(std::string("ui/results_hub/gen/") + file + ".dtb");
+        std::vector<dtb::Node> nodes;
+        dtb::RootHeader header;
+        CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &nodes, &header, &why));
+        return nodes;
+      };
+      auto breakdown = load_results("results_breakdown");
+      const auto* enter = header_test::Method(breakdown, "results_breakdown_panel", "enter");
+      CHECK_TRUE(enter != nullptr);
+      for (const auto& [track, instrument] : rb_blitz::ui::kResultsInstruments) {
+        const auto label = std::string("portrait_accuracy_") + instrument + ".lbl";
+        CHECK_TRUE(object_parent(scene.at(label), 0x19) == "portrait_accuracy.grp");
+        CHECK_TRUE(scene.contains(std::string("icon_") + instrument + ".tex"));
+        CHECK_TRUE(enter && header_test::Has(*enter, label.c_str()));
+      }
+      for (const char* file : {"results_breakdown", "song_results", "results_unlock", "leaderboard_results"}) {
+        auto nodes = load_results(file);
+        const auto panel = std::string(file) + "_panel";
+        const auto* buttons = header_test::Method(nodes, panel.c_str(), "BUTTON_DOWN_MSG");
+        CHECK_TRUE(buttons && !header_test::Has(*buttons, "career_results_screen"));
+      }
+    }
     const auto check_hub_arrow_targets = [&](const auto& objects, float aspect) {
       const auto layout = rb_blitz::ui::PortraitSongs(aspect);
       for (const bool right : {false, true}) {
@@ -3568,6 +3664,55 @@ int main(int argc, char** argv) {
     CHECK_FALSE(landscape.contains(font::kPauseRecord));
     CHECK_TRUE(portrait.contains(font::kPauseRecord));
     CHECK_TRUE(portrait.at("ui/pause/gen/pause.dtb") == landscape.at("ui/pause/gen/pause.dtb"));
+    {
+      using namespace header_test;
+      const auto parse = [&](const std::vector<uint8_t>& record) {
+        std::vector<dtb::Node> roots;
+        dtb::RootHeader header;
+        CHECK_TRUE(dtb::Parse(record.data(), record.size(), &roots, &header, &why));
+        return roots;
+      };
+      constexpr auto pause_record = "ui/pause/gen/pause.dtb";
+      std::vector<uint8_t> source;
+      CHECK_TRUE(read(pause_record, &source, &why));
+      const auto original = parse(source);
+      const auto pause = parse(portrait.at(pause_record));
+      const auto* populate = Method(pause, "pause_panel", "populate_menu");
+      CHECK_TRUE(populate != nullptr);
+      if (populate) {
+        std::vector<std::string> actions;
+        for (const auto& row : populate->kids.at(1).kids.at(1).kids.at(1).kids.at(1).kids)
+          if (row.tag == dtb::kSymbol) actions.push_back(row.text);
+        CHECK_TRUE(actions == std::vector<std::string>({"pause_resume", "splash_upgrade", "pause_options",
+            "pause_achievements", "pause_quick_restart", "pause_restart", "pause_quit",
+            "pause_main_menu", "pause_exit_game"}));
+        CHECK_TRUE(Has(*populate, "rbbz-menu/hidden/pause_achievements"));
+        CHECK_TRUE(Has(*populate, "rbbz-menu/hidden/pause_quick_restart"));
+        CHECK_TRUE(Has(*populate, "rbbz-menu/hidden/pause_exit_game"));
+        CHECK_TRUE(Has(*populate, "rbbz-menu/pause-applied"));
+      }
+      const auto* restart = Method(pause, "pause_panel", "restart_song");
+      const auto* native_restart = Method(original, "pause_panel", "restart_song");
+      CHECK_TRUE(restart && native_restart && dtb::Compile({*restart}) == dtb::Compile({*native_restart}));
+      const auto* select = Method(pause, "pause_panel", "SELECT_MSG");
+      const auto* regular = select ? Case(*select, "pause_restart") : nullptr;
+      CHECK_TRUE(regular && Has(*regular, "pause_confirm_restart_song_screen"));
+      const auto* select_done = Method(pause, "pause_panel", "SELECT_DONE_MSG");
+      const auto* quick = select_done ? Case(*select_done, "pause_quick_restart") : nullptr;
+      CHECK_TRUE(quick && Has(*quick, "pause_to_new_game_screen") && Has(*quick, "mount_content"));
+      CHECK_TRUE(quick && Has(*quick, "wait_for_button_press") && Has(*quick, "FALSE"));
+      CHECK_TRUE(quick && !Has(*quick, "set_equipped_powerups") && !Has(*quick, "powerup_select_screen"));
+      const auto game = parse(landscape.at("ui/gen/game.dtb"));
+      for (const auto* name : {"enter", "show_pause"}) {
+        const auto* method = Method(game, "game_screen", name);
+        CHECK_TRUE(method && Has(*method, "populate_menu"));
+      }
+      const auto locale = parse(portrait.at("ui/locale/eng/gen/locale_keep.dtb"));
+      CHECK_TRUE(std::any_of(locale.begin(), locale.end(), [](const auto& root) {
+        return root.kids.size() == 2 && root.kids[0].text == "pause_quick_restart" &&
+               root.kids[1].text == "Quick Restart";
+      }));
+    }
     std::vector<uint8_t> pause_source;
     CHECK_TRUE(read(font::kPauseRecord, &pause_source, &why));
     for (float aspect : {.3f, 402.f / 874, .75f, .9f}) {
@@ -3586,7 +3731,11 @@ int main(int argc, char** argv) {
       for (const char* name : {"pause.lst", "options.lst"}) {
         const auto& list = objects.at(name);
         CHECK_TRUE(object_parent(list, 0x19) == "Group.grp");
-        CHECK_TRUE(contains(list, "../resource/lists/portrait_prompt.milo"));
+        constexpr std::string_view provider = "../resource/lists/portrait_prompt.milo";
+        const auto provider_at = std::search(list.begin(), list.end(), provider.begin(), provider.end());
+        CHECK_TRUE(provider_at != list.end());
+        if (provider_at != list.end())
+          CHECK_EQ(u32(&*provider_at + provider.size()), std::string_view(name) == "pause.lst" ? 9u : 8u);
       }
       CHECK_TRUE(contains(objects.at("pause.lbl"), "portrait_splash.milo"));
       const auto& hidden = objects.at("portrait_pause_hidden.grp");
@@ -3776,6 +3925,45 @@ int main(int argc, char** argv) {
     CHECK_FALSE(landscape.contains(font::kRecommendationsRecord));
     CHECK_FALSE(landscape.contains(font::kPortraitRecommendationListRecord));
     CHECK_FALSE(landscape.contains(font::kPortraitRecommendationLeaderboardRecord));
+    BeginCase("the portrait career leaderboard keeps the offline art, notice and Back route");
+    {
+      constexpr char script[] = "ui/song_leaderboard/gen/career_leaderboard.dtb";
+      constexpr char panel[] = "career_leaderboard_panel";
+      CHECK_FALSE(landscape.contains(script));
+      CHECK_FALSE(landscape.contains(font::kCareerLeaderboardRecord));
+      CHECK_FALSE(portrait.contains("ui/song_leaderboard/gen/song_leaderboard.milo_xbox"));
+      CHECK_TRUE(rb_blitz::ui::PortraitSplashScreen("career_leaderboard_screen", panel));
+      std::vector<uint8_t> original;
+      std::vector<dtb::Node> before, after;
+      dtb::RootHeader header;
+      const auto& authored = portrait.at(script);
+      CHECK_TRUE(read(script, &original, &why));
+      CHECK_TRUE(dtb::Parse(original.data(), original.size(), &before, &header, &why));
+      CHECK_TRUE(dtb::Parse(authored.data(), authored.size(), &after, &header, &why));
+      for (const char* method : {"enter", "return_from_leaderboard", "BUTTON_DOWN_MSG"}) {
+        const auto* source = header_test::Method(before, panel, method);
+        const auto* edited = header_test::Method(after, panel, method);
+        CHECK_TRUE(source && edited && dtb::SerializeNodes(source->kids) == dtb::SerializeNodes(edited->kids));
+      }
+      const auto objects = stored_objects(portrait.at(font::kCareerLeaderboardRecord));
+      CHECK_TRUE(object_parent(objects.at("lb_header.lbl"), 0x19) == "all.grp");
+      CHECK_TRUE(object_parent(objects.at("offline.lbl"), 0x19) == "Offline.grp");
+      CHECK_TRUE(object_parent(objects.at("network_icon.mesh"), 0x15) == "Offline.grp");
+      CHECK_TRUE(object_parent(objects.at("neon.mesh"), 0x15) == "Offline.grp");
+      CHECK_EQ(group_members(objects.at("all.grp")), 7u);
+      CHECK_EQ(group_members(objects.at("Offline.grp")), 4u);
+      CHECK_FALSE(object_showing(objects.at("portrait_confirm_surface.grp"), 0x21));
+      CHECK_EQ(u32(objects.at("ihp_offline.ihp").data() + 9), 1u);
+      CHECK_EQ(u32(objects.at("ihp_offline.ihp").data() + 13), 2u);
+      for (float aspect : {.3f, 402.f / 874, .9f}) {
+        const auto layout = rb_blitz::ui::PortraitCareerLeaderboard(aspect);
+        CHECK_TRUE(layout.text_width < rb_blitz::ui::PortraitSplash(aspect).width);
+        CHECK_TRUE(layout.title_z - layout.title_height / 2 > layout.icon_z + layout.icon_size / 2);
+        CHECK_TRUE(layout.icon_z - layout.icon_size / 2 > layout.notice_z + layout.notice_height / 2);
+        const auto back = rb_blitz::ui::PortraitFooterAction(aspect, 0, 1);
+        CHECK_TRUE(layout.notice_z - layout.notice_height / 2 > back.z + back.height / 2);
+      }
+    }
     BeginCase("RhythmVerse portrait authors every panel and preserves native download states");
     config.rhythmverse_row = true;
     for (const float aspect : {.3f, 201.f / 437, .75f, .9f}) {
@@ -4216,6 +4404,7 @@ int main(int argc, char** argv) {
       }
     }
     BeginCase("portrait native scenes prepare independently at phone and tablet aspects");
+    const auto splash_objects = stored_objects(art);
     for (float aspect : {.3f, 402.f / 874, 9.f / 16, .75f, .9f}) {
       std::vector<uint8_t> source, fitted;
       CHECK_TRUE(read("ui/av_options/gen/av_options.milo_xbox", &source, &why));
@@ -4294,17 +4483,42 @@ int main(int argc, char** argv) {
       CHECK_TRUE(rb_blitz::ui::input_font::PreparePortraitSongLoading(source, aspect, &fitted, &why));
       objects = stored_objects(fitted);
       const auto loading = rb_blitz::ui::PortraitSongLoading(aspect);
+      const auto splash = rb_blitz::ui::PortraitSplash(aspect);
       const auto scene_z = [&](const char* label) {
         return std::bit_cast<float>(u32(objects.at(label).data() + 0x19 + 44)) *
                loading.scene_scale;
       };
       CHECK_TRUE(std::abs(scene_z("tip.lbl") - loading.tip_z) < .001f);
-      CHECK_TRUE(std::abs(scene_z("loading.lbl") - loading.status_z) < .001f);
+      CHECK_TRUE(std::abs(scene_z("loading.lbl") - splash.start_z) < .001f);
       CHECK_TRUE(std::abs(scene_z("wait.lbl") + loading.spinner_z - loading.status_z) < .001f);
+      const auto& powerups = objects.at("Powerups.grp");
+      CHECK_EQ(u32(powerups.data() + 0x21 + 36), 0u);
+      const float row_z = std::bit_cast<float>(u32(powerups.data() + 0x21 + 44)) * loading.scene_scale;
+      CHECK_TRUE(std::abs(row_z - (9 + loading.powerup_name_size) / 2) < 5);
+      for (const auto& [name, column] : {std::pair{"active.grp", -1}, {"Passive_a.grp", 0},
+                                         {"Passive_b.grp", 1}}) {
+        const float x = std::bit_cast<float>(u32(objects.at(name).data() + 0x21 + 36)) *
+                        loading.scene_scale;
+        CHECK_TRUE(std::abs(x - column * loading.powerup_step) < .001f);
+      }
+      CHECK_TRUE(loading.tip_z + loading.tip_height / 2 < 240);
       CHECK_TRUE(loading.tip_z - loading.tip_height / 2 > loading.powerup_z + loading.powerup_radius);
       CHECK_TRUE(loading.powerup_z - loading.powerup_radius - 9 - loading.powerup_name_height >
                  loading.spinner_z);
       CHECK_TRUE(loading.powerup_name_width < loading.powerup_step);
+      const auto& prompt = objects.at("loading.lbl");
+      const auto& title_prompt = splash_objects.at("start.but");
+      constexpr std::string_view start_font = "../resource/fonts/pentatonic_regularcond.milo";
+      const auto text_size = [&](const std::vector<uint8_t>& label) {
+        const auto font = std::search(label.begin(), label.end(), start_font.begin(), start_font.end());
+        CHECK_TRUE(font != label.end());
+        if (font == label.end()) return 0.f;
+        const auto* variation = &*font + start_font.size();
+        return std::bit_cast<float>(u32(variation + 4 + u32(variation)));
+      };
+      CHECK_TRUE(std::abs(text_size(prompt) * loading.scene_scale -
+                          text_size(title_prompt) * splash.start_scale) < .001f);
+      CHECK_EQ(std::bit_cast<float>(u32(prompt.data() + 0x19)), 1.f);
       const auto& tip = objects.at("tip.lbl");
       constexpr std::string_view tip_font = "../resource/fonts/pentatonic.milo";
       const auto tip_style = std::search(tip.begin(), tip.end(), tip_font.begin(), tip_font.end());
@@ -4577,17 +4791,34 @@ int main(int argc, char** argv) {
     CHECK_TRUE(art.size() > 0x810);
     BeginCase("shared portrait prompts preserve native shade and animation timing across aliases");
     const auto& confirmation = portrait.at("ui/pause/gen/confirmation_message.milo_xbox");
-    CHECK_TRUE(portrait.at("ui/pause/gen/settings_confirmation.milo_xbox") ==
-               portrait.at("ui/pause/gen/settings_confirmation_pause.milo_xbox"));
-    const auto generic_prompt = stored_objects(confirmation);
-    const auto& prompt_animation = generic_prompt.at("on.anim");
-    const float prompt_scale = rb_blitz::ui::PortraitPromptScale(config.portrait_aspect);
-    CHECK_EQ(std::bit_cast<float>(u32(generic_prompt.at("Group.grp").data() + 0x21)), prompt_scale);
-    CHECK_EQ(std::bit_cast<float>(u32(prompt_animation.data() + 0xAF)), .5f * prompt_scale);
-    CHECK_EQ(std::bit_cast<float>(u32(prompt_animation.data() + 0xCF)), prompt_scale);
+    CHECK_TRUE(confirmation == portrait.at("ui/pause/gen/settings_confirmation.milo_xbox"));
+    CHECK_TRUE(confirmation == portrait.at("ui/pause/gen/settings_confirmation_pause.milo_xbox"));
+    const auto shared_prompt = stored_objects(confirmation);
+    const auto& prompt_animation = shared_prompt.at("on.anim");
+    CHECK_EQ(std::bit_cast<float>(u32(shared_prompt.at("Group.grp").data() + 0x21)), 1.f);
+    CHECK_EQ(std::bit_cast<float>(u32(prompt_animation.data() + 0xAF)), .5f);
+    CHECK_EQ(std::bit_cast<float>(u32(prompt_animation.data() + 0xCF)), 1.f);
     CHECK_EQ(std::bit_cast<float>(u32(prompt_animation.data() + 0xBB)), 0.f);
     CHECK_EQ(std::bit_cast<float>(u32(prompt_animation.data() + 0xDB)), 10.f);
-    CHECK_EQ(std::bit_cast<float>(u32(generic_prompt.at("Shade.mesh").data() + 0x15)), 1.f); // unscaled dimmer
+    CHECK_EQ(std::bit_cast<float>(u32(shared_prompt.at("Shade.mesh").data() + 0x15)), 1.f);
+    BeginCase("main-menu Exit Game focuses the shared portrait confirmation buttons");
+    {
+      const auto& splash_record = portrait.at("ui/splash/gen/splash.dtb");
+      std::vector<dtb::Node> exit_roots;
+      CHECK_TRUE(dtb::Parse(splash_record.data(), splash_record.size(), &exit_roots, nullptr, &why));
+      const auto* select = header_test::Method(exit_roots, "splash_panel", "SELECT_MSG");
+      const auto* exit = select ? header_test::Case(*select, "splash_exit") : nullptr;
+      CHECK_TRUE(exit && header_test::Has(*exit, "confirm_exit_game_screen"));
+      const auto* focus = header_test::Method(exit_roots, "confirm_exit_game_screen", "focus");
+      CHECK_TRUE(focus && header_test::Has(*focus, "pause_exit_game_panel"));
+      std::vector<uint8_t> panel_record;
+      CHECK_TRUE(read("ui/pause/gen/exit_game_confirmation.dtb", &panel_record, &why));
+      CHECK_TRUE(dtb::Parse(panel_record.data(), panel_record.size(), &exit_roots, nullptr, &why));
+      const auto* file = header_test::Method(exit_roots, "pause_exit_game_panel", "file");
+      CHECK_TRUE(file && header_test::Has(*file, "confirmation_message.milo"));
+      focus = header_test::Method(exit_roots, "pause_exit_game_panel", "focus");
+      CHECK_TRUE(focus && header_test::Has(*focus, "options.lst"));
+    }
     BeginCase("portrait error dialogs retain the native scene and dispatch its exact Confirm branch");
     {
       namespace modal = rb_blitz::ui::portrait_dialog;
@@ -4629,9 +4860,7 @@ int main(int argc, char** argv) {
       CHECK_FALSE(modal::Install(incompatible));
       CHECK_TRUE(dtb::SerializeNodes(incompatible) == untouched);
     }
-    BeginCase("settings portrait prompts separate readable messages from full-width native touch buttons");
-    const auto settings_prompt = stored_objects(portrait.at("ui/pause/gen/settings_confirmation.milo_xbox"));
-    CHECK_TRUE(settings_prompt.at("Shade.mesh") == generic_prompt.at("Shade.mesh"));
+    BeginCase("portrait pause and settings prompts place full-width touch buttons below the body");
     const auto& prompt_list = portrait.at(rb_blitz::ui::input_font::kPortraitPromptListRecord);
     const auto prompt_buttons = stored_objects(prompt_list);
     CHECK_TRUE(prompt_buttons.contains("list")); // Popup provider field, not the splash field.
@@ -4640,9 +4869,10 @@ int main(int argc, char** argv) {
       CHECK_TRUE(prompt_buttons.contains(std::string(state) + ".mesh"));
     std::vector<uint8_t> prompt_source;
     CHECK_TRUE(read("ui/pause/gen/confirmation_message.milo_xbox", &prompt_source, &why));
+    CHECK_TRUE(landscape.at("ui/pause/gen/settings_confirmation.milo_xbox") == prompt_source);
     for (const float aspect : {402.f / 874, 447.f / 982, 9.f / 16, .75f}) {
       std::vector<uint8_t> fitted;
-      CHECK_TRUE(rb_blitz::ui::input_font::PreparePortraitSettingsPrompt(prompt_source, aspect, &fitted, &why));
+      CHECK_TRUE(font::PreparePortraitPrompt(prompt_source, aspect, &fitted, &why));
       const auto objects = stored_objects(fitted);
       const auto& list = objects.at("options.lst");
       const float scale = std::bit_cast<float>(u32(list.data() + 0x19));
@@ -4654,11 +4884,11 @@ int main(int argc, char** argv) {
       CHECK_TRUE(std::search(list.begin(), list.end(), resource.begin(), resource.end()) != list.end());
       const auto& message = objects.at("pause.lbl");
       CHECK_EQ(std::bit_cast<float>(u32(message.data() + 0x19)), 1.f);
-      const auto& animation = objects.at("on.anim");
-      CHECK_EQ(std::bit_cast<float>(u32(animation.data() + 0xAF)), .5f);
-      CHECK_EQ(std::bit_cast<float>(u32(animation.data() + 0xCF)), 1.f);
+      const float body_bottom = std::bit_cast<float>(u32(message.data() + 0x19 + 44)) -
+          rb_blitz::ui::kConfirmationPromptBodyHeight / 2;
+      const float action_top = std::bit_cast<float>(u32(list.data() + 0x19 + 44)) + 55.25f * scale / 2;
+      CHECK_TRUE(body_bottom > action_top + 8);
     }
-    const auto splash_objects = stored_objects(art);
     CHECK_TRUE(splash_objects.contains("portrait_continue.mesh"));
     CHECK_TRUE(splash_objects.contains("portrait_back.mesh"));
     const auto* material = splash_objects.at("portrait_shade.mat").data();

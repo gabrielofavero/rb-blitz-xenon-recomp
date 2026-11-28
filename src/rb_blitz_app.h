@@ -22,6 +22,7 @@
 #include <rex/diagnostics/compile_trace.h>
 #include "diag/shader_trace.h"
 #include "diag/boot_heartbeat.h"
+#include "diag/framerate_probe.h"
 #include "diag/session_logs.h"
 #include "graphics/preparation_loading.h"
 #include "graphics/shader_coverage.h"
@@ -119,11 +120,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
  public:
   RbBlitzApp() : TitleApp("rb_blitz", kPPCImageConfig) {}
 
-  int RunEntry(const rex::CLIArgList& args, bool restarting = false) {
-    settings_restart_boot_ = restarting;
+  int RunEntry(const rex::CLIArgList& args) {
     startup_args_ = rb_blitz::platform::NormalizeBootstrapArguments(args);
 #if defined(RB_BLITZ_IOS_IMPORTER)
-    if (!restarting) {
+    {
       // The importer owns UIKit until assets are ready, before any runtime mounts or drivers exist.
       if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) return 1;
       rex::ScopeGuard release_import_ui([] { SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS); });
@@ -163,10 +163,6 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       throw;
     }
   }
-
-#if defined(RB_BLITZ_IOS)
-  const auto& IOSRestartArguments() const { return ios_restart_.arguments(); }
-#endif
 
  protected:
   rex::AppSysRequirements GetRequirements() const override {
@@ -483,6 +479,11 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     coverage_recorder_ = rb_blitz::graphics::StartCoverage(
         rex::platform::GetExecutablePath(),CacheRoot(),UserRoot());
     rb_blitz::diag::shader_trace::LogConfiguration();
+#if defined(RB_BLITZ_IOS)
+    rb_blitz::diag::framerate_probe::StartFrameCapture(ios_documents_root_);
+#else
+    rb_blitz::diag::framerate_probe::StartFrameCapture(UserRoot());
+#endif
     if (!diagnostics_log_file_.empty() &&
         !rb_blitz::diag::WriteSessionInfo(diagnostics_root_, rex::GetBuildStamp(),
             RBBLITZ_TOOLCHAIN_STAMP, rex::platform::GetExecutablePath()))
@@ -496,6 +497,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnTitleStopping(rex::kernel::TitleRuntime&) override {
+    rb_blitz::diag::framerate_probe::StopFrameCapture();
     rb_blitz::content_progress::Close();
     rb_blitz::store::ClosePathProbe();
     CloseDisplayTrial();
@@ -514,16 +516,13 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnTitleExit(rex::kernel::TitleExitReason) override {
-#if defined(RB_BLITZ_IOS)
-    // Unloading during an in-process restart must not arm a process-exit timer.
-    if (ios_restart_.arguments()) return;
-#endif
     if (!rb_blitz::platform::ArmExitDeadline()) std::_Exit(0);
     REXLOG_INFO("shutdown: guest exited; host cleanup has a 2000 ms process-exit deadline");
     RequestShutdown();
   }
 
   void OnShutdown() override {
+    rb_blitz::diag::framerate_probe::StopFrameCapture();
     rb_blitz::loading::CloseCrashRecovery();
     CloseDisplayTrial();
 #if defined(RB_BLITZ_IOS)
@@ -597,7 +596,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       REXLOG_WARN("settings_display: Alt+Enter failed: {}", error);
   }
 #if defined(RB_BLITZ_IOS)
-  void SetIOSActive(bool active) {
+  void SetIOSActive(bool active, bool checkpoint_frame_timing = false) {
     auto* activity = REX_INTERFACE(rex::ui::IApplicationActivity);
     const auto changed = activity
         ? activity->SetActive(active)
@@ -608,13 +607,21 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       return;
     }
     rb_blitz::platform::SetIOSApplicationActive(active);
-    if (!active) rb_blitz::input::InvalidateGameplayInput();
-    else rb_blitz::platform::LogIOSPresentationState();
+    if (!active) {
+      rb_blitz::diag::shader_trace::InvalidateFrameCaptureRoute();
+      rb_blitz::input::InvalidateGameplayInput();
+      if (checkpoint_frame_timing)
+        rb_blitz::diag::framerate_probe::CheckpointFrameCapture();
+    } else {
+      rb_blitz::platform::LogIOSPresentationState();
+    }
   }
   static bool SDLCALL WatchIOSActivation(void* context, SDL_Event* event) {
     auto& app = *static_cast<RbBlitzApp*>(context);
     switch (event->type) {
       case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        app.SetIOSActive(false, true);
+        break;
       case SDL_EVENT_DID_ENTER_BACKGROUND:
         app.SetIOSActive(false);
         break;
@@ -801,16 +808,17 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #if defined(RB_BLITZ_IOS)
   std::filesystem::path ios_documents_root_;
   bool ios_event_watch_ = false;
-  rb_blitz::platform::InProcessRestart ios_restart_;
 #endif
   rb_blitz::settings::DisplayHotkey display_hotkey_;
   std::unique_ptr<rb_blitz::settings::DisplayTrial> display_trial_;
   std::unique_ptr<rb_blitz::settings::DisplayPreviewTransaction> display_preview_;
   std::string display_preview_requested_mode_;
   uint64_t display_preview_present_sequence_ = 0;
+#if !defined(RB_BLITZ_IOS)
   std::unique_ptr<rb_blitz::platform::ChildLauncher> restart_launcher_ =
       rb_blitz::platform::CreateChildLauncher();
   rb_blitz::platform::RestartCoordinator restart_coordinator_{restart_launcher_.get()};
+#endif
 };
 
 inline void RbBlitzApp::CreateRegularDialogs() {
@@ -894,6 +902,7 @@ inline void RbBlitzApp::ConfigureDisplayAndRestart() {
     };
     sink->SetDisplayPreviewHooks(std::move(hooks));
   }
+#if !defined(RB_BLITZ_IOS)
   sink->SetRestartHandler([this](uint64_t saved, uint64_t current, uint64_t id,
                                 const std::string& target, std::string* error) {
     rb_blitz::platform::LaunchContext context;
@@ -904,19 +913,9 @@ inline void RbBlitzApp::ConfigureDisplayAndRestart() {
     context.target = target;
     context.developer_arguments = rb_blitz::platform::CommandLineArguments();
     if (!context.developer_arguments.empty()) context.developer_arguments.erase(context.developer_arguments.begin());
-#if defined(RB_BLITZ_IOS)
-    // Use the current boot's filtered arguments on repeated in-process restarts.
-    context.developer_arguments.assign(startup_args_.GetAll().begin(), startup_args_.GetAll().end());
-#endif
     rb_blitz::dlc::DrainRefreshForRestart();
     bool ready = false;
     if (!GetUI().RunSynchronous([&] {
-#if defined(RB_BLITZ_IOS)
-      const auto outcome = ios_restart_.Request(saved, current, context);
-      if (error) *error = outcome.error;
-      ready = outcome.status == rb_blitz::settings::RestartStatus::kOk;
-      if (ready) REXLOG_INFO("settings_restart: recreating the iOS runtime after teardown");
-#else
       restart_coordinator_.ResetAfterFailure();
       const auto outcome = restart_coordinator_.Request(saved, current, id, context);
       if (error) *error = outcome.error;
@@ -926,9 +925,9 @@ inline void RbBlitzApp::ConfigureDisplayAndRestart() {
         if (error) *error = "the native window could not accept the replacement game";
       }
       if (ready) REXLOG_INFO("settings_restart: replacement game is waiting; native window stays open");
-#endif
     }) || !ready) return false;
     GetUI().PostTask([this] { RequestShutdown(); });
     return true;
   });
+#endif
 }

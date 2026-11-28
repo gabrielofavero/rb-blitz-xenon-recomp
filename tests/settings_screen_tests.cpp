@@ -72,7 +72,7 @@ using namespace rb_blitz::test;
 
 using dtb::Node;
 
-constexpr size_t kExpectedPagesPerContext = 73;
+constexpr size_t kExpectedPagesPerContext = 75;
 constexpr size_t kExpectedPages = 2 * kExpectedPagesPerContext;
 constexpr size_t kExpectedListPages = kExpectedPages - 2;  // one native Audio-style scale page per context
 
@@ -81,6 +81,7 @@ bool SuppressesSettingsCaption(const std::string_view name) {
          name.starts_with("settings_restore_recommended") ||
          name.starts_with("settings_restore_vanilla") ||
          name.starts_with("settings_display_confirm") ||
+         name.starts_with("settings_render_scale_warning") ||
          name.starts_with("settings_save_error") ||
          name.starts_with("settings_achievements_confirm") ||
          name.starts_with("settings_linked") ||
@@ -874,7 +875,7 @@ void TestPanelEnterAppend() {
 }
 
 void TestNativeAudioOrganization() {
-  BeginCase("native Audio keeps only its three sliders/toggle rows and their save handlers");
+  BeginCase("Audio keeps its native controls and opens Background Music in both contexts");
   const auto overscan = Arr({Sym("av_overscan"), Sym("enabled_token")});
   const auto slider = Cmd({Sym("track_sound_slider.sld"), Sym("set_showing"), Sym("TRUE")});
   std::vector<Node> roots = {Cmd({Sym("new"), Sym("UIPanel"), Sym("av_options_panel"),
@@ -887,7 +888,9 @@ void TestNativeAudioOrganization() {
           Arr({Sym("av_active_track_volume"), slider}),
           Arr({Sym("av_sound_volume"), Cmd({Sym("native_sound_slider")})}),
           Arr({Sym("av_bass_boost"), Cmd({Sym("native_bass_save")})})})}),
-      Arr({Sym("BUTTON_DOWN_MSG"), Cmd({Sym("native_slider_confirm_cancel_and_save")})})})};
+      Arr({Sym("BUTTON_DOWN_MSG"), Cmd({Sym("native_slider_confirm_cancel_and_save")})})}),
+      Cmd({Sym("new"), Sym("UIScreen"), Sym("av_options_screen")}),
+      Cmd({Sym("new"), Sym("UIScreen"), Sym("av_options_pause_screen")})};
   std::string why;
   CHECK_TRUE(ReorganizeAudioPage(&roots, &why));
   CHECK_TRUE(why.empty());
@@ -895,9 +898,20 @@ void TestNativeAudioOrganization() {
   CHECK_TRUE(HasSymbol(roots[0], "native_slider_confirm_cancel_and_save"));
   CHECK_TRUE(HasSymbol(roots[0], "native_sound_slider"));
   CHECK_TRUE(HasSymbol(roots[0], "native_bass_save"));
-  CHECK_FALSE(HasSymbol(roots[0], "settings_menu_music"));
+  const auto audio_rows = Words(roots[0]);
+  const auto row_list = std::ranges::search(audio_rows,
+      std::vector<std::string>{"av_active_track_volume", "av_sound_volume",
+                               "av_bass_boost", "enabled_token", "settings_menu_music"});
+  CHECK_FALSE(row_list.empty());
+  CHECK_TRUE(CaseWords(roots, "settings_menu_music") ==
+             std::vector<std::string>({"settings_menu_music", "ui", "current_screen",
+                                       "open_background_music"}));
   CHECK_FALSE(HasSymbol(roots[0], "settings_menu_music_screen"));
   CHECK_FALSE(HasSymbol(roots[0], "settings_menu_music_pause_screen"));
+  CHECK_TRUE(HasSymbol(roots[1], "settings_menu_music_screen"));
+  CHECK_FALSE(HasSymbol(roots[1], "settings_menu_music_pause_screen"));
+  CHECK_TRUE(HasSymbol(roots[2], "settings_menu_music_pause_screen"));
+  CHECK_FALSE(HasSymbol(roots[2], "settings_menu_music_screen"));
   CHECK_TRUE(PanelRowSymbols("settings_menu_music_panel") ==
       std::vector<std::string>({"settings_dlc_menu_songs", "settings_music_player", "settings_music_navigation", "settings_play_current"}));
   const auto definitions = DefinitionRoots();
@@ -906,7 +920,7 @@ void TestNativeAudioOrganization() {
   for (const auto& root : definitions) CollectText(root, &strings);
   CHECK_TRUE(std::find(strings.begin(), strings.end(), "rbbz-settings/set/linked.general.dlc_menu_songs/b:0") != strings.end());
   CHECK_TRUE(std::find(strings.begin(), strings.end(), "rbbz-settings/set/linked.interface.background_music_navigation/b:1") != strings.end());
-  CHECK_EQ(Reparse(roots, &why).size(), 1u);
+  CHECK_EQ(Reparse(roots, &why).size(), 3u);
   const auto before = dtb::Compile(roots);
   CHECK_FALSE(ReorganizeAudioPage(&roots, &why));
   CHECK_TRUE(dtb::Compile(roots) == before);
@@ -2094,6 +2108,53 @@ void TestRestartPromptLeavesTheSurface() {
   CHECK_EQ(inherited, 2);
 }
 
+void TestManualRestartPrompt() {
+  BeginCase("iOS settings keep the restart message with one Ignore and Continue action");
+  MenuConfiguration configuration;
+  configuration.manual_restart = true;
+  ConfigureMenu(configuration);
+
+  const auto labels = Labels();
+  const std::map<std::string, std::string> locale(labels.begin(), labels.end());
+  CHECK_TRUE(locale.at("settings_restart_message") ==
+             "Settings saved. Restart the game to apply these changes.");
+  CHECK_TRUE(locale.at("settings_ignore_restart") == "Ignore and Continue");
+  CHECK_FALSE(locale.contains("settings_restart_now"));
+  const auto paths = RequestPaths();
+  CHECK_TRUE(std::find(paths.begin(), paths.end(), "rbbz-settings/snapshot/restart.pending/b:1") != paths.end());
+  CHECK_TRUE(std::find(paths.begin(), paths.end(), "rbbz-settings/restart/-/-") == paths.end());
+
+  int prompts = 0;
+  for (auto& root : DefinitionRoots()) {
+    CHECK_FALSE(HasText(root, "rbbz-settings/restart/-/-"));
+    if (root.kids.size() < 3) continue;
+    const auto& panel = root.kids[2].text;
+    if (panel != "settings_restart_panel" && panel != PausePanel("settings_restart_panel")) continue;
+    ++prompts;
+    CHECK_TRUE(PanelRowSymbols(panel) == std::vector<std::string>({"settings_ignore_restart"}));
+    CHECK_TRUE(HasText(root, "settings_restart_message"));
+    std::vector<const dtb::Node*> rows;
+    CollectRowTables(root, &rows);
+    bool continues = false;
+    for (const auto* table : rows) {
+      const auto words = SwitchCaseWords(*table, "settings_ignore_restart");
+      if (std::find(words.begin(), words.end(), "goto_screen") != words.end()) {
+        CHECK_TRUE(std::find(words.begin(), words.end(), "back_screen") != words.end());
+        continues = true;
+      }
+    }
+    CHECK_TRUE(continues);
+    const auto* buttons = FindButtonTable(&root);
+    CHECK_TRUE(buttons != nullptr);
+    if (buttons) {
+      const auto back = SwitchCaseWords(*buttons, "kAction_Cancel");
+      CHECK_TRUE(std::find(back.begin(), back.end(), "back_screen") != back.end());
+    }
+  }
+  CHECK_EQ(prompts, 2);
+  ConfigureMenu({});
+}
+
 void TestInvertedBoolRow() {
   BeginCase("an inverted boolean reads On for a false setting and writes the flip");
 
@@ -3210,16 +3271,16 @@ void TestHelpTopicsResolve() {
   CHECK_TRUE(CaptionFor({"game_screen", "pause.lst", 0, true}).empty());   // not a settings list
   CHECK_TRUE(CaptionFor({"game_screen", "", -1, true}).empty());           // nothing focused
 
-  // The retail audio page: its four checkbox rows, in the order the record fills the list, plus
-  // the two sliders the volume rows open.
-  const char* av_rows[] = {"av_active_track_volume", "av_sound_volume", "av_bass_boost"};
-  for (int i = 0; i < 3; ++i) {
+  // Audio has four list rows and two sliders with their own focus.
+  const char* av_rows[] = {"av_active_track_volume", "av_sound_volume", "av_bass_boost",
+                           "settings_menu_music"};
+  for (int i = 0; i < 4; ++i) {
     CHECK_TRUE(CaptionFor({"av_options_screen", "checkbox.lst", i, true}) ==
                TextForSymbol(av_rows[i]));
     CHECK_TRUE(CaptionFor({"av_options_pause_screen", "checkbox.lst", i, true}) ==
                TextForSymbol(av_rows[i]));
   }
-  CHECK_TRUE(CaptionFor({"av_options_screen", "checkbox.lst", 3, false}).empty());
+  CHECK_TRUE(CaptionFor({"av_options_screen", "checkbox.lst", 4, false}).empty());
   CHECK_TRUE(CaptionFor({"av_options_screen", "track_sound_slider.sld", -1, false}) ==
              TextForSymbol("av_active_track_volume"));
   CHECK_TRUE(CaptionFor({"av_options_screen", "sound_effects_slider.sld", -1, false}) ==
@@ -3320,7 +3381,11 @@ void TestConfirmationPagesAreCaptionFree() {
       CHECK_EQ(enter_named, 0);
       CHECK_TRUE(hides >= 1);
     } else if (IsScalePanel(root)) {
-      CHECK_TRUE(HasText(*enter_members.front(), "preview_scale"));
+      CHECK_TRUE(HasText(*enter_members.front(), "populate_scale"));
+      std::vector<const dtb::Node*> populations;
+      CollectMembers(root, "populate_scale", &populations);
+      CHECK_EQ(populations.size(), 1u);
+      if (!populations.empty()) CHECK_TRUE(HasText(*populations.front(), "preview_scale"));
       std::vector<const dtb::Node*> previews;
       CollectMembers(root, "preview_scale", &previews);
       CHECK_EQ(previews.size(), 1u);
@@ -3404,8 +3469,13 @@ void TestHudShapeAndVisibilityLabels() {
 void TestShowHeadersRow() {
   BeginCase("independent Messages / Recommendations rows fit and retain both context Back targets");
   CHECK_TRUE(PanelRowSymbols("settings_interface_panel") ==
-      std::vector<std::string>({"settings_main_menu", "settings_music_library_store", "settings_labels_menu", "settings_offline"}));
+      std::vector<std::string>({"settings_main_menu", "settings_pause_menu",
+                                "settings_music_library_store", "settings_labels_menu", "settings_offline"}));
   CHECK_TRUE(PageRows(PausePanel("settings_interface_panel")) == PageRows("settings_interface_panel"));
+  const std::vector<std::string> pause_rows{
+      "settings_pm_achievements", "settings_pm_quick_restart", "settings_pm_exit"};
+  CHECK_TRUE(PanelRowSymbols("settings_pause_menu_panel") == pause_rows);
+  CHECK_TRUE(PageRows(PausePanel("settings_pause_menu_panel")) == pause_rows);
   CHECK_TRUE(PanelRowSymbols("settings_prompts_labels_panel").empty());
   CHECK_TRUE(PanelRowSymbols("settings_music_library_store_panel") ==
              std::vector<std::string>({"settings_show_messages", "settings_show_recommendations",
@@ -3471,11 +3541,10 @@ void TestFeatureTreeAndRestoreProfiles() {
     const auto panel = [&](const char* name) { return pause ? PausePanel(name) : std::string(name); };
     const auto screen = [&](const char* name) { return pause ? PauseScreen(name) : std::string(name); };
     CHECK_TRUE(PanelRowSymbols(panel("settings_general_panel")) == std::vector<std::string>({
-        "settings_launch", "settings_achievements", "settings_gameplay", "settings_interface", "settings_dlc", "settings_restore_defaults"}));
+        "settings_launch", "settings_achievements", "settings_gameplay", "settings_interface", "settings_rhythmverse_menu", "settings_restore_defaults"}));
     CHECK_TRUE(PanelRowSymbols(panel("settings_achievements_panel")) == std::vector<std::string>({
         "settings_unlock_all", "settings_unlock_online", "settings_hide_achievements"}));
-    CHECK_TRUE(PanelRowSymbols(panel("settings_dlc_panel")) == std::vector<std::string>({
-        "settings_rhythmverse_menu", "settings_menu_music"}));
+    CHECK_TRUE(PanelRowSymbols(panel("settings_dlc_panel")).empty());
     CHECK_TRUE(PanelRowSymbols(panel("settings_av_panel")) == std::vector<std::string>({"settings_audio", "settings_video_menu"}));
     CHECK_TRUE(PanelRowSymbols(panel("settings_video_panel")) == std::vector<std::string>({"settings_display_menu", "settings_graphics_menu"}));
     CHECK_TRUE(PanelRowSymbols(panel("settings_restore_defaults_panel")) == std::vector<std::string>({"settings_restore_recommended", "settings_restore_vanilla"}));
@@ -3558,7 +3627,7 @@ void TestLoadGuardSurface() {
 void TestMusicNavigationSurface() {
   BeginCase("music navigation: live bindings, Add/Replace/Reset pages and both back targets");
   ConfigureMenu({});
-  CHECK_EQ(PanelRowSymbols("settings_interface_panel").size(), 4u);
+  CHECK_EQ(PanelRowSymbols("settings_interface_panel").size(), 5u);
   CHECK_EQ(PanelRowSymbols("settings_interface_mapping_panel").size(), 6u);
   const std::vector<std::string> actions{"settings_bind_music_next", "settings_bind_music_previous", "settings_bind_music_pause"};
   CHECK_TRUE(PanelRowSymbols("settings_interface_music_play_panel") == actions);
@@ -3609,7 +3678,7 @@ void TestMusicNavigationSurface() {
   // Off must keep the identical tree, including the command page in both contexts.
   CHECK_EQ(PanelNames().size(), kExpectedPages);
   CHECK_EQ(PanelRowSymbols("settings_interface_mapping_panel").size(), 6u);
-  CHECK_EQ(PanelRowSymbols("settings_interface_panel").size(), 4u);
+  CHECK_EQ(PanelRowSymbols("settings_interface_panel").size(), 5u);
   CHECK_TRUE(PanelRowSymbols("settings_interface_music_play_panel") == actions);
   CHECK_TRUE(PageRows(PausePanel("settings_interface_music_play_panel")) == actions);
   const auto before = dtb::Compile(roots);
@@ -3805,6 +3874,7 @@ void TestResolutionProfileRows() {
   for (const bool mobile : {false, true}) {
     MenuConfiguration configuration;
     if (mobile) configuration.hidden.insert("graphics.force_16_by_9");
+    else configuration.hidden.insert("graphics.mobile_render_scale_mode");
     for (const auto* scope : {"interface", "gameplay"}) {
       configuration.hidden.insert(std::string("graphics.") + scope +
                                   (mobile ? "_resolution" : "_render_scale"));
@@ -3836,6 +3906,15 @@ void TestResolutionProfileRows() {
       CHECK_TRUE(std::find(paths.begin(), paths.end(), path) != paths.end());
     }
     if (mobile) {
+      CHECK_TRUE(PanelRowSymbols("settings_scale_panel") ==
+          (std::vector<std::string>{"settings_scale_mode", "settings_interface_scale",
+                                    "settings_gameplay_scale"}));
+      for (const char* mode : {"manual", "quality", "performance"}) {
+        const auto query = std::string("rbbz-settings/snapshot/graphics.mobile_render_scale_mode/t:") + mode;
+        const auto save = std::string("rbbz-settings/set/graphics.mobile_render_scale_mode/t:") + mode;
+        CHECK_TRUE(std::find(paths.begin(), paths.end(), query) != paths.end());
+        CHECK_TRUE(std::find(paths.begin(), paths.end(), save) != paths.end());
+      }
       for (const auto& root : DefinitionRoots()) {
         if (root.kids.size() < 3 || (root.kids[2].text != "settings_scale_panel" &&
                                   root.kids[2].text != "settings_scale_pause_panel")) continue;
@@ -3851,26 +3930,35 @@ void TestResolutionProfileRows() {
         CollectMembers(root, "enter", &enters);
         CHECK_EQ(enters.size(), 1u);
         if (!enters.empty()) {
+          CHECK_TRUE(HasText(*enters.front(), "populate_scale"));
+        }
+        std::vector<const dtb::Node*> populations;
+        CollectMembers(root, "populate_scale", &populations);
+        CHECK_EQ(populations.size(), 1u);
+        if (!populations.empty()) {
           std::vector<const dtb::Node*> fills, placements;
-          FindCalls(*enters.front(), "set_data", &fills);
-          FindCalls(*enters.front(), "set_selected", &placements);
+          FindCalls(*populations.front(), "set_data", &fills);
+          FindCalls(*populations.front(), "set_selected", &placements);
           CHECK_EQ(fills.size(), 1u);
           CHECK_EQ(placements.size(), 1u);
           if (!fills.empty() && fills.front()->kids.size() >= 3) {
             CHECK_TRUE(fills.front()->kids[0].text == "checkbox.lst");
-            const auto& buttons = fills.front()->kids[2];
-            CHECK_EQ(buttons.tag, dtb::kArray);
-            CHECK_EQ(buttons.kids.size(), 2u);
-            if (buttons.kids.size() == 2u) {
-              CHECK_TRUE(buttons.kids[0].text == "settings_interface_scale");
-              CHECK_TRUE(buttons.kids[1].text == "settings_gameplay_scale");
-            }
+            CHECK_EQ(fills.front()->kids[2].tag, dtb::kVar);
           }
           if (!placements.empty() && placements.front()->kids.size() >= 3) {
             CHECK_TRUE(placements.front()->kids[0].text == "checkbox.lst");
-            CHECK_EQ(placements.front()->kids[2].tag, dtb::kInt);
-            CHECK_EQ(placements.front()->kids[2].scalar, 0u);
+            CHECK_EQ(placements.front()->kids[2].tag, dtb::kVar);
+            CHECK_TRUE(placements.front()->kids[2].text == "rbbz_scale_return_row");
           }
+          CHECK_TRUE(HasText(*populations.front(), "settings_scale_mode_manual"));
+          CHECK_TRUE(HasText(*populations.front(), "settings_scale_mode_quality"));
+          CHECK_TRUE(HasText(*populations.front(), "settings_scale_mode_performance"));
+          CHECK_TRUE(HasText(*populations.front(), "rbbz-settings/snapshot/application.running.graphics.interface_render_scale/i:720"));
+          CHECK_TRUE(HasText(*populations.front(), "rbbz-settings/snapshot/application.running.graphics.gameplay_render_scale/i:720"));
+          CHECK_TRUE(HasText(*populations.front(), "rbbz-settings/snapshot/application.pending.graphics.mobile_render_scale_mode/b:1"));
+          CHECK_TRUE(HasText(*populations.front(), "rbbz-settings/snapshot/render_scale.adaptive_available/b:1"));
+          CHECK_TRUE(HasText(*populations.front(), "settings_scale_recommended"));
+          CHECK_TRUE(HasText(*populations.front(), "settings_scale_reopen"));
         }
         std::vector<const dtb::Node*> previews, scrolls;
         CollectMembers(root, "preview_scale", &previews);
@@ -3883,7 +3971,7 @@ void TestResolutionProfileRows() {
           CHECK_EQ(tables.size(), 1u);
           if (!tables.empty()) {
             CHECK_TRUE(HasText(*tables.front(), "checkbox.lst"));
-            CHECK_EQ(tables.front()->kids.size(), 4u);
+            CHECK_TRUE(HasText(*tables.front(), "settings_scale_mode_manual"));
             CHECK_TRUE(HasText(*tables.front(), "settings_interface_scale"));
             CHECK_TRUE(HasText(*tables.front(), "settings_gameplay_scale"));
           }
@@ -3907,14 +3995,41 @@ void TestResolutionProfileRows() {
         if (polls.empty()) continue;
         const auto& poll = *polls.front();
         CHECK_TRUE(HasText(poll, "!="));
+        CHECK_FALSE(HasText(poll, "<"));
         CHECK_TRUE(HasText(poll, "rbbz-settings/commit/-/-"));
+        const bool pause = root.kids[2].text == "settings_scale_pause_panel";
+        const auto* warning = pause ? "settings_render_scale_warning_pause_screen"
+                                    : "settings_render_scale_warning_screen";
+        const auto check_risk = [&](const Node& tree, const std::string& candidate,
+                                    unsigned expected_branches) {
+          const std::string query = "rbbz-settings/snapshot/render_scale.risk." + candidate;
+          const std::string save = "rbbz-settings/set/" + candidate;
+          CHECK_TRUE(std::find(paths.begin(), paths.end(), query) != paths.end());
+          unsigned branches = 0;
+          const auto check_branch = [&](const auto& self, const Node& node) -> void {
+            if (node.tag == dtb::kCommand && node.kids.size() == 4 &&
+                node.kids[0].text == "if_else" && HasText(node.kids[1], query)) {
+              ++branches;
+              CHECK_TRUE(HasText(node.kids[1], "file_exists"));
+              CHECK_TRUE(HasText(node.kids[2], warning));
+              CHECK_TRUE(HasText(node.kids[2], save));
+              CHECK_FALSE(HasText(node.kids[2], "write_file"));
+              CHECK_FALSE(HasText(node.kids[2], "rbbz-settings/commit/-/-"));
+              CHECK_FALSE(HasText(node.kids[3], warning));
+              CHECK_TRUE(HasText(node.kids[3], save));
+              CHECK_TRUE(HasText(node.kids[3], "rbbz-settings/commit/-/-"));
+            }
+            for (const auto& child : node.kids) self(self, child);
+          };
+          check_branch(check_branch, tree);
+          CHECK_EQ(branches, expected_branches);
+        };
         for (const auto* scope : {"interface", "gameplay"}) {
           for (const auto* value : {"720", "931", "1143", "1354", "1565", "1777", "1988", "2199", "2411", "10"})
-            CHECK_TRUE(HasText(poll, "rbbz-settings/set/graphics." + std::string(scope) +
-                                    "_render_scale/i:" + value));
+            check_risk(poll, "graphics." + std::string(scope) + "_render_scale/i:" + value, 1);
         }
-        // Successful edits update the value label in place. Only save failures
-        // can open another screen; Confirm no longer commits and leaves.
+        check_risk(root, "graphics.mobile_render_scale_mode/t:manual", 3);
+        // Successful direct edits update the native label in place.
         int results = 0;
         const auto check_results = [&](const auto& self, const Node& node) -> void {
           if (node.tag == dtb::kCommand && node.kids.size() == 4 &&
@@ -3936,7 +4051,8 @@ void TestResolutionProfileRows() {
           CHECK_TRUE(HasText(*buttons.front(), "kAction_Confirm"));
           CHECK_TRUE(HasText(*buttons.front(), "kAction_Cancel"));
           CHECK_TRUE(HasText(*buttons.front(), "focus_name"));
-          CHECK_FALSE(HasText(*buttons.front(), "rbbz-settings/commit/-/-"));
+          CHECK_TRUE(HasText(*buttons.front(), "kAction_Left"));
+          CHECK_TRUE(HasText(*buttons.front(), "kAction_Right"));
           CHECK_EQ(buttons.front()->kids.size(), 2u);
           if (buttons.front()->kids.size() == 2u) {
             const auto& table = buttons.front()->kids[1];
@@ -3951,17 +4067,30 @@ void TestResolutionProfileRows() {
               CHECK_TRUE(action.kids[0].text == "if_else");
               CHECK_TRUE(HasText(action.kids[1], "focus_name"));
               CHECK_TRUE(HasText(action.kids[1], "checkbox.lst"));
-              CHECK_TRUE(IsCall(action.kids[3], "set_focus"));
               CHECK_TRUE(HasText(action.kids[3], "checkbox.lst"));
               if (entry.kids[0].text == "kAction_Confirm") {
-                CHECK_TRUE(HasText(action.kids[2], "preview_scale"));
-                CHECK_TRUE(HasText(action.kids[2], "track_sound_slider.sld"));
-                CHECK_TRUE(HasText(action.kids[2], "set_focus"));
+                CHECK_TRUE(HasText(action.kids[2], "select_row"));
               } else {
                 CHECK_TRUE(HasText(action.kids[2], "goto_screen"));
               }
             }
           }
+        }
+      }
+      for (const auto* warning : {"settings_render_scale_warning_panel",
+                                  "settings_render_scale_warning_pause_panel"}) {
+        CHECK_TRUE(PanelRowSymbols(warning) ==
+            (std::vector<std::string>{"settings_render_scale_cancel", "settings_render_scale_confirm"}));
+      }
+      const auto confirm = CaseWords(DefinitionRoots(), "settings_render_scale_confirm");
+      const auto cancel = CaseWords(DefinitionRoots(), "settings_render_scale_cancel");
+      CHECK_TRUE(std::find(confirm.begin(), confirm.end(), "write_file") != confirm.end());
+      CHECK_TRUE(std::find(confirm.begin(), confirm.end(), "rbbz-settings/commit/-/-") != confirm.end());
+      CHECK_TRUE(std::find(cancel.begin(), cancel.end(), "rbbz-settings/commit/-/-") == cancel.end());
+      for (const auto& [key, label] : Labels()) {
+        for (const std::string_view prefix : {"settings_scale_mode_", "settings_interface_scale_",
+                                              "settings_gameplay_scale_"}) {
+          if (key.starts_with(prefix)) CHECK_TRUE(label.size() <= 28);
         }
       }
     }
@@ -4456,12 +4585,8 @@ void TestScreenBindingRows() {
 void TestRhythmVerseRows() {
   BeginCase("the RhythmVerse rows: page order, six-row budget, labels and defaults");
 
-  // P9-3: the store submenu leads the five-row page in both contexts.
-  const std::vector<std::string> expected_dlc = {
-      "settings_rhythmverse_menu", "settings_menu_music"};
   const std::vector<std::string> expected_store = {
       "settings_rhythmverse", "settings_mm_rhythmverse", "settings_rhythmverse_filter"};
-  CHECK_TRUE(PanelRowSymbols("settings_dlc_panel") == expected_dlc);
   CHECK_TRUE(PanelRowSymbols("settings_rhythmverse_panel") == expected_store);
   // Pause twins are generated from these rows; verify their navigation declarations too.
   int back_targets = 0;
@@ -4473,16 +4598,20 @@ void TestRhythmVerseRows() {
         return pause ? PauseScreen(name) : std::string(name);
       };
       if (facts.name == screen("settings_rhythmverse_screen")) {
-        CHECK_TRUE(facts.back == screen("settings_dlc_screen"));
+        CHECK_TRUE(facts.back == screen("settings_general_screen"));
         ++back_targets;
       }
       if (facts.name == screen("settings_rhythmverse_filter_screen")) {
         CHECK_TRUE(facts.back == screen("settings_rhythmverse_screen"));
         ++back_targets;
       }
+      if (facts.name == screen("settings_menu_music_screen")) {
+        CHECK_TRUE(facts.back == screen("av_options_screen"));
+        ++back_targets;
+      }
     }
   }
-  CHECK_EQ(back_targets, 4);
+  CHECK_EQ(back_targets, 6);
 
   // The filter page holds the five instruments in the owner's order (plan §1.6).
   const std::vector<std::string> filter = PanelRowSymbols("settings_rhythmverse_filter_panel");
@@ -4963,6 +5092,37 @@ void TestControllerLayoutCatalogPage() {
   CHECK_TRUE(PanelRowSymbols("settings_input_types_panel").empty());
 }
 
+void TestNotePrecisionSubmenu() {
+  BeginCase("Note Precision uses the same path and native choices with or without Ultimate");
+  ConfigureMenu({});
+  const auto roots = DefinitionRoots();
+  const auto screens = ScreenNames();
+  for (const bool pause : {false, true}) {
+    const auto panel = [&](const char* name) { return pause ? PausePanel(name) : std::string(name); };
+    const auto screen = [&](const char* name) { return pause ? PauseScreen(name) : std::string(name); };
+    CHECK_TRUE(PanelRowSymbols(panel("settings_note_precision_panel")) ==
+               std::vector<std::string>({"settings_note_precision_loose",
+                   "settings_note_precision_default", "settings_note_precision_precise"}));
+    for (const auto& root : roots) {
+      ScreenFacts facts;
+      if (ReadScreenFacts(root, &facts) && facts.name == screen("settings_note_precision_screen"))
+        CHECK_TRUE(facts.back == screen("settings_tracks_screen"));
+      if (root.kids.size() < 3 || root.kids[1].text != "UIPanel") continue;
+      if (root.kids[2].text == panel("settings_tracks_panel"))
+        CHECK_TRUE(HasSymbol(root, screen("settings_note_precision_screen")));
+      if (root.kids[2].text == panel("settings_gameplay_panel"))
+        CHECK_TRUE(HasSymbol(root, screen("settings_tracks_screen")));
+      if (root.kids[2].text != panel("settings_note_precision_panel")) continue;
+      CHECK_FALSE(HasText(root, kProviderQuery));
+      for (const auto mode : {"loose", "default", "precise"}) {
+        CHECK_TRUE(HasText(root, std::string("rbbz-settings/set/gameplay.note_precision/t:") + mode));
+        CHECK_TRUE(HasText(root, std::string("rbbz-settings/snapshot/gameplay.note_precision/t:") + mode));
+      }
+    }
+  }
+  CHECK_TRUE(std::ranges::find(screens, "settings_note_precision_screen") != screens.end());
+}
+
 void TestUltimateTrialDispatchIsCommitGuarded() {
   BeginCase("Ultimate trial assignment follows a successful menu commit for only its selected row");
   const auto roots = DefinitionRoots();
@@ -4984,7 +5144,7 @@ void TestUltimateTrialDispatchIsCommitGuarded() {
   if (methods.empty()) return;
   CHECK_TRUE(HasText(*methods.front(), "rbbz-settings/ultimate/trial-enabled"));
   CHECK_TRUE(HasText(*methods.front(), "rbbz-settings/ultimate/value/gameplay.gems"));
-  CHECK_TRUE(HasText(*methods.front(), "rbbz-settings/ultimate/value/gameplay.precision_mode"));
+  CHECK_FALSE(HasText(*methods.front(), "rbbz-settings/ultimate/value/gameplay.precision_mode"));
   CHECK_FALSE(HasText(*methods.front(), "rbbz-settings/ultimate/value/gameplay.game_speed"));
   methods.clear();
   CollectMembers(*pause, "apply_ultimate_value", &methods);
@@ -5105,6 +5265,7 @@ int main(int argc, char** argv) {
   TestDisplayConfirmation();
   TestRestartPromptOnlyOnLeave();
   TestRestartPromptLeavesTheSurface();
+  TestManualRestartPrompt();
   TestInvertedBoolRow();
   TestProviderRowRemoval();
   TestHideMobileExit();
@@ -5128,6 +5289,7 @@ int main(int argc, char** argv) {
   TestSettingsLabelsRow();
   TestMusicNavigationSurface();
   TestFeatureTreeAndRestoreProfiles();
+  TestNotePrecisionSubmenu();
   TestLaunchSurface();
   TestLoadGuardSurface();
   TestAchievementActionWording();

@@ -94,10 +94,10 @@ verified data across launches; device acceptance of the importer routes remains
 unproven. The owner confirmed bundled installation and visible menu output;
 memory pressure and gameplay touch acceptance remain unverified. See the
 [importer plan](../plans/finished/2026-11-16-ios-importer-plan.md).
-iOS settings restart now tears down the app runtime and creates a fresh instance
-inside the same process, skipping the importer. Both IPA routes require device
-acceptance of repeated restarts and saved boot settings. Automatic load-failure
-relaunch is unavailable. The signing
+iOS offers **Ignore and Continue** when saved settings require a restart. Relaunch
+Blitz manually to apply those changes. This avoids the in-process teardown hang
+observed after a settings restart. Automatic load-failure relaunch
+is unavailable. The signing
 profile must permit extended virtual addressing. See the
 [iOS plan](../plans/finished/2026-11-16-ios-cli-installer-plan.md).
 

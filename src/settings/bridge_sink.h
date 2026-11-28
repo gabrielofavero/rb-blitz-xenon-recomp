@@ -161,6 +161,10 @@ class ServiceSink final : public bridge::RequestSink, public bridge::SinkQueries
   void SetRestartPendingQuery(RestartPendingQuery query) {
     restart_pending_query_ = std::move(query);
   }
+  using RenderScaleRiskQuery = std::function<bool(SettingId, const Value&)>;
+  void SetRenderScaleRiskQuery(RenderScaleRiskQuery query) {
+    render_scale_risk_query_ = std::move(query);
+  }
 
   // The app owns the window, presenter and preview lifetime. The sink owns the
   // validated durable edit; Keep invokes persist only after the app has proved
@@ -181,6 +185,7 @@ class ServiceSink final : public bridge::RequestSink, public bridge::SinkQueries
   void SetInputBindingStore(InputBindingStore* store) { input_store_ = store; }
 
  private:
+  RenderScaleRiskQuery render_scale_risk_query_;
   // True when the token's value is kept here rather than in the service (see the file header).
   bool IsLocalToken(std::string_view token) const;
   // The value a row currently shows: what this session staged for it, else the service's effective

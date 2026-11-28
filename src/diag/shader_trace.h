@@ -13,5 +13,7 @@ void ObserveScreen(std::string_view screen, std::string_view panel,
 bool NativeStartupPanelReady();
 bool NativeSplashReady();
 void ObserveSongController(bool accepts_input);
+void ObserveFrameSongOutcome(bool won);
+void InvalidateFrameCaptureRoute();
 void LogConfiguration();
 } // namespace rb_blitz::diag::shader_trace
