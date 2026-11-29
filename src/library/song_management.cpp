@@ -285,6 +285,13 @@ bool Hide(std::string_view identity, HideReason reason, std::string* error) {
   }, error);
 }
 
+bool Unhide(std::string_view identity, std::string* error) {
+  if (!ValidSongIdentity(identity)) return Fail(error, "Song identity could not be resolved");
+  return EditState([&](PersistentState& state) {
+    return state.hidden.erase(std::string(identity)) != 0;
+  }, error);
+}
+
 bool UnhideAll(std::string* error) {
   return EditState([](PersistentState& state) {
     if (state.hidden.empty()) return false;

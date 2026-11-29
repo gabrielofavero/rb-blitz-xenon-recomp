@@ -108,9 +108,7 @@ false,
 rex::Setting<bool> rb_blitz::settings::title::enhancements_dlc_uncap_enumeration{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_dlc_uncap_enumeration",
 true,
-    "Temporarily disable VSync while content loads, restoring the player's "
-                    "value when the usable main menu is current. On by default. Off keeps "
-                    "the player's pacing throughout.",
+    "Temporarily bypass VSync and the FPS limit during song discovery. On by default.",
     rex::kRestart};
 
 rex::Setting<bool> rb_blitz::settings::title::enhancements_force_controller_scheme{
@@ -171,6 +169,11 @@ rex::Setting<std::string> rb_blitz::settings::title::gpu_backend{
     "Graphics backend to render with: vulkan",
     rex::Allowed{"vulkan"}, rex::kUntilLaunch};
 #endif
+
+rex::Setting<std::string> rb_blitz::settings::title::fps_limit{
+    &rb_blitz::settings::TitleSettingOwner("blitz.gpu"), "fps_limit", "60",
+    "Maximum number of game frames per second.",
+    rex::Allowed{"30", "60"}};
 
 rex::Setting<std::string> rb_blitz::settings::title::fps_counter{
     &rb_blitz::settings::TitleSettingOwner("blitz.gpu"), "fps_counter", "off",

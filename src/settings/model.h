@@ -123,6 +123,7 @@ enum class SettingId : uint16_t {
   kAutoHideFailedSongs = 103,
   kUnhideAllSongs = 104,
   kFpsCounter = 105,
+  kFpsLimit = 106,
 };
 
 constexpr bool IsPauseMenuSetting(SettingId id) {

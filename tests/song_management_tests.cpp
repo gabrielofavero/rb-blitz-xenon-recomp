@@ -132,6 +132,11 @@ int main() {
     Check(!library::Hide(second.identity, library::HideReason::kManual, &error) && !error.empty() &&
           !library::IsHidden(second.identity) && Read(state) == valid_state,
           "a failed atomic replacement retains the state on disk and in memory");
+    const auto before_failed_unhide = library::VisibilityGeneration();
+    Check(!library::Unhide(first.identity, &error) && !error.empty() &&
+          library::IsHidden(first.identity) && Read(state) == valid_state &&
+          library::VisibilityGeneration() == before_failed_unhide,
+          "a failed unhide preserves the hide record and published visibility");
     CloseHandle(blocked);
   }
 #endif
@@ -149,8 +154,24 @@ int main() {
     output << valid_state;
   }
   Check(!library::Hide("song key", library::HideReason::kManual, &error), "raw song keys are not persistent identities");
+  Check(!library::Unhide("song key", &error), "unhide requires a persistent identity");
+  Check(library::Hide(second.identity, library::HideReason::kManual, &error), "hide another package member");
+  const auto before_unhide = library::VisibilityGeneration();
+  Check(library::Unhide(first.identity, &error) && !library::IsHidden(first.identity) &&
+        library::IsHidden(second.identity) && library::IsHidden(built_in) &&
+        library::VisibilityGeneration() > before_unhide,
+        "unhide restores only the selected song and changes the visibility generation");
+  const auto after_unhide = library::VisibilityGeneration();
+  const auto unhidden_state = Read(state);
+  Check(library::Unhide(first.identity, &error) && Read(state) == unhidden_state &&
+        library::VisibilityGeneration() == after_unhide,
+        "repeating an unhide leaves the file and visibility generation unchanged");
+  Check(library::Unhide(built_in, &error) && library::InitializeState(root, &error) &&
+        !library::IsHidden(first.identity) && !library::IsHidden(built_in) &&
+        library::HiddenCount() == 1 && library::IsHidden(second.identity),
+        "single-song unhide also clears a recovery hide and both removals survive reload");
   Check(library::UnhideAll(&error) && library::HiddenCount() == 0 && library::Dates(digest).has_value(),
-        "unhide clears manual and recovery records while retaining dates");
+        "unhide all clears remaining records while retaining dates");
 
   std::error_code ec;
   fs::remove_all(root, ec);

@@ -340,6 +340,15 @@ inline PortraitCalibrationAction PortraitLibraryFooter(float aspect, size_t inde
   return PortraitLibraryButton(PortraitLibraryWidth(aspect), index, count, kPortraitLibraryFooterZ);
 }
 
+// Local to the hint, so both buttons follow the animated Shortcuts popup.
+inline constexpr PortraitCalibrationAction PortraitShortcutsButton(bool select) {
+  return {select ? 67.f : -67.f, 0, 121, 46};
+}
+
+inline constexpr const char* PortraitShortcutsButtonSurface(bool select) {
+  return select ? "portrait_shortcuts_select" : "portrait_shortcuts_close";
+}
+
 inline const char* PortraitRecommendationFooterSurface(size_t index) {
   constexpr std::array<const char*, 2> names{"portrait_rec_action_0", "portrait_rec_action_1"};
   return index < names.size() ? names[index] : "";

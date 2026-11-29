@@ -148,6 +148,8 @@ std::string_view CvarForSetting(SettingId id) {
       return "vsync";
     case SettingId::kFpsCounter:
       return "fps_counter";
+    case SettingId::kFpsLimit:
+      return "fps_limit";
     case SettingId::kRenderer:
       return "gpu_backend";
     default:

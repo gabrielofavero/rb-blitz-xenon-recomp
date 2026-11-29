@@ -1239,7 +1239,7 @@ bool SetDiscoveryStartLabel(std::vector<Node>* roots) {
   return visit(visit, *method);
 }
 
-bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why) {
+bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool portrait) {
   using namespace ui::dtb;
   if (!roots) return false;
   auto staged = *roots;
@@ -1292,15 +1292,23 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why) {
   const auto recovery = cmd({sym("switch"),Node::Var("action"),
       Node::Array({sym("kAction_Confirm"),cmd({sym("if"),query("retry"),call("rbbz_graphics_poll")})}),
       Node::Array({sym("kAction_Cancel"),cmd({sym("if"),query("ignore"),call("rbbz_finish_graphics")})})});
+  const auto failed = query("failed");
+  const auto skip_action = sym(portrait ? "kAction_Confirm" : "kAction_Cancel");
   const auto skip = cmd({sym("if"),cmd({sym("&&"),
-      cmd({sym("=="),Node::Var("action"),sym("kAction_Cancel")}),query("skip")}),
+      cmd({sym("=="),Node::Var("action"),skip_action}),query("skip")}),
       call("rbbz_finish_graphics")});
   buttons->kids = {sym("BUTTON_DOWN_MSG"),cmd({sym("if_else"),pending,
-      cmd({sym("if_else"),query("failed"),recovery,skip}),cmd(std::move(original))})};
+      cmd({sym("if_else"),failed,recovery,skip}),cmd(std::move(original))})};
   const auto set_label = [&](const char* token) { return cmd({sym("status.lbl"),sym("set"),sym("text_token"),sym(token)}); };
   const auto preparing_label = cmd({sym("status.lbl"),sym("set_token_fmt"),sym("rbbz_graphics_preparing"),
       query("current"),query("total")});
   const auto showing = [&](const char* object, bool value) { return cmd({sym(object),sym("set_showing"),sym(value?"TRUE":"FALSE")}); };
+  const auto skip_token = sym("rbbz_graphics_back");
+  const auto ignore_token = sym("rbbz_graphics_ignore");
+  const auto confirm_token = portrait
+      ? cmd({sym("if_else"),failed,sym("rbbz_loading_retry"),skip_token})
+      : sym("rbbz_graphics_retry");
+  const auto cancel_token = portrait ? ignore_token : cmd({sym("if_else"),failed,ignore_token,skip_token});
   const auto directory_set = [&](const char* property, Node value) {
     return cmd({cmd({Node::Var("this"),sym("loaded_dir")}),sym("set"),sym(property),std::move(value)});
   };
@@ -1311,16 +1319,16 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why) {
   panel->kids.push_back(Node::Array({sym("rbbz_graphics_poll"),cmd({sym("if"),pending,
       cmd({sym("if_else"),query("ready"),call("rbbz_finish_graphics"),
           cmd({sym("do"),
-              cmd({sym("if_else"),query("failed"),
+              cmd({sym("if_else"),failed,
                   cmd({sym("if_else"),query("failed_data"),set_label("rbbz_graphics_failed_data"),
                       cmd({sym("if_else"),query("failed_cache"),set_label("rbbz_graphics_failed_cache"),
                           set_label("rbbz_graphics_failed")})}),
                   cmd({sym("if_else"),query("checking"),set_label("rbbz_graphics_checking"),preparing_label})}),
-              cmd({sym("continue.ihp"),sym("set_action_token"),sym("kAction_Confirm"),sym("rbbz_graphics_retry")}),
-              cmd({sym("back.ihp"),sym("set_action_token"),sym("kAction_Cancel"),
-                  cmd({sym("if_else"),query("failed"),sym("rbbz_graphics_ignore"),sym("rbbz_graphics_back")})}),
-              cmd({sym("continue.ihp"),sym("set_showing"),query("failed")}),
-              showing("skip.ihp",false),showing("back.ihp",true),
+              cmd({sym("continue.ihp"),sym("set_action_token"),sym("kAction_Confirm"),confirm_token}),
+              cmd({sym("back.ihp"),sym("set_action_token"),sym("kAction_Cancel"),cancel_token}),
+              cmd({sym("continue.ihp"),sym("set_showing"),portrait ? sym("TRUE") : failed}),
+              cmd({sym("back.ihp"),sym("set_showing"),portrait ? failed : sym("TRUE")}),
+              showing("skip.ihp",false),
               showing("enter_name.grp",false),showing("enter_password.grp",false),
               directory_set("current_content",query("current")),directory_set("total_content",query("total"))})})})}));
   panel->kids.push_back(Node::Array({sym("poll"),call("rbbz_graphics_poll")}));
@@ -2619,44 +2627,6 @@ bool AddPortraitLoadingLayout(std::vector<Node>* roots, bool song_loading,
     position("skip.ihp", -187, -layout.button_x);
 
     const auto cmd = [](std::vector<Node> n) { return Node::Command(std::move(n)); };
-    const auto query = [&](const char* name) {
-      return cmd({sym("file_exists"), Node::String(std::string("rbbz-graphics/") + name)});
-    };
-    // Portrait has two real actions while preparing: Back returns to Start,
-    // Skip continues with demand compilation. Failed preparation keeps Retry/Ignore.
-    if (auto* graphics_poll = PanelMethod(&staged, "server_connect_panel", "rbbz_graphics_poll")) {
-      auto* buttons = PanelMethod(&staged, "server_connect_panel", "BUTTON_DOWN_MSG");
-      if (!buttons || buttons->kids.size() != 2 || buttons->kids[1].kids.size() != 4 ||
-          buttons->kids[1].kids[2].kids.size() != 4) {
-        if (why) *why = "portrait graphics actions changed";
-        return false;
-      }
-      const auto back = cmd({sym("do"), query("cancel"),
-          cmd({sym("set"), Node::Property({sym("rbbz_graphics_pending")}), sym("FALSE")}),
-          cmd({sym("user_mgr"), sym("set_participating_user")}),
-          cmd({cmd({sym("splash_panel"), sym("loaded_dir")}), sym("set"), sym("state"), sym("start")}),
-          cmd({sym("ui"), sym("goto_screen"), sym("splash_screen")})});
-      buttons->kids[1].kids[2].kids[3] = cmd({sym("switch"), Node::Var("action"),
-          Node::Array({sym("kAction_Confirm"), cmd({sym("if"), query("skip"),
-              cmd({Node::Var("this"), sym("rbbz_finish_graphics")})})}),
-          Node::Array({sym("kAction_Cancel"), back})});
-      const auto adapt = [&](auto&& self, Node& n) -> void {
-        if (n.tag == ui::dtb::kCommand && n.kids.size() >= 3) {
-          if (n.kids[0].text == "continue.ihp" && n.kids[1].text == "set_showing")
-            n.kids[2] = sym("TRUE");
-          if (n.kids.size() == 4 && n.kids[1].text == "set_action_token") {
-            const bool confirm = n.kids[0].text == "continue.ihp";
-            if (confirm || n.kids[0].text == "back.ihp")
-              n.kids[3] = cmd({sym("if_else"), query("failed"),
-                  sym(confirm ? "rbbz_loading_retry" : "rbbz_graphics_ignore"),
-                  sym(confirm ? "rbbz_graphics_back" : "inline_help_back")});
-          }
-        }
-        for (auto& child : n.kids) self(self, child);
-      };
-      adapt(adapt, *graphics_poll);
-    }
-    enter = PanelMethod(&staged, "server_connect_panel", "enter");
     enter->kids.push_back(cmd({sym("continue.ihp"), sym("set_action_token"),
                               sym("kAction_Confirm"), sym("rbbz_loading_continue")}));
     // Native state changes still own hint visibility. The matching button
@@ -4239,7 +4209,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     std::string why;
     if (read(path, &bytes, &why) &&
         ui::dtb::Parse(bytes.data(), bytes.size(), &roots, &header, &why) &&
-        SetDiscoveryStartLabel(&roots) && AddGraphicsLoadingGate(&roots,&why) &&
+        SetDiscoveryStartLabel(&roots) && AddGraphicsLoadingGate(&roots, &why, portrait_interface) &&
         (!portrait_interface || AddPortraitLoadingLayout(&roots, false,
             screen::CurrentMenuConfiguration().portrait_aspect, &why))) {
       built[path] = ui::dtb::Compile(roots, header);

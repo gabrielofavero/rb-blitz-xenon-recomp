@@ -974,6 +974,81 @@ bool ReadInstalledRecord(const std::filesystem::path& root, const ArkIndex& inde
   return false;
 }
 
+uint32_t PortraitSceneWord(const uint8_t* bytes) {
+  return uint32_t(bytes[0]) << 24 | uint32_t(bytes[1]) << 16 |
+         uint32_t(bytes[2]) << 8 | bytes[3];
+}
+
+std::map<std::string, std::vector<uint8_t>> StoredPortraitObjects(const std::vector<uint8_t>& packed) {
+  const auto bytes = std::span(packed).subspan(0x810);
+  size_t at = 4;
+  const auto string = [&] {
+    const auto length = PortraitSceneWord(bytes.data() + at); at += 4;
+    std::string value(reinterpret_cast<const char*>(bytes.data() + at), length);
+    at += length; return value;
+  };
+  string(); string(); at += 9;
+  const auto count = PortraitSceneWord(bytes.data() + at); at += 4;
+  std::vector<std::string> names;
+  for (uint32_t i = 0; i < count; ++i) { string(); names.push_back(string()); }
+  const auto markers = rb_blitz::ui::input_font::detail::MiloObjectBoundaries(bytes, at, count);
+  std::map<std::string, std::vector<uint8_t>> objects;
+  if (markers.size() != names.size() + 1) return objects;
+  for (size_t i = 0; i < count; ++i)
+    objects[names[i]] = {bytes.data() + markers[i] + 4, bytes.data() + markers[i + 1] + 4};
+  return objects;
+}
+
+int CheckInstalledShortcutsButtons(const std::filesystem::path& game) {
+  namespace adapter = rb_blitz::settings::ultimate_adapter;
+  namespace ui = rb_blitz::ui;
+  namespace font = ui::input_font;
+  std::string why;
+  std::vector<uint8_t> header, songs, buttons;
+  ArkIndex index;
+  if (!adapter::ReadFileBytes(game / "gen/main_xbox.hdr", &header, &why) ||
+      !ReadArkIndex(header.data(), header.size(), &index, &why) ||
+      !ReadInstalledRecord(game, index, font::kSongSelectRecord, &songs) ||
+      !ReadInstalledRecord(game, index, font::kListRecord, &buttons)) {
+    std::printf("could not load the Shortcuts and button records: %s\n", why.c_str());
+    return 1;
+  }
+  BeginCase("portrait Shortcuts puts Close left and Select right within the animated popup");
+  const auto number = [](const uint8_t* bytes) {
+    return std::bit_cast<float>(PortraitSceneWord(bytes));
+  };
+  for (float aspect : {320.f / 693, 402.f / 874, .75f}) {
+    std::vector<uint8_t> scene;
+    if (!font::PreparePortraitSongs(songs, buttons, aspect, &scene, &why)) {
+      std::printf("Shortcuts scene refused: %s\n", why.c_str());
+      return 1;
+    }
+    const auto objects = StoredPortraitObjects(scene);
+    const auto& hint = objects.at("pop_up_help.ihp");
+    const auto has = [](const auto& bytes, std::string_view name) {
+      return std::search(bytes.begin(), bytes.end(), name.begin(), name.end()) != bytes.end();
+    };
+    CHECK_TRUE(has(hint, "shortcuts.grp"));
+    CHECK_TRUE(has(hint, "../resource/inline_help/portrait_actions.milo"));
+    const float popup_scale = number(objects.at("shortcuts.grp").data() + 0x21);
+    for (const bool select : {false, true}) {
+      const std::string stem = ui::PortraitShortcutsButtonSurface(select);
+      const auto& mesh = objects.at(stem + ".mesh");
+      CHECK_TRUE(has(mesh, "pop_up_help.ihp"));
+      CHECK_TRUE(has(objects.at(stem + "_border.mesh"), "pop_up_help.ihp"));
+      CHECK_TRUE(has(objects.at(stem + "_surface.grp"), stem + ".mesh"));
+      const float width = 300 * number(mesh.data() + 0x15);
+      const float height = 30 * number(mesh.data() + 0x15 + 20);
+      const float x = number(mesh.data() + 0x15 + 36) + width / 2;
+      CHECK_TRUE(select ? x - width / 2 > 0 : x + width / 2 < 0);
+      // The hint scales its authored controls before the popup fits the canvas.
+      const float logical_per_unit = 320.f / ui::PortraitSplash(aspect).width;
+      CHECK_TRUE(height * 1.4f * popup_scale * logical_per_unit >= 44);
+    }
+  }
+  return Finish();
+}
+
 int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
   using namespace header_test;
   namespace adapter = settings::ultimate_adapter;
@@ -1867,6 +1942,8 @@ void TestGraphicsRecovery(const std::vector<rb_blitz::ui::dtb::Node>& roots, boo
       if (op=="content_mgr" || op=="saveload_mgr") ++discoveries;
       if (n.kids.size()>=4 && n.kids[1].text=="set_action_token") hints[op]=Eval(n.kids[3]).text;
       if (n.kids.size()>=3 && n.kids[1].text=="set_showing") showing[op]=Truth(n.kids[2]);
+      if (n.kids.size()>=3 && n.kids[1].text=="get" && n.kids[2].text=="showing")
+        return Node::Int(showing[op]);
       return Node::Int(0);
     }
   };
@@ -1893,30 +1970,28 @@ void TestGraphicsRecovery(const std::vector<rb_blitz::ui::dtb::Node>& roots, boo
   Machine skip{roots}; skip.failed = false; skip.action = portrait ? "kAction_Confirm" : "kAction_Cancel";
   skip.Method("rbbz_graphics_poll");
   CHECK_TRUE(skip.hints[portrait ? "continue.ihp" : "back.ihp"] == "rbbz_graphics_back");
+  CHECK_EQ(skip.showing.at("continue.ihp"), portrait);
+  CHECK_EQ(skip.showing.at("back.ihp"), !portrait);
+  CHECK_FALSE(skip.showing.at("skip.ihp"));
   if (portrait) {
-    CHECK_TRUE(skip.showing["continue.ihp"] && skip.showing["back.ihp"]);
-    CHECK_TRUE(skip.hints["back.ihp"] == "inline_help_back");
+    skip.Method("rbbz_portrait_loading");
+    CHECK_TRUE(skip.showing.at("portrait_continue.mesh"));
+    CHECK_FALSE(skip.showing.at("portrait_back.mesh"));
+    CHECK_FALSE(skip.showing.at("portrait_back_border.mesh"));
   }
   skip.Method("BUTTON_DOWN_MSG");
   CHECK_EQ(skip.skips,1); CHECK_EQ(skip.ignores,0); CHECK_EQ(skip.discoveries,0);
   CHECK_EQ(skip.menus,1); CHECK_FALSE(skip.pending);
+  CHECK_TRUE(skip.splash_state == "main_menu");
   skip.Method("rbbz_graphics_poll");
   CHECK_EQ(skip.menus,1);
+  BeginCase(portrait ? "Cancel leaves portrait preparation running"
+                     : "Confirm leaves landscape preparation running");
   Machine preparing{roots}; preparing.failed = false;
-  if (portrait) {
-    BeginCase("portrait Back cancels preparation and returns to the Start prompt");
-    preparing.action = "kAction_Cancel";
-    preparing.Method("BUTTON_DOWN_MSG");
-    CHECK_FALSE(preparing.pending); CHECK_EQ(preparing.cancels, 1);
-    CHECK_EQ(preparing.skips, 0); CHECK_EQ(preparing.discoveries, 0);
-    CHECK_TRUE(preparing.splash_state == "start");
-  } else {
-    BeginCase("Confirm while preparing neither skips nor restarts discovery");
-    preparing.action = "kAction_Confirm";
-    preparing.Method("BUTTON_DOWN_MSG");
-    CHECK_TRUE(preparing.pending); CHECK_EQ(preparing.skips,0);
-    CHECK_EQ(preparing.discoveries,0); CHECK_EQ(preparing.menus,0);
-  }
+  preparing.action = portrait ? "kAction_Cancel" : "kAction_Confirm";
+  preparing.Method("BUTTON_DOWN_MSG");
+  CHECK_TRUE(preparing.pending); CHECK_EQ(preparing.cancels,0); CHECK_EQ(preparing.skips,0);
+  CHECK_EQ(preparing.discoveries,0); CHECK_EQ(preparing.menus,0);
 }
 
 void TestLoadedMenuRefresh() {
@@ -2743,6 +2818,8 @@ void TestNotePrecisionScoring() {
 }
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "check-shortcuts-buttons")
+    return CheckInstalledShortcutsButtons(argv[2]);
   if (argc == 3 && std::string_view(argv[1]) == "check-offline-powerups")
     return CheckInstalledOfflinePowerups(argv[2]);
   if (argc == 3 && std::string_view(argv[1]) == "check-song-management")
@@ -3569,36 +3646,42 @@ int main(int argc, char** argv) {
     std::ifstream input(argv[2], std::ios::binary);
     std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(input),
                                std::istreambuf_iterator<char>()};
-    std::vector<dtb::Node> roots;
+    std::vector<dtb::Node> original;
     dtb::RootHeader header;
     std::string why;
-    CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &roots, &header, &why));
-    CHECK_TRUE(rb_blitz::settings::SetDiscoveryStartLabel(&roots));
-    CHECK_TRUE(rb_blitz::settings::AddGraphicsLoadingGate(&roots,&why));
+    CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &original, &header, &why));
     const auto count = [](auto&& self, const dtb::Node& n, const std::string& text) -> int {
       int total = n.text == text;
       for (const auto& child : n.kids) total += self(self,child,text);
       return total;
     };
-    const auto count_all = [&](const std::string& text) {
-      int total = 0; for (const auto& n : roots) total += count(count,n,text); return total;
-    };
-    // Confirm and Option both call the same gate; main_menu exists only inside
-    // the ready continuation. Applying R3 must preserve that invariant.
-    CHECK_EQ(count_all("main_menu"),1);
-    CHECK_EQ(count_all("rbbz_begin_graphics"),3);
-    bytes = dtb::Compile(roots, header);
-    // The generated record must remain compatible with the later read-time
-    // offline transform, which removes the unused named state-28 constant.
-    CHECK_TRUE(rb_blitz::menu_options::SkipOfflinePrompts(bytes.data(), bytes.size()).applied);
-    CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &roots, &header, &why));
-    CHECK_EQ(count_all("main_menu"),1);
-    CHECK_EQ(count_all("rbbz_begin_graphics"),4);
-    CHECK_EQ(count_all("rbbz-graphics/cancel"),1);
-    TestGraphicsRecovery(roots);
-    const auto before = dtb::Compile(roots, header);
-    CHECK_TRUE(rb_blitz::settings::SetDiscoveryStartLabel(&roots));
-    CHECK_TRUE(dtb::Compile(roots, header) == before);
+    for (const bool portrait : {false, true}) {
+      auto roots = original;
+      CHECK_TRUE(rb_blitz::settings::SetDiscoveryStartLabel(&roots));
+      CHECK_TRUE(rb_blitz::settings::AddGraphicsLoadingGate(&roots, &why, portrait));
+      if (portrait)
+        CHECK_TRUE(rb_blitz::settings::AddPortraitLoadingLayout(&roots, false, 9.f / 16, &why));
+      const auto count_all = [&](const std::string& text) {
+        int total = 0;
+        for (const auto& n : roots) total += count(count, n, text);
+        return total;
+      };
+      // Both native actions enter the gate and share its menu continuation.
+      CHECK_EQ(count_all("main_menu"), 1);
+      CHECK_EQ(count_all("rbbz_begin_graphics"), 3);
+      auto record = dtb::Compile(roots, header);
+      // The offline transform removes the unused named state-28 constant.
+      CHECK_TRUE(rb_blitz::menu_options::SkipOfflinePrompts(record.data(), record.size()).applied);
+      dtb::RootHeader parsed_header;
+      CHECK_TRUE(dtb::Parse(record.data(), record.size(), &roots, &parsed_header, &why));
+      CHECK_EQ(count_all("main_menu"), 1);
+      CHECK_EQ(count_all("rbbz_begin_graphics"), 4);
+      CHECK_EQ(count_all("rbbz-graphics/cancel"), 1);
+      TestGraphicsRecovery(roots, portrait);
+      const auto before = dtb::Compile(roots, parsed_header);
+      CHECK_TRUE(rb_blitz::settings::SetDiscoveryStartLabel(&roots));
+      CHECK_TRUE(dtb::Compile(roots, parsed_header) == before);
+    }
     return Finish();
   }
   if (argc == 4 && std::string(argv[1]) == "check-header-records") {
@@ -3792,26 +3875,7 @@ int main(int argc, char** argv) {
     CHECK_TRUE(landscape.at(screen::kSceneRecord) == original_settings);
     const auto& settings_scene = portrait.at(screen::kSceneRecord);
     CHECK_TRUE(settings_scene.size() > 0x810 + 17455);
-    const auto stored_objects = [&](const std::vector<uint8_t>& packed) {
-      const auto* bytes = packed.data() + 0x810;
-      const auto size = packed.size() - 0x810;
-      size_t at = 4;
-      auto string = [&] {
-        const auto length = u32(bytes + at); at += 4;
-        std::string value(reinterpret_cast<const char*>(bytes + at), length);
-        at += length; return value;
-      };
-      string(); string(); at += 9;
-      const auto count = u32(bytes + at); at += 4;
-      std::vector<std::string> names;
-      for (uint32_t i = 0; i < count; ++i) { string(); names.push_back(string()); }
-      const auto markers = rb_blitz::ui::input_font::detail::MiloObjectBoundaries(
-          std::span<const uint8_t>(bytes, size), at, count);
-      std::map<std::string, std::vector<uint8_t>> objects;
-      for (size_t i = 0; i < count; ++i)
-        objects[names[i]] = {bytes + markers[i] + 4, bytes + markers[i + 1] + 4};
-      return objects;
-    };
+    const auto stored_objects = StoredPortraitObjects;
     BeginCase("portrait settings labels render binding icons in their own font style");
     namespace font = rb_blitz::ui::input_font;
     const auto list_objects = stored_objects(portrait.at(font::kSplashListRecord));

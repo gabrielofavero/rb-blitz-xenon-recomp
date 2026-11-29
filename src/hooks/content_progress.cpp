@@ -118,26 +118,20 @@ void RequestFrameRateRestore(const char* why);
 // REXCVAR_GET would need a storage symbol this module does not define.
 bool PacingIsFree(const std::string& value) { return value == "false" || value == "0"; }
 
-// UI thread: turn the frame rate down, remembering the player's own value.
+// UI thread: bypass frame pacing while discovery runs.
 void FreeFrameRate() {
   const std::string before = rb_blitz::settings::InspectRuntimeSetting("vsync").active_value;
-  if (PacingIsFree(before)) {
-    REXLOG_INFO("content_progress: the discovery is frame-paced and the frame rate is already "
-                "free (vsync = {}); the phase runs as it is",
-                before.empty() ? "unknown" : before);
-    g_pacing.store(Pacing::kIdle);
-    return;
-  }
-  if (before.empty() || !rb_blitz::settings::WriteRuntimeSetting("vsync", "false", rex::SettingLayer::kRuntime).accepted() ||
-      !PacingIsFree(rb_blitz::settings::InspectRuntimeSetting("vsync").active_value)) {
-    REXLOG_WARN("content_progress: could not free the frame rate for the discovery (vsync = "
-                "{}); the phase runs at the player's own frame rate",
-                before.empty() ? "unknown" : before);
-    g_pacing.store(Pacing::kIdle);
-    return;
-  }
-  {
-    std::lock_guard<std::mutex> lock(g_pacing_mutex);
+  if (!PacingIsFree(before)) {
+    if (before.empty() ||
+        !rb_blitz::settings::WriteRuntimeSetting("vsync", "false", rex::SettingLayer::kRuntime).accepted() ||
+        !PacingIsFree(rb_blitz::settings::InspectRuntimeSetting("vsync").active_value)) {
+      REXLOG_WARN("content_progress: could not free the frame rate for the discovery (vsync = "
+                  "{}); the phase runs at the player's own frame rate",
+                  before.empty() ? "unknown" : before);
+      g_pacing.store(Pacing::kIdle);
+      return;
+    }
+    std::lock_guard lock(g_pacing_mutex);
     g_player_vsync = before;
   }
   g_pacing.store(Pacing::kFreed);
@@ -154,11 +148,13 @@ void RestoreFrameRate() {
     std::lock_guard<std::mutex> lock(g_pacing_mutex);
     intended = g_player_vsync;
   }
-  if (intended.empty() || !rb_blitz::settings::WriteRuntimeSetting("vsync", intended, rex::SettingLayer::kRuntime).accepted() ||
+  if (intended.empty()) {
+    g_pacing.store(Pacing::kIdle);
+    return;
+  }
+  if (!rb_blitz::settings::WriteRuntimeSetting("vsync", intended, rex::SettingLayer::kRuntime).accepted() ||
       rb_blitz::settings::InspectRuntimeSetting("vsync").active_value != intended) {
-    REXLOG_WARN("content_progress: the frame rate could not be put back to vsync = {}; it stays "
-                "free for this run",
-                intended.empty() ? "unknown" : intended);
+    REXLOG_WARN("content_progress: could not restore vsync = {} after discovery", intended);
     g_pacing.store(Pacing::kIdle);
     return;
   }
@@ -284,6 +280,11 @@ void WatchXmsg(PPCContext& ctx, uint8_t* base, const char* symbol, bool overlapp
 } // namespace
 
 namespace rb_blitz::content_progress {
+bool IsFramerateUncapped() {
+  const auto pacing = g_pacing.load();
+  return pacing == Pacing::kFreed || pacing == Pacing::kRestoring;
+}
+
 void Close() {
   rex::ui::IUISystem* ui;
   {

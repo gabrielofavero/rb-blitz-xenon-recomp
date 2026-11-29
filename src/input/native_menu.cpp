@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Retail guest ABI and validation: docs/engine/input-flow.md.
 #include "assets/texture_override.h"
+#include "graphics/preparation_loading.h"
 #include "input/native_menu.h"
 #include "hooks/ultimate.h"
 #include "input/native_mesh.h"
@@ -343,9 +344,11 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   const std::string focus_name = ObjectName(base, ObjectBase(base, focus));
   if (panel_name != current_panel_name)
     current_panel_scene = ui::screen::PanelScene(panel_name);
-  const auto scope = DialogScopeFor(panel_name, focus_name);
+  const auto scope = DialogScopeFor(panel_name, focus_name,
+      settings::InterfacePortraitEnabled() && graphics::GraphicsLoadingPending());
+  const bool graphics_preparing = scope == MenuDialogScope::kGraphicsPreparation;
   const uint32_t input_scope = scope == MenuDialogScope::kShortcuts ? focus :
-                               scope == MenuDialogScope::kPanel ? panel : 0;
+                               scope == MenuDialogScope::kPanel || graphics_preparing ? panel : 0;
   rb_blitz::hooks::PublishActionHints();
   // game_screen owns pause_panel too; its focused panel distinguishes a live song
   // from pause and its nested menus. A transition is never an input destination.
@@ -391,6 +394,8 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   }
   std::lock_guard lock(mutex);
   if (changed_context) ResetTouchScroll();
+  if (scope != dialog_scope && (graphics_preparing || dialog_scope == MenuDialogScope::kGraphicsPreparation))
+    queue.Reset();
   if (screen != current_screen) {
     ++screen_generation;
     results_accuracy = false;
@@ -408,9 +413,8 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   // directory selection used by the established menu fitting path.
   const auto loaded_panel_dir = PanelDirectoryFromPanel(panel,
       [base](uint32_t address) { return U32(base, address); });
-  // Manage is a scripted UIPanel. Its list and footer belong to its loaded
-  // PanelDir, so only targets from that directory can act while it has focus.
-  current_dialog_dir = IsSongManagementPanel(panel_name) ? loaded_panel_dir : current_panel_dir;
+  // The action widgets for Manage and graphics preparation belong to the loaded PanelDir.
+  current_dialog_dir = IsSongManagementPanel(panel_name) || graphics_preparing ? loaded_panel_dir : current_panel_dir;
   ui::portrait_dialog::Observe(screen, panel, loaded_panel_dir,
       allowed && panel_name == "error_popup_panel");
   current_input_scope = input_scope;
@@ -921,6 +925,15 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     slider_button_click.reset();
   }
   if (!event) return;
+  if (dialog_scope == MenuDialogScope::kGraphicsPreparation) {
+    if (event->action == MouseAction::kAccept) {
+      const auto button = HitMenuHint(event->point, hint_targets, current_screen, current_focus,
+                                      frame_number, current_input_scope);
+      std::lock_guard lock(mutex);
+      if (button && queue.enabled()) queue.PulseButton(button);
+    }
+    return;
+  }
   const bool portrait_page = !current_input_scope && settings::InterfacePortraitEnabled();
   if (portrait_page && ui::PortraitResultsTransition(current_screen_name)) return;
   if (portrait_page && ui::PortraitResultsScreen(current_screen_name)) {
@@ -1406,6 +1419,11 @@ uint32_t SceneObject(PPCContext& ctx, uint8_t* base, uint32_t dir, const char* n
   return c.r3.u32;
 }
 
+bool PortraitShortcutsHint(std::string_view name) {
+  return name == "pop_up_help.ihp" && DrawScreenName() == "song_select_screen" &&
+      settings::InterfacePortraitEnabled();
+}
+
 bool PortraitMenuHintsAvailable(PPCContext& ctx, uint8_t* base, uint32_t owner) {
   if (!settings::InterfacePortraitEnabled()) return false;
   if (drawing_results_panel == ResultsPanel::kShared)
@@ -1414,7 +1432,7 @@ bool PortraitMenuHintsAvailable(PPCContext& ctx, uint8_t* base, uint32_t owner) 
     UpdatePortraitPanelTranslation(ctx, base, owner + 4 + U32(base, U32(base, owner + 4) + 16));
   const auto header = ObjectBase(base, owner);
   const auto name = ObjectName(base, header);
-  if (DrawScreenName() == "song_select_screen" && name == "pop_up_help.ihp") return false;
+  if (PortraitShortcutsHint(name)) return false;
   if (name == "continue.ihp" || name == "back.ihp" || name == "skip.ihp") return false;
   const auto dir = header ? U32(base, header + 36) : 0;
   return dir && SceneObject(ctx, base, dir, "portrait_caption_black.color");
@@ -1931,14 +1949,17 @@ void DrawMenuHintLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   if (!black_color) { __imp__sub_824BC668(ctx, base); return; }
   const auto index = footer->index + size_t(entry - footer->entries.begin());
   const auto name = ObjectName(base, header);
-  if (DrawScreenName() == "song_select_screen" && name == "pop_up_help.ihp") {
+  const bool shortcuts = PortraitShortcutsHint(name);
+  if (name == "pop_up_help.ihp" && (!shortcuts || (entry->action != 1 && entry->action != 2))) {
     __imp__sub_824BC668(ctx, base); return;
   }
   const bool independent = name == "continue.ihp" || name == "back.ihp" || name == "skip.ihp";
-  const std::string stem = independent ? "portrait_" + name.substr(0, name.size() - 4) :
+  const std::string stem = shortcuts ? ui::PortraitShortcutsButtonSurface(entry->action == 1) :
+      independent ? "portrait_" + name.substr(0, name.size() - 4) :
       RecommendationFooter(ctx, base, dir) ? ui::PortraitRecommendationFooterSurface(index) :
       ui::PortraitFooterSurface(index, footer->count);
-  const bool hovered = DrawPortraitFooterSurface(ctx, base, dir, stem, index, footer->count, !independent);
+  const bool hovered = DrawPortraitFooterSurface(ctx, base, dir, stem, index, footer->count,
+                                                  !independent && !shortcuts);
   const bool black = hovered || (DrawScreenName() == "song_select_screen" && index == 2) ||
       (DrawScreenName() == "powerup_select_screen" && name == "help.ihp" && index == 1) ||
       DrawScreenName() == "splash_screen" ||
@@ -2438,8 +2459,10 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto* footer = portrait ? drawing_footer : nullptr;
   const auto entry = footer ? std::find_if(footer->entries.begin(), footer->entries.end(),
       [label](const auto& e) { return e.label == label; }) : std::vector<InlineHelpEntry>::const_iterator{};
+  const auto owner_name = footer ? ObjectName(base, ObjectBase(base, footer->owner)) : std::string{};
+  const bool shortcuts = PortraitShortcutsHint(owner_name);
   const bool action = footer && entry != footer->entries.end() &&
-      !(songs && ObjectName(base, ObjectBase(base, footer->owner)) == "pop_up_help.ihp");
+      (!shortcuts || entry->action == 1 || entry->action == 2);
   if (!title && !success && !instruction && !powerup_description && !powerup_name && !powerup_info_control && !rec_navigation && !calibration_z && !action && !song_tool && song_tab < 0) {
     const auto field = messages && drawing
         ? ObjectName(base, ObjectBase(base, drawing->widget)) : std::string{};
@@ -2545,17 +2568,28 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   }
   if (action) {
     const auto header = ObjectBase(base, footer->owner);
-    const auto owner_name = ObjectName(base, header);
     const auto dir = header ? U32(base, header + 36) : 0;
     // Apply only to scenes with authored button surfaces. Other InlineHelp
     // widgets retain their original placement and text layout.
     if (!dir || !SceneObject(ctx, base, dir, "portrait_caption_black.color")) {
       DrawMenuHintLabel(ctx, base, label); return;
     }
-    if (owner_name == "continue.ihp" || owner_name == "back.ihp" || owner_name == "skip.ihp") {
+    if (shortcuts || owner_name == "continue.ihp" || owner_name == "back.ihp" || owner_name == "skip.ihp") {
       const auto owner_transform = footer->owner + 4 + U32(base, U32(base, footer->owner + 4) + 16);
       const auto owner_world = rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, owner_transform);
       x = F32(base, owner_world + 48); z = F32(base, owner_world + 56);
+      if (shortcuts) {
+        const auto slot = ui::PortraitShortcutsButton(entry->action == 1);
+        x += slot.x * F32(base, owner_world);
+        z += slot.x * F32(base, owner_world + 8);
+        const float scale = CalibrationTextFit(std::abs(F32(base, world)) * visible_width,
+            std::abs(F32(base, world + 40)) * visible_height,
+            (slot.width - 10) * std::abs(F32(base, owner_world)),
+            (slot.height - 10) * std::abs(F32(base, owner_world + 40)));
+        for (uint32_t row = 0; row < 3; ++row)
+          for (uint32_t column = 0; column < 3; ++column)
+            Float(base, world + row * 16 + column * 4, F32(base, world + row * 16 + column * 4) * scale);
+      }
     } else {
       const auto index = footer->index + size_t(entry - footer->entries.begin());
       const bool song_footer = SceneObject(ctx, base, dir, "portrait_songs.color") != 0;
@@ -2572,7 +2606,7 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   }
   // UILabel's alignment includes font bearings and mixed icon baselines. Center
   // its measured rectangle through the live basis, including multiline text.
-  if (song_tool || song_tab >= 0 || rec_navigation || action) {
+  if (song_tool || song_tab >= 0 || rec_navigation || (action && !shortcuts)) {
     x += drawing_panel_translation.x;
     z += drawing_panel_translation.y;
   }
@@ -2612,12 +2646,24 @@ void CaptureMenuHint(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t ac
                      uint32_t owner) {
   if (!menu_available || drawing_results_panel == ResultsPanel::kShared) return;
   const auto header = ObjectBase(base, owner);
-  if (dialog_scope == MenuDialogScope::kShortcuts && ObjectName(base, header) != "pop_up_help.ihp") return;
-  if (dialog_scope == MenuDialogScope::kPanel &&
+  const auto name = ObjectName(base, header);
+  if (dialog_scope == MenuDialogScope::kShortcuts && name != "pop_up_help.ihp") return;
+  const bool graphics_preparing = dialog_scope == MenuDialogScope::kGraphicsPreparation;
+  if ((dialog_scope == MenuDialogScope::kPanel || graphics_preparing) &&
       (!header || U32(base, header + 36) != current_dialog_dir)) return;
+  if (graphics_preparing && !(action == 1 && name == "continue.ihp") &&
+      !(action == 2 && name == "back.ihp")) return;
   const uint16_t button = MenuHintButton(action);
   if (!button) return;
-  auto bounds = ProjectLabel(ctx, base, label);
+  if (PortraitShortcutsHint(name)) {
+    if (dialog_scope != MenuDialogScope::kShortcuts || !header || (action != 1 && action != 2)) return;
+    const auto stem = ui::PortraitShortcutsButtonSurface(action == 1);
+    const auto mesh = SceneMesh(ctx, base, U32(base, header + 36), (std::string(stem) + ".mesh").c_str());
+    if (const auto bounds = mesh ? ProjectMesh(ctx, base, mesh) : std::nullopt)
+      CaptureHintTarget(*bounds, button);
+    return;
+  }
+  auto bounds = graphics_preparing ? std::nullopt : ProjectLabel(ctx, base, label);
   // The portrait settings footer is a full native button. Its mesh supplies
   // the hit area, so tapping beside the Back text also sends Cancel.
   if (bounds && PortraitMenuHintsAvailable(ctx, base, owner)) {
@@ -2639,8 +2685,9 @@ void CaptureMenuHint(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t ac
       if (const auto button_bounds = ProjectMesh(ctx, base, mesh)) bounds = button_bounds;
     }
   }
-  if (bounds && (current_panel_name == "server_connect_panel" || current_panel_name == "splash_panel") &&
-      rb_blitz::settings::InterfacePortraitEnabled()) {
+  if (graphics_preparing || (bounds &&
+      (current_panel_name == "server_connect_panel" || current_panel_name == "splash_panel") &&
+      settings::InterfacePortraitEnabled())) {
     const char* name = action == 1 ? "portrait_continue.mesh" :
                        action == 2 ? "portrait_back.mesh" :
                        action == 3 ? "portrait_skip.mesh" : nullptr;

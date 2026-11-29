@@ -11,11 +11,13 @@
 #include <utility>
 #include <vector>
 
+#include "hooks/content_progress.h"
 #include "settings/runtime_settings.h"
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_runtime.h"
 #endif
 #include <rex/diagnostics/compile_trace.h>
+#include <rex/platform/thread.h>
 #include <rex/ppc/hook.h>
 #include <rex/logging/log_category.h>
 
@@ -303,19 +305,44 @@ void CompleteIteration() {
 }
 }  // namespace rb_blitz::diag::framerate_probe
 
+namespace {
+
+void PaceGuestFrame() {
+  using Clock = std::chrono::steady_clock;
+  thread_local auto last_frame = Clock::time_point::min();
+  const auto now = Clock::now();
+  if (rb_blitz::content_progress::IsFramerateUncapped()) {
+    last_frame = now;
+    return;
+  }
+  const int fps = rb_blitz::settings::title::fps_limit.Get() == "30" ? 30 : 60;
+  const auto period = std::chrono::ceil<std::chrono::microseconds>(
+      std::chrono::duration<double>(1.0 / fps));
+  const auto deadline = last_frame + period;
+  if (now < deadline) {
+    rex::platform::SleepFor(std::chrono::ceil<std::chrono::microseconds>(deadline - now));
+  }
+  // Rebase after stalls and sleep overshoot so later frames do not bunch up.
+  last_frame = Clock::now();
+}
+
+}  // namespace
+
 // `sub_82190568` calls this at 0x82190644 and immediately branches back to
-// 0x821905AC. Counting after the original returns marks completed draw calls in
-// complete guest main-loop iterations without replacing the loop's PPC body.
+// 0x821905AC. Pace completed iterations before the next update starts.
 REX_HOOK_RAW(sub_82190218) {
 #if defined(RB_BLITZ_IOS)
   rb_blitz::platform::WaitForIOSForeground();
 #endif
-  const rb_blitz::diag::framerate_probe::ScopedDrawTiming frame_timing;
-  rex::diagnostics::compile_trace::Scope trace_draw(
-      rex::diagnostics::compile_trace::Event::kGuestWork, "guest.main_loop_draw", 0x82190218);
-  __imp__sub_82190218(ctx, base);
-  frame_timing.Complete();
-  trace_draw.Success();
+  {
+    const rb_blitz::diag::framerate_probe::ScopedDrawTiming frame_timing;
+    rex::diagnostics::compile_trace::Scope trace_draw(
+        rex::diagnostics::compile_trace::Event::kGuestWork, "guest.main_loop_draw", 0x82190218);
+    __imp__sub_82190218(ctx, base);
+    frame_timing.Complete();
+    trace_draw.Success();
+  }
+  PaceGuestFrame();
   rb_blitz::diag::framerate_probe::CompleteIteration();
 }
 

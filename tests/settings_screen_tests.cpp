@@ -72,7 +72,7 @@ using namespace rb_blitz::test;
 
 using dtb::Node;
 
-constexpr size_t kExpectedPagesPerContext = 79;
+constexpr size_t kExpectedPagesPerContext = 80;
 constexpr size_t kExpectedPages = 2 * kExpectedPagesPerContext;
 constexpr size_t kExpectedListPages = kExpectedPages - 2;  // one native Audio-style scale page per context
 
@@ -4302,13 +4302,17 @@ void TestHiddenDisplayGroup() {
   CHECK_TRUE(PageRows("settings_display_panel").empty());
   CHECK_TRUE(PanelRowSymbols("settings_graphics_panel") ==
              std::vector<std::string>({"settings_aa", "settings_filtering", "settings_dof",
-                                       "settings_fps_counter"}));
+                                       "settings_framerate_menu"}));
+  const std::vector<std::string> framerate_rows{"settings_fps_limit", "settings_fps_counter"};
+  CHECK_TRUE(PanelRowSymbols("settings_framerate_panel") == framerate_rows);
+  CHECK_TRUE(PanelRowSymbols("settings_framerate_pause_panel") == framerate_rows);
   CHECK_FALSE(PageRows("settings_controls_panel").empty());
 
   // An emptied quality group must also disappear from Audio & Video. Retail audio remains.
   configuration.hidden.insert("graphics.anti_aliasing");
   configuration.hidden.insert("graphics.filtering");
   configuration.hidden.insert("gameplay.disable_dof");
+  configuration.hidden.insert("graphics.fps_limit");
   configuration.hidden.insert("graphics.fps_counter");
   ConfigureMenu(configuration);
   CHECK_TRUE(PageRows("settings_av_panel") == std::vector<std::string>({"settings_audio"}));

@@ -440,6 +440,22 @@ int main() {
   CHECK_EQ(HitMenuHint({.3f, .85f}, scoped, 1, 2, 11, 42), 0);
   CHECK_EQ(HitMenuHint({.3f, .65f}, scoped, 1, 2, 11), 0);
   CHECK_EQ(HitMenuHint({.3f, .85f}, scoped, 1, 2, 11), 0x1000);
+
+  BeginCase("portrait graphics preparation routes pointer input to its current buttons");
+  CHECK_TRUE(DialogScopeFor("server_connect_panel", "", true) == MenuDialogScope::kGraphicsPreparation);
+  CHECK_TRUE(DialogScopeFor("server_connect_panel", "", false) == MenuDialogScope::kNone);
+  CHECK_TRUE(DialogScopeFor("splash_panel", "", true) == MenuDialogScope::kNone);
+  CHECK_FALSE(MenuTouchScrollEligible("server_connect_screen", MenuDialogScope::kGraphicsPreparation, false));
+  const std::vector<MenuHintTarget> preparation{
+      {1, 0, 10, {.32f, .86f, .68f, .92f}, MenuHintButton(1), 42},
+      {1, 0, 10, {.1f, .86f, .3f, .92f}, MenuHintButton(2)},
+      {1, 0, 9, {.1f, .86f, .3f, .92f}, MenuHintButton(2), 42}};
+  CHECK_EQ(HitMenuHint({.66f, .89f}, preparation, 1, 0, 11, 42), MenuHintButton(1));
+  CHECK_EQ(HitMenuHint({.25f, .89f}, preparation, 1, 0, 11, 42), 0);
+  CHECK_EQ(HitMenuHint({.5f, .8f}, preparation, 1, 0, 11, 42), 0);
+  CHECK_EQ(HitMenuHint({.5f, .35f}, preparation, 1, 0, 11, 42), 0);
+
+  BeginCase("replacing a focused dialog retires its queued pointer input");
   MenuMouseQueue popup_queue;
   popup_queue.Context(1, 0, true, 20);
   popup_queue.Push(MouseAction::kAccept);

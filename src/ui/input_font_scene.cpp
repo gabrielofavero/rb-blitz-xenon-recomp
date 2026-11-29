@@ -2182,7 +2182,7 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
   SceneColor(edited.Find("portrait_retry.mat")->data, 0x19, 1, .855f, .086f, 1);
   auto color = *edited.Find("portrait_caption_black.color"); color.name = "portrait_songs.color";
   edited.objects.push_back(std::move(color));
-  // Retain the landscape popup's neon frame, list highlight and native hints.
+  // Retain the popup's neon frame, list highlight and native actions.
   // Fit the complete group together so its animation and internal spacing agree.
   const float popup_scale = layout.width / 420;
   PortraitPose(*edited.Find("shortcuts.grp"), popup_scale, 0, 0);
@@ -2191,7 +2191,17 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
                     "../resource/lists/portrait_shortcuts.milo");
   PortraitPose(*edited.Find("popup_header.lbl"), 1, 0, 190, "shortcuts.grp");
   PortraitText(*edited.Find("popup_header.lbl"), 28, 350);
-  PortraitPose(*edited.Find("pop_up_help.ihp"), 1.5f, -95, -185, "shortcuts.grp");
+  auto& popup_help = *edited.Find("pop_up_help.ihp");
+  PortraitPose(popup_help, 1.4f, 0, -176, "shortcuts.grp");
+  RenameSceneString(popup_help.data, "../resource/inline_help/default.milo",
+                    "../resource/inline_help/portrait_actions.milo");
+  for (bool select : {false, true}) {
+    const std::string stem = ui::PortraitShortcutsButtonSurface(select);
+    const auto slot = ui::PortraitShortcutsButton(select);
+    PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
+    for (const char* suffix : {".mesh", "_border.mesh"})
+      PortraitParent(*edited.Find(stem + suffix), "pop_up_help.ihp");
+  }
   auto& popup_animation = edited.Find("pop_up.anim")->data;
   if (popup_animation.size() != 223 || Be32(popup_animation.data() + 91) != 2)
     return Fail(error, "portrait shortcut entrance animation changed");

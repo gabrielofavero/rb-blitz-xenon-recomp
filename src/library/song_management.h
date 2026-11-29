@@ -51,6 +51,7 @@ std::string DlcSongIdentity(std::string_view package_identity, std::string_view 
 
 bool InitializeState(const std::filesystem::path& user_data_root, std::string* error = nullptr);
 bool Hide(std::string_view identity, HideReason reason, std::string* error = nullptr);
+bool Unhide(std::string_view identity, std::string* error = nullptr);
 bool UnhideAll(std::string* error = nullptr);
 std::size_t HiddenCount();
 bool IsHidden(std::string_view identity);

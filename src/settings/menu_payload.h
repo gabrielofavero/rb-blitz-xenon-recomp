@@ -82,7 +82,8 @@ bool AddPortraitLoadingLayout(std::vector<ui::dtb::Node>* roots, bool song_loadi
 bool BypassAutomaticUnlockError(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Replace every connect-panel menu continuation with the same deferred guest
 // method. Refuses an unknown shape instead of leaving an ungated menu route.
-bool AddGraphicsLoadingGate(std::vector<ui::dtb::Node>* roots, std::string* why);
+bool AddGraphicsLoadingGate(std::vector<ui::dtb::Node>* roots, std::string* why,
+                            bool portrait = false);
 // Initialize the touch power-up label and start both guest button animations.
 bool AddTouchHudAnimation(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Deliver iOS inactivity to the native pause method from the game panel's poll.

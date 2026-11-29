@@ -30,8 +30,8 @@ constexpr uint32_t kSongManager = 0x82849AF0;
 constexpr uint32_t kGroupingCollectorReturn = 0x822DBCE4;
 constexpr uint32_t kRandomCollectorReturn = 0x822CD614;
 
-enum class Page { kSong, kSources, kPackage, kHide, kDelete, kDeleting, kRefresh, kError };
-enum class Action { kPackage, kHide, kDelete, kCancel, kChoose, kMember, kRefresh };
+enum class Page { kSong, kSources, kPackage, kHide, kUnhide, kDelete, kDeleting, kRefresh, kError };
+enum class Action { kPackage, kHide, kUnhide, kDelete, kCancel, kChoose, kMember, kRefresh };
 
 struct View {
   Page page;
@@ -121,7 +121,10 @@ std::vector<Row> Rows(const View& view) {
       std::vector<Row> rows;
       if (source.package && source.package->songs.size() > 1)
         rows.push_back({"See Package", Action::kPackage});
-      rows.push_back({"Hide Song", Action::kHide, source.song.identity.empty() || IsHidden(source.song.identity)});
+      if (IsHidden(source.song.identity))
+        rows.push_back({"Unhide Song", Action::kUnhide});
+      else
+        rows.push_back({"Hide Song", Action::kHide, source.song.identity.empty()});
       rows.push_back({delete_label(source), Action::kDelete, !source.package || !CanDelete(*source.package)});
       rows.push_back({"Cancel", Action::kCancel});
       return rows;
@@ -142,6 +145,7 @@ std::vector<Row> Rows(const View& view) {
       return rows;
     }
     case Page::kHide: return {{"Hide Song", Action::kHide}, {"Cancel", Action::kCancel}};
+    case Page::kUnhide: return {{"Unhide Song", Action::kUnhide}, {"Cancel", Action::kCancel}};
     case Page::kDelete: return {{delete_label(view.sources.front()), Action::kDelete}, {"Cancel", Action::kCancel}};
     case Page::kDeleting: return {};
     case Page::kRefresh: return {{"Refresh", Action::kRefresh}};
@@ -166,10 +170,12 @@ std::vector<std::string> Text(const View& view) {
   if (view.page == Page::kHide) {
     return {"Hide song?", "Hide " + title + " from your library? " +
         (settings::SongManagementSearchIncludesHidden()
-            ? "You can still find it using search. "
-            : "Hidden songs are excluded from search. ") +
-        "Restore with Unhide All Songs in Help & Options / Game / Library & Store / Hidden Songs."};
+            ? "Find and unhide it in Ultimate Search, "
+            : "Turn on Hidden Songs in Search to find and unhide it in Ultimate, ") +
+        "or use Unhide All Songs in Hidden Songs settings."};
   }
+  if (view.page == Page::kUnhide)
+    return {"Unhide song?", "Restore " + title + " to your library?"};
   if (view.page == Page::kDelete) {
     const auto& pack = *source.package;
     if (pack.extracted || !pack.original_folder.empty())
@@ -198,7 +204,8 @@ std::vector<std::string> Text(const View& view) {
 
 void Push(Page page, std::vector<SongSource> sources = {}, size_t focus = 0,
           std::string message = {}) {
-  g_stack.push_back({page, std::move(sources), focus, std::move(message)});
+  if (g_stack.size() < kMaxDepth)
+    g_stack.push_back({page, std::move(sources), focus, std::move(message)});
 }
 
 void Open(std::vector<SongSource> sources, std::string empty_message) {
@@ -239,7 +246,6 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
   const auto action = rows[row].action;
   if (action == Action::kCancel) { Back(); return; }
   if (action == Action::kRefresh) return;
-  if (g_stack.size() >= kMaxDepth) return;
   const auto& source = view.sources.front();
   switch (action) {
     case Action::kPackage:
@@ -257,17 +263,25 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
       Push(Page::kSong, {view.sources[row]});
       break;
     case Action::kHide:
-      if (view.page != Page::kHide) {
-        Push(Page::kHide, {source}, 1);
-      } else if (!SourceStillCurrent(source) || !Hide(source.song.identity, HideReason::kManual)) {
-        view = {Page::kError, {}, 0, "The song changed or its hidden state could not be saved."};
-      } else {
-        g_changed = true;
-        g_stack.pop_back();  // confirmation
-        g_stack.pop_back();  // managed song
-        if (!g_stack.empty() && g_stack.back().page == Page::kSources) g_stack.pop_back();
+    case Action::kUnhide: {
+      const bool hide = action == Action::kHide;
+      if (view.page == Page::kSong) {
+        Push(hide ? Page::kHide : Page::kUnhide, {source}, 1);
+        break;
       }
+      const auto& identity = source.song.identity;
+      const bool saved = SourceStillCurrent(source) &&
+          (hide ? Hide(identity, HideReason::kManual) : Unhide(identity));
+      if (!saved) {
+        view = {Page::kError, {}, 0, "The song changed or its visibility could not be saved."};
+        break;
+      }
+      g_changed = true;
+      g_stack.pop_back();  // confirmation
+      g_stack.pop_back();  // managed song
+      if (!g_stack.empty() && g_stack.back().page == Page::kSources) g_stack.pop_back();
       break;
+    }
     case Action::kDelete:
       if (view.page != Page::kDelete) {
         Push(Page::kDelete, {source}, 1);
@@ -319,6 +333,7 @@ CardSource SongForCard(std::string_view row_text) {
   switch (view.page) {
     case Page::kSong:
     case Page::kHide:
+    case Page::kUnhide:
     case Page::kDelete:
       return {&view.sources.front().song, view.sources.front().package.get()};
     case Page::kSources:

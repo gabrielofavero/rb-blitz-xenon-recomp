@@ -720,6 +720,26 @@ void TestFpsCounterChoices() {
   CHECK_TRUE(h.Holds("graphics.fps_counter", WireValue::Text("off")));
 }
 
+void TestFpsLimitChoices() {
+  BeginCase("FPS limit defaults to 60 and saves 30 or 60 without a restart");
+  Harness h;
+  CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text("60")));
+
+  for (std::string fps : {"30", "60"}) {
+    CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_limit/t:" + fps).status == Status::kOk);
+    CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+    CHECK_FALSE(h.sink.last_commit_requires_restart());
+    CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text(fps)));
+    const auto saved = LoadSettingsDocument(h.paths.settings_file);
+    const auto limit = saved.document.values.find(SettingId::kFpsLimit);
+    CHECK_TRUE(limit != saved.document.values.end());
+    if (limit != saved.document.values.end())
+      CHECK_TRUE(limit->second.text == fps);
+  }
+  CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_limit/t:120").status == Status::kInvalid);
+  CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text("60")));
+}
+
 }  // namespace
 
 void TestMenuVisibilityBaselineAndRefresh() {
@@ -1031,6 +1051,7 @@ int main() {
   TestWireModelConversions();
   TestRendererSelectionSurvivesCommitAndReload();
   TestFpsCounterChoices();
+  TestFpsLimitChoices();
   TestApplicationQueries();
   TestDisplayPreviewPersistsOnlyOnKeep();
   return Finish();

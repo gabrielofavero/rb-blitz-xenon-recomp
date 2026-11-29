@@ -7,11 +7,14 @@
 #include <vector>
 
 namespace rb_blitz::input {
-enum class MenuDialogScope { kNone, kShortcuts, kPanel };
+enum class MenuDialogScope { kNone, kShortcuts, kPanel, kGraphicsPreparation };
 inline bool IsSongManagementPanel(std::string_view panel) {
   return panel == "rbbz_song_manage_panel" || panel == "rbbz_store_manage_panel";
 }
-inline MenuDialogScope DialogScopeFor(std::string_view panel, std::string_view focus) {
+inline MenuDialogScope DialogScopeFor(std::string_view panel, std::string_view focus,
+                                     bool portrait_graphics_preparing = false) {
+  if (panel == "server_connect_panel" && portrait_graphics_preparing)
+    return MenuDialogScope::kGraphicsPreparation;
   if (panel == "error_popup_panel" || panel == "rbbz_download_panel" ||
       panel == "rbbz_search_loading_panel" || panel == "rbbz_library_panel" ||
       IsSongManagementPanel(panel))
@@ -22,7 +25,8 @@ inline MenuDialogScope DialogScopeFor(std::string_view panel, std::string_view f
 // Library, RhythmVerse and Messages pages scroll their focused vertical list. Modal
 // panels keep their own input; only the shortcut dialog opts into list dragging.
 inline bool MenuTouchScrollEligible(std::string_view screen, MenuDialogScope scope, bool horizontal) {
-  if (horizontal || scope == MenuDialogScope::kPanel) return false;
+  if (horizontal || scope == MenuDialogScope::kPanel || scope == MenuDialogScope::kGraphicsPreparation)
+    return false;
   return scope == MenuDialogScope::kShortcuts || screen == "song_select_screen" ||
          screen == "store_menu_screen" || screen == "store_browser_screen" || screen == "inbox_screen";
 }

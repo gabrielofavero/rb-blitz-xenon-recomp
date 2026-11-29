@@ -74,6 +74,7 @@ extern rex::Setting<bool> enhancements_background_music_nav;
 extern rex::Setting<bool> enhancements_music_player;
 extern rex::Setting<int32_t> enhancements_menu_dlc_song_count;
 extern rex::Setting<std::string> gpu_backend;
+extern rex::Setting<std::string> fps_limit;
 extern rex::Setting<std::string> fps_counter;
 extern rex::Setting<bool> probe_framerate;
 extern rex::Setting<bool> probe_gameplay;

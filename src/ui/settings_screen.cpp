@@ -669,6 +669,7 @@ void ApplyDefaultTitle(PanelSpec* panel) {
       {"settings_resolution_panel", "RESOLUTION"},
       {"settings_scale_panel", "RENDER SCALE"},
       {"settings_graphics_panel", "GRAPHICS"},
+      {"settings_framerate_panel", "FRAMERATE"},
       {"settings_aa_panel", "ANTI-ALIASING"},
       {"settings_gameplay_panel", "GAMEPLAY"},
       {"settings_tracks_panel", "TRACKS & GEMS"},
@@ -1228,12 +1229,19 @@ std::vector<PanelSpec> AllPanels() {
                                               "Blur distant scenery",
                                               true),
                               SelectRow("settings_renderer", "graphics.renderer", "Renderer", "Set graphics backend (restart required)", Choices({"d3d12", "D3D12", "vulkan", "Vulkan"})),
-                              SelectRow("settings_fps_counter", "graphics.fps_counter", "FPS Counter",
-                                        "Show the game's frame rate in a corner of the screen",
-                                        Choices({"off", "Off", "top_right", "Top Right",
-                                                 "top_left", "Top Left", "bottom_right", "Bottom Right",
-                                                 "bottom_left", "Bottom Left"})),
+                              SubmenuRow("settings_framerate_menu", "settings_framerate_screen",
+                                         "Framerate", "Set the FPS limit and counter"),
                           }});
+
+  out.push_back(PanelSpec{"settings_framerate_panel", "settings_framerate_screen",
+                          "settings_graphics_screen", MenuPanels(), {
+      SelectRow("settings_fps_limit", "graphics.fps_limit", "FPS Limit",
+                "Cap the game's frame rate", Choices({"60", "60 FPS", "30", "30 FPS"})),
+      SelectRow("settings_fps_counter", "graphics.fps_counter", "FPS Counter",
+                "Show the frame rate in a screen corner",
+                Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",
+                         "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})),
+  }});
 
   // 3b. Anti-aliasing: the compound row's choice list, "None" included (the Force-Skybox model).
   out.push_back(PanelSpec{"settings_aa_panel", "settings_aa_screen", "settings_graphics_screen",

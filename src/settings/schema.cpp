@@ -283,6 +283,13 @@ std::vector<SchemaRow> BuildTable() {
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"graphics", "vsync"}, "", "V-Sync", "Synchronize presentation to the display."));
   {
+    Descriptor d = Make(SettingId::kFpsLimit, Category::kGraphics, Provider::kNative,
+                        WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("60"));
+    d.choices = Choices({{"60", "60 FPS"}, {"30", "30 FPS"}});
+    rows.push_back(Row(std::move(d), {"graphics", "fps_limit"}, "", "FPS Limit",
+                       "Cap the game's frame rate."));
+  }
+  {
     Descriptor d = Make(SettingId::kFpsCounter, Category::kGraphics, Provider::kNative,
                         WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("off"));
     d.choices = Choices({{"off", "Off"}, {"top_right", "Top Right"}, {"top_left", "Top Left"},
@@ -651,6 +658,8 @@ constexpr StrategyEntry kStrategies[] = {
      "flipping the `vsync` cvar with the guest running moved the discovery rate from 16.66 ms per "
      "item to 5.68 ms (46.7 s -> 15.96 s, docs/tech-guides/dlc.md), i.e. a live effect measured in a boot"},
     {SettingId::kRenderer, ApplicationStrategy::kRestart, ""},
+    {SettingId::kFpsLimit, ApplicationStrategy::kHot,
+     "The game loop reads the active limit after each draw."},
     {SettingId::kFpsCounter, ApplicationStrategy::kHot,
      "The FPS overlay reads the active position on every draw."},
     // The authored Window Mode row previews through SetDisplayMode on the UI thread. Keep only
