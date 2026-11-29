@@ -134,6 +134,8 @@ struct ToggleRow {
 constexpr auto kToggles = std::to_array<ToggleRow>({
     {"enhancements_hide_achievements", "hide achievement unlock notifications",
      [] { return rb_blitz::settings::title::enhancements_hide_achievements.Get(); }},
+    {"enhancements_unlock_powerups", "free offline powerups on full retail",
+     [] { return rb_blitz::settings::title::enhancements_unlock_powerups.Get(); }},
     {"enhancements_expand_resolution", "R1 custom resolutions",
      [] { return rb_blitz::settings::title::enhancements_expand_resolution.Get(); }},
     {"enhancements_ui_scale", "R2 UI accessibility",

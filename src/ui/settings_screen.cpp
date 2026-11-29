@@ -1123,7 +1123,9 @@ std::vector<PanelSpec> AllPanels() {
   out.push_back(PanelSpec{"settings_achievements_panel", "settings_achievements_screen", "settings_general_screen", MenuPanels(), {
       BoolRow("settings_unlock_all", "general.unlock_all", "Unlock All", "Unlock all content, such as power-ups", true),
       ActionRow("settings_unlock_online", "general.unlock_online_achievements", "Unlock Online Achievements", "Unlock online-only achievements that can no longer be earned", true),
-      InvertedBoolRow("settings_hide_achievements", "general.hide_achievements", "Show Achievements", "Choose whether to get notified when you earn an achievement")
+      InvertedBoolRow("settings_hide_achievements", "general.hide_achievements", "Show Achievements", "Choose whether to get notified when you earn an achievement"),
+      BoolRow("settings_unlock_powerups", "general.unlock_powerups", "Unlock Powerups",
+              "All powerups free offline after restart")
   }});
 
   out.push_back(PanelSpec{"settings_av_panel", "settings_av_screen", kRootScreen, MenuPanels(), {
@@ -1508,6 +1510,8 @@ std::vector<PanelSpec> AllPanels() {
       if (row.setting == "guest.overscan") return true;
 #endif
       if (g_configuration.hidden.contains(row.setting)) return true;
+      if (row.setting == "general.unlock_powerups" && !g_configuration.offline_powerups_eligible)
+        return true;
       if (row.setting == kRenderScaleMode &&
           g_configuration.hidden.contains("graphics.interface_render_scale")) return true;
       if (const auto available = g_configuration.availability.find(row.setting);

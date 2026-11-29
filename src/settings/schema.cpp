@@ -201,6 +201,10 @@ std::vector<SchemaRow> BuildTable() {
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"general", "hide_achievements"}, "achievements", "Achievement Alerts",
                      "Hide achievement unlock notifications. Achievements are still earned and saved."));
+  rows.push_back(Row(Make(SettingId::kUnlockPowerups, Category::kGeneral, Provider::kNative,
+                          WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
+                     {"general", "unlock_powerups"}, "achievements", "Unlock Powerups",
+                     "All powerups free offline after restart"));
   rows.push_back(ProviderRow(Make(SettingId::kUnlockAll, Category::kGeneral, Provider::kUltimate,
                                   WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                              "achievements", "Unlock All",
@@ -598,6 +602,7 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kUnlockAll, ApplicationStrategy::kRestart, ""},
     {SettingId::kUnlockOnlineAchievements, ApplicationStrategy::kRestart, ""},
     {SettingId::kHideAchievements, ApplicationStrategy::kRestart, ""},
+    {SettingId::kUnlockPowerups, ApplicationStrategy::kRestart, ""},
     // Graphics
     {SettingId::kInterfaceResolution, ApplicationStrategy::kHot,
      "guest frame boundary rebuilds render targets and resolve textures; visual acceptance pending"},
@@ -962,6 +967,8 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
     if (descriptor.id == SettingId::kDlcScanThreads && !descriptor.choices.empty())
       descriptor.compiled_default = IntValue(std::stoll(descriptor.choices.back().token));
     if (row.group == "legacy_resolution" || descriptor.id == SettingId::kOrientation)
+      descriptor.availability = Availability::kHidden;
+    if (descriptor.id == SettingId::kUnlockPowerups && !caps.offline_powerups_eligible)
       descriptor.availability = Availability::kHidden;
     if (descriptor.provider == Provider::kUltimate) {
       if (!caps.provider.installed || !caps.provider.compatible) {

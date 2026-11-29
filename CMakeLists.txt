@@ -169,6 +169,7 @@ set(RBBLITZ_SOURCES
     src/hooks/portrait_layout.cpp
     src/hooks/portrait_camera.cpp
     src/hooks/settings_payload.cpp
+    src/hooks/offline_powerups.cpp
     src/settings/menu_payload.cpp
     src/ui/gameplay_presentation.cpp
     src/ui/settings_screen.cpp
@@ -986,9 +987,9 @@ if(BUILD_TESTING)
 
     function(add_payload_test name target)
         if(WIN32)
-            add_test(NAME ${name} COMMAND rb_blitz_windows_test_runner $<TARGET_FILE:${target}>)
+            add_test(NAME ${name} COMMAND rb_blitz_windows_test_runner $<TARGET_FILE:${target}> ${ARGN})
         else()
-            add_test(NAME ${name} COMMAND ${target})
+            add_test(NAME ${name} COMMAND ${target} ${ARGN})
         endif()
     endfunction()
     # Exercise the keyboard modal's production ownership/navigation rules without
@@ -1524,6 +1525,16 @@ if(BUILD_TESTING)
     )
     target_include_directories(rb_blitz_menu_payload_tests PRIVATE src)
     add_payload_test(menu_payload rb_blitz_menu_payload_tests)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game/gen/main_xbox.hdr")
+        add_payload_test(offline_powerup_records rb_blitz_menu_payload_tests
+            check-offline-powerups "${CMAKE_CURRENT_SOURCE_DIR}/game")
+    endif()
+    add_executable(rb_blitz_offline_powerups_tests
+        tests/offline_powerups_tests.cpp src/hooks/offline_powerups.cpp)
+    target_include_directories(rb_blitz_offline_powerups_tests PRIVATE src)
+    target_link_libraries(rb_blitz_offline_powerups_tests PRIVATE rex::sdk)
+    rexglue_configure_target(rb_blitz_offline_powerups_tests)
+    add_payload_test(offline_powerups rb_blitz_offline_powerups_tests)
 
     # R9's pool and deck (src/hooks/menu_music_pool.h): that a merged pack's songs are all
     # pooled and sampled at random, and that no song is ever dealt twice in a row. The hook
@@ -1750,6 +1761,7 @@ if(BUILD_TESTING)
     # durable commit, the provider save seam and the restart handshake. No SDK, no boot.
     add_executable(rb_blitz_settings_service_tests
         tests/settings_service_tests.cpp
+        src/settings/hot_apply.cpp
         src/settings/model.cpp
         src/settings/schema.cpp
         src/settings/store.cpp

@@ -565,11 +565,35 @@ title's own online-store branch — the refresh sentinel belongs to `splash_dlc`
 
 ### 7.2 The Play Current Song row (2026-10-14)
 
+On supported full retail boots, **Unlock Powerups** routes this shortcut and
+the song library through the same native powerup selector when offline. The
+original direct-to-loading route applies with the setting Off after restart.
+The 2026-11-28 implementation and validation limits are in the
+[offline powerups restoration plan](../plans/finished/2026-10-26-offline-powerups-restoration-plan.md).
+
+**Retail offline verification (2026-11-28).** The live trial predicate reads
+the manager published at `0x82805C80`. The retail call at `0x822CA5C8` forms
+that slot with `lis ..., -32128` and `lwz ..., 23680(...)`, then calls
+`0x821CDCF0`. Reading `0x82845C80` previously rejected offline restoration
+before `song_chosen` could enter the selector. The hook fixture derives the
+slot independently from those instructions.
+
+A Windows D3D12 run at a 1280×720 window viewport entered **Select Power-Ups**
+for **One Week**. The selector showed zero coins, zero Blitz Cred and a price
+of zero coins for Point Doubler. All three slots were equipped, Play Song
+reached gameplay, Restart reopened the selector with the same loadout, and
+Back returned to Your Songs. A clean boot with **Unlock Powerups** Off went
+directly from the song list to loading. The installed Ultimate comparison
+opened its own selector for the same song. The Windows release build and seven
+focused tests passed after the trial-slot correction. Screens and UI traces are in
+`out/_swap/offline-powerups-acceptance/`. Full-song effects and score reload
+remain unverified in this run.
+
 **The feature.** The main menu's **second** entry starts whichever song the menu is playing as its
 background music (R9, part 2): with Ultimate installed it lands on `powerup_select_screen` — the
 screen the game's own flow uses with `unlockall`, where the player picks power-ups and presses PLAY
-SONG — and on the offline base target it goes straight to the loading screen, exactly as the song
-list's own Confirm does. On by default (`general.play_current_song`, "Play Current Song" on Help &
+SONG. In the original offline base flow it went straight to loading, like the song list's own
+Confirm. On by default (`general.play_current_song`, "Play Current Song" on Help &
 Options → Downloadable Content), and *built only by a boot that has a pool*: with the DLC music off,
 or a library that yielded no song, the menu entry is absent — a row that exists must work. **A boot
 that found no DLC at all hides the settings row itself (owner request, 2026-10-20)** rather than

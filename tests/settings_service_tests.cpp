@@ -590,6 +590,95 @@ void TestHideAchievementsRoundTrip() {
   CHECK_FALSE(reloaded.EffectiveValue(id).boolean);
 }
 
+void TestUnlockPowerupsRoundTrip() {
+  BeginCase("offline powerups default on, apply at restart, and persist independently of Ultimate");
+  Scratch scratch;
+  const auto paths = Paths(scratch);
+  constexpr auto id = SettingId::kUnlockPowerups;
+  constexpr auto provider_id = SettingId::kUnlockAll;
+  CapabilitySnapshot caps;
+  caps.offline_powerups_eligible = true;
+  Service service(paths);
+  CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kMissing);
+  service.SetCapabilities(caps);
+  const auto* row = schema::FindRow(id);
+  const auto* descriptor = service.DescriptorFor(id);
+  CHECK_TRUE(row && descriptor);
+  if (!row || !descriptor) return;
+  CHECK_TRUE(row->storage.section == "general" && row->storage.key == "unlock_powerups");
+  CHECK_TRUE(descriptor->availability == Availability::kVisible);
+  CHECK_TRUE(descriptor->provider == Provider::kNative);
+  CHECK_TRUE(descriptor->widget == WidgetKind::kBoolean);
+  CHECK_TRUE(descriptor->compiled_default.boolean);
+  CHECK_TRUE(descriptor->strategy == ApplicationStrategy::kRestart);
+  CHECK_TRUE(CvarForSetting(id) == "enhancements_unlock_powerups");
+  CHECK_TRUE(service.EffectiveValue(id).boolean);
+  CHECK_TRUE(service.EffectiveSource(id) == Source::kCompiledDefault);
+
+  service.store().MarkOverride("unlockall", BoolV(false));
+  CHECK_TRUE(service.store().Save().status == CommitStatus::kSaved);
+  ApplicationLedger application;
+  application.Seed({{id, service.EffectiveValue(id)}});
+  const auto edit = service.BeginEdit(service.revision());
+  CHECK_TRUE(service.Set(edit, id, BoolV(false), service.capability_revision()).ok);
+  const auto saved = service.Commit(edit);
+  CHECK_TRUE(saved.status == CommitStatus::kSaved && saved.restart_required);
+  CHECK_FALSE(saved.provider_written);
+  const auto plan = PlanHotApply(service.last_commit_changes(), service.descriptors());
+  CHECK_TRUE(plan.pending_restart == std::vector<SettingId>{id});
+  CHECK_TRUE(plan.live.empty() && plan.deferred_menu.empty() && plan.deferred_song.empty());
+  application.Queue(saved.saved_revision, service.last_commit_changes(), ApplyBoundary::kProcessRestart);
+  const auto* restart = application.Find(id);
+  CHECK_TRUE(restart);
+  if (!restart) return;
+  service.SetApplicationRecord(id, *restart);
+  bool found = false;
+  for (const auto& field : service.GetSnapshot().fields) {
+    if (field.id != id) continue;
+    found = true;
+    CHECK_FALSE(field.requested.boolean);
+    CHECK_TRUE(field.running.boolean);
+    CHECK_TRUE(field.restart_required);
+    CHECK_TRUE(field.application_boundary == ApplyBoundary::kProcessRestart);
+  }
+  CHECK_TRUE(found);
+  const auto saved_file = LoadSettingsDocument(paths.settings_file).document;
+  CHECK_TRUE(saved_file.values.contains(id) && !saved_file.values.at(id).boolean);
+  CHECK_TRUE(saved_file.ultimate_overrides.contains("unlockall") &&
+             !saved_file.ultimate_overrides.at("unlockall").boolean);
+  CHECK_FALSE(saved_file.values.contains(provider_id));
+
+  Service reloaded(paths);
+  CHECK_TRUE(reloaded.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+  reloaded.SetCapabilities(caps);
+  CHECK_FALSE(reloaded.EffectiveValue(id).boolean);
+  CHECK_TRUE(reloaded.EffectiveSource(id) == Source::kSettingsFile);
+  CHECK_TRUE(reloaded.DescriptorFor(id)->availability == Availability::kVisible);
+  reloaded.SetOverrides({{id, BoolV(true)}}, {{id, Source::kCommandLine}});
+  CHECK_FALSE(reloaded.RequestedValue(id).boolean);
+  CHECK_TRUE(reloaded.EffectiveValue(id).boolean);
+  CHECK_TRUE(reloaded.EffectiveSource(id) == Source::kCommandLine);
+  CHECK_TRUE(reloaded.IsOverridden(id));
+  const auto overridden = reloaded.BeginEdit(reloaded.revision());
+  CHECK_FALSE(reloaded.Set(overridden, id, BoolV(false), reloaded.capability_revision()).ok);
+  reloaded.Cancel(overridden);
+  reloaded.SetOverrides({}, {});
+
+  const auto restore = reloaded.BeginEdit(reloaded.revision());
+  CHECK_TRUE(reloaded.StageDefaults(restore).ok);
+  CHECK_TRUE(reloaded.Commit(restore).restart_required);
+  Service defaults(paths);
+  CHECK_TRUE(defaults.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+  CHECK_TRUE(defaults.EffectiveValue(id).boolean);
+  CHECK_TRUE(defaults.DescriptorFor(id)->availability == Availability::kHidden);
+
+  defaults.SetCapabilities(Capabilities());
+  CHECK_TRUE(defaults.DescriptorFor(id)->availability == Availability::kHidden);
+  const auto* ultimate = defaults.DescriptorFor(provider_id);
+  CHECK_TRUE(ultimate && ultimate->availability == Availability::kVisible &&
+             ultimate->provider == Provider::kUltimate && ultimate->compiled_default.boolean);
+}
+
 void TestDurableEditReload() {
   Scratch scratch;
   const StorePaths paths = Paths(scratch);
@@ -2012,6 +2101,7 @@ int main(int argc, char** argv) {
   TestMotionDeployRoundTrip();
   TestMobileDefaultsAndLaneSwipe();
   TestHideAchievementsRoundTrip();
+  TestUnlockPowerupsRoundTrip();
   TestMusicNavigationRoundTrip();
   TestShowHeadersRoundTrip();
   TestDurableEditReload();

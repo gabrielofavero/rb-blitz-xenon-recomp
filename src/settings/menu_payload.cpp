@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "settings/menu_payload.h"
+#include "hooks/offline_powerups.h"
 #include "input/touch_controls.h"
 
 #include <algorithm>
@@ -2694,6 +2695,215 @@ bool AddPortraitLoadingLayout(std::vector<Node>* roots, bool song_loading,
         root.kids.push_back(Node::Array({sym("rbbz_portrait_loading"), cmd(std::move(update))}));
   }
   *roots = std::move(staged);
+  return true;
+}
+
+namespace {
+
+Node PowerupCommand(std::initializer_list<Node> nodes) { return Node::Command(nodes); }
+
+bool SamePowerupShape(const Node& a, const Node& b) {
+  return a.tag == b.tag && a.text == b.text && a.scalar == b.scalar &&
+         std::ranges::equal(a.kids, b.kids, SamePowerupShape);
+}
+
+bool ContainsPowerupShape(const Node& root, const Node& target) {
+  return SamePowerupShape(root, target) || std::ranges::any_of(root.kids,
+      [&](const Node& child) { return ContainsPowerupShape(child, target); });
+}
+
+Node OfflinePowerupQuery() {
+  return PowerupCommand({Node::Symbol("file_exists"), Node::String(offline_powerups::kActiveQuery)});
+}
+
+Node IsNormalPowerupSong() {
+  const auto s = Node::Symbol;
+  return PowerupCommand({s("!"), PowerupCommand({
+      PowerupCommand({s("loading_screen"), s("get_song")}), s("is_fake_song")})});
+}
+
+Node RetailUserOnline() {
+  return PowerupCommand({Node::Symbol("user_mgr"), Node::Symbol("is_participating_user_online")});
+}
+
+bool ExtendRetailPowerupGate(Node& condition, Node offline) {
+  const auto s = Node::Symbol;
+  const auto original = PowerupCommand({s("||"),
+      PowerupCommand({s("rock_central"), s("is_login_blocked")}), RetailUserOnline()});
+  auto replacement = PowerupCommand({s("||"), original, std::move(offline)});
+  if (SamePowerupShape(condition, replacement)) return true;
+  if (!SamePowerupShape(condition, original)) return false;
+  condition = std::move(replacement);
+  return true;
+}
+
+bool EditOfflineSongChoice(std::vector<Node>& roots) {
+  const auto s = Node::Symbol;
+  auto* chosen = PanelMethod(&roots, "song_select_screen", "song_chosen");
+  auto* branch = chosen ? FindNode(*chosen, ui::dtb::kCommand, "if_else") : nullptr;
+  return branch && branch->kids.size() == 4 &&
+      SamePowerupShape(branch->kids[2], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
+      FindNode(branch->kids[3], ui::dtb::kCommand, "loading_screen", "set_equipped_powerups") &&
+      ExtendRetailPowerupGate(branch->kids[1],
+          PowerupCommand({s("&&"), OfflinePowerupQuery(), IsNormalPowerupSong()}));
+}
+
+bool EditOfflineRestart(std::vector<Node>& roots) {
+  const auto s = Node::Symbol;
+  const auto v = Node::Var;
+  auto* restart = PanelMethod(&roots, "pause_panel", "restart_song");
+  auto* can_select = restart ? FindNode(*restart, ui::dtb::kArray, "can_select_powerup") : nullptr;
+  auto* branch = restart ? FindNode(*restart, ui::dtb::kCommand, "if_else") : nullptr;
+  const auto bypass = PowerupCommand({s("||"), v("is_tutorial"),
+                                     PowerupCommand({s("!"), v("can_select_powerup")})});
+  return can_select && can_select->kids.size() == 2 && can_select->kids[0].tag == ui::dtb::kVar &&
+      branch && branch->kids.size() == 4 && SamePowerupShape(branch->kids[1], bypass) &&
+      FindNode(branch->kids[2], ui::dtb::kCommand, "pause_to_new_game_screen", "quick_start_song") &&
+      SamePowerupShape(branch->kids[3], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
+      ExtendRetailPowerupGate(can_select->kids[1], OfflinePowerupQuery());
+}
+
+bool EditOfflineResultsReturn(std::vector<Node>& roots) {
+  const auto s = Node::Symbol;
+  auto* method = PanelMethod(&roots, "results_shared_panel", "get_return_screen");
+  auto* branch = method ? FindNode(*method, ui::dtb::kCommand, "if_else") : nullptr;
+  return branch && branch->kids.size() == 4 &&
+      FindNode(branch->kids[2], ui::dtb::kCommand, "powerup_select_screen", "get") &&
+      FindNode(branch->kids[3], ui::dtb::kCommand, "if_else", "is_tutorial") &&
+      ExtendRetailPowerupGate(branch->kids[1], PowerupCommand({s("&&"), OfflinePowerupQuery(),
+          PowerupCommand({s("!"), Node::Var("is_tutorial")})}));
+}
+
+bool EditOfflineConfirmation(std::vector<Node>& roots) {
+  const auto s = Node::Symbol;
+  const auto v = Node::Var;
+  auto* chosen = PanelMethod(&roots, "powerup_select_panel", "powerups_chosen");
+  auto* enter = PanelMethod(&roots, "powerup_select_panel", "enter");
+  auto* exit = PanelMethod(&roots, "powerup_select_panel", "exit");
+  auto* afford = PanelMethod(&roots, "powerup_select_panel", "update_ability_to_afford");
+  auto* selection = PanelMethod(&roots, "powerup_select_panel", "SELECT_MSG");
+  auto* buttons = PanelMethod(&roots, "powerup_select_panel", "BUTTON_DOWN_MSG");
+  auto* handoff = exit ? FindNode(*exit, ui::dtb::kCommand, "loading_screen", "set_equipped_powerups") : nullptr;
+  if (!enter || !chosen || chosen->kids.size() != 2 || !afford || afford->kids.size() != 3 ||
+      !selection || !buttons ||
+      !handoff || !SamePowerupShape(*handoff, PowerupCommand({s("loading_screen"),
+          s("set_equipped_powerups"), PowerupCommand({v("this"), s("get_equipped_powerups")})})))
+    return false;
+
+  const auto local = PowerupCommand({s("&&"), OfflinePowerupQuery(), IsNormalPowerupSong()});
+  const auto purchase = PowerupCommand({v("this"), s("purchase_powerups")});
+  // The selector's exit performs the normal equip handoff. Only the local launch
+  // setup runs here. The result panel's native ticket starts as an empty string.
+  const auto flag = Node::Property({s("rbbz_offline_launch_started")});
+  const auto reset = PowerupCommand({s("set"), flag, s("FALSE")});
+  const auto can_afford = Node::Property({s("can_afford")});
+  const auto free_afford = PowerupCommand({s("set"), can_afford, s("TRUE")});
+  const auto afford_check = PowerupCommand({s("||"), local, can_afford});
+  auto continuation = PowerupCommand({s("unless"), flag,
+      PowerupCommand({s("if_else"), local, PowerupCommand({s("do"),
+          PowerupCommand({s("set"), flag, s("TRUE")}),
+          PowerupCommand({PowerupCommand({s("user_mgr"), s("get_participating_user")}),
+                          s("set_difficulty"), s("kDifficultyExpert")}),
+          PowerupCommand({s("shell_sfx"), s("play_splash")}),
+          PowerupCommand({s("loading_screen"), s("set"), s("wait_for_button_press"), s("TRUE")}),
+          PowerupCommand({s("submit_results_panel"), s("set"), s("powerups_transaction_ticket"), Node::String("")}),
+          PowerupCommand({s("ui"), s("goto_screen"), s("loading_screen")})}), purchase})});
+  if (SamePowerupShape(chosen->kids[1], continuation)) {
+    return enter->kids.size() > 1 && SamePowerupShape(enter->kids[1], reset) &&
+           ContainsPowerupShape(afford->kids[2], free_afford) &&
+           ContainsPowerupShape(*selection, afford_check) && ContainsPowerupShape(*buttons, afford_check);
+  }
+  auto* selection_afford = FindNode(*selection, ui::dtb::kProperty, "can_afford");
+  auto* button_afford = FindNode(*buttons, ui::dtb::kProperty, "can_afford");
+  if (!SamePowerupShape(chosen->kids[1], purchase) ||
+      !selection_afford || !button_afford ||
+      !FindNode(afford->kids[2], ui::dtb::kCommand, "this", "get_current_coin_display")) return false;
+  const auto panel = std::ranges::find_if(roots, [](const Node& root) {
+    return root.tag == ui::dtb::kCommand && root.kids.size() >= 3 && root.kids[0].text == "new" &&
+           root.kids[1].text == "PowerupSelectPanel" && root.kids[2].text == "powerup_select_panel";
+  });
+  if (panel == roots.end() || FindNode(*panel, ui::dtb::kArray, "rbbz_offline_launch_started")) return false;
+  continuation.kids[2].kids[3] = std::move(chosen->kids[1]);
+  chosen->kids[1] = std::move(continuation);
+  enter->kids.insert(enter->kids.begin() + 1, reset);
+  // Free choices bypass the preview's comparison with the remaining balance.
+  afford->kids[2] = PowerupCommand({s("if_else"), local, free_afford, afford->kids[2]});
+  // A change in connectivity can leave the previous preview on screen. Check
+  // the same policy at the input gate before it can reject an otherwise free choice.
+  *selection_afford = afford_check;
+  *button_afford = afford_check;
+  panel->kids.push_back(Node::Array({s("rbbz_offline_launch_started"), s("FALSE")}));
+  return true;
+}
+
+bool ValidateRetailPowerups(std::vector<Node>& roots) {
+  const auto list = std::ranges::find_if(roots, [](const Node& root) {
+    return root.tag == ui::dtb::kArray && !root.kids.empty() && root.kids[0].text == "list";
+  });
+  if (list == roots.end()) return false;
+  std::set<std::string_view> seen;
+  for (size_t i = 1; i < list->kids.size(); ++i) {
+    auto& entry = list->kids[i];
+    auto* type = FindNode(entry, ui::dtb::kArray, "type");
+    if (entry.tag != ui::dtb::kArray || entry.kids.empty() || entry.kids[0].tag != ui::dtb::kSymbol ||
+        !type || type->kids.size() != 2 || type->kids[1].tag != ui::dtb::kSymbol) return false;
+    const auto& name = entry.kids[0].text;
+    const auto& kind = type->kids[1].text;
+    if (kind == "upgrade" && !offline_powerups::Selectable(name)) continue;
+    if (!std::ranges::any_of(offline_powerups::kSelectable, [&](const auto& powerup) {
+          return powerup.name == name && powerup.type == kind;
+        }) || !seen.insert(name).second) return false;
+  }
+  return seen.size() == std::size(offline_powerups::kSelectable);
+}
+
+bool ValidateOfflineResults(std::vector<Node>& roots) {
+  auto* enter = PanelMethod(&roots, "submit_results_screen", "enter");
+  auto* branch = enter ? FindNode(*enter, ui::dtb::kCommand, "if_else") : nullptr;
+  return branch && branch->kids.size() == 4 && SamePowerupShape(branch->kids[1], RetailUserOnline()) &&
+      FindNode(branch->kids[2], ui::dtb::kCommand, "submit_results_panel", "upload_score") &&
+      FindNode(branch->kids[3], ui::dtb::kCommand, "submit_results_panel", "check_for_accomplishments") &&
+      !FindNode(branch->kids[3], ui::dtb::kCommand, "submit_results_panel", "upload_score") &&
+      !FindNode(branch->kids[3], ui::dtb::kCommand, "submit_results_panel", "upload_save_data");
+}
+
+}  // namespace
+
+bool InstallOfflinePowerupRoutes(const RecordReader& read, bool requested, MenuRecords* records,
+                                std::string* why) {
+  if (!requested) return false;
+  struct Route {
+    const char* path;
+    bool (*transform)(std::vector<Node>&);
+    bool publish;
+  };
+  constexpr Route routes[] = {
+      {"config/gen/powerups.dtb", ValidateRetailPowerups, false},
+      {"ui/results_hub/gen/submit_results.dtb", ValidateOfflineResults, false},
+      {"ui/song_select/gen/song_select.dtb", EditOfflineSongChoice, true},
+      {"ui/pause/gen/pause.dtb", EditOfflineRestart, true},
+      {"ui/powerup_select/gen/powerup_select.dtb", EditOfflineConfirmation, true},
+      {"ui/results_hub/gen/results_shared.dtb", EditOfflineResultsReturn, true},
+  };
+  MenuRecords staged;
+  for (const auto& route : routes) {
+    std::vector<uint8_t> source;
+    std::vector<Node> roots;
+    ui::dtb::RootHeader header;
+    std::string reason;
+    if (const auto found = records->find(route.path); found != records->end()) {
+      source = found->second;
+    } else if (!read(route.path, &source, &reason)) {
+      if (why) *why = std::string(route.path) + ": " + reason;
+      return false;
+    }
+    if (!ui::dtb::Parse(source.data(), source.size(), &roots, &header, &reason) || !route.transform(roots)) {
+      if (why) *why = std::string(route.path) + ": " + (reason.empty() ? "unexpected retail shape" : reason);
+      return false;
+    }
+    if (route.publish) staged.emplace(route.path, ui::dtb::Compile(roots, header));
+  }
+  for (auto& [path, bytes] : staged) records->insert_or_assign(path, std::move(bytes));
   return true;
 }
 

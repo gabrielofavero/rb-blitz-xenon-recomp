@@ -3575,6 +3575,63 @@ void TestFeatureTreeAndRestoreProfiles() {
   }));
 }
 
+void TestUnlockPowerupsSurface() {
+  BeginCase("Unlock Powerups is a native setting in both eligible settings menus");
+  MenuConfiguration config;
+  config.offline_powerups_eligible = true;
+  ConfigureMenu(config);
+  const auto roots = DefinitionRoots();
+  for (const auto& panel : {std::string("settings_achievements_panel"),
+                            PausePanel("settings_achievements_panel")}) {
+    const auto rows = PanelRowSymbols(panel);
+    const auto setting = std::find(rows.begin(), rows.end(), "settings_unlock_powerups");
+    CHECK_TRUE(setting != rows.end() && setting != rows.begin());
+    if (setting != rows.end() && setting != rows.begin())
+      CHECK_TRUE(*std::prev(setting) == "settings_hide_achievements");
+    CHECK_TRUE(rows.size() <= 6u);
+    bool generated = false;
+    for (const auto& root : roots) {
+      if (root.tag != dtb::kCommand || root.kids.size() < 3 || root.kids[2].text != panel)
+        continue;
+      CHECK_TRUE(HasText(root, "settings_unlock_powerups_on"));
+      CHECK_TRUE(HasText(root, "settings_unlock_powerups_off"));
+      CHECK_TRUE(HasText(root, "rbbz-settings/set/general.unlock_powerups/b:1"));
+      CHECK_TRUE(HasText(root, "rbbz-settings/set/general.unlock_powerups/b:0"));
+      generated = true;
+    }
+    CHECK_TRUE(generated);
+  }
+  const auto labels = Labels();
+  for (const auto* value : {"On", "Off"}) {
+    const std::string label = std::string("Unlock Powerups: ") + value;
+    const std::string token = std::string("settings_unlock_powerups_") +
+                              (std::string_view(value) == "On" ? "on" : "off");
+    CHECK_TRUE(std::find(labels.begin(), labels.end(), std::pair{token, label}) != labels.end());
+    CHECK_TRUE(label.size() <= 28);
+  }
+  const auto caption = HelpTextFor("settings_unlock_powerups");
+  CHECK_TRUE(caption.find("free") != std::string::npos);
+  CHECK_TRUE(caption.find("offline") != std::string::npos);
+  CHECK_TRUE(caption.find("restart") != std::string::npos);
+  CHECK_TRUE(caption.size() <= kMaxHelpTextChars);
+  CHECK_TRUE(std::all_of(caption.begin(), caption.end(), [](unsigned char c) {
+    return c >= 0x20 && c < 0x7F;
+  }));
+
+  BeginCase("ineligible settings menus omit Unlock Powerups and retain the provider rows");
+  ConfigureMenu({});
+  for (const auto& panel : {std::string("settings_achievements_panel"),
+                            PausePanel("settings_achievements_panel")}) {
+    CHECK_TRUE(PanelRowSymbols(panel) == std::vector<std::string>({
+        "settings_unlock_all", "settings_unlock_online", "settings_hide_achievements"}));
+  }
+  const auto ineligible = DefinitionRoots();
+  for (const auto& root : ineligible) {
+    CHECK_FALSE(HasText(root, "settings_unlock_powerups_on"));
+    CHECK_FALSE(HasText(root, "settings_unlock_powerups_off"));
+  }
+}
+
 void TestLaunchSurface() {
   BeginCase("Startup groups Game Version, Fast Boot, loading threads, and timeout in both contexts");
   ConfigureMenu({});
@@ -5289,6 +5346,7 @@ int main(int argc, char** argv) {
   TestSettingsLabelsRow();
   TestMusicNavigationSurface();
   TestFeatureTreeAndRestoreProfiles();
+  TestUnlockPowerupsSurface();
   TestNotePrecisionSubmenu();
   TestLaunchSurface();
   TestLoadGuardSurface();

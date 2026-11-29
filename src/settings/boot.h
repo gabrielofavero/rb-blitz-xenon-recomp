@@ -107,7 +107,7 @@ class SettingsBoot {
   // --- 3. OnPostLoadXexImage (after ultimate::Configure) ----------------------------------
   // `active_renderer` is the backend token this boot selected ("d3d12" / "vulkan" / empty when
   // nothing was named), which is what the capability snapshot reports as active.
-  void AfterLoadXexImage(const std::string& active_renderer);
+  void AfterLoadXexImage(const std::string& active_renderer, bool retail_executable);
 
   // --- 4. OnPreLaunchModule ---------------------------------------------------------------
   void FinishInit();

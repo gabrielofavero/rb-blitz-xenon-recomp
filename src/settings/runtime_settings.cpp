@@ -10,6 +10,10 @@ false,
     "Hide achievement unlock notifications. Achievements are still earned and saved.",
     rex::kRestart};
 
+rex::Setting<bool> rb_blitz::settings::title::enhancements_unlock_powerups{
+    &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_unlock_powerups",
+    true, "Unlock all normal powerups and make them free in offline retail play.", rex::kRestart};
+
 rex::Setting<bool> rb_blitz::settings::title::enhancements_expand_resolution{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_expand_resolution",
 false,

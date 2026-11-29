@@ -21,6 +21,13 @@ identified in their text. The Button Layout route audit was updated with a
 
 ## Open
 
+**Retail offline powerups (2026-11-28):** zero-balance selection, song launch,
+Restart, Back and the Off fallback passed in a 1280×720 Windows window. Full-song
+effects, score and star reload, Demo and connected baselines remain open.
+Full retail portrait boot fails its existing song-panel lifecycle check because
+the retail `song_select.dtb` lacks `finish_load`. See the
+[runtime matrix](../plans/finished/2026-10-26-offline-powerups-restoration-plan.md#p4--runtime-acceptance-and-documentation).
+
 **Apple memory usage (2026-11-26):** allocator slack, uncompressed shader source,
 and peak-sized transient pools contribute to macOS/iOS memory pressure. SDK
 patch 0098 reduces retention; the headless Apple M1 allocator comparison drops

@@ -252,6 +252,7 @@ enum class SettingId : uint16_t {
   // General
   kTarget = 1, kCacheDlcLibrary = 2, kDlcScanThreads = 3, kDlcMenuSongs = 4,
   kUnlockAll = 5, kUnlockOnlineAchievements = 6,           // 6 == action, never persisted
+  kUnlockPowerups = 12,                                  // native, [general] unlock_powerups
   // Graphics
   kResolution = 20, kVsync = 21, kRenderer = 22, kAntiAliasing = 23, kFiltering = 24,
   // Interface

@@ -69,6 +69,7 @@
 #include <rex/types.h>
 
 #include "hooks/ultimate.h"
+#include "hooks/offline_powerups.h"
 #include "assets/texture_override.h"
 #include "hooks/action_hint_probe.h"
 #include "hooks/shell_music.h"
@@ -872,6 +873,10 @@ void RunHotApplyDiagnostic() {
 
 bool TakeExists(PPCContext& ctx, uint8_t* base) {
   const std::string path = ArgumentString(base, ctx, ctx.r4.u32, 0);
+  if (path == ::rb_blitz::offline_powerups::kActiveQuery) {
+    WriteResultCell(base, ctx.r3.u32, ::rb_blitz::offline_powerups::Active(base) ? 1u : 0u);
+    return true;
+  }
 #if defined(RB_BLITZ_IOS)
   if (path == "rbbz-ios/pause-request") {
     WriteResultCell(base, ctx.r3.u32, ::rb_blitz::platform::ConsumeIOSAutoPause() ? 1u : 0u);

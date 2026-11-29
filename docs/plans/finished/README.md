@@ -1,5 +1,11 @@
 # Finished plans
 
+The [offline powerups restoration plan](2026-10-26-offline-powerups-restoration-plan.md)
+was delivered on 2026-11-28. Full retail has a default-On **Unlock Powerups**
+preference and a free offline launch through native equipment selection. The
+Windows release build and 18 focused tests passed. The plan records the pending
+game matrix and the existing retail portrait startup limitation.
+
 The [iOS CLI installer plan](2026-11-16-ios-cli-installer-plan.md) was delivered
 on 2026-11-16: the device Release build, verified private unsigned IPA and focused
 host checks pass. Signing with real credentials and device gameplay remain

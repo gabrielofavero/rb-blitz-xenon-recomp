@@ -4,7 +4,7 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
-The [mobile adaptive render scale plan](2026-11-27-mobile-adaptive-render-scale-plan.md)
+The [mobile adaptive render scale plan](../finished/2026-11-27-mobile-adaptive-render-scale-plan.md)
 tracks iOS Render Scale modes, the native Manual confirmation and the device evidence
 required before automatic tiers can change during a session.
 

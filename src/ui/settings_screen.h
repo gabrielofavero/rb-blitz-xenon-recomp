@@ -116,6 +116,7 @@ struct MenuConfiguration {
   bool four_by_three = false;
   float portrait_aspect = 9.f / 16.f;
   bool trial_mode = false;
+  bool offline_powerups_eligible = false;
   bool manual_restart = false;
   bool controller_layout_enabled = false;
   // The refresh shortcut's visibility. Its control stays reachable under Main Menu / Extra Items.

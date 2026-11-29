@@ -36,6 +36,10 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                       bool portrait_interface = false,
                       bool skip_offline_prompts = false,
                       std::optional<bool> portrait_gameplay = std::nullopt);
+// Add the retail routes together after other menu/layout edits have been built.
+// Inactive or refused requests leave the already-built records intact.
+bool InstallOfflinePowerupRoutes(const RecordReader& read, bool requested, MenuRecords* records,
+                                std::string* why);
 // Set the boot-time beatmatcher window for all difficulties in retail or Ultimate.
 bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view mode,
                         std::vector<uint8_t>* patched, std::string* why);

@@ -1,5 +1,15 @@
 # In-game settings — status, evidence and remaining work
 
+## Retail offline powerups (2026-11-28)
+
+[tree] General → Achievements & Unlocks offers **Unlock Powerups** on supported
+full retail boots. The preference defaults On and applies after restart. Offline
+selection uses native equipment and loading, with zero prices for the 16
+selectable powerups. The [delivery plan](../plans/finished/2026-10-26-offline-powerups-restoration-plan.md)
+records the initial delivery. The [retail offline verification](../engine/main-menu.md)
+records the corrected live trial-state address and the Windows 1280×720
+zero-balance, launch, restart and Off checks.
+
 ## Compact gameplay and recovery dialogs (2026-11-26)
 
 [tree] Portrait gameplay uses compact targets, matching horizontal projection
@@ -37,7 +47,7 @@ throughput when picking Performance and Quality tiers. It offers Quality
 when its Gameplay tier exceeds Performance. A native confirmation precedes
 Manual edits or restoration when the current memory assessment flags a risk.
 Existing wheels migrate to Manual and the presets show their running tiers.
-See the [adaptive scale plan](../plans/in-progress/2026-11-27-mobile-adaptive-render-scale-plan.md)
+See the [adaptive scale plan](../plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md)
 for the iPhone 16 Pro capture, comparison points and pending rollout gates.
 
 ## Native render scale and recovery (2026-11-26)

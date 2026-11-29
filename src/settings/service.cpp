@@ -683,6 +683,7 @@ ValidationResult Service::StageRestore(uint64_t txn, RestoreProfile profile) {
         {SettingId::kRefreshMusicLibrary, boolean(false)},
         {SettingId::kHideAchievements, boolean(false)},
         {SettingId::kUnlockAll, boolean(false)},
+        {SettingId::kUnlockPowerups, boolean(false)},
         {SettingId::kDisplay, token("fullscreen")},
         {SettingId::kOrientation, token("landscape")},
         {SettingId::kInterfaceOrientation, token("landscape")},

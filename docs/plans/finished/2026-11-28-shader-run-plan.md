@@ -128,7 +128,7 @@ checkpoint. Reset between effects where overlapping state would obscure attribut
 availability by variant and keep retail offline restoration independent.
 [Song acceptance route](../../../scripts/acceptance/acceptance_song.ps1) ·
 [Power-up readiness signal](../../../src/hooks/hud_layout_runtime.cpp) ·
-[Retail offline power-up work](../todo/2026-10-26-offline-powerups-restoration-plan.md)
+[Retail offline power-up work](2026-10-26-offline-powerups-restoration-plan.md)
 
 If a venue looks more promising for the pilot or qualifies for the first expansion, trace where
 the game chooses the venue and loads props, materials, and event sequences. Try selecting one

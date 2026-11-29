@@ -375,7 +375,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       PumpStartupWindow();
     };
     REXLOG_INFO("boot_timing: post_xex begin");
-    LogBootIdentity();
+    const bool retail_executable = LogBootIdentity();
     for (const auto& argument : rb_blitz::platform::CommandLineArguments()) {
       if (rb_blitz::platform::IsHandoffSwitch(argument)) settings_restart_boot_ = true;
     }
@@ -395,7 +395,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::content_progress::Configure();
     rb_blitz::shell_music::Configure(&title, GameRoot());
     log_stage("shell_music_configure");
-    settings_boot_->AfterLoadXexImage(selected_backend_);
+    settings_boot_->AfterLoadXexImage(selected_backend_, retail_executable);
     log_stage("settings_after_xex");
     if (rb_blitz::settings::title::enhancements_icon_schemes.Get()) {
       REXLOG_INFO("boot_timing: controller_schemes begin");
@@ -739,7 +739,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     notification_overlay_.reset(); achievement_browser_.reset(); music_player_.reset();
     portrait_dialog_.reset();
   }
-  void LogBootIdentity() {
+  bool LogBootIdentity() {
     REXLOG_INFO("boot identity: {}", rex::GetBuildStamp());
 
     REXLOG_INFO("toolchain: {}", RBBLITZ_TOOLCHAIN_STAMP);
@@ -752,7 +752,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     if (digest.empty()) {
       REXLOG_WARN("game data identity: cannot read {} ({})", entrypoint.string(),
                   ec.message());
-      return;
+      return false;
     }
 
     if (size == rb_blitz::fingerprint::vanilla::kEntrypointSize &&
@@ -760,7 +760,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       REXLOG_INFO("game data identity: {} {} ({} bytes, sha256 {})",
                   rb_blitz::fingerprint::vanilla::kGameName,
                   rb_blitz::fingerprint::vanilla::kXexVersion, size, digest);
-      return;
+      return true;
     }
 
     REXLOG_WARN("game data identity: MODIFIED - {} is {} bytes, sha256 {}",
@@ -769,7 +769,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
                 " docs/guides/ultimate-compat.md)",
                 rb_blitz::fingerprint::vanilla::kEntrypointSize,
                 rb_blitz::fingerprint::vanilla::kEntrypointSha256);
-
+    return false;
   }
   class NativeWindowHost final : public rex::ui::INativeWindowHost {
     bool Attach(void* window, std::function<void(bool)> focus) override {

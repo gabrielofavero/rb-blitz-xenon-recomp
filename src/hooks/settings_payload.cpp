@@ -19,6 +19,7 @@
 
 #include "fs/payload_overlay.h"
 #include "hooks/menu_filter.h"
+#include "hooks/offline_powerups.h"
 #include "hooks/render_settings.h"
 #include "hooks/dlc.h"
 #include "hooks/shell_music.h"
@@ -130,6 +131,7 @@ void CollectLocale(const ui::dtb::Node& node, std::map<std::string, std::string>
 
 bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restart_boot,
                         const std::function<void()>& pump_startup_window) {
+  offline_powerups::SetRoutesReady(false);
   ultimate_runtime::SetSongEntryRouteReady(false);
   ultimate_runtime::SetSelectionRouteReady(false);
   const auto started = std::chrono::steady_clock::now();
@@ -270,6 +272,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
   Bytes scoring;
   if (auto* boot = boot::SettingsBoot::Current(); boot && boot->service()) {
     ui::screen::MenuConfiguration configuration;
+    configuration.offline_powerups_eligible = boot->capabilities().offline_powerups_eligible;
     const std::string precision = boot->service()->EffectiveValue(SettingId::kNotePrecision).text;
     Bytes original_scoring;
     std::string scoring_reason;
@@ -446,6 +449,16 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
                         GameplayPortraitEnabled()))
     return fail();
   if (!scoring.empty()) records[kScoring] = std::move(scoring);
+  const auto* active_boot = boot::SettingsBoot::Current();
+  const bool offline_powerups_eligible = active_boot && active_boot->capabilities().offline_powerups_eligible;
+  const bool offline_powerups_requested = offline_powerups_eligible && title::enhancements_unlock_powerups.Get();
+  std::string offline_powerup_reason;
+  const bool offline_powerup_routes = InstallOfflinePowerupRoutes(
+      read, offline_powerups_requested, &records, &offline_powerup_reason);
+  if (offline_powerups_requested && !offline_powerup_routes)
+    REXLOG_WARN("offline_powerups: retail routes declined: {}", offline_powerup_reason);
+  if (offline_powerups_eligible && !offline_powerups_requested)
+    REXLOG_INFO("offline_powerups: disabled by boot preference");
   PumpStartupWindow(pump_startup_window);
   bool song_entry_patched = false;
   bool song_selection_patched = false;
@@ -548,6 +561,8 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
   constexpr std::string_view mount = "\\Device\\BlitzSettingsMenu";
   if(!fs::MountPayloadOverlay(*vfs,mount,root,"game:",{}, {}, {}, &error))return fail();
   ultimate::EnableSettingsArchive(runtime);
+  offline_powerups::SetRoutesReady(offline_powerup_routes);
+  if (offline_powerup_routes) REXLOG_INFO("offline_powerups: retail routes ready for offline play");
   ultimate_runtime::SetSongEntryRouteReady(song_entry_patched);
   ultimate_runtime::SetSelectionRouteReady(song_selection_patched);
   if (song_entry_patched)

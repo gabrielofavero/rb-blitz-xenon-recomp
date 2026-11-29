@@ -1,15 +1,14 @@
 # Default-target offline powerups — implementation plan
 
-**Status:** Planning only, 2026-10-26. No implementation, build or game/UI testing in
-this pass. Static inspection of the installed retail and Ultimate records informs
-the requirements; native lock, pricing and transaction seams remain P0 work.
+**Status:** Implementation delivered, 2026-11-28. The Windows release build and
+18 focused CTests pass. Game/UI acceptance is unverified. An existing retail
+portrait menu startup limitation is recorded in §7.
 
 ## 1. Request and scope
 
 Restore useful offline powerup play on the full **Rock Band Blitz** target
 (`common`), independently authored from retail behavior. Ultimate keeps its own
-working implementation. The owner's follow-up explicitly requires disabling the
-powerup cost system as well.
+working implementation. Offline restoration includes free selection and use.
 
 | Id | Requirement |
 | --- | --- |
@@ -26,13 +25,12 @@ powerup cost system as well.
 **Product decision:** one switch owns the three parts in R3. There is no second
 cost or offline-access setting in this scope. The game still offers its normal
 “none” selections. “All” means the retail selectable powerup inventory; debug,
-unused and tutorial-only entries are not promoted into the menu. Determine in P0
-whether retail upgrade entries participate in that inventory and document their
-normal effect before applying the policy to them.
+unused and tutorial-only entries are not promoted into the menu. The inventory
+and the role of retail solo upgrades are documented in the retail flow trace.
 
-## 2. Findings from the current tree
+## 2. Initial findings
 
-Inspected 2026-10-26. Newly extracted, gitignored evidence is under
+Inspected 2026-10-26. Gitignored evidence from the initial inspection is under
 `out/_swap/offline-powerups-plan/`: `retail-song_select.tree.txt`,
 `retail-powerup_select.tree.txt`, `retail-powerups.tree.txt`,
 `ultimate-song_select.tree.txt`, `ultimate-ulti_init.tree.txt`, and the
@@ -52,16 +50,15 @@ Inspected 2026-10-26. Newly extracted, gitignored evidence is under
 | [settings_screen.cpp](../../../src/ui/settings_screen.cpp), `PlayCurrentSongBody` | Play Current Song already invokes `song_select_screen song_chosen` after resolving/mounting the audible song. Restoring the shared retail handler should cover this entry without a second direct-navigation implementation. |
 | [local_save.cpp](../../../src/hooks/local_save.cpp) | Local progress is restored through the native SaveData serializer, including after guest teardown. Verify that restoration policy neither contaminates this save nor disappears after restoration. |
 
-The owner's recollection of two settings is not supported by the inspected
-payload: its `Unlock All` switch controls both offline routing and the broad user
-unlock call. The independent implementation uses the narrower label requested
-here and explicitly includes free use. Ultimate's existing UI remains as it is.
+The inspected Ultimate `Unlock All` switch controls both offline routing and the
+broad user unlock call. Retail restoration uses a powerup-specific setting and
+local completion.
 
 ## 3. Decisions
 
 | Id | Decision |
 | --- | --- |
-| D1 | Allocate a new native General id, provisionally `SettingId::kUnlockPowerups = 10` (free in the inspected tree; recheck before implementation). Token `general.unlock_powerups`, storage `[general] unlock_powerups`, boolean default true. Keep id 5 / `general.unlock_all` and `[ultimate_overrides]` separate. |
+| D1 | Allocate native General id `SettingId::kUnlockPowerups = 12`. Id 10 belongs to `kLoadGuard`. Token `general.unlock_powerups`, storage `[general] unlock_powerups`, boolean default true. Keep id 5 / `general.unlock_all` and `[ultimate_overrides]` separate. |
 | D2 | Carrier: `enhancements_unlock_powerups`, default true, registered with restart lifecycle and mapped through the existing native cvar bridge. Preserve config/environment/command-line precedence, effective-value reporting and command-line locks. No migration from Ultimate's `unlockall`: the two settings remain independent. |
 | D3 | Initially use `ApplicationStrategy::kRestart`. The save/restart UI must accurately report pending changes; no claim of hot application without measured support for refreshing loaded records, lock state and equipment safely. |
 | D4 | Compute one boot eligibility fact from the **resolved effective running target**, full-license state and mounted content mode. Native restoration requires `common` with no active Ultimate content; execution also checks the actual offline state. Neither `!provider.Active()` alone nor payload-directory presence is a valid target test. Honor explicit target/license overrides, safe-mode policy and contradictory merged-content cases by declining uncertain activation and logging why. A pending target change does not affect the running process. |
@@ -94,6 +91,73 @@ SaveData reload ordering so the feature survives a new user/session safely.
 coins/cred and sends no purchase request. If one does not already exist, define
 the smallest independent continuation using native setters and normal screen
 transitions. A UI-only unlock or a forged purchase result does not pass P0.
+
+#### 2026-11-28 retail trace
+
+[static] Extracted retail DTBs and decoded trees are under
+`out/_swap/offline-powerups-plan/routes/`. Native function extracts and symbol
+references are under `out/_swap/offline-powerups-plan/`; the address ranges
+below come from the recompiled retail executable.
+
+| Native seam | Inputs, result and ownership |
+| --- | --- |
+| AppUserMgr online state, dispatcher `0x821C8A80` | The `is_participating_user_online` branch at `0x821C8BD8` reads the user at manager +80 and returns the byte at user +12, or integer 0 for a missing user. Construction at `0x821C9250` publishes the manager at `0x8284987C` with vtable `0x8201409C`. The native disconnect handlers at `0x822B2D78`, `0x822B30D8` and `0x822B31A8` pass Rock Central or first-party disconnect tokens to `0x822B2C48`, which clears this byte. The signout handler at `0x822B2FA8` uses its own token. Restoration requires a valid participating user and a clear online byte. |
+| Trial state, `0x821CDCF0` | Reads the trial byte at manager +68. The singleton slot is `0x82845C80`. Runtime policy reads this separately from resolved boot eligibility. |
+| Panel dispatch `0x822C6FA8`, lock `0x822C4F98`, threshold `0x822C4DF8` | For a panel and native symbol, the lock predicate uses the retail powerup threshold and the participating user's cred. The panel exposes the trial predicate separately through `0x822C4D18`. `0x821D5068` reads cred and `0x821D5078` reads money from the user economy block. The lock predicate is also used when providers build choices. A narrow override of the predicate preserves threshold data, unrelated cred users and trial-specific restrictions. |
+| Price `0x822C4B08`, total `0x822C5300`, cleanup `0x822C6390` | The panel price lookup takes a symbol and consults the Rock Central price table through `0x82359328` when its retail trial/None checks permit. The native total sums equipped prices and updates `purchase_total`. The cleanup reads the existing total before clearing a selection and recalculating, so restored play refreshes the native total before it can discard equipment. The guest affordability preview also needs its own branch because its None sentinel can enter the comparison as -1. |
+| Equipment `0x822C6148`, `0x822C45A8` → `0x822C4028` | The selector gets the three current provider symbols. Its authored exit rebuilds the panel vector at +68/+72 via `0x822C6DD0` and its normal per-choice lock predicate, then passes the array to `loading_screen set_equipped_powerups`. The native setter clears and fills the loading screen's symbol vector at +80 through +91. `0x822C3258` packages that vector for the loading getter. These calls transfer selection without a ticket or currency check. |
+| Load and gameplay `0x822C3428`, `0x822C3878` → `0x8238D280` | Setup reads the vector for the native active/passive widgets. The load job passes song metadata at +76, the vector at +80 and the participating user to native gameplay setup. `0x8238D280` passes each symbol and slot to `0x8238DB58`, which writes the three result symbols at +88, +92 and +96. Gameplay setup owns the effects and scoring. |
+| Purchase `0x822C6FA8` → `0x822C5730` → `0x8235FAA8` | The panel dispatch calls the native purchase routine, which can construct a 160-byte Rock Central job from the three normalized symbols, song ID and callback, then enqueue it via the job manager vtable at +120. The routine also owns a native synthetic completion path for other modes, so the local route bypasses the entire purchase routine. The success script sets difficulty, prepares loading, sets the result ticket and transitions to loading. The independent local path runs the difficulty, sound and loading setup directly and lets the original panel exit hand off the equipment. |
+| Ticket and results `0x822BD2B8`, `0x822BD6A0`, `0x82415998`, `0x822BDD98` | The results constructor initializes the string at panel +60 from the empty string at `0x8200BA88`. The named property uses the native string setter. Local launch resets it to the same empty value. The online upload function reads it; `submit_results_screen enter` branches on the participating-user online flag and runs accomplishment checking and the results transition directly when offline. |
+| SaveData `0x821CA2A0`, `0x821CA740`, `0x821CA930` | Native SaveData v11 serialization and the player serializer at `0x821D6410` leave the transient panel and loading vectors out of the save. Retail naturally rechecks the native lock rules when rebuilding the selection after an Off boot. The retail results path updates song stars through `0x821CA930`, which the local-save hook checkpoints along with other native star changes. Restore runs on SaveData initialization and after teardown. The new predicates read the live participating user and bypass checks per call without writing currency, SaveData fields or unlock thresholds. |
+
+The retail selector has 16 powerups across its three providers. Each provider
+also offers its native None choice.
+
+| Slot | Retail symbols |
+| --- | --- |
+| Active | `overdrive`, `autoplay`, `ripple`, `grenade`, `jackpot`, `plasma` |
+| Passive A | `mine`, `firestarter`, `arkanoid`, `pursuit` |
+| Passive B | `synchrony`, `bonus_drums`, `bonus_bass`, `bonus_guitar`, `bonus_vocals`, `bonus_keys` |
+
+The retail `upgrades` list contains `drum_solo`, `bass_solo`, `guitar_solo`
+and `keys_solo`. Their `upgrade` type, `solo` class, track and score thresholds
+describe native solo scoring. The three selectable categories exclude them.
+Tutorial quick-start authors its own equipment, including `autoplay` on
+`tutorialsong3`. The ordinary `autoplay` choice is also an active-category
+retail entry.
+
+| Retail route | Behavior to preserve |
+| --- | --- |
+| Song list and Play Current Song | Both resolve and mount the song before calling `song_select_screen song_chosen`. Append the guarded offline branch to the existing powerup route for a real song. Preserve the ordinary no-powerup fallback. |
+| Restart and change loadout | The retail confirmation calls `pause_panel restart_song`. Its tutorial branch invokes `pause_to_new_game_screen quick_start_song`; a normal restart can re-enter selection. The separate Quick Restart path already reuses the loading-screen vector. |
+| Results and Back | `results_shared_panel get_return_screen` reads the selector's `prev_screen` on the selected-powerup path. Its fallback returns to tutorials or the song list. Preserve both while restoring the return link for offline selection. Retail result records contain no separate replay handler. |
+| Other entry routes | Recommendations, challenge and inbox can already route to selection. Preserve these links. Tutorial and demo setup retain their authored rules. |
+
+| Traced input | SHA-256 |
+| --- | --- |
+| `game/default.xex` | `e2195d6241d423197df31a84666a8d658cb7999521332f40c69f99f5d36e84bb` |
+| `out/_swap/blitz_image.bin` | `bc6ebe31ee44cb6ec8b8bf6b692d0f43abc5b8d8310591fe94620e5b45bc4c5d` |
+| `config/gen/powerups.dtb` | `ac1fac030499a8aa47811e61eb88e559608f3707750b68839132e45d3b39737c` |
+| `ui/song_select/gen/song_select.dtb` | `bed0973749124ccb40ad931aab3263a7d22fcd70287ba1d6d46642d31473cbdb` |
+| `ui/pause/gen/pause.dtb` | `8419f556bd678bcb8481526b54f9a83ba4a9fa7a2641925ea0d5d3b6094b3fb5` |
+| `ui/powerup_select/gen/powerup_select.dtb` | `bfabed807069943c16d81428985506d2bb130413a99b33c7b638e8b483d4048f` |
+| `ui/results_hub/gen/results_shared.dtb` | `632b16bae3548c47b5b948cdcda4cd72b6d1e0a3f176f33890602c5277f422e9` |
+| `ui/results_hub/gen/submit_results.dtb` | `28fcb2d362e9cadbc498277b984f6343bb8217294b6af4b293353f76b437ab52` |
+
+The required input set is `config/gen/powerups.dtb`, the submit-results
+offline branch, and the song-choice, restart, powerup-confirmation and
+results-return handlers. Validate every input before publishing the four
+modified records. At runtime the manager and panel layout checks and readable
+guest-memory checks gate the native overrides. The retail panel vtable is
+`0x8203E7DC` and its AppUserMgr reference at +60 agrees with the active
+singleton. These checks operate on the
+live objects, including following user changes and SaveData reload.
+
+The trace identifies a complete local flow independently of the purchase
+callback. Gameplay effects, completed-song results and persistence after a
+zero-balance launch still require runtime acceptance. This trace did not drive
+the game UI.
 
 ### P1 — Native setting and shared eligibility
 
@@ -184,18 +248,13 @@ the owning menu study, toggle registry, settings plan/status/contracts as needed
 known issues and backlog; move this plan to in-progress when implementation
 starts, and to finished only when its required gates are satisfied.
 
-## 5. Open engineering questions
+## 5. Remaining engineering verification
 
-These are P0 investigations, not requests for product decisions:
-
-- Which native checks are powerup-specific and safe to intercept without
-  changing unrelated purchases or user unlocks?
-- How does the native equipment handoff avoid the remote transaction ticket,
-  including on results, replay and save reload?
-- Which normal upgrade entries, if any, require a separate unlock predicate?
-- Does a persisted selected loadout need explicit validation on an Off boot?
-- Where can all required record transforms be validated before any is published,
-  so an unsupported content shape cannot activate only half of the feature?
+- Confirm that previously selected equipment follows the retail rules after an
+  Off boot.
+- Confirm connected behavior and the results path if connectivity changes during
+  a restored run.
+- Exercise the acceptance matrix on the current Windows release executable.
 
 ## 6. Evidence reproduction and limits
 
@@ -209,6 +268,55 @@ DTBs using the project's `ui::dtb` reader or the local inspection helper
 The scratch helper is not a shipped dependency. Do not commit extracted game/mod
 records or copy their implementation into the new feature.
 
-This plan establishes the settings contract and delivery gates. It does **not**
-claim verified native addresses, offline purchase semantics, an exact selectable
-powerup count, or runtime equivalence with Ultimate. Those require P0 and P4.
+The retail addresses, inventory and transaction boundaries above come from
+static inspection. Runtime effects, user flows and Ultimate comparisons
+remain subject to the acceptance matrix.
+
+## 7. Implementation record (2026-11-28)
+
+- The native setting uses id 12, `[general] unlock_powerups`, and the restart
+  cvar `enhancements_unlock_powerups`. Missing values and Reset to Default use
+  On. Restore Vanilla selects Off. The resolved boot mode, license, pinned
+  executable identity, merged payload check and safe-mode state determine the
+  row's visibility in both settings menus. Installed inactive Ultimate content
+  is allowed on `common`.
+- The retail record pass stages song selection, the pause restart, confirmation,
+  and results return together. It checks the mounted inventory and the results
+  submission gate before publication. The runtime query checks the participating
+  user, the title's offline flag and the native trial state. The augmented records
+  stay loaded on eligible On boots, with their original branches selected for
+  online play. Off, Ultimate and Demo skip the restoration record pass.
+- Native hooks unlock and zero prices for the 16 supported choices. The existing
+  total refresh sums effective prices, including the native zero-cost None slots.
+  The local command bypasses purchase queueing, resets the ticket to its native
+  empty string and runs the standard loading transition once per selector entry.
+  The unchanged selector exit supplies the three equipped symbols. The policy
+  makes no writes to currency, cred or SaveData.
+- Segoe UI caption widths were measured with Pillow/FreeType using the production
+  strip geometry. The 39-character caption fits Normal, Big and Biggest at
+  640×360, 360×640 and 280×608. The 240×135 synthetic Normal viewport retains its
+  existing caption scroll. See `out/_swap/offline-powerups-plan/caption-measurement.txt`.
+- The full retail portrait menu build refuses the installed `song_select.dtb`
+  before the offline routes run. Its existing `AddPortraitSongsLayout` check
+  requires a `song_select_panel finish_load` handler, which the retail record
+  lacks. The focused record check tests the portrait selector edit independently.
+  Full retail portrait boot remains blocked by the existing menu requirement.
+
+### Validation
+
+- `cmake --build --preset win-amd64-release` passed with D3D12 and Vulkan enabled.
+  See `out/_swap/offline-powerups-plan/windows-release-final.log`.
+- All 18 focused CTests passed, including `offline_powerups`,
+  `offline_powerup_records`, `settings_screen`, `settings_service`,
+  `settings_store`, `settings_hot_apply`, `menu_payload`, `menu_options`,
+  `local_save`, `ultimate_adapter`, and `ultimate_adapter_payload` against the
+  installed Ultimate payload. See `out/_swap/offline-powerups-plan/windows-focused-final.log`.
+- The native hook fixture passed 268 checks with mapped guest-layout objects.
+  It exercised all 16 names, zero balance, existing None behavior, trial and
+  online fallback, equipment retention, a new participating user, and original
+  function delegation. The record fixture used the installed retail archive
+  and verified inactive byte identity, atomic refusal, idempotence, the original
+  purchase branch, and the exact selector-exit handoff.
+- Gameplay effects, the zero-balance launch in-game, score and star reload,
+  edition baselines and every other runtime matrix entry remain unverified.
+  This delivery measured the Windows host build and tests.

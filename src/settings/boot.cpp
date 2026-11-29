@@ -50,6 +50,7 @@
 
 #include "hooks/settings_bridge_hooks.h"
 #include "hooks/hud_layout.h"
+#include "hooks/offline_powerups.h"
 #include "hooks/render_settings.h"
 #include "hooks/ultimate.h"
 #include "profile/profile.h"
@@ -954,6 +955,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
           SettingId::kHideMainMenu, SettingId::kHiddenMainMenu, SettingId::kVsync,
           SettingId::kFiltering, SettingId::kResolution, SettingId::kAntiAliasing,
           SettingId::kDisplay, SettingId::kSettingsLabels, SettingId::kSettingsLabelSize, SettingId::kHideAchievements,
+          SettingId::kUnlockPowerups,
           SettingId::kBackgroundMusicNavigation, SettingId::kMusicPlayer, SettingId::kTouchButtons, SettingId::kTouchMotionDeploy,
           SettingId::kTouchLaneSwipe, SettingId::kHideExitGame}) {
       ApplyRow(id, /*defer_unregistered=*/true);
@@ -1639,11 +1641,27 @@ void SettingsBoot::NoteGraphicsStartupFailure() {
 // 3. OnPostLoadXexImage (after ultimate::Configure)
 // ------------------------------------------------------------------------------------------------
 
-void SettingsBoot::AfterLoadXexImage(const std::string& active_renderer) {
+void SettingsBoot::AfterLoadXexImage(const std::string& active_renderer, bool retail_executable) {
   active_renderer_ = active_renderer.empty() ? kFallbackBackend : active_renderer;
 
   // --- the provider reaches the service -----------------------------------------------------
   const auto& provider = ::rb_blitz::ultimate::Provider();
+  const auto license_mask = InspectRuntimeSetting("license_mask").active_value;
+  const bool full_license = license_mask == std::to_string(kPurchasedLicenseMask);
+  const auto mode = ultimate::ModeFromValue(title::ultimate_mode.Get());
+  capability_snapshot_.active_target = mode != ultimate::Mode::kOff || provider.active_target
+      ? profile::LaunchTarget::kUltimate
+      : license_mask == std::to_string(kTrialLicenseMask) ? profile::LaunchTarget::kDemo
+                                                         : profile::LaunchTarget::kCommon;
+  const bool retail_content = retail_executable && !ultimate::HasMergedPayload();
+  const bool safe_mode = title::settings_safe_graphics.Get();
+  capability_snapshot_.offline_powerups_eligible = offline_powerups::Eligible(
+      capability_snapshot_.active_target, full_license, retail_content, safe_mode);
+  if (!capability_snapshot_.offline_powerups_eligible) {
+    REXLOG_INFO("offline_powerups: ineligible (mode={}, license_mask={}, retail_executable={}, "
+                "merged_payload={}, safe_mode={})", title::ultimate_mode.Get(), license_mask,
+                retail_executable, ultimate::HasMergedPayload(), safe_mode);
+  }
   if (service_) {
     capability_snapshot_.provider.installed = provider.payload_present;
     capability_snapshot_.provider.compatible = provider.Active();

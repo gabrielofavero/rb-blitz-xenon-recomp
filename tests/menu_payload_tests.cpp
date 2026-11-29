@@ -17,6 +17,7 @@
 #include "windows_test_crash.h"
 
 #include "settings/menu_payload.h"
+#include "hooks/offline_powerups.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
 #include "ui/menu_options.h"
@@ -953,6 +954,133 @@ void CheckPrivateFontGeometry(const std::vector<uint8_t>& scene, bool hint) {
     } else check_glyph(font::GlyphCode(0), 0);
   }
   CHECK_EQ(tables, size_t{4});
+}
+
+int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
+  using namespace header_test;
+  namespace adapter = settings::ultimate_adapter;
+  namespace screen = rb_blitz::ui::screen;
+  constexpr char kSong[] = "ui/song_select/gen/song_select.dtb";
+  constexpr char kPause[] = "ui/pause/gen/pause.dtb";
+  constexpr char kSelector[] = "ui/powerup_select/gen/powerup_select.dtb";
+  constexpr char kResults[] = "ui/results_hub/gen/results_shared.dtb";
+  std::string why;
+  std::vector<uint8_t> header;
+  ArkIndex index;
+  if (!adapter::ReadFileBytes(game / "gen/main_xbox.hdr", &header, &why) ||
+      !ReadArkIndex(header.data(), header.size(), &index, &why)) {
+    std::printf("retail archive refused: %s\n", why.c_str());
+    return 1;
+  }
+  settings::RecordReader read = [&](const std::string& path, std::vector<uint8_t>* bytes, std::string* error) {
+    const auto* entry = index.Find(path);
+    if (entry && !entry->compressed()) {
+      uint64_t offset = entry->offset;
+      for (size_t part = 0; part < index.parts.size(); ++part) {
+        if (offset >= index.part_sizes[part]) { offset -= index.part_sizes[part]; continue; }
+        if (entry->size > index.part_sizes[part] - offset) break;
+        std::ifstream file(game / index.parts[part], std::ios::binary);
+        bytes->resize(entry->size);
+        if (file.seekg(static_cast<std::streamoff>(offset)) &&
+            file.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(bytes->size())))
+          return true;
+        break;
+      }
+    }
+    if (error) *error = "could not read retail record " + path;
+    return false;
+  };
+  for (const bool portrait : {false, true}) {
+    BeginCase(portrait ? "offline routing composes with the portrait selector edit" : "retail offline powerup records");
+    screen::MenuConfiguration config;
+    config.offline_powerups_eligible = true;
+    screen::ConfigureMenu(config);
+    MenuRecords records;
+    if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"}, &records, &why)) {
+      std::printf("base menu records refused: %s\n", why.c_str());
+      return 1;
+    }
+    if (portrait) {
+      auto& bytes = records.at(kSelector);
+      std::vector<Node> roots;
+      dtb::RootHeader parsed;
+      if (!dtb::Parse(bytes.data(), bytes.size(), &roots, &parsed, &why) ||
+          !settings::AddPortraitPowerupsLayout(&roots, config.portrait_aspect, &why)) {
+        std::printf("portrait selector edit refused: %s\n", why.c_str());
+        return 1;
+      }
+      bytes = dtb::Compile(roots, parsed);
+    }
+    const auto baseline = records;
+    CHECK_FALSE(settings::InstallOfflinePowerupRoutes(read, false, &records, &why));
+    CHECK_TRUE(records == baseline);
+    if (!settings::InstallOfflinePowerupRoutes(read, true, &records, &why)) {
+      std::printf("offline powerup records refused: %s\n", why.c_str());
+      return 1;
+    }
+    const auto installed = records;
+    CHECK_TRUE(settings::InstallOfflinePowerupRoutes(read, true, &records, &why));
+    CHECK_TRUE(records == installed);
+
+    for (const auto& [path, bytes] : records) {
+      if (path != kSong && path != kPause && path != kSelector && path != kResults) {
+        CHECK_TRUE(baseline.contains(path) && baseline.at(path) == bytes);
+      }
+    }
+    auto parse = [&](const std::vector<uint8_t>& bytes) {
+      std::vector<Node> roots;
+      dtb::RootHeader parsed;
+      CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &roots, &parsed, &why));
+      CHECK_TRUE(dtb::Compile(roots, parsed) == bytes);
+      return roots;
+    };
+    constexpr const char* query = rb_blitz::offline_powerups::kActiveQuery;
+    const auto song = parse(records.at(kSong));
+    const auto* chosen_song = Method(song, "song_select_screen", "song_chosen");
+    CHECK_TRUE(chosen_song && Has(*chosen_song, query) && Has(*chosen_song, "is_fake_song") &&
+               Has(*chosen_song, "fake_powerups") && Has(*chosen_song, "is_participating_user_online"));
+    const auto pause = parse(records.at(kPause));
+    const auto* restart = Method(pause, "pause_panel", "restart_song");
+    CHECK_TRUE(restart && Has(*restart, query) && Has(*restart, "is_tutorial") && Has(*restart, "quick_start_song"));
+    const auto results = parse(records.at(kResults));
+    const auto* destination = Method(results, "results_shared_panel", "get_return_screen");
+    CHECK_TRUE(destination && Has(*destination, query) && Has(*destination, "prev_screen") &&
+               Has(*destination, "tutorials_screen"));
+
+    const auto baseline_selector = parse(baseline.at(kSelector));
+    const auto selector = parse(records.at(kSelector));
+    constexpr char kPanel[] = "powerup_select_panel";
+    const auto* chosen = Method(selector, kPanel, "powerups_chosen");
+    if (chosen && chosen->kids.size() == 2 && chosen->kids[1].kids.size() == 3 &&
+        chosen->kids[1].kids[2].kids.size() == 4) {
+      const auto& guard = chosen->kids[1];
+      const auto& branch = guard.kids[2];
+      CHECK_TRUE(guard.kids[0].text == "unless" && Has(guard.kids[1], "rbbz_offline_launch_started"));
+      CHECK_TRUE(Has(branch.kids[1], query) && Has(branch.kids[1], "is_fake_song"));
+      CHECK_TRUE(Has(branch.kids[2], "loading_screen") && Has(branch.kids[2], "goto_screen") &&
+                 Has(branch.kids[2], "powerups_transaction_ticket") && !Has(branch.kids[2], "purchase_powerups") &&
+                 !Has(branch.kids[2], "purchase_complete") && !Has(branch.kids[2], "get_money"));
+      const auto* stock = Method(baseline_selector, kPanel, "powerups_chosen");
+      CHECK_TRUE(stock && dtb::SerializeNodes({branch.kids[3]}) == dtb::SerializeNodes({stock->kids[1]}));
+    } else {
+      CHECK_TRUE(false);
+    }
+    for (const char* method : {"exit", "purchase_complete", "update_powerup_desc"}) {
+      const auto* before = Method(baseline_selector, kPanel, method);
+      const auto* after = Method(selector, kPanel, method);
+      CHECK_TRUE(before && after && dtb::SerializeNodes({*before}) == dtb::SerializeNodes({*after}));
+    }
+    for (const char* method : {"update_ability_to_afford", "SELECT_MSG", "BUTTON_DOWN_MSG"}) {
+      const auto* updated = Method(selector, kPanel, method);
+      CHECK_TRUE(updated && Has(*updated, query) && Has(*updated, "can_afford"));
+    }
+    auto unsupported = baseline;
+    unsupported[kResults] = dtb::Compile({A({S("unsupported")})});
+    const auto before_refusal = unsupported;
+    CHECK_FALSE(settings::InstallOfflinePowerupRoutes(read, true, &unsupported, &why));
+    CHECK_TRUE(why.starts_with(kResults) && unsupported == before_refusal);
+  }
+  return Finish();
 }
 
 // Optional integration check against extracted records; never boots or drives the game.
@@ -2487,6 +2615,8 @@ void TestNotePrecisionScoring() {
 }
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "check-offline-powerups")
+    return CheckInstalledOfflinePowerups(argv[2]);
   TestNotePrecisionScoring();
   if (argc == 3 && std::string(argv[1]) == "check-render-scale-source") {
     namespace font = rb_blitz::ui::input_font;

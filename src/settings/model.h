@@ -46,6 +46,7 @@ enum class SettingId : uint16_t {
   kHideAchievements = 9,
   kLoadGuard = 10,
   kStartup = 11,
+  kUnlockPowerups = 12,
   // Graphics
   kResolution = 20,  // legacy/internal resolved dimensions; no longer a visible row
   kVsync = 21,
@@ -279,6 +280,7 @@ struct CapabilitySnapshot {
   std::vector<int32_t> supported_render_scales = {1, 2, 3};
   int32_t recommended_render_scale = 1;
   rb_blitz::profile::LaunchTarget active_target = rb_blitz::profile::LaunchTarget::kCommon;
+  bool offline_powerups_eligible = false;
   ProviderState provider;
 };
 

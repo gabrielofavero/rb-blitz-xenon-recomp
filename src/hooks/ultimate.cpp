@@ -216,8 +216,10 @@ void EnableSettingsArchive(rex::kernel::TitleRuntime* runtime) { ApplyContentDev
 
 // P6: this boot's provider state, computed once in Configure() on the host thread.
 settings::ultimate_adapter::ProviderRuntime g_provider;
+static bool g_merged_payload = false;
 
 const settings::ultimate_adapter::ProviderRuntime& Provider() { return g_provider; }
+bool HasMergedPayload() { return g_merged_payload; }
 
 bool SaveProvider(const std::map<std::string, std::string>& updates, std::string* error) {
   return settings::ultimate_adapter::SaveProviderFile(g_provider.settings_path, updates, error);
@@ -225,6 +227,7 @@ bool SaveProvider(const std::map<std::string, std::string>& updates, std::string
 
 void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& game_data_root) {
   g_patches=0;
+  g_merged_payload = false;
   if (runtime == nullptr) return;
 
   const Mode mode = ModeFromValue(rb_blitz::settings::title::ultimate_mode.Get());
@@ -232,6 +235,7 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
       ResolvePayloadRoot(rb_blitz::settings::title::ultimate_payload_root.Get(), game_data_root);
   const bool has_payload = HasPayload(payload_root);
   const bool merged = HasPayload(game_data_root);
+  g_merged_payload = merged;
   // A separate payload directory is the only arrangement the adapter can inspect *and* the only
   // one the overlay can redirect through: a payload copied into the game root has no directory of
   // its own to read (its records live inside the game's own archive) and no overlay to serve the
