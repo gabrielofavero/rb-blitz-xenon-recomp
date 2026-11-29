@@ -8,7 +8,8 @@ documents under [`settings/`](settings).
 
 | Folder | What lives there |
 | --- | --- |
-| [`guides/`](guides) | Task guides: build, run, ship, extract assets, content and DLC, the toolchain record, the Ultimate mod's compatibility policy. |
+| [`user-guides/`](user-guides) | Player guides for using Blitz and adding songs. |
+| [`tech-guides/`](tech-guides) | Build, packaging, asset extraction, DLC internals, toolchain and Ultimate compatibility. |
 | [`reference/`](reference) | Standing records: open issues and accepted limitations, the guest image's symbols, and the RB3/RB3DX mining notes. |
 | [`engine/`](engine) | How the recompiled guest actually behaves — per-subsystem studies plus the standing diagnostics harness. Start at [`engine/README.md`](engine/README.md). |
 | [`settings/`](settings) | The in-game settings / Help & Options program: plan, frozen contracts, architecture, surfaces, graphics, and the live status. Start at [`settings/status.md`](settings/status.md). |
@@ -21,14 +22,14 @@ documents under [`settings/`](settings).
 | If you want to… | Read |
 | --- | --- |
 | build a private iPhone/iPad IPA | [`installer/ios/README.md`](../installer/ios/README.md) and [iOS plan](plans/finished/2026-11-16-ios-cli-installer-plan.md) |
-| build or boot on Windows, Linux, macOS, or iOS; capture a log | [`guides/build-and-run.md`](guides/build-and-run.md) |
+| build or boot on Windows, Linux, macOS, or iOS; capture a log | [`guides/build-and-run.md`](tech-guides/build-and-run.md) |
 | use the dev scripts and desktop mobile preview | [`scripts/dev/README.md`](../scripts/dev/README.md) |
 | know what is broken on purpose vs by accident | [`reference/known-issues.md`](reference/known-issues.md) |
 | know what is being worked on right now | [`settings/status.md`](settings/status.md), [native-aspect resolutions](plans/finished/2026-11-18-native-aspect-resolution-policy.md), and [`plans/todo/`](plans/todo) |
 | understand a menu, a toggle, or the HUD | [`engine/`](engine) |
 | work on the settings screen, the store, or a resolution | [`settings/`](settings) |
-| ship a build | [`guides/distributable.md`](guides/distributable.md) |
-| know why the toolchain is pinned | [`guides/toolchain.md`](guides/toolchain.md) |
+| ship a build | [`guides/distributable.md`](tech-guides/distributable.md) |
+| know why the toolchain is pinned | [`guides/toolchain.md`](tech-guides/toolchain.md) |
 
 ## Conventions
 
@@ -102,12 +103,13 @@ in the [settings status](settings/status.md#feature-focused-settings-and-restore
 
 | Document | What it is |
 | --- | --- |
-| [`guides/build-and-run.md`](guides/build-and-run.md) | SDK submodule prep, toolchain prerequisites, configure/build/rebuild, the game-data and toolchain gates, running the title, the two graphics backends, capturing a log. |
-| [`guides/toolchain.md`](guides/toolchain.md) | The frozen toolchain record: why it is frozen, what the check does, what it covers and what it does not. |
-| [`guides/distributable.md`](guides/distributable.md) | What the distributable payload is, what must never ship, and the audit that proves it. |
-| [`guides/assets.md`](guides/assets.md) | What the title ships, how to extract it, where assets land, and the MILO/DTB/texture format notes. |
-| [`guides/dlc.md`](guides/dlc.md) | How the guest discovers DLC, where packages go, the library enumeration cache, and what a large library costs a boot. |
-| [`guides/ultimate-compat.md`](guides/ultimate-compat.md) | Vanilla vs Rock Band Blitz Ultimate: the content-variant policy, install route, and the 12-byte executable delta. |
+| [`guides/build-and-run.md`](tech-guides/build-and-run.md) | SDK submodule prep, toolchain prerequisites, configure/build/rebuild, the game-data and toolchain gates, running the title, the two graphics backends, capturing a log. |
+| [`guides/toolchain.md`](tech-guides/toolchain.md) | The frozen toolchain record: why it is frozen, what the check does, what it covers and what it does not. |
+| [`guides/distributable.md`](tech-guides/distributable.md) | What the distributable payload is, what must never ship, and the audit that proves it. |
+| [`guides/assets.md`](tech-guides/assets.md) | What the title ships, how to extract it, where assets land, and the MILO/DTB/texture format notes. |
+| [`user-guides/dlc-compatibility.md`](user-guides/dlc-compatibility.md) | How to add each supported DLC format and organize RAP files. |
+| [`tech-guides/dlc.md`](tech-guides/dlc.md) | How the guest discovers DLC, where packages go, the library enumeration cache, and what a large library costs a boot. |
+| [`guides/ultimate-compat.md`](tech-guides/ultimate-compat.md) | Vanilla vs Rock Band Blitz Ultimate: the content-variant policy, install route, and the 12-byte executable delta. |
 
 ### Reference
 
@@ -169,7 +171,7 @@ IPA build; the original bundled-assets route remains available.
 | [`plans/todo/2026-10-31-engine-compatibility-closeout-plan.md`](plans/todo/2026-10-31-engine-compatibility-closeout-plan.md) | Planning only: scripted Ultimate acceptance, shader release evidence, compile-trace counts and selective engine knowledge porting. |
 | [`plans/todo/2026-10-31-content-and-music-closeout-plan.md`](plans/todo/2026-10-31-content-and-music-closeout-plan.md) | Planning only: DLC list, same-session store refresh, Search header and menu-music routes. |
 | [`plans/todo/2026-10-31-runtime-ui-acceptance-plan.md`](plans/todo/2026-10-31-runtime-ui-acceptance-plan.md) | Planning only: HUD, settings restart/recovery, Load Guard and live input acceptance. |
-| [`plans/todo/2026-10-26-native-song-folders-plan.md`](plans/todo/2026-10-26-native-song-folders-plan.md) | YARG spike complete; implementation planned for PC folders, extracted/decrypted PS3 and SNG/YARGSONG DLC: guest asset preparation, cache/lifecycle integration, performance gates and a default-Off setting with native confirmation. Raw PS3 PKG remains a separate spike. |
+| [`plans/finished/2026-10-26-extra-song-formats-plan.md`](plans/finished/2026-10-26-extra-song-formats-plan.md) | Delivered 2026-11-29. Automatic discovery and playback for compatible PC folders and archives, extracted PS3 DLC, and custom and licensed PS3 PKGs. The plan records the Windows retest and remaining coverage. |
 | [`plans/todo/2026-10-29-ui-pixel-imperfections-investigation-plan.md`](plans/todo/2026-10-29-ui-pixel-imperfections-investigation-plan.md) | Planning only: locate the cause of reported menu text and star-edge pixel imperfections with original-resolution, cross-stage and cross-renderer comparisons before any fix. |
 | [`plans/finished/2026-11-02-icon-rendering-quality-investigation-plan.md`](plans/finished/2026-11-02-icon-rendering-quality-investigation-plan.md) | Finished investigation: refined BC3, premultiplied mips, a shared private 1024 atlas and modest guest icon sizing improve captured keycaps while preserving the current style. The owner's full visual target remains unmet; the plan records the technical ceiling and rejected variants. |
 | [`plans/finished/2026-09-27-launcher-plan.md`](plans/finished/2026-09-27-launcher-plan.md) | Controller Settings' own plan; 27 prompts built, with the residual hand-check list. |

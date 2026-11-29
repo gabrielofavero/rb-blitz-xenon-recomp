@@ -225,7 +225,7 @@ node  = [u32 tag] + payload
 The body is xored with `dtbcrypt`'s keystream: `key = CryptRound(seed)`, one byte per node byte, where
 `CryptRound` is the Park–Miller generator with Schrage's division as the title spells it (`0x1F31D` /
 `0x41A7` / `0xB14`, `+0x7FFFFFFF` when the result is not positive) **[tree]**
-[scripts/assets/hmx_ark.py](../../scripts/assets/hmx_ark.py), [assets.md](../guides/assets.md) § "Compiled DTA". The
+[scripts/assets/hmx_ark.py](../../scripts/assets/hmx_ark.py), [assets.md](../tech-guides/assets.md) § "Compiled DTA". The
 keystream is its own inverse, so one routine reads and writes the file.
 
 **The grammar is pinned by a round trip.** `HideRows` re-serializes every node it parsed and refuses
@@ -454,7 +454,7 @@ still refreshes (silently).
 The press **waits (bounded at 15 s) for the re-scan**, so the pass enumerates the fresh list: the
 pass's aggregate enumerators snapshot the content list when they are **created** — measured, the
 creates run before the pass's first message, from guest code the mod cannot wait on — so the waiting
-lives in the press, before any of the pass has run ([dlc.md](../guides/dlc.md) §4.2,
+lives in the press, before any of the pass has run ([dlc.md](../tech-guides/dlc.md) §4.2,
 [src/hooks/dlc.cpp](../../src/hooks/dlc.cpp) `WaitForRefreshToLand`).
 
 Three properties make the shape safe:
@@ -477,7 +477,7 @@ key, value and hit state; Off/cold/refresh retain the discovery label. **The dis
 title's own again** — the host pushes P6's aggregate enumerator counts through the engine's own
 push and draws no overlay
 ([native-discovery-bar.md](../plans/finished/2026-10-15-native-discovery-bar.md),
-[dlc.md](../guides/dlc.md) §4.4). `UIManager::Poll` (`native_menu.cpp`) observes the usable menu
+[dlc.md](../tech-guides/dlc.md) §4.4). `UIManager::Poll` (`native_menu.cpp`) observes the usable menu
 before restoring pacing. The following 2026-10-10 measurements are retained as the history of the
 old implementation.
 
@@ -501,7 +501,7 @@ spans more than two archive reads: with a provider installed the ~87 KB English 
 drew `Download Content` while the same build without the provider drew the refresh label). The
 in-flight relabel remains as the no-payload fallback; its constraints (a file spanning two reads,
 written back into the second block only, paid out of the **last** `#ifdef HX_PS3`) are §10's
-split-read story ([dlc.md](../guides/dlc.md) §4.2,
+split-read story ([dlc.md](../tech-guides/dlc.md) §4.2,
 [2026-10-10-song-cache-plan.md](../plans/cancelled/2026-10-10-song-cache-plan.md) §11).
 
 **The progress bar.** The same panel carries one (`progress_bar.grp`, `content_percent.lbl` in
@@ -512,7 +512,7 @@ enumeration, with a total of **0**, and never calls `Increment` — the Flow see
 for the whole 46.7 s. With `enhancements_dlc_cache` on the host counts the items itself (the 2,807 XAM
 app messages the enumeration is made of, hooked through
 `XMsgStartIORequestEx`/`XMsgInProcessCall`/`XMsgSystemProcessCall`) and pushes them with the engine's
-own push, so the bar animates 0 → 100%. See [dlc.md](../guides/dlc.md) §4.2,
+own push, so the bar animates 0 → 100%. See [dlc.md](../tech-guides/dlc.md) §4.2,
 [2026-10-10-song-cache-plan.md](../plans/cancelled/2026-10-10-song-cache-plan.md) §12 — and
 **2026-10-15**: the host drive is restored on top of P6's model — the title's own bar fills
 0 → 100 % during the enumeration and the engine refills it for its mounting phase; no overlay is
@@ -525,7 +525,7 @@ when the first item is counted and restores the player's value when the enumerat
 the last item, 104 ms before the engine's own completion, so no menu frame is presented uncapped —
 finishing the walk in **15.96 s**. Writes happen on a host thread (a guest thread must not touch the
 cvar registry), and the option is off by default: the *V-Sync* row belongs to the player
-([dlc.md](../guides/dlc.md) §4.3,
+([dlc.md](../tech-guides/dlc.md) §4.3,
 [2026-10-10-song-cache-plan.md](../plans/cancelled/2026-10-10-song-cache-plan.md) §14).
 
 **What is refused.** A file with no `splash_dlc` case, a case whose action is shorter than the call
@@ -547,7 +547,7 @@ warning (that warning is for a player who hid it *by accident*), and the payload
 repainting the row (`refresh_row_active` follows `enhancements_dlc_cache &&
 enhancements_refresh_music_library`). The boot's scan is untouched by the switch — a library whose
 tree changed is still re-read at the next boot — and with `enhancements_dlc_cache` off the row is
-the title's own online entry again, over which this switch has no say ([dlc.md](../guides/dlc.md)
+the title's own online entry again, over which this switch has no say ([dlc.md](../tech-guides/dlc.md)
 §4.1). The Interface → Main Menu mirror follows the switch too (2026-10-23): with it off the menu
 has no `splash_dlc` row, so the page does not offer a visibility toggle for it
 (`MenuConfiguration::refresh_row_on`) — the switch here is where it comes back.
@@ -1227,7 +1227,7 @@ original song key, resolves and reaches gameplay in `out/_swap/music-fix/reliabi
 | Package metadata to song-key mapping | [src/hooks/menu_music_metadata.cpp](../../src/hooks/menu_music_metadata.cpp), `tests/menu_music_pool_tests.cpp` |
 | The pool sample and the deck (host logic) | [src/hooks/menu_music_pool.h](../../src/hooks/menu_music_pool.h), `tests/menu_music_pool_tests.cpp` |
 | The toggles | [toggles.md](toggles.md) (R9) |
-| The library it draws from | [dlc.md](../guides/dlc.md), `rb_blitz::dlc::LibraryPackagePaths()` |
+| The library it draws from | [dlc.md](../tech-guides/dlc.md), `rb_blitz::dlc::LibraryPackagePaths()` |
 
 
 ### Startup cost of the DLC music pool (2026-10-24)

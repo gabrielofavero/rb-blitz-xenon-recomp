@@ -18,7 +18,7 @@ class MusicSession {
   struct Entry { size_t song; size_t pass; Outcome outcome = Outcome::kQueued; };
 
   size_t Discover(size_t package, std::vector<PoolEntry> songs) {
-    if (!discovered_.insert(package).second) return 0;
+    if (PackageRetired(package) || !discovered_.insert(package).second) return 0;
     const size_t before = sources_.size();
     for (auto& song : songs) {
       const auto identity = SongIdentity(PoolSongKey(song));
@@ -79,9 +79,22 @@ class MusicSession {
   }
   bool DiscoveryFinished() const { return discovery_complete_; }
   void BlockPackage(size_t package) { blocked_.insert(package); }
-  bool PackageBlocked(size_t package) const { return blocked_.contains(package); }
+  bool PackageRetired(size_t package) const { return retired_.contains(package); }
+  bool PackageBlocked(size_t package) const {
+    return blocked_.contains(package) || PackageRetired(package);
+  }
+  void RetirePackages(const std::set<size_t>& packages) {
+    if (packages.empty()) return;
+    retired_.insert(packages.begin(), packages.end());
+    // Song IDs and history positions stay valid for the open stream. Releasing
+    // the key lets the replacement generation publish the same guest song ID.
+    std::erase_if(identities_, [&](const auto& entry) {
+      return packages.contains(Package(entry.second));
+    });
+    std::erase_if(remaining_, [&](size_t song) { return packages.contains(Package(song)); });
+  }
   bool Usable(size_t song) const {
-    return song < sources_.size() && strikes_[song] < 3 && !blocked_.contains(packages_[song]);
+    return song < sources_.size() && strikes_[song] < 3 && !PackageBlocked(packages_[song]);
   }
   size_t UpcomingCount() const {
     size_t count = 0;
@@ -188,7 +201,7 @@ class MusicSession {
   std::vector<unsigned> strikes_;
   std::vector<Entry> playlist_;
   std::map<std::string, size_t> identities_;
-  std::set<size_t> discovered_, blocked_, heard_;
+  std::set<size_t> discovered_, blocked_, retired_, heard_;
   size_t cursor_ = kNoIndex, pass_ = 0;
   bool discovery_complete_ = false;
   bool require_complete_discovery_ = false;

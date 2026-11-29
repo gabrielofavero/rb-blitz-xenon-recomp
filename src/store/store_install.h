@@ -43,7 +43,7 @@ namespace rb_blitz::store {
 
 // A custom song package is RB3 content (title 45410914), whatever content type its own STFS
 // header uses - dumped folders present saved-game packages and the library adapts them to
-// marketplace content (src/fs/dlc_library.h, docs/guides/dlc.md §2.1). The title id is what the
+// marketplace content (src/fs/dlc_library.h, docs/tech-guides/dlc.md §2.1). The title id is what the
 // transfer validates; the content type is recorded, not policed.
 inline constexpr std::uint32_t kRb3TitleId = 0x45410914;
 inline constexpr std::uint32_t kMarketplaceContentType = 0x00000002;

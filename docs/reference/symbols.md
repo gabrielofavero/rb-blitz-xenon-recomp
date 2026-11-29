@@ -22,7 +22,7 @@ plaintext XEX2 header (`scripts/xex/parse_xex2_header.py`). Codegen completed wi
 These are the numbers [config/game_fingerprints.toml](../../config/game_fingerprints.toml)
 repeats as sizes and SHA-256 digests: the build checks the image against them
 before running codegen, and the boot logs the digest it actually got — see
-[build-and-run.md](../guides/build-and-run.md) §3–§4.
+[build-and-run.md](../tech-guides/build-and-run.md) §3–§4.
 
 ## Sections
 

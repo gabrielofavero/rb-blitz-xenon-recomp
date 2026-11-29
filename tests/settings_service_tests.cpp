@@ -590,6 +590,21 @@ void TestHideAchievementsRoundTrip() {
   CHECK_FALSE(reloaded.EffectiveValue(id).boolean);
 }
 
+void TestRetiredExtraSongFormatsProfile() {
+  BeginCase("Profiles with either value of the retired extra song formats setting still load");
+  CHECK_TRUE(schema::IdForToken("general.extra_song_formats") == SettingId::kUnknown);
+  Scratch scratch;
+  const auto paths = Paths(scratch);
+  for (const char* value : {"true", "false"}) {
+    WriteFile(paths.settings_file, std::string("schema_version = 1\n[general]\nextra_song_formats = ") +
+              value + "\ndlc_menu_songs = false\n");
+    Service service(paths);
+    CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+    CHECK_FALSE(service.EffectiveValue(SettingId::kDlcMenuSongs).boolean);
+    CHECK_TRUE(service.EffectiveSource(SettingId::kDlcMenuSongs) == Source::kSettingsFile);
+  }
+}
+
 void TestUnlockPowerupsRoundTrip() {
   BeginCase("offline powerups default on, apply at restart, and persist independently of Ultimate");
   Scratch scratch;
@@ -2102,6 +2117,7 @@ int main(int argc, char** argv) {
   TestMobileDefaultsAndLaneSwipe();
   TestHideAchievementsRoundTrip();
   TestUnlockPowerupsRoundTrip();
+  TestRetiredExtraSongFormatsProfile();
   TestMusicNavigationRoundTrip();
   TestShowHeadersRoundTrip();
   TestDurableEditReload();

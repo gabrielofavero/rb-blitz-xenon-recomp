@@ -416,7 +416,7 @@ bool PatchFile(uint8_t* base, uint8_t* file, size_t available,
 // adjacent in guest memory. Measured 2026-10-10, the English locale's second block landed
 // in a buffer 192 KiB away from the end of the first, so the rule this replaces - which
 // required the two guest buffers to be consecutive - dropped the locale on every boot, and
-// with it both of R7's relabels (docs/guides/dlc.md Â§4.2). What identifies the continuation is the
+// with it both of R7's relabels (docs/tech-guides/dlc.md Â§4.2). What identifies the continuation is the
 // *archive* offset, which the caller has already checked.
 //
 // Why the first block is not written back, even though it is known to still hold the file's

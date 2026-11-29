@@ -1,5 +1,14 @@
 [
   {
+    "from": "installer/config/licenses/native-song-codecs.txt",
+    "to": "native-song-codecs.txt",
+    "platforms": [
+      "windows",
+      "macos",
+      "linux"
+    ]
+  },
+  {
     "from": "rexglue-sdk/thirdparty/stb/stb_image.h",
     "to": "stb_image.h",
     "platforms": [

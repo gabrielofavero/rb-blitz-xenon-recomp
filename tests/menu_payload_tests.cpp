@@ -71,6 +71,7 @@ const std::vector<std::string> kThanksRows = {
     "Recompiler|ReXGlue Team",   "Static Recompiler|XenonRecomp",
     "Emulation Research|Xenia Project", "Engine References (RB3)|band3_recomp by ihatecompvir",
     "Customs Store|RhythmVerse", "Asset Tooling|MiloLib",
+    "Song Format References|Onyx Music Game Toolkit",
     "Button Layouts (Adapted)|Nicolae (XELU) Berbece, Paul Paun",
     "Controller Layouts (Adapted)|Nicolae (XELU) Berbece, Paul Paun",
     "Nintendo Switch 1/2 Layouts (Adapted)|zacksly",
@@ -5168,10 +5169,10 @@ int main(int argc, char** argv) {
 
     std::string why;
     CHECK_TRUE(rb_blitz::settings::AddRecompilationCredits(&roots, false, &why));
-    // Three spacers, the project's heading + row, a blank, the thanks heading + its eleven rows, a
-    // blank, then the official section untouched.
-    CHECK_EQ(roots.size(), 21u);
-    if (roots.size() == 21u) {
+    // Three spacers, the project section, the thanks section, and the official credits.
+    const size_t final_spacer = 7 + kThanksRows.size();
+    CHECK_EQ(roots.size(), final_spacer + 3);
+    if (roots.size() == final_spacer + 3) {
       CheckStrEq(roots[3].kids[0].text, "heading");
       CheckStrEq(roots[3].kids[1].text, "Recompilation Project");
       CheckStrEq(roots[4].kids[0].text, "title_name");
@@ -5181,10 +5182,10 @@ int main(int argc, char** argv) {
       CheckStrEq(roots[6].kids[1].text, "Thanks To");
     }
     CheckThanksRows(roots);
-    if (roots.size() == 21u) {
-      CHECK_EQ(roots[18].kids.size(), 0u);
-      CheckStrEq(roots[19].kids[1].text, "Core Development Team");
-      CheckStrEq(roots[20].kids[2].text, "Matthew Nordhaus");
+    if (roots.size() == final_spacer + 3) {
+      CHECK_EQ(roots[final_spacer].kids.size(), 0u);
+      CheckStrEq(roots[final_spacer + 1].kids[1].text, "Core Development Team");
+      CheckStrEq(roots[final_spacer + 2].kids[2].text, "Matthew Nordhaus");
     }
 
     // The edited roots compile to a DTA the project's own parser reads back.
@@ -5219,9 +5220,9 @@ int main(int argc, char** argv) {
     std::vector<Node> roots = fixture();
     std::string why;
     CHECK_TRUE(rb_blitz::settings::AddRecompilationCredits(&roots, true, &why));
-    // The one row became two plus the thanks block, so the file grew by fourteen roots.
-    CHECK_EQ(roots.size(), 21u);
-    if (roots.size() == 21u) {
+    const size_t final_spacer = 7 + kThanksRows.size();
+    CHECK_EQ(roots.size(), final_spacer + 3);
+    if (roots.size() == final_spacer + 3) {
       CheckStrEq(roots[2].kids[1].text, "Recompilation Project & Ultimate 2.0 Mod");
       CheckStrEq(roots[3].kids[1].text, "Recompilation Developer");
       CheckStrEq(roots[3].kids[2].text, "Gabriel Fávero");
@@ -5233,10 +5234,10 @@ int main(int argc, char** argv) {
     CheckThanksRows(roots);
     // The payload's own blank run is not lengthened by the insertion, and the official section
     // after it keeps its place.
-    if (roots.size() == 21u) {
-      CHECK_EQ(roots[18].kids.size(), 0u);
-      CHECK_EQ(roots[19].kids.size(), 0u);
-      CheckStrEq(roots[20].kids[1].text, "Core Development Team");
+    if (roots.size() == final_spacer + 3) {
+      CHECK_EQ(roots[final_spacer].kids.size(), 0u);
+      CHECK_EQ(roots[final_spacer + 1].kids.size(), 0u);
+      CheckStrEq(roots[final_spacer + 2].kids[1].text, "Core Development Team");
     }
 
     // A newer payload whose one row does not match is left untouched, including its heading.

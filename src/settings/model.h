@@ -47,6 +47,7 @@ enum class SettingId : uint16_t {
   kLoadGuard = 10,
   kStartup = 11,
   kUnlockPowerups = 12,
+  // 13 was used by the retired Extra Song Formats setting.
   // Graphics
   kResolution = 20,  // legacy/internal resolved dimensions; no longer a visible row
   kVsync = 21,

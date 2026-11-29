@@ -102,7 +102,7 @@ $expected = @($settingsRel, $songcacheRel, $settingsHeaderRel, $songcacheHeaderR
 # ------------------------------------------------------------------ helpers ---
 
 # Anything that runs another .ps1 goes through a child PowerShell: this machine's
-# execution policy is Restricted (docs/guides/build-and-run.md Â§0).
+# execution policy is Restricted (docs/tech-guides/build-and-run.md Â§0).
 function Invoke-ChildScript([string]$Script, [hashtable]$Named) {
     $argv = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot (Join-Path '..\diagnostics' $Script)))
     foreach ($k in $Named.Keys) { $argv += @("-$k", [string]$Named[$k]) }

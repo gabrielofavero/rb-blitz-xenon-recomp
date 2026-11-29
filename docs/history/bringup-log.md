@@ -560,7 +560,7 @@ three rows marked open above were closed on 2026-09-20 — see "Close-out: menus
   `+0x0` for 12/13, `+0x10` for 14, `+0x20` for 15, `+0x30` for 16 — guest
   `GetEncMethod` at `0x823DE070`), no `STUB` lines for either import, **music
   audible**, and sound effects unaffected. Build, run, log-capture and
-  failure-signature detail: [docs/guides/build-and-run.md](../guides/build-and-run.md). The hook
+  failure-signature detail: [docs/tech-guides/build-and-run.md](../tech-guides/build-and-run.md). The hook
   also logs a one-time
   `guest XeKeys: decrypted a … container header` line if a whole `MOGG`/`OggS`
   header ever travels through AES (a bonus, not expected: this call always carries
@@ -655,7 +655,7 @@ byte-identical to `libmspack/mspack/cabd.c`, and no edit was persisted.
 
 Newly documented alongside the scripts: [../patches/README.md](../../patches/README.md)
 (patch set, script usage, the symlink quirk and its build impact) and §0 of
-[build-and-run.md](../guides/build-and-run.md) (the one-time preparation step). One
+[build-and-run.md](../tech-guides/build-and-run.md) (the one-time preparation step). One
 environment note for future runs on this checkout: the PowerShell execution policy
 is `Restricted`, so scripts have to be launched as
 `powershell -NoProfile -ExecutionPolicy Bypass -File …`; the bare
@@ -1026,12 +1026,12 @@ the right thing to mine. (RB3DX is a Rock Band 3 project; it is not the mod this
 port supports.)
 
 **What changed in the docs.** New policy home
-[`ultimate-compat.md`](../guides/ultimate-compat.md) — decision table, payload facts, why the
+[`ultimate-compat.md`](../tech-guides/ultimate-compat.md) — decision table, payload facts, why the
 executable is not swappable, why the payload cannot be merged per file, the union
 rules, install/uninstall, hazards and the acceptance criteria. Propagated to
 [`README.md`](../../README.md) (goal, baseline, and what "working" means),
 the deferred backlog (now grouped in dated plans), [`known-issues.md`](../reference/known-issues.md),
-[`build-and-run.md`](../guides/build-and-run.md), and [`rb3-references.md`](../reference/rb3-references.md)
+[`build-and-run.md`](../tech-guides/build-and-run.md), and [`rb3-references.md`](../reference/rb3-references.md)
 §0 and §10.
 
 **Consequences recorded now, not later.**
@@ -1257,7 +1257,7 @@ second build and no pristine dump put at risk.
   [`tests/payload_overlay_tests.cpp`](../../tests/payload_overlay_tests.cpp) and
   [`scripts/xex/decrypt_xex.py`](../../scripts/xex/decrypt_xex.py).
 - Policy, the full evidence tables, hazards and acceptance criteria:
-  [`ultimate-compat.md`](../guides/ultimate-compat.md).
+  [`ultimate-compat.md`](../tech-guides/ultimate-compat.md).
 
 **The mod is 12 bytes.** `scripts/xex/decrypt_xex.py` mirrors the SDK's
 `XexModule::ReadImage` (retail key, CBC IV = 0 chained across BASIC blocks), so
@@ -1429,7 +1429,7 @@ phase.
 
 These are the interesting findings, not the plumbing. Three of them are also
 documented where a reader would look for them
-([docs/guides/build-and-run.md](../guides/build-and-run.md) §4,
+([docs/tech-guides/build-and-run.md](../tech-guides/build-and-run.md) §4,
 [docs/reference/known-issues.md](../reference/known-issues.md)).
 
 1. **A background process cannot screenshot the game window reliably.** The first
@@ -2260,7 +2260,7 @@ route (or made it misreport) on a cloned one.
 - **`repair_flat_symlinks.ps1` exited 1 on the first run.** It works the 26 mode-120000
   entries a *fully initialised* `--recurse-submodules` clone has (this machine's
   long-lived tree has 16, because it has MoltenVK unchecked - which is why
-  [build-and-run.md](../guides/build-and-run.md) §0 quoted 16, and why that number moved with
+  [build-and-run.md](../tech-guides/build-and-run.md) §0 quoted 16, and why that number moved with
   this pass); 18 of them are the libmspack/o1heap links the build needs and are repaired
   by copying the link target's content over the stub. The other eight are not build
   inputs: one links to a *directory* (MoltenVK's `MoltenVK/include/MoltenVK` ->
@@ -2288,7 +2288,7 @@ route (or made it misreport) on a cloned one.
   configure has to run again, and `CMakeLists.txt` now says exactly that, from a check
   that runs right after codegen and only in a configuration that predates the generated
   sources (that build stops at `[10/14]`, before compiling anything, with the two
-  commands to run). README and [build-and-run.md](../guides/build-and-run.md) §2, under "The first build on a tree that has never run codegen", document the
+  commands to run). README and [build-and-run.md](../tech-guides/build-and-run.md) §2, under "The first build on a tree that has never run codegen", document the
   second pass. The second configure+build is incremental and produced a working
   executable; the other preset needs no second pass, because codegen has run by then.
 
@@ -2376,7 +2376,7 @@ build and after it: unchanged.
   entry at the end of this log is the run.)
 - **RelWithDebInfo was not built.** The item names Debug and Release.
 - **Ultimate is untouched** - it needs an installed payload
-  ([ultimate-compat.md](../guides/ultimate-compat.md) §7, §10).
+  ([ultimate-compat.md](../tech-guides/ultimate-compat.md) §7, §10).
 - **The clone's game data is a copy of this machine's dump**, not a second dump, and
   `--game_data_root` was the copy throughout.
 - **Machine-local step that the clone needed:** this scratch volume is exFAT and records
@@ -2416,7 +2416,7 @@ and on its first day that statement is backed by a run that already exists.
 - [tools/toolchain_check.cpp](../../tools/toolchain_check.cpp) - the probe and the
   report, built as `rb_blitz_toolchain`; `--check` is the build gate, `--emit-header`
   writes the stamp a binary logs at boot.
-- [docs/guides/toolchain.md](../guides/toolchain.md) - the prose half: what is frozen, why each
+- [docs/tech-guides/toolchain.md](../tech-guides/toolchain.md) - the prose half: what is frozen, why each
   component is in the set, what each verdict does to a build, what is deliberately not
   covered, and how to change the record.
 
@@ -2509,7 +2509,7 @@ and a modified copy does not load, so `OnPostLoadXexImage` never runs". That is 
 kind of modified copy and false of the kind that matters: a *truncated* image is one the
 loader cannot get through, while a valid image whose content differs loads exactly like the
 recorded one. The payload's own `default.xex` — the same 9,023,488 bytes, sha256
-`390e0ae0…`, 12 bytes of code different ([ultimate-compat.md](../guides/ultimate-compat.md) §3) —
+`390e0ae0…`, 12 bytes of code different ([ultimate-compat.md](../tech-guides/ultimate-compat.md) §3) —
 is the realistic instance of the second kind, and it is what a root holds when the mod's
 files were copied *over* the dump rather than staged at `game/ultimate`, a layout the same
 doc names as supported. So the MODIFIED path does have a live capture, and this is it.
@@ -2535,7 +2535,7 @@ between the two is the vanilla switch doing its job):
 [info] [core] [t20316] boot identity: build: rexglue-v0.10.0.0-dev.unknown-win-amd64-Release@20260928_1827
 [info] [core] [t20316] toolchain: rexglue-sdk c94f5eb, clang 23.1.1, CMake 4.4.3, Ninja 1.13.2, MSVC toolset 14.44.35207, Windows SDK 10.0.26100.0 (frozen set)
 [warning] [core] [t20316] game data identity: MODIFIED - <checkout>\game\default.xex is 9023488 bytes, sha256 390e0ae089e775a899c166c6125d0daf5f6b905ab53ce54e7638d5fb5679928c
-[warning] [core] [t20316]   expected: 9023488 bytes, sha256 e2195d6241d423197df31a84666a8d658cb7999521332f40c69f99f5d36e84bb (config/game_fingerprints.toml, see docs/guides/ultimate-compat.md)
+[warning] [core] [t20316]   expected: 9023488 bytes, sha256 e2195d6241d423197df31a84666a8d658cb7999521332f40c69f99f5d36e84bb (config/game_fingerprints.toml, see docs/tech-guides/ultimate-compat.md)
 [info] [core] [t20316] ultimate: off, booting the retail game data
 ```
 
@@ -3138,7 +3138,7 @@ learned to serve the request:
 | the growth path, measured with a forced configuration (the staging pool constructed with a 64 KiB page and primed with a 4,096-byte request; both removed afterwards, tree rebuilt) | `upload page allocating: 65536 bytes` for the priming page, then `upload page size grown to 524288 bytes for a 524288 byte request` + `upload page allocating: 524288 bytes`; all 8 conversion requests landed at **offset 0 of a fresh buffer**, not at the priming page's offset 4,096 - which is where a fit check against the grown `page_size_` instead of the page's own size would have put a 524,288-byte write inside a 65,536-byte buffer |
 | the growth run's data and route | the same read-back values line for line, and the same pass (315 s, `THESE DAYS`) |
 | `scripts/setup/apply_sdk_patches.ps1 -Check` | 8 patches, all applied; **24** patched files, 0 UNEXPECTED, 0 untracked, exit 0 |
-| the plugin-only build | measured: a build that only recompiles `rexgpu-xenos.dll` leaves the copy beside `rb_blitz.exe` stale, because that copy is a `POST_BUILD` of the executable's link - recorded in [build-and-run.md](../guides/build-and-run.md) §3, and the forced-growth run copied the DLL by hand |
+| the plugin-only build | measured: a build that only recompiles `rexgpu-xenos.dll` leaves the copy beside `rb_blitz.exe` stale, because that copy is a `POST_BUILD` of the executable's link - recorded in [build-and-run.md](../tech-guides/build-and-run.md) §3, and the forced-growth run copied the DLL by hand |
 
 Two conditions of these measurements. The machine was **not idle**: another session on
 this host launches the game for its own checks, and its 22-second boots landed inside
@@ -3671,7 +3671,7 @@ runtime profile the app reads, `out/build/<preset>/rb_blitz.toml`.
   `d3d12_readback_resolve = true` beside `mnk_mode`.
 - **Why the local file, and how a fresh checkout gets it.** The runtime reads
   `<exe name>.toml` from its own directory, and `rb_blitz.toml` is gitignored
-  ([build-and-run.md](../guides/build-and-run.md) §2). The recreate block there now carries the key,
+  ([build-and-run.md](../tech-guides/build-and-run.md) §2). The recreate block there now carries the key,
   so the decision survives a wiped `out\`; [rb3-references.md](../reference/rb3-references.md) §8 is
   closed.
 - **Verified by source, not by a boot — and the reason matters.** A boot with the key present
@@ -3915,7 +3915,7 @@ baseline metadata now records the scale, the capture size and the OCR verdict.
   open list; naming the tutorial's owner is S2's.
 ### B-016: a use-after-free behind `KeSetEvent`, and the two halves of it (2026-10-07)
 
-Found while measuring what a V-Sync-off boot buys R7 ([dlc.md](../guides/dlc.md) §4.3): a boot with
+Found while measuring what a V-Sync-off boot buys R7 ([dlc.md](../tech-guides/dlc.md) §4.3): a boot with
 `--vsync=false` was the only configuration that ever died, and it died inside the SDK.
 
 #### The fault

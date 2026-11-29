@@ -72,7 +72,7 @@ recommended profile and keep Manual available.
   Under memory pressure, block upgrades and skip any replacement that cannot
   safely fit its transient peak.
 
-[Interface memory delivery](../finished/2026-11-26-interface-render-memory.md) · [Compact portrait gameplay](../finished/2026-11-26-portrait-gameplay-rendering.md)
+[Interface memory delivery](2026-11-26-interface-render-memory.md) · [Compact portrait gameplay](2026-11-26-portrait-gameplay-rendering.md)
 
 ## 4. Implement the automatic policy
 

@@ -116,6 +116,10 @@
         "to": "opt/rock-band-blitz-recomp/share/licenses/LICENSE"
       },
       {
+        "from": "installer/config/licenses/native-song-codecs.txt",
+        "to": "opt/rock-band-blitz-recomp/share/licenses/native-song-codecs.txt"
+      },
+      {
         "from": "rexglue-sdk/thirdparty/stb/stb_image.h",
         "to": "opt/rock-band-blitz-recomp/share/licenses/sdk/stb_image.h"
       },
@@ -356,6 +360,10 @@
       {
         "from": "LICENSE",
         "to": "Rock Band Blitz.app/Contents/Resources/LICENSE"
+      },
+      {
+        "from": "installer/config/licenses/native-song-codecs.txt",
+        "to": "Rock Band Blitz.app/Contents/Resources/licenses/native-song-codecs.txt"
       },
       {
         "fromSdkStage": "vulkan/lib/libvulkan.1.dylib",

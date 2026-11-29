@@ -2,7 +2,7 @@
 // rb_blitz - ReXGlue Recompiled Project
 //
 // DLC content root registration. See src/hooks/dlc.cpp for what the guest does with
-// it and docs/guides/dlc.md for where packages go.
+// it and docs/tech-guides/dlc.md for where packages go.
 
 #pragma once
 

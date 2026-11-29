@@ -621,7 +621,7 @@ No game/UI navigation was performed for this delivery.
   host's own phase time but only **0.43 %** end-to-end — the title still enumerates and still
   mounts/metadata-reads **742** of the 1,773 packages. The guest's *own* songcache is a separate file:
   the same run wrote a 16-byte stub with **0 packages** in it, so a host hit says nothing about it.
-  Contract, limits and the trial table: [dlc.md](../guides/dlc.md) §4.4 and the review plan's P6
+  Contract, limits and the trial table: [dlc.md](../tech-guides/dlc.md) §4.4 and the review plan's P6
   record ([installed-game-fix-prompts.md](../plans/finished/2026-10-14-installed-game-fix-prompts.md)).
 - **The in-song entry is measured now (P8a, 2026-10-18).** The pause panel's `pause_controls` row
   jumps to the pause twin of the in-game Controls menu, which lists no in-song panel and therefore

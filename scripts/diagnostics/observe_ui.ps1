@@ -99,7 +99,7 @@ $skipOfflineFlag = if ($SkipOfflinePrompts -eq "0") { "false" } else { "true" }
 . (Join-Path $PSScriptRoot "ui_states.ps1")
 
 function Invoke-Child([string]$Script, [hashtable]$Named) {
-    # This machine's execution policy is Restricted (docs/guides/build-and-run.md §0), so
+    # This machine's execution policy is Restricted (docs/tech-guides/build-and-run.md §0), so
     # every sibling script goes through a child PowerShell - the same reason and the
     # same shape as scripts/acceptance/acceptance_screens.ps1.
     $argv = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot $Script))

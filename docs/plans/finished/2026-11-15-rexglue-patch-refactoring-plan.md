@@ -18,7 +18,7 @@ target.
 
 The implementation lives in [the patch directory](../../../patches/rexglue-sdk),
 with its standing instructions in [patches/README.md](../../../patches/README.md).
-The [build guide](../../guides/build-and-run.md),
+The [build guide](../../tech-guides/build-and-run.md),
 [shader-cache study](../../engine/shader-cache.md), and
 [Vulkan performance study](../../engine/vulkan-performance.md) supply integration
 and historical evidence.

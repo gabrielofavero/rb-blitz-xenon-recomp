@@ -1,7 +1,7 @@
 # Development commands
 
 `dev.sh` and `dev.ps1` provide build, launch, and packaging shortcuts for a
-prepared checkout. Start with the [build and run guide](../../docs/guides/build-and-run.md)
+prepared checkout. Start with the [build and run guide](../../docs/tech-guides/build-and-run.md)
 for toolchains, SDK patching, game import, and each platform's first build.
 The helpers do not install those prerequisites or acquire the retail game.
 
@@ -172,7 +172,7 @@ instead of silently replaced with a different library.
 
 Linux configuration defaults to `${XDG_CONFIG_HOME:-$HOME/.config}/rb_blitz`;
 Mac configuration defaults to `~/Library/Application Support/rb_blitz`. See the
-[DLC guide](../../docs/guides/dlc.md) for supported package layouts.
+[DLC guide](../../docs/tech-guides/dlc.md) for supported package layouts.
 
 ## Installer dispatch
 
@@ -229,7 +229,7 @@ run-game --device DEVICE_ID --bundle-id io.github.gabrielofavero.rbblitz.importe
 
 Desktop window, quick, and mobile preview tags are unavailable on iOS. Use the
 device's in-game display settings. The helper supports `--normal` and `--no-dlc`
-for launch isolation. See the [complete iOS build/install route](../../docs/guides/build-and-run.md#iphone-and-ipad)
+for launch isolation. See the [complete iOS build/install route](../../docs/tech-guides/build-and-run.md#iphone-and-ipad)
 for device signing and first-launch setup.
 
 ## Headless checks

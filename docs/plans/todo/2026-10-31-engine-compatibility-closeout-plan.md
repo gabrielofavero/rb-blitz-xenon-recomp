@@ -30,7 +30,7 @@ and builds can proceed independently.
 ### Prompt E1 — Script installed Ultimate acceptance
 
 **Starting evidence:** the installed payload was observed by hand on
-2026-09-20, while [ultimate-compat.md](../../guides/ultimate-compat.md) §10
+2026-09-20, while [ultimate-compat.md](../../tech-guides/ultimate-compat.md) §10
 still lacks a scripted boot → menu → song route.
 
 **Do:** add a repeatable installed-payload route with a vanilla control.
@@ -46,7 +46,7 @@ compatibility boundary instead of declaring acceptance.
 **Trigger:** a new payload release. This prompt does not run for the known
 `390e0ae0…` `default.xex`.
 
-**Do:** compare the image hash and shape with [ultimate-compat.md](../../guides/ultimate-compat.md)
+**Do:** compare the image hash and shape with [ultimate-compat.md](../../tech-guides/ultimate-compat.md)
 §3. If the image changed, re-derive and review the 12-byte table from both
 images, then rerun E1. If it did not change, record the match.
 

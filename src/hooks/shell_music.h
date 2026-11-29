@@ -39,6 +39,11 @@ void PrepareBootCatalog(const std::filesystem::path& cache_path);
 // it leaves the title's tracks in control; the independent navigator can still move them.
 void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& game_data_root);
 
+// Post the complete set of published native package paths. Each path identifies
+// immutable prepared assets. The next guest poll reconciles this set with the
+// session, keeping active file leases and the existing Xbox package indices.
+void QueueNativeLibraryPaths(std::vector<std::filesystem::path> paths);
+
 // Startup starts host-only preparation; native cache loading also ensures it is running. Guest polls
 // publish at most one ready device without waiting for I/O. Close never joins.
 void StartQueuedPool();

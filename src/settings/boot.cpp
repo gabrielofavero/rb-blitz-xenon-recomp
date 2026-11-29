@@ -950,7 +950,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     // is reported rather than swallowed.
     for (const SettingId id :
          {SettingId::kRenderer, SettingId::kRefreshMusicLibrary,
-          SettingId::kDlcScanThreads, SettingId::kDlcMenuSongs, SettingId::kLoadGuard, SettingId::kStartup,
+          SettingId::kDlcScanThreads, SettingId::kDlcMenuSongs,
+          SettingId::kLoadGuard, SettingId::kStartup,
           SettingId::kHideOfflinePrompts,
           SettingId::kHideMainMenu, SettingId::kHiddenMainMenu, SettingId::kVsync,
           SettingId::kFiltering, SettingId::kResolution, SettingId::kAntiAliasing,

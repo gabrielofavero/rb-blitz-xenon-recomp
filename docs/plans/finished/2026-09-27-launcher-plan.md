@@ -233,7 +233,7 @@ and *Install Ultimate…* are later (§1.1, B8).
 | Rock Band Blitz **Demo** | `--license_mask=0` | the XBLA trial path; the project's own note is that a licence-less boot takes the trial mode that does not keep scores ([src/rb_blitz_app.h](../../../src/rb_blitz_app.h), `ApplyContentLicense`) |
 | Rock Band Blitz **Ultimate** | `--ultimate_mode=1` (auto) | payload at `<game root>\ultimate\gen\patch_xbox.hdr` is mounted and the mod's 12-byte edits are re-applied host-side ([src/hooks/ultimate.cpp:231-260](../../../src/hooks/ultimate.cpp)) |
 | Save game location | `user_data_root` | default `Documents\Rock Band Blitz`; the title's own saves and `globaloptions` live there |
-| DLC location | `dlc_root` | `<title_id>/<content_type>/<package>`, mounted in place read-only; a folder that is *not* that layout is read as a flat song library of loose containers ([docs/guides/dlc.md](../../guides/dlc.md)) |
+| DLC location | `dlc_root` | `<title_id>/<content_type>/<package>`, mounted in place read-only; a folder that is *not* that layout is read as a flat song library of loose containers ([docs/tech-guides/dlc.md](../../tech-guides/dlc.md)) |
 
 The launcher must refuse a save/DLC directory **inside** the game root, and say why: the runtime
 already redirects those to the platform user directory ([src/fs/path_policy.h](../../../src/fs/path_policy.h),
@@ -1053,7 +1053,7 @@ session should read as instructions, and every deviation it would have described
 | D4 | `controller-settings/src/prefill.{h,cpp}`, the first-run application in `main.cpp`, `--dump-prefill`, the fixture-manifest cases in `tests/controller_settings_session_tests.cpp`, the README's first-run section (the run on a real install is the §6 wave-3 manual pass's) | D4 (the General tab's rows; the prefill seeds the fields behind them) |
 | B7 | the *Copy command line* bar button and failed-start modal, `LaunchFailureMessage`/`GameLogDirectory`/`LaunchReadiness` in `game_launch.{h,cpp}`, and the failing-start and readiness cases in `tests/controller_settings_launch_tests.cpp` | D18 (the launch contract §4.3 completes) |
 | D5 | the manifest/report field assertions in `installer/tests/installer_tests.cpp` and `installer/README.md`'s manifest-field list and "the helper has two callers" note | — |
-| E1 | the six launcher test targets named in `docs/guides/build-and-run.md`'s new launcher section, with what each covers and the tree that has `BUILD_TESTING` on | — |
+| E1 | the six launcher test targets named in `docs/tech-guides/build-and-run.md`'s new launcher section, with what each covers and the tree that has `BUILD_TESTING` on | — |
 | E2 | `scripts/capture_controller_settings.ps1` (the headless reports, the keyboard leg and the pad leg), `capture_window.ps1 -ClientArea`, the README's "How it is checked" section and the same `build-and-run.md` section | A2/D7: the bar's help is the *row's*, so the harness asserts on the presses that cross a row and reports the ones inside a row's choices |
 | E3 | `scripts/acceptance_controller_settings.ps1`: the silent install, the four legs (retail, ultimate, demo, save), the argv contract, the boot-log assertions, its exit codes and `summary.json`, plus the `build-and-run.md` section and the README's "How it is checked" entry | §11's two findings: the profile is not loaded as a config file, and the General tab's path rows and the launch command use different stores. R4's row in §7 changed state because of the first |
 | E4 | the root README's launcher section, `known-issues.md`'s new entries (art licensing, version skew, renderer machine-dependence, and what E3 measured), and `distributable.md`'s packaging rows | — (E3's two findings are what the new entries write up, and two of them correct claims the plan and `known-issues.md` were carrying about how settings travel) |
@@ -1076,7 +1076,7 @@ The two groups those fall into, which is what §6 schedules:
 - **The Controller tab's remaining lanes** — C1, C2, C6.
 - **Art** — A4.
 - **Finish M1** — done, and completely: A3 and A2 are built, E1's test names, E2's capture
-  harness and E3's installed run are in `docs/guides/build-and-run.md`, and the launcher they describe is
+  harness and E3's installed run are in `docs/tech-guides/build-and-run.md`, and the launcher they describe is
   the one §7's rows were measured on. M1 was defined (§1.1) as "navigable end to end with a pad,
   mouse and keyboard, with the bottom bar naming the focused row's tooltip and the current control
   hints", and that is what the launcher does now.
@@ -1231,7 +1231,7 @@ remaining lanes (C1, C2, C6). Packaging (D3–D5), first-run prefill (D4), the w
 ## 7. Verification matrix
 
 State as of 2026-10-05. A row whose `Where` names only built prompts is already proven — the evidence
-is the test, the headless report or the harness named beside it, and `docs/guides/build-and-run.md` is where
+is the test, the headless report or the harness named beside it, and `docs/tech-guides/build-and-run.md` is where
 the commands live. A row still marked **open** is one nothing has measured yet, and its note says
 what is missing.
 
@@ -1269,7 +1269,7 @@ Anything not in this table is not verified, and should be said out loud rather t
 | Machine-wide installs | `{app}` may be read-only; the launcher's own log and the game's `rb_blitz.toml` writes fail there | the profile never lives in `{app}`; the launcher degrades to a warning |
 | Controller-only users | a bad mapping can make the game unreachable | C6's panic path, A5's recovery switches (built: `--safe-mode` — now the recovery for a profile that did not parse — and `--no-gamepad`), "never persist a half-armed capture" |
 | Remap scope creep | lane C was a whole project folded into this one (D13) | **spent**: C3/C4/C5 shipped inside the plan, and D17 narrowed them (one table, no per-device keying). What is left is C6, whose rails are what keep a bad mapping recoverable |
-| Art licensing | the cover is not ours | identical posture to the installer: the image is fetched at build time, gitignored, and absence is supported. The launcher has no cover at all until A4; both halves are recorded in `docs/reference/known-issues.md`, and `docs/guides/distributable.md` gains the packaging rows that say what covers them |
+| Art licensing | the cover is not ours | identical posture to the installer: the image is fetched at build time, gitignored, and absence is supported. The launcher has no cover at all until A4; both halves are recorded in `docs/reference/known-issues.md`, and `docs/tech-guides/distributable.md` gains the packaging rows that say what covers them |
 | Version skew | launcher and game can be different builds | the shared seam is versioned where it can be (`[remap]` rows kept verbatim, the profile's `schema_version` refused rather than reinterpreted) and an unknown `--flag` is logged; E3 asserts the shared half end to end, and the rest is a standing limit in `docs/reference/known-issues.md` |
 | Silent-install surprises | new tasks/params can change unattended behaviour | new parameter defaults are documented and tested (D5, built) |
 
@@ -1297,7 +1297,7 @@ Anything not in this table is not verified, and should be said out loud rather t
 
 The research behind D15. Everything here was read off the dump, not guessed; the tooling it names
 is [scripts/assets/hmx_milo.py](../../../scripts/assets/hmx_milo.py) and the measurements are in
-[assets.md](../../guides/assets.md).
+[assets.md](../../tech-guides/assets.md).
 
 ### 10.1 What is reusable, and where it lives
 
@@ -1396,7 +1396,7 @@ already exists.
 | **P0** | A capture script in `make_art.ps1`'s posture (`controller-settings/tools/`), producing the background, the badge and the prompt crops into a gitignored directory at build or first run. | nothing (capture already works) |
 | **P1** | Derive the scene buffer offset from the object records (§10.4), then read background, logo and prompts straight out of `game/` at runtime — route 1, with no generated files at all. | P0's loader |
 | **P2** | The pad-family diagrams on Controller → Manual, and the game's own fonts if the launcher ever wants them. | P1 |
-| **P2** | Read the PS3 dump as a second art source where it is easier (its standalone textures decode with the same codec; [assets.md](../../guides/assets.md#ps3) has the comparison). | nothing |
+| **P2** | Read the PS3 dump as a second art source where it is easier (its standalone textures decode with the same codec; [assets.md](../../tech-guides/assets.md#ps3) has the comparison). | nothing |
 
 P0 is worth doing first regardless of P1: it is the difference between a launcher that can *use* art
 and one that needs it.
@@ -1527,9 +1527,9 @@ For the running artifacts (answer with a boot, not an opinion):
   `rexglue-sdk/src/ui/rex_app.cpp:106-158` (path setup before config load),
   `rexglue-sdk/include/rex/rex_app.h:98-115` (the hooks),
   `rexglue-sdk/thirdparty/CMakeLists.txt:231-255` (imgui + SDL3 configuration).
-- [docs/guides/dlc.md](../../guides/dlc.md) — DLC layout and the save containers under `Documents\Rock Band Blitz`.
+- [docs/tech-guides/dlc.md](../../tech-guides/dlc.md) — DLC layout and the save containers under `Documents\Rock Band Blitz`.
 - [docs/reference/known-issues.md](../../reference/known-issues.md) — the standing limits; deferred features now have dated plans.
 - **The art research (§10):** [scripts/assets/hmx_milo.py](../../../scripts/assets/hmx_milo.py) — the scene reader whose
-  `records` command produces the texture inventory; [docs/guides/assets.md](../../guides/assets.md) — the container and
+  `records` command produces the texture inventory; [docs/tech-guides/assets.md](../../tech-guides/assets.md) — the container and
   texture formats, the delivery experiments and the rejected hypotheses; [scripts/diagnostics/drive_ui.ps1](../../../scripts/diagnostics/drive_ui.ps1)
   and `scripts/diagnostics/capture_window.ps1` — the capture route the acceptance scripts already use.

@@ -31,7 +31,7 @@ The following findings are from static inspection on 2026-11-25; Xbox behavior i
 | Memory | [Windows memory implementation](../../../rexglue-sdk/src/base/memory_win.cpp) has several FromApp allocation and mapping branches. | Validate guest address-space reservation, alias mappings, protection changes and committed memory on console. |
 | Platform services | [Application bootstrap](../../../src/rb_blitz_app.h) configures platform paths and runtime services. | Audit DLL loading, restart, HTTP, image decoding, diagnostics, filesystem calls and auxiliary processes for UWP. |
 | Asset setup | [iOS importer](../../../installer/ios/README.md) ships precompiled code and imports verified assets once. | Reuse portable import/session policy with Xbox storage and lifecycle handling; UIKit is platform-specific. |
-| DLC | [DLC implementation and contract](../../guides/dlc.md) support recursive flat libraries and structured roots, with in-place STFS mounting. | Adapt accessible roots and transfer/install destinations; validate discovery and playback on Xbox. |
+| DLC | [DLC implementation and contract](../../tech-guides/dlc.md) support recursive flat libraries and structured roots, with in-place STFS mounting. | Adapt accessible roots and transfer/install destinations; validate discovery and playback on Xbox. |
 
 Xbox UWP uses x64. Microsoft documents a foreground memory limit of 5 GB for games
 and 1 GB for apps; verify the allocation available to the deployed package outside the debugger.

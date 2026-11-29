@@ -1366,7 +1366,7 @@ begin
 
   // "Do not install the mod" leaves the band the picker would have used, and what
   // goes in it is what to do instead: the mod installs by dropping its files into
-  // the game folder (docs/guides/ultimate-compat.md), so the second half of that
+  // the game folder (docs/tech-guides/ultimate-compat.md), so the second half of that
   // answer is something a user can do without this wizard at all (owner request,
   // 2026-10-14).
   UltimateNoteLabel.Visible := (choice = UltimateNothing) or (choice = UltimateInstalled);

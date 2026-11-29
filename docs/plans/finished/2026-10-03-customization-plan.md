@@ -34,7 +34,7 @@ for this scope.
 | R4 | different icons: asset swapping on button schemes and controller layouts | the button sheet is a font glyph table inside `ui/resource/fonts/gen/buttons.milo_xbox`, and the pad diagrams are four 1024² images per family inside `controller_config.milo_xbox` **[tree]** [launcher-plan.md](2026-09-27-launcher-plan.md) §10.1; needs the scene-buffer-offset research that §10.4 left open (S8, A1, A2) |
 | R5 | hiding categories: hide menu options on main menu | the main menu's option list model, then a filter; data-side if the list is data, a hook if it is code (§4 D12, U1) — **answered:** it is data (a compiled DTA the panel copies into its row list), and it is hidden by a byte-neutral rewrite of that one file as it is read ([engine/main-menu-flow.md](../../engine/main-menu.md)) |
 | R6 | different input waves (native mouse support) | staged input work, ending at a real pointer if the engine has a pointer path at all; the current mouse is a synthetic pad **[tree]** `src/input/mouse_ui.h`, `src/input/ui_nav.h` (§4 D13, I2) |
-| R7 | save the DLC cache so load does not re-search; refresh button on the main menu | a host-side cache of the DLC enumeration plus a guest-side refresh affordance; the guest's own `songcache:` stays authoritative **[tree]** [dlc.md](../../guides/dlc.md) §4, [rb3-references.md](../../reference/rb3-references.md) §6 group 9 (§4 D8, D1, D2) |
+| R7 | save the DLC cache so load does not re-search; refresh button on the main menu | a host-side cache of the DLC enumeration plus a guest-side refresh affordance; the guest's own `songcache:` stays authoritative **[tree]** [dlc.md](../../tech-guides/dlc.md) §4, [rb3-references.md](../../reference/rb3-references.md) §6 group 9 (§4 D8, D1, D2) |
 | R8 | force a predefined controller scheme (default) on load | the controller layout is persisted in the guest's own options/save; force it before the guest reads it, opt-in, with a backup (§4 D9, D3) |
 | R9 | change the main menu songs for DLC ones once loaded | find where the main menu's songs come from (setlist data or code); prefer a data overlay over a hook (§4 D11, C1) |
 
@@ -74,12 +74,12 @@ already owns. A prompt below never ships a user-visible enhancement; it makes on
 | Every guest function is hookable and nameable today | `REX_HOOK`/`REX_EXTERN` over the weak `Name` alias, `config/functions.toml` `name =` **[tree]** [rb3-references.md](../../reference/rb3-references.md) §1–§2 | naming is a *readability* lever, never a prerequisite — research can hook first and name after |
 | Mid-ASM hooks that force a branch or a return value | `[[midasm_hook]]` schema **[tree]** [rb3-references.md](../../reference/rb3-references.md) §3 | the cheap rung for R3/R5; the SDK rejects a hook that both returns and jumps |
 | A symbol/analysis inventory | [symbols.md](../../reference/symbols.md) — image identity, sections, imports, function counts, the three forced entries | the address book every flow map extends |
-| A working texture path | `hmx_tex.py` (DXT1/DXT5, mip-aware) and `hmx_ark.py` (index + extract) **[tree]** [assets.md](../../guides/assets.md) | R4's icons can move through the byte-length-locked ark swap or the payload overlay *today* |
-| A working overlay route with no repack | `gen/patch_xbox.*` in a payload directory, merged by `src/fs/payload_overlay.*` **[tree]** [assets.md](../../guides/assets.md) | preferred asset route for R1/R4/R9 until the scene rewrite lands |
+| A working texture path | `hmx_tex.py` (DXT1/DXT5, mip-aware) and `hmx_ark.py` (index + extract) **[tree]** [assets.md](../../tech-guides/assets.md) | R4's icons can move through the byte-length-locked ark swap or the payload overlay *today* |
+| A working overlay route with no repack | `gen/patch_xbox.*` in a payload directory, merged by `src/fs/payload_overlay.*` **[tree]** [assets.md](../../tech-guides/assets.md) | preferred asset route for R1/R4/R9 until the scene rewrite lands |
 | A MILO scene reader/rewriter, partially | `scripts/assets/hmx_milo.py`, `tools/milotex`, and the §10.4 state of the research **[tree]** [launcher-plan.md](2026-09-27-launcher-plan.md) §10.4 | the one open detail (where a texture buffer starts in a chunk) blocks reading art *and* scene edits generally |
 | Scripted UI observation | `scripts/diagnostics/drive_ui.ps1`, `scripts/diagnostics/capture_window.ps1`, `scripts/diagnostics/ocr_image.ps1`, `scripts/diagnostics/frame_diff.ps1`, `scripts/diagnostics/dump_guest_memory.ps1`, `scripts/diagnostics/sample_thread.ps1`, `scripts/diagnostics/scan_process_strings.ps1` **[tree]** [launcher-plan.md](2026-09-27-launcher-plan.md) §10.3 | the raw pieces of §5's harness exist; nothing joins them or pins a baseline |
 | A mouse-driven menu layer | `src/input/mouse_ui.{h,cpp}`, `src/input/ui_nav.h`, `src/input/nav_detect.h`, `tests/ui_nav_tests.cpp` **[tree]** | R6 starts from a measured, working synthetic pad, plus the aligner that already measures row pitch per screen |
-| Host-side DLC layout work | `src/fs/dlc_layout.h`, `tests/dlc_layout_tests.cpp`, the enumeration facts in [dlc.md](../../guides/dlc.md) §1–§2 | R7's cache wraps a path that is already understood and tested |
+| Host-side DLC layout work | `src/fs/dlc_layout.h`, `tests/dlc_layout_tests.cpp`, the enumeration facts in [dlc.md](../../tech-guides/dlc.md) §1–§2 | R7's cache wraps a path that is already understood and tested |
 | A settings surface to hang toggles on | [launcher-plan.md](2026-09-27-launcher-plan.md) D2/D12, `rb_blitz.toml` and the flat cvar table | this plan only has to define the guest-side toggle names |
 | An enhancement toggle contract (landed 2026-10-04, P1) | `[enhancements]` in `<exe name>.toml`, [src/enhancements.cpp](../../../src/enhancements.cpp), [docs/engine/toggles.md](../../engine/toggles.md) | every feature below already has its off-by-default switch and a boot line that reports value and source, so a feature commit only has to read it |
 | A runtime probe (landed 2026-10-04, P2) | [src/diag/probe.h](../../../src/diag/probe.h), [docs/engine/diagnostics.md (part 1, the probe)](../../engine/diagnostics.md) | S2–S7 measure with it: an ordered trace of guest points plus an overlay of the guest's requested video mode, window and present path |
@@ -198,7 +198,7 @@ absolute layout makes them per-scene work. No layout hook is written before S7 s
 ### D6 — Asset route precedence
 
 **Proposal:** in order — (1) **payload overlay** (`gen/patch_xbox.*` in a payload directory, no
-repack, already boot-verified **[tree]** [assets.md](../../guides/assets.md)); (2) **ark swap** with the entry's
+repack, already boot-verified **[tree]** [assets.md](../../tech-guides/assets.md)); (2) **ark swap** with the entry's
 byte length preserved (`hmx_tex.py swap`); (3) **scene rewrite** once S8 derives the buffer offsets;
 (4) the **`NewFile`/`assets/` overlay hook** from [rb3-references.md](../../reference/rb3-references.md) §4.1,
 which is P1 there and is *not* on this plan's critical path.
@@ -580,7 +580,7 @@ table, which `[functions]` cannot name.
 #### S5 — Content/DLC/song-list flow map
 
 > **Goal.** Trace how the title discovers and lists songs: the content enumeration
-> (`XamContentAggregateCreateEnumerator` path already in [dlc.md](../../guides/dlc.md) §1), where the results are
+> (`XamContentAggregateCreateEnumerator` path already in [dlc.md](../../tech-guides/dlc.md) §1), where the results are
 > stored, how the song list is built and sorted, what `songcache:` holds and when it is read/written,
 > and where the main menu's own songs come from. This map is the prerequisite for R7 and R9.
 > **Deliverable.** `docs/engine/content-flow.md`, names for the song-list builder and the cache
@@ -782,7 +782,7 @@ table, which `[functions]` cannot name.
 > file format and the load/save/match API; [src/hooks/dlc.cpp](../../../src/hooks/dlc.cpp) reads it
 > before the library scan and writes it after, behind `enhancements_dlc_cache`, with
 > `--refresh_dlc_cache` forcing the re-scan. `ctest -R dlc_cache` covers the prompt's list, and the
-> design is recorded in [dlc.md](../../guides/dlc.md) §4.1 rather than a new `content-flow.md`, because S5 is
+> design is recorded in [dlc.md](../../tech-guides/dlc.md) §4.1 rather than a new `content-flow.md`, because S5 is
 > still open. Measured on a 1,402-package library: a cold boot scanned and wrote the
 > cache in **14.5 s**, and the next boot's fingerprint hit in **7 ms**; a refresh re-scanned and
 > rewrote the file, and the toggle off left the file untouched.
@@ -810,7 +810,7 @@ table, which `[functions]` cannot name.
 >
 > **And the loop no cache can remove.** A warm boot's remaining wait is the title's own: 2,809
 > `XamAppEnumerateContentAggregate` calls, one per presented frame, **54.4 s** of a **78.8 s**
-> launch-to-menu against **104.7 s** with the toggle off, the host at ~3% of it ([dlc.md](../../guides/dlc.md)
+> launch-to-menu against **104.7 s** with the toggle off, the host at ~3% of it ([dlc.md](../../tech-guides/dlc.md)
 > §4.3). `--vsync=false` cuts that phase to **19.7 s** and leaves the title's song clock alone
 > (226 s against 225 s), and repeated warm boots land at **49.6-76.6 s**. The V-Sync-off crashes
 > that first argued against mentioning it turned out to be an SDK use-after-free behind
@@ -825,7 +825,7 @@ table, which `[functions]` cannot name.
 > the title ships (`DOWNLOAD CONTENT`), because the entry lives in the game's 76 KB English locale
 > and the filter's rule was one read carries one whole file. The hook now joins the two reads that
 > carry it, and R7 rewrites both its labels (`Refresh Song Library`, and `Loading Song Cache` in place
-> of `Discovering Downloadable Content` on a boot the cache answered) — [dlc.md](../../guides/dlc.md) §4.2.
+> of `Discovering Downloadable Content` on a boot the cache answered) — [dlc.md](../../tech-guides/dlc.md) §4.2.
 > The same panel turned out to ship a *progress bar* on both platforms, driven by the engine's own
 > two properties; the total is the one value the title is never told, so
 > [src/hooks/content_progress.cpp](../../../src/hooks/content_progress.cpp) gives it the library's
@@ -845,7 +845,7 @@ table, which `[functions]` cannot name.
 > count ([tests/dlc_library_tests.cpp](../../../tests/dlc_library_tests.cpp) pins that). The
 > `dlc_scan_threads` cvar names the count (0 = the machine's cores, capped at 8) and is independent of
 > `enhancements_dlc_cache`: the pool speeds up the scan the cache falls back to, and the cache removes
-> the scan the pool would have run. [dlc.md](../../guides/dlc.md) §4.1.
+> the scan the pool would have run. [dlc.md](../../tech-guides/dlc.md) §4.1.
 
 #### D3 — Controller-scheme force-on-load design
 
@@ -1067,7 +1067,7 @@ Anything not in this table is not verified, and should be said out loud rather t
 | Q3 | Does the engine have any pointer/cursor path? | R6, I2 | S6, I2 |
 | Q4 | Where are the main-menu options authored (data or code)? | R5 | U1 — **answered 2026-10-06:** data, a compiled DTA in the ark |
 | Q5 | Is the main-menu song list the song list, or its own setlist? | R9 | C1 |
-| Q6 | Is `songcache:` parseable/writable host-side, and is it the DLC search result? | R7 | ~~S5, D1~~ **Answered 2026-10-06:** it is the title's own cache *of* the DLC search — 18 KB for a handful of songs, **1.1 MB** for a 1,402-package library, written when a discovery *finishes*, and a boot that finds it mounts no package at all ([dlc.md](../../guides/dlc.md) §4.2). It is not written host-side: the enumeration cache the host owns is [src/fs/dlc_cache.h](../../../src/fs/dlc_cache.h) (D2). |
+| Q6 | Is `songcache:` parseable/writable host-side, and is it the DLC search result? | R7 | ~~S5, D1~~ **Answered 2026-10-06:** it is the title's own cache *of* the DLC search — 18 KB for a handful of songs, **1.1 MB** for a 1,402-package library, written when a discovery *finishes*, and a boot that finds it mounts no package at all ([dlc.md](../../tech-guides/dlc.md) §4.2). It is not written host-side: the enumeration cache the host owns is [src/fs/dlc_cache.h](../../../src/fs/dlc_cache.h) (D2). |
 | Q7 | Is the DLC refresh button the launcher's or the guest's main menu? | R7 | **Answered 2026-10-06 (by the request): the guest's main menu** — the downloadable-content row, given the job by a byte-neutral rewrite and heard by a host hook ([main-menu-flow.md](../../engine/main-menu.md) §7.1). The launcher keeps the toggle and `--refresh_dlc_cache`. |
 | Q8 | Is the controller layout a save value, a DTA, or both? | R8 | S6, D3 |
 | Q9 | Does portrait mean true rotation or a letterboxed portrait? | R1 | R1, then a decision that is not this plan's to make |
@@ -1086,7 +1086,7 @@ Anything not in this table is not verified, and should be said out loud rather t
   offline-dialog candidate), §4/§6 (the band3/RB3DX catalogue and the Blitz map), §7.2–§7.3 (the DTA
   overlay technique and the pure-decision-split method).
 - [symbols.md](../../reference/symbols.md), [known-issues.md](../../reference/known-issues.md) (mouse pitches, pacing limits),
-  [assets.md](../../guides/assets.md) (ark/texture routes), [dlc.md](../../guides/dlc.md) (content enumeration and root),
+  [assets.md](../../tech-guides/assets.md) (ark/texture routes), [dlc.md](../../tech-guides/dlc.md) (content enumeration and root),
   [history/bringup-log.md](../../history/bringup-log.md).
 - `config/functions.toml`, `generated/default/rb_blitz_pch.h` (the weak-alias hook mechanism).
 - `src/rb_blitz_app.h`, `src/input/mouse_ui.h`, `src/input/ui_nav.h`, `src/input/nav_detect.h`,

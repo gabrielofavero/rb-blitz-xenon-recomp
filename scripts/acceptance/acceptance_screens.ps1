@@ -76,7 +76,7 @@ if (-not (Test-Path (Join-Path $GameRoot "default.xex"))) { throw "no default.xe
 # ---------------------------------------------------------------- helpers ---
 
 # Every helper that touches a .ps1 file has to go through a child PowerShell:
-# this machine's execution policy is Restricted (docs/guides/build-and-run.md §0).
+# this machine's execution policy is Restricted (docs/tech-guides/build-and-run.md §0).
 function Invoke-ChildScript([string]$Script, [hashtable]$Named) {
     $argv = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot (Join-Path '..\diagnostics' $Script)))
     foreach ($k in $Named.Keys) { $argv += @("-$k", [string]$Named[$k]) }

@@ -26,7 +26,7 @@
 #
 # Vanilla by default: the acceptance criterion covers the vanilla content
 # variant, so --ultimate_mode=0 is passed even when a Rock Band Blitz Ultimate
-# payload is installed next to the game root (docs/guides/ultimate-compat.md).
+# payload is installed next to the game root (docs/tech-guides/ultimate-compat.md).
 #
 # Usage:
 #   .\scripts\acceptance\acceptance_song.ps1                       # 3 runs, "These Days"
@@ -43,11 +43,11 @@ param(
     [string]$OutDir = "out/m5-acceptance",
     [string]$GameRoot,
     # DLC sources, passed through to the game. Empty means the default
-    # <GameRoot>/dlc (docs/guides/dlc.md Â§2) and no library. A flat library adds its songs
+    # <GameRoot>/dlc (docs/tech-guides/dlc.md Â§2) and no library. A flat library adds its songs
     # to the same artist-sorted list, so -Song counts them too.
     [string]$DlcRoot,
     [string]$DlcLibrary = "",
-    # Present the library under this 8-hex-digit content type (docs/guides/dlc.md Â§2.1);
+    # Present the library under this 8-hex-digit content type (docs/tech-guides/dlc.md Â§2.1);
     # empty keeps each package's own.
     [string]$DlcLibraryContentType = "",
     # 1-based row in the artist-sorted song list. Row 1 is the "Random Song"
@@ -103,7 +103,7 @@ $stopMarker = "XMPSetPlaybackController\(00000000, 00000000\)"
 # ---------------------------------------------------------------- helpers ---
 
 # Every helper that touches a .ps1 file has to go through a child PowerShell:
-# this machine's execution policy is Restricted (docs/guides/build-and-run.md Â§0).
+# this machine's execution policy is Restricted (docs/tech-guides/build-and-run.md Â§0).
 # The runtime resolves a *relative* DLC path against game_data_root (src/hooks/dlc.cpp), while this
 # script validates - and uses - it from its own directory, so a relative one would pass here and be
 # refused by the runtime with `ignoring <game>\<path> (cannot be read)`. Everything handed to the

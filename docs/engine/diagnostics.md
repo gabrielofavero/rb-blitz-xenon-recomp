@@ -54,7 +54,7 @@ Code: [src/diag/probe.h](../../src/diag/probe.h) (interface), [probe.cpp](../../
 | `probe_trace_path` | `""` | When set, the newest events are rewritten to this file about twice a second, oldest first. This is the scriptable output. |
 | `probe_overlay` | `false` | Draws the panel. **Live**: it is re-read every frame, so it can be switched on mid-run with no restart. |
 
-All four go in the same `<exe name>.toml` as the other settings (see [build-and-run.md](../guides/build-and-run.md)), or on the command line, which is what a script uses:
+All four go in the same `<exe name>.toml` as the other settings (see [build-and-run.md](../tech-guides/build-and-run.md)), or on the command line, which is what a script uses:
 
 ```powershell
 .\rb_blitz.exe --game_data_root=..\..\..\game --fullscreen=0 `
@@ -519,7 +519,7 @@ flipped that default and made the Enable leg assert it instead of pressing the r
 result, opens the details page's `DOWNLOAD`, installs `rv_436f1b68360f1ad9be533437be169410.con`
 (4,927,488 bytes, one container in the flat root, empty staging, receipt `pending`, refresh logged)
 with no points/Buy Now chrome anywhere; *(the name is the 2026-10-20/22 rule; the store names an
-install `Artist - Song` since 2026-10-23 - `docs/guides/dlc.md` Â§2.2)* `Install` finds the title on
+install `Artist - Song` since 2026-10-23 - `docs/tech-guides/dlc.md` Â§2.2)* `Install` finds the title on
 the next boot's own song list
 (`YOUR SONGS â€¦ BUSH THE PEOPLE THAT WE LOVE` after `dlc: 1 saved-game library package(s) presented
 as content type 00000002`); `Control` makes no store request at all and still dispatches the refresh

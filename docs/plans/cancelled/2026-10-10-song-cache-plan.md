@@ -6,7 +6,7 @@ cache saved only about 0.08–0.11 s of warm host work without a meaningful
 menu-load gain, so the cache setting and implementation were removed. The scan
 threads and the native discovery progress remain. Refresh Songs now enters the
 title's native discovery screen; a later discovery pass starts a worker rescan
-before it enumerates packages. See the [DLC guide](../../guides/dlc.md) for
+before it enumerates packages. See the [DLC guide](../../tech-guides/dlc.md) for
 current behavior and the [comparison](../../performance/dlc-cache-comparison-2026-10-27.md)
 for the retirement measurement. Instructions and commands below describe the
 old build and are retained as evidence only.
@@ -61,7 +61,7 @@ There are **two independent caches**, and conflating them is why issue 1 looks l
 
 Neither cache touches the third cost: **the title's own enumeration**, which advances **one item per
 presented frame** — measured 2,809 `XamAppEnumerateContentAggregate` calls, **54.4 s of a 78.8 s**
-warm boot at V-Sync (`docs/guides/dlc.md` §4.3). That phase is what draws the connect panel's
+warm boot at V-Sync (`docs/tech-guides/dlc.md` §4.3). That phase is what draws the connect panel's
 "Discovering Downloadable Content" line, and **no cache can shorten it**, because the guest decides
 how many items a frame is worth (`docs/engine/toggles.md`, the R7 row — stated there as "the honest
 boundary of a toggle").
@@ -184,7 +184,7 @@ locale file is never patched — §9.6.)*
      → **P6** (top lead).
   2. **Panel fast path / frame pacing** (guest-side, riskier): either uncap frames only while
      *EnumeratingContent* is the panel state (the guest's own V-Sync is the only proven lever today,
-     `docs/guides/dlc.md` §4.3), or hook the panel's `update_state` to advance past
+     `docs/tech-guides/dlc.md` §4.3), or hook the panel's `update_state` to advance past
      `StartEnumeratingContent` when the host cache answered **and** the title's `songcache` is warm.
      → **P7** (stretch; must not strand the song list).
 - Prompts: **P5** (measure), **P6** (batch), **P7** (skip/stretch).
@@ -243,7 +243,7 @@ no machine paths in tracked files; build green and `ctest` green
 >    (one scan per press) or >1 (per-frame re-entry).
 > 5. Whether the title's own `songcache\<songcache>` exists and its size (warm vs cold).
 >
-> Deliverable: append a "measured 2026-xx-xx" evidence block to this plan (or to `docs/guides/dlc.md` §4)
+> Deliverable: append a "measured 2026-xx-xx" evidence block to this plan (or to `docs/tech-guides/dlc.md` §4)
 > with the numbers and the log path. **Change no product code except the optional temporary DEBUG
 > line; revert it before finishing.**
 
@@ -286,7 +286,7 @@ no machine paths in tracked files; build green and `ctest` green
 >
 > Tests: cover any new pure logic (e.g. total-selection) in a new/existing SDK-free test.
 > Verification: an in-game capture of the bar during the discovery, plus the log line. Update
-> `docs/engine/main-menu.md (part 1, the option list)` §7.1 and `docs/guides/dlc.md` §4.2 if behaviour or wording changed.
+> `docs/engine/main-menu.md (part 1, the option list)` §7.1 and `docs/tech-guides/dlc.md` §4.2 if behaviour or wording changed.
 
 ---
 
@@ -343,7 +343,7 @@ no machine paths in tracked files; build green and `ctest` green
 > Tests: the guard's pure logic (a small state machine around "busy/…/idle") in a new SDK-free test.
 > Verification: press the row with a large library, confirm the frame keeps drawing (or at worst a
 > bounded, announced wait), exactly **one** `refresh asked for` → one scan per press, and the cache
-> file's mtime moves. Update `docs/guides/dlc.md` §4.2 and `docs/engine/main-menu.md (part 1, the option list)` §7.1.
+> file's mtime moves. Update `docs/tech-guides/dlc.md` §4.2 and `docs/engine/main-menu.md (part 1, the option list)` §7.1.
 
 ---
 
@@ -357,7 +357,7 @@ no machine paths in tracked files; build green and `ctest` green
 > ("2 per package"). Identify, in `generated/default/`, the guest loop that drives one
 > `XamAppEnumerateContentAggregate` per frame, so we know exactly what a bigger batch would change.
 >
-> Deliverable: a short section under `docs/guides/dlc.md` §4.3 with the model and the guest loop's address.
+> Deliverable: a short section under `docs/tech-guides/dlc.md` §4.3 with the model and the guest loop's address.
 > No product change.
 
 ---
@@ -384,7 +384,7 @@ no machine paths in tracked files; build green and `ctest` green
 > size.
 >
 > Verification: `scripts\acceptance\acceptance_dlc.ps1` / `scripts\acceptance\acceptance_song.ps1` green, log shows the
-> reduced call count, and the discovery phase duration measured against P0. Docs: `docs/guides/dlc.md`
+> reduced call count, and the discovery phase duration measured against P0. Docs: `docs/tech-guides/dlc.md`
 > §4.3, `docs/engine/toggles.md` R7 row, `patches/README.md` if a new SDK patch is added.
 
 ---
@@ -396,7 +396,7 @@ no machine paths in tracked files; build green and `ctest` green
 > Only if P6 does not get there. Two options, in order of safety:
 > 1. **Frame pacing for this screen only:** let the pre-menu connect panel run uncapped while
 >    `kServerConnectPanel_EnumeratingContent` is the panel state (the guest's own V-Sync cvar is the
->    only proven lever, `docs/guides/dlc.md` §4.3 — these are frame-paced, not clock-paced, so it is a
+>    only proven lever, `docs/tech-guides/dlc.md` §4.3 — these are frame-paced, not clock-paced, so it is a
 >    real win). This is host-side and does not touch guest control flow.
 > 2. **State fast-forward:** hook the panel's `update_state` (the handler R3 already edits) to move
 >    `StartEnumeratingContent → EndSongCache/OfflineMode` when the host cache answered **and** the
@@ -415,7 +415,7 @@ no machine paths in tracked files; build green and `ctest` green
 > scripts (offline acceptance `scripts\acceptance\acceptance_launches.ps1`, `scripts\acceptance\acceptance_dlc.ps1
 > -DlcLibrary …`, `scripts\acceptance\acceptance_song.ps1`); capture the discovery screen, the main menu, and
 > the refresh row. Then sweep the docs so they agree with the code:
-> `docs/guides/dlc.md` (§4.2, §4.3, §5 limits), `docs/engine/main-menu.md (part 1, the option list)` (§7.1, §9 evidence table),
+> `docs/tech-guides/dlc.md` (§4.2, §4.3, §5 limits), `docs/engine/main-menu.md (part 1, the option list)` (§7.1, §9 evidence table),
 > `docs/engine/toggles.md` (R7 row — in particular the "honest boundary" paragraph, which P6/P7
 > change), `docs/reference/known-issues.md` if a limit remains. Add the new "measured" block and the negative
 > results (a spike that failed is evidence too). Keep the repo-hygiene rules: no machine paths, no
@@ -452,7 +452,7 @@ graph LR
 
 - `src/hooks/dlc.cpp` — P4 (refresh) and P6 (if the batch cvar is set there). Serialize if both.
 - `src/ui/menu_options.h` / `menu_filter.cpp` — P3 only; keep P7's optional screen relabel out of it.
-- Docs — **all** prompts touch `docs/guides/dlc.md` and `docs/engine/main-menu.md (part 1, the option list)`. Either let each
+- Docs — **all** prompts touch `docs/tech-guides/dlc.md` and `docs/engine/main-menu.md (part 1, the option list)`. Either let each
   prompt append its own dated block (append-only, no rewrites), or hold all doc edits to P8. Prefer
   append-only so the evidence is never lost.
 
@@ -580,10 +580,10 @@ Boot B, start press → main menu = **48.0 s**; boot A = **47.9 s** (identical w
 ```
 
 * **2,807 calls over 46.76 s = 16.66 ms per call — exactly one call per 60 Hz V-Sync frame.**
-  `docs/guides/dlc.md` §4.3's "one item per presented frame" is confirmed, and the count (2,807 ≈ 2 × 1,402
+  `docs/tech-guides/dlc.md` §4.3's "one item per presented frame" is confirmed, and the count (2,807 ≈ 2 × 1,402
   + 3) matches its 2,809 for a slightly different library.
 * The title creates **two marketplace enumerators of 1,402** and one saved-game enumerator of 0 (the
-  library is adapted to `00000002`, as `docs/guides/dlc.md` §2.1 describes).
+  library is adapted to `00000002`, as `docs/tech-guides/dlc.md` §2.1 describes).
 * Each call carries **`buffer_size = 512`** and one `XCONTENT_DATA` (**308** B), so the host writes
   **exactly one item per call** — 512 < 2 × 308. A batch of N needs N × 308 ≤ the guest's buffer, so
   P6's spike must get the guest to allocate a bigger buffer (the `items_per_enumerate` the guest
@@ -946,7 +946,7 @@ bytes for a reply. A host that wrote a second item would write past the end of t
 overrun the prompt's risk note anticipated — so the honest implementation of the spike *is* the
 one-item write the SDK already does.
 
-That leaves the phase exactly where §9.3 and [dlc.md](../../guides/dlc.md) §4.3 put it: the title's own frame
+That leaves the phase exactly where §9.3 and [dlc.md](../../tech-guides/dlc.md) §4.3 put it: the title's own frame
 decides how many items a frame is worth — one call per presented frame, 16.66 ms at 60 Hz and 7.0 ms
 with `--vsync=false` (19.7 s against 47 s) — so the only lever is the frame rate. That is P7's
 territory, and a player's setting (the launcher's own **Graphics ▸ Window ▸ V-Sync** row) rather than
@@ -983,7 +983,7 @@ patch set, and `xam_content_aggregate.cpp` is patch 0006's file, so a checkout t
   audit means something again.
 * No new cvar, no new patch, `patches/README.md` unchanged.
 
-**Next: P7**, whose route is the frame rate and whose numbers are already in [dlc.md](../../guides/dlc.md) §4.3.
+**Next: P7**, whose route is the frame rate and whose numbers are already in [dlc.md](../../tech-guides/dlc.md) §4.3.
 What is left there is a product decision — whether R7 may uncap the frame rate *for the discovery* and
 restore it after, given that “the row belongs to the player” — and, if the answer is no, P8's doc sweep
 saying so.
@@ -1012,7 +1012,7 @@ running, because it counts its items (§12). So the frame rate is moved there an
 Three details decided the shape:
 
 * **The value is the SDK's own `vsync` cvar** — the launcher's *Graphics ▸ Window ▸ V-Sync* row, which
-  [dlc.md](../../guides/dlc.md) §4.3 already said belongs to the player. It is read and written **by name**
+  [dlc.md](../../tech-guides/dlc.md) §4.3 already said belongs to the player. It is read and written **by name**
   (`rex::cvar::GetFlagByName` / `SetFlagByName`), because it is defined in `rexruntime.dll`'s GPU
   category and this module defines no storage for it; the launcher's own row is `applies = "live"`
   for the same reason.
@@ -1177,7 +1177,7 @@ acceptance leg:
 | the pacing shortens the phase without changing the walk | §14.2: **2,807** calls either way, 46.7 s → 15.96 s on the same 1,402-package library, with R7 on |
 | the player's own frame rate comes back before the menu | §14.2: written back 1 ms after the last item, 104 ms before the engine's own completion |
 | the guest's song list still carries the DLC song on a boot that enumerated | §14.9.1's `dlc` leg: song list up, `KIDS IN THE STREET` found, and **absent** in its control leg |
-| an uncapped boot does not break playing a song | already measured before this plan, and a *stronger* deviation than this option: [dlc.md](../../guides/dlc.md) §4.3 records `scripts/acceptance/acceptance_song.ps1` green with V-Sync off for the whole run (226 s against 225 s, `Boot`/`SongList`/`Playing`/`Results`/`SongSeen` all true, clean shutdown) |
+| an uncapped boot does not break playing a song | already measured before this plan, and a *stronger* deviation than this option: [dlc.md](../../tech-guides/dlc.md) §4.3 records `scripts/acceptance/acceptance_song.ps1` green with V-Sync off for the whole run (226 s against 225 s, `Boot`/`SongList`/`Playing`/`Results`/`SongSeen` all true, clean shutdown) |
 | the new code is inert when its toggle is off | §14.9.1: zero `content_progress:` pacing lines, and the leg's own R7 line says `off (default)` |
 
 What is **not** evidenced by a single leg is the whole combination at once: R7 on *and* the pacing on
@@ -1217,7 +1217,7 @@ That is a harness item, not a code one, and it is P8's:
 * and/or give the leg a fresh `-UserDataRoot`, so the list is the one the script measured rather than the
   player's.
 
-Note also what this does **not** contradict: [dlc.md](../../guides/dlc.md) §4.3's recorded song acceptance (V-Sync
+Note also what this does **not** contradict: [dlc.md](../../tech-guides/dlc.md) §4.3's recorded song acceptance (V-Sync
 off for the whole run, `Results` and `SongSeen` true) was measured on this machine earlier, i.e. before
 the profile's list moved under the constant. Nothing in this plan changes playback timing — the pacing
 option is restored before the menu (§14.2), and that earlier run is the stronger deviation of the two.
@@ -1251,7 +1251,7 @@ the pattern to follow.
 `--user_data_root`. That is what makes its control leg sound (the guest caches its song list into
 `songcache`, so a reused root could serve a cached DLC song to the control leg), and it has a price the
 first attempts at §15.3 ran into: a fresh root means a cold `songcache`, so the title mounts all of the
-library's packages and the discovery screen stands for minutes ([dlc.md](../../guides/dlc.md) §5). The leg's
+library's packages and the discovery screen stands for minutes ([dlc.md](../../tech-guides/dlc.md) §5). The leg's
 timeouts are the knob for that (`-BootTimeoutSec`, `-ScreenTimeoutSec`), not the user-data root.
 
 ## 15.2 The checks
@@ -1293,7 +1293,7 @@ rather than a product one.
 
   The verdict is `dlc: FAIL`, `the song list did not come up`, with `fatal=False` throughout — and it is
   **not a P7 reading at all**: with no song list there is no `-ExpectedSong` check to pass, and nothing
-  in the run reports the frame pacing. §5 of [dlc.md](../../guides/dlc.md) already records this cost from the
+  in the run reports the frame pacing. §5 of [dlc.md](../../tech-guides/dlc.md) already records this cost from the
   product side ("a boot with no title `songcache` mounted all 1,402 packages and reached the main menu in
   **390 s**"); what is new here is that the harness's default screen wait (90 s) is shorter than it, so
   the leg desynchronises instead of failing cleanly.
@@ -1359,7 +1359,7 @@ All on the final build, R7 on, the frame pacing on:
 One caveat worth keeping with the numbers: the capture boot's own pacing log has the arm line
 (`the frame rate is free for the discovery (vsync false, was true)`) and its 25%/50% milestones
 **13.8 s and 14.0 s** apart — about 19.7 ms per item, where §14.2 measured 4.0 s and 5.68 ms on an idle
-machine. That is the host-load dependence [dlc.md](../../guides/dlc.md) §4.3 already records as the third of its
+machine. That is the host-load dependence [dlc.md](../../tech-guides/dlc.md) §4.3 already records as the third of its
 measured facts (68.3 fps one hour, 62.9 another), and the capture boot ran minutes after an acceptance
 leg that had just mounted 2,856 packages out of the same 25 GB library. The captures are still the
 captures — the label and the bar are what they show — but the phase they caught was not running free

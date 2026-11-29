@@ -31,16 +31,16 @@ My goal is to make the game feel native on each platform and add features that m
 
 ### DLC management
 
-| Feature                                                     | Type     | Status | Notes                                                                                                                |
-| ----------------------------------------------------------- | -------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
-| Download customs from [RhythmVerse](https://rhythmverse.co/) | Toggle   | Done   | Download custom songs through an in-game store.                                                                      |
-| Simple DLC directory                                        | Built-in | Done   | Place CON and LIVE DLC packages in one directory, without needing to worry about emulating the Xbox 360 file system. |
-| Multithreaded DLC loading                                   | Toggle   | Done   | Speed up DLC loading at startup, especially with 1,000 or more packages.                                             |
-| DLC crash fixes                                             | Built-in | Done   | Fix some DLC-related crashes during sorting and song loading.                                                        |
-| Load Guard                                                  | Toggle   | Done   | Restart after a failed DLC load or a configurable loading timeout.                                                   |
-| "Refresh Songs" main menu button                            | Toggle   | Done   | Refresh your library without restarting the game.                                                                    |
-| In-game song manager                                        | Built-in | To Do  | Delete DLC or hide songs from the library and menu music.                                                            |
-| Support for other DLC formats                               | Built-in | To Do  | Detect and load more custom song formats beyond CON and LIVE.                                                        |
+| Feature                                                     | Type     | Status | Notes                                                                                                                                                                                                     |
+| ----------------------------------------------------------- | -------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Download customs from [RhythmVerse](https://rhythmverse.co/) | Toggle   | Done   | Download custom songs through an in-game store.                                                                                                                                                           |
+| Multiple DLC format support                                 | Built-in | Done   | Automatically detects compatible Xbox 360 DLC, PlayStation 3 DLC, and PC songs (YARG, Clone Hero, Phase Shift, etc.). Check the [quick guide](docs/user-guides/dlc-compatibility.md) for more information. |
+| Customizable DLC directory                                  | Built-in | Done   | You can place supported DLC packages (LIVE, CON, PIRS, PKG) side by side or use folders and subfolders to organize them however you want.                                                                 |
+| Multithreaded DLC loading                                   | Toggle   | Done   | Speed up DLC loading at startup, especially with 1,000 or more packages.                                                                                                                                  |
+| DLC crash fixes                                             | Built-in | Done   | Fix some DLC-related crashes during sorting and song loading.                                                                                                                                             |
+| Load Guard                                                  | Toggle   | Done   | Restart after a failed DLC load or a configurable loading timeout.                                                                                                                                        |
+| "Refresh Songs" main menu button                            | Toggle   | Done   | Refresh your library without restarting the game.                                                                                                                                                         |
+| In-game song manager                                        | Built-in | To Do  | Delete DLC or hide songs from the library and menu music.                                                                                                                                                 |
 
 ### Main menu music
 
@@ -63,19 +63,21 @@ My goal is to make the game feel native on each platform and add features that m
 
 ## How to run
 
-Builds for the target platforms will be available on the [Releases page](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/releases). Desktop packages ask you to select the game assets during installation or on first launch. Mobile builds works by importing assets on first launch.
+Builds for the target platforms will be available on the [Releases page](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/releases). Desktop packages ask you to select the game assets during installation or on first launch. Mobile builds work by importing assets on first launch.
 
-You can also build the game from the terminal. See [Build and run](docs/guides/build-and-run.md) for platform instructions, including how to build for mobile with assets already included to skip on-device import. Android and Meta Quest build routes are not yet available.
+You can also build the game from the terminal. See [Build and run](docs/tech-guides/build-and-run.md) for platform instructions, including how to build for mobile with assets already included to skip on-device import. Android and Meta Quest build routes are not yet available.
 
 ## How is content handled?
 
-The original Xbox 360 executable and retail game archives are not included in the repository or installers. You provide the game package or its extracted contents; the port runs statically recompiled game code with project patches and hooks, and imports the required assets locally. See [content packaging](docs/guides/distributable.md) for details.
+The original Xbox 360 executable and retail game archives are not included in the repository or installers. You provide the game package or its extracted contents; the port runs statically recompiled game code with project patches and hooks, and imports the required assets locally. See [content packaging](docs/tech-guides/distributable.md) for details.
 
-* The Windows installer cover adapts existing, pubicly available, box art.
-* New button icons and controller diagrams are adaptations of real human work! The PlayStation 3 glyphs are also a recriation, not the original PS3 assets.
+* The Windows installer cover adapts existing, publicly available box art.
+* New button icons and controller diagrams are adaptations of real human work! The PlayStation 3 glyphs are also recreations, not the original PS3 assets.
 * The app icon is the only fully AI-generated artwork: a recreation of the original 64 × 64 Xbox 360 icon. Monochrome and Apple packaging variants are processed exports of supplied icon artwork; see [app icons](assets/icon/README.md).
 
 Artwork credits: Nicolae (XELU) Berbece and Paul Paun (button and controller layouts); [haaldor](https://github.com/haaldor/Xelu_prompts_SVG) (SVG adaptation); zacksly (Switch 1/2 controllers); Valve and Meta (official device artwork adapted for Steam Deck and Quest). See the [attribution record](assets/controller/Attributions.txt).
+
+Thanks to the Onyx Music Game Toolkit project for the Rock Band song format references. [Onyx](https://github.com/mtolly/onyx)
 
 ## Project status and future support
 

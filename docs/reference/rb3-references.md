@@ -21,7 +21,7 @@ plan: nothing here is a commitment.
 | [`freeqaz/rb3-xenon`](https://github.com/freeqaz/rb3-xenon) | Rock Band 3 for **Xbox 360** (MSVC X360, retail) decompilation. Engine from `dc3-decomp`, game code from the Wii decomp. Active 2026-09. | CC0-1.0 | Closest sibling: same compiler, same ABIs, same kernel imports. |
 | [`freeqaz/rb3`](https://github.com/freeqaz/rb3) | Rock Band 3 **Wii** decompilation with an LP64 native port, plus the audio/MOGG tooling and a verification methodology. | CC0-1.0 | Engine source of truth + verification method. |
 | [`freeqaz/milo-native-engine`](https://github.com/freeqaz/milo-native-engine) | The shared native (host) Milo engine extracted from that work. | CC0-1.0 | How they model a host engine layer at all. |
-| [`ultimate-mods-rb/blitz-ultimate`](https://github.com/ultimate-mods-rb/blitz-ultimate) | **Rock Band Blitz Ultimate** — the community QoL mod for *Blitz itself*, i.e. the Blitz-side counterpart of the RB3DX patch set in §5–§6. Not an RB3 project and not part of this survey; listed because it is where the work this repository deliberately does not do actually happens. | No `LICENSE` file at the repository root (checked 2026-09-20); it redistributes patched game files, so treat it as knowledge only — never a code source, never something to vendor. | Game-data compatibility target, implemented: [ultimate-compat.md](../guides/ultimate-compat.md). |
+| [`ultimate-mods-rb/blitz-ultimate`](https://github.com/ultimate-mods-rb/blitz-ultimate) | **Rock Band Blitz Ultimate** — the community QoL mod for *Blitz itself*, i.e. the Blitz-side counterpart of the RB3DX patch set in §5–§6. Not an RB3 project and not part of this survey; listed because it is where the work this repository deliberately does not do actually happens. | No `LICENSE` file at the repository root (checked 2026-09-20); it redistributes patched game files, so treat it as knowledge only — never a code source, never something to vendor. | Game-data compatibility target, implemented: [ultimate-compat.md](../tech-guides/ultimate-compat.md). |
 
 Local clones used for this pass live outside the repo, in the session workspace
 (`files/band3_recomp`, `files/xenia`); they are **not** vendored here. To refresh:
@@ -41,7 +41,7 @@ the Blitz-side sibling of the RB3DX patch set catalogued in §5–§6, and it �
 this repository — is where unblocked online behaviour and QoL changes live. We
 restore no online services; we aim to run an Ultimate payload as a game-data variant
 of the same executable. Policy, hazards and acceptance criteria are in
-[ultimate-compat.md](../guides/ultimate-compat.md).
+[ultimate-compat.md](../tech-guides/ultimate-compat.md).
 
 ## 1. How hooking actually works in ReXGlue 0.10 (read this first)
 
@@ -167,7 +167,7 @@ candidates in our tree:
 * `BandSongMgr::IsDemo`-style gates (see §6).
 * The `SetDiskError` call sites (see §6) — although Blitz's handler turned
   out to be a single function (`sub_8236C108`) that is cheaper to override than to
-  branch around; see `docs/guides/ultimate-compat.md` §3.
+  branch around; see `docs/tech-guides/ultimate-compat.md` §3.
 
 The one thing midasm hooks cannot do is carry host state across calls; anything
 stateful still wants `REX_HOOK`.
@@ -203,7 +203,7 @@ same problems.
 | `OptionBool` / `OptionStr` | Injects host `argv` into guest DTA options, tracking consumed args. | High value for us: `drive_ui.ps1` currently injects keystrokes against a real focus transition. DTA options may let us script the same states deterministically. |
 | `Rnd__PreInit` (`rnd_this + 0xf0` sync override) | Forces vertical sync behaviour. | Only if we need frame pacing. |
 | `StreamChecksum__ValidateChecksum` → `1` | Skips stream checksum validation. | **P1.** Any asset we decrypt, repack or edit will otherwise fail validation. |
-| `PlatformMgr__SetDiskError` → no-op | Suppresses the disk-error path (latch a code, log, notify, then never return — the caller sleeps). | RB3DX group 4. **Confirmed in Blitz 2026-09-20:** `PlatformMgr::SetDiskError` is `sub_8236C108`, called with `3` from the checksum validator at `0x827678D4` / `0x82767970` right after `"No checksum found for file %s\n"` / `"Checksum failure for file %s\n"`; Rock Band Blitz Ultimate ships the same `mflr r12` → `blr` edit, and without it any ark we add black-screens the boot (`docs/guides/ultimate-compat.md` §3, `src/hooks/ultimate.cpp`). Blitz has no `"DISK ERROR"` string, so the function cannot be found by string search. |
+| `PlatformMgr__SetDiskError` → no-op | Suppresses the disk-error path (latch a code, log, notify, then never return — the caller sleeps). | RB3DX group 4. **Confirmed in Blitz 2026-09-20:** `PlatformMgr::SetDiskError` is `sub_8236C108`, called with `3` from the checksum validator at `0x827678D4` / `0x82767970` right after `"No checksum found for file %s\n"` / `"Checksum failure for file %s\n"`; Rock Band Blitz Ultimate ships the same `mflr r12` → `blr` edit, and without it any ark we add black-screens the boot (`docs/tech-guides/ultimate-compat.md` §3, `src/hooks/ultimate.cpp`). Blitz has no `"DISK ERROR"` string, so the function cannot be found by string search. |
 | `MetaMusic__{Load,Poll,Start,Loaded}` disable switch | A/B switch for the music system. | Useful for isolating audio bugs once B-009 is confirmed. |
 | `SongMgr__IsDemo` → `0` | Forces non-demo. | RB3DX group 6 disables the same check by branching. Demo logic hides content; check for a Blitz equivalent before relying on song enumeration. |
 | `MetaPerformer__SetVenue` | Forces a venue, optionally random. | Only if Blitz venues misbehave. |
@@ -341,7 +341,7 @@ of width bug.
 | Gap | Detail | Action |
 | --- | --- | --- |
 | ~~`longjmp_address` / `setjmp_address`~~ — **closed 2026-09-30** | Our 0.10 SDK supports both at `[entrypoint]` level (`config.cpp` 124–131). band3 sets `longjmp_address = 0x82BBB620`, `setjmp_address = 0x82BBBA50`. Blitz's pair is `longjmp = 0x82772510`, `setjmp = 0x82772940`, and [rb_blitz_manifest.toml](../../rb_blitz_manifest.toml) sets both; the disassembly reading and the evidence for each address are in [symbols.md](symbols.md) "Setjmp / longjmp". | Done — found, not re-derived from band3's numbers: the pair is identified by the save/restore layout symmetry and by one guest function that calls both on the same buffer. Nothing observed longjmps yet (see that section for what a run measures). |
-| ~~`d3d12_readback_resolve`~~ — **closed 2026-10-03** | band3 keeps it in its **manifest**, but in 0.10 it is a **cvar** (`graphics/d3d12/command_processor.cpp`), and the runtime profile is a flat recursive cvar table (`src/core/cvar.cpp` `ApplyTomlTable` joins nested tables with `_`; a value whose cvar registers later is replayed on registration). | Done: it is **not** in [rb_blitz_manifest.toml](../../rb_blitz_manifest.toml); the build-tree-local `rb_blitz.toml` (`out/build/<preset>/rb_blitz.toml`) sets `d3d12_readback_resolve = true` alongside `mnk_mode`. That profile is gitignored, so a fresh checkout recreates it from [build-and-run.md](../guides/build-and-run.md) §2. A key that matches no cvar is no longer silent: the app finalizes the cvar registry in `RbBlitzApp::OnPreLaunchModule`, so a misspelled key is logged (patch 0009, [bringup-log.md](../history/bringup-log.md)). |
+| ~~`d3d12_readback_resolve`~~ — **closed 2026-10-03** | band3 keeps it in its **manifest**, but in 0.10 it is a **cvar** (`graphics/d3d12/command_processor.cpp`), and the runtime profile is a flat recursive cvar table (`src/core/cvar.cpp` `ApplyTomlTable` joins nested tables with `_`; a value whose cvar registers later is replayed on registration). | Done: it is **not** in [rb_blitz_manifest.toml](../../rb_blitz_manifest.toml); the build-tree-local `rb_blitz.toml` (`out/build/<preset>/rb_blitz.toml`) sets `d3d12_readback_resolve = true` alongside `mnk_mode`. That profile is gitignored, so a fresh checkout recreates it from [build-and-run.md](../tech-guides/build-and-run.md) §2. A key that matches no cvar is no longer silent: the app finalizes the cvar registry in `RbBlitzApp::OnPreLaunchModule`, so a misspelled key is logged (patch 0009, [bringup-log.md](../history/bringup-log.md)). |
 | Symbol names | 37,851 anonymous functions (§2). | Started 2026-10-03: nine named (the three tail-branch thunks and the six MOGG functions); the wider anonymous set is still to name. |
 | ~~Hook hygiene~~ — **closed 2026-10-01** | Our hooks had no "why is this disabled" record (§7.3). | Done — every hook file carries a header comment stating the faithful behaviour and the reason for deviating, including each early return: [src/hooks/crypto.cpp](../../src/hooks/crypto.cpp), [src/hooks/ultimate.cpp](../../src/hooks/ultimate.cpp), [src/hooks/dlc.cpp](../../src/hooks/dlc.cpp) and the `rex::ReXApp` overrides in [src/rb_blitz_app.h](../../src/rb_blitz_app.h). The input device ([src/input/mouse_ui.h](../../src/input/mouse_ui.h)), the VFS overlay ([src/fs/payload_overlay.h](../../src/fs/payload_overlay.h)) and the SDK patches ([patches/README.md](../../patches/README.md), one row per patch) already carried it. Chronology: [history/bringup-log.md](../history/bringup-log.md). |
 
@@ -394,8 +394,8 @@ origin. An empty table is the correct state until something is actually ported.
 | §5–§6 (RB3DX cross-reference) | [engine compatibility plan](../plans/todo/2026-10-31-engine-compatibility-closeout-plan.md) E5 (groups 2–10) |
 | §7.1 (audio verification) | [engine compatibility plan](../plans/todo/2026-10-31-engine-compatibility-closeout-plan.md) E5 — the audio regression check |
 | §7.3, §8 (methodology, config gaps) | [engine compatibility plan](../plans/todo/2026-10-31-engine-compatibility-closeout-plan.md) E5 — the config gaps (hook hygiene closed 2026-10-01 and removed with its section) |
-| §9 (borrowing rules) | [README](../../README.md) (license), [distributable.md](../guides/distributable.md) — what ships and the audit that refuses the rest |
-| §0 (Rock Band Blitz Ultimate row) | [ultimate-compat.md](../guides/ultimate-compat.md) — the Blitz-side sibling of the RB3DX groups catalogued in §5–§6 (a different project from this one) |
+| §9 (borrowing rules) | [README](../../README.md) (license), [distributable.md](../tech-guides/distributable.md) — what ships and the audit that refuses the rest |
+| §0 (Rock Band Blitz Ultimate row) | [ultimate-compat.md](../tech-guides/ultimate-compat.md) — the Blitz-side sibling of the RB3DX groups catalogued in §5–§6 (a different project from this one) |
 
 ## 11. Framerate follow-up (2026-10-25)
 

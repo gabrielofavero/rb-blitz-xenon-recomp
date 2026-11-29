@@ -640,7 +640,7 @@ for the new semantics. Register it in CMake. Include:
   Profile/CLI override tests prove menu visibility and input use one switch value.
 
 Run the configured build and targeted CTest suites using
-[build-and-run.md](../../guides/build-and-run.md). Confirm the chosen build tree actually registers
+[build-and-run.md](../../tech-guides/build-and-run.md). Confirm the chosen build tree actually registers
 tests with `ctest --test-dir <build-dir> -N`; [input-flow.md](../../engine/input-flow.md) records a
 Vulkan-enabled configure that disabled `BUILD_TESTING`. P7/P8 also require real gameplay; passing
 pure evaluator or generated-menu tests alone cannot validate the guest hooks.

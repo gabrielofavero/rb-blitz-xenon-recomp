@@ -97,7 +97,7 @@ Value Enum(std::string token) {
 // The rows the parent plan's §3 names as the ones people will ask about by name, so a future
 // session cannot quietly promote one of them without the evidence column changing too. `kVsync` is
 // deliberately NOT here: it is the one row with measured live evidence (R7's frame pacing,
-// docs/guides/dlc.md), and its promotion is asserted below. `kRhythmVerse` (the store's master)
+// docs/tech-guides/dlc.md), and its promotion is asserted below. `kRhythmVerse` (the store's master)
 // joined on 2026-10-22: the owner pass's P9-2 made it `restart` because the surfaces the switch
 // owns are drawn at boot, so re-promoting it needs a measurement of both of them changing live.
 constexpr SettingId kRowsThatMustStayRestart[] = {
@@ -212,7 +212,7 @@ void StrategyTableIsComplete() {
   {
     const auto* vsync = rb_blitz::settings::schema::FindRow(SettingId::kVsync);
     CHECK_TRUE(vsync != nullptr &&
-               vsync->descriptor.strategy_evidence.find("docs/guides/dlc.md") !=
+               vsync->descriptor.strategy_evidence.find("docs/tech-guides/dlc.md") !=
                    std::string::npos);
     const auto* labels = rb_blitz::settings::schema::FindRow(SettingId::kSettingsLabels);
     CHECK_TRUE(labels != nullptr &&

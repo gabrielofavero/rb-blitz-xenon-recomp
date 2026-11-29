@@ -328,7 +328,7 @@ sites, not proof that every site executes during a song.
 | ID | Decision | Reason |
 | --- | --- | --- |
 | D1 | Repair preload completion, then prepare a global catalogue before guest execution; keep required pipelines resident through playback. | Smallest useful change builds on the current renderer and protects the first song as well as replays. |
-| D2 | Distribute versioned recipes, shader identities and coverage metadata; obtain guest shader bytes locally. | `.xsh` contains game data. [Distributable policy](../../guides/distributable.md) requires the user's game assets and excludes bundled retail/mod payloads. |
+| D2 | Distribute versioned recipes, shader identities and coverage metadata; obtain guest shader bytes locally. | `.xsh` contains game data. [Distributable policy](../../tech-guides/distributable.md) requires the user's game assets and excludes bundled retail/mod payloads. |
 | D3 | Treat D3D12 and Vulkan recipes, rendering paths and capability variants independently. | `.d3d12.xpso` and `.vk.xpso` are different formats. A baseline must match the effective backend/path, not merely the requested setting. |
 | D4 | Readiness means every required real pipeline succeeded for the current device/configuration generation. | Queue completion and placeholder availability do not establish rendering correctness. |
 | D5 | Keep native driver caches local and optional; add them after coverage/readiness works. | They reduce repeated preparation cost, but cannot discover missing recipes or provide portable GPU binaries. |
@@ -388,7 +388,7 @@ and measure UI/audio contention instead of assuming more threads are always fast
    Use a development replay/capture route with isolated saves if automated. Never make
    normal players complete scored songs merely to train the release baseline.
 3. **Resolve shaders before rendering.** The game provides `xbox_shaders` and
-   `xbox_preinit_shaders`; see [asset layout](../../guides/assets.md). Investigate their
+   `xbox_preinit_shaders`; see [asset layout](../../tech-guides/assets.md). Investigate their
    parser and map records to the renderer's exact microcode hashes. The names alone
    do not prove every runtime shader or permutation is present. Validate extracted
    bytes, stage and byte order against a runtime capture before trusting extraction.

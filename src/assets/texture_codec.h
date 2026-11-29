@@ -41,7 +41,7 @@
 // to 0.8 levels per channel, and `scripts/assets/hmx_tex.py export` renders it exactly - but the store's
 // texture path draws it as noise with the right shapes and wrong colours, while a shipped DXT1
 // served through the same seam draws correctly and the same cover as DXT1 draws correctly too
-// (`docs/reference/known-issues.md` carries the evidence paths; `docs/guides/assets.md`,
+// (`docs/reference/known-issues.md` carries the evidence paths; `docs/tech-guides/assets.md`,
 // "which formats this build actually draws"). So: generate DXT1 unless alpha is really needed, and
 // treat a DXT5 that draws wrongly as an engine-path loss, not a codec bug, until the bytes have been
 // decoded outside the game.

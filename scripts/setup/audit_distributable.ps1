@@ -510,7 +510,7 @@ if ($scanTargets.Count -eq 0) {
 if ($payloadFiles.Count -eq 0) {
     Add-Check "symbols" "skip" "no payload to check" "" @()
 } elseif (-not (Test-Path $llvmReadobj)) {
-    Add-Check "symbols" "fail" "llvm-readobj not found (LLVM is part of the frozen toolchain, docs/guides/toolchain.md)" "" @()
+    Add-Check "symbols" "fail" "llvm-readobj not found (LLVM is part of the frozen toolchain, docs/tech-guides/toolchain.md)" "" @()
 } else {
     $rows = New-Object System.Collections.Generic.List[string]
     $problems = New-Object System.Collections.Generic.List[string]

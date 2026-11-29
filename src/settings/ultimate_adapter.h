@@ -15,7 +15,7 @@
 //      archive and verify the objects, panels, rows, row kinds, persisted variable list and
 //      compiled defaults this integration depends on. This is the plan's second compatibility
 //      level, and it is the one that has to carry the weight: the mod's `default.xex` is
-//      byte-identical in every release (docs/guides/ultimate-compat.md §3), so *the release is not
+//      byte-identical in every release (docs/tech-guides/ultimate-compat.md §3), so *the release is not
 //      identifiable from the executable* and a version comparison would prove nothing.
 //   3. **Bind the rows** (`RowBindings`): the frozen row identity P5b handed over — the
 //      screen's stable `<category>.<id>` token, the provider's own variable name, the widget

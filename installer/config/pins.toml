@@ -65,7 +65,7 @@ requires_game_data = false
 #
 # Schema-compatibility pin: the runtime in this repository looks for
 # ultimate/gen/patch_xbox.hdr and ultimate/gen/patch_xbox_0.ark under the game
-# data root (see ../../src/hooks/ultimate.cpp and ../../docs/guides/ultimate-compat.md).
+# data root (see ../../src/hooks/ultimate.cpp and ../../docs/tech-guides/ultimate-compat.md).
 # This is the release those two files are known to come from; the fingerprint
 # file next to this one records what they hash to.
 version = "2.11"
@@ -77,6 +77,6 @@ release_url = "https://github.com/ultimate-mods-rb/blitz-ultimate/releases/tag/2
 # Subtree of the release archive that belongs in <game root>\ultimate, and the
 # console the runtime emulates. The archive also carries a default.xex; it is
 # deliberately not installed, because the runtime reproduces that delta itself
-# from the user's own default.xex (docs/guides/ultimate-compat.md).
+# from the user's own default.xex (docs/tech-guides/ultimate-compat.md).
 archive_prefix = "Xbox"
 destination_dir = "ultimate"

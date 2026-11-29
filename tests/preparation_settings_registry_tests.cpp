@@ -144,6 +144,22 @@ int main(int argc, char** argv) {
   CHECK_TRUE(negated.GetOptions()[0].name == "no-mouse_ui_nav" && !negated.GetOptions()[0].value);
   CHECK_TRUE(negated.GetOptions()[2].name == "mouse_ui_nav" && negated.GetOptions()[2].value == "true");
   CHECK_TRUE(negated.GetOptions()[3].name == "no-keyboard_support" && negated.GetOptions()[3].value == "false");
+
+  BeginCase("Retired extra song formats flags leave current options and positionals intact");
+  const std::vector<std::string> retired_formats{
+      "--enhancements_extra_song_formats=true", "--enhancements_extra_song_formats", "false",
+      "--no_enhancements_extra_song_formats", "--no-enhancements_extra_song_formats=false",
+      "--blitz.enhancements.enhancements_extra_song_formats=true",
+      "--no-blitz.enhancements.enhancements_extra_song_formats",
+      "--gpu.driver", "d3d12", "--last-flag", "--enhancements_extra_song_formats=false",
+      "game folder"};
+  const auto retained = rb_blitz::platform::NormalizeBootstrapArguments(
+      rex::CLIArgList::Parse(retired_formats));
+  CHECK_TRUE(retained.GetOptions().size() == 2);
+  CHECK_TRUE(retained.Get("gpu.driver") == "d3d12");
+  CHECK_TRUE(retained.Has("last-flag") && !retained.Get("last-flag"));
+  CHECK_TRUE(retained.GetPositionals().size() == 1 &&
+             retained.GetPositionals().front() == "game folder");
   RegistryApp app;
   std::vector<std::string> args;
   for (int i=1;i<argc;++i) args.emplace_back(argv[i]);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // rb_blitz - ReXGlue Recompiled Project
 //
-// A flat DLC library: a folder, nested to any depth, of STFS containers with no
+// A flat DLC library: a folder of STFS containers with no
 // <title_id>/<content_type> levels. A container names its own title and content type
 // in the XContent metadata its header carries - XContentMetadata::execution_info.
 // title_id and XContentMetadata::content_type - so a library can be presented to the
@@ -21,7 +21,7 @@
 // library, against ~2 ms for the walk itself), so a scan reads them on a small pool;
 // boot can also reuse identities from a persistent cache after validating each file's
 // size and mtime. The walk and merge stay in walk order, so the answer does not depend
-// on how many threads read it. See docs/guides/dlc.md §2.1 and §4.1.
+// on how many threads read it. See docs/tech-guides/dlc.md §2.1 and §4.1.
 
 #pragma once
 
@@ -51,6 +51,15 @@
 #include "fs/dlc_layout.h"
 
 namespace rb_blitz::fs {
+
+// The configured root is depth zero. Files at the maximum depth are still scanned.
+inline constexpr std::size_t kMaxDlcFolderDepth = 32;
+
+struct DlcScanDirectory {
+  std::filesystem::path path;
+  std::size_t depth;
+  const std::filesystem::path* root;  // points into the configured roots for this scan
+};
 
 // The most an item's file name may use: XCONTENT_DATA::file_name_raw is 42 bytes, and
 // it is the file name - not the display name - that the guest hands back to open the
@@ -249,11 +258,14 @@ struct LibraryScanResult {
     std::string reason;
   };
   std::vector<Rejected> rejected;
+  std::set<std::string> depth_limited_roots;  // normalized UTF-8 paths
 
   std::size_t files_seen = 0;    // every regular file walked
   std::size_t other_files = 0;   // of those, the ones that are not containers
   std::size_t adapted_saved_games = 0;  // saved-game packages presented as marketplace
 };
+
+inline constexpr char kBadSongsReportName[] = "badsongs.txt";
 
 // Counts the work a persistent identity scan did. A hit avoids opening the package;
 // the directory entry still has to be visited so added and removed files are noticed.
@@ -290,7 +302,7 @@ inline std::vector<std::string> SplitPathList(const std::string_view value) {
   return parts;
 }
 
-// Eight hex digits, the way the SDK and docs/guides/dlc.md spell a content type. Used to
+// Eight hex digits, the way the SDK and docs/tech-guides/dlc.md spell a content type. Used to
 // read --dlc_library_content_type.
 inline bool ParseHex32(const std::string_view text, uint32_t* value) {
   if (text.empty() || text.size() > 8) {
@@ -326,7 +338,7 @@ inline constexpr uint32_t kMarketplaceContentType = 0x00000002;
 // mounts every package, and adds none of it to its song list, while the same packages
 // presented as marketplace content list and play. So a saved-game package is presented
 // as marketplace content, and a `forced` non-zero value replaces the answer for the
-// whole library (including for a package that is not saved-game). See docs/guides/dlc.md §2.1.
+// whole library (including for a package that is not saved-game). See docs/tech-guides/dlc.md §2.1.
 constexpr uint32_t LibraryContentType(uint32_t own_content_type, uint32_t forced) {
   if (forced != 0) {
     return forced;
@@ -353,26 +365,109 @@ inline uint32_t DefaultDlcScanThreads() {
   return std::min(hardware, 32u);
 }
 
+// A structured DLC root gets an additional directory-only walk for loose packages.
+// Existing title/content directories still belong to the structured mount.
+inline std::vector<DlcScanDirectory> LibraryWalkRoots(
+    const std::vector<std::filesystem::path>& roots,
+    const std::filesystem::path& structured_root) {
+  std::vector<DlcScanDirectory> pending;
+  if (!structured_root.empty() && std::ranges::none_of(roots, [&](const auto& root) {
+        return LibraryRootKey(root) == LibraryRootKey(structured_root);
+      })) {
+    pending.push_back({structured_root, 0, &structured_root});
+  }
+  for (auto root = roots.rbegin(); root != roots.rend(); ++root) {
+    pending.push_back({*root, 0, &*root});
+  }
+  return pending;
+}
+
+inline bool IsStructuredDlcArea(const std::filesystem::path& path,
+                                const std::filesystem::path& structured_root) {
+  if (structured_root.empty()) return false;
+  const auto relative = path.lexically_relative(structured_root);
+  auto part = relative.begin();
+  return part != relative.end() && IsContentRootName(Utf8FileName(*part)) &&
+         ++part != relative.end() && IsContentRootName(Utf8FileName(*part));
+}
+
+// Loose Xbox packages keep the Rock Band song tree. Check for an ordinary
+// MIDI/MOGG pair and leave PS3 assets to their own adapter. The content mount
+// still validates the actual song metadata before exposing it to the guest.
+inline bool LooksLikeExtractedXboxDlc(const std::filesystem::path& directory) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto songs = directory / "songs";
+  if (!fs::is_directory(fs::symlink_status(songs, ec))) return false;
+  if (!fs::is_regular_file(fs::symlink_status(songs / "songs.dta", ec)) &&
+      !fs::is_regular_file(fs::symlink_status(songs / "songs.dtb", ec))) return false;
+
+  const auto lower_name = [](const fs::path& path) {
+    auto name = Utf8FileName(path);
+    for (auto& c : name) {
+      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    }
+    return name;
+  };
+  const auto ps3_asset = [](std::string_view name) {
+    return name.ends_with(".mid.edat") || name.ends_with(".png_ps3") ||
+           name.ends_with(".milo_ps3");
+  };
+  bool has_song = false;
+  const fs::directory_iterator end;
+  for (fs::directory_iterator song(songs, ec); !ec && song != end; song.increment(ec)) {
+    std::error_code status_error;
+    if (!fs::is_directory(song->symlink_status(status_error))) continue;
+    std::set<std::string> midi_bases;
+    std::set<std::string> audio_bases;
+    std::error_code file_error;
+    for (fs::directory_iterator asset(song->path(), file_error); !file_error && asset != end;
+         asset.increment(file_error)) {
+      const auto name = lower_name(asset->path());
+      const auto status = asset->symlink_status(status_error);
+      if (fs::is_regular_file(status)) {
+        if (ps3_asset(name)) return false;
+        if (name.ends_with(".mid")) midi_bases.insert(name.substr(0, name.size() - 4));
+        if (name.ends_with(".mogg")) audio_bases.insert(name.substr(0, name.size() - 5));
+      } else if (name == "gen" && fs::is_directory(status)) {
+        std::error_code gen_error;
+        for (fs::directory_iterator generated(asset->path(), gen_error);
+             !gen_error && generated != end; generated.increment(gen_error)) {
+          if (ps3_asset(lower_name(generated->path()))) return false;
+        }
+      }
+    }
+    if (file_error) return false;
+    has_song = has_song || std::ranges::any_of(midi_bases, [&](const auto& base) {
+      return audio_bases.contains(base);
+    });
+  }
+  return !ec && has_song;
+}
+
 namespace detail {
 
-// One regular file the walk found, with the size the directory entry already carried.
+inline constexpr uint32_t kExtractedXboxDlcTitle = 0x45410914;
+
+// One extracted directory or regular file, with the size from its directory entry.
 struct LibraryJob {
   std::filesystem::path path;
   std::uintmax_t size = kSizeUnknown;
   std::string cache_key;
   int64_t mtime = 0;
   bool cacheable = false;
+  bool extracted = false;
 };
 
-// What the walk saw, in the order it saw it: either a directory that could not be
-// read, or a file whose identity is to be read. Keeping that order is what lets the
+// What the walk saw, in the order it saw it: a failed read or a package candidate.
+// Keeping that order is what lets the
 // answers computed in parallel be merged back into exactly the result the walk would
 // have produced on its own - item order, name assignment (which is order-dependent)
 // and the rejected list all included.
 struct LibraryWalkEvent {
-  bool is_file = false;
+  bool has_job = false;
   std::size_t job = 0;
-  std::string entry;  // the directory that could not be read, when !is_file
+  std::string entry;  // the path that could not be read, when !has_job
 };
 
 struct LibraryJobOutcome {
@@ -536,9 +631,8 @@ inline bool SaveIdentityCache(const std::filesystem::path& path, const IdentityC
 
 }  // namespace detail
 
-// Walks every root (recursively, following real directories but not directory
-// symlinks, which could loop) and returns one item per mountable container. A missing
-// root is reported; an absent library is otherwise not an error.
+// Walks real directories in each root up to kMaxDlcFolderDepth, skipping directory
+// symlinks, and returns one item per mountable container. A missing root is reported.
 //
 // `force_content_type` overrides LibraryContentType() for every package when it is not
 // zero.
@@ -552,7 +646,8 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
                                               const uint32_t force_content_type,
                                               const uint32_t scan_threads,
                                               const std::filesystem::path& cache_path,
-                                              LibraryScanCacheStats* cache_stats) {
+                                              LibraryScanCacheStats* cache_stats,
+                                              const std::filesystem::path& structured_root) {
   LibraryScanCacheStats stats;
   detail::IdentityCache cached;
   if (!cache_path.empty()) stats.loaded = detail::LoadIdentityCache(cache_path, &cached);
@@ -560,19 +655,37 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
   // The walk first, on this thread: it is directory reads and the sizes the directory
   // entries already carry (measured 2 ms for 1,402 packages), and it is what fixes the
   // order everything below is merged in.
+  LibraryScanResult result;
   std::vector<detail::LibraryJob> jobs;
   std::vector<detail::LibraryWalkEvent> events;
-  std::vector<std::filesystem::path> pending(roots.rbegin(), roots.rend());
+  std::set<std::filesystem::path> extracted_paths;
+  auto pending = LibraryWalkRoots(roots, structured_root);
   while (!pending.empty()) {
-    const std::filesystem::path directory = pending.back();
+    auto [directory, depth, root] = std::move(pending.back());
     pending.pop_back();
+
+    const bool extracted_only = root == &structured_root;
+    const bool structured_area = IsStructuredDlcArea(directory, structured_root);
+    if (extracted_only && structured_area) continue;
+    if (!structured_area && LooksLikeExtractedXboxDlc(directory)) {
+      std::error_code ec;
+      auto resolved = std::filesystem::canonical(directory, ec);
+      if (!ec && extracted_paths.insert(resolved).second) {
+        events.push_back({true, jobs.size(), {}});
+        detail::LibraryJob job;
+        job.path = std::move(resolved);
+        job.extracted = true;
+        jobs.push_back(std::move(job));
+      }
+      continue;
+    }
 
     std::error_code ec;
     std::filesystem::directory_iterator entries(
         directory, std::filesystem::directory_options::none, ec);
     if (ec) {
       detail::LibraryWalkEvent event;
-      event.entry = directory.generic_string();
+      event.entry = LibraryRootKey(directory);
       events.push_back(std::move(event));
       continue;
     }
@@ -581,9 +694,10 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
     while (entries != end) {
       const auto entry = *entries;
       entries.increment(ec);
-      if (ec) { events.push_back({false, 0, directory.generic_string()}); break; }
+      if (ec) { events.push_back({false, 0, LibraryRootKey(directory)}); break; }
+      if (Utf8FileName(entry.path()) == kBadSongsReportName) continue;
       const auto status = entry.status(ec);
-      if (ec) { events.push_back({false, 0, entry.path().generic_string()}); continue; }
+      if (ec) { events.push_back({false, 0, LibraryRootKey(entry.path())}); continue; }
       if (std::filesystem::is_directory(status)) {
         // P5 of the RhythmVerse store plan: a package is staged in
         // `.rbbz-store-staging/` while it is being downloaded, and a partial `CON `
@@ -593,11 +707,15 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
           continue;
         }
         if (!entry.is_symlink(ec)) {
-          pending.push_back(entry.path());
+          if (depth < kMaxDlcFolderDepth) {
+            pending.push_back({entry.path(), depth + 1, root});
+          } else {
+            result.depth_limited_roots.insert(LibraryRootKey(*root));
+          }
         }
         continue;
       }
-      if (!std::filesystem::is_regular_file(status)) {
+      if (extracted_only || !std::filesystem::is_regular_file(status)) {
         continue;
       }
 
@@ -624,7 +742,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       }
 
       detail::LibraryWalkEvent event;
-      event.is_file = true;
+      event.has_job = true;
       event.job = jobs.size();
       events.push_back(std::move(event));
       jobs.push_back(std::move(job));
@@ -638,6 +756,11 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
   const auto read_one = [&](const std::size_t index) {
     detail::LibraryJobOutcome& outcome = outcomes[index];
     const detail::LibraryJob& job = jobs[index];
+    if (job.extracted) {
+      outcome.result = PackageIdentityResult::kRead;
+      outcome.identity = {detail::kExtractedXboxDlcTitle, kMarketplaceContentType};
+      return;
+    }
     if (job.cacheable && stats.loaded) {
       const auto cached_item = reusable.find(job.cache_key);
       if (cached_item != reusable.end() && cached_item->second.size == job.size &&
@@ -684,6 +807,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
   if (!cache_path.empty()) {
     detail::IdentityCache current;
     for (std::size_t i = 0; i < jobs.size(); ++i) {
+      if (jobs[i].extracted) continue;
       if (outcomes[i].reused) ++stats.reused;
       else ++stats.read;
       // A transient open/read error must be retried on the next boot. Successful
@@ -704,15 +828,15 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
   // And the merge, back on this thread and in walk order: the counters, the rejected
   // list and the name a package is filed under are all order-dependent, so replaying
   // the events is what makes the answer the one the sequential scan produced.
-  LibraryScanResult result;
   std::map<uint64_t, std::set<std::string>> used_names;
   for (const detail::LibraryWalkEvent& event : events) {
-    if (!event.is_file) {
+    if (!event.has_job) {
       result.rejected.push_back({event.entry, "cannot be read"});
       continue;
     }
 
-    ++result.files_seen;
+    const auto& job = jobs[event.job];
+    if (!job.extracted) ++result.files_seen;
     detail::LibraryJobOutcome& outcome = outcomes[event.job];
     switch (outcome.result) {
       case PackageIdentityResult::kNotPackage:
@@ -720,7 +844,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
         continue;
       case PackageIdentityResult::kUnreadable:
         result.rejected.push_back(
-            {jobs[event.job].path.generic_string(), std::move(outcome.reason)});
+            {LibraryRootKey(job.path), std::move(outcome.reason)});
         continue;
       case PackageIdentityResult::kRead:
         break;
@@ -732,10 +856,16 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       ++result.adapted_saved_games;
     }
     const uint64_t group = (uint64_t(identity.title_id) << 32) | content_type;
-    std::string name =
-        UniqueLibraryFileName(Utf8FileName(jobs[event.job].path), identity, &used_names[group]);
+    auto source_name = Utf8FileName(job.path);
+    if (job.extracted) {
+      char id[32];
+      std::snprintf(id, sizeof(id), "xdir_%016llx",
+                    static_cast<unsigned long long>(HashFileName(LibraryRootKey(job.path), identity, 0)));
+      source_name = id;
+    }
+    std::string name = UniqueLibraryFileName(source_name, identity, &used_names[group]);
     result.items.push_back(
-        {jobs[event.job].path, std::move(name), identity.title_id, content_type});
+        {job.path, std::move(name), identity.title_id, content_type});
   }
 
   if (cache_stats) *cache_stats = stats;
@@ -746,8 +876,9 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
 // the in-game Refresh Songs route.
 inline LibraryScanResult ScanDlcLibraries(const std::vector<std::filesystem::path>& roots,
                                           const uint32_t force_content_type = 0,
-                                          const uint32_t scan_threads = 0) {
-  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, {}, nullptr);
+                                          const uint32_t scan_threads = 0,
+                                          const std::filesystem::path& structured_root = {}) {
+  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, {}, nullptr, structured_root);
 }
 
 // A boot scan reuses raw header identities for files whose path, size and mtime have
@@ -756,8 +887,9 @@ inline LibraryScanResult ScanDlcLibrariesCached(const std::vector<std::filesyste
                                                 const std::filesystem::path& cache_path,
                                                 const uint32_t force_content_type = 0,
                                                 const uint32_t scan_threads = 0,
-                                                LibraryScanCacheStats* stats = nullptr) {
-  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, cache_path, stats);
+                                                LibraryScanCacheStats* stats = nullptr,
+                                                const std::filesystem::path& structured_root = {}) {
+  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, cache_path, stats, structured_root);
 }
 
 }  // namespace rb_blitz::fs

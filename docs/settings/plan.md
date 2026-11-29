@@ -217,7 +217,7 @@ The six actions in both gameplay tables are First Note, Second Note, Move Lane R
 
 The in-song Help & Options keeps retail's inline list, but its `Controls` row (`pause_controls`) now jumps to the pause-context twin of this menu instead of retail's controller page; see [menu.md](menu.md) Part 1 §3.
 
-Their routing must survive the merge, because these are the two rows users reach most often and because `acceptance_save.ps1` drives **Help & Options → Calibration → Calibrate Manually** and asserts the offset round-trips (`docs/guides/build-and-run.md`).
+Their routing must survive the merge, because these are the two rows users reach most often and because `acceptance_save.ps1` drives **Help & Options → Calibration → Calibrate Manually** and asserts the offset round-trips (`docs/tech-guides/build-and-run.md`).
 
 ### 3.3 Audio / Video
 

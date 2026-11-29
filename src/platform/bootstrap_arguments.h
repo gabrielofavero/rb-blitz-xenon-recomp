@@ -24,7 +24,19 @@ inline rex::CLIArgList NormalizeBootstrapArguments(const rex::CLIArgList& argume
       retained.emplace_back(token);
       continue;
     }
-    if (token.find('=') != token.npos) {
+    const size_t equals = token.find('=');
+    auto option = token.substr(0, equals);
+    option.remove_prefix(option.starts_with("--no-") ? 5 : 2);
+    // Older launchers may still send either value of the retired discovery setting.
+    if (option == "enhancements_extra_song_formats" ||
+        option == "blitz.enhancements.enhancements_extra_song_formats") {
+      if (equals == token.npos && index + 1 < source.size() &&
+          !source[index + 1].starts_with("--")) {
+        ++index;
+      }
+      continue;
+    }
+    if (equals != token.npos) {
       flush_options();
       retained.emplace_back(token);
     }

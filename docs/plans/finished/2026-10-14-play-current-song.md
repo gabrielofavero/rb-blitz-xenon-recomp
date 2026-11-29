@@ -76,7 +76,7 @@ All 2026-10-14, one build tree, one disposable library per arm; the arms and the
 ## Open questions
 
 - **Does the owner see the same fault?** The title's own list faults here (A8, A9) with packages that
-  `docs/guides/dlc.md` §2.1 says "list and play"; either that claim predates a regression, or this
+  `docs/tech-guides/dlc.md` §2.1 says "list and play"; either that claim predates a regression, or this
   library's packages are the difference. Reproducing A8 on the owner's own library is the next
   measurement, and it decides whether D7's guard is a temporary safety net or the shipped behaviour.
 - **Where exactly does the fault come from?** The last lines before it are the guest's own AES-CBC

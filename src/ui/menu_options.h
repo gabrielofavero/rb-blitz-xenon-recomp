@@ -8,7 +8,7 @@
 // or refuses. The shape this module writes is the one the title is known to
 // accept, and it is byte-neutral on purpose: the ark index describes every
 // entry's offset and size, so a lost or gained byte invalidates the whole
-// archive a patched file is read out of. See docs/guides/assets.md "dtb".
+// archive a patched file is read out of. See docs/tech-guides/assets.md "dtb".
 //
 // What the file looks like (the whole grammar this module needs):
 //

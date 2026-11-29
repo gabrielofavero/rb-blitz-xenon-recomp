@@ -9,7 +9,7 @@
 //
 // The fixtures are real files with a real STFS prefix, because the parser reads fixed
 // offsets out of it - a name-only fixture would prove nothing about the offsets that
-// docs/guides/dlc.md and the SDK's StfsHeader fix.
+// docs/tech-guides/dlc.md and the SDK's StfsHeader fix.
 
 #include "check.h"
 
@@ -161,7 +161,7 @@ int main() {
     CHECK_TRUE(reason.find("title id") != std::string::npos);
   }
 
-  BeginCase("a library is walked recursively, whatever the arrangement");
+  BeginCase("a library is walked recursively");
   {
     Scratch s;
     // Flat, exactly like a dumped song folder ...
@@ -186,6 +186,89 @@ int main() {
     CHECK_TRUE(FindItem(scan, kRb3TitleId, kMarketplace, "Adele - Skyfall") != nullptr);
     CHECK_TRUE(FindItem(scan, kRb2TitleId, kMarketplace, "Blink-182 - Dammit") != nullptr);
     CHECK_TRUE(FindItem(scan, kRb1TitleId, kMarketplace, "Deeper") != nullptr);
+  }
+
+  BeginCase("the depth cap includes level 32 and applies to each root");
+  {
+    Scratch s;
+    const fs::path library = s.base / "library";
+    const fs::path cache = s.base / "identities.cache";
+    fs::path boundary = library;
+    for (size_t depth = 0; depth < 32; ++depth) boundary /= "d";
+    const fs::path nested_root = boundary / "a";
+    WritePackage(library / "top", "LIVE", kRb3TitleId, kMarketplace);
+    WritePackage(boundary / "last", "LIVE", kRb3TitleId, kMarketplace);
+    WritePackage(nested_root / "nested", "LIVE", kRb3TitleId, kMarketplace);
+    WritePackage(boundary / "b" / "too-deep", "LIVE", kRb3TitleId, kMarketplace);
+
+    const std::set<std::string> limited{LibraryRootKey(library)};
+    const auto scan = ScanDlcLibraries({library}, 0, 1);
+    CHECK_EQ(scan.files_seen, 2);
+    CHECK_EQ(scan.items.size(), 2);
+    CHECK_TRUE(FindItem(scan, kRb3TitleId, kMarketplace, "last") != nullptr);
+    CHECK_TRUE(scan.depth_limited_roots == limited);
+
+    const auto cold = ScanDlcLibrariesCached({library, nested_root}, cache, 0, 1);
+    CHECK_EQ(cold.items.size(), 3);
+    CHECK_TRUE(FindItem(cold, kRb3TitleId, kMarketplace, "nested") != nullptr);
+    CHECK_TRUE(cold.depth_limited_roots == limited);
+
+    LibraryScanCacheStats stats;
+    const auto warm = ScanDlcLibrariesCached({library, nested_root}, cache, 0, 1, &stats);
+    CHECK_EQ(stats.reused, 3);
+    CHECK_EQ(warm.items.size(), 3);
+    CHECK_TRUE(warm.depth_limited_roots == limited);
+  }
+
+  BeginCase("extracted Xbox songs work in flat libraries and alongside structured content");
+  {
+    Scratch s;
+    const auto root = fs::canonical(s.base) / "mixed";
+    const auto extracted = root / "My songs" / "Extracted Pack";
+    const auto installed = root / "45410914" / "00000002" / "Structured Pack";
+    const auto ps3 = root / "My songs" / "PS3 Pack";
+    const auto incomplete = root / "My songs" / "Incomplete Pack";
+    const auto add_metadata = [](const fs::path& package, const char* name) {
+      WriteFile(package / "songs" / name, "song metadata");
+      WriteFile(package / "songs" / "song" / "song.mogg", "audio");
+    };
+    for (const auto& package : {extracted, installed, ps3, incomplete}) {
+      add_metadata(package, package == installed ? "songs.dtb" : "songs.dta");
+    }
+    WriteFile(extracted / "songs" / "song" / "song.mid", "MThd");
+    WriteFile(installed / "songs" / "song" / "song.mid", "MThd");
+    WriteFile(ps3 / "songs" / "song" / "song.mid", "MThd");
+    WriteFile(ps3 / "songs" / "song" / "gen" / "song_keep.png_ps3", "art");
+    WritePackage(root / "loose-con", "CON ", kRb3TitleId, kSavedGame);
+
+    const auto supplementary = ScanDlcLibraries({}, 0, 1, root);
+    CHECK_EQ(supplementary.items.size(), 1);
+    if (supplementary.items.size() == 1) {
+      const auto& item = supplementary.items.front();
+      CHECK_TRUE(item.host_path == extracted);
+      CHECK_EQ(item.title_id, kRb3TitleId);
+      CHECK_EQ(item.content_type, kMarketplace);
+      CHECK_TRUE(item.file_name.starts_with("xdir_"));
+    }
+    CHECK_EQ(supplementary.files_seen, 0);
+
+    const auto cache = s.base / "identities.cache";
+    const auto flat = ScanDlcLibrariesCached({root, extracted}, cache, 0, 1, nullptr, root);
+    CHECK_EQ(flat.items.size(), 2);
+    CHECK_TRUE(FindItem(flat, kRb3TitleId, kMarketplace, "loose-con") != nullptr);
+    if (supplementary.items.size() == 1) {
+      CHECK_TRUE(FindItem(flat, kRb3TitleId, kMarketplace,
+                          supplementary.items.front().file_name) != nullptr);
+    }
+    CHECK_TRUE(LooksLikeExtractedXboxDlc(installed));
+
+    // A standalone extracted package is a valid root. Removing the pair takes
+    // it out of the next discovery even when the flat STFS cache is current.
+    CHECK_EQ(ScanDlcLibraries({extracted}).items.size(), 1);
+    fs::remove(extracted / "songs" / "song" / "song.mid");
+    const auto missing = ScanDlcLibrariesCached({root}, cache, 0, 1, nullptr, root);
+    CHECK_EQ(missing.items.size(), 1);
+    CHECK_TRUE(FindItem(missing, kRb3TitleId, kMarketplace, "loose-con") != nullptr);
   }
 
   BeginCase("several roots are one library, and a missing root is reported");

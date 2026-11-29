@@ -304,7 +304,7 @@ PS3 page today.
 
 ### 2.3 The scene texture format — measured 2026-10-19, offset corrected 2026-10-26
 
-The prior record in `docs/guides/assets.md` said a UI texture could not yet be swapped because the
+The prior record in `docs/tech-guides/assets.md` said a UI texture could not yet be swapped because the
 pixel buffer's format and offset inside a `.milo` chunk were unpinned. **That is now measured** for
 the two scenes this feature needs. A `.milo` chunk carries a **23-byte texture header**
 followed by **eight zero bytes** before the DXT5 payload:
@@ -353,7 +353,7 @@ remaining pad slots before claiming independent replacement of all eight.
 | Id | Decision |
 | --- | --- |
 | **D1** | **Controller-art hot swap uses a host texture override.** The SDK texture cache has a generic override provider; the project supplies complete canonical BC3 mip data for a matched guest texture, keyed by a measured fingerprint (dimensions + content hash, with the scene-read order as the fallback). P9/P10 may also change authored guest UI and served labels/records to express input icons and action identity; a texture swap alone cannot describe every binding. P1 proved live replacement on D3D12 and Vulkan; the earlier scene-reload fallback is no longer needed. |
-| **D2** | **A scheme is a folder with one manifest and individual PNGs.** The delivered v1 format names legacy button/pad slots and remains supported for user packages and P5. V2 `[[input]]` entries additionally name physical sources and image variants; the keyboard kind is an internal authored resource only. An omitted controller atlas slot retains the same base-game art. The v1 optional whole `icons.png` sheet remains supported. No DXT5, scene, archive surgery or copied retail pixels in tracked art. P11 implements v2; its proposed contract is [`docs/guides/controller-scheme-v2-format.md`](../../guides/controller-scheme-v2-format.md). |
+| **D2** | **A scheme is a folder with one manifest and individual PNGs.** The delivered v1 format names legacy button/pad slots and remains supported for user packages and P5. V2 `[[input]]` entries additionally name physical sources and image variants; the keyboard kind is an internal authored resource only. An omitted controller atlas slot retains the same base-game art. The v1 optional whole `icons.png` sheet remains supported. No DXT5, scene, archive surgery or copied retail pixels in tracked art. P11 implements v2; its proposed contract is [`docs/tech-guides/controller-scheme-v2-format.md`](../../tech-guides/controller-scheme-v2-format.md). |
 | **D3** | **Discovery is a boot scan, not a hot-add.** The game scans `<install>/assets/controller/schemes/` and `<user_data_root>/controller_schemes/` before authoring the menu. Any valid non-system user id shadows the same id in the install root with a log line; `retail`, `keyboard`, `keyboard-mouse` (internal v2 art), and the PS3 import id are reserved. Newly dropped packages are read at the next boot. There is no Rescan row. |
 | **D4** | **Only the controller layout is selectable.** The Layout submenu groups `Xbox 360` and every valid controller scheme under Xbox, PlayStation, Nintendo Switch or Others. Keyboard/mouse icons come from internal authored art with a built-in fallback and are never a discoverable user layout or a list choice. Boot starts in keyboard/mouse hint mode; the first real pad event selects controller hint mode. Device switching never changes the saved controller selection. |
 | **D5** | **PS3 import extracts one asset.** From a `.pkg` (plus the matching `.rap` if needed) or an extracted PS3 game folder, the installer extracts `ui/resource/fonts/gen/buttons.milo_ps3`, decodes its DXT5 sheet, and builds the PS3 scheme. The `ps_*` pad art comes from the user's 360 `controller_config.milo_xbox` via the same decoder. Nothing from the package is copied wholesale; the full ~350 MB ARK is never laid down. |
@@ -373,7 +373,7 @@ remaining pad slots before claiming independent replacement of all eight.
 ### 4.1 Files and restrictions (delivered v1 packages)
 
 This table describes the existing v1 runtime format and the optional P5 import.
-The authored v2 folders use §4.3 and [`controller-scheme-v2-format.md`](../../guides/controller-scheme-v2-format.md).
+The authored v2 folders use §4.3 and [`controller-scheme-v2-format.md`](../../tech-guides/controller-scheme-v2-format.md).
 
 | File | Required | Destination | Source format | Rules |
 | --- | --- | --- | --- | --- |
@@ -495,7 +495,7 @@ pad-only controller package is valid. `kind = "keyboard"` is rejected for v1 pac
 this manifest form, key precedence and absent-versus-invalid behavior executable and tested.
 
 The owner-authored folders use **v2**, whose full proposed contract and source evidence are in
-[`docs/guides/controller-scheme-v2-format.md`](../../guides/controller-scheme-v2-format.md):
+[`docs/tech-guides/controller-scheme-v2-format.md`](../../tech-guides/controller-scheme-v2-format.md):
 
 ```toml
 schema_version = 2
@@ -644,7 +644,7 @@ The extraction, exactly:
 5. **Extract the pad art from the 360 scene** (`ui/controller_config/gen/controller_config.milo_xbox`,
    already installed): decode the four `ps_*` 1024×1024 DXT5 images and write `pads/ps_0..3.png`. The
    `ps_*` family is already in the 360 dump, which the project already measured
-   ([assets.md](../../guides/assets.md)); the PS3 package is not the source of the pad art.
+   ([assets.md](../../tech-guides/assets.md)); the PS3 package is not the source of the pad art.
 6. **Validate** the generated scheme with the same validator the custom-package flow uses, then
    write it.
 
@@ -905,7 +905,7 @@ exports are also in the gitignored `assets/controller/template-360/`.
 - Read the `Glyph` table (the object records around the texture) and emit
   `assets/controller/slots.toml` with every slot id and rectangle; generate the blank
   `assets/controller/template/buttons.png` and `pad.png` guides.
-- Add the measured format record to `docs/guides/assets.md` (a new section, dated 2026-10-19),
+- Add the measured format record to `docs/tech-guides/assets.md` (a new section, dated 2026-10-19),
   mark the old "Can a UI texture be swapped today? **No**" claim as superseded, and name this plan
   as the successor. The former backlog's format item was resolved by P0 and retired.
 - Copy the evidence into `out/button-schemes/format-2026-10-19/` (already done) and cite it.
@@ -922,7 +922,7 @@ exports are also in the gitignored `assets/controller/template-360/`.
   decode and PNG output offline; P0 still has to locate the scene payload and `Glyph` table.
 - **Keep the DXT5 runtime question separate (measured 2026-10-21).** The codec's DXT5 output
   decodes correctly offline, but a newly encoded DXT5 standalone cover drew with wrong colours in
-  the current game path (`docs/guides/assets.md`, "which formats this build actually draws"). That
+  the current game path (`docs/tech-guides/assets.md`, "which formats this build actually draws"). That
   result does not prove the planned RGBA cache override works or fails. Preserve the scheme PNGs'
   straight alpha; do not force the transparent button/pad art to opaque DXT1. P1 must measure the
   actual override upload on both backends.
@@ -1441,14 +1441,14 @@ the owner will test the outstanding live cases independently.
   row count; the hot classification and its evidence.
 - `docs/settings/menu.md`: the Controls page's fourth row and the retail Controller Presets route.
 - `docs/settings/status.md`: the live state and any open items.
-- `docs/guides/assets.md`: the 2026-10-19 format section (P0) and the PS3 button-sheet route.
-- `docs/guides/assets.md`: the old "pin the sheet format" item is resolved by P0; any remaining
+- `docs/tech-guides/assets.md`: the 2026-10-19 format section (P0) and the PS3 button-sheet route.
+- `docs/tech-guides/assets.md`: the old "pin the sheet format" item is resolved by P0; any remaining
   work is named.
 - `docs/reference/known-issues.md`: the PS3 trial/full RAP caveat, unsupported physical controls
   or unmeasured hint routes, connection paths that hide extra SDL buttons, and any backend left
   unproven. Static default-key icons after a
   rebind are a failed R12 acceptance item, not an accepted D12 limitation.
-- `docs/guides/distributable.md` and `scripts/setup/audit_distributable.ps1`: no PS3 art and no game art
+- `docs/tech-guides/distributable.md` and `scripts/setup/audit_distributable.ps1`: no PS3 art and no game art
   in the payload.
 - `patches/README.md`: the texture override patch.
 - `docs/README.md`: maintain the existing plan row; move the plan to `finished/` only when
@@ -1971,7 +1971,7 @@ known actionable hint still shows stale/default bindings.
 **Status (2026-11-05): loader, packer, source sampling and host tests landed;
 physical extra-button capture, binding and on-screen image acceptance are not testable
 with the owner's only controller.** The pre-implementation read was
-[`docs/guides/controller-scheme-v2-format.md`](../../guides/controller-scheme-v2-format.md)
+[`docs/tech-guides/controller-scheme-v2-format.md`](../../tech-guides/controller-scheme-v2-format.md)
 and all nine non-template `scheme.toml` files. The prior runtime accepted v1 only,
 limited packages to 64 files, drew built-in keycaps, and sampled an XInput-shaped pad state
 that could not distinguish extra SDL buttons. Its implemented path supports P9/P10/P6b;
@@ -2127,15 +2127,15 @@ packages, make keyboard art a controller choice, or create a host overlay to dis
 | When | Document | What changes |
 | --- | --- | --- |
 | Plan filed / scope revised | [`docs/README.md`](../../README.md) | maintain the existing plan row, current path and binding-aware scope |
-| P0 | [`docs/guides/assets.md`](../../guides/assets.md) | the 23-byte record, DXT5 offset, unswap, the 6×6 grid, the pad decode; the old "No" is marked superseded |
-| P0 | [`docs/guides/assets.md`](../../guides/assets.md) | the sheet format is measured; this plan is the live replacement successor |
+| P0 | [`docs/tech-guides/assets.md`](../../tech-guides/assets.md) | the 23-byte record, DXT5 offset, unswap, the 6×6 grid, the pad decode; the old "No" is marked superseded |
+| P0 | [`docs/tech-guides/assets.md`](../../tech-guides/assets.md) | the sheet format is measured; this plan is the live replacement successor |
 | P1 | [`patches/README.md`](../../../patches/README.md) | the texture-override patch and why it is generic |
 | P6a exit criterion | `assets/controller/README.md` | a standalone custom-template/package guide, with manifest and individual-slot examples, image formats, proportional resizing, transparent padding, original-art fallback, validation and installation |
 | P3 | [`docs/engine/toggles.md`](../../engine/toggles.md) | R4 is implemented; the gate's default and the page |
 | P3/P9/P10 | [`docs/settings/plan.md`](../../settings/plan.md), [`menu.md`](../../settings/menu.md), [`status.md`](../../settings/status.md) | Controller Layout, full label/preview, image mapping rows, binding-aware hints, hot evidence, live state |
 | P4/P5/P6b/P8/P10 | [`docs/reference/known-issues.md`](../../reference/known-issues.md) | RAP/trial caveat, unsupported inputs/hint routes, any unproven backend; no accepted static-keyboard exception |
-| P5/P6a/P11 | [`docs/guides/distributable.md`](../../guides/distributable.md) | no PS3/game art in the payload; stage only declared v2 files and exclude temporary pad SVGs |
-| P11 | [`docs/guides/controller-scheme-v2-format.md`](../../guides/controller-scheme-v2-format.md), [`README.md`](../../../assets/controller/README.md) | make the proposed v2 source, variant, keyboard and packaging rules executable; retain v1 user-package instructions |
+| P5/P6a/P11 | [`docs/tech-guides/distributable.md`](../../tech-guides/distributable.md) | no PS3/game art in the payload; stage only declared v2 files and exclude temporary pad SVGs |
+| P11 | [`docs/tech-guides/controller-scheme-v2-format.md`](../../tech-guides/controller-scheme-v2-format.md), [`README.md`](../../../assets/controller/README.md) | make the proposed v2 source, variant, keyboard and packaging rules executable; retain v1 user-package instructions |
 | P8/P9/P10 | [`docs/engine/input-flow.md`](../../engine/input-flow.md) | resolver context, ordering and remap-aware hint seams, once measured |
 | P7 | this plan | moved to `finished/` on 2026-11-06 at the owner's direction; P11's hardware limit, P5's outcome and the independent live checks remain explicit |
 

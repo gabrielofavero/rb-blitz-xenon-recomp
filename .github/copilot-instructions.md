@@ -74,8 +74,8 @@ python .github/skills/documentation/scripts/check_docs.py
   assess whether an existing patch should own it, whether it supersedes existing work, and its
   platform/backend/version scope across the supported configurations.
 - **Gates.** The toolchain record (`config/toolchain.toml`) and the game-data fingerprint
-  (`game/default.xex`) are deliberate gates; see `docs/guides/toolchain.md` and
-  `docs/guides/build-and-run.md` before relaxing one.
+  (`game/default.xex`) are deliberate gates; see `docs/tech-guides/toolchain.md` and
+  `docs/tech-guides/build-and-run.md` before relaxing one.
 - **Never commit** build output (`out/`, `installer/out/`), dumped game data
   (`game/`, `assets/game/`), or anything machine-specific.
 - Do not commit, push or deploy without the owner's explicit approval.

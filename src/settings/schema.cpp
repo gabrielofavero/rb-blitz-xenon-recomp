@@ -623,12 +623,12 @@ constexpr StrategyEntry kStrategies[] = {
     // The first row promoted to `hot`, and its evidence is a measurement rather than a guess about
     // reloadability: with the guest running, the host flipped this exact cvar and the discovery
     // rate moved from 16.66 ms per item to 5.68 ms (46.7 s -> 15.96 s for 2,807 items), with the
-    // log recording `vsync false, was true` 7 ms after the flip (docs/guides/dlc.md, "Frame pacing
+    // log recording `vsync false, was true` 7 ms after the flip (docs/tech-guides/dlc.md, "Frame pacing
     // for the discovery"; the mechanism is the GPU plugin's worker re-reading `vsync` every
     // iteration).
     {SettingId::kVsync, ApplicationStrategy::kHot,
      "flipping the `vsync` cvar with the guest running moved the discovery rate from 16.66 ms per "
-     "item to 5.68 ms (46.7 s -> 15.96 s, docs/guides/dlc.md), i.e. a live effect measured in a boot"},
+     "item to 5.68 ms (46.7 s -> 15.96 s, docs/tech-guides/dlc.md), i.e. a live effect measured in a boot"},
     {SettingId::kRenderer, ApplicationStrategy::kRestart, ""},
     // The authored Window Mode row previews through SetDisplayMode on the UI thread. Keep only
     // follows a successful post-switch presentation, then acknowledges the saved running value.

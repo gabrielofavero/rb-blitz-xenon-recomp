@@ -41,7 +41,7 @@
 // only the patch pair. The virtual file system resolves a file by resolving its
 // directory first (VirtualFileSystem::OpenFile), so nothing per file - a device alias
 // or a symbolic link - can merge the two; src/fs/payload_overlay.h is the union device
-// that does, and docs/guides/ultimate-compat.md has the evidence for every step.
+// that does, and docs/tech-guides/ultimate-compat.md has the evidence for every step.
 //
 // The payload's own default.xex is not used: this binary is recompiled from the retail
 // image and reproduces the mod's three edits in it, and the overlay hides that file so

@@ -130,6 +130,56 @@ std::unique_ptr<rb_blitz::fs::PackageView> MakePreparedView(std::string path, co
       std::make_shared<std::vector<rex::filesystem::MountValidationNode>>());
 }
 
+void TestNativeLibraryPublication() {
+  using namespace rb_blitz::shell_music;
+  rb_blitz::test::BeginCase("prepared native packages join and retire without replacing the open source");
+
+  DrainQueuedPool();
+  QueueNativeLibraryPaths({"native-generation-one", "native-generation-one"});
+  Configure(nullptr, {});
+  CHECK_TRUE(g_pending_native_paths.has_value());
+  g_packages = {"boot-package"};
+  g_session.Discover(0, {{"menumusic0", "songs/xbox/xbox", "XboxSong"}});
+  ApplyNativeLibraryPathsLocked();
+  CHECK_EQ(g_native_packages.size(), 1u);
+  CHECK_EQ(g_native_discovery.size(), 1u);
+  const auto original = g_native_packages.at("native-generation-one");
+  CHECK_EQ(original, 1u);
+  CHECK_EQ(g_session.Discover(original, {{"menumusic1", "songs/pc/pc", "NativeSong"}}), 1u);
+  CHECK_TRUE(g_session.AdoptFirst(1));
+  g_stream_song = 1;
+
+  QueueNativeLibraryPaths({"native-generation-two"});
+  ApplyNativeLibraryPathsLocked();
+  CHECK_EQ(g_packages.size(), 1u);
+  CHECK_EQ(g_native_packages.size(), 1u);
+  CHECK_EQ(g_native_discovery.size(), 1u);
+  const auto replacement = g_native_packages.at("native-generation-two");
+  CHECK_EQ(replacement, 2u);
+  CHECK_TRUE(g_session.Usable(0));
+  CHECK_FALSE(g_session.Usable(1));
+  CHECK_TRUE(g_native_paths[0].empty());
+  CHECK_EQ(g_session.SongAt(g_session.Cursor()), g_stream_song);
+  CHECK_TRUE(WarmPackagesLocked().contains(original));
+
+  PreparedPackage stale;
+  stale.index = original;
+  stale.songs = {{"menumusic1", "songs/pc/stale", "Stale"}};
+  CHECK_TRUE(PublishPackage(stale));
+  CHECK_EQ(g_session.Sources().size(), 2u);
+  CHECK_EQ(g_session.Discover(replacement, {{"menumusic2", "songs/pc/pc", "NativeSong"}}), 1u);
+
+  bool selected = true;
+  g_play_selection.Audible(1);
+  CHECK_TRUE(AnswerPlayQuery("rbbz-play/begin", &selected));
+  CHECK_FALSE(selected);
+
+  QueueNativeLibraryPaths({"closing-title"});
+  Configure(nullptr, {});
+  CHECK_FALSE(g_pending_native_paths.has_value());
+  g_stream_song = kNoIndex;
+}
+
 void TestNativeStartReplacesLoadingStream() {
   using namespace rb_blitz::shell_music;
   rb_blitz::test::BeginCase("native Start can replace a deferred opener's loading stream without rejecting its song");
@@ -627,9 +677,11 @@ void TestArtworkRead() {
   const auto path = root / "songs" / "one" / "gen" / "one_keep.png_xbox";
   { std::ofstream file(path, std::ios::binary); file << "owned bytes"; }
   auto artwork_files=REX_INTERFACE(rex::filesystem::IFileSystemFactory)->Create();
-  CHECK_TRUE(artwork_files->Mount({"\\Device\\ArtReadTest",rex::filesystem::ProviderType::kHostDirectory,root}).has_value());
+  const auto mount = MountPath(0);
+  CHECK_TRUE(artwork_files->Mount({mount, rex::filesystem::ProviderType::kHostDirectory, root}).has_value());
+  CHECK_TRUE(artwork_files->Link("menumusic0:", mount).has_value());
   g_file_system=artwork_files.get();
-  MountedPackage device{"\\Device\\ArtReadTest"};
+  MountedPackage device{mount};
   g_closing = false;
   g_navigation_enabled = true;
   g_session = MusicSession{};
@@ -646,6 +698,14 @@ void TestArtworkRead() {
   CHECK_TRUE(std::string(bytes.begin(),bytes.end()) == "owned bytes");
   CHECK_EQ(device.open_file_count(),0u);
   CHECK_EQ(g_cache.Size(),1u);
+  {
+    auto opened = artwork_files->Open("menumusic0:" + key, {});
+    CHECK_TRUE(opened.has_value());
+    CHECK_EQ(device.open_file_count(), 1u);
+    RetireColdLocked();
+    CHECK_EQ(g_cache.Size(), 1u);
+  }
+  CHECK_EQ(device.open_file_count(), 0u);
   CHECK_EQ(ReadArtwork({epoch+1,0,key},&bytes),ArtRead::kMissing);
   CHECK_EQ(ReadArtwork({epoch,1,key},&bytes),ArtRead::kMissing);
   CHECK_EQ(ReadArtwork({epoch,0,"different"},&bytes),ArtRead::kMissing);
@@ -655,6 +715,10 @@ void TestArtworkRead() {
   g_cache = MusicMountCache<MountedPackage>{};
   CHECK_EQ(ReadArtwork(tag,&bytes),ArtRead::kDeferred);
   CHECK_EQ(g_cache.Size(),0u);  // optional art never mounts a ninth device
+  CHECK_TRUE(g_cache.Insert(0, &device));
+  RetireColdLocked();
+  CHECK_EQ(g_cache.Size(), 0u);
+  CHECK_FALSE(artwork_files->Open("menumusic0:" + key, {}).has_value());
   g_closing = true;
   CHECK_EQ(ReadArtwork(tag,&bytes),ArtRead::kMissing);
   std::filesystem::remove(path);
@@ -1068,6 +1132,7 @@ int main(int argc, char** argv) {
     TestBundledMusic(argv[1]);
     return rb_blitz::test::Finish();
   }
+  TestNativeLibraryPublication();
   TestBundledMusic();
   TestEarlyCatalogValidation();
   TestArtworkRead();

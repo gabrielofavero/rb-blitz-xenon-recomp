@@ -860,7 +860,7 @@ Preliminary findings:
   true. It logs replacement success/failure. Cache On alone should not force that label.
 - `[tree]` Host library caching and guest `songcache:` are different layers. The guest can still
   mount packages and load/build song metadata on a host-cache hit. See
-  [DLC guide](../../guides/dlc.md), sections 4.1–4.3.
+  [DLC guide](../../tech-guides/dlc.md), sections 4.1–4.3.
 - `[tree]` `g_content_count` at `dlc.cpp:509` counts only the flat library. In
   [content_progress.cpp](../../../src/hooks/content_progress.cpp):284, `CountItem` estimates
   total work as twice that count. `WatchXmsg` counts matching calls without checking their item
@@ -879,7 +879,7 @@ Preliminary findings:
 ```text
 Investigate and fix the DLC cache/status/progress experience as one loading
 pipeline. Read P6/D6 in docs/plans/finished/2026-10-14-installed-game-fix-prompts.md,
-docs/guides/dlc.md and the cited cache, discovery, locale and progress modules.
+docs/tech-guides/dlc.md and the cited cache, discovery, locale and progress modules.
 
 Start with the installed artifact from P1 and capture effective cache setting and
 source, restart status, resolved DLC/user/cache roots, actual hit/miss reason,
@@ -933,7 +933,7 @@ Cold/Off/refresh use the discovery label. A real aggregate-enumerator model repl
 times-two estimate, excludes terminators/failures/pending calls, handles interleaved enumerators,
 and shows an unnumbered finalization phase. Loading-phase uncapping works independently of Cache
 On and restores the player's V-Sync at the verified usable main menu. Details and boundaries:
-[DLC guide §4.4](../../guides/dlc.md#44-current-loading-pipeline-p6-2026-10-14).
+[DLC guide §4.4](../../tech-guides/dlc.md#44-current-loading-pipeline-p6-2026-10-14).
 
 **Superseded in part (2026-10-15, owner request).** The host overlay described here was retired:
 the same counts are pushed into the **title's own** discovery bar through the engine's own push

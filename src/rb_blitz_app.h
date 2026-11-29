@@ -766,7 +766,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REXLOG_WARN("game data identity: MODIFIED - {} is {} bytes, sha256 {}",
                 entrypoint.string(), size, digest);
     REXLOG_WARN("  expected: {} bytes, sha256 {} (config/game_fingerprints.toml, see"
-                " docs/guides/ultimate-compat.md)",
+                " docs/tech-guides/ultimate-compat.md)",
                 rb_blitz::fingerprint::vanilla::kEntrypointSize,
                 rb_blitz::fingerprint::vanilla::kEntrypointSha256);
     return false;

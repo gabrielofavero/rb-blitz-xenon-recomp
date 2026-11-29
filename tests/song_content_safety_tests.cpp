@@ -2,9 +2,11 @@
 #include "check.h"
 #include "fs/dlc_song_metadata.h"
 
+#include <array>
 #include <chrono>
 #include <fstream>
 #include "sdk_file_test_app.h"
+#include <rex/filesystem/file.h>
 #include <rex/filesystem/file_system_factory.h>
 
 int main(int argc, char** argv) {
@@ -47,6 +49,43 @@ int main(int argc, char** argv) {
     file << "(demo (name \"Stage {dive} #1\") (artist 'Blitz'))";
   }
   CHECK_TRUE(inspect());
+
+  BeginCase("external folder bytes stay read-only through the package file interface");
+  {
+    namespace fs = rex::filesystem;
+    std::error_code ec;
+    auto package = rb_blitz::fs::MountPackage("\\Device\\SongDirectory", root, ec);
+    CHECK_TRUE(package);
+    if (package) {
+      auto& files = package->Files();
+      const auto existing = package->Path("songs\\songs.dta");
+      const auto missing = package->Path("songs\\new.dta");
+      fs::OpenOptions options;
+      options.access = fs::Access::kReadAccess | fs::Access::kWriteAccess;
+      auto opened = files.Open(existing, options);
+      CHECK_TRUE(opened);
+      std::array<uint8_t, 1> byte{};
+      if (opened) {
+        CHECK_TRUE(opened->file->Read(byte, 0));
+        CHECK_EQ(byte[0], static_cast<uint8_t>('('));
+        CHECK_FALSE(opened->file->Write(byte, 0));
+        CHECK_FALSE(opened->file->SetLength(0));
+        opened->file.reset();
+      }
+      options.disposition = fs::Disposition::kCreate;
+      CHECK_FALSE(files.Open(missing, options));
+      options.disposition = fs::Disposition::kOverwrite;
+      CHECK_FALSE(files.Open(existing, options));
+      CHECK_FALSE(files.Rename(existing, missing, false));
+      CHECK_FALSE(files.Remove(existing));
+      auto reopened = files.Open(existing, {});
+      CHECK_TRUE(reopened);
+      if (reopened) {
+        CHECK_TRUE(reopened->file->Read(byte, 0));
+        CHECK_EQ(byte[0], static_cast<uint8_t>('('));
+      }
+    }
+  }
 
   BeginCase("an autorun DTA in any package directory is refused");
   std::filesystem::create_directories(root / "unexpected");

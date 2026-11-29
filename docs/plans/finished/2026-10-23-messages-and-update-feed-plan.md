@@ -904,7 +904,7 @@ hash from that executable. The owner can record verdicts through the script's `R
 ```text
 Read the plan §§6, 10.5, 12–14 and M7's evidence. Implement only M8. Update
 docs/engine/messages.md, docs/engine/diagnostics.md, docs/engine/toggles.md,
-docs/guides/distributable.md, installer/README.md, the plan indexes and known
+docs/tech-guides/distributable.md, installer/README.md, the plan indexes and known
 issues to match measured behavior. Explain the bundled/cache/online source
 order, GitHub Pages publication gate, guest icon limits and the first release's
 Open releases action. Keep the dormant auto updater explicitly future work.
@@ -983,9 +983,9 @@ release build may run independently.
 | `docs/reference/known-issues.md` | Whatever the spikes leave open (e.g. M3-C's text-only state); record that automated installation remains dormant. |
 | `docs/README.md` + `docs/plans/todo/README.md` | The plan row (this file), and the engine/diagnostics rows if a new document appears. |
 | `assets/messages/README.md` | The JSON contract, the icon rules, the GitHub Pages URL, local validation and publication order. |
-| `docs/guides/distributable.md` | `assets/messages/feed.json` and optional local icons become part of the payload (the audit admits them, `make_payload.ps1` copies them). |
+| `docs/tech-guides/distributable.md` | `assets/messages/feed.json` and optional local icons become part of the payload (the audit admits them, `make_payload.ps1` copies them). |
 | `installer/README.md` | Explain that this release's in-game Update Game action opens GitHub Releases; the dormant updater and one-file release model remain as documented. |
-| `docs/guides/build-and-run.md` | Only if the version read introduces a configure gate worth naming. |
+| `docs/tech-guides/build-and-run.md` | Only if the version read introduces a configure gate worth naming. |
 
 Code comments cite this plan as `docs/plans/finished/2026-10-23-messages-and-update-feed-plan.md` §n and
 must be re-pointed by `move_docs.py --map` when the plan moves to `in-progress/`.

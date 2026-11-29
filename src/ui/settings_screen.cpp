@@ -643,7 +643,7 @@ void ApplyDefaultTitle(PanelSpec* panel) {
       {"settings_general_panel", "GAME"},
       {"settings_launch_panel", "STARTUP"},
       {"settings_target_panel", "GAME VERSION"},
-      {"settings_rhythmverse_panel", "RHYTHMVERSE"},
+      {"settings_rhythmverse_panel", "LIBRARY & STORE"},
       {"settings_music_library_store_panel", "LIBRARY DISPLAY"},
       {"settings_rhythmverse_filter_panel", "RHYTHMVERSE FILTERS"},
       {"settings_achievements_panel", "ACHIEVEMENTS & UNLOCKS"},
@@ -1059,7 +1059,8 @@ std::vector<PanelSpec> AllPanels() {
       SubmenuRow("settings_achievements", "settings_achievements_screen", "Achievements & Unlocks", "Unlock content and manage achievement notifications"),
       SubmenuRow("settings_gameplay", "settings_gameplay_screen", "Gameplay", "Set HUD, camera, and scenery effects"),
       SubmenuRow("settings_interface", "settings_interface_screen", "Menus & Prompts", "Customize the main menu and how it behaves"),
-      SubmenuRow("settings_rhythmverse_menu", "settings_rhythmverse_screen", "RhythmVerse", "Browse and install custom songs"),
+      SubmenuRow("settings_rhythmverse_menu", "settings_rhythmverse_screen", "Library & Store",
+                 "Manage song formats and RhythmVerse"),
       SubmenuRow("settings_restore_defaults", "settings_restore_defaults_screen", "Restore Settings", "Quick setting presets for restoring default behaviors")
   }});
 

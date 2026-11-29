@@ -11,7 +11,7 @@
 //   <dlc_root>/<title_id>/<content_type>/<package>
 //
 // with the names spelled the way the SDK spells them when it builds the search path
-// (docs/guides/dlc.md). It also holds the decision src/hooks/dlc.cpp makes about that root -
+// (docs/tech-guides/dlc.md). It also holds the decision src/hooks/dlc.cpp makes about that root -
 // register it, or leave the SDK's own content root as the only source - because that
 // decision is a function of the directory and the scan, not of the runtime. Kept free
 // of any SDK dependency for the same reason src/fs/path_policy.h is - it is host path

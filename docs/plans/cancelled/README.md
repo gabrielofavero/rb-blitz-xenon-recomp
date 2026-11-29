@@ -7,6 +7,6 @@ again. A superseded plan carries a note at the top saying what replaced it.
 
 | Plan | Why it was retired |
 | --- | --- |
-| [2026-10-10-song-cache-plan.md](2026-10-10-song-cache-plan.md) | The persisted host DLC cache showed no meaningful menu-load gain in matched boots. Scan threads and native Refresh Songs remain; see the [DLC guide](../../guides/dlc.md). |
+| [2026-10-10-song-cache-plan.md](2026-10-10-song-cache-plan.md) | The persisted host DLC cache showed no meaningful menu-load gain in matched boots. Scan threads and native Refresh Songs remain; see the [DLC guide](../../tech-guides/dlc.md). |
 
 See [`../README.md`](../README.md) for the status taxonomy.

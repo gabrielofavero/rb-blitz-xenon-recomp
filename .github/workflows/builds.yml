@@ -8,7 +8,7 @@
 # Everything runs on a self-hosted Windows runner, and that is a fact about the
 # project rather than a preference: building the game needs `game/default.xex` and the
 # payload needs the user's own game data, neither of which is in the repository (by
-# design - docs/guides/distributable.md). A hosted runner has no game data, so it
+# design - docs/tech-guides/distributable.md). A hosted runner has no game data, so it
 # cannot build this. Register this checkout's machine as a runner with the labels
 # below, and keep the game data where the build expects it.
 #
@@ -56,7 +56,7 @@ jobs:
           if (-not (Test-Path 'game\default.xex')) {
             throw ("game\default.xex is missing on this runner. The recompiled build is derived " +
                    "from the user's own game data, which is deliberately not in the repository: " +
-                   "docs/guides/build-and-run.md has what the working tree needs.")
+                   "docs/tech-guides/build-and-run.md has what the working tree needs.")
           }
           Write-Host "game data: ok"
 

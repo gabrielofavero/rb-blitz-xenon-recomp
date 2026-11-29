@@ -197,7 +197,7 @@ Initialize-Fixtures (-not $Reuse)
 # ---------------------------------------------------------------- helpers ---
 
 # Every helper that runs another tracked script goes through a child PowerShell: this machine's
-# execution policy is Restricted (docs/guides/build-and-run.md section 0), and `ocr_image.ps1`
+# execution policy is Restricted (docs/tech-guides/build-and-run.md section 0), and `ocr_image.ps1`
 # needs Windows PowerShell 5.1 for its WinRT OCR types.
 #
 # The child's stderr is collected as text, not left as error records: `$ErrorActionPreference =

@@ -78,7 +78,7 @@ Scope: wire the RhythmVerse customs catalogue into screens based on the retail s
 custom songs can be browsed, searched, and downloaded in-game, with instrument filters in the
 in-game settings.
 
-Related reading: [dlc.md](../../guides/dlc.md) (content pipeline),
+Related reading: [dlc.md](../../tech-guides/dlc.md) (content pipeline),
 [song-cache-plan.md](../cancelled/2026-10-10-song-cache-plan.md) (R7, refresh),
 [settings/menu.md](../../settings/menu.md), [settings/architecture.md](../../settings/architecture.md),
 [known-issues.md](../../reference/known-issues.md) (the store is currently offline-only — this
@@ -346,7 +346,7 @@ directory that holds the one shipped preview mogg. Two consequences:
 
 ### 2.9 The download side (what a download must become)
 
-From [dlc.md](../../guides/dlc.md): the host walks the DLC root and mounts STFS containers; the layout
+From [dlc.md](../../tech-guides/dlc.md): the host walks the DLC root and mounts STFS containers; the layout
 rule accepts structured `<title_id>/<content_type>/<package>` **and** a flat library of loose
 containers. RB3 marketplace content lives under `45410914/00000002/…`. The verified probe shows
 one download was a complete `CON ` container whose length equalled the API's `file.size`. Install
@@ -2125,7 +2125,7 @@ are pinned by `store_catalogue_status`'s suite instead.
   direct raw package, visible/encoded/disguised archive, same-site HTML, off-site redirect, unknown
   length, interrupted transfer and refresh during transfer. Downloads must never launch a browser.
 - ctest additions from P0/P5/P6 (all hermetic where possible).
-- Docs: `docs/guides/dlc.md` cross-reference, this plan's phase status updated,
+- Docs: `docs/tech-guides/dlc.md` cross-reference, this plan's phase status updated,
   `docs/reference/known-issues.md` gets the
   scoped statement ("the store's catalogue can be supplied locally by the mod; online services
   remain out of scope").
@@ -2228,7 +2228,7 @@ the one row of the P8 bullet this record does not call done.
 (the per-file policy in the matrix above), and the release preset builds and links `rb_blitz.exe`
 with the one-line change above.
 
-**Docs written with the phase.** [`docs/guides/dlc.md`](../../guides/dlc.md) §2.2 - what the store
+**Docs written with the phase.** [`docs/tech-guides/dlc.md`](../../tech-guides/dlc.md) §2.2 - what the store
 adds to the install rules (layout preservation per root, the generated name (`rv_<32 hex>.con` then,
 `Artist - Song` since 2026-10-23), the
 staging exclusion, "the Downloaded mark reads the packages, not a receipt", and the restart the strip
@@ -2776,7 +2776,7 @@ pressed there is unchanged by this block.
   the A/B locale pair, `store_payload_tests` (A exists only in the installed state, its case runs
   the navigate + sentinel pair, B still closes, idempotency), `scripts/acceptance/acceptance_store.ps1` (the
   Store leg becomes a **same-boot** assertion - download, A, the song list carries the title - with
-  the Install leg kept as the next-boot check), `docs/guides/dlc.md` §2.2 (its "waits for the next
+  the Install leg kept as the next-boot check), `docs/tech-guides/dlc.md` §2.2 (its "waits for the next
   start" bullet becomes conditional on **B**), `docs/reference/known-issues.md` (OQ6's restart
   limit narrows to "until P9-14 is measured", then to whatever the measurement leaves) and
   `docs/engine/diagnostics.md`.
@@ -2840,7 +2840,7 @@ boot that reads the song on Your Songs after A is the measurement the prompt sti
   keeps the next-boot check, which is also the route **B** leaves. The Control leg's sentinel
   assertion follows the log's new wording (`dlc: refresh asked for`).
 - **Docs**: `docs/engine/diagnostics.md` (the popup paragraph, the A case and the harness's steps),
-  `docs/guides/dlc.md` §2.2 (the "waits for the next start" bullet is now the A/B split) and
+  `docs/tech-guides/dlc.md` §2.2 (the "waits for the next start" bullet is now the A/B split) and
   `docs/reference/known-issues.md`'s store row (OQ6's restart limit becomes "the same-session boot is
   the measurement owed").
 - **Owed (the prompt's Done-when)**: the boot. It must read the toast's **A Refresh   B Close**, the
@@ -2861,7 +2861,7 @@ boot that reads the song on Your Songs after A is the measurement the prompt sti
 - **Do**: flip the default in three places that must agree — the schema row
   (`src/settings/schema.cpp:159-163`, `BoolValue(false)` plus the comment above it), the store's
   compiled snapshot (`src/store/store_settings.h:29-33`, `enabled = false`), and the prose that
-  promises "off by default" (`docs/settings/status.md`, `docs/guides/dlc.md`, the index rows).
+  promises "off by default" (`docs/settings/status.md`, `docs/tech-guides/dlc.md`, the index rows).
 - **Move with it**: the acceptance harness. `scripts/acceptance/acceptance_store.ps1` currently starts the
   Enable leg from a fresh profile with the switch **off** (`:6-7`, `-RhythmVerseRow 3` at `:66`,
   the `rhythmverse = false` write at `:152`, the "reads Off before the press" step at `:557`). With
@@ -3388,7 +3388,7 @@ Measurements the design rides on (each dated at its source):
   refusing by name), the two button cases' route into it, the cancel write, `store_payload_tests`
   (the popup opens on the press, the cancel write, the terminal switch), `scripts/acceptance/acceptance_store.ps1`
   (the Store leg's download step OCRs the popup instead of the strip), `docs/engine/diagnostics.md`,
-  `docs/guides/dlc.md` §2.2 and `known-issues.md` where the restart wording moves.
+  `docs/tech-guides/dlc.md` §2.2 and `known-issues.md` where the restart wording moves.
 - **Done when**: one boot presses Download on a real offer — the popup draws over the details page,
   the transfer runs, and B at any point cancels (no package, no receipt, the popup closes); letting
   it finish switches the same panel to its outcome sentence.

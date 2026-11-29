@@ -7,7 +7,7 @@
 //   * `graphics.vsync` and `interface.settings_labels` write a cvar **by name**, because `vsync`
 //     is defined by the SDK GPU settings owner and `settings_help_overlay` by the game's own
 //     overlay module; this project defines no storage symbol for either. Both rows are `hot`
-//     because a boot measured the effect (docs/guides/dlc.md's frame pacing, docs/settings/
+//     because a boot measured the effect (docs/tech-guides/dlc.md's frame pacing, docs/settings/
 //     status.md's Settings Labels).
 //   * The five RhythmVerse **filter** leaves replace the store's in-process settings snapshot,
 //     which its workers read before every request (src/store/store_settings.h). The master is not

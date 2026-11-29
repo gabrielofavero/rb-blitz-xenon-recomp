@@ -1042,6 +1042,7 @@ constexpr CreditRow kThanksRows[] = {
     {"Engine References (RB3)", "band3_recomp by ihatecompvir"},
     {"Customs Store", "RhythmVerse"},
     {"Asset Tooling", "MiloLib"},
+    {"Song Format References", "Onyx Music Game Toolkit"},
     {"Button Layouts (Adapted)", "Nicolae (XELU) Berbece, Paul Paun"},
     {"Controller Layouts (Adapted)", "Nicolae (XELU) Berbece, Paul Paun"},
     {"Nintendo Switch 1/2 Layouts (Adapted)", "zacksly"},

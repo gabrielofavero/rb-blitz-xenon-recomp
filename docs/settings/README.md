@@ -49,7 +49,7 @@ The originals of everything consolidated are in git history before the 2026-10-1
 
 ## Related reading
 
-- [`../guides/dlc.md`](../guides/dlc.md) — the DLC library, its cache, and what a big library costs.
+- [`../guides/dlc.md`](../tech-guides/dlc.md) — the DLC library, its cache, and what a big library costs.
 - [`../engine/toggles.md`](../engine/toggles.md) — the enhancement toggles the settings screen exposes.
 - [`../plans/finished/2026-09-27-launcher-plan.md`](../plans/finished/2026-09-27-launcher-plan.md) — the retired settings application's own plan (its rows are in-game now).
 - [`../plans/finished/2026-10-17-gameplay-input-mapping-plan.md`](../plans/finished/2026-10-17-gameplay-input-mapping-plan.md) — the in-game Controls menu and the application's retirement (§16-§19).

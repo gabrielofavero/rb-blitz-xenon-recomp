@@ -57,9 +57,8 @@ and its shape is pinned by [tests/dlc_layout_tests.cpp](../../tests/dlc_layout_t
   directories, which is what the SDK patch restores (upstream Xenia picks a
   container-backed package for a file and a directory-backed one for a directory) —
   [patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch](../../patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch).
-- An extracted directory works too — one directory per item, the form the SDK's own
-  `InstallContent()` produces. That is what the save containers under
-  `Documents\Rock Band Blitz` look like.
+- The structured layout also accepts extracted directories, one per item. Loose
+  extracted Xbox song packs can also use the discovery route in §2.1.
 - The lookups are exact, and the SDK builds them with `{:08X}`, so the two directory
   levels are **8 upper-case hex digits**. A lower-case spelling, or a 16-digit level
   (the content root's own xuid level, copied in by mistake), is reported at boot and
@@ -81,6 +80,13 @@ the same way:
 --dlc_library="D:\Songs"               # one or more folders, ';'-separated
 ```
 
+An extracted Xbox song pack also works in a flat library or outside the
+title/content folders of a structured DLC root. Keep `songs/songs.dta` or
+`songs/songs.dtb` and the extracted MIDI and MOGG assets together. Blitz detects
+the Xbox song tree, registers the directory as read-only Rock Band 3
+marketplace content, and assigns a guest name from its path. This uses the Xbox
+DLC scanner. Discovery skips directories already served by the structured layout.
+
 The in-game **DLC Location** row (`general.dlc_root`, `docs/settings/plan.md` §3) and the
 installer's DLC-folder field accept the same two shapes as the runtime: the
 `dlc_layout` rule accepts a structured `<title_id>/<content_type>/<package>` folder
@@ -95,10 +101,10 @@ is what the runtime above reads as a library. The rule lives in the game's path 
   [stfs_xbox.h](../../rexglue-sdk/include/rex/filesystem/stfs.h), and
   `src/fs/dlc_library.h` reads the same offsets. The title id is used as it is; the
   content type is adapted, which the paragraphs below are about.
-- The folder is walked **recursively**: nesting is fine, and directory symlinks are
-  not followed (a loop would not terminate). Files that are not containers are
-  counted, not reported; a library is not a layout, and a `badsongs/` folder or a
-  readme in one is not a mistake.
+- The folder is walked recursively up to 32 subfolder levels per configured root.
+  Deeper folders are skipped with a log warning. Directory symlinks are skipped.
+  Files such as a readme count toward the scan totals. A `badsongs/` folder can
+  sit alongside folders that hold packages.
 - The name the guest receives and hands back to open an item must fit
   `XCONTENT_DATA::file_name_raw` — 42 bytes. A file whose own name is longer (most of
   a custom-song library is) keeps a UTF-8-safe prefix plus a short hash of the full
@@ -186,6 +192,68 @@ the P8 record). What that adds to the rules above:
   more than *Downloaded 'Artist - Song'.*; the refresh is what it offers next. *(The shipped payload,
   its tests and the harness's steps landed 2026-10-24; the boot that reads the song on Your Songs
   after A was still owed when this line was written.)*
+
+## 2.3 Native song sources
+
+See the [quick guide to adding songs](../user-guides/dlc-compatibility.md)
+for the supported layouts and where each file goes.
+
+Startup and Refresh Songs scan the configured DLC root and library folders for
+compatible formats. Initial preparation writes a private cache under the app cache
+root. Refresh Songs can retry a rejected source. The retired
+`general.extra_song_formats` profile key and `--enhancements_extra_song_formats`
+launch option are ignored.
+
+| Source | Host preparation accepts |
+| --- | --- |
+| PC folder | `song.ini` with `notes.mid`, `notes.midi`, or a `.chart` with five-fret guitar/bass or four-lane drums. Audio at 44.1 or 48 kHz can use mono or stereo WAV, MP3, FLAC, AIFF with signed big-endian PCM, Ogg Vorbis, or Ogg Opus. |
+| SNG and YARGSONG | Version-1 song packages carrying the same charts, audio and optional artwork. |
+| Extracted PS3 | Rock Band `songs/songs.dta` groups with plaintext MIDI or supported Rock Band EDAT v2 profiles, compatible Vorbis MOGG, and optional DXT1 or DXT5 art. For encrypted custom EDAT, keep the original group directory name. |
+| Direct PS3 PKG | Debug and finalized PS3 packages with Rock Band song groups under `USRDIR/<group>/songs`. Host probes cover Vorbis MOGG versions 10, 11, 12, 13, 14 and 16. Protected MIDI requires a matching local `.rap`. |
+
+Use `song` or `rhythm` for backing audio and `drums`, `bass`, `guitar`,
+`vocals`, `keys`, or `crowd` for aligned stems. Numbered `drums_1` through
+`drums_9` sum into the drum pair, and `vocals_1` through `vocals_9` sum into
+the vocal pair. `rhythm` plays through the backing pair and can coexist with
+`song`. Mono inputs are duplicated, shorter stems are padded, and mixed
+sample rates use a 48 kHz output. A song with backing audio only uses the
+same pair for the authored parts and disables miss muting. Set
+`preview_start_time` and `preview_end_time` in milliseconds to select the
+preview range in the prepared audio. Chart positions are normalized to
+Blitz's 480 ticks per quarter note. Five-fret `.chart` tap and forced markers
+are ignored, while open notes are rejected.
+
+Prepared PS3 records preserve their validated audio channel assignments and
+use Blitz's default venue. The adapter converts DXT5 covers to Xbox DXT1.
+Missing or unsupported PS3 covers use the stock album cover. PS3 MILO
+and lip-sync are not carried over. For
+protected extracted MIDI, place the matching `.rap` in the group directory
+beside `songs/`. Supported retail coverage is limited to the documented asset
+profiles. Application installers and packages without Rock Band song groups
+are skipped.
+
+For a protected PKG, put the matching RAP beside the package. Name it
+`<content-ID>.rap` or give it the same base name as the PKG, such as
+`My Song.pkg` and `My Song.rap`. The importer tries the content ID first and
+tries the same-base-name file next. It then checks content-ID-named files at
+the containing configured DLC root and in its `raps/` subdirectory. Shared
+RAP filenames match case insensitively. A pack with multiple protected
+content IDs can use a separate RAP for each ID.
+
+The host stages complete generations and mounts them read-only. These
+Windows fixtures reached the in-game Results screen.
+
+| Fixture | Title variant |
+| --- | --- |
+| Loose PC MIDI with stereo Vorbis and four authored parts | Retail |
+| Loose PC `.chart` with five-fret guitar/bass and four-lane drums | Retail and Ultimate |
+| Five-fret guitar/bass `.chart` with Vorbis in SNG and YARGSONG | Retail |
+| Loose PC MIDI with mixed-rate stems, signed PCM AIFF and 12-channel prepared audio | Ultimate |
+| Original v11 custom PS3 PKG and original finalized v14 PS3 PKG with matching RAP | Retail |
+| Extracted custom PS3 v11 song and extracted PS3 v16 song with matching RAP | Retail |
+
+See the [extra song formats plan](../plans/finished/2026-10-26-extra-song-formats-plan.md)
+for individual fixtures, host measurements and the remaining validation.
 
 ## 3. Configuration
 

@@ -41,7 +41,7 @@ endif()
 # below the checkout path is embedded in all three payload binaries - measured
 # before adding it: 8 hits in rb_blitz.exe, 122 in rexruntime.dll and 18 in
 # rexgpu-xenos.dll, every one of them this repository's own absolute path
-# (docs/guides/distributable.md). Mapping the source and build trees to relative names
+# (docs/tech-guides/distributable.md). Mapping the source and build trees to relative names
 # keeps the file name useful in a log and drops the developer's disk out of it.
 #
 # It has to be set before the direct SDK add_subdirectory() call:
@@ -119,6 +119,24 @@ if(RBBLITZ_USE_INSTALLED_SDK)
 else()
     add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 endif()
+if(TARGET excrypt)
+    set(RBBLITZ_SONG_CRYPTO excrypt)
+else()
+    enable_language(C)
+    set(_song_crypto_dir "${REXSDK_DIR}/thirdparty/excrypt/src")
+    add_library(rb_blitz_song_crypto STATIC
+        "${_song_crypto_dir}/excrypt_aes.c"
+        "${_song_crypto_dir}/excrypt_md5.c"
+        "${_song_crypto_dir}/excrypt_sha.c"
+        "${_song_crypto_dir}/rijndael.c")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        set_source_files_properties("${_song_crypto_dir}/excrypt_aes.c" PROPERTIES COMPILE_OPTIONS "-maes")
+    endif()
+    target_include_directories(rb_blitz_song_crypto SYSTEM PUBLIC "${_song_crypto_dir}")
+    set_target_properties(rb_blitz_song_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    set(RBBLITZ_SONG_CRYPTO rb_blitz_song_crypto)
+endif()
+include(src/fs/native_song_codecs.cmake)
 rexglue_project(rb_blitz OUTPUT_DIR generated/default)
 if(DEFINED RBBLITZ_REQUESTED_BUILD_TESTING)
     set(BUILD_TESTING "${RBBLITZ_REQUESTED_BUILD_TESTING}" CACHE BOOL "Build host tests" FORCE)
@@ -149,6 +167,15 @@ set(RBBLITZ_SOURCES
     src/hooks/content_progress.cpp
     src/hooks/crypto.cpp
     src/hooks/dlc.cpp
+    src/fs/native_song_audio.cpp
+    src/fs/native_song_audio_decode.cpp
+    src/fs/native_song_archive.cpp
+    src/fs/native_song_chart.cpp
+    src/fs/native_song_edat.cpp
+    src/fs/native_song_folders.cpp
+    src/fs/native_song_pkg.cpp
+    src/fs/native_song_ps3.cpp
+    src/fs/native_song_ps3_mogg.cpp
     src/hooks/dlc_refresh.cpp
     src/loading/load_guard.cpp
     src/loading/load_trace.cpp
@@ -500,7 +527,7 @@ file(RELATIVE_PATH RBBLITZ_DEVELOPMENT_JOURNAL "${CMAKE_CURRENT_BINARY_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/out/shader-coverage/discoveries.jsonl")
 set_source_files_properties(src/graphics/development_coverage.cpp PROPERTIES COMPILE_DEFINITIONS
     "RBBLITZ_DEVELOPMENT_DIRECTORY_HASH=\"${RBBLITZ_DEVELOPMENT_DIRECTORY_HASH}\";RBBLITZ_DEVELOPMENT_JOURNAL=\"${RBBLITZ_DEVELOPMENT_JOURNAL}\"")
-target_link_libraries(rb_blitz PRIVATE xxhash SDL3::SDL3)
+target_link_libraries(rb_blitz PRIVATE xxhash SDL3::SDL3 ${RBBLITZ_SONG_CRYPTO} rb_blitz_native_song_codecs)
 if(WIN32)
     target_link_libraries(rb_blitz PRIVATE winhttp windowscodecs ole32 runtimeobject dbghelp shell32 user32 gdi32)
 elseif(NOT RBBLITZ_IOS)
@@ -616,10 +643,10 @@ message(STATUS "rb_blitz: renderer row will offer ${RBBLITZ_BACKENDS_ARG}")
 # one. Two consumers, one parser: this gate, and the boot identity line in
 # src/rb_blitz_app.h that logs which revision the running build was made for.
 # The gate checks the codegen input only; the 360 MB archive rows are audited on
-# demand with `rb_blitz_fingerprint --all` (docs/guides/build-and-run.md).
+# demand with `rb_blitz_fingerprint --all` (docs/tech-guides/build-and-run.md).
 #
 # A deliberately modified content root (Rock Band Blitz Ultimate, see
-# docs/guides/ultimate-compat.md) is a supported configuration, so it can be allowed:
+# docs/tech-guides/ultimate-compat.md) is a supported configuration, so it can be allowed:
 # codegen still runs on whatever local default.xex is present, but the mismatch is
 # then reported instead of fatal.
 option(RBBLITZ_ALLOW_MODIFIED_GAME_DATA
@@ -687,7 +714,7 @@ add_dependencies(rb_blitz_codegen rb_blitz_fingerprint_gate)
 # SDK and SDK pin this project is built with, and this gate compares the machine
 # against it before codegen - the same shape as the game-data gate above, and for
 # the same reason: the knowledge of "what works here" used to live in this build
-# tree's CMakeCache.txt, which no other machine has. docs/guides/toolchain.md is the prose
+# tree's CMakeCache.txt, which no other machine has. docs/tech-guides/toolchain.md is the prose
 # half; src/util/toolchain_pin.h is the parser and the comparison, covered by
 # tests/toolchain_tests.cpp.
 #
@@ -783,7 +810,7 @@ add_dependencies(rb_blitz_codegen rb_blitz_toolchain_gate)
 
 # Host unit tests. Dependency-free (tests/check.h) because the SDK vendors catch2
 # as an uninitialised submodule, and SDK-free so they run without booting the game
-# - see docs/guides/build-and-run.md. `cmake --build <build dir>; ctest` runs them.
+# - see docs/tech-guides/build-and-run.md. `cmake --build <build dir>; ctest` runs them.
 include(CTest)
 
 # P2's offline local-asset resolver hashes guest bytes with the same SDK XXH3
@@ -1425,6 +1452,32 @@ if(BUILD_TESTING)
     )
     target_include_directories(rb_blitz_dlc_library_tests PRIVATE src)
     add_test(NAME dlc_library COMMAND rb_blitz_dlc_library_tests)
+
+    foreach(component audio chart archive pkg)
+        set(target rb_blitz_native_song_${component}_tests)
+        add_executable(${target}
+            tests/native_song_${component}_tests.cpp
+            src/fs/native_song_${component}.cpp
+        )
+        target_include_directories(${target} PRIVATE src tests)
+        if(component STREQUAL "audio")
+            target_sources(${target} PRIVATE src/fs/native_song_audio_decode.cpp)
+            target_link_libraries(${target} PRIVATE rb_blitz_native_song_codecs)
+        elseif(component STREQUAL "pkg")
+            target_link_libraries(${target} PRIVATE ${RBBLITZ_SONG_CRYPTO})
+        endif()
+        add_test(NAME native_song_${component} COMMAND ${target})
+    endforeach()
+
+    add_executable(rb_blitz_native_song_ps3_assets_tests
+        tests/native_song_ps3_assets_tests.cpp
+        src/fs/native_song_edat.cpp
+        src/fs/native_song_ps3_mogg.cpp
+        src/fs/native_song_audio.cpp
+    )
+    target_include_directories(rb_blitz_native_song_ps3_assets_tests PRIVATE src tests)
+    target_link_libraries(rb_blitz_native_song_ps3_assets_tests PRIVATE ${RBBLITZ_SONG_CRYPTO})
+    add_test(NAME native_song_ps3_assets COMMAND rb_blitz_native_song_ps3_assets_tests)
 
     add_executable(rb_blitz_content_progress_tests tests/content_progress_tests.cpp)
     target_include_directories(rb_blitz_content_progress_tests PRIVATE src)

@@ -102,7 +102,7 @@ if (-not (Test-Path (Join-Path $GameRoot "default.xex"))) { throw "no default.xe
 # ---------------------------------------------------------------- helpers ---
 
 # Every helper that touches a .ps1 file goes through a child PowerShell: this machine's execution
-# policy is Restricted (docs/guides/build-and-run.md §0).
+# policy is Restricted (docs/tech-guides/build-and-run.md §0).
 #
 # The child's stderr is *collected as text*, not left as error records: `$ErrorActionPreference =
 # "Stop"` turns a native command's stderr into a terminating error, and `capture_window.ps1` says

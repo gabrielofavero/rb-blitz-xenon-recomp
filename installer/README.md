@@ -67,9 +67,9 @@ The game data is always the user's own: an Xbox 360 package or a game folder the
 already extracted. The Rock Band Blitz Ultimate mod is a third-party fan project,
 so it is downloaded from its own GitHub release while the installer runs, or
 supplied by the user â€” never mirrored, re-hosted or bundled. The distribution
-rules are in [`../docs/guides/distributable.md`](../docs/guides/distributable.md) â€” what ships, and
+rules are in [`../docs/tech-guides/distributable.md`](../docs/tech-guides/distributable.md) â€” what ships, and
 the audit that refuses a payload with game data, a credential, a symbol table or the
-build machine's path in it â€” and [`../docs/guides/ultimate-compat.md`](../docs/guides/ultimate-compat.md).
+build machine's path in it â€” and [`../docs/tech-guides/ultimate-compat.md`](../docs/tech-guides/ultimate-compat.md).
 
 ## What the user walks through
 
@@ -303,7 +303,7 @@ vulkan`), read from the build tree's `CMakeCache.txt`, and warns when Vulkan is 
 own Windows default for `REXGLUE_USE_VULKAN` is OFF, so a hand-configured tree ships a
 a GPU provider module with one backend and the game's *Renderer* row then
 offers one choice, which has already been mistaken for a bug once. The Windows presets configure it
-ON ([build-and-run.md](../docs/guides/build-and-run.md)), and the game additionally probes the loader
+ON ([build-and-run.md](../docs/tech-guides/build-and-run.md)), and the game additionally probes the loader
 before offering the backend (`src/settings/boot.cpp`).
 
 ### A snapshot has to prove it is still the tree you meant to ship
@@ -358,7 +358,7 @@ search always ran through to its last resort. Measured then: a `-VulkanLoaderDir
 
 An optional community mod. It is *not* needed to play: the runtime reproduces the
 mod's three edits host-side, and an installed payload works by drag-and-drop
-(`docs/guides/ultimate-compat.md`). The installer can reuse an existing mod or
+(`docs/tech-guides/ultimate-compat.md`). The installer can reuse an existing mod or
 obtain it from the following sources without us distributing it:
 
 | `ULTIMATESOURCE` | What happens |
@@ -467,7 +467,7 @@ commands are:
 **The wizard is the helper's only caller.** Controller Settings used to invoke three commands
 (`install-ultimate`, `verify-payload`, `verify-game`) from its own actions; that application
 retired on 2026-10-19 (gameplay-mapping plan Â§19), and the mod is installed by this wizard or by
-copying its files into `<game root>\ultimate` ([ultimate-compat.md](../docs/guides/ultimate-compat.md)).
+copying its files into `<game root>\ultimate` ([ultimate-compat.md](../docs/tech-guides/ultimate-compat.md)).
 
 Two properties matter for reliability:
 

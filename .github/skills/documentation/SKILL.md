@@ -67,7 +67,7 @@ Per-type expectations (sections, tables, ids, evidence tags) are in
 - **No machine-specific values.** No `C:\Users\<name>\...`, no absolute checkout paths, and no
   another machine's folders. Use `<checkout>`, `<home>`, or a neutral example such as `D:\Songs`.
 - **Links resolve, and are relative.** Link to a section by number/name, e.g.
-  "`docs/guides/dlc.md` §4.2".
+  "`docs/tech-guides/dlc.md` §4.2".
 - **Superseding is explicit.** When a document stops being true, either rewrite it (and say what
   changed) or add a one-line banner naming its successor. Never leave a wrong document looking
   current, and never silently delete a measurement — move it to the document that inherits the topic.
@@ -84,7 +84,7 @@ When a code change lands, ask which of these it obliges:
 | advances a plan or package | its status folder, and the live tracker (`docs/settings/status.md` for the settings program) |
 | adds a document, or changes the layout | [`docs/README.md`](../../../docs/README.md) index (a new row, one line, in the right table) |
 | changes the UI, a menu file or a hook point | the owning `docs/engine/*.md` study, not only the code comment |
-| changes build, packaging or the toolchain record | `docs/guides/build-and-run.md`, `docs/guides/toolchain.md`, `docs/guides/distributable.md` |
+| changes build, packaging or the toolchain record | `docs/tech-guides/build-and-run.md`, `docs/tech-guides/toolchain.md`, `docs/tech-guides/distributable.md` |
 
 A code comment that cites a document must cite a path that exists — that is checked (§6).
 

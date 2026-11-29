@@ -112,7 +112,7 @@ if ($Backend) { $exeArgs += "--input_backend=$Backend" }
 # the arm does not depend on how the command line parses a trailing bool.
 if ($SourceTrace) { $env:REX_INPUT_SOURCE_TRACE = 'true' } else { Remove-Item Env:REX_INPUT_SOURCE_TRACE -ErrorAction SilentlyContinue }
 if ($Ultimate) {
-    # The verified payload boot (docs/guides/ultimate-compat.md): mode 2 mounts
+    # The verified payload boot (docs/tech-guides/ultimate-compat.md): mode 2 mounts
     # the content device. ultimate_patches keeps its default (all bits).
     $exeArgs += @('--ultimate_mode=2', "--ultimate_payload_root=$(Join-Path $game 'ultimate')")
 }
