@@ -53,11 +53,17 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <SDL3/SDL.h>
 #include "diag/gameplay_probe.h"
+#include "graphics/shader_coverage.h"
 #include "input/native_menu.h"
+#include "input/touch_controls.h"
+#include "loading/load_trace.h"
+#include "platform/guest_memory.h"
 
 #include "settings/runtime_settings.h"
+#include <rex/diagnostics/compile_trace.h>
 #include <rex/ppc/hook.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/context.h>
@@ -73,6 +79,9 @@ REX_EXTERN(__imp__sub_82442B30);
 REX_EXTERN(__imp__sub_82436A28);
 REX_EXTERN(__imp__sub_8238A0F0);
 REX_EXTERN(__imp__sub_823F9630);
+REX_EXTERN(__imp__sub_823A1C68);
+REX_EXTERN(__imp__sub_823911F8);
+REX_EXTERN(sub_823B59F0);
 REX_EXTERN(sub_82436A28);
 REX_EXTERN(sub_82442B30);
 REX_EXTERN(sub_82442BB8);
@@ -188,6 +197,9 @@ thread_local uint32_t g_last_update_game = 0;
 thread_local uint32_t g_fixture_controller = 0;
 thread_local int32_t g_spam_action = 0;
 thread_local uint32_t g_sources = 0;
+thread_local uint64_t g_shader_run_powerup_charged_attempt = 0;
+thread_local uint64_t g_shader_run_powerup_attempt = 0;
+thread_local bool g_shader_run_powerup_activated = false;
 
 bool BlockNative(uint32_t controller) {
   return rb_blitz::settings::title::probe_gameplay_block_dispatch.Get() &&
@@ -248,6 +260,29 @@ void ReleaseAction(PPCContext& ctx, uint8_t* base, uint32_t controller, int32_t 
   call.r3.u64 = controller;
   call.r4.u64 = static_cast<uint32_t>(action);
   __imp__sub_824367E0(call, base);
+}
+
+bool ShaderRunPowerupEnabled() {
+  if (!rb_blitz::graphics::IsShaderRunActive()) return false;
+  static const bool requested = [] {
+    const char* value = SDL_getenv("RBBLITZ_SHADER_RUN_POWERUP");
+    return value && std::string_view(value) == "1";
+  }();
+  return requested;
+}
+
+void DispatchShaderRunPowerup(PPCContext& ctx, uint8_t* base, uint32_t controller) {
+  if (!ShaderRunPowerupEnabled() || !rb_blitz::input::touch::PowerupReady()) return;
+  const uint64_t attempt = rb_blitz::loading::SongLoadGeneration();
+  if (!attempt || attempt == g_shader_run_powerup_attempt) return;
+
+  g_shader_run_powerup_attempt = attempt;
+  g_shader_run_powerup_activated = false;
+  REXLOG_INFO("shader_run: powerup dispatched attempt={} t_us={}", attempt,
+              rex::diagnostics::compile_trace::Now());
+  // Both edges run on the active controller's guest thread in the same poll.
+  DispatchAction(ctx, base, controller, kUsePowerUp, 0);
+  ReleaseAction(ctx, base, controller, kUsePowerUp);
 }
 
 // The fixed sequence. Track actions are pressed with arg 0 (which arms the
@@ -557,10 +592,65 @@ REX_HOOK_RAW(sub_82436A28) {
 // object the production hook adopted.
 void rb_blitz::diag::gameplay_probe::Frame(PPCContext& ctx, uint8_t* base, uint32_t controller,
                                            int tick) {
+  DispatchShaderRunPowerup(ctx, base, controller);
   if (!rb_blitz::settings::title::probe_gameplay.Get()) {
     return;
   }
   if (tick == 30 && rb_blitz::settings::title::probe_gameplay_challenge.Get()) ChallengeProducers(ctx, base);
   if (rb_blitz::settings::title::probe_gameplay_inject.Get()) TimedInject(ctx, base, controller, tick);
   if (rb_blitz::settings::title::probe_gameplay_sources.Get()) SampleSources(ctx, base);
+}
+
+// The active-power-up lookup returns the native RTTI cast. This caller is the
+// gameplay manager poll that checks the returned object's deployability next.
+REX_HOOK_RAW(sub_823911F8) {
+  constexpr uint32_t kManagerReadinessCaller = 0x82391324;
+  constexpr uint32_t kOverdriveVtable = 0x8206C91C;  // Primary OverdrivePowerup RTTI vtable.
+  constexpr uint32_t kHeapBegin = 0x40000000;
+  constexpr uint32_t kHeapEnd = 0x7F000000;
+  constexpr uint32_t kEnergyFieldEnd = 112;
+  const bool readiness_poll = ctx.lr == kManagerReadinessCaller;
+  __imp__sub_823911F8(ctx, base);
+  if (!readiness_poll || !ShaderRunPowerupEnabled() || !rb_blitz::input::GameScreenActive())
+    return;
+  const uint64_t attempt = rb_blitz::loading::SongLoadGeneration();
+  if (!attempt || attempt == g_shader_run_powerup_charged_attempt ||
+      attempt == g_shader_run_powerup_attempt) return;
+
+  const uint32_t active = ctx.r3.u32;
+  if (active < kHeapBegin || active > kHeapEnd - kEnergyFieldEnd ||
+      !rb_blitz::platform::GuestRangeReadable(rex::memory::GuestPtr(base, active), kEnergyFieldEnd) ||
+      LoadBe32(base, active) != kOverdriveVtable) return;
+
+  g_shader_run_powerup_charged_attempt = attempt;
+  // Use the native setter so the object's energy and its provider agree. The
+  // manager still publishes real readiness and the controller issues the action.
+  PPCContext call = ctx;
+  call.r1.u32 -= 256;
+  call.r3.u64 = active;
+  call.f1.f64 = 1.0;
+  sub_823B59F0(call, base);
+  REXLOG_INFO("shader_run: powerup charged attempt={} effect=overdrive energy=1 t_us={}",
+              attempt, rex::diagnostics::compile_trace::Now());
+}
+
+// The powerup_deployed handler calls this accessor to append the deployed
+// power-up's symbol to the native notification. Other callers only query a type.
+REX_HOOK_RAW(sub_823A1C68) {
+  const bool deployment_event = ctx.lr == 0x8239A030;
+  __imp__sub_823A1C68(ctx, base);
+  if (!deployment_event || !g_shader_run_powerup_attempt || g_shader_run_powerup_activated ||
+      g_shader_run_powerup_attempt != rb_blitz::loading::SongLoadGeneration()) return;
+
+  const uint32_t symbol = LoadBe32(base, ctx.r3.u32);
+  const auto* name = rex::memory::GuestPtr<const char*>(base, symbol);
+  constexpr size_t kMaxNameBytes = 32;
+  std::string_view effect = "unknown";
+  if (rb_blitz::platform::GuestRangeReadable(name, kMaxNameBytes)) {
+    const auto* end = static_cast<const char*>(std::memchr(name, '\0', kMaxNameBytes));
+    if (end && end != name) effect = std::string_view(name, end - name);
+  }
+  g_shader_run_powerup_activated = true;
+  REXLOG_INFO("shader_run: powerup activated attempt={} effect={} t_us={}",
+              g_shader_run_powerup_attempt, effect, rex::diagnostics::compile_trace::Now());
 }

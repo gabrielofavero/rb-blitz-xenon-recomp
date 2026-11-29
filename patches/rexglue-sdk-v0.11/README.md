@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-11-26. **74 SDK patches** apply to exact
+Status: registered production stack, 2026-11-28. **75 SDK patches** apply to exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, and new responsibilities **0089**, **0090**, **0091**, **0092**, **0093**, **0094**, **0095**, **0096**, **0097**, **0098**, **0099**, **0100**, **0101** and **0102**. Sixty original IDs have candidate
+MoltenVK patch, and new responsibilities **0089**, **0090**, **0091**, **0092**, **0093**, **0094**, **0095**, **0096**, **0097**, **0098**, **0099**, **0100**, **0101**, **0102** and **0103**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -45,6 +45,15 @@ MoltenVK), independent of host architecture. Windows AMD64 compilation and
 full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
+
+### Watched Vulkan guest draws (2026-11-28)
+
+[0103-vulkan-watched-ready-draws.patch](0103-vulkan-watched-ready-draws.patch)
+records the first successfully submitted guest draw for each watched portable recipe and trace
+phase. It observes frame and submission numbers and excludes pending or retained fallback
+pipelines. The optional bounded watch is owned here. Compilation timing stays in 0020 and startup
+preparation stays in 0021. The code is shared by Vulkan and MoltenVK hosts. The Windows AMD64 FBO
+pilot is the live coverage target.
 
 ### Range-backed scaled resolves (2026-11-26)
 

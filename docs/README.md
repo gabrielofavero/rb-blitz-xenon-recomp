@@ -128,7 +128,7 @@ See [`engine/README.md`](engine/README.md) for the per-document summary.
 | [`engine/input-flow.md`](engine/input-flow.md) | Native menu mouse and wheel navigation (R6): the retail path, the remap, and the checks. |
 | [`engine/loading-cancel.md`](engine/loading-cancel.md) | Why a song load that never finishes cannot be cancelled yet, and what was measured trying. |
 | [`engine/diagnostics.md`](engine/diagnostics.md) | The two standing instruments: the runtime probe overlay and the UI-state observer. |
-| [`engine/shader-cache.md`](engine/shader-cache.md) | The shader-cache program in six parts: the post-A loading gate and its measurements, local shader resolution, the pipeline recipe catalogue, the cancellable preparation lifecycle, the native pipeline caches, and the guest loading gate with its recovery UI. |
+| [`engine/shader-cache.md`](engine/shader-cache.md) | Shader source resolution, pipeline catalogues, native caches, the post-A preparation gate, and the developer Shader Run workflow. |
 | [`engine/messages.md`](engine/messages.md) | The retail Messages screen: its record, the `InboxProvider`/`InboxMessage` objects and addresses, the empty-state tokens, the bottom-bar inline help, and the row-icon set with converted PNGs. |
 
 ### Settings
@@ -158,6 +158,7 @@ IPA build; the original bundled-assets route remains available.
 
 | Document | Status |
 | --- | --- |
+| [`plans/finished/2026-11-28-shader-run-plan.md`](plans/finished/2026-11-28-shader-run-plan.md) | Windows shader discovery pilot, deterministic Point Doubler, and verified Vulkan startup replay. |
 | [`plans/in-progress/2026-11-27-mobile-adaptive-render-scale-plan.md`](plans/in-progress/2026-11-27-mobile-adaptive-render-scale-plan.md) | iOS Render Scale modes, Manual confirmation, frame capture and device rollout gates. |
 | [`plans/todo/2026-11-26-apple-performance-plan.md`](plans/todo/2026-11-26-apple-performance-plan.md) | Planning only: sustained 60 FPS at real 1080p on iOS/macOS; ranked optimization map, existing fixes, phased implementation and physical-device performance gates. |
 | [`plans/in-progress/2026-11-17-rexglue-v0.11-migration-plan.md`](plans/finished/2026-11-17-rexglue-v0.11-migration-plan.md) | In progress: production adopts ReXGlue v0.11.0 at `a3e1d826` with 65 patches and promoted title integration. Production rebuild is pending; native platform/package and formal performance gates remain open. Limited Windows comparisons establish no universal gain or regression. |

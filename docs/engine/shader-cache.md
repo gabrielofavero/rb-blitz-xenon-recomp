@@ -2406,6 +2406,41 @@ Vulkan. Preserve logs and note visual/audio/input problems. Recovery tests
 should damage only disposable cache fixtures. Report misses as coverage
 discoveries, never label a missing effect as a successful smooth-frame fix.
 
+## Part 10 — Developer Shader Run
+
+Build the Windows development target with `cmake --build --preset win-amd64-release`, then start a
+named run. The default route uses Ultimate on D3D12 RTV. It exercises the native menu, a bundled
+song, pause, and results, and uses the game's Overdrive readiness and activation signals to deploy
+Point Doubler once during the song. `--no-powerup` omits that action. Use `--profile` and
+`--user-data` to copy a particular launcher profile and title save into the run.
+The pilot uses Windows OCR for English menu labels and the selected song name.
+The runner writes disposable state under `out/shader-run/runs/`, drives the identified instance
+through a diagnostic pad, and records guest-state checkpoints with screenshots. Use `--route
+retail` for the retail control and `--warm-from` for a completed run with the same inputs and
+binaries. Windows working-set sampling uses `psutil` when available.
+
+```powershell
+python scripts/shaders/shader_run.py rtv-baseline --route pilot
+python scripts/shaders/shader_run.py rtv-warm --route pilot --sample-seconds 8 --warm-from rtv-baseline
+python scripts/shaders/shader_run.py fbo-venue --renderer vulkan/fbo --route venue --song-row 2 --song-name 'ONE WEEK' --sample-seconds 30
+python scripts/shaders/shader_run_candidate.py --store out/shader-run/runs/rtv-baseline/after-cache --manifest out/shader-run/runs/rtv-baseline/input-catalogue.json --game-root game --effective-overlay-root game/ultimate --report-out out/shader-run/discovery.json --candidate-out out/shader-run/candidate.json
+python scripts/shaders/shader_run.py compare rtv-baseline rtv-candidate
+```
+
+Check `run.json` and the checkpoint log before using a snapshot. A partial run can help diagnose
+a route. For promotion, review which portable keys were observed on the intended path and which
+locators resolved from local content. Candidate replay requires a build containing that catalogue.
+The comparison reports demand and preparation keys, time to menu, and sampled host working set.
+To verify selected portable Vulkan hashes on a replay, pass `--watch-key HASH` once per recipe.
+The development trace records the first ready guest draw it submits for each watched key and
+phase, with the frame and submission number. The comparison checks that preparation finished
+before that draw and reports which observed demand compiles moved to preparation. Screenshots
+show the checkpoint and the visible effect.
+
+Use the gameplay capture to identify the scenery observed during a venue sample. The
+[Shader Run plan](../plans/finished/2026-11-28-shader-run-plan.md) records the delivered pilot and
+the decision criteria for extending it.
+
 ## Sources
 
 The per-delivery records this document merges, in part order:

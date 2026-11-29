@@ -14,9 +14,9 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **74 registered production SDK patches** for exact release commit
+contains the **75 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the retained nested MoltenVK patch and new 0089/0090/0091/0092/0093/0094/0095/0096/0097/0098/0099/0100/0101/0102**:
+SDK patch IDs, the retained nested MoltenVK patch and new 0089/0090/0091/0092/0093/0094/0095/0096/0097/0098/0099/0100/0101/0102/0103**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
@@ -33,6 +33,13 @@ Vulkan and MoltenVK. Strict replay covers all 74 production patches.
 The macOS and iOS arm64 Vulkan release builds and focused macOS prompt tests
 pass. In-game device testing, Windows, Linux and other architectures remain
 unverified for this change.
+
+The [0103 watched Vulkan draw patch](rexglue-sdk-v0.11/0103-vulkan-watched-ready-draws.patch)
+adds developer replay evidence for selected portable recipe hashes. It records a ready guest draw
+only after successful queue submission. The watch is opt-in and bounded, separate from 0020's
+compilation timings and 0021's preparation lifecycle. It is shared by Vulkan and MoltenVK on all
+supported architectures. Live testing is scoped to Windows AMD64 Vulkan FBO. Linux, macOS, iOS,
+other architectures and Vulkan FSI have no live draw-trace validation. D3D12 has no watch path.
 
 The separate [0102 range-backed resolve patch](rexglue-sdk-v0.11/0102-vulkan-range-backed-scaled-resolves.patch)
 owns compact scaled-address mapping on non-sparse MoltenVK. It allocates accessed

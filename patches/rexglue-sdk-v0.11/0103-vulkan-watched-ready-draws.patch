@@ -1,0 +1,194 @@
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 1b7baa5..e2a71b4 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <bit>
++#include <charconv>
+ #include <cstdint>
+ #include <cstring>
+ #include <iterator>
+@@ -29,6 +30,7 @@
+ #include <glslang/build_info.h>
+ #include <rex/assert.h>
+ #include <rex/platform/perf.h>
++#include <rex/platform/process.h>
+ #include <rex/bit.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
+@@ -567,6 +569,90 @@ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeTextures[2
+     {VK_DESCRIPTOR_TYPE_SAMPLER, kLinkedTypeDescriptorPoolSetCount},
+ };
+ 
++struct VulkanCommandProcessor::ShaderDrawTrace {
++  using Phase = rex::diagnostics::compile_trace::Phase;
++  static_assert(static_cast<u32>(Phase::kCount) <= 32);
++
++  struct WatchedRecipe {
++    u64 key;
++    u32 observed_phases = 0;
++  };
++  struct PendingDraw {
++    u64 key;
++    u64 frame;
++    u64 time_us;
++    Phase phase;
++  };
++
++  static std::unique_ptr<ShaderDrawTrace> Create() {
++    const auto value = rex::platform::GetEnvironmentValue("REX_SHADER_DRAW_TRACE_KEYS");
++    if (!value || value->empty()) return nullptr;
++
++    constexpr size_t kMaxRecipes = 128;
++    constexpr size_t kHexDigits = 16;
++    std::vector<WatchedRecipe> watched;
++    std::string_view remaining(*value);
++    while (true) {
++      const size_t comma = remaining.find(',');
++      const std::string_view token = remaining.substr(0, comma);
++      u64 key = 0;
++      const char* const end = token.data() + token.size();
++      const auto parsed = std::from_chars(token.data(), end, key, 16);
++      if (watched.size() == kMaxRecipes || token.size() != kHexDigits ||
++          parsed.ec != std::errc{} || parsed.ptr != end) {
++        REXGPU_WARN("shader_run_draw: invalid REX_SHADER_DRAW_TRACE_KEYS");
++        return nullptr;
++      }
++      watched.push_back({key});
++      if (comma == std::string_view::npos) break;
++      remaining.remove_prefix(comma + 1);
++    }
++
++    std::sort(watched.begin(), watched.end(),
++              [](const WatchedRecipe& left, const WatchedRecipe& right) {
++                return left.key < right.key;
++              });
++    const auto duplicate = std::adjacent_find(
++        watched.begin(), watched.end(), [](const WatchedRecipe& left, const WatchedRecipe& right) {
++          return left.key == right.key;
++        });
++    if (duplicate != watched.end()) {
++      REXGPU_WARN("shader_run_draw: duplicate REX_SHADER_DRAW_TRACE_KEYS entry");
++      return nullptr;
++    }
++    REXGPU_INFO("shader_run_draw: watching {} Vulkan recipes", watched.size());
++    auto trace = std::make_unique<ShaderDrawTrace>();
++    trace->watched_ = std::move(watched);
++    return trace;
++  }
++
++  void Record(u64 key, u64 frame) {
++    const auto recipe = std::lower_bound(
++        watched_.begin(), watched_.end(), key,
++        [](const WatchedRecipe& entry, u64 value) { return entry.key < value; });
++    if (recipe == watched_.end() || recipe->key != key) return;
++
++    const Phase phase = rex::diagnostics::compile_trace::CurrentPhase();
++    const u32 mask = u32(1) << static_cast<u32>(phase);
++    if (recipe->observed_phases & mask) return;
++
++    recipe->observed_phases |= mask;
++    pending_.push_back({key, frame, rex::diagnostics::compile_trace::Now(), phase});
++  }
++
++  void Publish(u64 submission) {
++    for (const PendingDraw& draw : pending_) {
++      REXGPU_INFO("shader_run_draw: key={:016x} phase={} frame={} submission={} t_us={}",
++                  draw.key, static_cast<u32>(draw.phase), draw.frame, submission, draw.time_us);
++    }
++    pending_.clear();
++  }
++
++ private:
++  std::vector<WatchedRecipe> watched_;
++  std::vector<PendingDraw> pending_;
++};
++
+ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphics_system,
+                                                const TitleInfo& info, IPhysicalMemory& memory,
+                                                IPhysicalWriteWatch& watch,
+@@ -1882,6 +1968,7 @@ bool VulkanCommandProcessor::SetupContext() {
+   // Not to expose uninitialized memory.
+   std::memset(&system_constants_, 0, sizeof(system_constants_));
+ 
++  shader_draw_trace_ = ShaderDrawTrace::Create();
+   return true;
+ }
+ 
+@@ -4067,6 +4154,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+                                               0, 0, 0);
+   }
+ 
++  if (shader_draw_trace_ && !pipeline_is_placeholder) {
++    u64 key;
++    if (pipeline_cache_->GetReadyDrawPipelineDescriptionHash(pipeline_handle, pipeline, key)) {
++      shader_draw_trace_->Record(key, GetCurrentFrame());
++    }
++  }
++
+   if (!memexport_ranges_.empty()) {
+     for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+       shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
+@@ -5326,6 +5420,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+       return false;
+     }
+     u64 submission_current = GetCurrentSubmission();
++    if (shader_draw_trace_) shader_draw_trace_->Publish(submission_current);
+     current_submission_wait_stage_masks_.clear();
+     for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
+       submissions_in_flight_semaphores_.emplace_back(submission_current, semaphore);
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+index 1abb779..1912e1a 100644
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -565,6 +565,8 @@ class VulkanCommandProcessor : public CommandProcessor {
+   std::vector<CommandBuffer> command_buffers_writable_;
+   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
+   DeferredCommandBuffer deferred_command_buffer_;
++  struct ShaderDrawTrace;
++  std::unique_ptr<ShaderDrawTrace> shader_draw_trace_;
+ 
+   std::vector<VkSparseMemoryBind> sparse_memory_binds_;
+   std::vector<SparseBufferBind> sparse_buffer_binds_;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+index 841de5f..d760533 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1460,6 +1460,22 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+   }
+ }
+ 
++bool VulkanPipelineCache::GetReadyDrawPipelineDescriptionHash(const void* handle,
++                                                             VkPipeline bound_pipeline,
++                                                             u64& key_out) const {
++  if (bound_pipeline == VK_NULL_HANDLE || !last_pipeline_ || &last_pipeline_->second != handle) {
++    return false;
++  }
++  const Pipeline& pipeline = last_pipeline_->second;
++  if (pipeline.pipeline.load(std::memory_order_acquire) != bound_pipeline ||
++      pipeline.is_placeholder.load(std::memory_order_acquire) ||
++      pipeline.real_pipeline_failed.load(std::memory_order_acquire)) {
++    return false;
++  }
++  key_out = last_pipeline_->first.GetHash();
++  return true;
++}
++
+ bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
+                                                   VulkanShader::VulkanTranslation& translation) {
+   VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+index 866b578..9532385 100644
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -111,6 +111,8 @@ class VulkanPipelineCache {
+   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
+                                     const IPipelineLayoutProvider*& pipeline_layout_out,
+                                     bool* is_placeholder_out = nullptr) const;
++  bool GetReadyDrawPipelineDescriptionHash(const void* handle, VkPipeline bound_pipeline,
++                                           u64& key_out) const;
+ 
+  private:
+   void OpenNativeCache(const std::filesystem::path& root, u32 title_id, bool interlock);

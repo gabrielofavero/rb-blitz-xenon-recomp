@@ -1054,6 +1054,9 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shader_coverage_tools_tests.py"
                 --hash-helper $<TARGET_FILE:rb_blitz_shader_microcode_hash>
                 --collector $<TARGET_FILE:rb_blitz_shader_coverage_tests>)
+    add_test(NAME shader_run_candidate
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shader_run_candidate_tests.py"
+                --hash-helper $<TARGET_FILE:rb_blitz_shader_microcode_hash>)
     add_executable(rb_blitz_loading_record_inspect tools/loading_record_inspect.cpp
         src/ui/dtb_author.cpp src/ui/menu_options.cpp)
     target_include_directories(rb_blitz_loading_record_inspect PRIVATE src)

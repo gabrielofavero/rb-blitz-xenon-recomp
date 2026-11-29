@@ -16,7 +16,7 @@ build configuration use these directories:
 | `ios/` | Build either a private bundled-assets IPA or a separate first-launch importer IPA. |
 | `macos/` | Direct native build, validated asset staging, and local launch. |
 | `setup/` | Checkout repair, SDK patch application, and distributable audit. |
-| `shaders/` | Shader discovery, catalogue, cache, and coverage tools. |
+| `shaders/` | Shader discovery, catalogue, cache, coverage, and the [Windows Shader Run workflow](../docs/engine/shader-cache.md#part-10--developer-shader-run). |
 | `xex/` | XEX header inspection and image decryption tools. |
 
 For example, regenerate the Steam Deck pad diagrams with

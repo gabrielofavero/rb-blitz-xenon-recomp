@@ -234,7 +234,7 @@ def collect(args):
     report_file(run / "game.log", run / "report.json")
 
 
-def report_file(log, output):
+def report_file(log, output, *, include_events=False):
     events, counters, phases = [], {}, []
     damaged = []
     for number, line in enumerate(log.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
@@ -283,8 +283,11 @@ def report_file(log, output):
                          "file reads include file-lock and completion work; GPU idle includes yielding and preparation",
                          "nested work and work on other threads are not additive or proof of blocking",
                          "untimed operations and remaining stalls are unresolved"]}
+    if include_events:
+        result["events"] = events
     output.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(output)
+    return result
 
 
 def inspect(args):
