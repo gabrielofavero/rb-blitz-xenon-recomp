@@ -1,5 +1,14 @@
 # In-game settings — status, evidence and remaining work
 
+## Landscape song management (2026-11-29)
+
+Music Library & Store now has six entries under Game → Menus & Prompts.
+Hidden Songs in Search and Auto-hide Failed Songs default On. Confirming
+Unhide All Songs clears both manual hides and hides recorded during recovery.
+Reset restores the preferences while the hide file retains its entries.
+See the [song management plan](../plans/finished/2026-10-26-in-game-song-management-plan.md)
+for release build and acceptance evidence.
+
 ## Retail offline powerups (2026-11-28)
 
 [tree] General → Achievements & Unlocks offers **Unlock Powerups** on supported
@@ -234,7 +243,7 @@ No game/UI navigation was performed for this delivery.
   splash frame; saved revisions and guest acknowledgments matched both directions. On 2026-11-09,
   a disposable D3D12 run also showed and hid Download Content, hid and restored Play Current Song,
   and showed and hid Refresh Songs on menu return. All eight Messages/Recommendations/RhythmVerse
-  header masks were captured across two Store Access boot states. Initially hidden Download Content
+  header masks were captured across two RhythmVerse Access boot states. Initially hidden Download Content
   now has its locale label ready for live reveal. Play Current Song and Download Content have
   menu-return strategies; after C3 Timer and Personal Best are next-song (10 immediate,
   2 menu-return, 2 next-song, 34 restart). The broader Main

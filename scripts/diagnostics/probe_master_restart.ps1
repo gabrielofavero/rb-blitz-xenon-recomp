@@ -1,8 +1,8 @@
-# Verify restart-scoped Store Access and immediate instrument filters in two boots.
-# The linked-settings confirmation commits Store Access together with its menu
+# Verify restart-scoped RhythmVerse Access and immediate instrument filters in two boots.
+# The linked-settings confirmation commits RhythmVerse Access together with its menu
 # shortcut visibility. The shortcut hides immediately; the store capability is
 # deferred until restart. Ignore and Continue leaves the session running without
-# applying that capability live. The next boot must start with Store Access
+# applying that capability live. The next boot must start with RhythmVerse Access
 # disabled, no shortcut, and no catalogue/index/download/search work.
 param(
     [string]$BuildDir = 'out/build/win-amd64-release',
@@ -395,7 +395,7 @@ function Invoke-SessionLeg {
     }
     if (-not (Open-RhythmVerse 'rhythmverse-page')) { return }
     $before = Wait-ForScreen 'rhythmverse-before.png' 'RHYTHMVERSE' $ScreenTimeoutSec 'RhythmVerse page'
-    Assert-Label $before @('STORE ACCESS', 'ENABLED') 'session: the master reads On before anything is touched'
+    Assert-Label $before @('RHYTHMVERSE ACCESS', 'ENABLED') 'session: the master reads On before anything is touched'
 
     if (-not (ClickRow $FilterRow 'filter') -or
         -not (Wait-ForScreenName 'settings_rhythmverse_filter_screen' 15 'filter page')) {
@@ -436,7 +436,7 @@ function Invoke-SessionLeg {
         return
     }
     $after = Get-ScreenText 'rhythmverse-after.png'
-    Assert-Label $after @('STORE ACCESS', 'DISABLED') 'session: the master flipped Off on the page'
+    Assert-Label $after @('RHYTHMVERSE ACCESS', 'DISABLED') 'session: the master flipped Off on the page'
 
     Drive @('key:b', 'wait:2', 'key:b', 'wait:2', 'key:b', 'wait:2')
     $prompt = Wait-ForScreenName 'settings_restart_screen' 25 'restart prompt'
@@ -452,7 +452,7 @@ function Invoke-SessionLeg {
     Drive @('key:a', 'wait:3')
     $closed = Wait-ForScreenName 'splash_screen' 25 'close'
     Add-Step 'session: Ignore and Continue finishes the leave' $closed (Get-Screen)
-    Add-Step 'session: linked shortcut visibility hides the menu row immediately' (-not (Test-Label (Get-ScreenText 'menu-after-close.png') @('RHYTHMVERSE'))) 'Store Access remains restart-scoped'
+    Add-Step 'session: linked shortcut visibility hides the menu row immediately' (-not (Test-Label (Get-ScreenText 'menu-after-close.png') @('RHYTHMVERSE'))) 'RhythmVerse Access remains restart-scoped'
 
     # --- the host-side record ------------------------------------------------------------
     Refresh-LogText
@@ -494,7 +494,7 @@ function Invoke-NextBootLeg {
             Wait-ForScreenName 'settings_general_screen' 15 'general' | Out-Null
             if (Open-RhythmVerse 'rhythmverse-next-boot') {
                 $page = Wait-ForScreen 'rhythmverse-off.png' 'RHYTHMVERSE' $ScreenTimeoutSec 'RhythmVerse page'
-                Assert-Label $page @('STORE ACCESS', 'DISABLED') 'next boot: the master reads the committed Off'
+                Assert-Label $page @('RHYTHMVERSE ACCESS', 'DISABLED') 'next boot: the master reads the committed Off'
             }
         }
     } finally {

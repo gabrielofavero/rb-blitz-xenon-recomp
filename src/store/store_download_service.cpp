@@ -11,12 +11,22 @@
 #include <deque>
 #include <fstream>
 #include <map>
-#include <set>
 #include <mutex>
 #include <cstdio>
 #include <thread>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include "fs/dlc_layout.h"
 #include "store/store_settings.h"
 
 namespace rb_blitz::store {
@@ -28,15 +38,16 @@ constexpr std::size_t kMaxQueuedJobs = 8;
 
 struct State {
   std::mutex mutex;
+  std::mutex worker_mutex;
   DownloadConfig config;
   bool configured = false;
   std::map<std::string, OfferRecord> offers;
   std::map<std::string, JobStatus> jobs;
   std::map<std::string, std::filesystem::path> installed;
   std::deque<std::string> queue;
-  std::set<std::string> deletions;
-  std::set<std::pair<std::string, std::string>> removed_songs;
-  bool warning_dismissed = false;
+  std::map<std::string, PackageDeleteRequest> deletions;
+  std::uint64_t next_deletion = 0;
+  std::uint64_t pending_deletion_refresh = 0;
   std::string active;
   bool active_deleting = false;
   std::atomic<bool> cancel{false};
@@ -82,6 +93,7 @@ void SetFailed(const std::string& token, const DownloadError error, const std::s
     status.state = JobState::kFailed;
     status.error = error;
     status.bucket = 0;
+    status.detail = detail;
   }
   LogLine("store_download: job " + token + " failed (" + std::string(DownloadErrorToken(error)) +
               "): " + detail,
@@ -174,11 +186,16 @@ void RunJob(const std::string& token) {
     if (outcome.error == DownloadError::kNone) {
       std::filesystem::path final_path;
       std::string commit_error;
-      if (!CommitStagedInstall(*install, &final_path, &commit_error)) {
+      std::unique_lock<std::mutex> io_lock;
+      if (config.library_io) io_lock = std::unique_lock(*config.library_io);
+      const bool committed = CommitStagedInstall(*install, &final_path, &commit_error);
+      if (io_lock.owns_lock()) io_lock.unlock();
+      if (!committed) {
         DiscardStagedFile(*install);
         SetFailed(token, DownloadError::kStorage, commit_error);
         return;
       }
+      if (config.record_install) config.record_install(final_path);
       {
         const std::lock_guard<std::mutex> lock(S().mutex);
         JobStatus& status = S().jobs[token];
@@ -187,7 +204,6 @@ void RunJob(const std::string& token) {
         status.received = outcome.bytes;
         if (status.total == 0) status.total = outcome.bytes;
         S().installed[token] = final_path;
-        S().removed_songs.erase({FoldForMatch(offer.artist), FoldForMatch(offer.song)});
       }
       // The quoted name is the job's own title ("Artist - Title", the same string the details
       // page's popup draws). It is what makes a boot log say *which* song was installed, and it is
@@ -254,66 +270,126 @@ void RunJob(const std::string& token) {
   }
 }
 
-void RunDelete(const std::string& token) {
+bool IsReparsePoint(const std::filesystem::path& path, std::error_code& ec) {
+  const auto status = std::filesystem::symlink_status(path, ec);
+  if (ec || std::filesystem::is_symlink(status)) return true;
+#ifdef _WIN32
+  const auto attributes = GetFileAttributesW(path.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    ec = {static_cast<int>(GetLastError()), std::system_category()};
+    return true;
+  }
+  return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+  return false;
+#endif
+}
+
+bool ContainedBy(const std::filesystem::path& path, const std::filesystem::path& root) {
+  if (root.empty()) return false;
+  const auto relative = path.lexically_relative(root);
+  return !relative.empty() && *relative.begin() != "..";
+}
+
+bool IsCandidatePath(const std::filesystem::path& path, const DownloadConfig& config) {
+  if (!path.is_absolute() || path == path.root_path() || path != path.lexically_normal() ||
+      path.filename().empty()) return false;
+  if (std::ranges::any_of(path, [](const auto& part) {
+        return rb_blitz::fs::IsStoreStagingEntryName(rb_blitz::fs::LibraryRootKey(part));
+      })) return false;
+  if (std::ranges::any_of(config.deletion_roots, [&](const auto& root) {
+        return ContainedBy(root.lexically_normal(), path);
+      })) return false;
+  if (!std::ranges::any_of(config.deletion_roots, [&](const auto& root) {
+        return ContainedBy(path, root.lexically_normal());
+      })) return false;
+  return std::ranges::none_of(config.protected_roots, [&](const auto& root) {
+    if (root.empty()) return false;
+    const auto normal = root.lexically_normal();
+    return ContainedBy(path, normal) || ContainedBy(normal, path);
+  });
+}
+
+std::optional<std::filesystem::file_status> VerifiedDeletionPath(
+    const std::filesystem::path& path, const DownloadConfig& config,
+    const fs::DlcFolderSnapshot* original_snapshot) {
+  namespace fs = std::filesystem;
+  if (!IsCandidatePath(path, config)) return std::nullopt;
+  std::error_code ec;
+  for (auto part = path; part != part.root_path(); part = part.parent_path()) {
+    if (IsReparsePoint(part, ec)) return std::nullopt;
+  }
+  const auto resolved = fs::canonical(path, ec);
+  if (ec) return std::nullopt;
+  bool within_root = false;
+  for (const auto& root : config.deletion_roots) {
+    if (root.empty()) continue;
+    const auto boundary = fs::canonical(root, ec);
+    if (ec) continue;
+    if (ContainedBy(boundary, resolved)) return std::nullopt;
+    within_root |= ContainedBy(resolved, boundary);
+  }
+  if (!within_root) return std::nullopt;
+  for (const auto& root : config.protected_roots) {
+    if (root.empty()) continue;
+    const auto boundary = fs::weakly_canonical(root, ec);
+    if (!ec && (ContainedBy(resolved, boundary) || ContainedBy(boundary, resolved)))
+      return std::nullopt;
+  }
+  const auto status = fs::symlink_status(path, ec);
+  if (ec) return std::nullopt;
+  if (fs::is_regular_file(status)) {
+    if (original_snapshot || !rb_blitz::fs::LooksLikeContentPackage(path)) return std::nullopt;
+  } else if (fs::is_directory(status)) {
+    if (original_snapshot) {
+      const auto current = SnapshotOriginalSongFolder(path);
+      if (!current || *current != *original_snapshot) return std::nullopt;
+    } else {
+      if (!fs::is_directory(path / "songs", ec) || ec) return std::nullopt;
+      const fs::recursive_directory_iterator end;
+      for (fs::recursive_directory_iterator it(path, ec); !ec && it != end; it.increment(ec)) {
+        if (IsReparsePoint(it->path(), ec)) return std::nullopt;
+      }
+      if (ec) return std::nullopt;
+    }
+  } else {
+    return std::nullopt;
+  }
+  return status;
+}
+
+void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
   DownloadConfig config;
-  OfferRecord offer;
   {
     const std::lock_guard<std::mutex> lock(S().mutex);
     config = S().config;
-    offer = S().offers.at(token);
   }
-  auto paths = config.packages ? config.packages(offer.artist, offer.song)
-                              : std::vector<std::filesystem::path>{};
-  const auto installed = InstalledPath(token);
-  if (!installed.empty()) paths.push_back(installed);
-  std::sort(paths.begin(), paths.end());
-  paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
-  if (paths.empty()) {
-    SetFailed(token, DownloadError::kStorage, "No matching installed package was found");
+  std::unique_lock<std::mutex> io_lock;
+  if (config.library_io) io_lock = std::unique_lock(*config.library_io);
+  const auto& path = request.original_folder.empty() ? request.path : request.original_folder;
+  const auto status = VerifiedDeletionPath(path, config, request.original_snapshot.get());
+  if (!status || !config.verify_package || !config.verify_package(request)) {
+    SetFailed(token, DownloadError::kStorage, "The selected DLC package changed or could not be verified");
     return;
   }
-  for (const auto& path : paths) {
-    // Only indexed package roots reach here. Never follow a link or recursively remove a
-    // library root: extracted packages must have their own songs metadata below the root.
-    std::error_code ec;
-    const auto resolved = std::filesystem::weakly_canonical(path, ec);
-    if (ec) {
-      SetFailed(token, DownloadError::kStorage, "The package path could not be resolved");
+  if (config.prepare_delete) {
+    auto reason = config.prepare_delete(request.path);
+    if (!reason.empty()) {
+      SetFailed(token, DownloadError::kBusy, reason);
       return;
     }
-    const auto status = std::filesystem::symlink_status(path, ec);
-    if (ec || !path.is_absolute() || resolved == resolved.root_path() ||
-        std::filesystem::is_symlink(status)) {
-      SetFailed(token, DownloadError::kStorage, "The package path could not be verified");
-      return;
-    }
-    if (std::filesystem::is_directory(status)) {
-      const auto songs = resolved / "songs";
-      if (!std::filesystem::is_directory(songs, ec) || ec ||
-          std::filesystem::is_symlink(std::filesystem::symlink_status(songs, ec))) {
-        SetFailed(token, DownloadError::kStorage, "The extracted package has no songs directory");
-        return;
-      }
-      std::filesystem::remove_all(resolved, ec);
-      if (ec) {
-        // A recursive removal may have removed some files before encountering a locked one.
-        const std::lock_guard<std::mutex> lock(S().mutex);
-        S().removed_songs.emplace(FoldForMatch(offer.artist), FoldForMatch(offer.song));
-        S().warning_dismissed = false;
-      }
-    } else {
-      std::filesystem::remove(resolved, ec);
-    }
-    if (ec) {
-      SetFailed(token, DownloadError::kStorage, ec.message());
-      return;
-    }
-    if (config.forget_package) config.forget_package(path);
+  }
+  std::error_code ec;
+  const bool directory = std::filesystem::is_directory(*status);
+  const auto removed = directory ? std::filesystem::remove_all(path, ec)
+                                 : std::uintmax_t(std::filesystem::remove(path, ec));
+  // The package may already have disappeared, and remove_all cannot report
+  // how many members were removed on failure. Both require fresh discovery.
+  const bool changed = !ec || directory;
+  if (changed) {
     {
       const std::lock_guard<std::mutex> lock(S().mutex);
-      S().removed_songs.emplace(FoldForMatch(offer.artist), FoldForMatch(offer.song));
-      S().warning_dismissed = false;
-      // Alternate charts may have separate tokens pointing at the same package.
+      S().pending_deletion_refresh = S().next_deletion;
       for (auto it = S().installed.begin(); it != S().installed.end();) {
         if (it->second == path) {
           S().jobs.erase(it->first);
@@ -321,8 +397,18 @@ void RunDelete(const std::string& token) {
         } else ++it;
       }
     }
-    LogLine("store_download: deleted '" + offer.title + "' package " + path.string());
+    if (config.forget_package) config.forget_package(request.path);
   }
+  if (config.finish_delete) config.finish_delete(request.path, changed);
+  if (ec || removed == 0) {
+    const char* reason = !ec ? "The package was already missing."
+        : changed ? "Some package files may have been removed."
+                  : "The package could not be removed. Check that it is writable and try again.";
+    SetFailed(token, DownloadError::kStorage, reason);
+    if (ec) LogLine("store_download: package removal error: " + ec.message(), true);
+    return;
+  }
+  LogLine("store_download: deleted package " + path.string());
   {
     const std::lock_guard<std::mutex> lock(S().mutex);
     S().jobs[token] = JobStatus{JobState::kDeleted};
@@ -332,7 +418,7 @@ void RunDelete(const std::string& token) {
 void WorkerLoop() {
   for (;;) {
     std::string token;
-    bool deleting;
+    std::optional<PackageDeleteRequest> deletion;
     {
       const std::lock_guard<std::mutex> lock(S().mutex);
       if (S().stopping || S().queue.empty()) {
@@ -342,8 +428,9 @@ void WorkerLoop() {
       token = S().queue.front();
       S().queue.pop_front();
       S().active = token;
-      deleting = S().deletions.erase(token) != 0;
-      S().active_deleting = deleting;
+      auto queued_deletion = S().deletions.extract(token);
+      if (queued_deletion) deletion = std::move(queued_deletion.mapped());
+      S().active_deleting = deletion.has_value();
       S().cancel.store(false);
       JobStatus& status = S().jobs[token];
       status.state = JobState::kDownloading;
@@ -351,13 +438,15 @@ void WorkerLoop() {
       status.bucket = 0;
       status.received = 0;
       status.total = 0;
+      status.detail.clear();
     }
-    if (deleting) RunDelete(token);
+    if (deletion) RunDelete(token, *deletion);
     else RunJob(token);
     {
       const std::lock_guard<std::mutex> lock(S().mutex);
       if (S().active == token) {
         S().active.clear();
+        S().active_deleting = false;
       }
     }
   }
@@ -365,27 +454,26 @@ void WorkerLoop() {
 
 // Starts the worker when there is none. Called with no lock held.
 void EnsureWorker() {
-  bool spawn = false;
+  {
+    const std::lock_guard lock(S().mutex);
+    if (S().worker_running) return;
+  }
+  const std::lock_guard worker_lock(S().worker_mutex);
   {
     const std::lock_guard<std::mutex> lock(S().mutex);
-    if (!S().configured || S().worker_running) {
+    if (!S().configured || S().worker_running || S().stopping || S().queue.empty()) {
       return;
     }
     S().worker_running = true;
-    spawn = true;
   }
-  if (spawn) {
-    if (S().worker.joinable()) {
-      S().worker.join();
-    }
-    S().worker = std::thread(WorkerLoop);
-  }
+  if (S().worker.joinable()) S().worker.join();
+  S().worker = std::thread(WorkerLoop);
 }
 
 bool Enqueue(const std::string& token, const bool download_again) {
   {
     const std::lock_guard<std::mutex> lock(S().mutex);
-    if (!S().configured || S().offers.find(token) == S().offers.end()) {
+    if (!S().configured || S().stopping || S().offers.find(token) == S().offers.end()) {
       return false;
     }
     JobStatus& status = S().jobs[token];
@@ -500,6 +588,84 @@ std::optional<JobStatus> QueryJob(const std::string_view token) {
   return found->second;
 }
 
+std::optional<OfferRecord> FindRegisteredOffer(std::string_view token) {
+  const std::lock_guard lock(S().mutex);
+  const auto found = S().offers.find(std::string(token));
+  if (found == S().offers.end()) return std::nullopt;
+  return found->second;
+}
+
+std::optional<std::string> QueuePackageDelete(PackageDeleteRequest request) {
+  if (request.path.empty() || request.identity.empty() || request.members.empty() ||
+      request.original_folder.empty() == bool(request.original_snapshot) ||
+      std::ranges::any_of(request.members, [](const auto& member) { return member.empty(); }))
+    return std::nullopt;
+  std::string token;
+  {
+    const std::lock_guard lock(S().mutex);
+    if (!S().configured || S().stopping || !S().config.verify_package ||
+        S().pending_deletion_refresh || S().active_deleting || !S().deletions.empty() ||
+        S().queue.size() + (S().active.empty() ? 0 : 1) >= kMaxQueuedJobs)
+      return std::nullopt;
+    if (S().next_deletion) S().jobs.erase("package-delete-" + std::to_string(S().next_deletion));
+    token = "package-delete-" + std::to_string(++S().next_deletion);
+    S().jobs[token] = JobStatus{JobState::kQueued};
+    S().deletions.emplace(token, std::move(request));
+    S().queue.push_back(token);
+  }
+  EnsureWorker();
+  return token;
+}
+
+std::uint64_t PendingDeletionRefresh() {
+  const std::lock_guard lock(S().mutex);
+  return S().pending_deletion_refresh;
+}
+
+bool CompleteDeletionRefresh(std::uint64_t revision) {
+  const std::lock_guard lock(S().mutex);
+  if (!revision || S().pending_deletion_refresh != revision ||
+      S().active_deleting || !S().deletions.empty()) return false;
+  S().pending_deletion_refresh = 0;
+  return true;
+}
+
+bool PackageDeletionInProgress() {
+  const std::lock_guard lock(S().mutex);
+  return S().active_deleting || !S().deletions.empty();
+}
+
+std::optional<fs::DlcFolderSnapshot> SnapshotOriginalSongFolder(const std::filesystem::path& path) {
+  namespace host = std::filesystem;
+  std::error_code ec;
+  if (IsReparsePoint(path, ec) || !host::is_directory(path, ec) || ec) return {};
+  fs::DlcFolderSnapshot result;
+  const host::recursive_directory_iterator end;
+  for (host::recursive_directory_iterator it(path, ec); !ec && it != end; it.increment(ec)) {
+    if (IsReparsePoint(it->path(), ec) || result.size() >= 65536) return {};
+    const auto status = it->symlink_status(ec);
+    if (ec || (!host::is_regular_file(status) && !host::is_directory(status))) return {};
+    const auto time = it->last_write_time(ec);
+    if (ec) return {};
+    const auto size = host::is_regular_file(status) ? it->file_size(ec) : 0;
+    if (ec) return {};
+    result.push_back({it->path().lexically_relative(path), time, size, status.type()});
+  }
+  if (ec || result.empty()) return {};
+  std::ranges::sort(result, {}, &fs::DlcFolderEntry::name);
+  return result;
+}
+
+bool CanDeletePackagePath(const std::filesystem::path& path) {
+  const std::lock_guard lock(S().mutex);
+  return S().configured && S().config.verify_package && IsCandidatePath(path, S().config);
+}
+
+bool LibraryLaunchBlocked() {
+  const std::lock_guard lock(S().mutex);
+  return S().pending_deletion_refresh || S().active_deleting || !S().deletions.empty();
+}
+
 std::filesystem::path InstalledPath(const std::string_view token) {
   const std::lock_guard<std::mutex> lock(S().mutex);
   const auto found = S().installed.find(std::string(token));
@@ -513,8 +679,11 @@ bool AnswerDownloadQuery(const std::string_view path, bool* answer) {
     return false;
   }
   if (path == "rbbz-store/library/refresh-needed") {
-    const std::lock_guard<std::mutex> lock(S().mutex);
-    *answer = !S().removed_songs.empty() && !S().warning_dismissed;
+    *answer = PendingDeletionRefresh() != 0;
+    return true;
+  }
+  if (path == "rbbz-store/library/play-blocked") {
+    *answer = LibraryLaunchBlocked();
     return true;
   }
   if (path == "rbbz-store/library/ready") {
@@ -577,8 +746,6 @@ bool HandleDownloadWrite(const std::string_view path) {
     return false;
   }
   if (path == "rbbz-store/library/dismiss-warning") {
-    const std::lock_guard<std::mutex> lock(S().mutex);
-    S().warning_dismissed = true;
     return true;
   }
   if (path == "rbbz-store/library/refresh") {
@@ -586,7 +753,6 @@ bool HandleDownloadWrite(const std::string_view path) {
     { const std::lock_guard<std::mutex> lock(S().mutex); refresh = S().config.refresh; }
     if (refresh) {
       refresh();  // scan the host library on the refresh worker
-      ClearStoreRefreshWarning();
     }
     return true;
   }
@@ -598,36 +764,13 @@ bool HandleDownloadWrite(const std::string_view path) {
   }
   switch (command->kind) {
     case JobCommandKind::kDelete: {
-      {
-        const std::lock_guard<std::mutex> lock(S().mutex);
-        if (!S().configured || !Settings()->enabled || !S().offers.contains(command->token)) {
-          S().jobs[command->token] = JobStatus{JobState::kFailed, 0,
-              Settings()->enabled ? DownloadError::kUnknownOffer : DownloadError::kDisabled};
-          return true;
-        }
-        if (S().worker_running || !S().queue.empty()) {
-          if (std::find(S().queue.begin(), S().queue.end(), command->token) != S().queue.end()) {
-            S().deletions.insert(command->token);  // replace a queued transfer with the deletion
-            return true;
-          }
-          if (S().active == command->token && !S().active_deleting &&
-              !S().deletions.contains(command->token)) {
-            // An install has published its result but is still finishing its receipt/rescan.
-            // Keep this delete behind it rather than leaving the popup waiting on Installed.
-            S().deletions.insert(command->token);
-            S().queue.push_back(command->token);
-          }
-          if (S().active != command->token &&
-              std::find(S().queue.begin(), S().queue.end(), command->token) == S().queue.end())
-            S().jobs[command->token] = JobStatus{JobState::kFailed, 0, DownloadError::kBusy};
-          return true;
-        }
-        S().jobs[command->token] = JobStatus{JobState::kQueued};
-        S().deletions.insert(command->token);
-        S().queue.push_back(command->token);
+      if (FindRegisteredOffer(command->token)) {
+        SetFailed(command->token, DownloadError::kStorage,
+                  "Use landscape Manage to choose an exact DLC package");
+      } else {
+        LogLine("store_download: refusing an offer-only deletion", true);
       }
-      EnsureWorker();
-      break;
+      return true;
     }
     case JobCommandKind::kStart:
       if (!Enqueue(command->token, false)) {
@@ -656,9 +799,8 @@ bool HandleDownloadWrite(const std::string_view path) {
         } else {
           const auto queued =
               std::find(S().queue.begin(), S().queue.end(), command->token);
-          if (queued != S().queue.end()) {
+          if (queued != S().queue.end() && !S().deletions.contains(command->token)) {
             S().queue.erase(queued);
-            S().deletions.erase(command->token);
             JobStatus& status = S().jobs[command->token];
             status.state = JobState::kCancelled;
             status.error = DownloadError::kCancelled;
@@ -682,6 +824,7 @@ bool HandleDownloadWrite(const std::string_view path) {
 // --- Lifecycle ------------------------------------------------------------------------------------
 
 void StopDownloads() {
+  const std::lock_guard worker_lock(S().worker_mutex);
   {
     const std::lock_guard<std::mutex> lock(S().mutex);
     S().stopping = true;
@@ -697,6 +840,7 @@ void StopDownloads() {
     S().stopping = false;
     S().worker_running = false;
     S().active.clear();
+    S().active_deleting = false;
   }
 }
 
@@ -712,9 +856,6 @@ void WaitForDownloadsIdle() {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  if (S().worker.joinable()) {
-    S().worker.join();
-  }
 }
 
 void ResetDownloadsForTesting() {
@@ -724,16 +865,10 @@ void ResetDownloadsForTesting() {
   S().jobs.clear();
   S().installed.clear();
   S().deletions.clear();
-  S().removed_songs.clear();
-  S().warning_dismissed = false;
+  S().next_deletion = 0;
+  S().pending_deletion_refresh = 0;
   S().configured = false;
   S().config = DownloadConfig{};
-}
-
-void ClearStoreRefreshWarning() {
-  const std::lock_guard<std::mutex> lock(S().mutex);
-  S().removed_songs.clear();
-  S().warning_dismissed = false;
 }
 
 // --- Receipts -------------------------------------------------------------------------------------

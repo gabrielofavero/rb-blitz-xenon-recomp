@@ -919,145 +919,199 @@ void TestStagingExclusion() {
   CHECK_TRUE(before == after);
 }
 
-void TestDeleteAndDownloadFlow() {
-  BeginCase("manual installs match by artist and title, delete, and can be downloaded again");
+void TestExactDeleteFlow() {
+  BeginCase("offline deletion removes exactly one confirmed package among duplicate offers");
   Scratch scratch;
-  PublishEnabled(true);
+  PublishEnabled(false);
   ResetDownloadsForTesting();
-  const fs::path original = scratch.base / "manual-song.con";
-  const fs::path unrelated = scratch.base / "unrelated.con";
-  WriteFile(original, StfsBody());
-  WriteFile(unrelated, "keep me");
-  FakeServer server;
+  const fs::path target = scratch.base / "manual-song.con";
+  const fs::path duplicate = scratch.base / "alternate-chart.con";
+  WriteFile(target, StfsBody());
+  WriteFile(duplicate, StfsBody());
   DownloadConfig config;
-  config.layout.destination_root = scratch.base / "downloads";
-  config.transfer = server.Fn();
-  config.packages = [&](std::string_view artist, std::string_view song) {
-    if (FoldForMatch(artist) == "artist" && FoldForMatch(song) == "song" && fs::exists(original))
-      return std::vector<fs::path>{original};
-    return std::vector<fs::path>{};
+  config.deletion_roots = {scratch.base};
+  config.packages = [&](std::string_view, std::string_view) {
+    return fs::exists(target) ? std::vector<fs::path>{target, duplicate}
+                              : std::vector<fs::path>{duplicate};
+  };
+  config.verify_package = [&](const PackageDeleteRequest& request) {
+    return request.path == target && request.identity == "target" &&
+           request.members == std::vector<std::string>{"song"};
   };
   bool forgotten = false;
-  config.forget_package = [&](const fs::path& path) { forgotten = path == original; };
-  config.library_ready = [] { return true; };
+  config.forget_package = [&](const fs::path& path) { forgotten = path == target; };
   ConfigureDownloads(config);
-  const OfferRecord offer{"manual-match", "https://rhythmverse.co/download_file/manual",
-                           std::nullopt, "Artist - Song", "ARTIST", "Song"};
-  const auto token = RegisterOffer(offer).value_or("");
+  CHECK_TRUE(CanDeletePackagePath(target));
+  const auto offer = RegisterOffer({"duplicate", "https://rhythmverse.co/download_file/duplicate",
+                                    {}, "Artist - Song", "Artist", "Song"});
   bool answer = false;
-  CHECK_TRUE(AnswerDownloadQuery("rbbz-store/owned/" + token, &answer));
-  CHECK_TRUE(answer);
-  // A title without the same artist never owns this package.
-  auto other = offer;
-  other.file_id = "other";
-  other.artist = "Someone Else";
-  const auto other_token = RegisterOffer(other).value_or("");
-  AnswerDownloadQuery("rbbz-store/owned/" + other_token, &answer);
-  CHECK_FALSE(answer);
-  HandleDownloadWrite("rbbz-store/download/delete/" + token);
+  CHECK_TRUE(offer && FindRegisteredOffer(*offer)->song == "Song");
+  HandleDownloadWrite("rbbz-store/download/delete/" + offer.value_or(""));
+  CHECK_TRUE(fs::exists(target));
+  const auto token = QueuePackageDelete({target, "target", {"song"}});
+  CHECK_TRUE(token.has_value());
   WaitForDownloadsIdle();
   CHECK_TRUE(forgotten);
-  CHECK_FALSE(fs::exists(original));
-  CHECK_STR_EQ(ReadFile(unrelated), "keep me");
-  CHECK_TRUE(QueryJob(token)->state == JobState::kDeleted);
-  AnswerDownloadQuery("rbbz-store/owned/" + token, &answer);
-  CHECK_FALSE(answer);
-  AnswerDownloadQuery("rbbz-store/library/refresh-needed", &answer);
+  CHECK_FALSE(fs::exists(target));
+  CHECK_TRUE(fs::exists(duplicate));
+  CHECK_TRUE(token && QueryJob(*token)->state == JobState::kDeleted);
+  CHECK_TRUE(AnswerDownloadQuery("rbbz-store/owned/" + offer.value_or(""), &answer));
+  CHECK_TRUE(answer);
+  CHECK_TRUE(AnswerDownloadQuery("rbbz-store/library/play-blocked", &answer));
   CHECK_TRUE(answer);
   HandleDownloadWrite("rbbz-store/library/dismiss-warning");
-  AnswerDownloadQuery("rbbz-store/library/refresh-needed", &answer);
-  CHECK_FALSE(answer);
-  ScriptedResponse response;
-  response.body = StfsBody();
-  server.Add(offer.url, response);
-  HandleDownloadWrite("rbbz-store/download/start/" + token);
-  WaitForDownloadsIdle();
-  CHECK_TRUE(QueryJob(token)->state == JobState::kInstalled);
-  AnswerDownloadQuery("rbbz-store/owned/" + token, &answer);
-  CHECK_TRUE(answer);
-  // Deleting a file installed in this session resets the installed job too.
-  HandleDownloadWrite("rbbz-store/download/delete/" + token);
-  WaitForDownloadsIdle();
-  CHECK_TRUE(QueryJob(token)->state == JobState::kDeleted);
-  CHECK_TRUE(InstalledPath(token).empty());
-  AnswerDownloadQuery("rbbz-store/library/refresh-needed", &answer);
-  CHECK_TRUE(answer);
-  ClearStoreRefreshWarning();
-  AnswerDownloadQuery("rbbz-store/library/refresh-needed", &answer);
-  CHECK_FALSE(answer);
+  HandleDownloadWrite("rbbz-store/library/refresh");
+  const auto revision = PendingDeletionRefresh();
+  CHECK_TRUE(revision != 0);
+  CHECK_TRUE(LibraryLaunchBlocked());
+  CHECK_FALSE(QueuePackageDelete({duplicate, "duplicate", {"song"}}).has_value());
+  CHECK_FALSE(CompleteDeletionRefresh(revision + 1));
+  CHECK_TRUE(LibraryLaunchBlocked());
+  CHECK_TRUE(CompleteDeletionRefresh(revision));
+  CHECK_FALSE(LibraryLaunchBlocked());
+  CHECK_FALSE(CompleteDeletionRefresh(revision));
   ResetDownloadsForTesting();
-  PublishEnabled(false);
+  CHECK_FALSE(LibraryLaunchBlocked());
 }
 
 void TestDeleteDuringInstallCompletion() {
-  BeginCase("a delete arriving during install completion waits for the worker and can refresh");
+  BeginCase("exact deletion queued during install completion runs after that install");
   Scratch scratch;
   PublishEnabled(true);
   ResetDownloadsForTesting();
   FakeServer server;
   DownloadConfig config;
   config.layout.destination_root = scratch.base / "downloads";
+  config.deletion_roots = {config.layout.destination_root};
   config.transfer = server.Fn();
-  std::string token;
-  int refreshes = 0;
+  std::string offer_token;
+  std::optional<std::string> deletion;
+  fs::path recorded;
+  config.record_install = [&](const fs::path& path) { recorded = path; };
+  config.verify_package = [&](const PackageDeleteRequest& request) {
+    return request.path == recorded && request.identity == "install" &&
+           request.members == std::vector<std::string>{"song"};
+  };
   config.refresh = [&] {
-    if (++refreshes == 1) HandleDownloadWrite("rbbz-store/download/delete/" + token);
+    deletion = QueuePackageDelete({InstalledPath(offer_token), "install", {"song"}});
   };
   ConfigureDownloads(config);
-  OfferRecord offer{"completion", "https://rhythmverse.co/download_file/completion", {},
-                     "Artist - Song", "Artist", "Song"};
-  token = RegisterOffer(offer).value_or("");
+  const OfferRecord offer{"completion", "https://rhythmverse.co/download_file/completion", {},
+                          "Artist - Song", "Artist", "Song"};
+  offer_token = RegisterOffer(offer).value_or("");
   ScriptedResponse response;
   response.body = StfsBody();
   server.Add(offer.url, response);
-  HandleDownloadWrite("rbbz-store/download/start/" + token);
+  HandleDownloadWrite("rbbz-store/download/start/" + offer_token);
   WaitForDownloadsIdle();
-  CHECK_TRUE(QueryJob(token)->state == JobState::kDeleted);
-  bool answer = false;
-  AnswerDownloadQuery("rbbz-store/library/refresh-needed", &answer);
-  CHECK_TRUE(answer);
-  HandleDownloadWrite("rbbz-store/library/refresh");
-  CHECK_EQ(refreshes, 2);
-  AnswerDownloadQuery("rbbz-store/library/refresh-needed", &answer);
-  CHECK_FALSE(answer);
+  CHECK_TRUE(deletion && QueryJob(*deletion)->state == JobState::kDeleted);
+  CHECK_TRUE(InstalledPath(offer_token).empty());
+  CHECK_FALSE(recorded.empty());
+  CHECK_FALSE(fs::exists(recorded));
+  CHECK_TRUE(PendingDeletionRefresh() != 0);
   ResetDownloadsForTesting();
   PublishEnabled(false);
 }
 
 void TestDeleteRefusalsAndPacks() {
-  BeginCase("deletion refuses unknown tokens and invalid roots, and handles whole extracted packs");
+  BeginCase("unsafe paths, changed membership and open sources are refused before pack deletion");
   Scratch scratch;
-  PublishEnabled(true);
   ResetDownloadsForTesting();
-  const auto pack = scratch.base / "pack";
+  const auto library = scratch.base / "dlc";
+  const auto pack = library / "pack";
+  const auto protected_package = library / "prepared" / "cached.con";
+  const auto outside = scratch.base / "outside.con";
   WriteFile(pack / "songs" / "songs.dta", "(songs)");
-  WriteFile(pack / "songs" / "audio", "test audio");
+  WriteFile(pack / "songs" / "first", "first");
+  WriteFile(pack / "songs" / "second", "second");
+  WriteFile(protected_package, StfsBody());
+  WriteFile(outside, StfsBody());
   DownloadConfig config;
-  config.layout.destination_root = scratch.base / "downloads";
-  config.packages = [&](std::string_view, std::string_view) { return std::vector<fs::path>{pack}; };
-  ConfigureDownloads(config);
-  auto token = RegisterOffer({"pack", "https://rhythmverse.co/download_file/pack", {},
-                             "Artist - Song", "Artist", "Song"}).value_or("");
-  HandleDownloadWrite("rbbz-store/download/delete/" + JobTokenForFileId("unknown"));
-  WaitForDownloadsIdle();
-  CHECK_TRUE(fs::exists(pack));
-  HandleDownloadWrite("rbbz-store/download/delete/" + token);
-  WaitForDownloadsIdle();
-  CHECK_FALSE(fs::exists(pack));
-  CHECK_TRUE(QueryJob(token)->state == JobState::kDeleted);
-  ResetDownloadsForTesting();
-  config.packages = [&](std::string_view, std::string_view) {
-    return std::vector<fs::path>{scratch.base};  // no songs directory: not an extracted package
+  config.deletion_roots = {library};
+  config.protected_roots = {protected_package.parent_path()};
+  config.verify_package = [](const PackageDeleteRequest& request) {
+    return request.identity == "pack" &&
+           request.members == std::vector<std::string>{"first", "second"};
   };
+  bool mounted = true;
+  config.prepare_delete = [&](const fs::path&) { return mounted ? "The package is open." : ""; };
   ConfigureDownloads(config);
-  token = RegisterOffer({"refuse", "https://rhythmverse.co/download_file/refuse", {},
-                         "Artist - Song", "Artist", "Song"}).value_or("");
-  HandleDownloadWrite("rbbz-store/download/delete/" + token);
+  const auto check_failed = [&](const fs::path& path, std::vector<std::string> members,
+                                DownloadError reason) {
+    const auto token = QueuePackageDelete({path, "pack", std::move(members)});
+    WaitForDownloadsIdle();
+    const auto job = token ? QueryJob(*token) : std::nullopt;
+    CHECK_TRUE(job && job->state == JobState::kFailed && job->error == reason);
+    CHECK_TRUE(fs::exists(path));
+    CHECK_FALSE(LibraryLaunchBlocked());
+  };
+  CHECK_FALSE(CanDeletePackagePath(library));
+  CHECK_FALSE(CanDeletePackagePath(outside));
+  CHECK_FALSE(CanDeletePackagePath(protected_package));
+  check_failed(library, {"first", "second"}, DownloadError::kStorage);
+  check_failed(outside, {"first", "second"}, DownloadError::kStorage);
+  check_failed(protected_package, {"first", "second"}, DownloadError::kStorage);
+  check_failed(pack.parent_path() / ".." / "dlc" / "pack", {"first", "second"}, DownloadError::kStorage);
+  check_failed(pack, {"first"}, DownloadError::kStorage);
+  check_failed(pack, {"first", "second"}, DownloadError::kBusy);
+  mounted = false;
+  const auto token = QueuePackageDelete({pack, "pack", {"first", "second"}});
   WaitForDownloadsIdle();
-  CHECK_TRUE(fs::exists(scratch.base));
-  CHECK_TRUE(QueryJob(token)->state == JobState::kFailed);
+  CHECK_TRUE(token && QueryJob(*token)->state == JobState::kDeleted);
+  CHECK_FALSE(fs::exists(pack));
+  CHECK_TRUE(fs::exists(outside));
+  CHECK_TRUE(fs::exists(protected_package));
   ResetDownloadsForTesting();
-  PublishEnabled(false);
+}
+
+void TestDeletePreparedFolder() {
+  BeginCase("a prepared song deletes its original folder and keeps its disposable cache");
+  Scratch scratch;
+  ResetDownloadsForTesting();
+  const auto dlc = scratch.base / "dlc";
+  const auto source = dlc / "loose-song";
+  const auto neighbor = dlc / "other-song";
+  const auto cache = scratch.base / "cache" / "prepared";
+  WriteFile(source / "song.ini", "[song]");
+  WriteFile(source / "notes.mid", "chart");
+  WriteFile(neighbor / "song.ini", "[song]");
+  WriteFile(cache / "songs" / "songs.dta", "(song)");
+  DownloadConfig config;
+  config.deletion_roots = {dlc};
+  config.protected_roots = {cache.parent_path()};
+  config.verify_package = [&](const PackageDeleteRequest& request) {
+    return request.path == cache && request.original_folder == source &&
+           request.identity == "prepared" && request.members == std::vector<std::string>{"song"};
+  };
+  fs::path forgotten;
+  config.forget_package = [&](const fs::path& path) { forgotten = path; };
+  ConfigureDownloads(config);
+  const auto submit = [&](const auto& snapshot) {
+    return QueuePackageDelete({cache, "prepared", {"song"}, source,
+        std::make_shared<const rbfs::DlcFolderSnapshot>(*snapshot)});
+  };
+  const auto before = SnapshotOriginalSongFolder(source);
+  CHECK_TRUE(before.has_value());
+  if (!before) return;
+  WriteFile(source / "other-file", "added after confirmation opened");
+  const auto stale = submit(before);
+  WaitForDownloadsIdle();
+  CHECK_TRUE(stale && QueryJob(*stale)->state == JobState::kFailed);
+  CHECK_TRUE(fs::exists(source / "other-file"));
+  CHECK_FALSE(LibraryLaunchBlocked());
+
+  const auto current = SnapshotOriginalSongFolder(source);
+  CHECK_TRUE(current.has_value());
+  if (!current) return;
+  const auto confirmed = submit(current);
+  WaitForDownloadsIdle();
+  CHECK_TRUE(confirmed && QueryJob(*confirmed)->state == JobState::kDeleted);
+  CHECK_FALSE(fs::exists(source));
+  CHECK_TRUE(fs::exists(neighbor));
+  CHECK_TRUE(fs::exists(cache));
+  CHECK_TRUE(forgotten == cache);
+  CHECK_TRUE(CompleteDeletionRefresh(PendingDeletionRefresh()));
+  ResetDownloadsForTesting();
 }
 
 }  // namespace
@@ -1078,8 +1132,9 @@ int main() {
   TestServiceCancelAndOff();
   TestServiceUnknownOffer();
   TestStagingExclusion();
-  TestDeleteAndDownloadFlow();
+  TestExactDeleteFlow();
   TestDeleteRefusalsAndPacks();
+  TestDeletePreparedFolder();
   TestDeleteDuringInstallCompletion();
   return Finish();
 }

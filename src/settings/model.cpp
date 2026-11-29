@@ -164,6 +164,12 @@ std::string_view SettingIdToken(SettingId id) {
       return "show_recommendations";
     case SettingId::kShowCurrency:
       return "show_currency";
+    case SettingId::kHiddenSongsInSearch:
+      return "hidden_songs_in_search";
+    case SettingId::kAutoHideFailedSongs:
+      return "auto_hide_failed_songs";
+    case SettingId::kUnhideAllSongs:
+      return "unhide_all_songs";
     case SettingId::kShowMessagesRecommendations:
       return "show_messages_recommendations";
     case SettingId::kRhythmVerse:
@@ -260,7 +266,9 @@ std::string ValueToString(const Value& value) {
   return "<invalid>";
 }
 
-bool IsAction(SettingId id) { return id == SettingId::kUnlockOnlineAchievements; }
+bool IsAction(SettingId id) {
+  return id == SettingId::kUnlockOnlineAchievements || id == SettingId::kUnhideAllSongs;
+}
 
 std::string_view CategoryToken(Category category) {
   switch (category) {

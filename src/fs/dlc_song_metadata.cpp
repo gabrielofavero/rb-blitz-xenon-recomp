@@ -94,7 +94,8 @@ bool IsSafeSongContent(const rex::filesystem::IMountValidationView& view, std::s
   return true;
 }
 
-std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView& package) {
+std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView& package,
+                                                             std::vector<uint8_t>* source_bytes) {
   std::string skipped;
   for (const auto& path : kMetadataPaths) {
     const auto guest_path = package.Path(std::string(path[0]) + "\\" + std::string(path[1]));
@@ -135,6 +136,7 @@ std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView& packa
                       path[0], path[1], song.key, song.artist.empty() ? "artist" : "title");
         }
       }
+      if (source_bytes) *source_bytes = std::move(bytes);
       return songs;
     }
     if (!error.empty()) {

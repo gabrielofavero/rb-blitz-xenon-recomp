@@ -81,3 +81,16 @@ arrow meshes and texture without their animation, with invisible tap targets.
 The footer contains Back on the left and Select on the right. Background
 leaderboard requests do not draw the landscape loading label or an empty panel;
 completed leaderboard states retain their native rows and status text.
+
+## Landscape song management (2026-11-29)
+
+My Songs uses X for Manage when a song row is selected. The guest panel shows
+the local title, artist and source, along with the observed DLC date when
+available. See Package uses the catalogued package membership and retains
+hidden members. The grouped provider filters hidden song IDs before creating
+headings. Search temporarily builds the provider using Hidden Songs in Search
+and restores the ordinary provider when search closes. Play Random filters the
+same eligible IDs independently. Deletion prompts for native discovery. The
+host publishes a scan made after the removal, then the server-connect panel
+waits for the native content manager to finish enumerating before reenabling
+song launches. See the [implementation evidence](../plans/finished/2026-10-26-in-game-song-management-plan.md).

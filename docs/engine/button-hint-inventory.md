@@ -391,3 +391,18 @@ and alpha-bleed fixtures, and `button_scheme`, `button_scheme_fingerprints`, `me
 `settings_screen` and the rest of the suite pass on the release build. The on-screen result - the
 footer Enter/Esc and one mapping row at 2560x1080 - is still the owner's capture, so the visual
 gain is **unproven in the guest**.
+
+## Manage Songs footer (2026-11-29)
+
+The Ultimate log `out/build/win-amd64-release/logs/rb_blitz_075.log` recorded
+action IDs 1, 2, 4 and 3 on the My Songs footer with a song highlighted.
+The served record contained the Manage panel and handler. Its old selection
+helper used the native `if` builtin as a value. The implementation at
+`0x82419F28` executes its statements and returns integer zero.
+
+The selected-song branch now sets the native ShellOption footer, action ID
+14, for a manageable row. The button handler uses the native
+`get_current_song` getter. The existing Interface X destination is exposed as
+Manage Songs in Music Library Options. Its keyboard default is M, and its
+footer icon follows the active binding. Live footer and opening checks remain
+pending.

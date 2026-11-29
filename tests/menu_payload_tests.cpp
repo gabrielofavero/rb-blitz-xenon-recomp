@@ -25,6 +25,7 @@
 #include "ui/milo_object_boundaries.h"
 #include "ui/portrait_menu.h"
 #include "ui/portrait_dialog_payload.h"
+#include "ui/song_management_payload.h"
 #include "input/calibration_text.h"
 #include "input/inline_help.h"
 #include "messages/messages_api.h"
@@ -957,6 +958,22 @@ void CheckPrivateFontGeometry(const std::vector<uint8_t>& scene, bool hint) {
   CHECK_EQ(tables, size_t{4});
 }
 
+bool ReadInstalledRecord(const std::filesystem::path& root, const ArkIndex& index,
+                         const std::string& path, std::vector<uint8_t>* bytes) {
+  const auto* entry = index.Find(path);
+  if (!entry || entry->compressed()) return false;
+  uint64_t offset = entry->offset;
+  for (size_t part = 0; part < index.parts.size(); ++part) {
+    if (offset >= index.part_sizes[part]) { offset -= index.part_sizes[part]; continue; }
+    if (entry->size > index.part_sizes[part] - offset) return false;
+    std::ifstream file(root / index.parts[part], std::ios::binary);
+    bytes->resize(entry->size);
+    return file.seekg(static_cast<std::streamoff>(offset)) &&
+        file.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+  }
+  return false;
+}
+
 int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
   using namespace header_test;
   namespace adapter = settings::ultimate_adapter;
@@ -974,20 +991,7 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
     return 1;
   }
   settings::RecordReader read = [&](const std::string& path, std::vector<uint8_t>* bytes, std::string* error) {
-    const auto* entry = index.Find(path);
-    if (entry && !entry->compressed()) {
-      uint64_t offset = entry->offset;
-      for (size_t part = 0; part < index.parts.size(); ++part) {
-        if (offset >= index.part_sizes[part]) { offset -= index.part_sizes[part]; continue; }
-        if (entry->size > index.part_sizes[part] - offset) break;
-        std::ifstream file(game / index.parts[part], std::ios::binary);
-        bytes->resize(entry->size);
-        if (file.seekg(static_cast<std::streamoff>(offset)) &&
-            file.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(bytes->size())))
-          return true;
-        break;
-      }
-    }
+    if (ReadInstalledRecord(game, index, path, bytes)) return true;
     if (error) *error = "could not read retail record " + path;
     return false;
   };
@@ -1080,6 +1084,120 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
     const auto before_refusal = unsupported;
     CHECK_FALSE(settings::InstallOfflinePowerupRoutes(read, true, &unsupported, &why));
     CHECK_TRUE(why.starts_with(kResults) && unsupported == before_refusal);
+  }
+  return Finish();
+}
+
+int CheckInstalledSongManagement(const std::filesystem::path& game) {
+  using namespace header_test;
+  namespace adapter = settings::ultimate_adapter;
+  namespace screen = rb_blitz::ui::screen;
+  namespace manage = rb_blitz::ui::song_management;
+  const auto load_index = [](const auto& path, ArkIndex* index, std::string* why) {
+    std::vector<uint8_t> data;
+    return adapter::ReadFileBytes(path, &data, why) && ReadArkIndex(data.data(), data.size(), index, why);
+  };
+  std::string why;
+  ArkIndex retail, ultimate;
+  if (!load_index(game / "gen/main_xbox.hdr", &retail, &why)) {
+    std::printf("retail archive refused: %s\n", why.c_str());
+    return 1;
+  }
+  const auto ultimate_root = game / "ultimate";
+  const auto ultimate_header = ultimate_root / "gen/patch_xbox.hdr";
+  const bool have_ultimate = std::filesystem::exists(ultimate_header);
+  if (have_ultimate && !load_index(ultimate_header, &ultimate, &why)) {
+    std::printf("Ultimate archive refused: %s\n", why.c_str());
+    return 1;
+  }
+  if (!have_ultimate) std::printf("Ultimate archive absent, exercising retail records only\n");
+  for (const bool provider : {false, true}) {
+    if (provider && !have_ultimate) continue;
+    BeginCase(provider ? "Ultimate landscape song management authors its real library and store records" :
+                         "Retail landscape song management authors its real library and store records");
+    settings::RecordReader read = [&](const std::string& path, std::vector<uint8_t>* bytes, std::string* reason) {
+      if (provider && ultimate.Find(path)) {
+        if (ReadInstalledRecord(ultimate_root, ultimate, path, bytes)) return true;
+      } else if (ReadInstalledRecord(game, retail, path, bytes)) return true;
+      if (reason) *reason = "could not read " + path;
+      return false;
+    };
+    const auto parse = [&](const auto& records, const char* path) {
+      std::vector<Node> roots;
+      const auto it = records.find(path);
+      CHECK_TRUE(it != records.end());
+      if (it != records.end()) {
+        dtb::RootHeader parsed;
+        CHECK_TRUE(dtb::Parse(it->second.data(), it->second.size(), &roots, &parsed, &why));
+      }
+      return roots;
+    };
+    for (const bool store : {false, true}) {
+      screen::MenuConfiguration cfg;
+      cfg.rhythmverse_row = store;
+      screen::ConfigureMenu(cfg);
+      MenuRecords records;
+      std::vector<std::string> notes;
+      if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"}, &records,
+                                      &why, provider, false, &notes)) {
+        std::printf("landscape records refused: %s\n", why.c_str());
+        return 1;
+      }
+      for (const auto& note : notes) std::printf("record note: %s\n", note.c_str());
+      CHECK_TRUE(records.contains(manage::kSceneRecord));
+      CHECK_TRUE(records.contains(manage::kCardSceneRecord));
+      const auto song = parse(records, "ui/song_select/gen/song_select.dtb");
+      const auto* panels = Method(song, "song_select_screen", "panels");
+      const auto* update = Method(song, "song_select_panel", "update_current_song");
+      const auto* buttons = Method(song, "song_select_panel", "BUTTON_DOWN_MSG");
+      const auto* refresh = Method(song, "song_select_panel", "rbbz_refresh_visibility");
+      CHECK_TRUE(panels && Has(*panels, manage::kLibraryPanel));
+      CHECK_TRUE(panels && Has(*panels, "rbbz_song_manage_card"));
+      const auto* card = Method(song, "rbbz_song_manage_card", "show_card");
+      CHECK_TRUE(card && Has(*card, "rbbz-manage/card-match/%i/%i") &&
+                 Has(*card, "rank_tier_for_song") && Has(*card, "set_inst_difficulty"));
+      CHECK_TRUE(update && Has(*update, "rbbz_manage") &&
+                 !Has(*update, "inline_help_leaderboards") && !Has(*update, "rbbz_can_manage"));
+      CHECK_TRUE(buttons && Has(*buttons, "kAction_ShellOption") &&
+                 Has(*buttons, "get_current_song") &&
+                 Has(*buttons, "rbbz-manage/song/%i/%i/%s"));
+      CHECK_TRUE(refresh && Has(*refresh, "rbbz-manage/view-current"));
+      const auto* search = Method(song, "song_select_panel", "search_for");
+      CHECK_TRUE(search && Has(*search, "rbbz-manage/search"));
+      const auto* manage_buttons = Method(song, manage::kLibraryPanel, "BUTTON_DOWN_MSG");
+      const auto* library_refresh = Method(song, manage::kLibraryPanel, "activate");
+      const auto* library_show = Method(song, manage::kLibraryPanel, "show_manage");
+      const auto* library_close = Method(song, manage::kLibraryPanel, "close_manage");
+      CHECK_TRUE(library_show && library_show->kids.size() == 2 &&
+                 library_show->kids[1].kids.size() == 3);
+      if (library_show && library_show->kids.size() == 2 &&
+          library_show->kids[1].kids.size() == 3) {
+        const auto& show_body = library_show->kids[1].kids[2].kids;
+        CHECK_TRUE(!show_body.empty() && show_body.front().text == "do");
+        for (size_t index = 1; index < show_body.size(); ++index)
+          CHECK_TRUE(show_body[index].tag == dtb::kCommand);
+      }
+      CHECK_TRUE(library_close != nullptr);
+      if (library_close) {
+        for (size_t index = 1; index < library_close->kids.size(); ++index)
+          CHECK_TRUE(library_close->kids[index].tag == dtb::kCommand);
+      }
+      CHECK_TRUE(library_refresh && Has(*library_refresh, "rbbz-manage/refresh") &&
+                 Has(*library_refresh, "server_connect_screen"));
+      CHECK_TRUE(manage_buttons && Has(*manage_buttons, "kAction_Cancel"));
+      if (!store) continue;
+      const auto info = parse(records, "ui/store/gen/store_info.dtb");
+      const auto* refresh_offer = Method(info, "store_info_panel", "refresh_buttons");
+      const auto* select_offer = Method(info, "store_info_panel", "SELECT_MSG");
+      const auto* store_manage = Method(info, manage::kStorePanel, "show_manage");
+      const auto* store_refresh = Method(info, manage::kStorePanel, "activate");
+      CHECK_TRUE(store_refresh && Has(*store_refresh, "rbbz-manage/refresh") &&
+                 Has(*store_refresh, "server_connect_screen"));
+      CHECK_TRUE(refresh_offer && Has(*refresh_offer, "rbbz_manage") &&
+                 Has(*refresh_offer, "rbbz-store/library/ready"));
+      CHECK_TRUE(select_offer && Has(*select_offer, "rbbz-manage/offer/%s"));
+      CHECK_TRUE(store_manage && Has(*store_manage, "set_focus_panel"));
+    }
   }
   return Finish();
 }
@@ -2618,6 +2736,8 @@ void TestNotePrecisionScoring() {
 int main(int argc, char** argv) {
   if (argc == 3 && std::string_view(argv[1]) == "check-offline-powerups")
     return CheckInstalledOfflinePowerups(argv[2]);
+  if (argc == 3 && std::string_view(argv[1]) == "check-song-management")
+    return CheckInstalledSongManagement(argv[2]);
   TestNotePrecisionScoring();
   if (argc == 3 && std::string(argv[1]) == "check-render-scale-source") {
     namespace font = rb_blitz::ui::input_font;

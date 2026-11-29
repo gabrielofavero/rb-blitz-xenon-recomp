@@ -10,6 +10,7 @@
 #include "store/store_search.h"
 #include "store/album_art.h"
 #include "ui/menu_options.h"
+#include "ui/song_management_payload.h"
 
 namespace rb_blitz::store {
 namespace {
@@ -1572,13 +1573,13 @@ bool AddDownloadPopup(std::vector<ui::dtb::Node>* store_info_roots, std::string*
 }
 
 
-bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why) {
+bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why, bool landscape) {
   const auto refuse = [&](const char* message) {
     if (why) *why = message;
     return false;
   };
   if (!roots) return refuse("no record roots");
-  constexpr char popup_name[] = "rbbz_library_panel";
+  const char* popup_name = landscape ? ui::song_management::kStorePanel : "rbbz_library_panel";
   for (const auto& root : *roots) {
     if (IsNewObject(root, "UIPanel", popup_name)) {
       if (why) why->clear();
@@ -1625,20 +1626,21 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why) {
   const Node ready = query("rbbz-store/library/ready");
   const Node refresh_needed = query("rbbz-store/library/refresh-needed");
   const Node guarded_owned = cmd({sym("&&"), HasCurrentJob(), owned});
+  const char* installed_action = landscape ? "rbbz_manage" : "store_delete_song";
 
   // The catalogue record can outlive an index build, a delete, or an install. Never use its
   // captured is_purchased bit for the selected offer's action.
   const auto rewrite = [&](Node& node, const auto& self) -> void {
     if (IsDataPurchasedRead(node)) { node = guarded_owned; return; }
     if (node.tag == ui::dtb::kSymbol && node.text == kDownloadAgainButton)
-      node.text = "store_delete_song";
+      node.text = installed_action;
     for (auto& kid : node.kids) self(kid, self);
   };
   rewrite(*refresh, rewrite);
   // While the first scan is running, do not offer a speculative Download.
   const auto guard_gate = [&](Node& node, const auto& self) -> bool {
     if (node.tag == ui::dtb::kCommand && node.kids.size() >= 3 &&
-        IsSymbol(node.kids[0], "if_else") && HasInsertButton(node.kids[2], "store_delete_song")) {
+        IsSymbol(node.kids[0], "if_else") && HasInsertButton(node.kids[2], installed_action)) {
       Node gate = std::move(node);
       node = cmd({sym("if_else"), ready, std::move(gate),
           cmd({sym("insert_elem"), Node::Var("buttons"), Node::Int(0), sym("store_checking_library")})});
@@ -1648,11 +1650,32 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why) {
     return false;
   };
   guard_gate(*refresh, guard_gate);
-  (*cases)[again] = Node::Array({sym("store_delete_song"), call("show_delete")});
+  if (landscape) {
+    (*cases)[again] = Node::Array({sym(installed_action), cmd({sym("do"), BindCurrentOffer(),
+        IfCurrentOffer(cmd({sym("if"), cmd({sym("&&"), ready, guarded_owned}),
+            cmd({sym("do"), cmd({sym("write_file"), cmd({sym("sprintf"),
+                Node::String("rbbz-manage/offer/%s"), CurrentJobRead()}), Node::Int(0)}),
+              cmd({sym("store_info_panel"), sym("stop_preview_audio")}), call("show_manage")})}))})});
+    (*cases).push_back(Node::Array({sym("rbbz_manage_cancel"),
+                                  cmd({sym("store_info_panel"), sym("go_back")})}));
+    // The installed offer exposes the same management action each time the
+    // live index updates, including when a download has just committed.
+    if (refresh->kids.size() > 2) {
+      auto& body = refresh->kids.back().kids;
+      if (body.size() > 1 && IsSymbol(body[0], "do")) {
+        body.insert(body.end() - 1, cmd({sym("if"), cmd({sym("&&"), ready, guarded_owned}),
+            cmd({sym("do"), cmd({sym("resize"), Node::Var("buttons"), Node::Int(0)}),
+                cmd({sym("insert_elem"), Node::Var("buttons"), Node::Int(0), sym("rbbz_manage_cancel")}),
+                cmd({sym("insert_elem"), Node::Var("buttons"), Node::Int(0), sym(installed_action)})})}));
+      }
+    }
+  } else {
+    (*cases)[again] = Node::Array({sym("store_delete_song"), call("show_delete")});
+  }
   // All references above are consumed before appending members (which may move the vector).
-  go_back->kids[0] = sym("rbbz_go_back_unchecked");
+  if (!landscape) go_back->kids[0] = sym("rbbz_go_back_unchecked");
   const Node back = cmd({sym("store_info_panel"), sym("rbbz_go_back_unchecked")});
-  info->kids.push_back(member("go_back", {
+  if (!landscape) info->kids.push_back(member("go_back", {
       cmd({sym("if_else"), refresh_needed, call("show_refresh"), back})}));
   info->kids.push_back(Node::Array({sym("library_ready"), sym("FALSE")}));
   info->kids.push_back(Node::Array({sym("library_owned"), sym("FALSE")}));
@@ -1670,6 +1693,7 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why) {
   // Closing the existing download popup also refreshes the action immediately.
   if (Node* hide = FindNamedMethod(*download, kDownloadPanelName, "hide_popup"))
     hide->kids.push_back(cmd({sym("store_info_panel"), sym("refresh_buttons"), sym("TRUE")}));
+  if (landscape) return ui::song_management::AddPanel(roots, true, why);
 
   const Node active = prop("active");
   const Node mode = prop("mode");
@@ -1698,7 +1722,7 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why) {
       text("error.lbl", "Deleting installed package(s)..."), text("continue.lbl", "Please wait"),
       delete_write});
   const Node failed = cmd({sym("do"), cmd({sym("set"), mode, Node::Int(3)}),
-      text("error.lbl", "Could not delete every matching package. A file may be in use or read-only. Refresh Songs to update the library."),
+      text("error.lbl", "Package deletion is unavailable on this screen. Use Manage in landscape."),
       text("continue.lbl", "<alt1>B</alt1> Close")});
   const Node delete_state = cmd({sym("if"), HasCurrentJob(),
       cmd({sym("if"), JobStateQuery("deleted"), close}),

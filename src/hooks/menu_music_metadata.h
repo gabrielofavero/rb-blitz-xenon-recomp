@@ -17,6 +17,7 @@ struct SongMetadata {
   std::string title;
   std::string artist;
   std::string album;
+  int32_t guest_id = 0;  // explicit song_id, when the record supplies a positive integer
 };
 
 // Bounded, read-only metadata parsing. Invalid input returns no partial records.

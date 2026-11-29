@@ -2393,6 +2393,43 @@ bool PreparePortraitRecommendationList(const std::vector<uint8_t>& source, float
   return PackStored(edited.Build(), scene, error);
 }
 
+bool PrepareSongManagement(const std::vector<uint8_t>& source,
+                           std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes;
+  if (!DecodeStream(source, &bytes, error)) return false;
+  if (bytes.size() != 3170769 || Crc32(bytes.data(), bytes.size()) != 0xCFC46DD6)
+    return Fail(error, "song management store scene revision changed");
+  PortraitScene edited(bytes);
+  auto& title = *edited.Find("song.lbl");
+  auto& body = *edited.Find("drm.lbl");
+  // Keep the RhythmVerse song page's native frame, list and footer.
+  PortraitPose(title, 1, -320, 94, "all.grp");
+  PortraitText(title, 24, 475, 0x11, 52);
+  PortraitPose(body, 1, -320, 38, "all.grp");
+  PortraitText(body, 15, 475, 0x11, 96);
+  SceneColor(edited.Find("Orange.color")->data, 17, 1, 1, 1, 1);
+  return PackStored(edited.Build(), scene, error);
+}
+
+bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
+                               const std::vector<uint8_t>& album_source,
+                               std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, album_bytes;
+  if (!DecodeStream(source, &bytes, error) || !DecodeStream(album_source, &album_bytes, error))
+    return false;
+  if (bytes.size() != 699173 || Crc32(bytes.data(), bytes.size()) != 0x3A7D0176 ||
+      album_bytes.size() != 177445 || Crc32(album_bytes.data(), album_bytes.size()) != 0xC9B01DCF)
+    return Fail(error, "song management cover scene revision changed");
+  PortraitScene edited(bytes), album(album_bytes);
+  // Use the library's own picture loader on the right-hand RhythmVerse mesh.
+  // The picture already targets album.mesh, which owns album.mat in both scenes.
+  auto picture = *album.Find("album_art.pic");
+  RenameSceneString(picture.data, "album_art.grp", "");
+  edited.objects.push_back(std::move(picture));
+  edited.Before("album.mesh", {"album_art.pic"});
+  return PackStored(edited.Build(), scene, error);
+}
+
 bool PreparePortraitRecommendationLeaderboard(const std::vector<uint8_t>& source, float aspect,
                                               std::vector<uint8_t>* scene, std::string* error) {
   std::vector<uint8_t> bytes;

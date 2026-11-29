@@ -609,7 +609,7 @@ void TestDefaultsGiveTheKeyboardAPad() {
 
   expect(Target::kA, {"Return", "A"});
   expect(Target::kB, {"Escape", "B"});
-  expect(Target::kX, {"X"});
+  expect(Target::kX, {"M", "X"});
   expect(Target::kY, {"Y"});
   expect(Target::kBack, {"Backspace"});
   expect(Target::kStart, {"Space"});

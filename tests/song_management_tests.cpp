@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "library/song_management.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+
+#include "util/sha256.h"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+
+namespace fs = std::filesystem;
+namespace library = rb_blitz::library;
+int failures = 0;
+
+void Check(bool pass, const char* description) {
+  if (pass) return;
+  ++failures;
+  std::cerr << "FAIL: " << description << '\n';
+}
+
+library::Song MakeSong(std::string_view package, std::string key, int32_t guest_id) {
+  auto identity = library::DlcSongIdentity(package, key);
+  return {std::move(identity), std::move(key), "A Title", "An Artist", "songs/stream", guest_id};
+}
+
+std::string Read(const fs::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+}  // namespace
+
+int main() {
+  const auto root = fs::temp_directory_path() / ("rbbz-song-management-" + std::to_string(
+      std::chrono::steady_clock::now().time_since_epoch().count()));
+  const auto state = root / "song_management.json";
+  const auto digest = rb_blitz::util::HashHex("original charts");
+  const auto alternate = rb_blitz::util::HashHex("alternate charts");
+  const auto built_in = library::BuiltInSongIdentity("blitz-base", "same_key");
+  const auto first = MakeSong(digest, "same_key", 100);
+  const auto second = MakeSong(digest, "other_key", 101);
+  const auto conflicting = MakeSong(alternate, "same_key", 102);
+  library::Package pack{digest, "Package", root / "pack", {first, second}, "flat_alias"};
+  library::Package different{alternate, "Alternate", root / "alternate", {conflicting}, "alternate"};
+  std::string error;
+
+  Check(library::InitializeState(root, &error), "load defaults before any writes");
+  Check(library::HiddenCount() == 0 && !fs::exists(state), "missing state stays absent until a mutation");
+  Check(library::Hide(built_in, library::HideReason::kLoadFailure, &error),
+        "an exact recovery identity can hide before publication");
+  library::SetBuiltInSongs("blitz-base", {MakeSong({}, "same_key", 100)});
+  Check(library::IsSongHidden("same_key", 100, true), "built-in hide reaches registry lookup");
+
+  Check(library::ObservePackages(std::vector{pack, different}, &error), "record initial discovery");
+  library::PublishPackages({pack, different});
+  const auto initial = library::Dates(digest);
+  Check(initial && initial->first_seen > 0 && initial->installed == 0,
+        "an observed package has only a first-seen date");
+  Check(library::CatalogReady() && library::IsCataloguedPackage(pack.path, digest),
+        "publication authorizes only current catalogued path and identity");
+  Check(!library::IsCataloguedPackage(pack.path, alternate), "a different chart identity is refused");
+  Check(library::ResolveSong("same_key").size() == 3, "source lookup retains ambiguous candidates");
+  Check(library::ResolveSong("same_key", 100, false).size() == 1, "guest ID and on-disc bit resolve exact DLC");
+  Check(library::ResolveSong({}, 101).size() == 1, "native integer ID resolves a registered member");
+  Check(library::ResolveOffer("an artist", "a title").size() == 3, "offer exposes all exact metadata matches");
+  Check(!library::IsSongHidden("same_key"), "an ambiguous lookup does not hide a different source");
+  const auto before_hide = library::VisibilityGeneration();
+  Check(library::Hide(first.identity, library::HideReason::kManual, &error), "hide one DLC member");
+  Check(library::VisibilityGeneration() > before_hide, "new hide changes the visibility generation");
+  Check(library::IsHiddenSong(first.key, pack.path) && !library::IsHiddenSong(second.key, pack.path),
+        "package path lookup hides only the chosen member");
+  Check(!library::IsHiddenSong(first.key, different.path), "a different chart does not inherit the hide");
+  Check(library::IsSongHidden("same_key", 100, false) && !library::IsSongHidden("same_key", 102, false),
+        "duplicate guest keys preserve different ID visibility");
+  const auto after_hide = library::VisibilityGeneration();
+  const auto original = Read(state);
+  Check(library::Hide(first.identity, library::HideReason::kLoadFailure, &error) &&
+        library::VisibilityGeneration() == after_hide && Read(state) == original,
+        "subsequent hides preserve the existing date and reason");
+
+  auto same_guest_id = different;
+  same_guest_id.songs.front().guest_id = first.guest_id;
+  library::PublishPackages({pack, same_guest_id});
+  const auto exact_alias = library::ResolveSong(first.key, first.guest_id, false, "flat_alias");
+  Check(exact_alias.size() == 1 && exact_alias.front().package->path == pack.path,
+        "the native content alias disambiguates otherwise identical guest IDs and keys");
+  Check(library::IsSongHidden(first.key, first.guest_id, false, "flat_alias") &&
+        !library::IsSongHidden(first.key, first.guest_id, false, "alternate"),
+        "native content alias makes visibility source-specific for duplicate guest IDs and keys");
+  Check(library::ResolveSong(first.key, first.guest_id, false, "unknown_alias").size() == 2 &&
+        !library::IsSongHidden(first.key, first.guest_id, false, "unknown_alias"),
+        "an unknown content alias leaves source ambiguity intact");
+
+  library::InvalidateCatalog();
+  Check(!library::IsCataloguedPackage(pack.path, digest), "incomplete generation refuses delete scope");
+  const auto old_path = pack.path;
+  pack.path = root / "renamed";
+  Check(library::ObservePackages(std::vector{pack, different}, &error), "reconcile renamed package");
+  library::PublishPackages({pack, different});
+  Check(library::IsHiddenSong(first.key, pack.path) && !library::IsCataloguedPackage(old_path, digest),
+        "move retains hide and replaces the exact locator");
+  Check(library::RecordInstalled(digest, &error), "record verified install");
+  const auto installed = library::Dates(digest);
+  Check(installed && initial && installed->first_seen == initial->first_seen &&
+        installed->installed >= installed->first_seen && !library::FormatDate(installed->installed).empty(),
+        "verified install preserves first seen and supplies a displayable install date");
+  library::ForgetPackage(pack.path);
+  Check(!library::IsCataloguedPackage(pack.path, digest) && library::Dates(digest).has_value(),
+        "removal keeps dates for reinstall");
+
+  Check(library::InitializeState(root / "absent", &error) && library::HiddenCount() == 0,
+        "a different user profile root has independent hidden identities");
+  Check(library::InitializeState(root, &error) && library::HiddenCount() == 2 &&
+        library::IsHidden(first.identity), "persisted identities survive a reload");
+  const auto valid_state = Read(state);
+#if defined(_WIN32)
+  const auto blocked = CreateFileW(state.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  Check(blocked != INVALID_HANDLE_VALUE, "hold existing state open without delete sharing");
+  if (blocked != INVALID_HANDLE_VALUE) {
+    Check(!library::Hide(second.identity, library::HideReason::kManual, &error) && !error.empty() &&
+          !library::IsHidden(second.identity) && Read(state) == valid_state,
+          "a failed atomic replacement retains the state on disk and in memory");
+    CloseHandle(blocked);
+  }
+#endif
+  {
+    std::ofstream output(state, std::ios::binary | std::ios::trunc);
+    output << R"({"version":999})";
+  }
+  const auto unknown_state = Read(state);
+  Check(!library::InitializeState(root, &error) && library::HiddenCount() == 2,
+        "unsupported versions leave the last valid in-memory state available");
+  Check(!library::UnhideAll(&error) && library::HiddenCount() == 2 && Read(state) == unknown_state,
+        "a failed mutation cannot overwrite unsupported data or clear the published hides");
+  {
+    std::ofstream output(state, std::ios::binary | std::ios::trunc);
+    output << valid_state;
+  }
+  Check(!library::Hide("song key", library::HideReason::kManual, &error), "raw song keys are not persistent identities");
+  Check(library::UnhideAll(&error) && library::HiddenCount() == 0 && library::Dates(digest).has_value(),
+        "unhide clears manual and recovery records while retaining dates");
+
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  return failures != 0;
+}

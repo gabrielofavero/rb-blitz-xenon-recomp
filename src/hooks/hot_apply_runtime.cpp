@@ -38,6 +38,8 @@ struct HotRow {
 
 constexpr HotRow kHotRows[] = {
     {SettingId::kLoadGuard, "general.load_guard", "song_load_guard"},
+    {SettingId::kHiddenSongsInSearch, "interface.hidden_songs_in_search", "hidden_songs_in_search"},
+    {SettingId::kAutoHideFailedSongs, "interface.auto_hide_failed_songs", "auto_hide_failed_songs"},
     {SettingId::kVsync, "graphics.vsync", "vsync"},
     // The caption overlay's switch (owner request, 2026-10-14). Its cvar is defined by the game
     // itself (src/ui/help_overlay.cpp) and read on every draw, so the write takes effect on the

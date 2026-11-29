@@ -31,8 +31,12 @@ int main(int argc, char** argv) {
     const fs::path report(Wide(argv[2]));
     const std::vector<std::string> arguments(argv + 1, argv + argc);
     if (std::find(arguments.begin(), arguments.end(), "--song_load_recovered=true") != arguments.end()) {
+      const auto song = ConsumeFailedSong(arguments);
+      const auto repeated = ConsumeFailedSong(arguments);
       std::ofstream result(report.string() + ".recovered");
       result << "new process " << GetCurrentProcessId();
+      if (song) result << "\nsong=" << song->identity << "\ntitle=" << song->title;
+      if (repeated) result << "\nrepeated=" << repeated->identity;
       for (const auto& arg : arguments) result << '\n' << arg;
       return 0;
     }
@@ -41,7 +45,8 @@ int main(int argc, char** argv) {
     if (!session.Start(fs::path(Wide(argv[5])), arguments, report.string() + ".log", &error,
                        std::string_view(argv[9]) == "1")) return 20;
     const auto timeout_ms = static_cast<uint32_t>(std::stoul(argv[7]));
-    session.SetLoading(std::string_view(argv[4]) == "1", timeout_ms);
+    session.SetLoading(std::string_view(argv[4]) == "1", timeout_ms,
+                       {"dlc:fixture:track", "Lost and Found"});
     std::ofstream(report.string() + ".started") << session.monitor_pid();
     const auto gate = reinterpret_cast<HANDLE>(std::stoull(argv[6]));
     if (WaitForSingleObject(gate, 5000) != WAIT_OBJECT_0) return 21;
@@ -49,9 +54,10 @@ int main(int argc, char** argv) {
     if (mode == "hold") Sleep(INFINITE);
     if (mode == "complete" || mode == "reenter") {
       session.SetLoading(false);
-      if (mode == "reenter") session.SetLoading(true);
+      if (mode == "reenter") session.SetLoading(true, 0, {"disc:new", "Next Track"});
       Sleep(timeout_ms + 200);
     }
+    if (mode == "unknown") session.SetLoading(true);
     ExitProcess(static_cast<UINT>(std::stoull(argv[3])));
   }
   if (argc != 2) return 2;
@@ -71,10 +77,15 @@ int main(int argc, char** argv) {
   CHECK_FALSE(DeadlineExpired(UINT64_MAX, 0));
   auto args = RecoveryArguments({"--song_load_test_crash=true", "--restart-bootstrap",
       "--restart-handoff=old", "--gpu_backend=vulkan", "--song_load_recovered=true",
-      "--enhancements_menu_dlc_songs=true"});
+      "--enhancements_menu_dlc_songs=true", "--song-load-failed-attempt=16", "--auto_hide_failed_songs=false"});
   CHECK_TRUE(std::find(args.begin(), args.end(), "--song_load_test_crash=true") == args.end());
   CHECK_EQ(std::count(args.begin(), args.end(), "--song_load_recovered=true"), 1);
   CHECK_TRUE(std::find(args.begin(), args.end(), "--gpu_backend=vulkan") != args.end());
+  CHECK_TRUE(std::find(args.begin(), args.end(), "--auto_hide_failed_songs=false") != args.end());
+  CHECK_TRUE(std::none_of(args.begin(), args.end(), [](const auto& arg) {
+    return arg.starts_with(kFailedAttemptSwitch);
+  }));
+  CHECK_FALSE(ConsumeFailedSong({"--song-load-failed-attempt=stale"}).has_value());
   BeginCase("recovery preserves background music settings without forcing an override");
   CHECK_EQ(std::count(args.begin(), args.end(), "--enhancements_menu_dlc_songs=true"), 1);
   CHECK_TRUE(std::find(args.begin(), args.end(), "--enhancements_menu_dlc_songs=false") == args.end());
@@ -137,6 +148,12 @@ int main(int argc, char** argv) {
   bool answer = true;
   CHECK_FALSE(state.Query("ordinary.file", &answer));
   state.recovered = true;
+  state.Query("rbbz-load/recovery/song_hidden", &answer); CHECK_FALSE(answer);
+  state.failed_song_hidden = true;
+  state.Query("rbbz-load/recovery/song_hidden", &answer); CHECK_TRUE(answer);
+  state.Query("rbbz-load/recovery/hidden_in_search", &answer); CHECK_TRUE(answer);
+  state.hidden_song_search = false;
+  state.Query("rbbz-load/recovery/hidden_in_search", &answer); CHECK_FALSE(answer);
   state.Query("rbbz-load/recovery/start", &answer); CHECK_FALSE(answer);
   state.Query("rbbz-load/recovery/active", &answer); CHECK_TRUE(answer);
   state.menu_ready = true;
@@ -162,14 +179,15 @@ int main(int argc, char** argv) {
   wchar_t image[32768];
   const DWORD length = GetModuleFileNameW(nullptr, image, 32768);
   const fs::path executable(std::wstring(image, length));
-  for (unsigned scenario = 0; scenario < 8; ++scenario) {
+  for (unsigned scenario = 0; scenario < 11; ++scenario) {
     const fs::path report = root / std::to_string(scenario);
     const bool loading = scenario != 2;
     const bool timeout = scenario == 3 || scenario == 7;
-    const bool recover_crashes = scenario < 6;
+    const bool recover_crashes = scenario != 6 && scenario != 7;
     const uint32_t code = scenario == 1 || scenario == 4 || scenario == 5 ? 0 : 0xC0000005;
     const uint32_t timeout_ms = timeout || scenario == 4 || scenario == 5 ? 500 : 0;
-    const std::string mode = timeout ? "hold" : scenario == 4 ? "complete" : scenario == 5 ? "reenter" : "exit";
+    const std::string mode = timeout ? "hold" : scenario == 4 || scenario == 10 ? "complete" :
+        scenario == 5 || scenario == 8 ? "reenter" : scenario == 9 ? "unknown" : "exit";
     HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     SetHandleInformation(gate, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     auto command = Wide(platform::BuildCommandLine(executable, {"--parent-case", report.string(),
@@ -196,11 +214,14 @@ int main(int argc, char** argv) {
     CHECK_TRUE(monitor_text.find(" pid=" + std::to_string(parent.dwProcessId)) != std::string::npos);
     CHECK_TRUE(monitor_text.find(" uptime_ms=") != std::string::npos);
     CHECK_TRUE(monitor_text.find(" attempt=") != std::string::npos);
-    if (timeout || (recover_crashes && ShouldRestart(code, loading))) {
+    if (timeout || (recover_crashes && ShouldRestart(code, loading && scenario != 10))) {
       CHECK_TRUE(WaitFile(report.string() + ".recovered"));
       std::ifstream result(report.string() + ".recovered");
       const std::string text{std::istreambuf_iterator<char>(result), std::istreambuf_iterator<char>()};
       CHECK_EQ(text.find("--song_load_timeout=30") != std::string::npos, timeout);
+      CHECK_EQ(text.find("song=dlc:fixture:track\ntitle=Lost and Found") != std::string::npos, scenario == 0);
+      CHECK_EQ(text.find("song=disc:new\ntitle=Next Track") != std::string::npos, scenario == 8);
+      CHECK_TRUE(text.find("repeated=") == std::string::npos);
     } else CHECK_FALSE(fs::exists(report.string() + ".recovered"));
     CloseHandle(gate); CloseHandle(monitor); CloseHandle(parent.hProcess); CloseHandle(parent.hThread);
   }

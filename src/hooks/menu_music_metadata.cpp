@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "hooks/menu_music_metadata.h"
 
+#include <charconv>
+#include <limits>
 #include <string_view>
 #include "ui/dtb_author.h"
 
@@ -93,6 +95,20 @@ const Node* Field(const Node& record, std::string_view key) {
       return &child;
   }
   return nullptr;
+}
+
+int32_t SongId(const Node& record) {
+  const Node* field = Field(record, "song_id");
+  if (!field) return 0;
+  const Node& value = field->kids[1];
+  if (value.tag == ui::dtb::kInt) {
+    return value.scalar <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
+        ? static_cast<int32_t>(value.scalar) : 0;
+  }
+  int32_t id = 0;
+  const auto end = value.text.data() + value.text.size();
+  const auto [next, error] = std::from_chars(value.text.data(), end, id);
+  return error == std::errc{} && next == end && id > 0 ? id : 0;
 }
 
 bool StaticText(std::string_view text) {
@@ -218,6 +234,7 @@ std::vector<SongMetadata> ReadSongMetadata(std::span<const uint8_t> bytes, bool 
       SongMetadata entry;
       entry.key = record->kids[0].text;
       entry.stream = name->kids[1].text;
+      entry.guest_id = SongId(*record);
       // The display identity the store matches on (§3.2). A record without them keeps empties,
       // which the matcher refuses rather than guessing.
       //

@@ -19,6 +19,14 @@ class MusicMountCache {
     return device && !Full() && devices_.emplace(package, device).second;
   }
   template <typename Retire>
+  bool RetirePackage(size_t package, Retire retire) {
+    const auto found = devices_.find(package);
+    if (found == devices_.end()) return true;
+    if (found->second->open_file_count() != 0 || !retire(package)) return false;
+    devices_.erase(found);
+    return true;
+  }
+  template <typename Retire>
   size_t RetireCold(const std::set<size_t>& warm, Retire retire) {
     size_t count = 0;
     for (auto it = devices_.begin(); it != devices_.end();) {

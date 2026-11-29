@@ -439,6 +439,7 @@ void ChildArgumentsAreAnAllowlist() {
   CHECK_TRUE(rebuilt[3] == "--resolution_scale=2");
   CHECK_TRUE(IsRetiredArgument("--refresh_dlc_cache"));
   CHECK_TRUE(IsRetiredArgument("--enhancements_dlc_cache=true"));
+  CHECK_TRUE(IsRetiredArgument("--song-load-failed-attempt=16"));
   CHECK_FALSE(IsRetiredArgument("--resolution_scale=2"));
 
 }

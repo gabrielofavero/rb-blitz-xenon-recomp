@@ -132,6 +132,40 @@ void TestLibraryHeaderDefaults() {
   pad.right_trigger = 0xFF;
   remap::Apply(remap::Table{}, pad, nullptr, nullptr, &out);
   CHECK_TRUE(out.left_trigger == 0 && out.right_trigger == 0xFF);
+
+  rb_blitz::test::BeginCase("Manage Songs displays the effective keyboard and controller bindings");
+  const auto manage = rb_blitz::profile::ParseInputRowToken("input.general.x");
+  CHECK_TRUE(rb_blitz::input::icons::First(keyboard, manage).source == Source("key:M"));
+  CHECK_TRUE(rb_blitz::input::icons::First(controller, manage).source == Source("pad:x"));
+  const auto manage_button = remap::TargetBit(remap::Target::kX);
+  std::string key = "M";
+  const auto key_down = [](void* state, const remap::Source& source) {
+    return source.kind == remap::SourceKind::kKey && source.name == *static_cast<std::string*>(state);
+  };
+  remap::Apply(remap::Table{}, {}, key_down, &key, &out);
+  CHECK_EQ(out.buttons, manage_button);
+  remap::Table rebound;
+  rebound.Set(remap::Target::kX, {Source("key:N"), Source("pad:left_shoulder")});
+  remap::Apply(rebound, {}, key_down, &key, &out);
+  CHECK_EQ(out.buttons, 0);
+  key = "N";
+  remap::Apply(rebound, {}, key_down, &key, &out);
+  CHECK_EQ(out.buttons, manage_button);
+  auto input = rb_blitz::input::CopyCurrentInput();
+  input->general = rebound;
+  rb_blitz::input::PublishInput(input);
+  const auto rebound_keyboard = rb_blitz::input::icons::Capture(
+      "retail", rb_blitz::input::icons::Family::kKeyboard);
+  const auto rebound_controller = rb_blitz::input::icons::Capture(
+      "retail", rb_blitz::input::icons::Family::kController);
+  CHECK_TRUE(rb_blitz::input::icons::First(rebound_keyboard, manage).source == Source("key:N"));
+  CHECK_TRUE(rb_blitz::input::icons::First(rebound_controller, manage).source ==
+             Source("pad:left_shoulder"));
+  remap::PadState rebound_pad;
+  rebound_pad.buttons = remap::TargetBit(remap::Target::kLeftShoulder);
+  remap::Apply(rebound, rebound_pad, nullptr, nullptr, &out);
+  CHECK_TRUE(out.buttons & manage_button);
+  rb_blitz::input::PublishInput(std::make_shared<rb_blitz::input::EffectiveInput>());
 }
 
 void TestEffectiveIcons() {
@@ -870,9 +904,9 @@ void TestRowDisplayText() {
   CHECK_TRUE(rb_blitz::profile::InterfaceTargetLabel(Target::kDpadDown) == "Down");
   CHECK_TRUE(rb_blitz::profile::InterfaceTargetLabel(Target::kDpadLeft) == "Left");
   CHECK_TRUE(rb_blitz::profile::InterfaceTargetLabel(Target::kDpadRight) == "Right");
-  // The seven controls the page hides keep the pad's own name (D2).
+  // Hidden shoulder controls keep the pad's own name.
   CHECK_TRUE(rb_blitz::profile::InterfaceTargetLabel(Target::kLeftShoulder) == "Left bumper");
-  CHECK_TRUE(rb_blitz::profile::InterfaceTargetLabel(Target::kX) == "X");
+  CHECK_TRUE(rb_blitz::profile::InterfaceTargetLabel(Target::kX) == "Manage Songs");
   const InputRowToken confirm_row = rb_blitz::profile::ParseInputRowToken("input.general.a");
   CHECK_TRUE(rb_blitz::profile::BindingRowText(confirm_row, &list) ==
              "Confirm: Q, Right Click");

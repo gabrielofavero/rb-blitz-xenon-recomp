@@ -13,6 +13,10 @@ REX_EXTERN(sub_822CB618);
 namespace {
 constexpr uint32_t kPanel = 64;
 bool ready = false;
+bool content_ready = false;
+bool advance_after_poll = false;
+uint64_t deletion_revision = 0;
+uint64_t completed_deletion = 0;
 unsigned advances = 0, polls = 0, readiness_checks = 0, rescans = 0;
 
 void State(uint8_t* base, uint32_t state) {
@@ -28,6 +32,9 @@ bool RefreshReadyForDiscovery() {
   ++readiness_checks;
   return ready;
 }
+uint64_t DeletionRevisionForDiscovery() { return deletion_revision; }
+bool NativeContentEnumerationReady(const uint8_t*) { return content_ready; }
+void CompleteDeletionDiscovery(uint64_t revision) { completed_deletion = revision; }
 }  // namespace rb_blitz::dlc
 
 namespace rb_blitz::graphics {
@@ -57,6 +64,7 @@ extern "C" REX_FUNC(__imp__sub_822CB618) {
   ++polls;
   CHECK_EQ(ctx.r3.u32, kPanel);
   CHECK_EQ(ctx.r4.u32, 1234);
+  if (advance_after_poll) State(base, 16);
 }
 
 int main() {
@@ -123,5 +131,22 @@ int main() {
   sub_822CA460(ctx, memory.data());
   CHECK_EQ(advances, 3);
   CHECK_EQ(readiness_checks, before);
+
+  BeginCase("package removal is acknowledged only when native enumeration finishes");
+  ready = true;
+  deletion_revision = 17;
+  State(memory.data(), 28);
+  ctx.r3.u32 = kPanel;
+  sub_822CA460(ctx, memory.data());
+  ctx.r3.u32 = kPanel;
+  ctx.r4.u32 = 1234;
+  sub_822CB618(ctx, memory.data());
+  CHECK_EQ(completed_deletion, 0);
+  content_ready = true;
+  sub_822CB618(ctx, memory.data());
+  CHECK_EQ(completed_deletion, 0);
+  advance_after_poll = true;
+  sub_822CB618(ctx, memory.data());
+  CHECK_EQ(completed_deletion, 17);
   return Finish();
 }

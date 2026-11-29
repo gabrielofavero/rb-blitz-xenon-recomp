@@ -107,6 +107,10 @@ std::string_view CvarForSetting(SettingId id) {
       return "dlc_scan_threads";
     case SettingId::kLoadGuard:
       return "song_load_guard";
+    case SettingId::kHiddenSongsInSearch:
+      return "hidden_songs_in_search";
+    case SettingId::kAutoHideFailedSongs:
+      return "auto_hide_failed_songs";
     case SettingId::kStartup:
       return "startup_mode";
     case SettingId::kHideOfflinePrompts:

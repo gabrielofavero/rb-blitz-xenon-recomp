@@ -13,7 +13,7 @@ REX_EXTERN(sub_822C38F8);
 REX_EXTERN(sub_822C3F48);
 
 namespace rb_blitz::loading {
-void BeginCrashRecoveryAttempt() {}
+void BeginCrashRecoveryAttempt(const uint8_t*, uint32_t screen) { CHECK_EQ(screen, 0x80); }
 void BeforeSongLoadJob() {}
 void EndCrashRecoveryAttempt() {}
 }

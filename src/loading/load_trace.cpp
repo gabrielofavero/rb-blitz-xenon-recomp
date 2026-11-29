@@ -97,7 +97,7 @@ void TraceEnd() { if (enabled) trace.active = false; }
 // wrappers preserve the original arguments/result and forward exactly once.
 REX_HOOK_RAW(sub_822C3428) {
   const auto screen = ctx.r3.u32, caller = uint32_t(ctx.lr);
-  rb_blitz::loading::BeginCrashRecoveryAttempt();
+  rb_blitz::loading::BeginCrashRecoveryAttempt(base, screen);
   rb_blitz::loading::TraceBegin(base, screen, caller);
   __imp__sub_822C3428(ctx, base);
   rb_blitz::loading::TraceEvent("setup_return", base, screen, caller);

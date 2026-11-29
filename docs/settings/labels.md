@@ -52,7 +52,7 @@ The table lists the English row names and their authored help captions in Help &
 | Gameplay → Scenery | Force Plot | Override the song scenery |
 | Gameplay → Scenery | Force Skybox | Force a sky, or remove it entirely |
 | Game → Menus & Prompts | Main Menu | Choose which main menu options to show |
-| Game → Menus & Prompts | Library Display | Choose which headers to show in your music library |
+| Game → Menus & Prompts | Music Library & Store | Set library display, search and song recovery options |
 | Game → Menus & Prompts | Settings Labels | Choose whether and how to show captions like this one |
 | Game → Menus & Prompts | Skip Offline Prompts | Skip repeated offline mode warnings at startup |
 | Menus & Prompts → Main Menu | Refresh Songs | Rescan your DLC from the main menu without backing out |
@@ -61,12 +61,12 @@ The table lists the English row names and their authored help captions in Help &
 | Menus & Prompts → Main Menu | Achievements | A panel with all available achievements |
 | Menus & Prompts → Main Menu | Exit Game | - |
 | Menus & Prompts → Main Menu | Unlock Full Game | Legacy prompt to buy the full game. Defunct |
-| Menus & Prompts → Library Display | Messages | In-game messages about the project status |
-| Menus & Prompts → Library Display | Recommendations | Song suggestions that used to include official store items. Partially defunct |
-| Menus & Prompts → Library Display | Coins & Blitz Cred | Currency from the game's online features. Defunct |
+| Menus & Prompts → Music Library & Store | Messages | In-game messages about the project status |
+| Menus & Prompts → Music Library & Store | Recommendations | Song suggestions that used to include official store items. Partially defunct |
+| Menus & Prompts → Music Library & Store | Coins & Blitz Cred | Currency from the game's online features. Defunct |
 | Menus & Prompts → Settings Labels | Enabled | Show captions like this one that describe settings |
 | Menus & Prompts → Settings Labels | Size | Choose the size of these captions |
-| Game → RhythmVerse | Store Access | - |
+| Game → RhythmVerse | RhythmVerse Access | - |
 | Game → RhythmVerse | Main Menu Shortcut | If disabled, you can still open the store from the My Songs header |
 | Game → RhythmVerse | Filters | Choose which instrument charts songs must have to appear in results |
 | RhythmVerse → Filters | Guitar | Hide songs without a guitar chart if set to Required |
@@ -104,8 +104,9 @@ The table lists the English row names and their authored help captions in Help &
 | Menu Bindings → Navigation | Down | - |
 | Menu Bindings → Navigation | Left | - |
 | Menu Bindings → Navigation | Right | - |
-| Menu Bindings → Music Library Options | Search | Only available on Rock Band Blitz Ultimate |
+| Menu Bindings → Music Library Options | Search | Opens My Songs search in landscape and in Ultimate |
 | Menu Bindings → Music Library Options | Shortcuts | - |
+| Menu Bindings → Music Library Options | Manage Songs | Open Manage Songs in landscape |
 | Menu Bindings → Music Library Options | Sort | - |
 | Menu Bindings → Music Library Options | Previous Header | - |
 | Menu Bindings → Music Library Options | Next Header | - |

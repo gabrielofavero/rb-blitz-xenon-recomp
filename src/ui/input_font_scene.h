@@ -220,6 +220,11 @@ inline constexpr char kLoadingRecord[] = "ui/loading/gen/loading.milo_xbox";
 inline constexpr char kConnectionRecord[] = "ui/net/gen/server_connect.milo_xbox";
 inline constexpr char kSplashRecord[] = "ui/splash/gen/splash.milo_xbox";
 inline constexpr char kSongSelectRecord[] = "ui/song_select/gen/song_select.milo_xbox";
+bool PrepareSongManagement(const std::vector<uint8_t>& source,
+                           std::vector<uint8_t>* scene, std::string* error);
+bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
+                               const std::vector<uint8_t>& album_source,
+                               std::vector<uint8_t>* scene, std::string* error);
 inline constexpr char kCalibrationRecord[] = "ui/calibration/gen/cal_auto.milo_xbox";
 inline constexpr char kHudRecord[] = "track/gen/hud.milo_xbox";
 inline constexpr char kPowerupSelectRecord[] = "ui/powerup_select/gen/powerup_select.milo_xbox";

@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "library/song_management_guest.h"
+
+#include <algorithm>
+#include <charconv>
+#include <cstring>
+#include <optional>
+
+#include <rex/memory/endian.h>
+#include <rex/memory/mapped_ptr.h>
+#include <rex/ppc/hook.h>
+
+#include "library/song_management.h"
+#include "hooks/dlc.h"
+#include "platform/guest_memory.h"
+#include "settings/song_management_settings.h"
+#include "store/store_download_service.h"
+
+REX_EXTERN(__imp__sub_821D2958);
+REX_EXTERN(__imp__sub_821D09A8);
+REX_EXTERN(__imp__sub_822CD5D8);
+REX_EXTERN(__imp__sub_82448350);
+
+namespace rb_blitz::library::guest {
+namespace {
+
+constexpr std::string_view kPrefix = "rbbz-manage/";
+constexpr size_t kMaxDepth = 5;
+constexpr uint32_t kSongManager = 0x82849AF0;
+constexpr uint32_t kGroupingCollectorReturn = 0x822DBCE4;
+constexpr uint32_t kRandomCollectorReturn = 0x822CD614;
+
+enum class Page { kSong, kSources, kPackage, kHide, kDelete, kDeleting, kRefresh, kError };
+enum class Action { kPackage, kHide, kDelete, kCancel, kChoose, kMember, kRefresh };
+
+struct View {
+  Page page;
+  std::vector<SongSource> sources;
+  size_t focus = 0;
+  std::string message;
+};
+
+struct Row {
+  std::string text;
+  Action action;
+  bool disabled = false;
+};
+
+struct CardSource {
+  const Song* song = nullptr;
+  const Package* package = nullptr;
+};
+
+// Only the guest UI thread accesses the session. The worker publishes job outcomes
+// through the download service.
+thread_local std::vector<View> g_stack;
+thread_local std::optional<std::string> g_delete_job;
+thread_local bool g_search_provider;
+thread_local bool g_changed;
+thread_local size_t g_ordinary_count;
+thread_local uint64_t g_view_visibility;
+thread_local uint64_t g_view_catalog;
+thread_local bool g_view_search_inclusion;
+
+std::string SafeText(std::string_view input, size_t limit = 160) {
+  std::string text;
+  for (unsigned char ch : input) {
+    if (text.size() == limit) {
+      while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xc0) == 0x80)
+        text.pop_back();
+      if (!text.empty() && static_cast<unsigned char>(text.back()) >= 0xc0) text.pop_back();
+      text += "...";
+      break;
+    }
+    if (ch < 0x20 || ch == 0x7f || ch == '<' || ch == '>') ch = ' ';
+    text.push_back(static_cast<char>(ch));
+  }
+  return text;
+}
+
+std::string SongTitle(const Song& song) {
+  return song.title.empty() ? "Unknown song" : SafeText(song.title, 90);
+}
+
+std::string PackageFilename(const Package& package) {
+  const auto& path = package.original_folder.empty() ? package.path : package.original_folder;
+  const auto utf8 = path.filename().u8string();
+  return SafeText({reinterpret_cast<const char*>(utf8.data()), utf8.size()}, 54);
+}
+
+bool CanDelete(const Package& package) {
+  if (package.original_folder.empty()) return store::CanDeletePackagePath(package.path);
+  return package.original_snapshot && store::CanDeletePackagePath(package.original_folder);
+}
+
+std::string SourceText(const SongSource& source) {
+  if (source.song.identity.empty()) return "Source unavailable";
+  if (!source.package) return "Built-in Song";
+  if (source.package->songs.size() == 1) return "DLC Single";
+  return "DLC Package: " + SafeText(source.package->name, 72);
+}
+
+std::string DateText(const Package& package) {
+  const auto dates = Dates(package.identity);
+  if (!dates || !dates->first_seen) return {};
+  const auto formatted = FormatDate(dates->installed ? dates->installed : dates->first_seen);
+  if (formatted.empty()) return {};
+  return (dates->installed ? "Installed " : "First Seen ") + formatted;
+}
+
+std::vector<Row> Rows(const View& view) {
+  const auto delete_label = [](const SongSource& source) {
+    return source.package && source.package->songs.size() > 1 ? "Delete Package" : "Delete Song";
+  };
+  switch (view.page) {
+    case Page::kSong: {
+      const auto& source = view.sources.front();
+      std::vector<Row> rows;
+      if (source.package && source.package->songs.size() > 1)
+        rows.push_back({"See Package", Action::kPackage});
+      rows.push_back({"Hide Song", Action::kHide, source.song.identity.empty() || IsHidden(source.song.identity)});
+      rows.push_back({delete_label(source), Action::kDelete, !source.package || !CanDelete(*source.package)});
+      rows.push_back({"Cancel", Action::kCancel});
+      return rows;
+    }
+    case Page::kSources: {
+      std::vector<Row> rows;
+      for (const auto& source : view.sources)
+        rows.push_back({source.package ? SafeText(source.package->name) + " (" +
+                           PackageFilename(*source.package) + ")" : SourceText(source),
+                        Action::kChoose});
+      rows.push_back({"Cancel", Action::kCancel});
+      return rows;
+    }
+    case Page::kPackage: {
+      std::vector<Row> rows;
+      for (const auto& song : view.sources.front().package->songs)
+        rows.push_back({SongTitle(song) + (IsHidden(song.identity) ? " [Hidden]" : ""), Action::kMember});
+      rows.push_back({"Back", Action::kCancel});
+      return rows;
+    }
+    case Page::kHide: return {{"Hide Song", Action::kHide}, {"Cancel", Action::kCancel}};
+    case Page::kDelete: return {{delete_label(view.sources.front()), Action::kDelete}, {"Cancel", Action::kCancel}};
+    case Page::kDeleting: return {};
+    case Page::kRefresh: return {{"Refresh", Action::kRefresh}};
+    case Page::kError: return {{"Back", Action::kCancel}};
+  }
+  return {};
+}
+
+std::vector<std::string> Text(const View& view) {
+  if (view.page == Page::kSources)
+    return {"Choose a source", "Select the installed source you want to manage."};
+  if (view.page == Page::kPackage)
+    return {SafeText(view.sources.front().package->name), "Songs in this package"};
+  if (view.page == Page::kDeleting)
+    return {"Deleting DLC", "Please wait while the installed package is removed."};
+  if (view.page == Page::kRefresh)
+    return {"Refresh song library", view.message};
+  if (view.page == Page::kError)
+    return {"Song management", view.message};
+  const auto& source = view.sources.front();
+  const auto title = SongTitle(source.song);
+  if (view.page == Page::kHide) {
+    return {"Hide song?", "Hide " + title + " from your library? " +
+        (settings::SongManagementSearchIncludesHidden()
+            ? "You can still find it using search. "
+            : "Hidden songs are excluded from search. ") +
+        "Restore with Unhide All Songs in Help & Options / Game / Menus & Prompts / Music Library & Store."};
+  }
+  if (view.page == Page::kDelete) {
+    const auto& pack = *source.package;
+    if (pack.extracted || !pack.original_folder.empty())
+      return {pack.songs.size() == 1 ? "Delete song folder?" : "Delete package folder?",
+          "Delete the folder " + PackageFilename(pack) +
+          " from this device? Every song and file in the folder will be removed."};
+    if (pack.songs.size() == 1)
+      return {"Delete song?", "Delete " + title + " from this device? Its installed DLC package will be removed."};
+    return {"Delete package?", "Delete " + SafeText(pack.name, 75) + "? All " +
+        std::to_string(pack.songs.size()) + " songs in this package will be deleted from this device, including " +
+        title + " and any hidden songs."};
+  }
+  auto artist = source.song.artist.empty() ? "Unknown artist" : SafeText(source.song.artist);
+  auto body = SourceText(source);
+  if (source.package) {
+    const auto date = DateText(*source.package);
+    if (!date.empty()) body += "\n" + date;
+    if (!CanDelete(*source.package))
+      body += "\nThis source cannot be deleted in game.";
+  } else if (!source.song.identity.empty()) {
+    body += "\nBuilt-in songs cannot be deleted. You can hide them.";
+  }
+  if (IsHidden(source.song.identity)) body += "\nHidden";
+  return {title, artist + "\n" + body, std::move(body)};
+}
+
+void Push(Page page, std::vector<SongSource> sources = {}, size_t focus = 0,
+          std::string message = {}) {
+  g_stack.push_back({page, std::move(sources), focus, std::move(message)});
+}
+
+void Open(std::vector<SongSource> sources, std::string empty_message) {
+  if (!g_stack.empty() || store::PackageDeletionInProgress()) return;
+  g_changed = false;
+  if (store::PendingDeletionRefresh())
+    Push(Page::kRefresh, {}, 0, "Refresh your song library to update the list after deletion.");
+  else if (sources.empty()) Push(Page::kError, {}, 0, std::move(empty_message));
+  else {
+    const auto page = sources.size() == 1 ? Page::kSong : Page::kSources;
+    Push(page, std::move(sources));
+  }
+}
+
+void Back() {
+  if (g_stack.empty() || g_delete_job || g_stack.back().page == Page::kRefresh) return;
+  g_stack.pop_back();
+}
+
+bool SameSource(const SongSource& captured, const SongSource& current) {
+  if (captured.song.identity != current.song.identity || bool(captured.package) != bool(current.package))
+    return false;
+  return !captured.package || captured.package->path == current.package->path;
+}
+
+bool SourceStillCurrent(const SongSource& source) {
+  for (const auto& current : ResolveSong(source.song.key, source.song.guest_id, !source.package))
+    if (SameSource(source, current)) return true;
+  return false;
+}
+
+void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
+  if (g_stack.empty() || g_delete_job) return;
+  auto& view = g_stack.back();
+  const auto rows = Rows(view);
+  if (row >= rows.size() || rows[row].disabled) return;
+  view.focus = row;
+  const auto action = rows[row].action;
+  if (action == Action::kCancel) { Back(); return; }
+  if (action == Action::kRefresh) return;
+  if (g_stack.size() >= kMaxDepth) return;
+  const auto& source = view.sources.front();
+  switch (action) {
+    case Action::kPackage:
+      Push(Page::kPackage, {source});
+      break;
+    case Action::kMember: {
+      const auto& pack = *source.package;
+      Push(Page::kSong, {{pack.songs[row], source.package}});
+      break;
+    }
+    case Action::kChoose:
+      Push(Page::kSong, {view.sources[row]});
+      break;
+    case Action::kHide:
+      if (view.page != Page::kHide) {
+        Push(Page::kHide, {source}, 1);
+      } else if (!SourceStillCurrent(source) || !Hide(source.song.identity, HideReason::kManual)) {
+        view = {Page::kError, {}, 0, "The song changed or its hidden state could not be saved."};
+      } else {
+        g_changed = true;
+        g_stack.pop_back();  // confirmation
+        g_stack.pop_back();  // managed song
+        if (!g_stack.empty() && g_stack.back().page == Page::kSources) g_stack.pop_back();
+      }
+      break;
+    case Action::kDelete:
+      if (view.page != Page::kDelete) {
+        Push(Page::kDelete, {source}, 1);
+      } else if (SourceStillCurrent(source)) {
+        const auto& pack = *source.package;
+        store::PackageDeleteRequest request{pack.path, pack.identity, {},
+                                            pack.original_folder, pack.original_snapshot};
+        for (const auto& song : pack.songs) request.members.push_back(song.identity);
+        dlc::ReleasePackageForDeletion(ctx, base, pack.path);
+        g_delete_job = store::QueuePackageDelete(std::move(request));
+        if (g_delete_job) view = {Page::kDeleting, {}, 0, {}};
+        else view = {Page::kError, {}, 0, "Could not start the package deletion. Try again."};
+      } else {
+        view = {Page::kError, {}, 0, "The package changed. Reopen Manage to review its current contents."};
+      }
+      break;
+    default: break;
+  }
+}
+
+bool PollDelete() {
+  if (!g_delete_job) return false;
+  const auto status = store::QueryJob(*g_delete_job);
+  if (status && status->state != store::JobState::kDeleted && status->state != store::JobState::kFailed)
+    return false;
+  g_delete_job.reset();
+  if (g_stack.empty()) return false;
+  const bool success = status && status->state == store::JobState::kDeleted;
+  const bool refresh = store::PendingDeletionRefresh() != 0;
+  std::string message = success ? "The DLC package was deleted." :
+      status && !status->detail.empty() ? SafeText(status->detail, 200) : "The package could not be deleted.";
+  if (refresh) message += " Refresh your song library to update the list.";
+  g_stack.back() = {refresh ? Page::kRefresh : Page::kError, {}, 0, std::move(message)};
+  return true;
+}
+
+std::optional<int> ParseInt(std::string_view value) {
+  int number;
+  const auto result = std::from_chars(value.data(), value.data() + value.size(), number);
+  if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return {};
+  return number;
+}
+
+CardSource SongForCard(std::string_view row_text) {
+  if (g_stack.empty()) return {};
+  const auto row = ParseInt(row_text);
+  if (!row || *row < 0) return {};
+  const auto& view = g_stack.back();
+  switch (view.page) {
+    case Page::kSong:
+    case Page::kHide:
+    case Page::kDelete:
+      return {&view.sources.front().song, view.sources.front().package.get()};
+    case Page::kSources:
+      if (static_cast<size_t>(*row) < view.sources.size())
+        return {&view.sources[*row].song, view.sources[*row].package.get()};
+      return {};
+    case Page::kPackage: {
+      const auto* package = view.sources.front().package.get();
+      if (static_cast<size_t>(*row) < package->songs.size())
+        return {&package->songs[*row], package};
+      return {};
+    }
+    default: return {};
+  }
+}
+
+std::string_view GuestString(uint8_t* base, uint32_t guest_address) {
+  const auto* text = rex::memory::GuestPtr<const char*>(base, guest_address);
+  size_t length = 0;
+  rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+  if (!text || !rex::memory::QueryProtect(const_cast<char*>(text), length, access) ||
+      !(static_cast<unsigned>(access) & static_cast<unsigned>(rex::memory::PageAccess::kReadOnly)))
+    return {};
+  const auto* end = static_cast<const char*>(std::memchr(text, 0, std::min(length, size_t{512})));
+  return end ? std::string_view{text, static_cast<size_t>(end - text)} : std::string_view{};
+}
+
+std::string_view NativeContentName(PPCContext& ctx, uint8_t* base, int32_t id) {
+  PPCContext lookup = ctx;
+  lookup.r3.u32 = kSongManager;
+  lookup.r4.s32 = id;
+  __imp__sub_82448350(lookup, base);
+  ctx.fpscr = lookup.fpscr;
+  return GuestString(base, lookup.r3.u32);
+}
+
+struct NativeSong {
+  std::string_view key;
+  bool on_disc;
+};
+
+std::optional<NativeSong> ReadNativeSong(PPCContext& ctx, uint8_t* base, int32_t id) {
+  PPCContext lookup = ctx;
+  lookup.r3.u32 = kSongManager;
+  lookup.r4.s32 = id;
+  __imp__sub_821D09A8(lookup, base);
+  ctx.fpscr = lookup.fpscr;
+  const auto* metadata = rex::memory::GuestPtr<const uint8_t*>(base, lookup.r3.u32);
+  if (!platform::GuestRangeReadable(metadata, 57)) return {};
+  const auto key = GuestString(base, rex::memory::load_and_swap<uint32_t>(metadata + 52));
+  if (key.empty()) return {};
+  return NativeSong{key, metadata[56] != 0};
+}
+
+bool CurrentSongHidden(PPCContext& ctx, uint8_t* base, int32_t id) {
+  const auto native = ReadNativeSong(ctx, base, id);
+  if (!native) return false;
+  const auto alias = native->on_disc ? std::string_view{} : NativeContentName(ctx, base, id);
+  return IsSongHidden(native->key, id, native->on_disc, alias);
+}
+
+bool CardMatches(PPCContext& ctx, uint8_t* base, std::string_view request) {
+  const auto split = request.find('/');
+  if (split == std::string_view::npos) return false;
+  const auto source = SongForCard(request.substr(0, split));
+  const auto id = ParseInt(request.substr(split + 1));
+  if (!source.song || !id || *id <= 0) return false;
+  const auto native = ReadNativeSong(ctx, base, *id);
+  if (!native || native->key != source.song->key) return false;
+  if (!source.package) return native->on_disc;
+  // A duplicate short name can resolve to another source in SongMgr.
+  return !native->on_disc && !source.package->native_name.empty() &&
+         NativeContentName(ctx, base, *id) == source.package->native_name;
+}
+
+}  // namespace
+
+bool Query(PPCContext& ctx, uint8_t* base, std::string_view path, bool* result) {
+  if (!path.starts_with(kPrefix)) return false;
+  path.remove_prefix(kPrefix.size());
+  *result = false;
+  if (path == "active") *result = !g_stack.empty();
+  else if (path == "changed") *result = g_changed;
+  else if (path == "job-changed") *result = PollDelete();
+  else if (path == "deleting") *result = !g_stack.empty() && g_stack.back().page == Page::kDeleting;
+  else if (path == "refresh") *result = !g_stack.empty() && g_stack.back().page == Page::kRefresh;
+  else if (path == "refresh-needed") *result = store::PendingDeletionRefresh() != 0;
+  else if (path == "cancel-enabled") *result = !g_stack.empty() && !g_delete_job &&
+      g_stack.back().page != Page::kRefresh;
+  else if (path == "package") *result = !g_stack.empty() && g_stack.back().page == Page::kPackage;
+  else if (path.starts_with("card-match/")) *result = CardMatches(ctx, base, path.substr(11));
+  else if (path == "ordinary-empty") *result = !g_ordinary_count;
+  else if (path == "launch-blocked") *result = store::LibraryLaunchBlocked();
+  else if (path == "refresh-view") {
+    *result = g_view_visibility != VisibilityGeneration() || g_view_catalog != CatalogGeneration() ||
+              g_view_search_inclusion != settings::SongManagementSearchIncludesHidden();
+  } else if (path.starts_with("disabled/") && !g_stack.empty()) {
+    const auto i = ParseInt(path.substr(9));
+    const auto rows = Rows(g_stack.back());
+    *result = i && *i >= 0 && static_cast<size_t>(*i) < rows.size() && rows[*i].disabled;
+  }
+  return true;
+}
+
+bool Read(std::string_view path, std::vector<std::string>* result) {
+  if (!path.starts_with(kPrefix)) return false;
+  path.remove_prefix(kPrefix.size());
+  if (g_stack.empty()) return true;
+  if (path == "text") *result = Text(g_stack.back());
+  if (path == "rows")
+    for (const auto& row : Rows(g_stack.back())) result->push_back(row.text);
+  return true;
+}
+
+unsigned FocusIndex() { return g_stack.empty() ? 0 : static_cast<unsigned>(g_stack.back().focus); }
+
+std::string_view CardSongKey(std::string_view row) {
+  const auto source = SongForCard(row);
+  return source.song ? std::string_view(source.song->key) : std::string_view{};
+}
+
+bool Write(PPCContext& ctx, uint8_t* base, std::string_view path) {
+  if (!path.starts_with(kPrefix)) return false;
+  path.remove_prefix(kPrefix.size());
+  if (path == "search") g_search_provider = true;
+  else if (path == "ordinary") g_search_provider = false;
+  else if (path == "view-current") {
+    g_view_visibility = VisibilityGeneration();
+    g_view_catalog = CatalogGeneration();
+    g_view_search_inclusion = settings::SongManagementSearchIncludesHidden();
+  } else if (path == "back") Back();
+  else if (path == "reopen-refresh" && store::PendingDeletionRefresh()) Open({}, {});
+  else if (path == "exit" && !g_delete_job) { g_stack.clear(); g_changed = false; }
+  else if (path.starts_with("row/")) {
+    const auto i = ParseInt(path.substr(4));
+    if (i && *i >= 0) Activate(ctx, base, *i);
+  } else if (path.starts_with("offer/")) {
+    const auto offer = store::FindRegisteredOffer(path.substr(6));
+    if (offer)
+      Open(ResolveOffer(offer->artist, offer->song), "The installed source for this offer is unavailable.");
+  } else if (path.starts_with("song/")) {
+    path.remove_prefix(5);
+    const auto sep = path.find('/');
+    if (sep == std::string_view::npos || path.size() < sep + 4) return true;
+    const auto id = ParseInt(path.substr(0, sep));
+    const char source = path[sep + 1];
+    if (id && *id > 0 && path[sep + 2] == '/' && (source == '0' || source == '1')) {
+      const auto key = path.substr(sep + 3);
+      const bool on_disc = source == '1';
+      auto sources = ResolveSong(key, *id, on_disc);
+      if (!on_disc && sources.size() > 1)
+        sources = ResolveSong(key, *id, false, NativeContentName(ctx, base, *id));
+      Open(std::move(sources), "This song's source could not be resolved.");
+    }
+  }
+  return true;
+}
+
+}  // namespace rb_blitz::library::guest
+
+REX_HOOK_RAW(sub_821D2958) {
+  using namespace rb_blitz;
+  using namespace rb_blitz::library;
+  using namespace rb_blitz::library::guest;
+  const auto caller = ctx.lr;
+  const auto vector = ctx.r4.u32;
+  __imp__sub_821D2958(ctx, base);
+  const bool grouping = caller == kGroupingCollectorReturn;
+  if (!grouping && caller != kRandomCollectorReturn) return;
+  auto* range = rex::memory::GuestPtr<uint8_t*>(base, vector);
+  if (!platform::GuestRangeReadable(range, 12)) return;
+  auto begin = rex::memory::load_and_swap<uint32_t>(range);
+  auto end = rex::memory::load_and_swap<uint32_t>(range + 4);
+  if (end < begin || (end - begin) % 4 || end - begin > 4 * 100000) return;
+  if (grouping && g_search_provider && settings::SongManagementSearchIncludesHidden()) return;
+  if (begin != end && HiddenCount()) {
+    auto* data = rex::memory::GuestPtr<uint8_t*>(base, begin);
+    if (!platform::GuestRangeReadable(data, end - begin)) return;
+    size_t accepted = 0;
+    for (size_t offset = 0; offset < end - begin; offset += 4) {
+      const auto id = rex::memory::load_and_swap<int32_t>(data + offset);
+      if (!CurrentSongHidden(ctx, base, id)) {
+        rex::memory::store_and_swap<int32_t>(data + accepted, id);
+        accepted += 4;
+      }
+    }
+    end = begin + static_cast<uint32_t>(accepted);
+    rex::memory::store_and_swap<uint32_t>(range + 4, end);
+  }
+  if (grouping && !g_search_provider) g_ordinary_count = (end - begin) / 4;
+}
+
+REX_HOOK_RAW(sub_822CD5D8) {
+  using namespace rb_blitz::library::guest;
+  if (!g_ordinary_count || rb_blitz::store::LibraryLaunchBlocked()) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  __imp__sub_822CD5D8(ctx, base);
+}

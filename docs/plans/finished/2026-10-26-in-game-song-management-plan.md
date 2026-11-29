@@ -1,9 +1,76 @@
 # In-game song management — implementation plan
 
-**Status:** Planning only, 2026-10-26. No feature implementation, build or game/UI
-testing in this pass. Findings below come from static inspection of the current
-working tree, including the ongoing load-recovery changes. Guest navigation,
-play-count availability and provider filtering still require tracing.
+**Status:** Landscape implementation and Windows validation, 2026-11-29.
+The portrait management layout is deferred.
+
+The deletion follow-up uses [in-game library refresh and original folder deletion](../../tech-guides/dlc.md#manage-installed-songs-in-landscape).
+The sections below retain the implementation and verification history.
+
+### Landscape validation on 2026-11-29
+
+- `cmake --build --preset win-amd64-release` passed and linked the updated
+  Windows AMD64 Release game.
+- All 37 focused CTest tests passed in 10.67 seconds. `song_management_records`
+  exercised 46 checks over installed Retail and Ultimate archives with
+  RhythmVerse On and Off. The generated scene, panel and provider routes were
+  checked without UI navigation.
+- `song_content_safety` validated a mounted extracted pack, membership,
+  rename-stable identity and chart replacement. `store_download` covered exact
+  scope, stale identities, locked paths, partial deletion and the launch guard.
+  `song_management` covered native source aliases, hide persistence, date
+  provenance and an atomic replacement blocked by Windows sharing.
+- `settings_screen`, `settings_bridge_service`, `settings_hot_apply`,
+  `song_load_monitor`, `load_trace` and `game_restart` passed. Windows font
+  measurements place the new settings captions inside the reserved strip for
+  Normal, Big and Biggest in the measured landscape viewports.
+- `menu_music_runtime` and the startup, session and catalog tests passed. The
+  runtime fixture verified hidden built-in and DLC entries independently and
+  kept a visible sibling eligible. Its first run exposed a retained test
+  fixture lock file during cleanup. The fixture now removes that file.
+
+Live Windows landscape checks used disposable DLC and a separate settings profile.
+Manage used the RhythmVerse song page frame, with native list actions and
+metadata labels. A copied single displayed its title, artist, DLC Single
+classification and First Seen date. The track pack displayed its header name
+and listed browsable members, including their individual titles, artists and
+hidden status. Hiding one single and one pack member left both package hashes
+identical. Unhide All Songs displayed the count of two, cleared both records
+and restored library visibility. The Library & Store page showed
+RhythmVerse Access.
+
+Deletion and Refresh ran consecutively in one Windows Retail process. The
+single-song container, extracted Xbox package folder, converted source folder
+and 25-song track pack were removed on disk before their Refresh prompts.
+Each native discovery pass removed the corresponding DLC from the library.
+The pack confirmation included a hidden member, and deletion released the
+pack's active menu music. After the last refresh, the three bundled songs
+remained available.
+
+Ultimate landscape opened Manage with the default M binding. Replacing the
+binding with G in Menu Bindings updated the library footer immediately.
+G opened the bundled song's details and showed its built-in classification.
+The landscape styling follow-up checked white metadata and title spacing in
+Ultimate. The native card displayed installed artwork and five difficulty
+rows for a single, a bundled song, and multiple pack members, including a
+hidden member. The delete confirmations used the same scope-specific labels
+as the action list, with Cancel selected by default. Deleting the single and
+the pack after loading their covers removed both test containers and refreshed
+the library in the same Ultimate process.
+
+Physical controller input, the installed RhythmVerse offer entry, native
+failed-load recovery and the hidden-search toggle were outside this live run.
+Linux, macOS and iOS were outside this build validation.
+
+### Landscape implementation evidence
+
+| Area | 2026-11-29 evidence |
+| --- | --- |
+| Native library provider | `SongSelectPanel` obtains metadata through `get_songs_provider` and `get_metadata`. The grouped list builder (`0x822DBAB8`) calls the eligible-ID collector (`0x821D2958`) at return address `0x822DBCE4`. Play Random uses the same collector at `0x822CD614`. The visibility hook filters their candidate vectors before grouping or random selection. Song manager registration is retained. |
+| Search and input | The Ultimate record searches titles and artists through its native provider. Search builds a provider using the committed visibility preference, then restores ordinary visibility on return. Retail landscape adds the same results-list pattern and uses Start for Search. Help & Options remains on the main menu. The guest maps X to `kAction_ShellOption`; the landscape management action takes this slot. |
+| Shared management | My Songs and installed RhythmVerse offers use [the same panel authoring](../../../src/ui/song_management_payload.cpp) with separate caller context. The panel reuses the installed store-info scene and native action and list controls. The guest [session](../../../src/library/song_management_guest.cpp) holds the selected identity, exact package snapshot and bounded return stack. Ambiguous sources get a package chooser. Native content aliases disambiguate matching keys and IDs when the mounted source name identifies a catalog entry. |
+| Identity and dates | [Catalog and state](../../../src/library/song_management.h) use a built-in content family or verified DLC package identity plus short name. Retail and Ultimate use the same built-in registry in the inspected installed archives. The persistent file is `song_management.json` under the resolved user-data root. Most preexisting packages show First Seen. Verified committed store installs supply Installed. The inspected guest metadata and local saved score layout have no proven play count. |
+| Exact deletion | [The worker](../../../src/store/store_download_service.cpp) revalidates the exact filesystem locator, complete membership and library roots. Confirmation releases the selected package's native mount and menu music. A complete or partial removal blocks song launches until in-game discovery completes. Converted folders are removed at their original location. |
+| Failed-load recovery | Native LoadScreen captures the short name, numeric ID and on-disc source before setup. The [monitor handoff](../../../src/platform/song_load_monitor.cpp) binds a one-shot identity to the failed attempt. The recovered boot reads the effective preference and writes the hide before discovery. The existing message remains the fallback when no hide succeeds. |
 
 ## 1. Request and scope
 
@@ -18,7 +85,7 @@ authorized or needed, and no master feature toggle is added.
 | R1 | Add **(X) Manage** to the My Songs footer. It opens management for the highlighted song, without playing it. The feature works offline and independently of the RhythmVerse enable switch. |
 | R2 | The management panel uses the RhythmVerse song-info layout and shows song title, artist and source: **DLC Single**, **DLC Package: <name>**, or **Built-in Song**. |
 | R3 | Show **Times Played** only if a reliable existing per-song count is available. Show an installation/addition date only for DLC, with truthful provenance; start recording dates for future installs and discovery. |
-| R4 | Buttons, in order: **See Package**, **Hide**, **Delete**, **Cancel**. Hide See Package when it does not apply. Keep Delete visibly disabled for built-in content, with an explanation; enforce this restriction in the service too. |
+| R4 | Buttons, in order: **See Package**, **Hide Song**, **Delete Song** or **Delete Package**, **Cancel**. Show See Package for multi-song DLC. Keep Delete Song visibly disabled for built-in content, with an explanation; enforce this restriction in the service too. |
 | R5 | See Package opens the package's songs in the native library results/list presentation. It is a package-membership query, not an artist/title text search. |
 | R6 | Hide requires confirmation, affects only the selected song, persists across launches and leaves its files and scores intact. It works for built-in songs and individual songs in a multi-song DLC package. |
 | R7 | Delete requires confirmation. A multi-song DLC warning names the package and clearly says **all songs in that package will be deleted**, including hidden songs. Never surgically edit a container to remove one track. |
@@ -50,8 +117,8 @@ observations, not runtime verification.
 | [crash_recovery.cpp](../../../src/loading/crash_recovery.cpp), [song_load_monitor.cpp](../../../src/platform/song_load_monitor.cpp) | Fatal-load recovery currently carries a loading flag and one-shot recovered flag, but no failed-song identity. `ShouldRestart` accepts a nonzero process exit while loading; this does not establish that a song is corrupt. |
 | [load_trace.cpp](../../../src/loading/load_trace.cpp), [crash_dialog_state.h](../../../src/loading/crash_dialog_state.h) | Load setup/completion/unload observations and a one-shot main-menu popup already exist. Capture identity before calling vulnerable setup; extend this lifecycle without inventing an independent restart system. |
 
-Related work: [load-guard plan](../finished/2026-10-13-load-guard.md),
-[background-music navigator](../finished/2026-10-22-background-music-navigator-plan.md),
+Related work: [load-guard plan](2026-10-13-load-guard.md),
+[background-music navigator](2026-10-22-background-music-navigator-plan.md),
 and [library sorting](../../engine/song-library-sorting.md). Recheck these moving
 implementations before changing their shared hooks or state.
 

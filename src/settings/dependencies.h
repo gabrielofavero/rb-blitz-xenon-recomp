@@ -23,7 +23,7 @@ inline constexpr Feature kFeatures[] = {
     {"general.play_current_song", "Play Current Song"},
     {"interface.background_music_navigation", "Menu Music Navigation"},
     {"general.refresh_music_library", "Refresh Songs"},
-    {"general.rhythmverse", "Store Access"},
+    {"general.rhythmverse", "RhythmVerse Access"},
     {"interface.hidden_main_menu.rbbz_rhythmverse", "RhythmVerse shortcut", false},
     {"interface.hide_hud", "All HUD Elements", false},
     {"interface.goldprogress", "Gold Star Progress"},

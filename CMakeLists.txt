@@ -190,6 +190,7 @@ set(RBBLITZ_SOURCES
     src/hooks/menu_filter.cpp
     src/hooks/settings_bridge.cpp
     src/hooks/settings_bridge_hooks.cpp
+    src/library/song_management_guest.cpp
     src/hooks/action_hint_probe.cpp
     src/hooks/input_font_alloc_trace.cpp
     src/hooks/render_settings.cpp
@@ -198,6 +199,7 @@ set(RBBLITZ_SOURCES
     src/hooks/settings_payload.cpp
     src/hooks/offline_powerups.cpp
     src/settings/menu_payload.cpp
+    src/ui/song_management_payload.cpp
     src/ui/gameplay_presentation.cpp
     src/ui/settings_screen.cpp
     src/ui/input_font_scene.cpp
@@ -350,6 +352,8 @@ set(RBBLITZ_SOURCES
     src/store/store_library_index.cpp
     src/store/store_library.cpp
     src/fs/dlc_song_metadata.cpp
+    src/library/song_management.cpp
+    src/library/song_management_runtime.cpp
     # The engine's platform texture container and its DXT blocks (src/assets/texture_codec.h):
     # the store's album art encodes with it, and controller slot tooling decodes with it.
     # SDK-free, so the suites cover it without a boot.
@@ -1563,6 +1567,7 @@ if(BUILD_TESTING)
     add_executable(rb_blitz_menu_payload_tests
         tests/menu_payload_tests.cpp
         src/settings/menu_payload.cpp
+        src/ui/song_management_payload.cpp
         src/settings/ultimate_adapter.cpp
         src/ui/settings_screen.cpp
         src/ui/input_font_scene.cpp
@@ -1581,6 +1586,8 @@ if(BUILD_TESTING)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game/gen/main_xbox.hdr")
         add_payload_test(offline_powerup_records rb_blitz_menu_payload_tests
             check-offline-powerups "${CMAKE_CURRENT_SOURCE_DIR}/game")
+        add_payload_test(song_management_records rb_blitz_menu_payload_tests
+            check-song-management "${CMAKE_CURRENT_SOURCE_DIR}/game")
     endif()
     add_executable(rb_blitz_offline_powerups_tests
         tests/offline_powerups_tests.cpp src/hooks/offline_powerups.cpp)
@@ -1630,8 +1637,11 @@ if(BUILD_TESTING)
 
     add_executable(rb_blitz_song_content_safety_tests tests/song_content_safety_tests.cpp
         src/fs/dlc_song_metadata.cpp src/hooks/menu_music_metadata.cpp
-        src/ui/dtb_author.cpp src/ui/menu_options.cpp)
-    target_include_directories(rb_blitz_song_content_safety_tests PRIVATE src)
+        src/ui/dtb_author.cpp src/ui/menu_options.cpp
+        src/library/song_management.cpp src/library/song_management_runtime.cpp
+        src/store/store_library_index.cpp src/store/rhythmverse_client.cpp src/util/sha256.cpp)
+    target_include_directories(rb_blitz_song_content_safety_tests PRIVATE src
+        "${REXSDK_DIR}/thirdparty/inja/third_party/include")
     target_link_libraries(rb_blitz_song_content_safety_tests PRIVATE rex::sdk)
     rexglue_configure_target(rb_blitz_song_content_safety_tests)
     add_test(NAME song_content_safety COMMAND rb_blitz_song_content_safety_tests)
@@ -1644,9 +1654,12 @@ if(BUILD_TESTING)
     add_executable(rb_blitz_menu_music_runtime_tests tests/menu_music_runtime_tests.cpp
         src/settings/ultimate_adapter.cpp src/settings/runtime_settings.cpp
         src/input/menu_music_nav.cpp src/hooks/menu_music_now_playing.cpp
+        src/library/song_management.cpp src/store/store_library_index.cpp
+        src/store/rhythmverse_client.cpp src/util/sha256.cpp
         src/ui/menu_music_artwork.cpp src/assets/texture_codec.cpp
         src/hooks/menu_music_metadata.cpp src/ui/dtb_author.cpp src/ui/menu_options.cpp)
-    target_include_directories(rb_blitz_menu_music_runtime_tests PRIVATE src)
+    target_include_directories(rb_blitz_menu_music_runtime_tests PRIVATE src
+        "${REXSDK_DIR}/thirdparty/inja/third_party/include")
     target_link_libraries(rb_blitz_menu_music_runtime_tests PRIVATE rex::sdk)
     rexglue_configure_target(rb_blitz_menu_music_runtime_tests)
     add_test(NAME menu_music_runtime COMMAND rb_blitz_menu_music_runtime_tests)
@@ -1992,6 +2005,7 @@ if(BUILD_TESTING)
     add_executable(rb_blitz_store_payload_tests
         tests/store_payload_tests.cpp
         src/store/store_payload.cpp
+        src/ui/song_management_payload.cpp
         src/ui/dtb_author.cpp
         src/ui/menu_options.cpp
     )
@@ -2090,6 +2104,17 @@ if(BUILD_TESTING)
     target_include_directories(rb_blitz_store_library_tests PRIVATE src
         "${REXSDK_DIR}/thirdparty/inja/third_party/include")
     add_test(NAME store_library COMMAND rb_blitz_store_library_tests)
+
+    add_executable(rb_blitz_song_management_tests
+        tests/song_management_tests.cpp
+        src/library/song_management.cpp
+        src/store/store_library_index.cpp
+        src/store/rhythmverse_client.cpp
+        src/util/sha256.cpp
+    )
+    target_include_directories(rb_blitz_song_management_tests PRIVATE src
+        "${REXSDK_DIR}/thirdparty/inja/third_party/include")
+    add_test(NAME song_management COMMAND rb_blitz_song_management_tests)
 
     # P5 of the RhythmVerse store plan: the download pipeline. SDK-free and hermetic - the
     # transfer is a fake and the destination is a temporary folder - so the redirect/archive/

@@ -360,7 +360,7 @@ const std::vector<Source>* DefaultSources(Target target) {
     set(Target::kDpadRight, {"D", "Right"});
     set(Target::kA, {"Return", "A"});
     set(Target::kB, {"Escape", "B"});
-    set(Target::kX, {"X"});
+    set(Target::kX, {"M", "X"});
     set(Target::kY, {"Y"});
     pad_only(Target::kLeftShoulder);
     pad_only(Target::kRightShoulder);

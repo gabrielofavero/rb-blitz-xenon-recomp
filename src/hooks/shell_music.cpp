@@ -28,6 +28,8 @@
 #include "input/native_menu.h"
 #include "input/input_capture.h"
 #include "hooks/menu_audio_policy.h"
+#include "library/song_management.h"
+#include "store/store_download_service.h"
 
 #include <algorithm>
 #include <array>
@@ -340,8 +342,13 @@ std::vector<rb_blitz::shell_music::SongMetadata> FindSongMetadata(rb_blitz::fs::
 // src/fs/dlc_song_metadata.h.)
 using rb_blitz::fs::MountPackage;
 
+std::mutex g_package_prepare_mutex;
+std::multiset<std::filesystem::path> g_preparing_paths;
+std::set<std::filesystem::path> g_deleting_paths;
+
 struct PreparedPackage {
   size_t index = 0;
+  std::shared_ptr<const std::filesystem::path> source_lease;
   std::unique_ptr<rb_blitz::fs::PackageView> device;
   std::vector<PoolEntry> songs;
   std::shared_ptr<std::vector<rb_blitz::shell_music::catalog::Package>> catalog;
@@ -486,6 +493,45 @@ bool PackageReady(size_t package) {
   return package == kBasePackage || g_cache.Contains(package);
 }
 
+const std::filesystem::path& SourcePackagePath(size_t package) {
+  static const std::filesystem::path built_in;
+  if (package == kBasePackage) return built_in;
+  if (package < g_packages.size()) return g_packages[package];
+  return g_native_paths.at(package - g_packages.size());
+}
+
+void UpdateSongVisibilityLocked() {
+  namespace library = rb_blitz::library;
+  if (!g_menu_music_enabled) return;
+  static uint64_t applied_catalog = 0;
+  static uint64_t applied_visibility = 0;
+  static size_t applied_size = 0;
+  const auto catalog = library::CatalogGeneration();
+  const auto visibility = library::VisibilityGeneration();
+  const auto& sources = g_session.Sources();
+  const bool same_generation = catalog == applied_catalog && visibility == applied_visibility;
+  if (same_generation && sources.size() == applied_size) return;
+  const bool hidden_songs = library::HiddenCount() != 0;
+  const bool pending_catalog = hidden_songs && !library::CatalogReady();
+  const size_t first = same_generation && applied_size < sources.size() ? applied_size : 0;
+  for (size_t id = first; id < sources.size(); ++id) {
+    const auto package = g_session.Package(id);
+    if (g_session.PackageRetired(package)) continue;
+    const bool hidden = pending_catalog && package != kBasePackage;
+    g_session.SetHidden(id, hidden || (hidden_songs &&
+        library::IsHiddenSong(rb_blitz::shell_music::PoolSongKey(sources[id]), SourcePackagePath(package))));
+  }
+  applied_catalog = catalog;
+  applied_visibility = visibility;
+  applied_size = sources.size();
+}
+
+size_t DiscoverSessionSongs(size_t package, std::vector<PoolEntry> songs) {
+  const auto count = g_session.Discover(package, std::move(songs));
+  UpdateSongVisibilityLocked();
+  return count;
+}
+
 std::string SourcePath(const PoolEntry& source) {
   return source.alias.empty() ? source.stream : source.alias + ":" + source.stream;
 }
@@ -522,9 +568,9 @@ bool ReadBaseRecord(std::string_view path, std::vector<uint8_t>* bytes) {
   return read && *read == slice.size;
 }
 
-// Called before guest launch, after the base game is mounted. Catalog only
-// metadata-declared streams present in the archive, excluding the two lessons.
-void DiscoverBaseSongs() {
+// Called before guest launch, after the base game is mounted. The audio pool
+// uses only metadata-declared streams present in the archive and omits lessons.
+void DiscoverBaseSongs(bool build_audio_pool) {
   auto header = g_file_system->Stat("game:\\gen\\main_xbox.hdr");
   if (!header || !header->size || header->size > 2 * 1024 * 1024) return;
   auto file = g_file_system->Open("game:\\gen\\main_xbox.hdr", {});
@@ -540,6 +586,13 @@ void DiscoverBaseSongs() {
   }
   if (!ReadBaseRecord("songs/gen/songs.dtb", &bytes)) return;
   const auto metadata = rb_blitz::shell_music::ReadSongMetadata(bytes, true, &error);
+  std::vector<rb_blitz::library::Song> built_in;
+  for (const auto& song : metadata) {
+    built_in.push_back({{}, song.key, song.title, song.artist, song.stream, song.guest_id});
+  }
+  rb_blitz::library::SetBuiltInSongs("blitz-base", std::move(built_in));
+  if (!build_audio_pool) return;
+
   std::vector<std::string> artwork;
   for (const auto& record : g_base_archive.entries)
     if (record.path.ends_with(".png_xbox") && !FindBaseRecord(record.path).part.empty())
@@ -554,7 +607,7 @@ void DiscoverBaseSongs() {
     entry.album = song.album;
     songs.push_back(std::move(entry));
   }
-  const auto count = g_session.Discover(kBasePackage, std::move(songs));
+  const auto count = DiscoverSessionSongs(kBasePackage, std::move(songs));
   REXLOG_INFO("shell_music: {} bundled song(s) ready through the native game archive", count);
 }
 
@@ -583,6 +636,16 @@ std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& packa
   try {
     PreparedPackage prepared;
     prepared.index = index;
+    {
+      std::lock_guard lock(g_package_prepare_mutex);
+      if (g_deleting_paths.contains(package)) return std::nullopt;
+      g_preparing_paths.insert(package);
+    }
+    prepared.source_lease = {new std::filesystem::path(package), [](const auto* path) {
+      std::lock_guard lock(g_package_prepare_mutex);
+      g_preparing_paths.erase(g_preparing_paths.find(*path));
+      delete path;
+    }};
     std::error_code ec;
     prepared.device = MountPackage(MountPath(index), package, ec);
     if (!prepared.device) {
@@ -633,15 +696,15 @@ std::set<size_t> WarmPackagesLocked() {
   return g_session.WarmPackages(pins);
 }
 
+bool UnmountPackageLocked(size_t package) {
+  if (!g_file_system->Unmount(MountPath(package))) return false;
+  (void)g_file_system->Unlink(std::format("menumusic{}:", package));
+  g_mounts.erase(package);
+  return true;
+}
+
 void RetireColdLocked() {
-  const auto retired = g_cache.RetireCold(WarmPackagesLocked(), [](size_t package) {
-    // Neither the active stream, its pending replacement nor a captured press
-    // can refer to this source. Open native Files defer its destruction further.
-    (void)g_file_system->Unlink(std::format("menumusic{}:", package));
-    if (!g_file_system->Unmount(MountPath(package))) return false;
-    g_mounts.erase(package);
-    return true;
-  });
+  const auto retired = g_cache.RetireCold(WarmPackagesLocked(), UnmountPackageLocked);
   if (retired) REXLOG_INFO("shell_music: retired {} cold package(s); {} resident, {} catalog songs",
                            retired, g_cache.Size(), g_session.Sources().size());
 }
@@ -666,6 +729,10 @@ void ApplyNativeLibraryPathsLocked() {
   for (const auto& path : paths) {
     const size_t index = g_packages.size() + g_native_paths.size();
     if (!g_native_packages.emplace(path, index).second) continue;
+    {
+      std::lock_guard lock(g_package_prepare_mutex);
+      g_deleting_paths.erase(path);
+    }
     g_native_paths.push_back(path);
     g_native_discovery.push_back(index);
   }
@@ -684,7 +751,7 @@ bool PublishPackage(PreparedPackage& prepared) {
       if (!(*g_catalog_pending)[i].identity) continue;
       auto songs = (*g_catalog_pending)[i].songs;
       for (auto& song : songs) song.alias = std::format("menumusic{}", i);
-      g_session.Discover(i, std::move(songs));
+      DiscoverSessionSongs(i, std::move(songs));
       ++cached;
     }
     g_catalog_preload_pending = false;
@@ -703,7 +770,7 @@ bool PublishPackage(PreparedPackage& prepared) {
     for (size_t i = 0; i < prepared.catalog->size(); ++i) {
       auto songs = (*prepared.catalog)[i].songs;
       for (auto& song : songs) song.alias = std::format("menumusic{}", i);
-      g_session.Discover(i, std::move(songs));
+      DiscoverSessionSongs(i, std::move(songs));
     }
     g_next_package = g_packages.size();
     g_session.DiscoveryComplete();
@@ -722,7 +789,7 @@ bool PublishPackage(PreparedPackage& prepared) {
     return true;
   }
   auto probe_songs = probe ? prepared.songs : std::vector<PoolEntry>{};
-  g_session.Discover(prepared.index, std::move(prepared.songs));
+  DiscoverSessionSongs(prepared.index, std::move(prepared.songs));
   if (probe) {
     if (prepared.index < g_catalog_pending->size()) {
       auto& record = (*g_catalog_pending)[prepared.index];
@@ -765,12 +832,14 @@ bool PublishPackage(PreparedPackage& prepared) {
   }
   g_mounts.emplace(prepared.index, std::move(resident));
   prepared.device.reset();
+  prepared.source_lease.reset();
   REXLOG_INFO("shell_music: package {} ready; {} resident, {} catalog songs, {} playlist entries",
               prepared.index, g_cache.Size(), g_session.Sources().size(), g_session.Playlist().size());
   return true;
 }
 
 size_t ReadyNextPositionLocked() {
+  UpdateSongVisibilityLocked();
   g_session.PlanAhead(g_rng);
   const size_t position = g_session.NextPosition();
   return position != rb_blitz::shell_music::kNoIndex &&
@@ -812,6 +881,8 @@ void SchedulePreparationLocked() {
     const size_t wanted = g_session.Cursor() == rb_blitz::shell_music::kNoIndex
         ? 1 + rb_blitz::shell_music::MusicSession::kAhead
         : rb_blitz::shell_music::MusicSession::kAhead;
+    while (g_opening_cursor < g_opening_packages.size() &&
+           g_session.PackageRetired(g_opening_packages[g_opening_cursor])) ++g_opening_cursor;
     if (g_session.UpcomingCount() < wanted &&
         g_opening_cursor < g_opening_packages.size()) {
       if (!g_probing_package) {
@@ -1480,9 +1551,14 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
               g_menu_music_enabled ? "on" : "off",
               rb_blitz::settings::title::enhancements_menu_dlc_songs.Get() ? "true" : "false",
               g_menu_music_enabled ? "building the base-game and DLC pool" : "the menu keeps the title's tracks");
+  if (runtime && runtime->IsLoaded()) {
+    g_file_system = &runtime->GetFileSystem();
+    DiscoverBaseSongs(g_menu_music_enabled && g_mount_diagnostics);
+  }
   if (!g_menu_music_enabled) {
     // R9 mounts nothing. The independent navigator may still capture and move
     // the native title sources; with both switches off the hooks remain inert.
+    g_file_system = nullptr;
     return;
   }
   if (runtime == nullptr) {
@@ -1495,8 +1571,6 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     g_enabled = false;
     return;
   }
-  auto* file_system = &runtime->GetFileSystem();
-
   // The DLC identity scan can still be reading cold headers here. Its early directory
   // walk supplies stable path candidates immediately, while the content manager waits
   // until discovery to publish the validated library. Keep these music indices fixed
@@ -1504,8 +1578,6 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   // candidate simply fails PreparePackage on the background worker.
   const std::vector<std::filesystem::path> packages = rb_blitz::dlc::BootCandidatePackagePaths();
   const auto pool_start = std::chrono::steady_clock::now();
-  g_file_system = file_system;
-  DiscoverBaseSongs();
   g_packages = packages;
   // Metadata is cheap to reuse, whereas opening every container competes with
   // startup reads. A complete catalog also gives merged-pack songs equal odds.
@@ -1527,7 +1599,7 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     if (!(*catalog)[i].identity) continue;
     auto songs = (*catalog)[i].songs;
     for (auto& song : songs) song.alias = std::format("menumusic{}", i);
-    g_session.Discover(i, std::move(songs));
+    DiscoverSessionSongs(i, std::move(songs));
     ++cached;
   }
   g_session.RequireCompleteDiscovery();
@@ -1563,6 +1635,51 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
 void QueueNativeLibraryPaths(std::vector<std::filesystem::path> paths) {
   std::lock_guard lock(g_mutex);
   g_pending_native_paths = std::move(paths);
+}
+
+std::set<size_t> MenuPackageIndices(const std::filesystem::path& path) {
+  std::set<size_t> packages;
+  for (size_t i = 0; i < g_packages.size(); ++i)
+    if (g_packages[i] == path) packages.insert(i);
+  if (auto found = g_native_packages.find(path); found != g_native_packages.end())
+    packages.insert(found->second);
+  return packages;
+}
+
+bool PackageHasMenuSelection(const std::set<size_t>& packages) {
+  const auto belongs = [&](size_t song) {
+    return song < g_session.Sources().size() && packages.contains(g_session.Package(song));
+  };
+  return belongs(g_stream_song) || belongs(size_t(g_current_index)) ||
+         belongs(size_t(g_pending_index)) || belongs(size_t(g_play_selection.Query(NowMs())));
+}
+
+std::string PreparePackageDeletion(const std::filesystem::path& path) {
+  std::lock_guard lock(g_mutex);
+  const auto packages = MenuPackageIndices(path);
+  if (PackageHasMenuSelection(packages))
+    return "This package is playing in the main menu. Stop the song or choose another track and retry.";
+  std::lock_guard prepare_lock(g_package_prepare_mutex);
+  if (g_preparing_paths.contains(path)) return "This package is being read. Try deleting it again.";
+  for (const auto package : packages) {
+    if (!g_cache.RetirePackage(package, UnmountPackageLocked))
+      return "This package still has open audio or artwork. Close its preview and try again.";
+  }
+  g_deleting_paths.insert(path);
+  return {};
+}
+
+void FinishPackageDeletion(const std::filesystem::path& path, bool changed) {
+  std::lock_guard lock(g_mutex);
+  std::lock_guard prepare_lock(g_package_prepare_mutex);
+  if (changed) {
+    const auto packages = MenuPackageIndices(path);
+    g_session.RetirePackages(packages);
+    if (g_probing_package && packages.contains(*g_probing_package)) g_probing_package.reset();
+    std::erase_if(g_native_discovery, [&](size_t index) { return packages.contains(index); });
+  } else {
+    g_deleting_paths.erase(path);
+  }
 }
 
 bool MenuMusicEnabled() { return g_menu_music_enabled; }
@@ -1634,6 +1751,7 @@ void StartQueuedPool() {
 
 void PublishQueuedPool(bool during_loading) {
   std::lock_guard lock(g_mutex);
+  UpdateSongVisibilityLocked();
   // This also runs before the queue starts and on the final loading query.
   // Preparing caches is not evidence that the current music source failed.
   if (during_loading) g_playback.DeferWatchdog(NowMs());
@@ -1668,8 +1786,10 @@ void DrainQueuedPool() {
 
 std::string SelectedSongKey() {
   std::lock_guard lock(g_mutex);
+  if (rb_blitz::store::LibraryLaunchBlocked()) return {};
+  UpdateSongVisibilityLocked();
   const int index = g_play_selection.Query(NowMs());
-  return index >= 0 && static_cast<size_t>(index) < g_session.Sources().size()
+  return index >= 0 && g_session.Usable(static_cast<size_t>(index))
       ? PoolSongKey(g_session.Sources()[index]) : std::string();
 }
 
@@ -1710,8 +1830,9 @@ bool AnswerPlayQuery(const std::string_view path, bool* answer) {
   }
   std::lock_guard<std::mutex> lock(g_mutex);
   if (path == "rbbz-play/begin") {
-    int chosen = g_play_selection.Capture(NowMs());
-    if (chosen >= 0 && g_session.PackageRetired(g_session.Package(static_cast<size_t>(chosen)))) {
+    UpdateSongVisibilityLocked();
+    int chosen = rb_blitz::store::LibraryLaunchBlocked() ? -1 : g_play_selection.Capture(NowMs());
+    if (chosen >= 0 && !g_session.Usable(static_cast<size_t>(chosen))) {
       g_play_selection.Complete();
       chosen = -1;
     }
@@ -1792,6 +1913,20 @@ void ForgetMenuMusic(uint32_t music) {
                 "(\"{}\") (R9)",
                 name);
   }
+}
+
+void rb_blitz::shell_music::ReleasePackagePlayback(PPCContext& ctx, uint8_t* base,
+                                                  const std::filesystem::path& path) {
+  uint32_t music;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_music || !PackageHasMenuSelection(MenuPackageIndices(path))) return;
+    music = g_music;
+  }
+  ForgetMenuMusic(music);
+  RetireStreamOnGuest(base, ctx, music);
+  std::lock_guard lock(g_mutex);
+  g_stream_song = kNoIndex;
 }
 
 extern "C" REX_FUNC(sub_82758998) {
@@ -1899,6 +2034,17 @@ extern "C" REX_FUNC(sub_827586D8) {
     rb_blitz::dlc::PublishPendingRefresh();
   }
   const uint32_t music = ctx.r3.u32;
+  if (g_watch && music && music == g_music) {
+    bool hidden = false;
+    {
+      std::lock_guard lock(g_mutex);
+      hidden = g_session.Hidden(g_stream_song);
+    }
+    if (hidden) {
+      FinishNavigator(nav::CompletionStatus::kCancelled, "the current song was hidden");
+      WaitForLibrary(base, ctx, music);
+    }
+  }
   PublishNavigator(base, music);
   if (g_navigation_enabled && !g_nav_probe.empty() && rb_blitz::input::MainMenuMusicInputAvailable()) {
     if (g_nav_menu_since == std::chrono::steady_clock::time_point{}) g_nav_menu_since = std::chrono::steady_clock::now();

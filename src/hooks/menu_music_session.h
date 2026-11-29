@@ -28,6 +28,7 @@ class MusicSession {
       sources_.push_back(std::move(song));
       packages_.push_back(package);
       strikes_.push_back(0);
+      hidden_.push_back(false);
       remaining_.push_back(id);
     }
     return sources_.size() - before;
@@ -83,6 +84,20 @@ class MusicSession {
   bool PackageBlocked(size_t package) const {
     return blocked_.contains(package) || PackageRetired(package);
   }
+  bool Hidden(size_t song) const { return song < hidden_.size() && hidden_[song]; }
+  void SetHidden(size_t song, bool hidden) {
+    if (song >= hidden_.size() || hidden_[song] == hidden) return;
+    hidden_[song] = hidden;
+    if (hidden) {
+      std::erase(remaining_, song);
+    } else if (std::none_of(playlist_.begin(), playlist_.end(), [&](const Entry& entry) {
+                 const bool upcoming = cursor_ == kNoIndex || &entry > &playlist_[cursor_];
+                 return entry.pass == pass_ && entry.song == song &&
+                        (upcoming || entry.outcome == Outcome::kHeard);
+               })) {
+      remaining_.push_back(song);
+    }
+  }
   void RetirePackages(const std::set<size_t>& packages) {
     if (packages.empty()) return;
     retired_.insert(packages.begin(), packages.end());
@@ -94,7 +109,8 @@ class MusicSession {
     std::erase_if(remaining_, [&](size_t song) { return packages.contains(Package(song)); });
   }
   bool Usable(size_t song) const {
-    return song < sources_.size() && strikes_[song] < 3 && !PackageBlocked(packages_[song]);
+    return song < sources_.size() && strikes_[song] < 3 && !hidden_[song] &&
+           !PackageBlocked(packages_[song]);
   }
   size_t UpcomingCount() const {
     size_t count = 0;
@@ -199,6 +215,7 @@ class MusicSession {
   std::vector<PoolEntry> sources_;
   std::vector<size_t> packages_, remaining_;
   std::vector<unsigned> strikes_;
+  std::vector<bool> hidden_;
   std::vector<Entry> playlist_;
   std::map<std::string, size_t> identities_;
   std::set<size_t> discovered_, blocked_, retired_, heard_;

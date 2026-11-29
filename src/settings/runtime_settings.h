@@ -127,6 +127,8 @@ extern rex::Setting<bool> mouse_as_touch;
 extern rex::Setting<bool> mobile_preview;
 extern rex::Setting<std::string> startup_mode;
 extern rex::Setting<bool> song_load_crash_recovery;
+extern rex::Setting<bool> hidden_songs_in_search;
+extern rex::Setting<bool> auto_hide_failed_songs;
 extern rex::Setting<bool> song_load_recovered;
 extern rex::Setting<bool> song_load_test_crash;
 extern rex::Setting<std::string> song_load_guard;

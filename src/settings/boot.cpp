@@ -53,6 +53,7 @@
 #include "hooks/offline_powerups.h"
 #include "hooks/render_settings.h"
 #include "hooks/ultimate.h"
+#include "library/song_management.h"
 #include "profile/profile.h"
 #include "profile/profile_apply.h"
 #include "profile/profile_path.h"
@@ -504,6 +505,12 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     // it before the identity was resolved would have it write to the wrong file.
     service_ = std::make_unique<Service>(paths_);
     sink_ = std::make_unique<ServiceSink>(service_.get());
+    service_->SetSongVisibilityActions(library::HiddenCount, [] {
+      std::string error;
+      const bool restored = library::UnhideAll(&error);
+      if (!restored) REXLOG_WARN("song_management: unhide all failed: {}", error);
+      return ActionResult{restored, std::move(error)};
+    });
     // Migrate + load. This is the step that writes `settings.toml` for an existing installation: the
     // migration is staged, backed up and idempotent, and it owns only known fields.
     load_status_ = service_->Boot(legacy ? &*legacy : nullptr, path_file_.paths, &migration_,
@@ -952,6 +959,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
          {SettingId::kRenderer, SettingId::kRefreshMusicLibrary,
           SettingId::kDlcScanThreads, SettingId::kDlcMenuSongs,
           SettingId::kLoadGuard, SettingId::kStartup,
+          SettingId::kHiddenSongsInSearch, SettingId::kAutoHideFailedSongs,
           SettingId::kHideOfflinePrompts,
           SettingId::kHideMainMenu, SettingId::kHiddenMainMenu, SettingId::kVsync,
           SettingId::kFiltering, SettingId::kResolution, SettingId::kAntiAliasing,

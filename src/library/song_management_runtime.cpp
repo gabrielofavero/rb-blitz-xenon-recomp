@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "library/song_management_runtime.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <fstream>
+#include <map>
+#include <span>
+#include <utility>
+
+#include <rex/filesystem/file.h>
+#include <rex/filesystem/stfs.h>
+#include <rex/logging/log_category.h>
+#include <rex/string/text.h>
+
+#include "fs/dlc_song_metadata.h"
+#include "util/sha256.h"
+
+namespace rb_blitz::library {
+namespace {
+
+constexpr uint64_t kMaxChartBytes = 16 * 1024 * 1024;
+
+void AddField(util::Sha256& hash, std::string_view value) {
+  hash.Update(std::to_string(value.size()));
+  hash.Update(":", 1);
+  hash.Update(value);
+}
+
+void AddStfsHeader(util::Sha256& hash, const std::filesystem::path& path, std::string& name) {
+  std::ifstream file(path, std::ios::binary);
+  rex::filesystem::XContentPackageHeader header{};
+  if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) || !header.header.IsMagicValid())
+    return;
+  name = rex::string::ToUTF8(header.metadata.GetDisplayName(rex::kernel::XLanguage::kEnglish));
+  const auto& top_hash = header.metadata.volume_descriptor.stfs.top_hash_table_hash;
+  hash.Update(top_hash, sizeof(top_hash));
+}
+
+bool AddMembers(util::Sha256& hash, fs::PackageView& package) {
+  std::map<std::string, const rex::filesystem::MountValidationNode*, std::less<>> members;
+  for (const auto& node : package.Nodes()) {
+    if (rex::HasFlags(node.info.attributes, rex::filesystem::FileAttributes::kDirectory)) continue;
+    auto path = rex::string::utf8_lower_ascii(node.info.path);
+    std::ranges::replace(path, '\\', '/');
+    // Guest name lookup cannot distinguish case variants or duplicates.
+    if (!members.try_emplace(path, &node).second) return false;
+  }
+  std::vector<uint8_t> buffer(64 * 1024);
+  for (const auto& [name, node] : members) {
+    AddField(hash, name);
+    AddField(hash, std::to_string(node->info.size));
+    if (!name.ends_with(".mid") && !name.ends_with(".mid.edat")) continue;
+    if (!node->info.size || node->info.size > kMaxChartBytes) return false;
+    auto file = package.Files().Open(package.Path(node->info.path), {});
+    if (!file) return false;
+    for (uint64_t offset = 0; offset < node->info.size;) {
+      auto chunk = std::span(buffer).first(static_cast<std::size_t>(
+          std::min<uint64_t>(buffer.size(), node->info.size - offset)));
+      const auto read = file->file->Read(chunk, offset);
+      if (!read || *read != chunk.size()) return false;
+      hash.Update(chunk.data(), chunk.size());
+      offset += chunk.size();
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+std::optional<Package> ReadPackage(const std::filesystem::path& path) {
+  std::error_code ec;
+  auto view = fs::MountPackage("\\Device\\BlitzSongManagement", path, ec);
+  if (!view) return std::nullopt;
+  std::vector<uint8_t> source_bytes;
+  const auto metadata = fs::ReadDeviceSongMetadata(*view, &source_bytes);
+  if (metadata.empty()) return std::nullopt;
+
+  Package package;
+  package.path = std::filesystem::absolute(path, ec).lexically_normal();
+  if (ec) return std::nullopt;
+  // The digest covers the content rather than the host locator or timestamp.
+  // Include chart bytes even in STFS because custom containers can retain an
+  // old top table hash after a chart changes.
+  util::Sha256 hash;
+  const bool stfs = view->Mount().type == rex::filesystem::ProviderType::kSTFS;
+  package.extracted = !stfs;
+  AddField(hash, stfs ? "stfs-1" : "extracted-1");
+  if (stfs) AddStfsHeader(hash, path, package.name);
+  AddField(hash, std::string_view(reinterpret_cast<const char*>(source_bytes.data()), source_bytes.size()));
+  if (!AddMembers(hash, *view)) return std::nullopt;
+  package.identity = util::ToHex(hash.Final());
+  if (package.name.empty()) package.name = rex::string::PathToUTF8(path.filename());
+  for (char& c : package.name) {
+    if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+  }
+  const auto first = package.name.find_first_not_of(' ');
+  if (first == std::string::npos) {
+    package.name = "Unnamed Package";
+  } else {
+    package.name = package.name.substr(first, package.name.find_last_not_of(' ') - first + 1);
+  }
+  for (const auto& song : metadata) {
+    std::string identity = DlcSongIdentity(package.identity, song.key);
+    if (identity.empty()) return std::nullopt;
+    package.songs.push_back({std::move(identity), song.key, song.title, song.artist, song.stream,
+                             song.guest_id});
+  }
+  return package;
+}
+
+void RecordPackageInstall(const std::filesystem::path& path) {
+  const auto package = ReadPackage(path);
+  std::string error;
+  if (!package) error = "package identity could not be read";
+  else RecordInstalled(package->identity, &error);
+  if (!error.empty()) REXLOG_WARN("song_management: cannot record install of {}: {}",
+                                    path.string(), error);
+}
+
+}  // namespace rb_blitz::library

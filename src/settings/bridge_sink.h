@@ -239,6 +239,7 @@ class ServiceSink final : public bridge::RequestSink, public bridge::SinkQueries
   uint64_t display_preview_revision_ = 0;
   uint64_t display_preview_capability_revision_ = 0;
   bool display_keep_ok_ = false;
+  bool unhide_songs_ok_ = false;
 };
 
 }  // namespace rb_blitz::settings

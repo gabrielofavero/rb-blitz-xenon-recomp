@@ -8,12 +8,22 @@ struct CrashDialogState {
   bool settings_restart = false;
   bool fast_startup = false;
   bool graphics_recovered = false;
+  bool failed_song_hidden = false;
+  bool hidden_song_search = true;
   uint32_t timeout_seconds = 0;
   bool Query(std::string_view path, bool* answer) {
     if (!path.starts_with("rbbz-load/recovery/")) return false;
     *answer = false;
     const bool recovery = recovered || graphics_recovered;
     if (path == "rbbz-load/recovery/graphics") { *answer = graphics_recovered; return true; }
+    if (path == "rbbz-load/recovery/song_hidden") {
+      *answer = recovered && failed_song_hidden;
+      return true;
+    }
+    if (path == "rbbz-load/recovery/hidden_in_search") {
+      *answer = recovered && failed_song_hidden && hidden_song_search;
+      return true;
+    }
     // Share the guest's short boot route; recovery is owed one explanatory popup.
     if (path == "rbbz-load/recovery/active") {
       *answer = (recovery && !popup_taken) || ((settings_restart || fast_startup) && !start_taken);

@@ -15,6 +15,7 @@
 #include "ui/menu_music_artwork.h"
 
 namespace rex::kernel { class TitleRuntime; }
+struct PPCContext;
 
 namespace rb_blitz::shell_music {
 
@@ -43,6 +44,12 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
 // immutable prepared assets. The next guest poll reconciles this set with the
 // session, keeping active file leases and the existing Xbox package indices.
 void QueueNativeLibraryPaths(std::vector<std::filesystem::path> paths);
+
+// Reserves an idle package while the deletion worker operates on its host path.
+// A nonempty reason means audio holds a lease and the package was left active.
+std::string PreparePackageDeletion(const std::filesystem::path& path);
+void FinishPackageDeletion(const std::filesystem::path& path, bool changed);
+void ReleasePackagePlayback(PPCContext& ctx, uint8_t* base, const std::filesystem::path& path);
 
 // Startup starts host-only preparation; native cache loading also ensures it is running. Guest polls
 // publish at most one ready device without waiting for I/O. Close never joins.

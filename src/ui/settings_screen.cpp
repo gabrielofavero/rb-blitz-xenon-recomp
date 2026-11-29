@@ -43,6 +43,10 @@ constexpr char kRenderScaleReturnRow[] = "rbbz_scale_return_row";
 constexpr char kRenderScaleReopen[] = "settings_scale_reopen";
 constexpr char kRenderScaleRecommended[] = "settings_scale_recommended";
 constexpr char kRenderScaleAdaptiveQuery[] = "rbbz-settings/snapshot/render_scale.adaptive_available/b:1";
+constexpr char kUnhideSongsAction[] = "interface.unhide_all_songs";
+constexpr char kUnhideSongsConfirmScreen[] = "settings_unhide_songs_confirm_screen";
+constexpr char kUnhideSongsErrorScreen[] = "settings_unhide_songs_error_screen";
+constexpr char kUnhideSongsMessage[] = "settings_unhide_songs_message";
 
 // Small builders, so the definitions below read as the DTA they are.
 Node Sym(const std::string_view name) { return Node::Symbol(name); }
@@ -644,7 +648,7 @@ void ApplyDefaultTitle(PanelSpec* panel) {
       {"settings_launch_panel", "STARTUP"},
       {"settings_target_panel", "GAME VERSION"},
       {"settings_rhythmverse_panel", "LIBRARY & STORE"},
-      {"settings_music_library_store_panel", "LIBRARY DISPLAY"},
+      {"settings_music_library_store_panel", "MUSIC LIBRARY & STORE"},
       {"settings_rhythmverse_filter_panel", "RHYTHMVERSE FILTERS"},
       {"settings_achievements_panel", "ACHIEVEMENTS & UNLOCKS"},
       {"settings_interface_panel", "MENUS & PROMPTS"},
@@ -832,13 +836,8 @@ std::vector<PanelSpec> AllPanels() {
   out.push_back(PanelSpec{"settings_controller_layout_panel", "settings_controller_layout_screen",
                           "settings_controls_screen", MenuPanels(), std::move(group_rows)});
 
-  // 6b. Interface Mapping (P3). The page owns the *interface*: the four directions, confirm, back,
-  // and the song library's five actions - eleven rows in three groups, each with its own Assign/Reset
-  // page. The token behind a row is still the `[remap]` target it always was (`input.general.a`),
-  // so a profile written before the rebuild binds the same control; only the name the page gives
-  // it changed (D1). The five remaining targets (X, the shoulders and the two stick
-  // clicks) keep their compiled defaults and are deliberately not shown (D2); Reset All still
-  // resets all sixteen.
+  // Menu binding rows keep the original remap targets, including X for Manage
+  // Songs. The shoulder and stick-click targets are available through Reset All.
   {
     out.push_back(PanelSpec{"settings_interface_mapping_panel", "settings_interface_mapping_screen",
                             "settings_controls_screen", MenuPanels(),
@@ -911,9 +910,11 @@ std::vector<PanelSpec> AllPanels() {
                             "settings_interface_mapping_screen", MenuPanels(),
                             {
                                 InterfaceBindingRow(profile::remap::Target::kStart,
-                                                    "Only available on Rock Band Blitz Ultimate"),
+                                                    "Search in retail landscape and Ultimate"),
                                 InterfaceBindingRow(profile::remap::Target::kY,
                                                     ""),
+                                InterfaceBindingRow(profile::remap::Target::kX,
+                                                    "Open Manage Songs in landscape"),
                                 InterfaceBindingRow(profile::remap::Target::kBack,
                                                     ""),
                                 InterfaceBindingRow(profile::remap::Target::kLeftTrigger,
@@ -935,6 +936,7 @@ std::vector<PanelSpec> AllPanels() {
     }
     for (const profile::remap::Target target : {profile::remap::Target::kStart,
                                                 profile::remap::Target::kY,
+                                                profile::remap::Target::kX,
                                                 profile::remap::Target::kBack,
                                                 profile::remap::Target::kLeftTrigger,
                                                 profile::remap::Target::kRightTrigger}) {
@@ -1095,7 +1097,7 @@ std::vector<PanelSpec> AllPanels() {
   out.push_back(PanelSpec{"settings_rhythmverse_panel", "settings_rhythmverse_screen",
                           "settings_general_screen", MenuPanels(),
                           {
-                              BoolRow("settings_rhythmverse", "general.rhythmverse", "Store Access",
+                              BoolRow("settings_rhythmverse", "general.rhythmverse", "RhythmVerse Access",
                                       ""),
                               VisibilityRow("settings_mm_rhythmverse", "interface.hidden_main_menu.rbbz_rhythmverse", "Main Menu Shortcut", "If disabled, you can still open the store from the My Songs header"),
                               SubmenuRow("settings_rhythmverse_filter",
@@ -1314,7 +1316,7 @@ std::vector<PanelSpec> AllPanels() {
   out.push_back(PanelSpec{"settings_interface_panel", "settings_interface_screen", "settings_general_screen", MenuPanels(), {
       SubmenuRow("settings_main_menu", "settings_main_menu_screen", "Main Menu", "Choose which main menu options to show"),
       SubmenuRow("settings_pause_menu", "settings_pause_menu_screen", "Pause Menu", "Customize the pause menu"),
-      SubmenuRow("settings_music_library_store", "settings_music_library_store_screen", "Library Display", "Choose which headers to show in your music library"),
+      SubmenuRow("settings_music_library_store", "settings_music_library_store_screen", "Music Library & Store", "Library visibility and headers"),
       SubmenuRow("settings_labels_menu", "settings_labels_screen", "Settings Labels", "Choose whether and how to show captions like this one"),
       BoolRow("settings_offline", "interface.hide_offline_prompts", "Skip Offline Prompts", "Skip repeated offline mode warnings at startup")
   }});
@@ -1328,6 +1330,10 @@ std::vector<PanelSpec> AllPanels() {
                 Choices({"normal", "Small", "big", "Normal", "biggest", "Big"}))
   }});
 
+  Row unhide = StateActionRow("settings_unhide_songs", "song_management.has_hidden", "",
+                             "Unhide All Songs", "Unhide All Songs: None",
+                             "Restore all hidden songs");
+  unhide.screen = kUnhideSongsConfirmScreen;
   out.push_back(PanelSpec{"settings_music_library_store_panel", "settings_music_library_store_screen",
                           "settings_interface_screen", MenuPanels(),
                           {
@@ -1339,6 +1345,12 @@ std::vector<PanelSpec> AllPanels() {
                               ElementVisibilityRow("settings_show_currency", "interface.show_currency",
                                       "Coins & Blitz Cred",
                                       "Currency from the game's online features. Defunct"),
+                              BoolRow("settings_hidden_songs_search", "interface.hidden_songs_in_search",
+                                      "Hidden Songs in Search", "Include hidden songs in search"),
+                              BoolRow("settings_auto_hide_failed_songs", "interface.auto_hide_failed_songs",
+                                      "Auto-hide Failed Songs",
+                                      "Hide after a load crash restart"),
+                              unhide,
                           }});
 
   // 5a. HUD: one master visibility control and three groups by gameplay context.
@@ -1421,6 +1433,17 @@ std::vector<PanelSpec> AllPanels() {
   // The confirmation scene is copied from the installation under our own name, as with the menu.
   Row close = InfoRow("settings_close", "Close", "Close this message");
   close.kind = Kind::kClose;
+  Row unhide_cancel = InfoRow("settings_unhide_songs_cancel", "Cancel", "");
+  unhide_cancel.kind = Kind::kClose;
+  Row unhide_confirm = InfoRow("settings_unhide_songs_confirm", "Unhide All", "");
+  unhide_confirm.kind = Kind::kAction;
+  unhide_confirm.setting = kUnhideSongsAction;
+  out.push_back(PanelSpec{"settings_unhide_songs_confirm_panel", kUnhideSongsConfirmScreen,
+                         "settings_music_library_store_screen", MenuPanels(), {unhide_cancel, unhide_confirm},
+                         "../pause/settings_confirmation.milo", kUnhideSongsMessage});
+  out.push_back(PanelSpec{"settings_unhide_songs_error_panel", kUnhideSongsErrorScreen,
+                         "settings_music_library_store_screen", MenuPanels(), {close},
+                         "../pause/settings_confirmation.milo", "settings_unhide_songs_error"});
   if (!g_configuration.hidden.contains(kRenderScaleMode) &&
       !g_configuration.hidden.contains("graphics.interface_render_scale")) {
     Row cancel = InfoRow("settings_render_scale_cancel", "Cancel", "");
@@ -1528,8 +1551,8 @@ std::vector<PanelSpec> AllPanels() {
         row.label = "Download Content: Unavailable";
       }
       if (row.setting == "general.rhythmverse") {
-        row.on_label = "Store Access: Enabled";
-        row.off_label = "Store Access: Disabled";
+        row.on_label = "RhythmVerse Access: Enabled";
+        row.off_label = "RhythmVerse Access: Disabled";
       }
       if (row.setting == "general.unlock_online_achievements") {
         row.kind = Kind::kSubmenu;
@@ -2014,6 +2037,7 @@ Node RowCase(const Row& row, const std::string_view symbol) {
       if (symbol != std::string(row.symbol) + "_on") {
         return Arr({Sym(symbol), Cmd({Var("this"), Sym("populate_menu")})});
       }
+      if (!row.screen.empty()) return Arr({Sym(symbol), EnterScreen(row.screen)});
       return Arr({Sym(symbol), Write(row.path), Write(Path("commit", "-", "-")),
                   CommitResult(g_emitting_pause, Cmd({Var("this"), Sym("populate_menu")}))});
     }
@@ -2035,6 +2059,12 @@ Node RowCase(const Row& row, const std::string_view symbol) {
       return Arr({Sym(symbol), Write(ChoiceSet(row, row.choices.front())),
                   Write(Path("commit", "-", "-")), CommitResult(g_emitting_pause, Leave())});
     case Kind::kAction:
+      if (row.setting == kUnhideSongsAction)
+        return Arr({Sym(symbol), Write(Path("invoke", row.setting, "-")),
+                    Cmd({Sym("if_else"), Cmd({Sym("file_exists"),
+                         Str(Path("snapshot", "song_management.unhide_ok", "b:1"))}),
+                         Leave(), EnterScreen(g_emitting_pause ? PauseScreen(kUnhideSongsErrorScreen)
+                                                          : std::string(kUnhideSongsErrorScreen))})});
       return Arr({Sym(symbol), Write(Path("invoke", row.setting, "-"))});
     case Kind::kInfo:
       return Arr({Sym(symbol), Cmd({Var("this"), Sym("populate_menu")})});
@@ -2523,6 +2553,8 @@ Node PanelDefinition(const PanelSpec& panel) {
   Node enter = EnterExit();
   if (!panel.message.empty())
     enter.kids.push_back(Cmd({Sym("pause.lbl"), Sym("set_token_fmt"), Sym(panel.message)}));
+  if (panel.message == kUnhideSongsMessage)
+    enter.kids.back().kids.push_back(Cmd({Sym("read_file"), Str("rbbz-settings/song-management/hidden-count")}));
   // A reason-specific message is asked for once per entry: the queries are one-bit reads on the
   // same channel the rows already use, and the panel's own default stays in place when none of
   // them matches (an older host, or a failure the panel was not told about).
@@ -2788,6 +2820,7 @@ std::vector<std::string> RequestPaths() {
   // by the merged root's Cancel, which is the only place the prompt belongs.
   for (const auto* token : {"commit.ok", "restart.pending", "controller.capture_pending"})
     add(Path("snapshot", token, "b:1"));
+  add(Path("snapshot", "song_management.unhide_ok", "b:1"));
   // And why a save failed, for the one page whose job is to say so. Derived from the panels that
   // declare a reason rather than listed by hand, so a new reason cannot be added without its probe
   // (the table is what the test parses with the bridge's grammar).
@@ -2827,11 +2860,14 @@ std::vector<std::string> RequestPaths() {
       switch (row.kind) {
         case Kind::kBool:
         case Kind::kBoolSubmenu:
-        case Kind::kStateAction:
           add(QueryPath(row));
           if (row.inverted) add(Path("snapshot", row.setting, "b:0"));
           add(SetPath(row, "b:1"));
           add(SetPath(row, "b:0"));
+          if (!row.path.empty()) add(row.path);
+          break;
+        case Kind::kStateAction:
+          add(QueryPath(row));
           if (!row.path.empty()) add(row.path);
           break;
         case Kind::kCapture:
@@ -4041,6 +4077,10 @@ std::vector<std::pair<std::string, std::string>> Labels() {
     out.emplace_back("settings_play_unavailable", "The background song is not available to play. Please try again when another song starts.");
   }
   out.emplace_back("settings_achievements_message", "Unlock the four online achievements? This cannot be undone.");
+  out.emplace_back(kUnhideSongsMessage,
+      "Unhide all %i hidden songs? Songs hidden after a loading failure may fail again.");
+  out.emplace_back("settings_unhide_songs_error",
+      "Hidden songs could not be restored. Check that the user data folder is writable and try again.");
   auto add = [&out](const std::string& key, const std::string& text) {
     for (const auto& item : out) {
       if (item.first == key) {

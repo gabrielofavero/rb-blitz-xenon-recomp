@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "fs/dlc_song_metadata.h"
+#include "library/song_management_runtime.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <fstream>
@@ -104,7 +106,45 @@ int main(int argc, char** argv) {
   }
   CHECK_FALSE(inspect());
 
+  BeginCase("a mounted package snapshot covers every declared song and survives a rename");
+  const auto pack = root / "Management Pack";
+  const auto renamed = root / "Moved Pack";
+  std::filesystem::create_directories(pack / "songs" / "a");
+  std::filesystem::create_directories(pack / "songs" / "b");
+  const auto chart = std::filesystem::path("songs") / "a" / "a.mid";
+  {
+    std::ofstream metadata(pack / "songs" / "songs.dta", std::ios::binary);
+    metadata << R"((a (name "First") (artist "Demo") (song_id 1234) (song (name "songs/a/a")))
+                     (b (name "Second") (artist "Demo") (song_id 1235) (song (name "songs/b/b"))))";
+    std::ofstream(pack / chart, std::ios::binary) << "chart 1";
+    std::ofstream(pack / "songs" / "b" / "b.mid", std::ios::binary) << "chart 2";
+  }
+  using rb_blitz::library::ReadPackage;
+  const auto original = ReadPackage(pack);
+  CHECK_TRUE(original);
+  if (original) {
+    CHECK_TRUE(original->name == "Management Pack");
+    CHECK_EQ(original->songs.size(), 2u);
+    const auto has_song = [&](std::string_view key, int32_t id) {
+      return std::ranges::any_of(original->songs, [&](const auto& song) {
+        return song.key == key && song.guest_id == id && !song.identity.empty();
+      });
+    };
+    CHECK_TRUE(has_song("a", 1234));
+    CHECK_TRUE(has_song("b", 1235));
+  }
+  std::filesystem::rename(pack, renamed);
+  const auto moved = ReadPackage(renamed);
+  CHECK_TRUE(moved && original && moved->identity == original->identity);
+  CHECK_TRUE(moved && moved->path == renamed);
+
+  BeginCase("an equal-length chart replacement changes the validated package identity");
+  std::ofstream(renamed / chart, std::ios::binary | std::ios::trunc) << "chart 3";
+  const auto changed = ReadPackage(renamed);
+  CHECK_TRUE(changed && moved && changed->identity != moved->identity);
+
   std::error_code ec;
+  std::filesystem::remove_all(renamed, ec);
   std::filesystem::remove(root / "songs" / "gen" / "songs.dta", ec);
   std::filesystem::remove(root / "songs" / "songs.dta", ec);
   std::filesystem::remove(root / "songs" / "gen", ec);

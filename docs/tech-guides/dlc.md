@@ -821,3 +821,28 @@ builds. The title's own `songcache` and native discovery remain relevant.
   instead, which is where `InstallContent()` reads the bits it writes into a `.header`.
 - **The SDK's `InstallContent()` still has no caller.** Extracting a package into the
   content root is not needed while the packages can be mounted where they lie.
+
+## Manage installed songs in landscape
+
+Open **Play → My Songs**, highlight a song and press **X** on a controller or
+**M** on a keyboard. Change the binding under **Help & Options → Controls →
+Menu Bindings → Music Library Options → Manage Songs**. An installed
+RhythmVerse offer also carries **Manage**. Hide removes that song from ordinary
+library rows and background rotation. Unhide All Songs under **Help & Options →
+Game → Menus & Prompts → Music Library & Store** restores hidden songs and
+keeps existing files and scores.
+
+The Manage page shows the installed cover, album details and five instrument
+difficulty meters beside the actions. The card follows the highlighted member
+in **See Package**. **Hide Song** applies to that song. **Delete Song** removes
+its single-song DLC source, and **Delete Package** removes all tracks in a
+multi-song package, including hidden tracks. Choose
+**Refresh** when prompted to run the same in-game library discovery used after
+a RhythmVerse download. The game resumes normal song selection after discovery.
+
+An extracted Xbox DLC package is deleted as a folder. For a supported loose
+song folder, such as a `song.ini` directory or an extracted PS3 song pack, Delete
+removes the original folder and all of its files. Its prepared cache remains
+under normal cache cleanup. Built-in songs have a disabled Delete action. The local
+`song_management.json` stores hide preferences and observed DLC dates. First
+Seen is the first recorded discovery. Installed is a verified store install.

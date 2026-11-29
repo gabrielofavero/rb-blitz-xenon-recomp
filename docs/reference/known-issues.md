@@ -834,3 +834,12 @@ verified UI reproduction is claimed. This ownership defect is separate from the
 asynchronous-startup guard above and the shutdown packet-cancellation diagnostic
 limitation. Source findings and proposal artifacts are recorded in the
 [migration plan](../plans/finished/2026-11-17-rexglue-v0.11-migration-plan.md).
+
+## Song management (2026-11-29)
+
+Landscape management's live scene, controller and pointer focus, package
+inspection, and deletion followed by in-game Refresh need owner acceptance.
+A package with an active mount or open stream can refuse deletion. Prepared
+packages sourced from standalone archives still have a disabled Delete action.
+Portrait continues to use its existing layout, with legacy offer-only deletion
+requests refused until exact source confirmation is available there.

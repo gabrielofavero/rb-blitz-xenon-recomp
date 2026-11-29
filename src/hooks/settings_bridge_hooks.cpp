@@ -39,6 +39,7 @@
 #include "settings/runtime_values.h"
 #include "settings/resolution_profiles.h"
 #include "hooks/settings_bridge.h"
+#include "library/song_management_guest.h"
 #include "ui/notifications.h"
 #include "graphics/preparation_loading.h"
 #include "loading/crash_recovery.h"
@@ -981,6 +982,11 @@ bool TakeExists(PPCContext& ctx, uint8_t* base) {
     WriteResultCell(base, ctx.r3.u32, update_answer ? 1u : 0u);
     return true;
   }
+  bool management_answer = false;
+  if (::rb_blitz::library::guest::Query(ctx, base, path, &management_answer)) {
+    WriteResultCell(base, ctx.r3.u32, management_answer ? 1u : 0u);
+    return true;
+  }
   bool recovery_answer = false;
   if (::rb_blitz::loading::CrashRecoveryQuery(path, &recovery_answer)) {
     WriteResultCell(base, ctx.r3.u32, recovery_answer ? 1u : 0u);
@@ -1072,8 +1078,47 @@ bool TakeExists(PPCContext& ctx, uint8_t* base) {
   return true;
 }
 
+void ReturnTextRows(PPCContext& ctx, uint8_t* base, const std::vector<std::string>& lines) {
+  // Use the title's own allocator/constructor pair: DataArray is a 16-byte header with a
+  // separately allocated node buffer and a u16 reference count at +10. A raw node buffer is
+  // not an array. Transfer the constructor's one reference to the returned DataNode; normal
+  // variable/list ownership then releases it, just as the original read_file does.
+  size_t longest = 0;
+  for (const auto& line : lines) longest = std::max(longest, line.size());
+  PPCContext call=ctx;
+  rex::ScopeGuard restore_fpscr([&] { ctx.fpscr=call.fpscr; });
+  rex::ppc::OpenCallFrame(call,base,static_cast<uint32_t>((longest+1+0x100+15)&~size_t{15}));
+  const uint32_t chars = call.r1.u32 + 0x80;
+  call.r3.u32 = 16;
+  call.r4.u32 = 16;
+  __imp__sub_82457F50(call, base);
+  const uint32_t array = call.r3.u32;
+  if (array == 0) {
+    WriteResultCell(base, ctx.r3.u32, 0);
+    return;
+  }
+  call.r3.u32 = array;
+  call.r4.u32 = static_cast<uint32_t>(lines.size());
+  __imp__sub_823FB260(call, base);
+  const uint32_t nodes = rex::memory::load_and_swap<uint32_t>(base + array);
+  for (size_t i = 0; i < lines.size(); ++i) {
+    std::memcpy(base + chars, lines[i].c_str(), lines[i].size() + 1);
+    const uint32_t node = nodes + static_cast<uint32_t>(i * 8);
+    call.r3.u32 = node;
+    call.r4.u32 = chars;
+    __imp__sub_8245C878(call, base);
+    const uint32_t symbol = rex::memory::load_and_swap<uint32_t>(base + node);
+    WriteResultCell(base, node, symbol, 5);
+  }
+  WriteResultCell(base, ctx.r3.u32, array, 16);
+}
+
 bool TakeRead(PPCContext& ctx, uint8_t* base) {
   const std::string path = ArgumentString(base, ctx, ctx.r4.u32, 0);
+  if (path == "rbbz-load/recovery/song") {
+    ::rb_blitz::shell_music::ReturnSongSymbol(ctx, base, ::rb_blitz::loading::RecoveredSongTitle());
+    return true;
+  }
   if (path == "rbbz-messages/update/message") {
     ::rb_blitz::shell_music::ReturnSongSymbol(ctx, base, ::rb_blitz::messages::UpdateMessage());
     return true;
@@ -1081,12 +1126,33 @@ bool TakeRead(PPCContext& ctx, uint8_t* base) {
   // Independent of the settings channel, like the rbbz-play/begin query. Use
   // the same native Symbol constructor as binding text below, preserving the
   // exact metadata spelling that SongMgr expects (DataNode type 5).
+  if (path == "rbbz-manage/focus") {
+    WriteResultCell(base, ctx.r3.u32, ::rb_blitz::library::guest::FocusIndex());
+    return true;
+  }
+  constexpr std::string_view card_key = "rbbz-manage/card-key/";
+  if (path.starts_with(card_key)) {
+    ::rb_blitz::shell_music::ReturnSongSymbol(
+        ctx, base, ::rb_blitz::library::guest::CardSongKey(std::string_view(path).substr(card_key.size())));
+    return true;
+  }
+  std::vector<std::string> management_text;
+  if (::rb_blitz::library::guest::Read(path, &management_text)) {
+    ReturnTextRows(ctx, base, management_text);
+    return true;
+  }
   if (path == "rbbz-play/song") {
     const auto key = ::rb_blitz::shell_music::SelectedSongKey();
     ::rb_blitz::shell_music::ReturnSongSymbol(ctx, base, key);
     return true;
   }
   if (!g_enabled || g_forward_only) return false;
+  if (path == "rbbz-settings/song-management/hidden-count") {
+    const auto* boot = ::rb_blitz::settings::boot::SettingsBoot::Current();
+    const size_t count = boot && boot->service() ? boot->service()->HiddenSongCount() : 0;
+    WriteResultCell(base, ctx.r3.u32, static_cast<uint32_t>(count));
+    return true;
+  }
   if (!IsNamespacedPath(path)) return false;
   if (path.starts_with(::rb_blitz::settings::ultimate_runtime::kValuePrefix)) {
     ::rb_blitz::settings::ultimate_runtime::RuntimeValue value;
@@ -1149,38 +1215,7 @@ bool TakeRead(PPCContext& ctx, uint8_t* base) {
     return true;
   }
 
-  // Use the title's own allocator/constructor pair: DataArray is a 16-byte header with a
-  // separately allocated node buffer and a u16 reference count at +10. A raw node buffer is
-  // not an array. Transfer the constructor's one reference to the returned DataNode; normal
-  // variable/list ownership then releases it, just as the original read_file does.
-  size_t longest = 0;
-  for (const auto& line : lines) longest = std::max(longest, line.size());
-  PPCContext call=ctx;
-  rex::ScopeGuard restore_fpscr([&] { ctx.fpscr=call.fpscr; });
-  rex::ppc::OpenCallFrame(call,base,static_cast<uint32_t>((longest+1+0x100+15)&~size_t{15}));
-  const uint32_t chars = call.r1.u32 + 0x80;
-  call.r3.u32 = 16;
-  call.r4.u32 = 16;
-  __imp__sub_82457F50(call, base);
-  const uint32_t array = call.r3.u32;
-  if (array == 0) {
-    WriteResultCell(base, ctx.r3.u32, 0);
-    return true;
-  }
-  call.r3.u32 = array;
-  call.r4.u32 = static_cast<uint32_t>(lines.size());
-  __imp__sub_823FB260(call, base);
-  const uint32_t nodes = rex::memory::load_and_swap<uint32_t>(base + array);
-  for (size_t i = 0; i < lines.size(); ++i) {
-    std::memcpy(base + chars, lines[i].c_str(), lines[i].size() + 1);
-    const uint32_t node = nodes + static_cast<uint32_t>(i * 8);
-    call.r3.u32 = node;
-    call.r4.u32 = chars;
-    __imp__sub_8245C878(call, base);
-    const uint32_t symbol = rex::memory::load_and_swap<uint32_t>(base + node);
-    WriteResultCell(base, node, symbol, 5);
-  }
-  WriteResultCell(base, ctx.r3.u32, array, 16);
+  ReturnTextRows(ctx, base, lines);
   std::string logged;
   for (const auto& line : lines) {
     if (!logged.empty()) logged += " | ";
@@ -1204,6 +1239,10 @@ bool TakeWrite(PPCContext& ctx, uint8_t* base) {
     return true;
   }
 #endif
+  if (::rb_blitz::library::guest::Write(ctx, base, path)) {
+    WriteResultCell(base, ctx.r3.u32, 0);
+    return true;
+  }
   if (::rb_blitz::messages::HandleUpdateWrite(path)) {
     WriteResultCell(base, ctx.r3.u32, 0);
     return true;

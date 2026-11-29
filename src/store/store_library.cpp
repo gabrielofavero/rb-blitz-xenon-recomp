@@ -3,8 +3,8 @@
 //
 // See src/store/store_library.h.
 
-#include <format>
 #include "store/store_library.h"
+#include "store/store_download_service.h"
 
 #include <algorithm>
 #include <chrono>
@@ -19,13 +19,12 @@
 #include <utility>
 #include <vector>
 
-#include <format>
-
 #include <rex/logging/log_category.h>
+#include <rex/string/text.h>
 
-#include "fs/dlc_song_metadata.h"
 #include "fs/dlc_layout.h"
 #include "hooks/dlc.h"
+#include "library/song_management_runtime.h"
 #include "store/store_serve.h"
 #include "store/store_settings.h"
 
@@ -73,49 +72,59 @@ Worker& TheWorker() {
   return worker;
 }
 
+struct Discovery {
+  std::shared_ptr<LoadedSongIndex> ownership = std::make_shared<LoadedSongIndex>();
+  std::vector<library::Package> packages;
+};
+
 // One pass over every package the boot enumerated. Runs on the worker thread only.
-std::shared_ptr<LoadedSongIndex> Build() {
-  auto index = std::make_shared<LoadedSongIndex>();
-  // A copy: `LibraryPackagePaths()` is the boot's own list and must not be read while the
-  // refresh row replaces it.
-  std::vector<std::filesystem::path> packages = rb_blitz::dlc::LibraryPackagePaths();
+Discovery Build() {
+  Discovery discovery;
+  auto packages = rb_blitz::dlc::LibraryPackageSources();
   // XAM also enumerates common marketplace content from the writable content root. Those
   // manually installed packages never appear in the extra DLC roots' scan.
   if (!g_user_data_root.empty()) {
     for (const auto& package : fs::ScanDlcRoot(g_user_data_root / "0000000000000000").packages) {
-      if (package.content_type == "00000002") packages.push_back(package.host_path);
+      if (package.content_type == "00000002") {
+        packages.try_emplace(package.host_path.lexically_normal(), dlc::LibraryPackageSource{
+                             rex::string::PathToUTF8(package.host_path.filename()), {}});
+      }
     }
   }
-  std::sort(packages.begin(), packages.end());
-  packages.erase(std::unique(packages.begin(), packages.end()), packages.end());
   const Clock::time_point started = Clock::now();
   std::size_t mounted = 0;
   std::size_t failed = 0;
-  for (std::size_t i = 0; i < packages.size(); ++i) {
-    // A fresh mount path per package: the device is destroyed at the end of the iteration, so
-    // the path may be reused, but a unique one keeps a diagnostic readable.
-    const std::string mount_path = std::format("\\Device\\BlitzStoreLibrary\\{}\\", i);
-    std::error_code ec;
-    auto device =
-        rb_blitz::fs::MountPackage(mount_path, packages[i], ec);
-    if (device == nullptr) {
+  for (const auto& [path, source] : packages) {
+    auto package = library::ReadPackage(path);
+    if (!package) {
       ++failed;
       continue;
     }
-    ++mounted;
-    for (const auto& song : rb_blitz::fs::ReadDeviceSongMetadata(*device)) {
-      index->Add(song.artist, song.title, packages[i]);
+    package->native_name = source.native_name;
+    package->original_folder = source.original_folder;
+    if (!source.original_folder.empty()) {
+      package->name = rex::string::PathToUTF8(source.original_folder.filename());
+      if (auto snapshot = SnapshotOriginalSongFolder(source.original_folder))
+        package->original_snapshot = std::make_shared<const fs::DlcFolderSnapshot>(std::move(*snapshot));
     }
+    ++mounted;
+    for (const auto& song : package->songs) {
+      discovery.ownership->Add(song.artist, song.title, package->path);
+    }
+    discovery.packages.push_back(std::move(*package));
   }
+  std::string date_error;
+  if (!library::ObservePackages(discovery.packages, &date_error))
+    REXLOG_WARN("song_management: cannot record discovery dates: {}", date_error);
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
   const std::string reason = [&] {
     const std::lock_guard<std::mutex> lock(g_mutex);
     return g_reason;
   }();
   REXLOG_INFO("store_library: the loaded DLC library declares {} song(s) across {} package(s) "
-              "({} could not be mounted) in {} ms ({})",
-              index->size(), mounted, failed, elapsed.count(), reason);
-  return index;
+              "({} could not be indexed) in {} ms ({})",
+              discovery.ownership->size(), mounted, failed, elapsed.count(), reason);
+  return discovery;
 }
 
 void Run() {
@@ -131,11 +140,17 @@ void Run() {
       g_building = true;
       revision = g_revision;
     }
-    std::shared_ptr<LoadedSongIndex> index = Build();
+    Discovery discovery;
+    try {
+      discovery = Build();
+    } catch (const std::exception& error) {
+      REXLOG_ERROR("song_management: package discovery failed: {}", error.what());
+    }
     {
       const std::lock_guard<std::mutex> lock(g_mutex);
       if (revision == g_revision) {
-        g_index = std::move(index);
+        library::PublishPackages(std::move(discovery.packages));
+        g_index = std::move(discovery.ownership);
         g_stale = false;
         ++g_generation;
       } else {
@@ -163,9 +178,7 @@ void InstallStoreLibrary(const std::filesystem::path& user_data_root) {
   SetDownloadedPredicate(
       [](const Offer& offer) { return IsDownloadedSong(offer.artist, offer.name); });
   TheWorker();  // start the thread now, so the first request only has to wake it
-  // Opening every installed package competes with the guest's startup reads,
-  // even on a worker. The store front-menu request already starts this scan.
-  REXLOG_INFO("store_library: Downloaded index deferred until the store requests it");
+  if (dlc::LibrarySourcesReady()) RequestLibraryRefresh("the boot found its DLC sources");
 }
 
 void RequestLibraryRefresh(std::string_view why) {
@@ -190,6 +203,7 @@ void InvalidateLibrary() {
     const std::lock_guard<std::mutex> lock(g_mutex);
     g_stale = true;
     ++g_revision;
+    library::InvalidateCatalog();
     if (g_index) {
       dropped = g_index->size();
       g_index.reset();
@@ -197,9 +211,7 @@ void InvalidateLibrary() {
   }
   RequestLibraryRefresh("DLC library changed");
   if (dropped != 0) {
-    REXLOG_INFO("store_library: the published index ({} song(s)) was dropped; the store's next "
-                "page rebuilds it",
-                dropped);
+    REXLOG_INFO("store_library: rebuilding the index after invalidating {} song(s)", dropped);
   }
 }
 
@@ -243,6 +255,7 @@ std::vector<std::filesystem::path> InstalledSongPackages(std::string_view artist
 
 void ForgetInstalledPackage(const std::filesystem::path& package) {
   const std::lock_guard<std::mutex> lock(g_mutex);
+  library::ForgetPackage(package);
   // Copy-on-write: readers may still own the previous immutable snapshot.
   if (g_index) {
     auto next = std::make_shared<LoadedSongIndex>(*g_index);

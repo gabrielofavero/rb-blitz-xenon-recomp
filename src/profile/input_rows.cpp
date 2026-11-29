@@ -257,6 +257,7 @@ std::string InterfaceTargetLabel(const remap::Target target) {
   switch (target) {
     case remap::Target::kA: return "Confirm";
     case remap::Target::kB: return "Go Back";
+    case remap::Target::kX: return "Manage Songs";
     case remap::Target::kY: return "Shortcuts";
     case remap::Target::kBack: return "Sort";
     case remap::Target::kStart: return "Search";
@@ -266,7 +267,6 @@ std::string InterfaceTargetLabel(const remap::Target target) {
     case remap::Target::kDpadDown: return "Down";
     case remap::Target::kDpadLeft: return "Left";
     case remap::Target::kDpadRight: return "Right";
-    case remap::Target::kX:
     case remap::Target::kLeftShoulder:
     case remap::Target::kRightShoulder:
     case remap::Target::kLeftThumb:

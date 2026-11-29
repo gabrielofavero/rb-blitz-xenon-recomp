@@ -31,24 +31,25 @@ My goal is to make the game feel native on each platform and add features that m
 
 ### DLC management
 
-| Feature                                                     | Type     | Status | Notes                                                                                                                                                                                                     |
-| ----------------------------------------------------------- | -------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Download customs from [RhythmVerse](https://rhythmverse.co/) | Toggle   | Done   | Download custom songs through an in-game store.                                                                                                                                                           |
-| Multiple DLC format support                                 | Built-in | Done   | Automatically detects compatible Xbox 360 DLC, PlayStation 3 DLC, and PC songs (YARG, Clone Hero, Phase Shift, etc.). Check the [quick guide](docs/user-guides/dlc-compatibility.md) for more information. |
-| Customizable DLC directory                                  | Built-in | Done   | You can place supported DLC packages (LIVE, CON, PIRS, PKG) side by side or use folders and subfolders to organize them however you want.                                                                 |
-| Multithreaded DLC loading                                   | Toggle   | Done   | Speed up DLC loading at startup, especially with 1,000 or more packages.                                                                                                                                  |
-| DLC crash fixes                                             | Built-in | Done   | Fix some DLC-related crashes during sorting and song loading.                                                                                                                                             |
-| Load Guard                                                  | Toggle   | Done   | Restart after a failed DLC load or a configurable loading timeout.                                                                                                                                        |
-| "Refresh Songs" main menu button                            | Toggle   | Done   | Refresh your library without restarting the game.                                                                                                                                                         |
-| In-game song manager                                        | Built-in | To Do  | Delete DLC or hide songs from the library and menu music.                                                                                                                                                 |
+| Feature                                                     | Type     | Status | Notes                                                                                                                                                                                                                     |
+| ----------------------------------------------------------- | -------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Download customs from [RhythmVerse](https://rhythmverse.co/) | Toggle   | Done   | Download custom songs through an in-game store.                                                                                                                                                                           |
+| Multiple DLC format support                                 | Built-in | Done   | Automatically detects compatible Rock Band DLCs from Xbox 360, PS3. PC customs also suported (YARG, Clone Hero, Phase Shift, etc.). Check the [quick guide](docs/user-guides/dlc-compatibility.md) for more information. |
+| Customizable DLC directory                                  | Built-in | Done   | You can place supported DLC packages side by side or use folders and subfolders to organize them however you want.                                                                                                       |
+| In-game song manager                                        | Built-in | Done   | Delete DLC or hide songs from the library and menu music. For track packs, you can't delete a single song from it, but you can hide.                                                                                      |
+| Multithreaded DLC loading                                   | Toggle   | Done   | Speed up DLC loading at startup, especially with 1,000 or more packages.                                                                                                                                                  |
+| DLC crash fixes                                             | Built-in | Done   | Fix some DLC-related crashes during sorting and song loading.                                                                                                                                                             |
+| Load Guard                                                  | Built-in | Done   | Instead of crashing, he game auto restarts if it fails to load a DLC.                                                                                                                                                    |
+| Load Timeout                                                | Toggle   | Done   | If a DLC loading is stalling for too long, we can auto stop and restart the game instead of soft locking. You can configure for how long the game will wait.                                                              |
+| "Refresh Songs" shortcut                                    | Toggle   | Done   | A main menu button to quickly re-scan your library without restarting. Keep in mind you can also simply back out from main menu and start the whole loading process again if yout don't want this shortcut.               |
 
 ### Main menu music
 
-| Feature                              | Type   | Status | Notes                                                                  |
-| ------------------------------------ | ------ | ------ | ---------------------------------------------------------------------- |
-| Library background music             | Toggle | Done   | Play songs from your library on the main menu.                         |
-| "Play Current Song" main menu button | Toggle | Done   | Start playing the current menu song.                                   |
-| Music player                         | Toggle | Done   | A main menu overlay that lets you browse and control background music. |
+| Feature                              | Type   | Status | Notes                                                                                                               |
+| ------------------------------------ | ------ | ------ | ------------------------------------------------------------------------------------------------------------------- |
+| Library background music             | Toggle | Done   | Play songs from your library on the main menu. Song list picked at random and include both DLCs and built in songs. |
+| "Play Current Song" main menu button | Toggle | Done   | Start playing the current menu song.                                                                                |
+| Music player                         | Toggle | Done   | A main menu overlay that lets you browse and control background music.                                              |
 
 ### Interface
 

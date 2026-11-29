@@ -584,7 +584,7 @@ function Invoke-EnableLeg {
         Add-Step 'enable: RhythmVerse submenu opens' $true "row $RhythmVerseRow"
         $rvText = Get-ScreenText 'rhythmverse-rows.png'
         Assert-Label $rvText @('FILTERS') 'enable: the renamed filter is reachable'
-        Assert-Label $rvText @('STORE ACCESS', 'ENABLED') 'enable: Store Access is enabled with no committed value'
+        Assert-Label $rvText @('RHYTHMVERSE ACCESS', 'ENABLED') 'enable: RhythmVerse Access is enabled with no committed value'
         Copy-Item -LiteralPath (Join-Path $profileDir 'settings.toml') -Destination (Join-Path $base 'profile-after-enable.toml') -Force
 
         # A read must not become a write: the fixture's file never named the master, so an absent

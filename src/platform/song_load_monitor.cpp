@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "platform/song_load_monitor.h"
 #include "platform/game_restart.h"
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstdio>
 #include <fstream>
+#include <mutex>
 #include <string_view>
 
 #if defined(_WIN32)
@@ -38,7 +41,7 @@ std::vector<std::string> RecoveryArguments(const std::vector<std::string>& argum
         key == "--song_load_test_stall" || key == "--no-song_load_test_stall" || key == "--song_load_test_crash" ||
         key == "--no-song_load_test_crash" || key == "--restart-bootstrap" ||
         key == "--restart-handoff" || key == "--enhancements_skip_offline_dialog" ||
-        key == "--no-enhancements_skip_offline_dialog") continue;
+        key == "--no-enhancements_skip_offline_dialog" || arg.starts_with(kFailedAttemptSwitch)) continue;
     out.push_back(arg);
   }
   // These overrides last for this recovery boot only. Discovery still runs; it
@@ -53,8 +56,13 @@ std::vector<std::string> RecoveryArguments(const std::vector<std::string>& argum
 
 #if defined(_WIN32)
 namespace {
-constexpr uint64_t kMagic = 0x5242425A4C473032ull;
+constexpr uint64_t kMagic = 0x5242425A4C473033ull;
+constexpr uint64_t kHandoffMagic = 0x5242425A4C474830ull;
 constexpr DWORD kTimeoutExit = 0xE042424C;
+struct SharedSong {
+  std::array<char, 1024> identity{};
+  std::array<char, 512> title{};
+};
 struct Shared {
   uint64_t magic = kMagic;
   uint32_t parent = 0;
@@ -63,7 +71,37 @@ struct Shared {
   alignas(8) volatile LONG64 attempt = 0;
   alignas(8) volatile LONG64 deadline = 0;
   alignas(8) volatile LONG64 timeout_ms = 0;
+  SharedSong song;
 };
+struct Handoff {
+  uint64_t magic = kHandoffMagic;
+  uint64_t attempt = 0;
+  DWORD replacement = 0;
+  volatile LONG consumed = 0;
+  SharedSong song;
+};
+
+template <size_t Size>
+void CopySongField(std::array<char, Size>& field, std::string_view value) {
+  field.fill(0);
+  if (value.size() < Size && value.find('\0') == value.npos)
+    std::copy(value.begin(), value.end(), field.begin());
+}
+
+template <size_t Size>
+std::string SongField(const std::array<char, Size>& field) {
+  const auto end = std::find(field.begin(), field.end(), '\0');
+  return end == field.end() ? std::string{} : std::string(field.begin(), end);
+}
+
+HANDLE ParseHandle(std::string_view value) {
+  uintptr_t number = 0;
+  const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), number);
+  if (ec != std::errc{} || end != value.data() + value.size() || number == 0 || number == UINTPTR_MAX)
+    return nullptr;
+  return reinterpret_cast<HANDLE>(number);
+}
+
 uint64_t NowMilliseconds() {
   ULONGLONG ticks = 0;
   // Excludes OS sleep/hibernate. Focus changes do not rebase an active load.
@@ -90,7 +128,7 @@ std::string Utf8(const std::filesystem::path& path) {
   return {reinterpret_cast<const char*>(value.data()), value.size()};
 }
 bool Spawn(const std::filesystem::path& executable, const std::vector<std::string>& args,
-           HANDLE* inherited, size_t count, PROCESS_INFORMATION* process) {
+           HANDLE* inherited, size_t count, PROCESS_INFORMATION* process, DWORD flags = 0) {
   auto command = Wide(BuildCommandLine(executable, args));
   STARTUPINFOEXW startup{};
   startup.StartupInfo.cb = count ? sizeof(startup) : sizeof(startup.StartupInfo);
@@ -108,11 +146,63 @@ bool Spawn(const std::filesystem::path& executable, const std::vector<std::strin
     }
   }
   const bool ok = CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, count != 0,
-      CREATE_UNICODE_ENVIRONMENT | (count ? EXTENDED_STARTUPINFO_PRESENT : 0),
+      flags | CREATE_UNICODE_ENVIRONMENT | (count ? EXTENDED_STARTUPINFO_PRESENT : 0),
       nullptr, nullptr, &startup.StartupInfo, process) != FALSE;
   if (count) DeleteProcThreadAttributeList(startup.lpAttributeList);
   return ok;
 }
+
+bool SpawnWithFailedSong(const std::filesystem::path& executable, std::vector<std::string> recovery,
+                         LONG64 attempt, const SharedSong& song, PROCESS_INFORMATION* replacement) {
+  SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
+  HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, &attributes, PAGE_READWRITE, 0,
+                                      sizeof(Handoff), nullptr);
+  if (!mapping) return false;
+  auto* handoff = static_cast<Handoff*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Handoff)));
+  bool ready = false;
+  if (handoff) {
+    handoff->magic = kHandoffMagic;
+    handoff->attempt = static_cast<uint64_t>(attempt >> 2);
+    handoff->song = song;
+    recovery.push_back(std::string(kFailedAttemptSwitch) + std::to_string(reinterpret_cast<uintptr_t>(mapping)));
+    if (Spawn(executable, recovery, &mapping, 1, replacement, CREATE_SUSPENDED)) {
+      handoff->replacement = replacement->dwProcessId;
+      ready = ResumeThread(replacement->hThread) != DWORD(-1);
+      if (!ready) {
+        TerminateProcess(replacement->hProcess, 1);
+        WaitForSingleObject(replacement->hProcess, INFINITE);
+        CloseHandle(replacement->hThread);
+        CloseHandle(replacement->hProcess);
+      }
+    }
+    UnmapViewOfFile(handoff);
+  }
+  CloseHandle(mapping);
+  return ready;
+}
+}
+
+std::optional<FailedSong> ConsumeFailedSong(const std::vector<std::string>& arguments) {
+  HANDLE mapping = nullptr;
+  for (std::string_view argument : arguments) {
+    if (!argument.starts_with(kFailedAttemptSwitch)) continue;
+    if (mapping) return std::nullopt;
+    mapping = ParseHandle(argument.substr(kFailedAttemptSwitch.size()));
+    if (!mapping) return std::nullopt;
+  }
+  if (!mapping) return std::nullopt;
+  auto* handoff = static_cast<Handoff*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Handoff)));
+  if (!handoff) return std::nullopt;
+  std::optional<FailedSong> song;
+  const bool bound = handoff->magic == kHandoffMagic && handoff->attempt &&
+                     handoff->replacement == GetCurrentProcessId();
+  if (bound && InterlockedCompareExchange(&handoff->consumed, 1, 0) == 0) {
+    FailedSong candidate{SongField(handoff->song.identity), SongField(handoff->song.title)};
+    if (!candidate.identity.empty()) song = std::move(candidate);
+  }
+  UnmapViewOfFile(handoff);
+  if (bound) CloseHandle(mapping);
+  return song;
 }
 
 struct Session::Impl {
@@ -120,6 +210,7 @@ struct Session::Impl {
   Shared* shared = nullptr;
   uint32_t pid = 0;
   uint64_t generation = 0;
+  std::mutex attempt_mutex;
   ~Impl() {
     if (shared) UnmapViewOfFile(shared);
     if (mapping) CloseHandle(mapping);
@@ -128,9 +219,10 @@ struct Session::Impl {
 };
 Session::Session() : impl_(std::make_unique<Impl>()) {}
 Session::~Session() = default;
-void Session::SetLoading(bool loading, uint32_t timeout_ms) {
+void Session::SetLoading(bool loading, uint32_t timeout_ms, const FailedSong& song) {
   auto* state = impl_->shared;
   if (!state) return;
+  std::lock_guard lock(impl_->attempt_mutex);
   auto attempt = Read(&state->attempt);
   // Completion or manual exit wins until the monitor commits its claim.
   while ((attempt & 3) == 1) {
@@ -139,6 +231,8 @@ void Session::SetLoading(bool loading, uint32_t timeout_ms) {
     attempt = actual;
   }
   if (!loading || (attempt & 3) == 2) return;
+  CopySongField(state->song.identity, song.identity);
+  CopySongField(state->song.title, song.title);
   const auto now = NowMilliseconds();
   InterlockedExchange64(&state->deadline, timeout_ms && now ? now + timeout_ms : 0);
   InterlockedExchange64(&state->timeout_ms, timeout_ms);
@@ -205,15 +299,9 @@ int RunMonitor(const std::vector<std::string>& args) {
   if (args.size() < 5 || !args[0].starts_with("--parent=") ||
       !args[1].starts_with("--state=") || !args[2].starts_with("--ready=") ||
       !args[3].starts_with("--log=") || args[4] != "--") return 2;
-  const auto handle = [](std::string_view value) -> HANDLE {
-    uintptr_t number = 0;
-    const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), number);
-    if (ec != std::errc{} || end != value.data() + value.size() || number == 0 || number == UINTPTR_MAX) return nullptr;
-    return reinterpret_cast<HANDLE>(number);
-  };
-  HANDLE parent = handle(std::string_view(args[0]).substr(9));
-  HANDLE mapping = handle(std::string_view(args[1]).substr(8));
-  HANDLE ready = handle(std::string_view(args[2]).substr(8));
+  HANDLE parent = ParseHandle(std::string_view(args[0]).substr(9));
+  HANDLE mapping = ParseHandle(std::string_view(args[1]).substr(8));
+  HANDLE ready = ParseHandle(std::string_view(args[2]).substr(8));
   if (!parent || !mapping || !ready) return 2;
   auto* state = static_cast<Shared*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared)));
   if (!state || state->magic != kMagic || state->parent != GetProcessId(parent)) {
@@ -260,7 +348,10 @@ int RunMonitor(const std::vector<std::string>& args) {
   const auto attempt = Read(&state->attempt);
   const bool loading = (attempt & 3) != 0;
   const auto parent_pid = state->parent;
-  const bool recover = timed_out || (state->recover_crashes && ShouldRestart(exit_code, loading));
+  const bool recover_crash = state->recover_crashes && ShouldRestart(exit_code, loading);
+  const bool recover = timed_out || recover_crash;
+  const SharedSong failed = recover_crash && !timed_out && (attempt & 3) == 1
+      ? state->song : SharedSong{};
   UnmapViewOfFile(state);
   CloseHandle(mapping);
   CloseHandle(parent);
@@ -273,7 +364,10 @@ int RunMonitor(const std::vector<std::string>& args) {
   if (!recover) return 0;
   PROCESS_INFORMATION replacement{};
   const auto recovery = RecoveryArguments({args.begin() + 5, args.end()}, timeout_seconds);
-  if (!Spawn(std::filesystem::path(image), recovery, nullptr, 0, &replacement)) {
+  const bool handed_off = failed.identity.front() &&
+      SpawnWithFailedSong(image, recovery, attempt, failed, &replacement);
+  if (failed.identity.front() && !handed_off) log << "failed_song_handoff_unavailable\n";
+  if (!handed_off && !Spawn(std::filesystem::path(image), recovery, nullptr, 0, &replacement)) {
     log << "restart_failed=" << GetLastError() << '\n';
     return 3;
   }
@@ -291,8 +385,9 @@ bool Session::Start(const std::filesystem::path&, const std::vector<std::string>
   if (error) *error = "crash restart is supported on Windows only";
   return false;
 }
-void Session::SetLoading(bool, uint32_t) {}
+void Session::SetLoading(bool, uint32_t, const FailedSong&) {}
 uint32_t Session::monitor_pid() const { return 0; }
+std::optional<FailedSong> ConsumeFailedSong(const std::vector<std::string>&) { return std::nullopt; }
 int RunMonitor(const std::vector<std::string>&) { return 2; }
 #endif
 }  // namespace rb_blitz::platform::song_load

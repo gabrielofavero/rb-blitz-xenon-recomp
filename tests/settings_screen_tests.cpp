@@ -72,7 +72,7 @@ using namespace rb_blitz::test;
 
 using dtb::Node;
 
-constexpr size_t kExpectedPagesPerContext = 75;
+constexpr size_t kExpectedPagesPerContext = 78;
 constexpr size_t kExpectedPages = 2 * kExpectedPagesPerContext;
 constexpr size_t kExpectedListPages = kExpectedPages - 2;  // one native Audio-style scale page per context
 
@@ -83,6 +83,7 @@ bool SuppressesSettingsCaption(const std::string_view name) {
          name.starts_with("settings_display_confirm") ||
          name.starts_with("settings_render_scale_warning") ||
          name.starts_with("settings_save_error") ||
+         name.starts_with("settings_unhide_songs_") ||
          name.starts_with("settings_achievements_confirm") ||
          name.starts_with("settings_linked") ||
          name.starts_with("settings_controller_capture_warning") ||
@@ -722,6 +723,7 @@ void TestRequestPathsParse() {
                  request.setting == "settings.restore_vanilla" ||
                  request.setting == "display.keep" || request.setting == "display.revert" ||
                  request.setting.starts_with("display.preview.") ||
+                 request.setting == "interface.unhide_all_songs" ||
                  request.setting == "controller.capture_confirm" ||
                  request.setting == "controller.capture_cancel");
   }
@@ -771,6 +773,7 @@ void TestRequestPathsParse() {
                  rb_blitz::settings::ultimate_runtime::BindingForValuePath(literal) != nullptr);
       continue;
     }
+    if (literal == "rbbz-settings/song-management/hidden-count") continue;
     ++checked;
     if (std::find(paths.begin(), paths.end(), literal) == paths.end()) {
       std::printf("         missing request path: %s\n", literal.c_str());
@@ -3479,7 +3482,8 @@ void TestShowHeadersRow() {
   CHECK_TRUE(PanelRowSymbols("settings_prompts_labels_panel").empty());
   CHECK_TRUE(PanelRowSymbols("settings_music_library_store_panel") ==
              std::vector<std::string>({"settings_show_messages", "settings_show_recommendations",
-                                       "settings_show_currency"}));
+                                       "settings_show_currency", "settings_hidden_songs_search",
+                                       "settings_auto_hide_failed_songs", "settings_unhide_songs"}));
   int backs = 0;
   for (const auto& root : DefinitionRoots()) {
     ScreenFacts facts;
@@ -4393,13 +4397,14 @@ void TestInterfaceMappingTreeAfterP3() {
   }
 
   const std::vector<std::string> library = PageRows("settings_interface_music_library_panel");
-  CHECK_EQ(library.size(), 5u);
-  if (library.size() == 5u) {
+  CHECK_EQ(library.size(), 6u);
+  if (library.size() == 6u) {
     CHECK_TRUE(library[0] == "settings_bind_general_start");   // Search
     CHECK_TRUE(library[1] == "settings_bind_general_y");       // Shortcuts
-    CHECK_TRUE(library[2] == "settings_bind_general_back");    // Sort
-    CHECK_TRUE(library[3] == "settings_bind_general_left_trigger");
-    CHECK_TRUE(library[4] == "settings_bind_general_right_trigger");
+    CHECK_TRUE(library[2] == "settings_bind_general_x");       // Manage Songs
+    CHECK_TRUE(library[3] == "settings_bind_general_back");    // Sort
+    CHECK_TRUE(library[4] == "settings_bind_general_left_trigger");
+    CHECK_TRUE(library[5] == "settings_bind_general_right_trigger");
   }
   const std::string confirm = "settings_bind_general_a";
   CHECK_TRUE(PageRows(confirm + "_panel") ==
@@ -4431,12 +4436,13 @@ void TestInterfaceMappingTreeAfterP3() {
   CHECK_TRUE(has_label("settings_interface_music_library", "Music Library Options"));
   CHECK_TRUE(has_label("settings_reset_general", "Reset All"));
   CHECK_TRUE(has_label("settings_title_settings_bind_general_a_panel", "CONFIRM"));
+  CHECK_TRUE(has_label("settings_title_settings_bind_general_x_panel", "MANAGE SONGS"));
   CHECK_TRUE(has_label("settings_title_settings_bind_general_dpad_up_panel", "UP"));
 
-  // The five hidden targets have no capture, reset or row path; the eleven visible
+  // The four hidden targets have no capture, reset or row path; the twelve visible
   // targets each have their own Assign and Reset page.
   const std::vector<std::string> paths = RequestPaths();
-  for (const char* hidden : {"input.general.x", "input.general.left_shoulder",
+  for (const char* hidden : {"input.general.left_shoulder",
                              "input.general.right_shoulder", "input.general.left_thumb",
                              "input.general.right_thumb"}) {
     const std::string token(hidden);
@@ -4444,7 +4450,7 @@ void TestInterfaceMappingTreeAfterP3() {
       CHECK_TRUE(path.find(token) == std::string::npos);
     }
   }
-  for (const char* visible : {"input.general.a", "input.general.b", "input.general.y",
+  for (const char* visible : {"input.general.a", "input.general.b", "input.general.x", "input.general.y",
                               "input.general.back", "input.general.start",
                               "input.general.left_trigger", "input.general.right_trigger",
                               "input.general.dpad_up", "input.general.dpad_down",
@@ -4588,13 +4594,14 @@ void TestScreenBindingRows() {
     CHECK_TRUE(navigation[3] == "input.general.dpad_right");
   }
   const auto library = ScreenBindingRows("settings_interface_music_library_screen");
-  CHECK_EQ(library.size(), 5u);
-  if (library.size() == 5u) {
+  CHECK_EQ(library.size(), 6u);
+  if (library.size() == 6u) {
     CHECK_TRUE(library[0] == "input.general.start");
     CHECK_TRUE(library[1] == "input.general.y");
-    CHECK_TRUE(library[2] == "input.general.back");
-    CHECK_TRUE(library[3] == "input.general.left_trigger");
-    CHECK_TRUE(library[4] == "input.general.right_trigger");
+    CHECK_TRUE(library[2] == "input.general.x");
+    CHECK_TRUE(library[3] == "input.general.back");
+    CHECK_TRUE(library[4] == "input.general.left_trigger");
+    CHECK_TRUE(library[5] == "input.general.right_trigger");
   }
 
   // Gameplay Mapping lists each action once and draws keyboard/mouse bindings only.
@@ -4700,11 +4707,11 @@ void TestRhythmVerseRows() {
   for (const auto& label : Labels()) {
     if (label.first == "settings_rhythmverse_on") {
       master_on = true;
-      CHECK_TRUE(label.second == "Store Access: Enabled");
+      CHECK_TRUE(label.second == "RhythmVerse Access: Enabled");
     }
     if (label.first == "settings_rhythmverse_off") {
       master_off = true;
-      CHECK_TRUE(label.second == "Store Access: Disabled");
+      CHECK_TRUE(label.second == "RhythmVerse Access: Disabled");
     }
     if (label.first == "settings_rhythmverse_filter") {
       filter_title = true;

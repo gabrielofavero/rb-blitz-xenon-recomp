@@ -45,11 +45,11 @@ same tree in main-menu and in-song contexts.
 | Tracks & Gems | Note Precision; Stop Track Wiggles and Gems (Ultimate) |
 | Note Precision | Loose (150 ms); Default (115 ms); Precise (70 ms). Changes apply after restart. |
 | Scenery | Disable Plots; Force Plot; Force Skybox |
-| Menus & Prompts | Main Menu; Pause Menu; Library Display; Settings Labels; Skip Offline Prompts |
+| Menus & Prompts | Main Menu; Pause Menu; Music Library & Store; Settings Labels; Skip Offline Prompts |
 | Main Menu | Refresh Songs; Download Content; Leaderboards; Achievements; Exit Game; Unlock Full Game |
 | Pause Menu | Achievements; Quick Restart; Exit Game |
-| Library Display | Messages; Recommendations; Coins & Blitz Cred |
-| RhythmVerse | Store Access; Main Menu Shortcut; Filters |
+| Music Library & Store | Messages; Recommendations; Coins & Blitz Cred; Hidden Songs in Search; Auto-hide Failed Songs; Unhide All Songs |
+| RhythmVerse | RhythmVerse Access; Main Menu Shortcut; Filters |
 | Filters | Guitar; Bass; Drums; Vocals; Keys |
 | Background Music | Music Source (Default / Library); Music Player; Menu Music Navigation; Play Current Song |
 | Settings Labels | Enabled (On / Off); Size (Small / Normal / Big), default Normal |
@@ -59,7 +59,7 @@ same tree in main-menu and in-song contexts.
 | Layout | Xbox; PlayStation; Nintendo Switch; Others, each with installed choices |
 | Menu Bindings | Navigation; Confirm; Go Back; Music Library Options; Background Music Play; Reset All |
 | Navigation | Up; Down; Left; Right |
-| Music Library Options | Search; Shortcuts; Sort; Previous Header; Next Header |
+| Music Library Options | Search; Shortcuts; Manage Songs; Sort; Previous Header; Next Header |
 | Background Music Play | Next Track; Previous Track; Play/Pause |
 | Gameplay Bindings | Notes; Move Lane; Pause & Power-up; Reset All |
 | Notes | First Note; Second Note |
@@ -126,7 +126,7 @@ Fast Boot Off governs subsequent ordinary launches.
 | Display | Full Screen; Landscape; 16:9; 1x; V-Sync On |
 | Graphics | Native anti-aliasing/filtering, with supported recommended fallback if unavailable |
 | Main menu | Leaderboards, Achievements, Download Content, Exit Game visible; native upgrade rules; Refresh Songs, Play Current Song, RhythmVerse hidden |
-| Features | Default soundtrack; Music Player and Menu Music Navigation Off; RhythmVerse Store Access Off; Settings Labels Off; retail Xbox 360 layout |
+| Features | Default soundtrack; Music Player and Menu Music Navigation Off; RhythmVerse Access Off; Settings Labels Off; retail Xbox 360 layout |
 | Library and prompts | Messages and Recommendations hidden; native Coins & Blitz Cred visible; offline prompts and achievement popups shown |
 
 Platform restrictions take precedence (device aspect/1x on iOS, for example).
@@ -169,7 +169,7 @@ catalogs use More... pages; all layouts remain available.
 | Other Shortcuts | Leaderboards; Achievements; Unlock Full Game |
 | Library Display | Messages; Recommendations; Coins & Blitz Cred |
 | Library & Store | RhythmVerse; Advanced |
-| RhythmVerse | Store Access; Filters (Guitar, Bass, Drums, Vocals, Keys) |
+| RhythmVerse | RhythmVerse Access; Filters (Guitar, Bass, Drums, Vocals, Keys) |
 | Library & Store / Advanced | Scan Threads |
 | System & Help | Startup; Unlocks; Advanced; How to Play; Credits; Restore default settings |
 | Startup | Game Version (Rock Band Blitz / Ultimate / Demo); Startup (Normal / Fast) |
@@ -253,7 +253,7 @@ Download Content and Play Current Song labels before either row is revealed. The
 reads `DOWNLOAD CONTENT`. These two rows are classified menu-return, with guest receipts and
 no restart prompt. Refresh Songs also showed and hid at menu return, but its shared hidden-row
 list remains restart-scoped pending the rest of Main Menu acceptance. All eight header visibility
-masks were captured across Store Access on/off boots; keyboard/controller navigation, Search entry
+masks were captured across RhythmVerse Access on/off boots; keyboard/controller navigation, Search entry
 and unread badge remain unverified. The [C2 record](../plans/finished/2026-10-24-settings-hot-apply-plan.md#c2-validation--2026-11-09)
 names the screenshots and remaining gates.
 
@@ -264,7 +264,7 @@ selection consumers. The assignment receipt records the next-selection boundary;
 the visible effect and reversal are unverified.
 
 Shortcut and library-tab preferences use Visible/Hidden. Background Music uses Default/Library;
-Store Access uses Enabled/Disabled. Hiding the RhythmVerse shortcut does not disable the store.
+RhythmVerse Access uses Enabled/Disabled. Hiding the RhythmVerse shortcut does not disable the store.
 Controls, gameplay, graphics quality, and their deeper pages retain their previous organization.
 
 **Pause Menu** controls Achievements and Exit Game independently of the main menu.
@@ -372,7 +372,7 @@ Selecting Library alone leaves those features disabled.
 | Prerequisite | Linked features |
 | --- | --- |
 | Background Music: Library | Music Player; Play Current Song; Menu Music Navigation |
-| RhythmVerse Store Access | RhythmVerse main-menu shortcut |
+| RhythmVerse Access | RhythmVerse main-menu shortcut |
 | All HUD Elements: Visible | Gold Star Progress; Song Progress Bar; Timer; Personal Best; Note Streak; Input Viewer |
 
 `settings/dependencies.h` defines these relationships. A `set/linked.<setting>/<value>` request

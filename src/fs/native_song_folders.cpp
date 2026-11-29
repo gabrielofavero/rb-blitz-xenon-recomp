@@ -1112,7 +1112,7 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
   }
   const auto append = [&](const fs::path& path, const std::string& generation, bool archive,
                           auto hash_source, auto prepare, std::vector<std::string>* pack_rejected = nullptr,
-                          const fs::path& loose_ini = {}) {
+                          const fs::path& loose_ini = {}, const fs::path& original_folder = {}) {
     const auto display = PathUtf8(path);
     const auto identity = util::HashHex(display);
     const auto key = "ns_" + identity.substr(0, 24);
@@ -1212,7 +1212,8 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
     }
     package_names.insert(package_name);
     song_ids.insert(prepared->assets->song_ids.begin(), prepared->assets->song_ids.end());
-    library.items.push_back({prepared->path, package_name, kIdentity.title_id, kIdentity.content_type});
+    library.items.push_back({prepared->path, package_name, kIdentity.title_id, kIdentity.content_type,
+                             original_folder});
   };
   for (size_t seen = 0; !pending.empty() && seen < kDirectoryBudget && entries_left != 0;
        ++seen) {
@@ -1288,7 +1289,7 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
                 return fingerprint() == generation &&
                        (!deep_refresh || fingerprint(true) == target.source_hash);
               }, remaining, rejected, reason, stop);
-            }, &rejected);
+            }, &rejected, {}, directory);
             for (auto& entry : rejected) {
               library.rejected.push_back({PathUtf8(directory), std::move(entry)});
             }
@@ -1385,7 +1386,7 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
            [&](const GenerationTarget& target, const auto& key, uint32_t id,
                uint64_t remaining, std::string& reason) {
       return PrepareFolder(*source, target, key, id, *generation, remaining, reason, stop, deep_refresh);
-    }, nullptr, source->ini);
+    }, nullptr, source->ini, directory);
   }
   if (!pending.empty() || entries_left == 0)
     library.rejected.push_back({"native song folders", "directory scan limit reached"});

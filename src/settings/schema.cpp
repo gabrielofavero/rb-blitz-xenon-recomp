@@ -175,7 +175,7 @@ std::vector<SchemaRow> BuildTable() {
   // leg). A master change is restart-scoped (plan §9/P9-2): see its entry in the strategy table.
   rows.push_back(Row(Make(SettingId::kRhythmVerse, Category::kGeneral, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
-                     {"general", "rhythmverse"}, "song_library", "Store Access",
+                     {"general", "rhythmverse"}, "song_library", "RhythmVerse Access",
                      "Browse the RhythmVerse customs catalogue in the store and download songs."));
   rows.push_back(Row(Make(SettingId::kRhythmVerseGuitar, Category::kGeneral, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
@@ -436,6 +436,19 @@ std::vector<SchemaRow> BuildTable() {
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"interface", "show_currency"}, "music_library_store", "Coins & Blitz Cred",
                      "Show coin and Blitz Cred balances on power-up selection and song results. Requires a restart."));
+  rows.push_back(Row(Make(SettingId::kHiddenSongsInSearch, Category::kInterface,
+                          Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
+                     {"interface", "hidden_songs_in_search"}, "music_library_store",
+                     "Hidden Songs in Search", "Include hidden songs in music library search results."));
+  rows.push_back(Row(Make(SettingId::kAutoHideFailedSongs, Category::kInterface,
+                          Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
+                     {"interface", "auto_hide_failed_songs"}, "music_library_store",
+                     "Auto-hide Failed Songs",
+                     "Hide a song after load guard restarts the game following a loading crash."));
+  rows.push_back(Row(Make(SettingId::kUnhideAllSongs, Category::kInterface,
+                          Provider::kNative, WidgetKind::kAction, ValueKind::kNone, {}),
+                     {"interface", "unhide_all_songs"}, "music_library_store",
+                     "Unhide All Songs", "Restore hidden songs to the music library."));
   // The main menu's Download Content row (owner request, 2026-10-20). R7's refresh took the row
   // over (`splash_dlc`), so the retail entry lost its label and action; the payload now restores
   // it as a row of its own. This switch is its visibility, and `true` means hidden: a fresh
@@ -645,6 +658,10 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kShowMessages, ApplicationStrategy::kRestart, ""},
     {SettingId::kShowRecommendations, ApplicationStrategy::kRestart, ""},
     {SettingId::kShowCurrency, ApplicationStrategy::kRestart, ""},
+    {SettingId::kHiddenSongsInSearch, ApplicationStrategy::kHot,
+     "SongManagementSearchIncludesHidden reads the applied value when building library results"},
+    {SettingId::kAutoHideFailedSongs, ApplicationStrategy::kHot,
+     "The monitor replacement boot reads the effective value before consuming its failed attempt"},
     {SettingId::kHideOfflinePrompts, ApplicationStrategy::kRestart, ""},
     {SettingId::kBackgroundMusicNavigation, ApplicationStrategy::kRestart, ""},
     {SettingId::kMusicPlayer, ApplicationStrategy::kRestart, ""},

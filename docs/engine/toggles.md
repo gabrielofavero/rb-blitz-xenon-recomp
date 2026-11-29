@@ -379,3 +379,13 @@ fallback, such as before compact target publication or after a replacement
 allocation refusal. It does not disable compact targets or restore the old wide
 rendering path for comparisons. `src/ui/gameplay_presentation.cpp` owns the
 fallback scissor request; `src/hooks/render_settings.cpp` owns compact targets.
+
+## Song management (2026-11-29)
+
+| Setting | Default | Behavior | Implementation |
+| --- | --- | --- | --- |
+| `interface.hidden_songs_in_search` | On | My Songs search includes hidden library songs. Ordinary lists, random picks and background music exclude them. | [Guest provider hook](../../src/library/song_management_guest.cpp) |
+| `interface.auto_hide_failed_songs` | On | A Windows load-guard restart can hide the failed song when its exact source is known. Off keeps the normal recovery message and consumes the attempt. | [Load recovery](../../src/loading/crash_recovery.cpp) |
+
+Unhide All Songs clears manual and recovery hides. The two preferences use the
+normal settings defaults and the hides live in the local song-management file.

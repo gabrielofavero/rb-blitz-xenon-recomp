@@ -278,6 +278,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     boot_icon_art_loaded_ = rb_blitz::ui::boot_loading_art::LoadBootLoadingFrames(
         GameRoot(), &boot_loading_frames_, &art_error);
     if (!boot_icon_art_loaded_) REXLOG_WARN("boot_loading: autosave icon unavailable: {}", art_error);
+    rb_blitz::loading::ApplyFailedSongRecovery(UserRoot());
     rb_blitz::dlc::PrepareBootLibraryScan(GameRoot(), CacheRoot() / "dlc-library-identities.cache");
     rb_blitz::shell_music::PrepareBootCatalog(CacheRoot() / "menu_music_catalog.cache");
     return rex::Ok();

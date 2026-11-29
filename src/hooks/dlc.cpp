@@ -84,8 +84,11 @@
 
 #include "settings/runtime_settings.h"
 #include <rex/logging/log_category.h>
+#include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/types/content.h>
+#include <rex/memory/endian.h>
+#include <rex/ppc/hook.h>
 #include <rex/xam/content_sources.h>
 #include <rex/xam/content_validation.h>
 #include <rex/path_settings.h>
@@ -97,6 +100,8 @@
 #include "fs/dlc_song_metadata.h"
 #include "fs/native_song_folders.h"
 #include "hooks/shell_music.h"
+#include "library/song_management_runtime.h"
+#include "platform/guest_memory.h"
 #include "graphics/preparation_loading.h"
 #include <chrono>
 #include "fs/refresh_state.h"
@@ -107,10 +112,25 @@
 
 // Defined by src/enhancements.cpp, which owns the `[enhancements]` table.
 
+REX_EXTERN(__imp__sub_8236F148);  // XboxContent::Unmount
+
 namespace rb_blitz::dlc {
 namespace {
 
+constexpr uint32_t kContentManagerAddress = 0x8280A64C;
+constexpr uint32_t kContentManagerVtable = 0x8205DCCC;
+constexpr uint32_t kXboxContentVtable = 0x8205D79C;
+constexpr uint32_t kContentManagerStateOffset = 44;
+constexpr uint32_t kContentManagerListOffset = 56;
+constexpr uint32_t kXboxContentMountAliasOffset = 332;
+constexpr uint32_t kXboxContentStateOffset = 344;
+constexpr uint32_t kContentManagerReady = 1;
+constexpr uint32_t kContentManagerClosing = 7;
+constexpr uint32_t kXboxContentMounted = 4;
+
 rex::Result<void> ValidateContentPackage(const rex::filesystem::IMountValidationView& view) {
+  if (store::PackageDeletionInProgress())
+    return rex::Err(rex::ErrorCategory::kValidation, "DLC package removal is in progress");
   std::string reason;
   if (fs::IsSafeSongContent(view, &reason)) return rex::Ok();
   REXLOG_WARN("dlc: Nope. Not here; refusing song content with {}", reason);
@@ -466,15 +486,15 @@ uint32_t g_force_content_type = 0;
 uint32_t g_scan_threads = 1;
 std::size_t g_content_count = 0;
 
-// The packages the menu music library may draw a song from: the structured root's packages
-// and the flat library's, in that order. Kept from the scans so menu music does not walk the
-// tree again; the structured half is held separately because a library-only refresh
-// replaces just the other half. Written in Configure()/Refresh(), read once at boot by
-// src/hooks/shell_music.cpp.
+// Keep the latest structured and flat package paths so the catalog and menu
+// music can reuse the discovery scans. The initial structured paths are kept
+// separately while boot waits for a deferred flat scan.
 std::vector<std::filesystem::path> g_structured_paths;
 std::vector<std::filesystem::path> g_package_paths;
+std::map<std::filesystem::path, LibraryPackageSource> g_package_sources;
 std::vector<std::filesystem::path> g_boot_candidate_paths;
 std::mutex g_package_paths_mutex;
+std::mutex g_library_io_mutex;
 
 bool IsPreparedSongPath(const std::filesystem::path& path) {
   return !g_native_folders.cache.empty() &&
@@ -490,11 +510,16 @@ void PublishNativeMusicPaths() {
 void RebuildPackagePaths(const std::vector<fs::LibraryItem>& library) {
   const std::lock_guard<std::mutex> lock(g_package_paths_mutex);
   g_package_paths.clear();
+  g_package_sources.clear();
   g_package_paths.reserve(g_structured_paths.size() + library.size());
   g_package_paths.insert(g_package_paths.end(), g_structured_paths.begin(),
                          g_structured_paths.end());
+  for (const auto& path : g_structured_paths)
+    g_package_sources.emplace(path.lexically_normal(), LibraryPackageSource{fs::Utf8FileName(path), {}});
   for (const auto& item : library) {
     g_package_paths.push_back(item.host_path);
+    g_package_sources.emplace(item.host_path.lexically_normal(),
+                              LibraryPackageSource{item.file_name, item.original_folder});
   }
 }
 
@@ -510,7 +535,10 @@ fs::RefreshState g_refresh_state;
 std::mutex g_refresh_payload_mutex;
 std::vector<rex::xam::ContentSourceItem> g_refresh_items;
 std::vector<std::filesystem::path> g_refresh_paths;
+std::map<std::filesystem::path, LibraryPackageSource> g_refresh_sources;
 std::size_t g_refresh_count = 0;
+std::uint64_t g_scanned_deletion = 0;
+std::atomic<std::uint64_t> g_published_deletion{0};
 // True from the instant a publisher takes the finished payload until the list is really
 // handed to the content manager (see PublishPendingRefresh). Waiters must not resume on the
 // take alone.
@@ -537,16 +565,20 @@ bool g_restarting = false;
 // libraries. Pure host work - no guest state, no content manager,
 // no cvar registry - which is what makes it safe on a worker thread.
 struct RefreshScan {
+  std::uint64_t deletion = 0;
   std::vector<rex::xam::ContentSourceItem> items;
   std::vector<std::filesystem::path> paths;  // what R9 draws its menu pool from
+  std::map<std::filesystem::path, LibraryPackageSource> sources;
 };
 
 RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
+  const std::lock_guard lock(g_library_io_mutex);
   const fs::LibraryScanResult library =
       ScanLibrary(g_library_roots, g_extracted_root, g_force_content_type, g_scan_threads,
                   g_native_folders, stop, "the refresh", deep_refresh);
 
   RefreshScan scan;
+  scan.deletion = store::PendingDeletionRefresh();
   scan.items.reserve(library.items.size());
   for (const auto& item : library.items) {
     scan.items.push_back({item.host_path, item.file_name, item.title_id,
@@ -554,10 +586,18 @@ RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
   }
   // The same order RebuildPackagePaths() produces, built locally: the worker must not
   // touch g_package_paths, which a guest thread reads.
-  scan.paths.reserve(g_structured_paths.size() + library.items.size());
-  scan.paths.insert(scan.paths.end(), g_structured_paths.begin(), g_structured_paths.end());
+  const auto structured = g_structured_root.empty() ? fs::DlcScanResult{}
+                                                    : fs::ScanDlcRoot(g_structured_root);
+  scan.paths.reserve(structured.packages.size() + library.items.size());
+  for (const auto& package : structured.packages) {
+    scan.paths.push_back(package.host_path);
+    scan.sources.emplace(package.host_path.lexically_normal(),
+                         LibraryPackageSource{fs::Utf8FileName(package.host_path), {}});
+  }
   for (const auto& item : library.items) {
     scan.paths.push_back(item.host_path);
+    scan.sources.emplace(item.host_path.lexically_normal(),
+                         LibraryPackageSource{item.file_name, item.original_folder});
   }
   return scan;
 }
@@ -583,7 +623,9 @@ void StartRefreshWorker(const char* why, bool deep_refresh) {
       std::lock_guard<std::mutex> lock(g_refresh_payload_mutex);
       g_refresh_items = std::move(scan.items);
       g_refresh_paths = std::move(scan.paths);
+      g_refresh_sources = std::move(scan.sources);
       g_refresh_count = count;
+      g_scanned_deletion = scan.deletion;
     }
     REXLOG_INFO("dlc: the refresh finished ({} package(s)); the running title's library is "
                 "handed over on the next menu frame",
@@ -676,7 +718,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     }
   }
 
-  if (structured && !scan.packages.empty()) g_structured_root = root;
+  if (structured) g_structured_root = root;
 
   REXLOG_INFO("dlc_sources: structured_root='{}' structured={} packages={} scan_ms={:.3f} "
               "user_root='{}' cache_root='{}'", root.string(), structured, scan.packages.size(),
@@ -716,6 +758,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     downloads.transfer = store::PlatformTransfer();
     downloads.refresh = [] { RefreshAfterStoreInstall(); };
     downloads.packages = store::InstalledSongPackages;
+    downloads.record_install = library::RecordPackageInstall;
     downloads.forget_package = store::ForgetInstalledPackage;
     downloads.library_ready = store::LibraryReady;
     downloads.log = [](std::string_view line, bool warning) {
@@ -724,6 +767,48 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
       } else {
         REXLOG_INFO("{}", line);
       }
+    };
+    downloads.deletion_roots = library_roots;
+    downloads.deletion_roots.push_back(root);
+    downloads.protected_roots = {REX_PATHS().cache_root.Get(),
+        runtime->GetTitlePaths().update_root.Get(), game_data_root / "gen", game_data_root / "ui",
+        game_data_root / "songs"};
+    downloads.library_io = &g_library_io_mutex;
+    downloads.verify_package = [](const store::PackageDeleteRequest& request) {
+      const auto installed = library::FindCataloguedPackage(request.path);
+      if (!installed || installed->identity != request.identity ||
+          installed->original_folder != request.original_folder ||
+          (request.original_snapshot && (!installed->original_snapshot ||
+           *installed->original_snapshot != *request.original_snapshot)))
+        return false;
+      const auto package = library::ReadPackage(request.path);
+      if (!package || package->identity != request.identity) return false;
+      std::vector<std::string> members;
+      for (const auto& song : package->songs) members.push_back(song.identity);
+      return std::ranges::is_permutation(members, request.members);
+    };
+    downloads.prepare_delete = [runtime](const auto& path) {
+      auto reason = shell_music::PreparePackageDeletion(path);
+      if (!reason.empty()) return reason;
+      for (const auto& mount : runtime->GetFileSystem().GetMounts()) {
+        if (mount.source.empty()) continue;
+        std::error_code ec;
+        if (mount.source == path || std::filesystem::equivalent(mount.source, path, ec)) {
+          shell_music::FinishPackageDeletion(path, false);
+          return std::string("This package is open in the game. Close its preview and try again.");
+        }
+      }
+      return std::string{};
+    };
+    downloads.finish_delete = [](const auto& path, bool changed) {
+      shell_music::FinishPackageDeletion(path, changed);
+      if (!changed) return;
+      {
+        const std::lock_guard lock(g_package_paths_mutex);
+        std::erase(g_package_paths, path);
+        g_package_sources.erase(path.lexically_normal());
+      }
+      graphics::NoteContentChanged("a DLC package was removed");
     };
     store::ConfigureDownloads(std::move(downloads));
   }
@@ -798,6 +883,9 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     {
       const std::lock_guard<std::mutex> lock(g_package_paths_mutex);
       g_package_paths = g_structured_paths;
+      g_package_sources.clear();
+      for (const auto& path : g_structured_paths)
+        g_package_sources.emplace(path.lexically_normal(), LibraryPackageSource{fs::Utf8FileName(path), {}});
       g_package_paths.insert(g_package_paths.end(), candidates.begin(), candidates.end());
       g_boot_candidate_paths = g_package_paths;
     }
@@ -973,10 +1061,12 @@ bool PublishInitialScanIfReady() {
 }
 
 void PublishPendingRefresh() {
-  if (!g_refresh_state.Pending()) return;
+  if (!g_refresh_state.Pending() || store::PackageDeletionInProgress()) return;
   std::vector<rex::xam::ContentSourceItem> items;
   std::vector<std::filesystem::path> paths;
+  std::map<std::filesystem::path, LibraryPackageSource> sources;
   std::size_t count = 0;
+  std::uint64_t deletion = 0;
   {
     std::lock_guard<std::mutex> lock(g_refresh_payload_mutex);
     // Take() is the gate, not the check above it: two guest threads arriving together
@@ -994,7 +1084,13 @@ void PublishPendingRefresh() {
     g_refresh_publishing.store(true);
     items = std::move(g_refresh_items);
     paths = std::move(g_refresh_paths);
+    sources = std::move(g_refresh_sources);
     count = g_refresh_count;
+    deletion = g_scanned_deletion;
+  }
+  if (deletion != store::PendingDeletionRefresh()) {
+    g_refresh_publishing.store(false);
+    return;
   }
 
   rex::xam::IContentSources* content_manager = ContentManagerOf(g_runtime);
@@ -1021,15 +1117,17 @@ void PublishPendingRefresh() {
     std::sort(after.begin(), after.end());
     return before != after;
   }();
-  g_content_count = g_structured_paths.size() + count;
+  g_content_count = paths.size();
   {
     const std::lock_guard<std::mutex> lock(g_package_paths_mutex);
     g_package_paths = std::move(paths);
+    g_package_sources = std::move(sources);
   }
-  if (content_changed) PublishNativeMusicPaths();
+  if (content_changed || deletion) PublishNativeMusicPaths();
   // The list just changed, so the store's Downloaded index (Ã‚Â§3.2) is stale: drop it rather than
   // letting a page keep marking songs the library no longer (or newly) holds.
   rb_blitz::store::InvalidateLibrary();
+  g_published_deletion.store(deletion);
   // After the list is in place, never before: everything that waits on a refresh waits for
   // this to clear.
   g_refresh_publishing.store(false);
@@ -1040,17 +1138,104 @@ void PublishPendingRefresh() {
 }
 
 bool RefreshReadyForDiscovery() {
+  if (store::PackageDeletionInProgress()) return false;
   if (!PublishInitialScanIfReady()) return false;
   // Check running first: Finish() publishes pending before clearing running.
   // A scan that finishes during this check is picked up on the next frame.
   if (g_refresh_state.Running()) return false;
   PublishPendingRefresh();
-  return !g_refresh_state.Running() && !g_refresh_state.Pending() &&
-         !g_refresh_publishing.load();
+  if (g_refresh_state.Running() || g_refresh_state.Pending() || g_refresh_publishing.load())
+    return false;
+  const auto deletion = store::PendingDeletionRefresh();
+  if (deletion && g_published_deletion.load() != deletion) {
+    RefreshConfigured();
+    return false;
+  }
+  if (!library::CatalogReady()) {
+    store::RequestLibraryRefresh("native song discovery");
+    return false;
+  }
+  return true;
+}
+
+bool LibrarySourcesReady() {
+  const std::lock_guard lock(g_initial_scan_mutex);
+  return !g_initial_scan_pending;
+}
+
+std::uint64_t DeletionRevisionForDiscovery() {
+  const auto deletion = store::PendingDeletionRefresh();
+  return g_published_deletion.load() == deletion ? deletion : 0;
+}
+
+void ReleasePackageForDeletion(PPCContext& ctx, uint8_t* base, const std::filesystem::path& path) {
+  shell_music::ReleasePackagePlayback(ctx, base, path);
+  if (!g_runtime) return;
+  auto& filesystem = g_runtime->GetFileSystem();
+  const auto mounts = filesystem.GetMounts();
+  std::vector<std::string_view> devices;
+  for (const auto& mount : mounts) {
+    if (!mount.path.starts_with("\\Device\\Content\\")) continue;
+    std::error_code ec;
+    if (mount.source == path || std::filesystem::equivalent(mount.source, path, ec))
+      devices.push_back(mount.path);
+  }
+  if (devices.empty()) return;
+
+  // XboxContentMgr's native eviction path calls XboxContent::Unmount on the
+  // mounted entry and puts the manager into state 7 to poll the close.
+  const auto read = [base](uint32_t address) {
+    return rex::memory::load_and_swap<uint32_t>(base + address);
+  };
+  const auto manager = read(kContentManagerAddress);
+  if (!platform::GuestRangeReadable(base + manager, kContentManagerListOffset + 4) ||
+      read(manager) != kContentManagerVtable ||
+      read(manager + kContentManagerStateOffset) != kContentManagerReady) return;
+  const auto head = manager + kContentManagerListOffset;
+  bool closed = false;
+  for (auto node = read(head); node != head && !devices.empty();) {
+    if (!platform::GuestRangeReadable(base + node, 12)) break;
+    const auto content = read(node + 8);
+    const auto next = read(node);
+    if (platform::GuestRangeReadable(base + content, kXboxContentStateOffset + 4) &&
+        read(content) == kXboxContentVtable &&
+        read(content + kXboxContentStateOffset) == kXboxContentMounted) {
+      const auto* alias = reinterpret_cast<const char*>(base + read(content + kXboxContentMountAliasOffset));
+      if (platform::GuestRangeReadable(alias, 12) && alias[11] == '\0' &&
+          std::string_view(alias, 3) == "cnt") {
+        const auto device = filesystem.FindLink(std::string(alias, 11) + ':');
+        if (device && std::erase(devices, std::string_view(*device))) {
+          PPCContext call = ctx;
+          call.r3.u32 = content;
+          __imp__sub_8236F148(call, base);
+          ctx.fpscr = call.fpscr;
+          closed = true;
+        }
+      }
+    }
+    if (next == node) break;
+    node = next;
+  }
+  if (closed)
+    rex::memory::store_and_swap<uint32_t>(base + manager + kContentManagerStateOffset,
+                                         kContentManagerClosing);
+}
+
+bool NativeContentEnumerationReady(const uint8_t* base) {
+  // The native ServerConnectPanel state-29 poll advances on ContentMgr's ready state.
+  const auto manager = rex::memory::load_and_swap<uint32_t>(base + kContentManagerAddress);
+  return manager && rex::memory::load_and_swap<uint32_t>(base + manager + kContentManagerStateOffset) ==
+                        kContentManagerReady;
+}
+
+void CompleteDeletionDiscovery(std::uint64_t revision) {
+  if (revision && g_published_deletion.load() == revision)
+    store::CompleteDeletionRefresh(revision);
 }
 
 void RefreshConfigured() {
-  store::ClearStoreRefreshWarning();
+  if (store::PackageDeletionInProgress()) return;
+  if (DeletionRevisionForDiscovery()) return;
   {
     const std::lock_guard<std::mutex> initial_lock(g_initial_scan_mutex);
     if (g_initial_scan_pending) {
@@ -1064,7 +1249,7 @@ void RefreshConfigured() {
     if (g_runtime == nullptr) {
       return;
     }
-    if (g_library_roots.empty() && g_native_folders.roots.empty()) {
+    if (g_library_roots.empty() && g_structured_root.empty() && g_native_folders.roots.empty()) {
       REXLOG_WARN("dlc: a refresh was asked for but no DLC library is configured, nothing to scan");
       return;
     }
@@ -1082,19 +1267,15 @@ void RefreshConfigured() {
   // until RefreshReadyForDiscovery() succeeds; it never enumerates a stale list.
 }
 
-// P5's half of OQ6: a verified store install changed a flat library, so the host scans it and
-// hands the result to the content manager exactly as R7's row does. The guest's own discovery is still
-// not started from here (the store says a restart is required until that path is proven); what
-// this guarantees is that a later menu-boundary publish and the next boot both see the package.
+// A verified store install requests the same host scan as Refresh Songs. The
+// running guest still needs native discovery to rebuild its registered songs.
 void RefreshAfterStoreInstall() {
   std::lock_guard<std::mutex> worker_lock(g_refresh_worker_mutex);
   if (g_restarting || g_runtime == nullptr) {
     return;
   }
-  if (g_library_roots.empty()) {
-    REXLOG_INFO("dlc: the store installed a package but no flat library is configured, so no "
-                "host rescan is owed; a structured root's package list is captured at boot and "
-                "the next boot is what lists it");
+  if (g_library_roots.empty() && g_structured_root.empty() && g_native_folders.roots.empty()) {
+    REXLOG_INFO("dlc: the store installed a package outside the sources configured at boot");
     return;
   }
   if (!g_refresh_state.Begin()) {
@@ -1127,6 +1308,11 @@ std::size_t ContentItemCount() { return g_content_count; }
 std::vector<std::filesystem::path> LibraryPackagePaths() {
   const std::lock_guard<std::mutex> lock(g_package_paths_mutex);
   return g_package_paths;
+}
+
+std::map<std::filesystem::path, LibraryPackageSource> LibraryPackageSources() {
+  const std::lock_guard lock(g_package_paths_mutex);
+  return g_package_sources;
 }
 
 std::vector<std::filesystem::path> BootCandidatePackagePaths() {

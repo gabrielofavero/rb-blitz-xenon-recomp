@@ -115,4 +115,4 @@ The old RhythmVerse catalogue-failure note is **closed**: P9-10's October 23
 loopback boot measured the popup, retry and recovery. DXT1 album art and the
 store's five-pip difficulty are documented limitations, not tasks in this plan.
 Extra song formats and song management have their own [format plan](../finished/2026-10-26-extra-song-formats-plan.md)
-and [management](2026-10-26-in-game-song-management-plan.md) plans.
+and [management](../finished/2026-10-26-in-game-song-management-plan.md) plans.

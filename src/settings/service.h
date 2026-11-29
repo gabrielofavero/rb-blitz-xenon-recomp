@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -137,6 +138,11 @@ class Service {
   CommitResult Commit(uint64_t txn);
   void Cancel(uint64_t txn);
   ActionResult Invoke(SettingId action, uint64_t request_id);
+  void SetSongVisibilityActions(std::function<size_t()> count, std::function<ActionResult()> unhide) {
+    hidden_song_count_ = std::move(count);
+    unhide_songs_ = std::move(unhide);
+  }
+  size_t HiddenSongCount() const { return hidden_song_count_ ? hidden_song_count_() : 0; }
   RestartResult RequestRestart(uint64_t saved_revision, uint64_t request_id);
 
   // --- helpers the UI and the boot wiring read ---------------------------
@@ -186,6 +192,8 @@ class Service {
   Reconciler default_reconciler_;
   const Reconciler* reconciler_ = nullptr;
   ProviderSink* provider_ = nullptr;
+  std::function<size_t()> hidden_song_count_;
+  std::function<ActionResult()> unhide_songs_;
   bool capabilities_set_ = false;
   bool force_16_by_9_at_boot_ = false;
   bool mobile_hud_defaults_applied_ = false;

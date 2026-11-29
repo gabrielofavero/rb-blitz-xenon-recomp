@@ -28,6 +28,7 @@ uint32_t Be32(const uint8_t* p) {
 // the UI keeps polling/drawing; no guest stack or panel pointer is retained.
 std::atomic<bool> g_seen_discovery{false};
 std::atomic<bool> g_state28_started{false};
+thread_local std::uint64_t g_enumerating_deletion = 0;
 
 extern "C" REX_FUNC(sub_822CA460) {
   const bool enumerating = Be32(base + ctx.r3.u32 + 56) == 28;
@@ -41,6 +42,7 @@ extern "C" REX_FUNC(sub_822CA460) {
     REXLOG_INFO("dlc: discovery is waiting for the library scan; yielding to the next frame");
     return;
   }
+  if (enumerating) g_enumerating_deletion = rb_blitz::dlc::DeletionRevisionForDiscovery();
   __imp__sub_822CA460(ctx, base);
 }
 extern "C" REX_FUNC(sub_822CB618) {
@@ -56,6 +58,7 @@ extern "C" REX_FUNC(sub_822CB618) {
     // and LR must not enter this native continuation or its callbacks. Returning
     // here also avoids polling the state we just entered in the same frame.
     REXLOG_INFO("dlc: the fresh library is ready; resuming native discovery");
+    g_enumerating_deletion = rb_blitz::dlc::DeletionRevisionForDiscovery();
     __imp__sub_822CA460(ctx, base);
     return;
   }
@@ -63,7 +66,13 @@ extern "C" REX_FUNC(sub_822CB618) {
   // after the required save/global-options sequence. Enumeration totals are
   // insufficient. Latch before native advance can reenter R3's continuation.
   rb_blitz::graphics::ObserveContentLoading(base,panel);
+  const bool finish_deletion = g_enumerating_deletion && Be32(base + panel + 56) == 29 &&
+                               rb_blitz::dlc::NativeContentEnumerationReady(base);
   __imp__sub_822CB618(ctx, base);
+  if (finish_deletion && Be32(base + panel + 56) != 29) {
+    rb_blitz::dlc::CompleteDeletionDiscovery(g_enumerating_deletion);
+    g_enumerating_deletion = 0;
+  }
   rb_blitz::graphics::PollLoading();
   if (rb_blitz::graphics::GraphicsLoadingPending()) {
     PPCContext call = ctx;

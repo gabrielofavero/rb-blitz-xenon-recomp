@@ -398,7 +398,7 @@ from a guest file-read callback or stall selection on unbounded conversion.
 Detect RB update/upgrade directories but defer merges until base support works.
 Later support requires explicit precedence, dependency and identity rules;
 YARG pro-upgrade semantics cannot be copied blindly. Coordinate read-only
-Hide/Unhide with the [song-management plan](../todo/2026-10-26-in-game-song-management-plan.md).
+Hide/Unhide with the [song-management plan](2026-10-26-in-game-song-management-plan.md).
 Delete must not remove originals or shared archive contents.
 
 ## 6. Loading and performance assessment

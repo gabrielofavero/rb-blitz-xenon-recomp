@@ -7,10 +7,14 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <map>
+#include <string>
 #include <vector>
 
 namespace rex::kernel { class TitleRuntime; }
+struct PPCContext;
 
 namespace rb_blitz::dlc {
 // Start a cached flat-library scan while graphics presentation is set up. A
@@ -53,10 +57,8 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
 // Only one refresh runs at a time: a second ask while the scan is in flight is logged and
 // ignored, so a trigger that fires more than once cannot queue a second scan.
 void RefreshConfigured();
-// P5 of the RhythmVerse store plan: the same library scan and publish, asked for by a verified
-// store install. It does not wait: the boot's resolved flat roots are re-walked on a worker and the result is
-// handed over by PublishPendingRefresh() on a guest thread. A structured root is not covered -
-// its package list is captured at boot - so an install into one is discovered by the next boot.
+// A verified store install asks for the same host scan as Refresh Songs.
+// It returns before the worker scans the configured roots or publishes the result.
 void RefreshAfterStoreInstall();
 // Serializes the restart barrier with refresh worker creation.
 void DrainRefreshForRestart();
@@ -79,19 +81,29 @@ void PublishPendingRefresh();
 // return false while work remains. The connect panel retries on its next poll,
 // before creating any aggregate enumerators (which snapshot the package list).
 bool RefreshReadyForDiscovery();
+std::uint64_t DeletionRevisionForDiscovery();
+bool NativeContentEnumerationReady(const uint8_t* base);
+void CompleteDeletionDiscovery(std::uint64_t revision);
+void ReleasePackageForDeletion(PPCContext& ctx, uint8_t* base, const std::filesystem::path& path);
 
 // Whether Configure() has run, for callers that may arrive early.
 bool RefreshArmed();
+
+// The list has been published to the content service. Before then, the boot
+// candidate list can contain files the title has yet to validate or register.
+bool LibrarySourcesReady();
 
 // Registered flat and structured package count, for diagnostics. The progress
 // model reads the actual guest enumerators, which also contain writable/user content.
 std::size_t ContentItemCount();
 
-// The host paths of the flat library's packages, in the walk order the scan produced
-// them, as Configure() last left them. Returned as a thread-safe snapshot. Empty with no library, before Configure(), or
-// when the content manager was not reached. R9 reads it to pick the DLC songs the main
-// menu plays instead of its own three tracks (src/hooks/shell_music.cpp); the list is
-// the one the boot already walked, so asking for it costs nothing.
+// Snapshot of the latest structured and flat package paths. Song management
+// and menu music reuse the discovery walk through this list.
 std::vector<std::filesystem::path> LibraryPackagePaths();
+struct LibraryPackageSource {
+  std::string native_name;
+  std::filesystem::path original_folder;
+};
+std::map<std::filesystem::path, LibraryPackageSource> LibraryPackageSources();
 
 }  // namespace rb_blitz::dlc

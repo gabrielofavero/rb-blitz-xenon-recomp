@@ -13,8 +13,8 @@
 //     the same read the R9 menu-music pool uses (src/fs/dlc_song_metadata.h). That covers
 //     manually installed content and every song of a merged pack, which no filename or purchase
 //     record can.
-//   * Building it touches every package, so it happens on a worker when the store opens. The details page
-//     queries the live index and shows Checking installed songs until that first pass finishes.
+//   * The discovery worker reads each package once for both the local song catalog and
+//     store ownership. The details page shows Checking installed songs until it publishes.
 //   * The comparison is the owner's deliberately simple one (plan §3.2): normalized artist and
 //     title, both required, exact after normalization - no fuzzy matching, no punctuation or
 //     version stripping. Alternate charts of one song therefore all match together, and a pack
@@ -58,8 +58,7 @@ class LoadedSongIndex {
   std::map<std::pair<std::string, std::string>, std::set<std::filesystem::path>> songs_;
 };
 
-// Installs the Downloaded predicate the serving policy asks (`store_serve.h`) and starts the
-// builder thread. Called once per boot on the host thread, beside the other store installations.
+// Installs the Downloaded predicate and starts the shared song-metadata worker.
 void InstallStoreLibrary(const std::filesystem::path& user_data_root = {});
 
 // Asks for the index to be (re)built. Never blocks: one build at a time, and a build already in

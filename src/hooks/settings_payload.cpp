@@ -375,7 +375,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
       configuration.availability["general.play_current_song"] = "no playable library songs found";
     }
     if (!rhythmverse_setting)
-      configuration.availability["interface.hidden_main_menu.rbbz_rhythmverse"] = "Store Access is disabled";
+      configuration.availability["interface.hidden_main_menu.rbbz_rhythmverse"] = "RhythmVerse Access is disabled";
     configuration.trial_mode = boot->service()->EffectiveValue(SettingId::kTarget).text == "demo";
     if (boot->sink()) {
       const auto& hidden = menu_filter::HiddenRows();

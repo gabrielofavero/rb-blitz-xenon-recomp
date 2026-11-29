@@ -199,6 +199,21 @@ int main() {
   failures.Skipped();
   CHECK_TRUE(failures.Playlist()[failures.Cursor()].outcome == MusicSession::Outcome::kSkipped);
 
+  rb_blitz::test::BeginCase("hiding removes one planned song and unhiding restores its eligibility");
+  MusicSession visibility;
+  visibility.Discover(0, {Song(0, "visible"), Song(0, "hidden")});
+  visibility.PlanAhead(rng);
+  visibility.SetHidden(1, true);
+  CHECK_FALSE(visibility.Usable(1));
+  CHECK_TRUE(visibility.Usable(0));
+  CHECK_EQ(visibility.SongAt(visibility.NextPosition()), 0u);
+  CHECK_TRUE(visibility.Select(visibility.NextPosition()));
+  CHECK_EQ(visibility.NextPosition(), kNoIndex);
+  visibility.SetHidden(1, false);
+  visibility.PlanAhead(rng);
+  CHECK_TRUE(visibility.Usable(1));
+  CHECK_EQ(visibility.SongAt(visibility.NextPosition()), 1u);
+
   rb_blitz::test::BeginCase("a sole song never spins through repeated passes or repeats itself");
   MusicSession sole;
   Discover(sole, 0);

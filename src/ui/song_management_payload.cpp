@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "ui/song_management_payload.h"
+#include "ui/menu_options.h"
+
+#include <algorithm>
+#include <bit>
+#include <initializer_list>
+#include <utility>
+
+namespace rb_blitz::ui::song_management {
+namespace {
+
+using dtb::Node;
+
+Node S(std::string_view value) { return Node::Symbol(value); }
+Node V(std::string_view value) { return Node::Var(value); }
+Node T(std::string_view value) { return Node::String(value); }
+Node I(uint32_t value) { return Node::Int(value); }
+Node Unhandled() {
+  Node node;
+  node.tag = 0x06;
+  return node;
+}
+Node F(float value) {
+  Node node = I(std::bit_cast<uint32_t>(value));
+  node.tag = dtb::kFloat;
+  return node;
+}
+Node C(std::vector<Node> kids) { return Node::Command(std::move(kids)); }
+Node A(std::vector<Node> kids) { return Node::Array(std::move(kids)); }
+Node P(std::string_view key) { return Node::Property({S(key)}); }
+Node Q(std::string_view path) { return C({S("file_exists"), T("rbbz-manage/" + std::string(path))}); }
+Node W(std::string_view path) { return C({S("write_file"), T("rbbz-manage/" + std::string(path)), I(0)}); }
+Node R(std::string_view path) { return C({S("read_file"), T("rbbz-manage/" + std::string(path))}); }
+Node This(std::string_view method, std::initializer_list<Node> args = {}) {
+  std::vector<Node> call{V("this"), S(method)};
+  call.insert(call.end(), args.begin(), args.end());
+  return C(std::move(call));
+}
+Node Member(std::string_view name, std::initializer_list<Node> body) {
+  std::vector<Node> nodes{S(name)};
+  nodes.insert(nodes.end(), body.begin(), body.end());
+  return A(std::move(nodes));
+}
+Node Show(std::string_view object, bool showing) {
+  return C({S(object), S("set_showing"), S(showing ? "TRUE" : "FALSE")});
+}
+
+Node* Object(std::vector<Node>& roots, std::string_view name) {
+  for (auto& node : roots)
+    if (node.tag == dtb::kCommand && node.kids.size() >= 3 &&
+        node.kids[0].text == "new" && node.kids[2].text == name)
+      return &node;
+  return nullptr;
+}
+
+Node* Method(Node& object, std::string_view name) {
+  for (auto& member : object.kids)
+    if (member.tag == dtb::kArray && !member.kids.empty() && member.kids[0].text == name)
+      return &member;
+  return nullptr;
+}
+
+Node* FindCase(Node& node, std::string_view name) {
+  if (node.tag == dtb::kArray && !node.kids.empty() && node.kids[0].text == name) return &node;
+  for (auto& kid : node.kids)
+    if (auto* match = FindCase(kid, name)) return match;
+  return nullptr;
+}
+
+Node* SelectedSongBranch(Node& node) {
+  if (node.tag == dtb::kCommand && node.kids.size() == 4 &&
+      node.kids[0].text == "if_else" && node.kids[1].tag == dtb::kVar &&
+      node.kids[1].text == "selected_song") return &node;
+  for (auto& kid : node.kids)
+    if (auto* branch = SelectedSongBranch(kid)) return branch;
+  return nullptr;
+}
+
+bool ReplaceShellOptionHint(Node& node, const Node& hint) {
+  if (node.tag == dtb::kCommand && node.kids.size() >= 3 &&
+      node.kids[0].text == "InlineHelp.ihp" && node.kids[2].text == "kAction_ShellOption" &&
+      (node.kids[1].text == "set_action_token" || node.kids[1].text == "clear_action_token")) {
+    node = hint;
+    return true;
+  }
+  bool replaced = false;
+  for (auto& kid : node.kids) replaced |= ReplaceShellOptionHint(kid, hint);
+  return replaced;
+}
+
+bool Refuse(std::string* error, std::string_view message) {
+  if (error) *error = message;
+  return false;
+}
+
+Node SetFocusPanel(Node panel) {
+  return C({C({S("ui"), S("current_screen")}), S("set_focus_panel"), std::move(panel)});
+}
+
+Node Label(std::string_view name, Node value) {
+  return C({S(name), S("set_display_text_string"), C({S("sprintf"), T("%s"), std::move(value)})});
+}
+
+Node Choice(std::string_view action, std::string_view method) {
+  return A({S(action), This(method), I(1)});
+}
+
+Node CardDefinition(std::string_view name) {
+  const Node song = P("card_song");
+  const Node content = P("card_content");
+  const Node loading = P("card_loading");
+  const Node path = C({S("song_mgr"), S("get_album_art_path"), song});
+  const Node mounted = C({S("content_mgr"), S("is_mounted"), content});
+  const Node key = V("card_key");
+  const Node id = V("card_id");
+  const Node row = V("card_row");
+  const Node metadata = V("card_metadata");
+  const Node matches = C({S("file_exists"),
+      C({S("sprintf"), T("rbbz-manage/card-match/%i/%i"), row, id})});
+  const Node prepare = C({S("do"), A({metadata, C({S("song_mgr"), S("data"), id})}),
+      C({S("set"), song, id}),
+      C({S("set"), content, C({S("song_mgr"), S("content_name"), id})}),
+      C({S("artist.lbl"), S("set_artist_name_from_metadata"), metadata}),
+      C({S("album.lbl"), S("set_album_name"), metadata}),
+      C({S("genre.lbl"), S("set"), S("text_token"), C({metadata, S("genre_loc")})}),
+      C({S("year.lbl"), S("set_int"), C({metadata, S("year_released")})}),
+      C({S("pack_songs.lst"), S("set_showing"), S("FALSE")}),
+      C({S("foreach"), V("part"), A({S("guitar"), S("drum"), S("vocals"), S("bass"), S("keys")}),
+          This("set_inst_difficulty", {C({S("sprintf"), T("diff_%s"), V("part")}),
+              C({S("song_mgr"), S("rank_tier_for_song"), id, V("part")}), S("TRUE")})}),
+      C({S("album_art.pic"), S("set"), S("tex_file"), T("")}),
+      C({S("album.mat"), S("set"), S("diffuse_tex"), S("cover_art_none.tex")}),
+      C({S("if_else"), C({S("||"), C({metadata, S("is_on_disc")}), mounted}),
+          This("load_cover"),
+          C({S("do"), C({S("set"), loading, S("TRUE")}),
+              C({S("content_mgr"), S("mount_content"), content})})})});
+  const Node select_song = C({S("do"),
+      A({id, C({S("song_mgr"), S("get_song_id_from_short_name"), key})}),
+      C({S("if_else"), matches,
+          C({S("do"), C({S("unless"), C({S("=="), song, id}), prepare}),
+              This("set_showing", {S("TRUE")})}),
+          This("clear_card")})});
+  const Node show_card = C({S("do"),
+      A({key, C({S("read_file"), C({S("sprintf"), T("rbbz-manage/card-key/%i"), row})})}),
+      C({S("if_else"), C({S("=="), key, S("")}), This("clear_card"), select_song})});
+  const Node load_cover = C({S("album_art.pic"), S("set"), S("tex_file"), path});
+  return C({S("new"), S("HeldButtonPanel"), S(name),
+      A({S("file"), T("../store/song_management_card.milo")}),
+      A({S("card_song"), I(0)}), A({S("card_content"), T("")}), A({S("card_loading"), S("FALSE")}),
+      Member("enter", {This("clear_card")}),
+      Member("exit", {This("clear_card")}),
+      Member("clear_card", {C({S("set"), song, I(0)}), C({S("set"), loading, S("FALSE")}),
+          This("set_showing", {S("FALSE")})}),
+      Member("show_card", {A({row}), show_card}),
+      Member("load_cover", {C({S("set"), loading, S("FALSE")}), load_cover}),
+      Member("poll", {C({S("if"), C({S("&&"), loading, mounted}), This("load_cover")})}),
+      Member("mounting_failed", {A({V("failed_content")}),
+          C({S("if"), C({S("=="), content, V("failed_content")}),
+              C({S("set"), loading, S("FALSE")})})})});
+}
+
+Node PanelDefinition(std::string_view name, std::string_view card, std::string_view caller, bool store) {
+  const Node pos = C({S("buttons.lst"), S("selected_pos")});
+  const Node act = C({S("write_file"), C({S("sprintf"), T("rbbz-manage/row/%i"), pos}), I(0)});
+  const Node return_to_caller = store
+      ? C({S(caller), S("refresh_buttons"), S("TRUE")})
+      : C({S(caller), S("rbbz_return_from_manage")});
+  const Node focus = R("focus");
+  const Node working = Q("deleting");
+  const Node row_disabled = C({S("file_exists"),
+      C({S("sprintf"), T("rbbz-manage/disabled/%i"), V("manage_row")})});
+  const Node active = P("active");
+  const Node clear_card = C({S(card), S("clear_card")});
+  const Node update_card = C({S(card), S("show_card"), pos});
+  const Node details = V("manage_text");
+  const Node body = C({S("if_else"),
+      C({S("&&"), C({S(">"), C({S("size"), details}), I(2)}),
+          C({S(">"), C({S(card), S("get"), S("card_song")}), I(0)})}),
+      C({S("elem"), details, I(2)}), C({S("elem"), details, I(1)})});
+  const Node refresh = C({S("do"), W("exit"), clear_card,
+      C({S("set"), active, S("FALSE")}), Show("all.grp", false),
+      C({S("ui"), S("goto_screen"), S(menu_options::kRefreshRowDiscoverScreen)})});
+  std::vector<Node> show{S("do"), C({S("set"), active, S("TRUE")}), Show(caller, false)};
+  std::vector<Node> close{S("close_manage"), C({S("set"), active, S("FALSE")}), clear_card,
+      Show("all.grp", false), Show(caller, true)};
+  if (store) {
+    show.push_back(Show("store_details_panel", false));
+    close.push_back(Show("store_details_panel", true));
+  }
+  show.insert(show.end(), {Show("all.grp", true), Show("rating.grp", false),
+      Show("recommended.grp", false), Show("recommended_wait.grp", false),
+      Show("loading.grp", false), Show("cost.lbl", false), Show("cost_ps3.lbl", false),
+      Show("view_offer.ihp", false), SetFocusPanel(V("this")),
+      This("set_focus", {S("buttons.lst")}), This("redraw")});
+  close.insert(close.end(), {SetFocusPanel(S(caller)), return_to_caller, W("exit")});
+
+  return C({S("new"), S("UIPanel"), S(name),
+      A({S("file"), T("../store/song_management.milo")}),
+      A({S("focus"), S("buttons.lst")}),
+      A({S("active"), S("FALSE")}),
+      Member("enter", {C({S("set"), active, S("FALSE")}), Show("all.grp", false)}),
+      Member("exit", {W("exit"), clear_card, C({S("set"), active, S("FALSE")}), Show("all.grp", false)}),
+      Member("show_manage", {C({S("if"), Q("active"), C(std::move(show))})}),
+      Member("redraw", {C({S("if_else"), Q("active"), C({S("do"),
+          A({details, R("text")}),
+          Label("song.lbl", C({S("elem"), details, I(0)})),
+          C({S("if_else"), working,
+              C({S("do"), Show("buttons.lst", false), clear_card}),
+              C({S("do"), This("redraw_rows"), update_card})}),
+          Label("drm.lbl", body),
+          C({S("if_else"), working,
+              C({S("store_info.ihp"), S("clear_action_token"), S("kAction_Confirm")}),
+              C({S("store_info.ihp"), S("set_action_token"), S("kAction_Confirm"), S("select")})}),
+          C({S("if_else"), Q("cancel-enabled"),
+              C({S("store_info.ihp"), S("set_action_token"), S("kAction_Cancel"), S("cancel")}),
+              C({S("store_info.ihp"), S("clear_action_token"), S("kAction_Cancel")})}),
+          C({S("if_else"), Q("package"),
+              C({S("store_info.ihp"), S("set_action_token"), S("kAction_ShellOption"), S("rbbz_manage")}),
+              C({S("store_info.ihp"), S("clear_action_token"), S("kAction_ShellOption")})})}),
+          This("close_manage")})}),
+      Member("redraw_rows", {C({S("do"), A({V("manage_rows"), R("rows")}),
+          C({S("buttons.lst"), S("set"), S("display_num"), I(4)}),
+          C({S("buttons.lst"), S("set"), S("max_display"), I(3)}),
+          C({S("buttons.lst"), S("set_data"), V("manage_rows")}),
+          C({S("foreach_int"), V("manage_row"), I(0), C({S("size"), V("manage_rows")}),
+              C({S("if"), row_disabled, C({S("buttons.lst"), S("disable_data"), V("manage_row")})})}),
+          C({S("buttons.lst"), S("set_selected"), focus}),
+          Show("buttons.lst", true)})}),
+      A(std::move(close)),
+      Member("activate", {C({S("if_else"), Q("refresh"), refresh,
+          C({S("do"), act, This("redraw")})})}),
+      Member("cancel_manage", {W("back"), This("redraw")}),
+      Member("poll", {C({S("if"), C({S("&&"), active, Q("job-changed")}), This("redraw")})}),
+      Member("SELECT_MSG", {C({S("if"), C({S("=="), V("component"), S("buttons.lst")}), This("activate")}), I(1)}),
+      Member("SCROLL_MSG", {C({S("if"), active, update_card})}),
+      Member("BUTTON_DOWN_MSG", {C({S("switch"), V("action"),
+          Choice("kAction_Cancel", "cancel_manage"),
+          Choice("kAction_Confirm", "activate"),
+          A({S("kAction_ShellOption"), C({S("if"), Q("package"), This("activate")}), I(1)}),
+          A({S("kAction_Up"), Unhandled()}), A({S("kAction_Down"), Unhandled()}), I(1)})})});
+}
+
+Node Provider() { return This("get_songs_provider"); }
+Node Pos(std::string_view list) { return C({S(list), S("selected_pos")}); }
+Node Count(std::string_view list) { return C({S(list), S("num_data")}); }
+Node ListPos(std::string_view list) {
+  return C({S("&&"), C({S(">="), Pos(list), I(0)}), C({S("<"), Pos(list), Count(list)})});
+}
+
+Node BuildProvider() {
+  return C({Provider(), S("build_list"), C({S("find"), V("syscfg"), S("song_sort"),
+      S("groupings"), This("get_current_sort")})});
+}
+
+Node SelectionAtCurrentId() {
+  return C({S("do"), A({V("manage_previous_id"), This("get_current_song_id")}),
+      A({V("manage_previous_pos"), Pos("songs.lst")}), BuildProvider(),
+      C({S("songs.lst"), S("refresh")}),
+      C({S("if"), Count("songs.lst"), C({S("do"),
+          A({V("manage_return_pos"), C({Provider(), S("get_position"), V("manage_previous_id")})}),
+          C({S("songs.lst"), S("set_selected"), C({S("if_else"),
+              C({S("&&"), C({S(">"), V("manage_previous_id"), I(0)}),
+                          C({S(">"), V("manage_return_pos"), I(0)})}),
+              V("manage_return_pos"), C({S("max"), I(0),
+                  C({S("min"), V("manage_previous_pos"), C({S("-"), Count("songs.lst"), I(1)})})})})})})}),
+      This("update_current_song")});
+}
+
+Node SearchStart() {
+  return C({S("virtual_keyboard"), S("show_keyboard"), V("user"), I(100),
+      C({S("localize"), S("search_for_song")}), C({S("localize"), S("search_for_song_desc")}),
+      T(""), V("this")});
+}
+
+Node Normalized(Node value) {
+  return C({S("tolower"), C({S("strip_syms"), std::move(value)})});
+}
+
+bool AddRetailSearch(Node& panel) {
+  auto* select = Method(panel, "SELECT_MSG");
+  auto* buttons = Method(panel, "BUTTON_DOWN_MSG");
+  auto* scroll = Method(panel, "SCROLL_MSG");
+  auto* cancel = buttons && buttons->kids.size() == 2 && buttons->kids[1].kids.size() == 4
+      ? FindCase(buttons->kids[1].kids[3], "kAction_Cancel") : nullptr;
+  auto* start = buttons ? FindCase(*buttons, "kAction_Start") : nullptr;
+  auto* sort = buttons ? FindCase(*buttons, "kAction_ViewModify") : nullptr;
+  auto* shortcuts = buttons ? FindCase(*buttons, "kAction_Option") : nullptr;
+  if (!select || select->kids.size() != 2 || select->kids[1].kids.size() < 4 ||
+      !scroll || !cancel || !start || !sort || !shortcuts) return false;
+  const Node search_mode = P("search_mode");
+  const Node results = P("results");
+  const Node is_results = C({S("=="), V("component"), S("song_search.lst")});
+  select->kids[1].kids[1] = C({S("||"), select->kids[1].kids[1], is_results});
+  scroll->kids.push_back(C({S("if"), C({S("&&"), search_mode,
+      C({S("=="), This("focus_name"), S("song_search.lst")})}), This("rbbz_scroll_search")}));
+  *cancel = A({S("kAction_Cancel"),
+      C({S("if_else"), search_mode, This("update_search_mode", {S("FALSE")}), cancel->kids[1]})});
+  // Match the Ultimate library's Start binding. Help & Options remains on the main menu.
+  *start = A({S("kAction_Start"), SearchStart()});
+  for (auto* item : {sort, shortcuts}) {
+    std::vector<Node> body{S("unless"), search_mode};
+    for (size_t i = 1; i < item->kids.size(); ++i) body.push_back(std::move(item->kids[i]));
+    item->kids.resize(1);
+    item->kids.push_back(C(std::move(body)));
+  }
+  panel.kids.push_back(A({S("search_mode"), S("FALSE")}));
+  panel.kids.push_back(A({S("results"), A({})}));
+  panel.kids.push_back(Member("finish_load", {
+      C({S("new"), S("UIList"), S("song_search.lst")}),
+      C({S("song_search.lst"), S("copy"), S("songs.lst"), I(0)}),
+      C({S("song_search.lst"), S("set"), S("list_resource"), S("list_store_songpage")}),
+      C({S("song_search.lst"), S("set"), S("display_num"), I(14)}),
+      C({S("song_search.lst"), S("set"), S("max_display"), I(12)}),
+      C({S("song_search.lst"), S("set_local_pos"), F(0), F(0), F(165)}),
+      C({S("song_search.lst"), S("set_local_scale"), F(1), F(1), F(1)}),
+      Show("song_search.lst", false),
+      C({S("InlineHelp.ihp"), S("set_action_token"), S("kAction_Start"), S("search")}),
+      This("update_search_mode", {S("FALSE")}), This("sync_objects")}));
+  panel.kids.push_back(Member("unload", {C({S("set"), results, C({S("array"), I(0)})}),
+      This("update_search_mode", {S("FALSE")})}));
+  panel.kids.push_back(Member("update_search_mode", {A({V("bool")}),
+      C({S("set"), search_mode, V("bool")}),
+      C({S("if_else"), V("bool"),
+          C({S("do"), Show("songs.lst", false), Show("song_search.lst", true), Show("scroller.grp", false),
+                      Show("sorting.lbl", false), This("set_focus", {S("song_search.lst")})}),
+          C({S("do"), Show("song_search.lst", false), Show("songs.lst", true), Show("scroller.grp", true),
+                      Show("sorting.lbl", true), This("set_focus", {S("songs.lst")})})})}));
+  const auto matches = [&](std::string_view field) {
+    return C({S("has_substr"), Normalized(C({V("search_song"), S(field)})), V("string")});
+  };
+  const Node title = C({V("search_song"), S("title")});
+  const Node id = C({V("search_song"), S("id")});
+  const Node clear = C({S("array"), I(0)});
+  panel.kids.push_back(Member("search_for", {A({V("string")}),
+      C({S("set"), results, clear}),
+      C({S("do"), A({V("search_sorted"), clear}), A({V("search_titles"), clear}),
+          C({S("foreach_int"), V("search_pos"), I(0), Count("songs.lst"),
+              C({S("do"), A({V("search_song"), C({Provider(), S("get_metadata"), V("search_pos")})}),
+                  C({S("if"), C({S("&&"), V("search_song"), C({S("||"), matches("title"), matches("artist")})}),
+                      C({S("push_back"), V("search_sorted"), C({S("array"), A({title, id})})})})})}),
+          C({S("sort"), V("search_sorted")}),
+          C({S("foreach"), V("search_entry"), V("search_sorted"),
+              C({S("push_back"), V("search_titles"), C({S("elem"), V("search_entry"), I(0)})}),
+              C({S("push_back"), results, C({S("elem"), V("search_entry"), I(1)})})}),
+          C({S("if_else"), C({S("size"), results}),
+              C({S("do"), C({S("song_search.lst"), S("set_data"), V("search_titles")}),
+                  C({S("song_search.lst"), S("set_selected"), I(0)}),
+                  This("update_search_mode", {S("TRUE")}), This("rbbz_scroll_search")}),
+              C({S("do"), C({S("shell_sfx"), S("play_purchase_error")}),
+                  This("update_search_mode", {S("FALSE")})})})})}));
+  panel.kids.push_back(Member("rbbz_scroll_search", {
+      C({S("if"), ListPos("song_search.lst"), C({S("do"),
+          C({S("songs.lst"), S("set_selected"), C({Provider(), S("get_position"),
+              C({S("elem"), results, Pos("song_search.lst")})})}),
+          This("update_current_song")})})}));
+  panel.kids.push_back(Member("virtual_keyboard_result_msg", {A({V("ok"), V("text")}),
+      C({S("if"), V("ok"), This("search_for", {Normalized(V("text"))})})}));
+  return true;
+}
+
+// The memory-backed search list in the Ultimate record holds native song IDs,
+// resolving preview and playback against that same native provider.
+bool PatchSearch(Node& panel) {
+  auto* search = Method(panel, "search_for");
+  auto* mode = Method(panel, "update_search_mode");
+  auto* unload = Method(panel, "unload");
+  if (!search || !mode || !unload || search->kids.size() < 3) return false;
+  const Node building = P("rbbz_search_built");
+  const Node results = P("results");
+  search->kids.insert(search->kids.begin() + 2, {
+      C({S("set"), P("rbbz_previous_result"),
+          C({S("if_else"), C({S("&&"), P("search_mode"), ListPos("song_search.lst")}),
+              C({S("elem"), results, Pos("song_search.lst")}), I(0)})}),
+      C({S("set"), P("rbbz_previous_result_pos"),
+          C({S("if_else"), P("search_mode"), Pos("song_search.lst"), I(0)})})});
+  search->kids.insert(search->kids.begin() + 4, {
+      C({S("set"), P("rbbz_query"), V("string")}), C({S("set"), building, S("TRUE")}),
+      W("search"), BuildProvider(), C({S("songs.lst"), S("refresh")})});
+  search->kids.push_back(C({S("if"), P("search_mode"), C({S("do"),
+      C({S("song_search.lst"), S("set_selected"), C({S("min"), P("rbbz_previous_result_pos"),
+          C({S("-"), C({S("size"), results}), I(1)})})}),
+      C({S("foreach_int"), V("previous_result_index"), I(0), C({S("size"), results}),
+          C({S("if"), C({S("=="), P("rbbz_previous_result"), C({S("elem"), results, V("previous_result_index")})}),
+              C({S("song_search.lst"), S("set_selected"), V("previous_result_index")})})}),
+      This("component_scroll", {I(0), I(0), I(0)})})}));
+  mode->kids.push_back(C({S("if"), C({S("&&"), C({S("!"), V("bool")}), building}),
+      C({S("do"), C({S("set"), building, S("FALSE")}), W("ordinary"), SelectionAtCurrentId()})}));
+  unload->kids.insert(unload->kids.begin() + 1, {C({S("set"), building, S("FALSE")}), W("ordinary")});
+  return true;
+}
+
+}  // namespace
+
+bool AddPanel(std::vector<Node>* roots, bool store, std::string* error) {
+  if (!roots) return Refuse(error, "no management record");
+  const auto* name = store ? kStorePanel : kLibraryPanel;
+  const auto* card = store ? "rbbz_store_manage_card" : "rbbz_song_manage_card";
+  if (Object(*roots, name)) return true;
+  auto* screen = Object(*roots, store ? "store_info_screen" : "song_select_screen");
+  auto* panels = screen ? Method(*screen, "panels") : nullptr;
+  if (!panels) return Refuse(error, "management screen is missing its panel list");
+  panels->kids.push_back(S(name));
+  panels->kids.push_back(S(card));
+  roots->insert(roots->begin(), {CardDefinition(card),
+      PanelDefinition(name, card, store ? "store_info_panel" : "song_select_panel", store)});
+  return true;
+}
+
+bool AddLibraryRoutes(std::vector<Node>* roots, bool landscape, std::string* error) {
+  if (!roots) return Refuse(error, "no song selection record");
+  auto staged = *roots;
+  auto* panel = Object(staged, "song_select_panel");
+  auto* screen = Object(staged, "song_select_screen");
+  if (!panel || !screen) return Refuse(error, "song selection objects are missing");
+  if (landscape && !Method(*panel, "search_for") && !AddRetailSearch(*panel))
+    return Refuse(error, "retail search entry could not be composed");
+  auto* update = Method(*panel, "update_current_song");
+  auto* buttons = Method(*panel, "BUTTON_DOWN_MSG");
+  auto* enter = Method(*panel, "enter");
+  auto* select = Method(*panel, "SELECT_MSG");
+  auto* exit = Method(*screen, "exit");
+  auto* manage = buttons ? FindCase(*buttons, "kAction_ShellOption") : nullptr;
+  if (!update || !manage || !enter || !select || !exit)
+    return Refuse(error, "song selection handlers changed");
+  const bool search = Method(*panel, "search_for") != nullptr;
+  enter->kids.insert(enter->kids.begin() + 1, W("ordinary"));
+  enter->kids.push_back(W("view-current"));
+  exit->kids.push_back(W("ordinary"));
+  if (search) {
+    exit->kids.push_back(C({S("song_select_panel"), S("set"), S("rbbz_search_built"), S("FALSE")}));
+    exit->kids.push_back(C({S("song_select_panel"), S("update_search_mode"), S("FALSE")}));
+  }
+  const Node random_row = This("is_play_random_song", {Pos("songs.lst")});
+  std::vector<Node> select_body{S("do")};
+  for (size_t i = 1; i < select->kids.size(); ++i) select_body.push_back(std::move(select->kids[i]));
+  select->kids.resize(1);
+  select->kids.push_back(C({S("if_else"),
+      C({S("||"), Q("launch-blocked"), C({S("&&"), Q("ordinary-empty"), random_row})}),
+      I(1), C({S("if_else"), Q("refresh-view"),
+          C({S("do"), This("rbbz_refresh_visibility"), I(1)}), C(std::move(select_body))})}));
+
+  if (landscape) {
+    const Node manage_hint = C({S("InlineHelp.ihp"), S("set_action_token"),
+        S("kAction_ShellOption"), S("rbbz_manage")});
+    const Node clear_hint = C({S("InlineHelp.ihp"), S("clear_action_token"), S("kAction_ShellOption")});
+    const Node trial = C({S("trial_mgr"), S("get_trial_mode")});
+    const auto restricted = [&](Node song) {
+      return C({S("&&"), trial, C({S("!"), C({std::move(song), S("trial_song")})})});
+    };
+    // The native "if" builtin returns integer zero even after executing its body.
+    // Use the existing selected-song branch for drawing and the panel's native
+    // getter for the press, so no statement result is interpreted as metadata.
+    auto* selection_branch = SelectedSongBranch(*update);
+    if (!selection_branch ||
+        !ReplaceShellOptionHint(selection_branch->kids[2],
+            C({S("if_else"), restricted(V("selected_song")), clear_hint, manage_hint})) ||
+        !ReplaceShellOptionHint(selection_branch->kids[3],
+            C({S("if_else"), Q("refresh-needed"), manage_hint, clear_hint})))
+      return Refuse(error, "native selected-song footer changed");
+    const Node ordinary_view = search ? C({S("!"), P("search_mode")}) : S("TRUE");
+    update->kids.push_back(C({S("if"), ordinary_view,
+        C({S("if_else"), Q("ordinary-empty"),
+            C({S("do"), Show("songs.lst", false), Show("scroller.grp", false),
+                C({S("artist.lbl"), S("set_token_fmt"), S("rbbz_music_library_empty")})}),
+            C({S("do"), Show("songs.lst", true), Show("scroller.grp", true)})})}));
+    if (auto* shortcuts = Method(*panel, "show_shortcuts")) {
+      std::vector<Node> body{S("unless"), Q("ordinary-empty")};
+      for (size_t i = 1; i < shortcuts->kids.size(); ++i) body.push_back(std::move(shortcuts->kids[i]));
+      body.push_back(clear_hint);
+      shortcuts->kids.resize(1);
+      shortcuts->kids.push_back(C(std::move(body)));
+    }
+    // Mounting a cover can notify the library's normal preview handler while
+    // the list is behind Manage.
+    if (auto* preview = Method(*panel, "start_preview_audio"); preview && preview->kids.size() > 2) {
+      std::vector<Node> body{S("unless"), Q("active")};
+      for (size_t i = 2; i < preview->kids.size(); ++i) body.push_back(std::move(preview->kids[i]));
+      preview->kids.resize(2);
+      preview->kids.push_back(C(std::move(body)));
+    }
+    if (buttons->kids.size() == 2 && buttons->kids[1].kids.size() == 4) {
+      if (auto* cancel = FindCase(buttons->kids[1].kids[2], "kAction_Cancel"))
+        cancel->kids.push_back(This("update_current_song"));
+    }
+    const Node show_manage = C({S(kLibraryPanel), S("show_manage")});
+    manage->kids.resize(1);
+    manage->kids.push_back(C({S("unless"), C({S("ui"), S("in_transition")}),
+        C({S("if_else"), Q("refresh-needed"),
+            C({S("do"), W("reopen-refresh"), This("stop_preview_audio"), show_manage}),
+            C({S("do"), A({V("managed_song"), This("get_current_song")}),
+                C({S("if"), V("managed_song"),
+                    C({S("unless"), restricted(V("managed_song")),
+                        C({S("write_file"), C({S("sprintf"), T("rbbz-manage/song/%i/%i/%s"),
+                            C({V("managed_song"), S("id")}), C({V("managed_song"), S("is_on_disc")}),
+                            C({V("managed_song"), S("short_name")})}), I(0)}),
+                        This("stop_preview_audio"), show_manage})})})})}));
+    manage->kids.push_back(I(1));
+    panel->kids.push_back(Member("rbbz_return_from_manage", {
+        C({S("if_else"), Q("changed"), This("rbbz_refresh_visibility"), This("update_current_song")})}));
+  }
+  if (search && !PatchSearch(*panel)) return Refuse(error, "song search lifecycle changed");
+  panel->kids.push_back(A({S("rbbz_search_built"), S("FALSE")}));
+  panel->kids.push_back(A({S("rbbz_query"), T("")}));
+  panel->kids.push_back(A({S("rbbz_previous_result"), I(0)}));
+  panel->kids.push_back(A({S("rbbz_previous_result_pos"), I(0)}));
+  const Node refresh_search = search
+      ? C({S("if_else"), P("search_mode"), This("search_for", {P("rbbz_query")}), SelectionAtCurrentId()})
+      : SelectionAtCurrentId();
+  panel->kids.push_back(Member("rbbz_refresh_visibility", {refresh_search, W("view-current")}));
+  const auto poll = C({S("if"), C({S("&&"), Q("refresh-view"), C({S("!"), Q("active")}),
+      C({S("!"), C({S("ui"), S("in_transition")})}),
+      C({S("=="), C({C({S("ui"), S("current_screen")}), S("focus_panel")}), S("song_select_panel")}),
+      C({S("!"), C({S("shortcuts.grp"), S("showing")})})}), This("rbbz_refresh_visibility")});
+  if (auto* existing = Method(*panel, "poll")) existing->kids.push_back(poll);
+  else panel->kids.push_back(Member("poll", {poll}));
+  if (landscape && !AddPanel(&staged, false, error)) return false;
+  *roots = std::move(staged);
+  return true;
+}
+
+}  // namespace rb_blitz::ui::song_management

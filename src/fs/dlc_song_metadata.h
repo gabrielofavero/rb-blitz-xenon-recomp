@@ -38,7 +38,8 @@ std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
                                          const std::filesystem::path& package,
                                          std::error_code& ec);
 
-std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView& package);
+std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(
+    PackageView& package, std::vector<uint8_t>* source_bytes = nullptr);
 
 /** Checks every exact metadata node, including duplicate and case-variant names. */
 bool IsSafeSongContent(const rex::filesystem::IMountValidationView& view, std::string* reason);

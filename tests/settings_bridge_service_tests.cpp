@@ -158,6 +158,55 @@ void TestTextFormEditsTheRealStore() {
   CHECK_TRUE(again.EffectiveSource(SettingId::kHideOfflinePrompts) == Source::kSettingsFile);
 }
 
+void TestSongManagementSettings() {
+  BeginCase("song management preferences default On, persist, honor overrides and reset independently of hides");
+  Harness h;
+  size_t count = 2;
+  bool writable = false;
+  h.service.SetSongVisibilityActions([&] { return count; }, [&] {
+    if (!writable) return ActionResult{false, "write refused"};
+    count = 0;
+    return ActionResult{true, {}};
+  });
+  const std::string search = "interface.hidden_songs_in_search";
+  const std::string auto_hide = "interface.auto_hide_failed_songs";
+  CHECK_TRUE(h.Holds(search, WireValue::Bool(true)));
+  CHECK_TRUE(h.Holds(auto_hide, WireValue::Bool(true)));
+  CHECK_TRUE(h.Send("rbbz-settings/set/" + search + "/b:0").status == Status::kOk);
+  CHECK_TRUE(h.Send("rbbz-settings/set/" + auto_hide + "/b:0").status == Status::kOk);
+  CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+  CHECK_FALSE(h.sink.last_commit_requires_restart());
+
+  Service again(h.paths);
+  MigrationResult migration;
+  again.Boot(nullptr, PathEntry{}, &migration, true);
+  CHECK_FALSE(again.EffectiveValue(SettingId::kHiddenSongsInSearch).boolean);
+  CHECK_FALSE(again.EffectiveValue(SettingId::kAutoHideFailedSongs).boolean);
+  Value on;
+  on.kind = ValueKind::kBool;
+  on.boolean = true;
+  again.SetOverrides({{SettingId::kAutoHideFailedSongs, on}},
+                     {{SettingId::kAutoHideFailedSongs, Source::kCommandLine}});
+  CHECK_TRUE(again.EffectiveValue(SettingId::kAutoHideFailedSongs).boolean);
+  CHECK_FALSE(again.RequestedValue(SettingId::kAutoHideFailedSongs).boolean);
+
+  CHECK_TRUE(h.Send("rbbz-settings/invoke/settings.restore_defaults/-").status == Status::kOk);
+  CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+  CHECK_TRUE(h.Holds(search, WireValue::Bool(true)));
+  CHECK_TRUE(h.Holds(auto_hide, WireValue::Bool(true)));
+  CHECK_EQ(count, 2u);
+
+  CHECK_TRUE(h.Holds("song_management.has_hidden", WireValue::Bool(true)));
+  CHECK_TRUE(h.Send("rbbz-settings/invoke/interface.unhide_all_songs/-").status != Status::kOk);
+  CHECK_TRUE(h.Holds("song_management.unhide_ok", WireValue::Bool(false)));
+  CHECK_EQ(count, 2u);
+  writable = true;
+  CHECK_TRUE(h.Send("rbbz-settings/invoke/interface.unhide_all_songs/-").status == Status::kOk);
+  CHECK_TRUE(h.Holds("song_management.unhide_ok", WireValue::Bool(true)));
+  CHECK_TRUE(h.Holds("song_management.has_hidden", WireValue::Bool(false)));
+  CHECK_TRUE(ReadText(h.paths.settings_file).find("unhide_all_songs") == std::string::npos);
+}
+
 void TestRestoreDefaultsConfirmationAction() {
   BeginCase("restore defaults stages a durable batch and requires a restart");
   Harness h;
@@ -937,6 +986,7 @@ void TestRenderScaleRiskQuery() {
 }
 
 int main() {
+  TestSongManagementSettings();
   TestRenderScaleRiskQuery();
   TestRestoreDefaultsConfirmationAction();
   TestNamedRestoreProfiles();

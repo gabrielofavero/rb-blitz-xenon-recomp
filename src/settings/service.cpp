@@ -1049,6 +1049,10 @@ void Service::Cancel(uint64_t txn) {
 }
 
 ActionResult Service::Invoke(SettingId action, uint64_t request_id) {
+  if (action == SettingId::kUnhideAllSongs) {
+    if (!unhide_songs_) return {false, "settings.song_management_unavailable"};
+    return unhide_songs_();
+  }
   if (action != SettingId::kUnlockOnlineAchievements) {
     return ActionResult{false, "settings.unknown_action"};
   }

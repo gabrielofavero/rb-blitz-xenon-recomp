@@ -74,8 +74,11 @@ std::unique_ptr<PackageView> MountPackage(
   if (mount_gate) mount_gate();
   return {};
 }
-std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView&) { return {}; }
+std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView&, std::vector<uint8_t>*) {
+  return {};
 }
+}
+namespace rb_blitz::store { bool LibraryLaunchBlocked() { return false; } }
 
 extern "C" REX_FUNC(__imp__sub_82757F50) {
   ++loads;
@@ -830,7 +833,7 @@ void TestBundledMusic(const std::filesystem::path& game = {}) {
   if (!game.empty()) {
     CHECK_TRUE(vfs.Mount({"\\Device\\BaseGameTest",rex::filesystem::ProviderType::kHostDirectory,game}).has_value());
     CHECK_TRUE(vfs.Link("game:","\\Device\\BaseGameTest").has_value());
-    DiscoverBaseSongs();
+    DiscoverBaseSongs(true);
     CHECK_EQ(g_session.Sources().size(), 3u);
     std::set<std::string> keys;
     for (const auto& song : g_session.Sources()) keys.insert(song.song_key);
@@ -1224,5 +1227,36 @@ int main(int argc, char** argv) {
   CHECK_TRUE(g_waiting_for_pool);
   CHECK_EQ(loads, 1u);
   CloseQueuedPool();
+
+  rb_blitz::test::BeginCase("hidden built-in and DLC songs leave the live rotation independently");
+  namespace library = rb_blitz::library;
+  const auto state = std::filesystem::temp_directory_path() /
+      ("rbbz-music-hidden-" + std::to_string(NowMs()));
+  CHECK_TRUE(library::InitializeState(state));
+  library::SetBuiltInSongs("test", {{{}, "Bundled", "Bundled", {}, {}}});
+  const auto built_in = library::BuiltInSongIdentity("test", "Bundled");
+  const library::Package package{std::string(64, 'a'), "Pack", "fixture-pack", {
+      {library::DlcSongIdentity(std::string(64, 'a'), "Hidden"), "Hidden", "Hidden", {}, {}},
+      {library::DlcSongIdentity(std::string(64, 'a'), "Sibling"), "Sibling", "Sibling", {}, {}}}};
+  library::PublishPackages({package});
+  CHECK_TRUE(library::Hide(built_in, library::HideReason::kManual));
+  CHECK_TRUE(library::Hide(package.songs[0].identity, library::HideReason::kManual));
+  g_session = MusicSession{};
+  g_packages = {package.path};
+  DiscoverSessionSongs(kBasePackage, {{"", "songs/base/base", "Bundled"}});
+  DiscoverSessionSongs(0, {{"menumusic0", "songs/hidden/hidden", "Hidden"},
+                           {"menumusic0", "songs/sibling/sibling", "Sibling"}});
+  g_session.PlanAhead(g_rng);
+  CHECK_TRUE(g_session.Hidden(0));
+  CHECK_TRUE(g_session.Hidden(1));
+  CHECK_TRUE(g_session.Usable(2));
+  CHECK_EQ(g_session.SongAt(g_session.NextPosition()), 2u);
+  CHECK_TRUE(library::UnhideAll());
+  UpdateSongVisibilityLocked();
+  CHECK_TRUE(g_session.Usable(0));
+  CHECK_TRUE(g_session.Usable(1));
+  std::filesystem::remove(state / "song_management.json");
+  std::filesystem::remove(state / "song_management.json.lock");
+  std::filesystem::remove(state);
   return rb_blitz::test::Finish();
 }

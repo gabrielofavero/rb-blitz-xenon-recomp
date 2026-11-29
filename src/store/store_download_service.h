@@ -27,6 +27,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -34,8 +36,17 @@
 
 #include "store/store_download.h"
 #include "store/store_install.h"
+#include "fs/dlc_folder_snapshot.h"
 
 namespace rb_blitz::store {
+
+struct PackageDeleteRequest {
+  std::filesystem::path path;
+  std::string identity;
+  std::vector<std::string> members;
+  std::filesystem::path original_folder;
+  std::shared_ptr<const fs::DlcFolderSnapshot> original_snapshot;
+};
 
 struct DownloadConfig {
   InstallLayout layout;
@@ -52,6 +63,14 @@ struct DownloadConfig {
   std::function<std::vector<std::filesystem::path>(std::string_view, std::string_view)> packages;
   std::function<void(const std::filesystem::path&)> forget_package;
   std::function<bool()> library_ready;
+  std::function<void(const std::filesystem::path&)> record_install;
+  std::vector<std::filesystem::path> deletion_roots;
+  std::vector<std::filesystem::path> protected_roots;
+  std::mutex* library_io = nullptr;
+  std::function<bool(const PackageDeleteRequest&)> verify_package;
+  // Returns a reason when the package has an active mount or open stream.
+  std::function<std::string(const std::filesystem::path&)> prepare_delete;
+  std::function<void(const std::filesystem::path&, bool)> finish_delete;
 };
 
 // Called once at boot (src/hooks/dlc.cpp Configure) on a host thread.
@@ -62,6 +81,7 @@ bool DownloadsConfigured();
 // record can carry. Re-registering the same file id replaces the record (a URL revision) and
 // returns the same token; the oldest offer is evicted once `max_offers` is reached.
 std::optional<std::string> RegisterOffer(const OfferRecord& offer);
+std::optional<OfferRecord> FindRegisteredOffer(std::string_view token);
 
 struct JobStatus {
   JobState state = JobState::kUnknown;
@@ -69,9 +89,20 @@ struct JobStatus {
   DownloadError error = DownloadError::kNone;
   std::uint64_t received = 0;
   std::uint64_t total = 0;
+  std::string detail;
 };
 
 std::optional<JobStatus> QueryJob(std::string_view token);
+// Only a host-resolved and confirmed package can enter this queue.
+std::optional<std::string> QueuePackageDelete(PackageDeleteRequest request);
+// Fast lexical check for action availability. The worker independently checks
+// filesystem containment, package type, identity and complete membership.
+bool CanDeletePackagePath(const std::filesystem::path& path);
+std::optional<fs::DlcFolderSnapshot> SnapshotOriginalSongFolder(const std::filesystem::path& path);
+std::uint64_t PendingDeletionRefresh();
+bool CompleteDeletionRefresh(std::uint64_t revision);
+bool PackageDeletionInProgress();
+bool LibraryLaunchBlocked();
 // The installed host path once a job has committed (empty otherwise).
 std::filesystem::path InstalledPath(std::string_view token);
 
@@ -79,7 +110,6 @@ std::filesystem::path InstalledPath(std::string_view token);
 // forward it; a path inside the namespace is always consumed.
 bool AnswerDownloadQuery(std::string_view path, bool* answer);
 bool HandleDownloadWrite(std::string_view path);
-void ClearStoreRefreshWarning();
 
 // Stops and joins the worker, cancelling queued work. Safe to call more than once.
 void StopDownloads();

@@ -904,6 +904,7 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
         break;
       }
       const ActionResult action = service_->Invoke(id, request.request_id);
+      if (id == SettingId::kUnhideAllSongs) unhide_songs_ok_ = action.ok;
       if (!action.ok) {
         status = Status::kUnsupported;
         response.message = action.error.empty() ? "the action was refused" : action.error;
@@ -1040,6 +1041,10 @@ bool ServiceSink::Matches(const bridge::Request& request) const {
                                           display_preview_hooks_.active()), request.value);
   if (request.setting == "display.keep_ok")
     return WireValuesEqual(WireValue::Bool(display_keep_ok_), request.value);
+  if (request.setting == "song_management.has_hidden")
+    return WireValuesEqual(WireValue::Bool(service_ && service_->HiddenSongCount() != 0), request.value);
+  if (request.setting == "song_management.unhide_ok")
+    return WireValuesEqual(WireValue::Bool(unhide_songs_ok_), request.value);
   if (request.setting.starts_with("application.") ||
       request.setting == "render_scale.adaptive_available") {
     WireValue current;
@@ -1217,6 +1222,7 @@ void ServiceSink::Reset() {
   input_staged_ = false;
   display_preview_requested_.clear();
   display_keep_ok_ = false;
+  unhide_songs_ok_ = false;
 }
 
 }  // namespace rb_blitz::settings

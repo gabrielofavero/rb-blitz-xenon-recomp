@@ -15,6 +15,7 @@
 #include "ui/menu_options.h"
 #include "ui/portrait_menu.h"
 #include "ui/portrait_dialog_payload.h"
+#include "ui/song_management_payload.h"
 
 namespace rb_blitz::settings {
 namespace {
@@ -1357,12 +1358,15 @@ bool AddCrashRecoveryHooks(std::vector<Node>* roots, std::string* why) {
       cmd({sym("if"), Node::Var("rbbz_recovery_user"), start_action})})});
   const auto panel_state = cmd({cmd({sym("splash_panel"), sym("loaded_dir")}), sym("get"), sym("state")});
   const auto popup_condition = cmd({sym("&&"), cmd({sym("=="), panel_state, sym("main_menu")}), query("popup")});
+  const auto hidden_token = cmd({sym("if_else"), query("hidden_in_search"),
+      sym("rbbz_load_hidden_search_on"), sym("rbbz_load_hidden_search_off")});
+  const auto native_token = cmd({sym("if_else"), query("graphics"), sym("rbbz_graphics_recovered"),
+      cmd({sym("if_else"), query("timeout30"), sym("rbbz_load_timeout_30"),
+          cmd({sym("if_else"), query("timeout60"), sym("rbbz_load_timeout_60"), sym("rbbz_load_crashed")})})});
   const auto popup_action = cmd({sym("do"), set(sym("FALSE")),
-      cmd({sym("error_popup_panel"), sym("show_popup"),
-           cmd({sym("if_else"), query("graphics"), sym("rbbz_graphics_recovered"),
-             cmd({sym("if_else"), query("timeout30"), sym("rbbz_load_timeout_30"),
-                cmd({sym("if_else"), query("timeout60"), sym("rbbz_load_timeout_60"), sym("rbbz_load_crashed")})})}),
-           sym("splash_panel")})});
+      cmd({sym("if_else"), query("song_hidden"),
+           cmd({sym("error_popup_panel"), sym("rbbz_show_hidden_song_popup"), hidden_token, sym("splash_panel")}),
+           cmd({sym("error_popup_panel"), sym("show_popup"), native_token, sym("splash_panel")})})});
   const auto popup = cmd({sym("if"), popup_condition, popup_action});
   const auto poll = cmd({sym("if"), Node::Property({sym("rbbz_recovery_boot")}),
                          cmd({sym("do"), start, popup})});
@@ -2908,6 +2912,29 @@ bool InstallOfflinePowerupRoutes(const RecordReader& read, bool requested, MenuR
   return true;
 }
 
+static bool GuardSongLaunches(Node& node) {
+  bool changed = false;
+  for (auto& child : node.kids) changed |= GuardSongLaunches(child);
+  if (node.tag != ui::dtb::kCommand || node.kids.size() < 2) return changed;
+  const auto named = [&](size_t i, std::string_view name) {
+    return node.kids[i].tag == ui::dtb::kSymbol && node.kids[i].text == name;
+  };
+  const auto song_screen = [&](size_t i) {
+    return named(i, "powerup_select_screen") || named(i, "loading_screen") ||
+        named(i, "pause_to_new_game_screen");
+  };
+  const bool launch =
+      (node.kids.size() >= 3 && named(0, "ui") && named(1, "goto_screen") && song_screen(2)) ||
+      ((named(0, "transition_to") || named(0, "pop_and_goto_screen")) && song_screen(1)) ||
+      (named(0, "pause_to_new_game_screen") && named(1, "quick_start_song")) ||
+      (named(0, "loading_screen") && named(1, "set_song"));
+  if (!launch) return changed;
+  const auto blocked = Node::Command({Node::Symbol("file_exists"),
+      Node::String("rbbz-store/library/play-blocked")});
+  node = Node::Command({Node::Symbol("unless"), blocked, std::move(node)});
+  return true;
+}
+
 bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& locales,
                       MenuRecords* records, std::string* error, bool merge_provider,
                       bool refresh_row_active,
@@ -2948,8 +2975,26 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         if (error) *error = "unsupported native portrait-popup confirmation";
         return false;
       }
-      built["ui/error/gen/error_general.dtb"] = ui::dtb::Compile(popup_roots, popup_header);
     }
+    Node hidden_popup = *PanelMethod(&popup_roots, "error_popup_panel", "show_popup");
+    hidden_popup.kids[0] = Node::Symbol("rbbz_show_hidden_song_popup");
+    const auto label = std::find_if(hidden_popup.kids.begin() + 2, hidden_popup.kids.end(), [](const Node& node) {
+      return node.tag == ui::dtb::kCommand && node.kids.size() == 3 &&
+             node.kids[0].text == "error.lbl" && node.kids[1].text == "set_token_fmt" &&
+             node.kids[2].text == "error_token";
+    });
+    if (label == hidden_popup.kids.end()) {
+      if (error) *error = "unsupported native crash-popup label";
+      return false;
+    }
+    label->kids.push_back(Node::Command({Node::Symbol("read_file"), Node::String("rbbz-load/recovery/song")}));
+    for (auto& root : popup_roots) {
+      if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 ||
+          root.kids[2].text != "error_popup_panel") continue;
+      root.kids.push_back(std::move(hidden_popup));
+      break;
+    }
+    built["ui/error/gen/error_general.dtb"] = ui::dtb::Compile(popup_roots, popup_header);
   }
   auto edit = [&](const std::string& path, auto transform) {
     std::vector<uint8_t> bytes;
@@ -3368,6 +3413,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           {"rbbz_graphics_ignore","Ignore"},
           {"rbbz_graphics_back","Skip"},
           {"rbbz_load_crashed","The game crashed while loading a song and was restarted. Returned to the main menu. Try another song."},
+          {"rbbz_load_hidden_search_on","The game restarted after a song failed to load. '%s' was hidden. You can still find it in search. Restore it with Unhide All Songs in Music Library & Store."},
+          {"rbbz_load_hidden_search_off","The game restarted after a song failed to load. '%s' was hidden from the library and search. Restore it with Unhide All Songs in Music Library & Store."},
           {"rbbz_graphics_recovered","Graphics were lowered to help the game start. Saved choices are unchanged. Review Help & Options."},
           {"rbbz_load_timeout_30","The song did not finish loading within 30 seconds. The game was restarted to the main menu. Try another song or check this song's files."},
           {"rbbz_load_timeout_60","The song did not finish loading within 60 seconds. The game was restarted to the main menu. Try another song or check this song's files."}}) {
@@ -3399,6 +3446,16 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       // The store's heading (RhythmVerse plan P3 §1.8): with the store on, its title names the
       // catalogue it shows instead of retail's "MUSIC STORE". Replaced whatever the locale says,
       // because a translated heading is still retail's, not ours.
+      if (!portrait_interface) {
+        std::string why;
+        screen::AddLocaleEntry(&roots, "rbbz_manage", "Manage", &why);
+        screen::AddLocaleEntry(&roots, "rbbz_manage_cancel", "Cancel", &why);
+        screen::AddLocaleEntry(&roots, "rbbz_music_library_empty", "No songs in your library", &why);
+        screen::AddLocaleEntry(&roots, store::kSearchKeyboardTitleToken,
+                               store::kSearchKeyboardTitleText, &why);
+        screen::AddLocaleEntry(&roots, store::kSearchKeyboardDescToken,
+                               store::kSearchKeyboardDescText, &why);
+      }
       if (screen::CurrentMenuConfiguration().rhythmverse_row) {
         std::string why;
         if (!store::SetStoreHeading(&roots, store::kStoreHeadingText, &why)) {
@@ -3562,6 +3619,22 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   // Independently enabled tabs share one cyclic route and one header appearance.
   const auto& menu_config = screen::CurrentMenuConfiguration();
+  bool landscape_management = false;
+  if (!portrait_interface) {
+    std::vector<uint8_t> source, scene, card_source, picture, card;
+    std::string why;
+    if (read(ui::song_management::kSceneSource, &source, &why) &&
+        ui::input_font::PrepareSongManagement(source, &scene, &why) &&
+        read(ui::song_management::kCardSceneSource, &card_source, &why) &&
+        read(ui::song_management::kCardPictureSource, &picture, &why) &&
+        ui::input_font::PrepareSongManagementCard(card_source, picture, &card, &why)) {
+      built[ui::song_management::kSceneRecord] = std::move(scene);
+      built[ui::song_management::kCardSceneRecord] = std::move(card);
+      landscape_management = true;
+    } else {
+      note("the landscape song management scene could not be read: " + why);
+    }
+  }
   const bool four_by_three = menu_config.four_by_three;
   const LibraryHeaderOptions headers{menu_config.rhythmverse_row, menu_config.show_messages,
                                      menu_config.show_recommendations};
@@ -3586,6 +3659,14 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
               : RouteLibraryHeaderNavigation(&roots, tab, headers, error))) return false;
           if (tab == LibraryHeader::kMessages &&
               !ConfigureMessagesUpdateInbox(&roots, error)) return false;
+          if (tab == LibraryHeader::kSongs) {
+            std::string why;
+            if (!ui::song_management::AddLibraryRoutes(&roots, landscape_management, &why))
+              note("the My Songs management route was refused: " + why);
+            else if (landscape_management && four_by_three &&
+                     !FitFourByThreePanel(&roots, ui::song_management::kLibraryPanel, error))
+              return false;
+          }
           if (!four_by_three) return true;
           if (tab == LibraryHeader::kStore) {
             for (std::string_view panel : {"store_menu_panel", "store_banner_panel",
@@ -3737,8 +3818,11 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         note("routing the details page's Download rows was refused: " + why);
       }
       why.clear();
-      if (!store::AddLibraryManagement(&info_roots, &why)) {
+      if (!store::AddLibraryManagement(&info_roots, &why, landscape_management)) {
         note("adding the details page's library management was refused: " + why);
+      } else if (landscape_management && four_by_three &&
+                 !FitFourByThreePanel(&info_roots, ui::song_management::kStorePanel, &why)) {
+        note("fitting the store's management panel was refused: " + why);
       }
       // P9-8: the details page's Y caption goes too - its option case only opens a recommendation,
       // and this build never shows the recommendation band (store_payload.h).
@@ -4178,6 +4262,25 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       std::vector<uint8_t> fitted;
       if (!ui::input_font::PreparePortraitCanvas(bytes, &fitted, error)) return false;
       bytes = std::move(fitted);
+    }
+  } else {
+    // After provider-specific composition, gate native handoffs while the
+    // loaded SongMgr still holds metadata for a package removed from disk.
+    for (const char* path : {"ui/song_select/gen/song_select.dtb", "ui/splash/gen/splash.dtb",
+          "ui/recommendations/gen/recommendations.dtb", "ui/challenge/gen/challenge_request.dtb",
+          "ui/pause/gen/pause.dtb", "ui/pause/gen/pause_to_new_game.dtb",
+          "ui/powerup_select/gen/powerup_select.dtb", "ui/tutorials/gen/tutorials.dtb"}) {
+      std::vector<uint8_t> source;
+      std::string why;
+      const auto existing = built.find(path);
+      if (existing != built.end()) source = existing->second;
+      else if (!read(path, &source, &why)) continue;
+      std::vector<Node> roots;
+      ui::dtb::RootHeader header;
+      if (!ui::dtb::Parse(source.data(), source.size(), &roots, &header, &why)) continue;
+      bool changed = false;
+      for (auto& root : roots) changed |= GuardSongLaunches(root);
+      if (changed) built.insert_or_assign(path, ui::dtb::Compile(roots, header));
     }
   }
   *records = std::move(built);

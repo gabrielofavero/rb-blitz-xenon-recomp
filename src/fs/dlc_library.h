@@ -246,6 +246,7 @@ struct LibraryItem {
   std::string file_name;  // <= 42 bytes, unique within (title_id, content_type)
   uint32_t title_id = 0;
   uint32_t content_type = 0;
+  std::filesystem::path original_folder;  // for a prepared package backed by a loose song folder
 };
 
 struct LibraryScanResult {
