@@ -4,6 +4,7 @@
 #include "settings/runtime_settings.h"
 #include "settings/display_runtime.h"
 #include "settings/display_hotkey.h"
+#include "input/song_search_shortcut.h"
 #include "settings/display_trial.h"
 #include <SDL3/SDL.h>
 #include <deque>
@@ -191,6 +192,36 @@ int main() {
     VERIFY(chords.Handle(event) == DisplayHotkey::Action::kNone && event.handled, 127);
     event.type = InputEvent::Type::kFocusLost; event.handled = false;
     VERIFY(chords.Handle(event) == DisplayHotkey::Action::kNone, 128);
+  }
+  {
+    rb_blitz::input::SongSearchShortcut shortcut;
+    int searches = 0;
+    const auto queue = [&] { ++searches; return true; };
+    InputEvent f{.type = InputEvent::Type::kKeyDown, .key = VirtualKey::kF};
+    VERIFY(!shortcut.Consume(f, false, queue) && !f.handled && searches == 0, 200);
+    f.modifiers = KeyModifiers::kCtrl;
+    VERIFY(!shortcut.Consume(f, false, [] { return false; }) && !f.handled, 201);
+    VERIFY(shortcut.Consume(f, false, queue) && f.handled && searches == 1, 202);
+    f.handled = false;
+    f.repeat = true;
+    f.modifiers = KeyModifiers::kNone;
+    VERIFY(shortcut.Consume(f, false, queue) && f.handled && searches == 1, 203);
+    InputEvent typed{.type = InputEvent::Type::kKeyChar, .character = 'f'};
+    VERIFY(shortcut.Consume(typed, false, queue) && typed.handled, 204);
+    f.handled = false;
+    f.repeat = false;
+    f.type = InputEvent::Type::kKeyUp;
+    VERIFY(shortcut.Consume(f, false, queue) && f.handled, 205);
+    typed.handled = false;
+    VERIFY(!shortcut.Consume(typed, false, queue) && !typed.handled, 206);
+    f.type = InputEvent::Type::kKeyDown;
+    f.handled = false;
+    InputEvent command{.type = InputEvent::Type::kKeyDown, .key = VirtualKey::kLWin};
+    VERIFY(!shortcut.Consume(command, true, queue) && !command.handled, 209);
+    VERIFY(shortcut.Consume(f, true, queue) && f.handled && searches == 2, 207);
+    shortcut.Reset();
+    typed.handled = false;
+    VERIFY(!shortcut.Consume(typed, false, queue) && !typed.handled, 208);
   }
   const auto queued = [&] {
     const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);

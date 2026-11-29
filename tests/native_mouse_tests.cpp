@@ -414,6 +414,10 @@ int main() {
   for (const auto panel : {"rbbz_download_panel", "rbbz_search_loading_panel",
                            "rbbz_library_panel", "error_popup_panel"})
     CHECK_TRUE(DialogScopeFor(panel, "") == MenuDialogScope::kPanel);
+  for (const auto panel : {"rbbz_song_manage_panel", "rbbz_store_manage_panel"}) {
+    CHECK_TRUE(DialogScopeFor(panel, "buttons.lst") == MenuDialogScope::kPanel);
+    CHECK_TRUE(DialogScopeFor(panel, "") == MenuDialogScope::kPanel);
+  }
 
   BeginCase("song searches, RhythmVerse and Messages share vertical touch scrolling");
   for (const auto screen : {"song_select_screen", "store_menu_screen", "store_browser_screen", "inbox_screen"}) {

@@ -172,6 +172,11 @@ rex::Setting<std::string> rb_blitz::settings::title::gpu_backend{
     rex::Allowed{"vulkan"}, rex::kUntilLaunch};
 #endif
 
+rex::Setting<std::string> rb_blitz::settings::title::fps_counter{
+    &rb_blitz::settings::TitleSettingOwner("blitz.gpu"), "fps_counter", "off",
+    "Show the game's frame rate in a corner of the screen.",
+    rex::Allowed{"off", "top_right", "top_left", "bottom_right", "bottom_left"}};
+
 rex::Setting<bool> rb_blitz::settings::title::probe_framerate{
     &rb_blitz::settings::TitleSettingOwner("blitz.diagnostics"), "probe_framerate",
 false,

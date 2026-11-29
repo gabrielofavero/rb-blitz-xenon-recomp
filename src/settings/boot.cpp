@@ -962,6 +962,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
           SettingId::kHiddenSongsInSearch, SettingId::kAutoHideFailedSongs,
           SettingId::kHideOfflinePrompts,
           SettingId::kHideMainMenu, SettingId::kHiddenMainMenu, SettingId::kVsync,
+          SettingId::kFpsCounter,
           SettingId::kFiltering, SettingId::kResolution, SettingId::kAntiAliasing,
           SettingId::kDisplay, SettingId::kSettingsLabels, SettingId::kSettingsLabelSize, SettingId::kHideAchievements,
           SettingId::kUnlockPowerups,

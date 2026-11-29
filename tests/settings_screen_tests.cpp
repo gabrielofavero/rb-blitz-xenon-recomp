@@ -72,7 +72,7 @@ using namespace rb_blitz::test;
 
 using dtb::Node;
 
-constexpr size_t kExpectedPagesPerContext = 78;
+constexpr size_t kExpectedPagesPerContext = 79;
 constexpr size_t kExpectedPages = 2 * kExpectedPagesPerContext;
 constexpr size_t kExpectedListPages = kExpectedPages - 2;  // one native Audio-style scale page per context
 
@@ -3482,8 +3482,7 @@ void TestShowHeadersRow() {
   CHECK_TRUE(PanelRowSymbols("settings_prompts_labels_panel").empty());
   CHECK_TRUE(PanelRowSymbols("settings_music_library_store_panel") ==
              std::vector<std::string>({"settings_show_messages", "settings_show_recommendations",
-                                       "settings_show_currency", "settings_hidden_songs_search",
-                                       "settings_auto_hide_failed_songs", "settings_unhide_songs"}));
+                                       "settings_show_currency"}));
   int backs = 0;
   for (const auto& root : DefinitionRoots()) {
     ScreenFacts facts;
@@ -4302,13 +4301,15 @@ void TestHiddenDisplayGroup() {
              std::vector<std::string>({"settings_audio", "settings_video_menu"}));
   CHECK_TRUE(PageRows("settings_display_panel").empty());
   CHECK_TRUE(PanelRowSymbols("settings_graphics_panel") ==
-             std::vector<std::string>({"settings_aa", "settings_filtering", "settings_dof"}));
+             std::vector<std::string>({"settings_aa", "settings_filtering", "settings_dof",
+                                       "settings_fps_counter"}));
   CHECK_FALSE(PageRows("settings_controls_panel").empty());
 
   // An emptied quality group must also disappear from Audio & Video. Retail audio remains.
   configuration.hidden.insert("graphics.anti_aliasing");
   configuration.hidden.insert("graphics.filtering");
   configuration.hidden.insert("gameplay.disable_dof");
+  configuration.hidden.insert("graphics.fps_counter");
   ConfigureMenu(configuration);
   CHECK_TRUE(PageRows("settings_av_panel") == std::vector<std::string>({"settings_audio"}));
   ConfigureMenu(MenuConfiguration{});
@@ -4647,11 +4648,16 @@ void TestScreenBindingRows() {
 }
 
 void TestRhythmVerseRows() {
-  BeginCase("the RhythmVerse rows: page order, six-row budget, labels and defaults");
+  BeginCase("Library & Store routes, row order, labels and defaults");
 
   const std::vector<std::string> expected_store = {
-      "settings_rhythmverse", "settings_mm_rhythmverse", "settings_rhythmverse_filter"};
+      "settings_rhythmverse", "settings_mm_rhythmverse", "settings_rhythmverse_filter",
+      "settings_hidden_songs"};
   CHECK_TRUE(PanelRowSymbols("settings_rhythmverse_panel") == expected_store);
+  const std::vector<std::string> hidden_songs = {
+      "settings_hidden_songs_search", "settings_auto_hide_failed_songs", "settings_unhide_songs"};
+  CHECK_TRUE(PanelRowSymbols("settings_hidden_songs_panel") == hidden_songs);
+  CHECK_TRUE(PanelRowSymbols(PausePanel("settings_hidden_songs_panel")) == hidden_songs);
   // Pause twins are generated from these rows; verify their navigation declarations too.
   int back_targets = 0;
   for (const auto& root : DefinitionRoots()) {
@@ -4669,13 +4675,22 @@ void TestRhythmVerseRows() {
         CHECK_TRUE(facts.back == screen("settings_rhythmverse_screen"));
         ++back_targets;
       }
+      if (facts.name == screen("settings_hidden_songs_screen")) {
+        CHECK_TRUE(facts.back == screen("settings_rhythmverse_screen"));
+        ++back_targets;
+      }
+      if (facts.name == screen("settings_unhide_songs_confirm_screen") ||
+          facts.name == screen("settings_unhide_songs_error_screen")) {
+        CHECK_TRUE(facts.back == screen("settings_hidden_songs_screen"));
+        ++back_targets;
+      }
       if (facts.name == screen("settings_menu_music_screen")) {
         CHECK_TRUE(facts.back == screen("av_options_screen"));
         ++back_targets;
       }
     }
   }
-  CHECK_EQ(back_targets, 6);
+  CHECK_EQ(back_targets, 12);
 
   // The filter page holds the five instruments in the owner's order (plan §1.6).
   const std::vector<std::string> filter = PanelRowSymbols("settings_rhythmverse_filter_panel");

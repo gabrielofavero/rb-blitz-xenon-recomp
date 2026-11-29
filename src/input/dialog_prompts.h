@@ -8,10 +8,13 @@
 
 namespace rb_blitz::input {
 enum class MenuDialogScope { kNone, kShortcuts, kPanel };
+inline bool IsSongManagementPanel(std::string_view panel) {
+  return panel == "rbbz_song_manage_panel" || panel == "rbbz_store_manage_panel";
+}
 inline MenuDialogScope DialogScopeFor(std::string_view panel, std::string_view focus) {
   if (panel == "error_popup_panel" || panel == "rbbz_download_panel" ||
       panel == "rbbz_search_loading_panel" || panel == "rbbz_library_panel" ||
-      panel == "rbbz_song_manage_panel" || panel == "rbbz_store_manage_panel")
+      IsSongManagementPanel(panel))
     return MenuDialogScope::kPanel;
   return focus == "shortcuts.lst" ? MenuDialogScope::kShortcuts : MenuDialogScope::kNone;
 }

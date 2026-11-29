@@ -74,6 +74,7 @@
 #include "store/store_probe.h"
 #include "store/store_search_service.h"
 #include "ui/help_overlay.h"
+#include "ui/fps_overlay.h"
 #include "ui/notification_overlay.h"
 #include "ui/achievements_overlay.h"
 #include "ui/portrait_dialog.h"
@@ -739,6 +740,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     probe_overlay_.reset(); mouse_cursor_.reset(); help_overlay_.reset();
     notification_overlay_.reset(); achievement_browser_.reset(); music_player_.reset();
     portrait_dialog_.reset();
+    fps_overlay_.reset();
   }
   bool LogBootIdentity() {
     REXLOG_INFO("boot identity: {}", rex::GetBuildStamp());
@@ -799,6 +801,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   std::unique_ptr<rb_blitz::ui::BootLoadingIcon> boot_loading_icon_;
   std::unique_ptr<rex::ui::IDialog> probe_overlay_, mouse_cursor_, touch_controls_;
   std::unique_ptr<rex::ui::IDialog> gameplay_presentation_, help_overlay_, notification_overlay_;
+  std::unique_ptr<rex::ui::IDialog> fps_overlay_;
   std::unique_ptr<rex::ui::IDialog> achievement_browser_, music_player_, portrait_dialog_;
   std::vector<rex::ScopeGuard> startup_dialogs_, regular_dialogs_;
   rex::ScopeGuard input_filter_, ui_listener_, notification_policy_, native_host_registration_;
@@ -826,6 +829,7 @@ inline void RbBlitzApp::CreateRegularDialogs() {
   ClearRegularDialogs();
   mouse_cursor_ = rb_blitz::input::CreateMouseMenuCursor(GetUI());
   help_overlay_ = rb_blitz::ui::help::CreateOverlay();
+  fps_overlay_ = rb_blitz::ui::fps::CreateOverlay();
   notification_overlay_ = rb_blitz::ui::notifications::CreateOverlay(GetUI());
   achievement_browser_ = rb_blitz::ui::achievements::CreateOverlay(GetUI(), GetTitleRuntime());
   music_player_ = rb_blitz::ui::music::CreatePlayer(GetUI());
@@ -844,7 +848,7 @@ inline void RbBlitzApp::CreateRegularDialogs() {
     if (lw) state.dpi_scale = float(pw) / float(lw);
     return state;
   });
-  for (auto* dialog : {&mouse_cursor_, &help_overlay_, &notification_overlay_,
+  for (auto* dialog : {&mouse_cursor_, &help_overlay_, &fps_overlay_, &notification_overlay_,
                        &achievement_browser_, &music_player_, &probe_overlay_, &portrait_dialog_})
     AttachDialog(*dialog, regular_dialogs_);
 }

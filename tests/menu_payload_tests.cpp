@@ -1164,6 +1164,13 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       CHECK_TRUE(refresh && Has(*refresh, "rbbz-manage/view-current"));
       const auto* search = Method(song, "song_select_panel", "search_for");
       CHECK_TRUE(search && Has(*search, "rbbz-manage/search"));
+      const auto* package = Method(song, "song_select_panel", "rbbz_show_package");
+      const auto* package_back = Method(song, "song_select_panel", "rbbz_close_package");
+      const auto* package_select = Method(song, "song_select_panel", "SELECT_MSG");
+      CHECK_TRUE(package && Has(*package, "song_search.lst") && Has(*package, "update_search_mode") &&
+                 Has(*package, "rbbz-manage/package-provider") && Has(*package, "rbbz-manage/rows"));
+      CHECK_TRUE(package_back && Has(*package_back, "search_for") && Has(*package_back, "pop_screen"));
+      CHECK_TRUE(package_select && Has(*package_select, "rbbz_manage_package_member"));
       const auto* manage_buttons = Method(song, manage::kLibraryPanel, "BUTTON_DOWN_MSG");
       const auto* library_refresh = Method(song, manage::kLibraryPanel, "activate");
       const auto* library_show = Method(song, manage::kLibraryPanel, "show_manage");
@@ -1191,12 +1198,14 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       const auto* select_offer = Method(info, "store_info_panel", "SELECT_MSG");
       const auto* store_manage = Method(info, manage::kStorePanel, "show_manage");
       const auto* store_refresh = Method(info, manage::kStorePanel, "activate");
+      const auto* store_package = Method(info, manage::kStorePanel, "redraw_or_package");
       CHECK_TRUE(store_refresh && Has(*store_refresh, "rbbz-manage/refresh") &&
                  Has(*store_refresh, "server_connect_screen"));
       CHECK_TRUE(refresh_offer && Has(*refresh_offer, "rbbz_manage") &&
                  Has(*refresh_offer, "rbbz-store/library/ready"));
       CHECK_TRUE(select_offer && Has(*select_offer, "rbbz-manage/offer/%s"));
       CHECK_TRUE(store_manage && Has(*store_manage, "set_focus_panel"));
+      CHECK_TRUE(store_package && Has(*store_package, "push_screen") && Has(*store_package, "song_select_screen"));
     }
   }
   return Finish();

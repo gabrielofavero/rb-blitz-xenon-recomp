@@ -2,6 +2,7 @@
 // Retail guest ABI and validation: docs/engine/input-flow.md.
 #include "assets/texture_override.h"
 #include "input/native_menu.h"
+#include "hooks/ultimate.h"
 #include "input/native_mesh.h"
 #include "input/native_list_draw.h"
 #include "input/touch_scroll.h"
@@ -112,6 +113,8 @@ bool window_focused = false;
 uint64_t window_focus_revision = 0;
 std::optional<MenuPoint> menu_pointer;
 bool menu_available = false;
+bool song_search_shortcut_available = false;
+int song_search_shortcut_polls = 0;
 bool game_screen_active = false;
 bool gameplay_resolution_active = false;
 bool portrait_splash_active = false;
@@ -119,7 +122,7 @@ PortraitPanelPublisher portrait_panel_state;
 DialogTargetPublisher dialog_target_state;
 uint32_t current_screen = 0, current_focus = 0;
 uint32_t current_panel = 0;
-thread_local uint32_t current_panel_dir = 0, current_input_scope = 0;
+thread_local uint32_t current_panel_dir = 0, current_dialog_dir = 0, current_input_scope = 0;
 thread_local MenuDialogScope dialog_scope = MenuDialogScope::kNone;
 thread_local uint32_t setting_prompt_label = 0;
 thread_local std::unordered_map<uint32_t, std::vector<DialogPromptSpan>> dialog_prompts;
@@ -394,11 +397,20 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   }
   current_screen = screen; current_focus = focus; menu_available = allowed;
   current_panel = panel;
+  const auto& ultimate_provider = ultimate::Provider();
+  song_search_shortcut_available = allowed && !settings::InterfacePortraitEnabled() &&
+      ultimate_provider.active_target && ultimate_provider.payload_present &&
+      name == "song_select_screen" && panel_name == "song_select_panel" &&
+      (focus_name == "songs.lst" || focus_name == "song_search.lst");
+  if (changed_context || !song_search_shortcut_available) song_search_shortcut_polls = 0;
   current_panel_dir = panel ? U32(base, panel + 52) : 0;
   // The overlay observes the UIPanel's loaded directory without changing the
   // directory selection used by the established menu fitting path.
   const auto loaded_panel_dir = PanelDirectoryFromPanel(panel,
       [base](uint32_t address) { return U32(base, address); });
+  // Manage is a scripted UIPanel. Its list and footer belong to its loaded
+  // PanelDir, so only targets from that directory can act while it has focus.
+  current_dialog_dir = IsSongManagementPanel(panel_name) ? loaded_panel_dir : current_panel_dir;
   ui::portrait_dialog::Observe(screen, panel, loaded_panel_dir,
       allowed && panel_name == "error_popup_panel");
   current_input_scope = input_scope;
@@ -421,7 +433,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   const bool store_dialog = settings::InterfacePortraitEnabled() &&
       (panel_name == "rbbz_search_loading_panel" || panel_name == "rbbz_download_panel" ||
        panel_name == "rbbz_library_panel");
-  dialog_target_state.Context({screen, focus, panel, store_dialog ? loaded_panel_dir : current_panel_dir, input_scope,
+  dialog_target_state.Context({screen, focus, panel, store_dialog ? loaded_panel_dir : current_dialog_dir, input_scope,
       allowed && scope == MenuDialogScope::kPanel, panel_name == "error_popup_panel"}, frame_number);
   queue.Context(screen, focus, allowed && window_focused && MouseSupportEnabled() &&
                 !SystemUIActive() && !ui::achievements::Active(), panel);
@@ -549,6 +561,7 @@ bool MouseMenuAvailable() {
 }
 void MouseMenuFocus(bool focused) {
   std::lock_guard lock(mutex);
+  if (!HostInputFocused()) song_search_shortcut_polls = 0;
   if (focused != window_focused) ++window_focus_revision;
   if (focused != window_focused && rb_blitz::settings::title::mouse_native_trace.Get())
     REXLOG_INFO("native_mouse: window focus={} queue={}", focused, focused && menu_available && MouseSupportEnabled());
@@ -733,6 +746,23 @@ uint64_t MenuScreenGeneration() {
 bool MenuScreenIs(std::string_view name) {
   std::lock_guard lock(mutex);
   return DrawScreenName() == name;
+}
+bool SongSearchShortcutAvailable() {
+  std::lock_guard lock(mutex);
+  return song_search_shortcut_available;
+}
+bool QueueSongSearchShortcut() {
+  std::lock_guard lock(mutex);
+  if (!song_search_shortcut_available || !HostInputFocused() || SystemUIActive() ||
+      ui::achievements::Active()) return false;
+  song_search_shortcut_polls = 2;
+  return true;
+}
+bool TakeSongSearchShortcut() {
+  std::lock_guard lock(mutex);
+  if (song_search_shortcut_polls == 0) return false;
+  --song_search_shortcut_polls;
+  return true;
 }
 bool MainMenuMusicInputAvailable() {
   std::lock_guard lock(mutex);
@@ -2584,7 +2614,7 @@ void CaptureMenuHint(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t ac
   const auto header = ObjectBase(base, owner);
   if (dialog_scope == MenuDialogScope::kShortcuts && ObjectName(base, header) != "pop_up_help.ihp") return;
   if (dialog_scope == MenuDialogScope::kPanel &&
-      (!header || U32(base, header + 36) != current_panel_dir)) return;
+      (!header || U32(base, header + 36) != current_dialog_dir)) return;
   const uint16_t button = MenuHintButton(action);
   if (!button) return;
   auto bounds = ProjectLabel(ctx, base, label);
@@ -2780,7 +2810,7 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   const auto list_header = ObjectBase(base, list);
   const auto list_name = ObjectName(base, list_header);
   const bool belongs = dialog_scope != MenuDialogScope::kPanel ||
-      (list_header && U32(base, list_header + 36) == current_panel_dir);
+      (list_header && U32(base, list_header + 36) == current_dialog_dir);
   const bool focused = list == current_focus && menu_available && belongs;
   const bool scale_buttons = menu_available && belongs &&
       (current_panel_name == "settings_scale_panel" || current_panel_name == "settings_scale_pause_panel") &&

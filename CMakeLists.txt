@@ -305,6 +305,7 @@ set(RBBLITZ_SOURCES
     # ImGui overlay the captions are drawn on.
     src/ui/help_topics.cpp
     src/ui/help_overlay.cpp
+    src/ui/fps_overlay.cpp
     src/ui/notification_overlay.cpp
     src/ui/achievements_overlay.cpp
     src/ui/portrait_dialog.cpp

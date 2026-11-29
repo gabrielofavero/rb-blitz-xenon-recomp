@@ -44,6 +44,7 @@ constexpr char kRenderScaleReopen[] = "settings_scale_reopen";
 constexpr char kRenderScaleRecommended[] = "settings_scale_recommended";
 constexpr char kRenderScaleAdaptiveQuery[] = "rbbz-settings/snapshot/render_scale.adaptive_available/b:1";
 constexpr char kUnhideSongsAction[] = "interface.unhide_all_songs";
+constexpr char kHiddenSongsScreen[] = "settings_hidden_songs_screen";
 constexpr char kUnhideSongsConfirmScreen[] = "settings_unhide_songs_confirm_screen";
 constexpr char kUnhideSongsErrorScreen[] = "settings_unhide_songs_error_screen";
 constexpr char kUnhideSongsMessage[] = "settings_unhide_songs_message";
@@ -648,6 +649,7 @@ void ApplyDefaultTitle(PanelSpec* panel) {
       {"settings_launch_panel", "STARTUP"},
       {"settings_target_panel", "GAME VERSION"},
       {"settings_rhythmverse_panel", "LIBRARY & STORE"},
+      {"settings_hidden_songs_panel", "HIDDEN SONGS"},
       {"settings_music_library_store_panel", "MUSIC LIBRARY & STORE"},
       {"settings_rhythmverse_filter_panel", "RHYTHMVERSE FILTERS"},
       {"settings_achievements_panel", "ACHIEVEMENTS & UNLOCKS"},
@@ -1062,7 +1064,7 @@ std::vector<PanelSpec> AllPanels() {
       SubmenuRow("settings_gameplay", "settings_gameplay_screen", "Gameplay", "Set HUD, camera, and scenery effects"),
       SubmenuRow("settings_interface", "settings_interface_screen", "Menus & Prompts", "Customize the main menu and how it behaves"),
       SubmenuRow("settings_rhythmverse_menu", "settings_rhythmverse_screen", "Library & Store",
-                 "Manage song formats and RhythmVerse"),
+                 "Manage hidden songs and RhythmVerse"),
       SubmenuRow("settings_restore_defaults", "settings_restore_defaults_screen", "Restore Settings", "Quick setting presets for restoring default behaviors")
   }});
 
@@ -1104,7 +1106,22 @@ std::vector<PanelSpec> AllPanels() {
                                          kRhythmVerseFilterScreen,
                                          "Filters",
                                          "Choose which instrument charts songs must have to appear in results"),
+                              SubmenuRow("settings_hidden_songs", kHiddenSongsScreen,
+                                         "Hidden Songs", "Choose how to hide and restore songs"),
                           }});
+
+  Row unhide = StateActionRow("settings_unhide_songs", "song_management.has_hidden", "",
+                             "Unhide All Songs", "Unhide All Songs: None",
+                             "Restore all hidden songs");
+  unhide.screen = kUnhideSongsConfirmScreen;
+  out.push_back(PanelSpec{"settings_hidden_songs_panel", kHiddenSongsScreen,
+                          "settings_rhythmverse_screen", MenuPanels(), {
+      BoolRow("settings_hidden_songs_search", "interface.hidden_songs_in_search",
+              "Hidden Songs in Search", "Include hidden songs in search"),
+      BoolRow("settings_auto_hide_failed_songs", "interface.auto_hide_failed_songs",
+              "Auto-hide Failed Songs", "Hide a song after its loading crash restarts the game"),
+      unhide,
+  }});
 
   // Required charts constrain store results. Optional charts impose no condition.
   out.push_back(PanelSpec{kRhythmVerseFilterPanel,
@@ -1211,6 +1228,11 @@ std::vector<PanelSpec> AllPanels() {
                                               "Blur distant scenery",
                                               true),
                               SelectRow("settings_renderer", "graphics.renderer", "Renderer", "Set graphics backend (restart required)", Choices({"d3d12", "D3D12", "vulkan", "Vulkan"})),
+                              SelectRow("settings_fps_counter", "graphics.fps_counter", "FPS Counter",
+                                        "Show the game's frame rate in a corner of the screen",
+                                        Choices({"off", "Off", "top_right", "Top Right",
+                                                 "top_left", "Top Left", "bottom_right", "Bottom Right",
+                                                 "bottom_left", "Bottom Left"})),
                           }});
 
   // 3b. Anti-aliasing: the compound row's choice list, "None" included (the Force-Skybox model).
@@ -1330,10 +1352,6 @@ std::vector<PanelSpec> AllPanels() {
                 Choices({"normal", "Small", "big", "Normal", "biggest", "Big"}))
   }});
 
-  Row unhide = StateActionRow("settings_unhide_songs", "song_management.has_hidden", "",
-                             "Unhide All Songs", "Unhide All Songs: None",
-                             "Restore all hidden songs");
-  unhide.screen = kUnhideSongsConfirmScreen;
   out.push_back(PanelSpec{"settings_music_library_store_panel", "settings_music_library_store_screen",
                           "settings_interface_screen", MenuPanels(),
                           {
@@ -1345,12 +1363,6 @@ std::vector<PanelSpec> AllPanels() {
                               ElementVisibilityRow("settings_show_currency", "interface.show_currency",
                                       "Coins & Blitz Cred",
                                       "Currency from the game's online features. Defunct"),
-                              BoolRow("settings_hidden_songs_search", "interface.hidden_songs_in_search",
-                                      "Hidden Songs in Search", "Include hidden songs in search"),
-                              BoolRow("settings_auto_hide_failed_songs", "interface.auto_hide_failed_songs",
-                                      "Auto-hide Failed Songs",
-                                      "Hide after a load crash restart"),
-                              unhide,
                           }});
 
   // 5a. HUD: one master visibility control and three groups by gameplay context.
@@ -1439,10 +1451,10 @@ std::vector<PanelSpec> AllPanels() {
   unhide_confirm.kind = Kind::kAction;
   unhide_confirm.setting = kUnhideSongsAction;
   out.push_back(PanelSpec{"settings_unhide_songs_confirm_panel", kUnhideSongsConfirmScreen,
-                         "settings_music_library_store_screen", MenuPanels(), {unhide_cancel, unhide_confirm},
+                         kHiddenSongsScreen, MenuPanels(), {unhide_cancel, unhide_confirm},
                          "../pause/settings_confirmation.milo", kUnhideSongsMessage});
   out.push_back(PanelSpec{"settings_unhide_songs_error_panel", kUnhideSongsErrorScreen,
-                         "settings_music_library_store_screen", MenuPanels(), {close},
+                         kHiddenSongsScreen, MenuPanels(), {close},
                          "../pause/settings_confirmation.milo", "settings_unhide_songs_error"});
   if (!g_configuration.hidden.contains(kRenderScaleMode) &&
       !g_configuration.hidden.contains("graphics.interface_render_scale")) {

@@ -701,6 +701,25 @@ void TestRendererSelectionSurvivesCommitAndReload() {
   CHECK_TRUE(h.Send("rbbz-settings/set/graphics.renderer/t:vulkan").status == Status::kInvalid);
 }
 
+void TestFpsCounterChoices() {
+  BeginCase("FPS counter defaults off and saves each position without a restart");
+  Harness h;
+  CHECK_TRUE(h.Holds("graphics.fps_counter", WireValue::Text("off")));
+
+  for (std::string position : {"top_right", "top_left", "bottom_right", "bottom_left", "off"}) {
+    CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_counter/t:" + position).status == Status::kOk);
+    CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+    CHECK_FALSE(h.sink.last_commit_requires_restart());
+    CHECK_TRUE(h.Holds("graphics.fps_counter", WireValue::Text(position)));
+    const auto saved = LoadSettingsDocument(h.paths.settings_file);
+    CHECK_TRUE(saved.document.values.contains(SettingId::kFpsCounter));
+    if (saved.document.values.contains(SettingId::kFpsCounter))
+      CHECK_TRUE(saved.document.values.at(SettingId::kFpsCounter).text == position);
+  }
+  CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_counter/t:center").status != Status::kOk);
+  CHECK_TRUE(h.Holds("graphics.fps_counter", WireValue::Text("off")));
+}
+
 }  // namespace
 
 void TestMenuVisibilityBaselineAndRefresh() {
@@ -1011,6 +1030,7 @@ int main() {
   TestCommitFailureReasons();
   TestWireModelConversions();
   TestRendererSelectionSurvivesCommitAndReload();
+  TestFpsCounterChoices();
   TestApplicationQueries();
   TestDisplayPreviewPersistsOnlyOnKeep();
   return Finish();

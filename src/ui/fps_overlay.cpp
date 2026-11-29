@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "ui/fps_overlay.h"
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+
+#include <imgui.h>
+#include <rex/gpu/graphics_system.h>
+#include <rex/ui/ui_system.h>
+
+#include "settings/runtime_settings.h"
+#include "ui/portrait_viewport.h"
+
+namespace rb_blitz::ui::fps {
+namespace {
+
+class FpsOverlay final : public rex::ui::DialogBase {
+ public:
+  bool NeedsContinuousPaint() const override { return settings::title::fps_counter.Get() != "off"; }
+
+  bool Draw(ImGuiIO& io) override {
+    const auto position = settings::title::fps_counter.Get();
+    const ImVec2 display = io.DisplaySize;
+    if (position == "off" || display.x <= 0 || display.y <= 0) return true;
+
+    const auto* graphics = REX_INTERFACE(rex::gpu::IGraphicsSystem);
+    if (!graphics) return true;
+    const auto stats = graphics->GetFrameStats();
+    if (!stats.frame_count) return true;
+
+    ImVec2 safe_min(0, 0), safe_max = display;
+    const auto viewport = CurrentPortraitViewport();
+    if (viewport.width > 0 && viewport.height > 0 &&
+        viewport.safe_width > 0 && viewport.safe_height > 0 &&
+        std::abs(viewport.width / viewport.height - display.x / display.y) <= .02f) {
+      const float x = display.x / viewport.width, y = display.y / viewport.height;
+      safe_min = {viewport.safe_x * x, viewport.safe_y * y};
+      safe_max = {(viewport.safe_x + viewport.safe_width) * x,
+                  (viewport.safe_y + viewport.safe_height) * y};
+    }
+
+    char label[32];
+    std::snprintf(label, sizeof(label), "%.0f FPS", stats.fps);
+    const float scale = std::clamp(std::min(display.x, display.y) / 720.f, .8f, 1.5f);
+    const float margin = 12.f * scale;
+    const ImVec2 padding(7.f * scale, 4.f * scale);
+    const float font_size = 16.f * scale;
+    ImFont* font = ImGui::GetFont();
+    const ImVec2 text = font->CalcTextSizeA(font_size, FLT_MAX, 0, label);
+    const ImVec2 size(text.x + padding.x * 2, text.y + padding.y * 2);
+    if (size.x + margin * 2 > safe_max.x - safe_min.x ||
+        size.y + margin * 2 > safe_max.y - safe_min.y) return true;
+
+    const bool right = position == "top_right" || position == "bottom_right";
+    const bool bottom = position == "bottom_left" || position == "bottom_right";
+    const ImVec2 origin(right ? safe_max.x - margin - size.x : safe_min.x + margin,
+                        bottom ? safe_max.y - margin - size.y : safe_min.y + margin);
+
+    // Keep the counter behind other host UI and outside ImGui's input handling.
+    auto* draw = ImGui::GetBackgroundDrawList();
+    draw->AddRectFilled(origin, {origin.x + size.x, origin.y + size.y},
+                        IM_COL32(0, 0, 0, 190), 4.f * scale);
+    draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y},
+                  IM_COL32_WHITE, label);
+    return true;
+  }
+};
+}  // namespace
+
+std::unique_ptr<rex::ui::IDialog> CreateOverlay() {
+  return std::make_unique<FpsOverlay>();
+}
+}  // namespace rb_blitz::ui::fps

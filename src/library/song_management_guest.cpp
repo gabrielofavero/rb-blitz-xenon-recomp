@@ -56,6 +56,9 @@ struct CardSource {
 thread_local std::vector<View> g_stack;
 thread_local std::optional<std::string> g_delete_job;
 thread_local bool g_search_provider;
+thread_local bool g_package_provider;
+thread_local bool g_package_from_store;
+thread_local bool g_return_to_store;
 thread_local bool g_changed;
 thread_local size_t g_ordinary_count;
 thread_local uint64_t g_view_visibility;
@@ -136,7 +139,6 @@ std::vector<Row> Rows(const View& view) {
       std::vector<Row> rows;
       for (const auto& song : view.sources.front().package->songs)
         rows.push_back({SongTitle(song) + (IsHidden(song.identity) ? " [Hidden]" : ""), Action::kMember});
-      rows.push_back({"Back", Action::kCancel});
       return rows;
     }
     case Page::kHide: return {{"Hide Song", Action::kHide}, {"Cancel", Action::kCancel}};
@@ -166,7 +168,7 @@ std::vector<std::string> Text(const View& view) {
         (settings::SongManagementSearchIncludesHidden()
             ? "You can still find it using search. "
             : "Hidden songs are excluded from search. ") +
-        "Restore with Unhide All Songs in Help & Options / Game / Menus & Prompts / Music Library & Store."};
+        "Restore with Unhide All Songs in Help & Options / Game / Library & Store / Hidden Songs."};
   }
   if (view.page == Page::kDelete) {
     const auto& pack = *source.package;
@@ -241,7 +243,10 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
   const auto& source = view.sources.front();
   switch (action) {
     case Action::kPackage:
-      Push(Page::kPackage, {source});
+      if (g_stack.size() > 1 && g_stack[g_stack.size() - 2].page == Page::kPackage)
+        Back();
+      else
+        Push(Page::kPackage, {source});
       break;
     case Action::kMember: {
       const auto& pack = *source.package;
@@ -404,6 +409,8 @@ bool Query(PPCContext& ctx, uint8_t* base, std::string_view path, bool* result) 
   else if (path == "cancel-enabled") *result = !g_stack.empty() && !g_delete_job &&
       g_stack.back().page != Page::kRefresh;
   else if (path == "package") *result = !g_stack.empty() && g_stack.back().page == Page::kPackage;
+  else if (path == "package-from-store") *result = g_package_from_store;
+  else if (path == "package-return-store") *result = g_return_to_store;
   else if (path.starts_with("card-match/")) *result = CardMatches(ctx, base, path.substr(11));
   else if (path == "ordinary-empty") *result = !g_ordinary_count;
   else if (path == "launch-blocked") *result = store::LibraryLaunchBlocked();
@@ -438,15 +445,26 @@ std::string_view CardSongKey(std::string_view row) {
 bool Write(PPCContext& ctx, uint8_t* base, std::string_view path) {
   if (!path.starts_with(kPrefix)) return false;
   path.remove_prefix(kPrefix.size());
-  if (path == "search") g_search_provider = true;
-  else if (path == "ordinary") g_search_provider = false;
+  if (path == "search" || path == "ordinary" || path == "package-provider") {
+    g_search_provider = path == "search";
+    g_package_provider = path == "package-provider";
+  } else if (path == "package-from-store") g_package_from_store = true;
+  else if (path == "package-return-store") {
+    g_package_from_store = false;
+    g_return_to_store = true;
+  } else if (path == "package-returned") g_return_to_store = false;
   else if (path == "view-current") {
     g_view_visibility = VisibilityGeneration();
     g_view_catalog = CatalogGeneration();
     g_view_search_inclusion = settings::SongManagementSearchIncludesHidden();
   } else if (path == "back") Back();
   else if (path == "reopen-refresh" && store::PendingDeletionRefresh()) Open({}, {});
-  else if (path == "exit" && !g_delete_job) { g_stack.clear(); g_changed = false; }
+  else if (path == "exit" && !g_delete_job) {
+    g_stack.clear();
+    g_changed = false;
+    g_package_from_store = false;
+    g_return_to_store = false;
+  }
   else if (path.starts_with("row/")) {
     const auto i = ParseInt(path.substr(4));
     if (i && *i >= 0) Activate(ctx, base, *i);
@@ -488,7 +506,8 @@ REX_HOOK_RAW(sub_821D2958) {
   auto begin = rex::memory::load_and_swap<uint32_t>(range);
   auto end = rex::memory::load_and_swap<uint32_t>(range + 4);
   if (end < begin || (end - begin) % 4 || end - begin > 4 * 100000) return;
-  if (grouping && g_search_provider && settings::SongManagementSearchIncludesHidden()) return;
+  if (grouping && (g_package_provider ||
+                   (g_search_provider && settings::SongManagementSearchIncludesHidden()))) return;
   if (begin != end && HiddenCount()) {
     auto* data = rex::memory::GuestPtr<uint8_t*>(base, begin);
     if (!platform::GuestRangeReadable(data, end - begin)) return;

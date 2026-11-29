@@ -57,6 +57,20 @@ as the action list, with Cancel selected by default. Deleting the single and
 the pack after loading their covers removed both test containers and refreshed
 the library in the same Ultimate process.
 
+The mouse and package-results follow-up reused `song_search.lst` for pack
+members. The Retail live run verified hover, click, wheel scrolling, the
+Manage footer and mouse Back. The list included a hidden member and its
+selection changed the native detail panel. Back restored the originating
+Manage panel and then its library selection. Ultimate opened the same pack
+view from a search result and returned to that result. Ctrl+F and Space each
+opened the existing Ultimate search prompt. Holding Enter to submit and Escape
+to cancel left focus on the results list through release. Captures are in
+`out/_swap/manage-live/retail-package-*.png` and
+`out/_swap/manage-live/ultimate-search-*.png`. The Windows AMD64 Release build
+and 14 focused CTest tests passed, including installed payload records for
+both Retail and Ultimate. The macOS Command+F runtime path was outside the
+Windows live run.
+
 Physical controller input, the installed RhythmVerse offer entry, native
 failed-load recovery and the hidden-search toggle were outside this live run.
 Linux, macOS and iOS were outside this build validation.

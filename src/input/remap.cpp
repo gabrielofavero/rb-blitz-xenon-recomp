@@ -462,14 +462,24 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
           const PhysicalInput physical = SamplePhysicalInput();
           static thread_local std::array<ModalInputGate, 4> modal_gates;
           const auto& raw = state;
-          const bool held = HostAnyKeyDown() || physical.mouse_buttons ||
+          auto* modal_gate = user_index < modal_gates.size() ? &modal_gates[user_index] : nullptr;
+          bool dialog_key_held = false;
+          // The system keyboard can consume these key-down events before they
+          // reach the window's key latch. Check their physical state until the
+          // modal releases ownership of the underlying menu.
+          if (modal_gate && (system_ui || modal_gate->WaitingForRelease()) && physical.window_focused) {
+            int key_count = 0;
+            const bool* keys = SDL_GetKeyboardState(&key_count);
+            dialog_key_held = keys && key_count > SDL_SCANCODE_KP_ENTER &&
+                (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_ESCAPE]);
+          }
+          const bool held = HostAnyKeyDown() || dialog_key_held || physical.mouse_buttons ||
                             raw.buttons || raw.left_trigger > 30 || raw.right_trigger > 30 ||
                             std::abs(int(raw.thumb_lx)) > 8000 ||
                             std::abs(int(raw.thumb_ly)) > 8000 ||
                             std::abs(int(raw.thumb_rx)) > 8000 ||
                             std::abs(int(raw.thumb_ry)) > 8000;
-          const bool modal_blocked = user_index < modal_gates.size()
-              ? modal_gates[user_index].Block(system_ui, held) : system_ui;
+          const bool modal_blocked = modal_gate ? modal_gate->Block(system_ui, held) : system_ui;
           if (modal_blocked && IsGameplayUser(user_index)) InvalidateGameplayInput();
           // The sources a direct table is holding right now. General Mapping is rewritten below,
           // before the gameplay tables are evaluated, so the collector runs here: a press that
@@ -598,6 +608,8 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
           // or multiply steps unpredictably.
           if (user_index == 0) {
             const auto mouse = SampleMenuMousePadState();
+            if (TakeSongSearchShortcut() && physical.window_focused && gates.keyboard)
+              state.buttons = uint16_t(state.buttons) | remap::TargetBit(remap::Target::kStart);
             if (!capture_armed) {
               state.buttons = uint16_t(state.buttons) | mouse;
             }

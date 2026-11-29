@@ -283,6 +283,14 @@ std::vector<SchemaRow> BuildTable() {
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"graphics", "vsync"}, "", "V-Sync", "Synchronize presentation to the display."));
   {
+    Descriptor d = Make(SettingId::kFpsCounter, Category::kGraphics, Provider::kNative,
+                        WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("off"));
+    d.choices = Choices({{"off", "Off"}, {"top_right", "Top Right"}, {"top_left", "Top Left"},
+                         {"bottom_right", "Bottom Right"}, {"bottom_left", "Bottom Left"}});
+    rows.push_back(Row(std::move(d), {"graphics", "fps_counter"}, "", "FPS Counter",
+                       "Show the game's frame rate in a corner of the screen."));
+  }
+  {
     // The window mode (owner decision, 2026-10-13): three states over two SDK cvars - `windowed`
     // and `borderless` share `fullscreen = false`, and `borderless` adds the undecorated window.
     Descriptor d = Make(SettingId::kDisplay, Category::kGraphics, Provider::kNative,
@@ -438,16 +446,16 @@ std::vector<SchemaRow> BuildTable() {
                      "Show coin and Blitz Cred balances on power-up selection and song results. Requires a restart."));
   rows.push_back(Row(Make(SettingId::kHiddenSongsInSearch, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
-                     {"interface", "hidden_songs_in_search"}, "music_library_store",
+                     {"interface", "hidden_songs_in_search"}, "hidden_songs",
                      "Hidden Songs in Search", "Include hidden songs in music library search results."));
   rows.push_back(Row(Make(SettingId::kAutoHideFailedSongs, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
-                     {"interface", "auto_hide_failed_songs"}, "music_library_store",
+                     {"interface", "auto_hide_failed_songs"}, "hidden_songs",
                      "Auto-hide Failed Songs",
                      "Hide a song after load guard restarts the game following a loading crash."));
   rows.push_back(Row(Make(SettingId::kUnhideAllSongs, Category::kInterface,
                           Provider::kNative, WidgetKind::kAction, ValueKind::kNone, {}),
-                     {"interface", "unhide_all_songs"}, "music_library_store",
+                     {"interface", "unhide_all_songs"}, "hidden_songs",
                      "Unhide All Songs", "Restore hidden songs to the music library."));
   // The main menu's Download Content row (owner request, 2026-10-20). R7's refresh took the row
   // over (`splash_dlc`), so the retail entry lost its label and action; the payload now restores
@@ -643,6 +651,8 @@ constexpr StrategyEntry kStrategies[] = {
      "flipping the `vsync` cvar with the guest running moved the discovery rate from 16.66 ms per "
      "item to 5.68 ms (46.7 s -> 15.96 s, docs/tech-guides/dlc.md), i.e. a live effect measured in a boot"},
     {SettingId::kRenderer, ApplicationStrategy::kRestart, ""},
+    {SettingId::kFpsCounter, ApplicationStrategy::kHot,
+     "The FPS overlay reads the active position on every draw."},
     // The authored Window Mode row previews through SetDisplayMode on the UI thread. Keep only
     // follows a successful post-switch presentation, then acknowledges the saved running value.
     // All six directed transitions and rollback were observed on both backends (hot-apply P2).

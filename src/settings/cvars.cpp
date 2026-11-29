@@ -146,6 +146,8 @@ std::string_view CvarForSetting(SettingId id) {
       return "enhancements_unlock_powerups";
     case SettingId::kVsync:
       return "vsync";
+    case SettingId::kFpsCounter:
+      return "fps_counter";
     case SettingId::kRenderer:
       return "gpu_backend";
     default:

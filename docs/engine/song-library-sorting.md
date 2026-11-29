@@ -86,9 +86,11 @@ completed leaderboard states retain their native rows and status text.
 
 My Songs uses X for Manage when a song row is selected. The guest panel shows
 the local title, artist and source, along with the observed DLC date when
-available. See Package uses the catalogued package membership and retains
-hidden members. The grouped provider filters hidden song IDs before creating
-headings. Search temporarily builds the provider using Hidden Songs in Search
+available. See Package fills the native Search results list with the catalogued
+package membership, including hidden members. Selecting a result opens Manage
+for that exact installed source. The normal Search provider and selection are
+restored when returning to the library. The grouped provider filters hidden
+song IDs before creating headings. Search temporarily builds the provider using Hidden Songs in Search
 and restores the ordinary provider when search closes. Play Random filters the
 same eligible IDs independently. Deletion prompts for native discovery. The
 host publishes a scan made after the removal, then the server-connect panel

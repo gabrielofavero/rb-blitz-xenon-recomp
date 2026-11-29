@@ -3,6 +3,7 @@
 #include "input/native_menu.h"
 #include "input/remap.h"
 #include "input/last_device.h"
+#include "input/song_search_shortcut.h"
 #include "input/source_gates.h"
 #include "input/title_input.h"
 #include "input/touch_controls.h"
@@ -22,6 +23,7 @@
 #include <SDL3/SDL.h>
 #include "settings/runtime_settings.h"
 #include <rex/logging/log_category.h>
+#include <rex/platform.h>
 
 
 
@@ -53,6 +55,7 @@ std::atomic<bool> g_sdl_keyboard_focused{false};
 // instead of SDL's state array: the same source MnK proves on every acceptance run, and the shape
 // plan D5 asks for (physical input sampled from raw device events).
 std::array<std::atomic<bool>, SDL_SCANCODE_COUNT> g_keys_down;
+std::atomic<bool> g_search_shortcut_held{false};
 // P7's capture needs the *name* of the key that was just pressed, which `HostKeyDown(name)`
 // cannot answer (it asks about one name at a time). Every key-down is therefore also appended to
 // a small serial-numbered ring; the filter consumes what arrived since its last observation, so a
@@ -241,6 +244,22 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
     }
   }
   void OnInputEvent(rex::InputEvent& event) override {
+    constexpr bool command_supported = REX_PLATFORM_MAC && !REX_PLATFORM_IOS;
+    if (song_search_.Consume(event, command_supported, [] {
+          if (!KeyboardSupportEnabled()) return false;
+          g_search_shortcut_held.store(true, std::memory_order_relaxed);
+          if (!QueueSongSearchShortcut()) {
+            g_search_shortcut_held.store(false, std::memory_order_relaxed);
+            return false;
+          }
+          if (auto changed = last_device::KeyDown())
+            REXLOG_INFO("button_schemes: active {} (device keyboard)", changed->scheme);
+          return true;
+        })) {
+      if (event.type == rex::InputEvent::Type::kKeyUp)
+        g_search_shortcut_held.store(false, std::memory_order_relaxed);
+      return;
+    }
     if (event.handled && event.type != rex::InputEvent::Type::kKeyUp &&
         event.type != rex::InputEvent::Type::kButtonUp) return;
     switch (event.type) {
@@ -271,6 +290,8 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
     g_mouse_buttons = 0;
     g_window_focused = false;
     last_device::Focus(false);
+    song_search_.Reset();
+    g_search_shortcut_held.store(false, std::memory_order_relaxed);
     ClearKeys();
     g_wheel_detents = 0;
     MouseMenuFocus(false);
@@ -484,6 +505,7 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
   }
   rex::ui::IUISystem& ui_;
   rex::ScopeGuard listener_;
+  SongSearchShortcut song_search_;
   int last_x_ = -1, last_y_ = -1;
   bool dragging_ = false;
   bool lane_pointer_captured_ = false;
@@ -505,9 +527,14 @@ bool HostKeyDown(std::string_view name) {
   if (scancode == SDL_SCANCODE_UNKNOWN || scancode >= SDL_SCANCODE_COUNT) {
     return false;
   }
+  if (scancode == SDL_SCANCODE_F && g_search_shortcut_held.load(std::memory_order_relaxed))
+    return false;
   if (g_keys_down[scancode].load(std::memory_order_relaxed)) {
     return true;
   }
+  // The raw array can expose F before the window listener has claimed the
+  // chord. While Find is available, only the event latch owns this key.
+  if (scancode == SDL_SCANCODE_F && SongSearchShortcutAvailable()) return false;
   // SDL's own array is still consulted as a fallback for a key that was already held when this
   // listener attached (a boot started with a key down); reading the array is documented as safe
   // from any thread even though the query that this file calls on the main thread is not.
@@ -515,7 +542,10 @@ bool HostKeyDown(std::string_view name) {
   const bool* keys = SDL_GetKeyboardState(&count);
   return keys != nullptr && scancode < count && keys[scancode];
 }
-bool HostAnyKeyDown() { return g_any_key_down.load(std::memory_order_relaxed) != 0; }
+bool HostAnyKeyDown() {
+  return g_any_key_down.load(std::memory_order_relaxed) != 0 ||
+         g_search_shortcut_held.load(std::memory_order_relaxed);
+}
 void HostKeyEventsSince(uint64_t* serial, std::vector<std::string>* names) {
   if (serial == nullptr || names == nullptr) {
     return;

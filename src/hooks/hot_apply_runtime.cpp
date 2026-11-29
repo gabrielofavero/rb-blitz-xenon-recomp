@@ -41,6 +41,7 @@ constexpr HotRow kHotRows[] = {
     {SettingId::kHiddenSongsInSearch, "interface.hidden_songs_in_search", "hidden_songs_in_search"},
     {SettingId::kAutoHideFailedSongs, "interface.auto_hide_failed_songs", "auto_hide_failed_songs"},
     {SettingId::kVsync, "graphics.vsync", "vsync"},
+    {SettingId::kFpsCounter, "graphics.fps_counter", "fps_counter"},
     // The caption overlay's switch (owner request, 2026-10-14). Its cvar is defined by the game
     // itself (src/ui/help_overlay.cpp) and read on every draw, so the write takes effect on the
     // next frame; the row is `kHot` in the schema for that measured reason.
@@ -86,6 +87,11 @@ constexpr char kCvarError[] = "the applier has no cvar for this row";
 // The value as the cvar's own text form. `vsync` is a bool cvar; a value of the wrong kind is
 // refused rather than spelled, because a guessed spelling is how a write silently does nothing.
 bool CvarText(SettingId id, const Value& value, std::string* out) {
+  if (id == SettingId::kFpsCounter) {
+    if (value.kind != ValueKind::kEnum) return false;
+    *out = value.text;
+    return true;
+  }
   if (id == SettingId::kTouchMotionDeploy) {
     if (value.kind != ValueKind::kEnum ||
         (value.text != "tilt" && value.text != "shake" && value.text != "none")) return false;

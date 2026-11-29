@@ -645,6 +645,10 @@ uint32_t CurrentFocus();
 uint32_t FocusedListDrawn();
 bool MenuAvailable();
 bool MenuScreenIs(std::string_view name);
+// The desktop Find shortcut shares the library's native Start action without mouse or pad remaps.
+bool SongSearchShortcutAvailable();
+bool QueueSongSearchShortcut();
+bool TakeSongSearchShortcut();
 // One coherent view of the splash option list; pre-press title has no drawn list.
 bool MainMenuMusicInputAvailable();
 // Portrait title/main menu, loading panels, and native confirmation/error prompts.

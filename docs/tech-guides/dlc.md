@@ -833,8 +833,15 @@ Game → Menus & Prompts → Music Library & Store** restores hidden songs and
 keeps existing files and scores.
 
 The Manage page shows the installed cover, album details and five instrument
-difficulty meters beside the actions. The card follows the highlighted member
-in **See Package**. **Hide Song** applies to that song. **Delete Song** removes
+difficulty meters beside the actions. With Mouse Support enabled, click the
+Manage footer or an action row, and use the wheel to move through rows.
+**See Package** opens the same song list and detail view used by Search in
+Retail and Ultimate. It shows the exact pack membership, including hidden
+songs. Select a member to manage it or go back to the original Manage page.
+In the Ultimate landscape library, **Ctrl+F** (**Command+F** on macOS) also
+opens Search alongside the normal Search binding.
+
+**Hide Song** applies to the selected song. **Delete Song** removes
 its single-song DLC source, and **Delete Package** removes all tracks in a
 multi-song package, including hidden tracks. Choose
 **Refresh** when prompted to run the same in-game library discovery used after

@@ -118,6 +118,8 @@ std::string_view SettingIdToken(SettingId id) {
       return "resolution";
     case SettingId::kVsync:
       return "vsync";
+    case SettingId::kFpsCounter:
+      return "fps_counter";
     case SettingId::kRenderer:
       return "renderer";
     case SettingId::kAntiAliasing:

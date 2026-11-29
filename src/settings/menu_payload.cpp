@@ -3413,8 +3413,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           {"rbbz_graphics_ignore","Ignore"},
           {"rbbz_graphics_back","Skip"},
           {"rbbz_load_crashed","The game crashed while loading a song and was restarted. Returned to the main menu. Try another song."},
-          {"rbbz_load_hidden_search_on","The game restarted after a song failed to load. '%s' was hidden. You can still find it in search. Restore it with Unhide All Songs in Music Library & Store."},
-          {"rbbz_load_hidden_search_off","The game restarted after a song failed to load. '%s' was hidden from the library and search. Restore it with Unhide All Songs in Music Library & Store."},
+          {"rbbz_load_hidden_search_on","The game restarted after '%s' failed to load. The song was hidden. You can still find it in search or restore it under Game / Library & Store / Hidden Songs."},
+          {"rbbz_load_hidden_search_off","The game restarted after '%s' failed to load. The song was hidden from the library and search. Restore it under Game / Library & Store / Hidden Songs."},
           {"rbbz_graphics_recovered","Graphics were lowered to help the game start. Saved choices are unchanged. Review Help & Options."},
           {"rbbz_load_timeout_30","The song did not finish loading within 30 seconds. The game was restarted to the main menu. Try another song or check this song's files."},
           {"rbbz_load_timeout_60","The song did not finish loading within 60 seconds. The game was restarted to the main menu. Try another song or check this song's files."}}) {
