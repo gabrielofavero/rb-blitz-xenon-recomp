@@ -657,3 +657,104 @@ canonical bytes generated before incompatible reads or partial overwrites.
 The next R4 step is physical attachment sizing with fence-safe growth.
 Collect per-frame GPU timestamps and actual load/store traffic before
 interpreting pass area or dispatch counts as whole-frame savings.
+
+### 2026-11-30 · Selective materialization and compact attachments
+
+- R3 patch 0114 adds a Vulkan FBO 2× trial for exact write-through images.
+  The native image holds complete logical pixel groups. Padded groups still
+  write immediately. Four pending records retain authority across submissions.
+  Exact supersession replaces the prior generation. Overlapping texture
+  reads, incompatible writes and cache clears materialize the missing bytes
+  before use, and the cache pins backing images while those bytes are pending.
+  Resolved output intended for CPU readback uses the canonical route.
+- The Vulkan native fixture compared 16 complete tiled buffers and native
+  images after successive deferred writes and materialization. All bytes
+  matched, including tiled padding, endian, channel swap, half-pixel fill and
+  selected physical MSAA samples. With supersession and no intervening guest
+  access, the 1920×1080 image test reduced median GPU resolve time **19.77%**
+  versus 0112 write-through across nine alternating pairs. See
+  `out/performance/deferred-vulkan-resolve/parity.log`.
+- R4 patch 0115 separates logical EDRAM ownership from physical attachment
+  height in the host-target path. It allocates single-sample RGBA8 images
+  in initial row classes based on draw scissors, owned tiles and resolve
+  clears. Promotion copies the populated prefix before changing ownership
+  and retires the previous backing after its last submission. The policy
+  test covered offset and oversized scissors, partial and wrapped tile
+  rows, and one-way promotion.
+- The Vulkan native prefix-copy fixture preserved all 136,396,800 compared
+  bytes across four cases. At 2× scale, the fixture's 1280-wide target
+  allocated 12.5 MiB compact and 40 MiB full. The one-growth overlap was
+  52.5 MiB. A 960-wide case allocated 9.375 MiB compact and 40.3125 MiB full.
+  These are native fixture allocations, with actual gameplay coverage
+  measured separately. See `out/performance/r4-vulkan-compact/`.
+- D3D12 native prefix and suffix pixels matched at 1×, 2× and 3×, with no
+  debug-layer errors in the fixture. One 2× case allocated 15 MiB compact
+  and 40 MiB full. Compact mixed outputs require the device capability.
+  It was unavailable on the test GPU and driver, so the D3D12 game trial
+  uses full-height backing. See `out/performance/r4-d3d12/`.
+  [D3D12 mixed render target requirements](https://microsoft.github.io/DirectX-Specs/d3d/VulkanOn12.html#mixed-render-target-resolutions)
+- The Windows AMD64 release passed 12 focused CTest registrations. The 87
+  patches replayed from the SDK pin, with all 34 files touched since 0112
+  matching the working source. The live-tree patch check rejected a
+  pre-existing local edit in `src/base/memory_posix.cpp`. The documentation
+  checker reported 13 existing errors tied to the missing Linux/macOS
+  release plan.
+- At 1920×1080 and a 30 Hz cap, Vulkan write-through with deferral completed
+  `One Week` and matched the control's guest cadence over seconds 25–45.
+  Across the full route it deferred 7,747 resolves, materialized one and
+  held two at shutdown. Supersession removed 64.23 GB of logical tiled
+  writes. The paired gameplay figures were 29.80 → 29.85 guest draws/s,
+  24.81 → 24.91 GPU-engine ms/draw and 7.96 → 8.18 CPU ms/draw.
+  Non-game CPU activity was 7.74% and 4.32%. The fixed-cap pair shows
+  flat performance at these settings. Receipts are
+  `core-perf-r3-vulkan-materialize-control-1080` and
+  `core-perf-r3-vulkan-defer-1080` under `out/shader-run/runs/`.
+- The standalone 1080p Vulkan compaction run completed and logged two
+  compact creations with 40,796,160 raw bytes saved in total. It logged
+  no promotion, so the native fixtures supply the prefix-copy evidence.
+  Guest cadence was 29.80 draws/s. GPU-engine time was 25.46 ms/draw
+  versus 24.81 for the control, and CPU time was 9.00 versus 7.96 ms/draw.
+  Non-game CPU activity was 4.33% versus 7.74%. The run establishes
+  allocation coverage, with no demonstrated gameplay speedup. See
+  `out/shader-run/runs/core-perf-r4-vulkan-compact-1080/`.
+- The D3D12 1080p route logged the unavailable compact-target capability,
+  completed gameplay and shut down cleanly with full-height backing. See
+  `out/shader-run/runs/core-perf-r4-d3d12-compact-1080/`.
+- The first combined Vulkan run at 1080p and 30 Hz recorded 9,163 deferred
+  resolves, one materialization and 75.98 GB of superseded tiled writes.
+  The same two compact creations saved 40,796,160 raw bytes. Against the
+  write-through control, guest draws/s held at 29.80 → 29.85, GPU-engine
+  time fell from 24.81 to 22.63 ms/draw and CPU time from 7.96 to 7.51
+  ms/draw. Non-game CPU activity was 7.74% and 7.56%. The first pair's
+  reductions were 8.8% GPU-engine time and 5.6% process CPU time per draw.
+  See `out/shader-run/runs/core-perf-r3r4-vulkan-combined-1080/`.
+- The reversed 30 Hz pair seeded each configuration from its own shader
+  cache. The control and combined route reached 29.60 and 29.75 guest
+  draws/s. GPU-engine time moved from 23.92 to 24.46 ms/draw, and process
+  CPU time moved from 9.37 to 10.95 ms/draw. Non-game CPU activity was
+  9.57% and 8.34%. The first pair's savings did not repeat. Receipts are
+  `core-perf-r3-vulkan-materialize-control-1080-repeat` and
+  `core-perf-r3r4-vulkan-combined-1080-repeat`.
+- Raising the cap to 60 Hz tested deferral independently of compaction in
+  reversed order. The control and deferred route reached 39.46 and 39.52
+  guest draws/s. GPU-engine time was 24.96 and 25.02 ms/draw. Process CPU
+  was 15.03 and 20.14 ms/draw, with non-game CPU activity of 6.14% and
+  10.65%. The higher-cap pair showed no throughput gain for deferral alone.
+  Receipts use `core-perf-r3-vulkan-{materialize-control,defer}-1080-60hz`.
+- The combined 60 Hz pair completed the same 1080p route. The control and
+  combined candidate reached 39.16 and 39.75 guest draws/s at 25.12 and
+  24.90 GPU-engine ms/draw and 18.64 and 18.12 process CPU ms/draw.
+  Non-game CPU activity was 13.07% and 15.79%. The combined route again
+  saved 40,796,160 raw bytes across two compact creations and superseded
+  76.99 GB of logical tiled writes. This pair measured 1.5% higher guest
+  cadence and 0.9% lower GPU-engine time per draw. Receipts use
+  `core-perf-r3r4-vulkan-{control,combined}-1080-60hz`.
+
+Keep both trials opt-in. The resolve fixture establishes a pass-level
+GPU gain and the compact path establishes an allocation saving. The
+1080p gameplay comparisons leave the 20% whole-frame GPU target open.
+Hardware coverage is Windows AMD64. Linux, macOS, iOS and Xbox remain
+unverified. Add native GPU timestamps for complete guest frame submissions
+on both backends, with separate scopes for resolves, attachment transfers
+and presentation work. Use the measured costs to rank the next backend
+refactor and to select the draw clusters for the R11 native scene replay.

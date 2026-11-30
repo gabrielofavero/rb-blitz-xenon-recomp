@@ -14,9 +14,9 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **85 registered production SDK patches** for exact release commit
+contains the **87 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0113**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0115**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
@@ -45,7 +45,13 @@ owns simultaneous publication of the canonical resolve and the compatible
 cached RGBA8 image. Patch 0106 supplies the fused resolve and 0110 supplies
 the separate Vulkan direct reload path.
 [0113 bounded transfer render area](rexglue-sdk-v0.11/0113-vulkan-bounded-transfer-render-area.patch)
-owns Vulkan ownership-transfer and resolve-clear pass bounds. Review
+owns Vulkan ownership-transfer and resolve-clear pass bounds.
+[0114 deferred scaled resolves](rexglue-sdk-v0.11/0114-vulkan-deferred-scaled-resolves.patch)
+owns temporary native-image authority and guest-layout materialization for
+eligible Vulkan write-through resolves from 0112.
+[0115 compact RGBA8 render targets](rexglue-sdk-v0.11/0115-compact-rgba8-render-targets.patch)
+owns physical row capacity and fence-safe growth independently of 0113's
+transfer render areas. Review
 the [core performance plan](../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 for measured validation and platform coverage.
 

@@ -37,6 +37,17 @@ write-through dispatch and exact texture watch retention.
 bounds Vulkan FBO ownership-transfer and resolve-clear render areas to the
 affected rectangles. Patch 0113 owns the pass bounds and pass reuse checks.
 
+`gpu.vulkan.defer_scaled_rgba8_resolves` (SDK default **false**, startup-only)
+keeps eligible 2× RGBA8 resolves in their cached image until an overlapping
+guest-layout access needs the deferred pixels. It requires `resolve_direct_to_texture`.
+Patch 0114 owns the native backing lifetime and materialization.
+
+`gpu.xenos.compact_rgba8_render_targets` (SDK default **false**, restart)
+starts eligible single-sample RGBA8 targets with fewer physical rows.
+A larger draw, transfer or clear promotes the target to full size and
+retires the prior backing at the submission fence. Patch 0115 owns the
+allocation and growth policy. D3D12 requires mixed output dimensions.
+
 `gpu.vulkan.resolution_scale_strict` (SDK default **false**, startup-only) refuses
 unsupported draw multipliers and dense scaled-resolve allocations that exceed a
 conservative device budget, including sparse-to-dense fallback. Off retains the

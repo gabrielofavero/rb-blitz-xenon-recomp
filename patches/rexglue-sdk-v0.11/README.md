@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-11-30. **85 SDK patches** target exact
+Status: registered production stack, 2026-11-30. **87 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0113**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0115**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -82,6 +82,16 @@ No removed SDK API shim or second runtime is introduced.
   Vulkan FBO transfer and resolve-clear render areas to the touched region,
   in dynamic rendering and legacy passes. It keeps existing attachment
   formats, allocation and load/store operations.
+- [0114](0114-vulkan-deferred-scaled-resolves.patch) defers logical RGBA8
+  tiled writes at Vulkan 2× scale. Native images stay pinned until an
+  exact superseding resolve or materialization. Padded groups are written
+  immediately. Overlapping reads and partial writes consume the latest
+  materialized bytes, and cache clears flush pending images first.
+- [0115](0115-compact-rgba8-render-targets.patch) allocates physical rows for
+  eligible single-sample RGBA8 targets based on verified accesses. One-way
+  growth copies the existing rows before ownership changes and retains the
+  prior backing through the submission fence. Vulkan FBO and supported
+  D3D12 RTV devices use the shared policy.
 
 The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 records measured validation and outstanding hardware coverage.

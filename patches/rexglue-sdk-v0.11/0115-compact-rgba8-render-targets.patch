@@ -1,0 +1,930 @@
+diff --git a/src/gpu/xenos/pipeline/render_target/compact_height.h b/src/gpu/xenos/pipeline/render_target/compact_height.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/pipeline/render_target/compact_height.h
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <algorithm>
++
++#include <rex/types.h>
++#include <rex/xenos/state.h>
++
++namespace rex::gpu {
++
++// The tile end is relative to the owner, before wrapping in guest EDRAM.
++// Compact images are currently restricted to 32bpp, one sample per pixel.
++constexpr u32 CompactAttachmentOwnerHeight(u32 tile_end, u32 pitch_tiles) {
++  return ((tile_end + pitch_tiles - 1) / pitch_tiles) * xenos::kEDRAMTileHeightSamples;
++}
++
++// Initial 128-row classes avoid allocation changes for small extent variations.
++// A compact target may promote once, after which it keeps the original full height.
++constexpr u32 CompactAttachmentHeight(u32 logical_height, u32 required_height,
++                                      u32 current_height = 0) {
++  if (current_height) {
++    return required_height > current_height ? logical_height : current_height;
++  }
++  constexpr u32 kRowClass = 128;
++  required_height = std::clamp(required_height, 1u, logical_height);
++  return std::min(logical_height, ((required_height + kRowClass - 1) / kRowClass) * kRowClass);
++}
++
++// The physical extent is always in guest pixels so this also applies to scaled draws.
++constexpr u32 AttachmentDrawHeight(u32 scissor_top, u32 scissor_height, u32 logical_height) {
++  return static_cast<u32>(std::min(u64(scissor_top) + scissor_height, u64(logical_height)));
++}
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -48,6 +48,8 @@
+               "Keep compiled shaders on disk and load them on later runs to avoid stutter");
+   REX_SETTING(bool, mrt_edram_used_range_clamp_to_min, true,
+               "Clamp MRT EDRAM used range to minimum");
++  REX_SETTING(bool, compact_rgba8_render_targets, false,
++              "Size single-sample RGBA8 render targets to verified accesses", kRestart);
+   REX_SETTING(bool, execute_unclipped_draw_vs_on_cpu_for_psi_render_backend, true,
+               "Execute the unclipped draw vertex shader on the CPU for the pixel shader interlock "
+               "render backend");
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
+--- a/src/gpu/xenos/pipeline/render_target/cache.h
++++ b/src/gpu/xenos/pipeline/render_target/cache.h
+@@ -231,12 +231,16 @@
+    public:
+     virtual ~RenderTarget() = default;
+     RenderTargetKey GetKey() const { return key_; }
++    // Backing height in unscaled guest pixels.
++    u32 GetPhysicalHeight() const { return physical_height_; }
+ 
+    protected:
+-    RenderTarget(RenderTargetKey key) : key_(key) {}
++    RenderTarget(RenderTargetKey key, u32 physical_height)
++        : key_(key), physical_height_(physical_height) {}
+ 
+    private:
+     RenderTargetKey key_;
++    u32 physical_height_;
+   };
+ 
+   /**
+@@ -425,7 +429,14 @@
+    */
+   u32 GetRenderTargetHeight(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) const;
+ 
+-  virtual std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) = 0;
++  bool CanBoundRenderTarget(RenderTargetKey key) const;
++  virtual bool SupportsCompactRenderTargets() const { return true; }
++  virtual std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key,
++                                                           u32 physical_height) = 0;
++  // A promotion replaces a single-sample RGBA8 image. The native prefix copy
++  // and the earlier commands can keep the old image and views in flight.
++  virtual void CopyRenderTargetPrefix(RenderTarget& source, RenderTarget& destination) = 0;
++  virtual void RetireRenderTarget(std::unique_ptr<RenderTarget> target) = 0;
+ 
+   /**
+    * Reports whether the depth buffer is encoded differently on the host, so naive aliasing may lose
+@@ -562,7 +573,8 @@
+     return xenos::GetStorageColorFormat(format);
+   }
+ 
+-  RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
++  RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key, u32 required_height);
++  void ResetAccumulatedTargetsIfTooShort(u32 height);
+ 
+   /**
+    * Reports whether changing ownership of the range would require transferring data.
+@@ -587,7 +599,7 @@
+                        std::vector<Transfer>* transfers_append_out,
+                        const Transfer::Rectangle* resolve_clear_cutout = nullptr);
+ 
+-  /** May hold null after a failed creation, to prevent attempting to create it twice. */
++  /** Full-path creation failures are cached. Compact allocation and growth may be retried. */
+   std::unordered_map<RenderTargetKey, std::unique_ptr<RenderTarget>, RenderTargetKey::Hasher>
+       render_targets_;
+ 
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.cpp b/src/gpu/xenos/pipeline/render_target/cache.cpp
+--- a/src/gpu/xenos/pipeline/render_target/cache.cpp
++++ b/src/gpu/xenos/pipeline/render_target/cache.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include <rex/assert.h>
+ #include "gpu/xenos/pipeline/render_target/cache.h"
++#include "gpu/xenos/pipeline/render_target/compact_height.h"
+ #include <rex/xenos/register.h>
+ #include "gpu/xenos/draw_state.h"
+ #include <rex/xenos/fetch.h>
+@@ -450,7 +451,13 @@
+     }
+   }
+ 
++  const bool compact_draw = !interlock_barrier_only && msaa_samples == xenos::MSAASamples::k1X &&
++                            settings_.compact_rgba8_render_targets.Get() &&
++                            SupportsCompactRenderTargets();
+   if (!depth_and_color_rts_used_bits) {
++    if (compact_draw) {
++      ResetAccumulatedTargetsIfTooShort(GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples));
++    }
+     std::ranges::fill(last_update_used_render_targets_, nullptr);
+     if (are_accumulated_render_targets_valid_) {
+       for (const RenderTarget* render_target : last_update_accumulated_render_targets_) {
+@@ -471,9 +478,17 @@
+     return true;
+   }
+ 
++  const u32 logical_height = GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples);
++  u32 required_draw_height = logical_height;
++  if (compact_draw) {
++    draw_state::Scissor scissor;
++    draw_state::GetScissor(regs, scissor);
++    required_draw_height = AttachmentDrawHeight(scissor.offset[1], scissor.extent[1],
++                                               logical_height);
++    ResetAccumulatedTargetsIfTooShort(required_draw_height);
++  }
+   u32 height_used =
+-      std::min(GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples),
+-               draw_extent_estimator_.EstimateMaxY(
++      std::min(logical_height, draw_extent_estimator_.EstimateMaxY(
+                    interlock_barrier_only
+                        ? settings_.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend.Get()
+                        : true,
+@@ -521,13 +536,6 @@
+     rt_key.msaa_samples = msaa_samples;
+     rt_key.is_depth = rt_bit_index == 0;
+     rt_key.resource_format = resource_formats[rt_bit_index];
+-    if (!interlock_barrier_only) {
+-      RenderTarget* render_target = GetOrCreateRenderTarget(rt_key);
+-      if (!render_target) {
+-        return false;
+-      }
+-      rts[rt_bit_index] = render_target;
+-    }
+     u32 rt_is_64bpp = (rts_are_64bpp >> rt_bit_index) & 1;
+     // The last target can extend to the first one's base (itself if alone), wrapping in EDRAM.
+     rt_lengths_tiles[i] = std::min(std::min(length_used_tiles_at_32bpp << rt_is_64bpp,
+@@ -536,6 +544,17 @@
+                                         ? edram_bases_sorted[i + 1].first
+                                         : (xenos::kEDRAMTileCount + edram_bases_sorted[0].first)) -
+                                        rt_base);
++    if (!interlock_barrier_only) {
++      const u32 required_height = compact_draw && CanBoundRenderTarget(rt_key)
++          ? std::max(required_draw_height,
++                     CompactAttachmentOwnerHeight(rt_lengths_tiles[i], rt_key.GetPitchTiles()))
++          : logical_height;
++      RenderTarget* render_target = GetOrCreateRenderTarget(rt_key, required_height);
++      if (!render_target) {
++        return false;
++      }
++      rts[rt_bit_index] = render_target;
++    }
+   }
+ 
+   if (interlock_barrier_only) {
+@@ -815,7 +834,7 @@
+   const u32 height = resolve.height_div_8 * 8;
+   // The direct load uses a rectangle, not wrapped rows in the EDRAM address space.
+   if (x + width > key.GetWidth() ||
+-      y + height > GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples)) {
++      y + height > target->second->GetPhysicalHeight()) {
+     return nullptr;
+   }
+ 
+@@ -975,7 +994,7 @@
+     depth_render_target_key.msaa_samples = msaa_samples;
+     depth_render_target_key.is_depth = 1;
+     depth_render_target_key.resource_format = resolve_info.depth_edram_info.format;
+-    depth_render_target = GetOrCreateRenderTarget(depth_render_target_key);
++    depth_render_target = GetOrCreateRenderTarget(depth_render_target_key, render_target_height_pixels);
+     if (!depth_render_target) {
+       depth_render_target_key = RenderTargetKey();
+       depth_clear_length_tiles = 0;
+@@ -990,7 +1009,13 @@
+     color_render_target_key.is_depth = 0;
+     color_render_target_key.resource_format = static_cast<u32>(GetColorResourceFormat(
+         static_cast<xenos::ColorRenderTargetFormat>(resolve_info.color_edram_info.format)));
+-    color_render_target = GetOrCreateRenderTarget(color_render_target_key);
++    const u32 required_height = CanBoundRenderTarget(color_render_target_key)
++        ? std::max(clear_rectangle.y_pixels + clear_rectangle.height_pixels,
++                   CompactAttachmentOwnerHeight(color_clear_start_tiles_base_relative +
++                                                    color_clear_length_tiles,
++                                                color_render_target_key.GetPitchTiles()))
++        : render_target_height_pixels;
++    color_render_target = GetOrCreateRenderTarget(color_render_target_key, required_height);
+     if (!color_render_target) {
+       color_render_target_key = RenderTargetKey();
+       color_clear_length_tiles = 0;
+@@ -1031,32 +1056,89 @@
+   ownership_ranges_.emplace(0, empty_range);
+ }
+ 
+-RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(RenderTargetKey key) {
++bool RenderTargetCache::CanBoundRenderTarget(RenderTargetKey key) const {
++  return !key.is_depth && key.msaa_samples == xenos::MSAASamples::k1X &&
++         key.GetColorFormat() == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
++         settings_.compact_rgba8_render_targets.Get() && SupportsCompactRenderTargets();
++}
++
++void RenderTargetCache::ResetAccumulatedTargetsIfTooShort(u32 height) {
++  if (!are_accumulated_render_targets_valid_) {
++    return;
++  }
++  for (const RenderTarget* target : last_update_accumulated_render_targets_) {
++    if (target && target->GetKey().msaa_samples == xenos::MSAASamples::k1X &&
++        target->GetPhysicalHeight() < height) {
++      ResetAccumulatedRenderTargets();
++      return;
++    }
++  }
++}
++
++RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(
++    RenderTargetKey key, u32 required_height) {
+   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
+-  auto it_rt = render_targets_.find(key);
+-  RenderTarget* render_target;
+-  if (it_rt != render_targets_.end()) {
+-    render_target = it_rt->second.get();
++  const bool bounded = CanBoundRenderTarget(key);
++  auto existing = render_targets_.find(key);
++  if (existing != render_targets_.end()) {
++    auto& current = existing->second;
++    if (!bounded || !current || required_height <= current->GetPhysicalHeight()) {
++      return current.get();
++    }
++    const u32 previous_height = current->GetPhysicalHeight();
++    const u32 logical_height = GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples);
++    if (previous_height == logical_height) {
++      return current.get();
++    }
++    const u32 new_height = CompactAttachmentHeight(logical_height, required_height, previous_height);
++    auto replacement = CreateRenderTarget(key, new_height);
++    if (!replacement) {
++      REXGPU_ERROR("Failed to grow RGBA8 render target at EDRAM base {} from {} to {} rows",
++                   static_cast<u32>(key.base_tiles), previous_height, new_height);
++      return nullptr;
++    }
++    CopyRenderTargetPrefix(*current, *replacement);
++    auto retired = std::exchange(current, std::move(replacement));
++    std::ranges::fill(last_update_used_render_targets_, nullptr);
++    std::ranges::fill(last_update_accumulated_render_targets_, nullptr);
++    ResetAccumulatedRenderTargets();
++    RetireRenderTarget(std::move(retired));
++    REXGPU_INFO("Grew RGBA8 render target at EDRAM base {} from {} to {} rows for {} required rows",
++                static_cast<u32>(key.base_tiles), previous_height, new_height, required_height);
++    return current.get();
++  }
++
++  const u32 logical_height = GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples);
++  u32 height = bounded ? CompactAttachmentHeight(logical_height, required_height) : logical_height;
++  std::unique_ptr<RenderTarget> created = CreateRenderTarget(key, height);
++  if (!created && height < logical_height) {
++    height = logical_height;
++    created = CreateRenderTarget(key, height);
++  }
++  RenderTarget* render_target = created.get();
++  const u32 width = key.GetWidth();
++  if (render_target) {
++    REXGPU_DEBUG(
++        "Created a {}x{} {}xMSAA {} render target with guest format {} at "
++        "EDRAM base {}",
++        width, height, static_cast<u32>(1) << static_cast<u32>(key.msaa_samples),
++        key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format),
++        static_cast<u32>(key.base_tiles));
++    if (height < logical_height) {
++      const u64 row_bytes = u64(width) * GetDrawResolutionScaleX() * GetDrawResolutionScaleY() * 4;
++      REXGPU_INFO("Compact RGBA8 render target at EDRAM base {}: {} of {} rows, {} raw bytes saved",
++                  static_cast<u32>(key.base_tiles), height, logical_height,
++                  (logical_height - height) * row_bytes);
++    }
+   } else {
+-    std::unique_ptr<RenderTarget> created = CreateRenderTarget(key);
+-    render_target = created.get();
+-    u32 width = key.GetWidth();
+-    u32 height = GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples);
+-    if (render_target) {
+-      REXGPU_DEBUG(
+-          "Created a {}x{} {}xMSAA {} render target with guest format {} at "
+-          "EDRAM base {}",
+-          width, height, static_cast<u32>(1) << static_cast<u32>(key.msaa_samples),
+-          key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format),
+-          static_cast<u32>(key.base_tiles));
+-    } else {
+-      REXGPU_ERROR(
+-          "Failed to create a {}x{} {}xMSAA {} render target with guest format "
+-          "{} at EDRAM base {}",
+-          width, height, static_cast<u32>(1) << static_cast<u32>(key.msaa_samples),
+-          key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format),
+-          static_cast<u32>(key.base_tiles));
+-    }
++    REXGPU_ERROR(
++        "Failed to create a {}x{} {}xMSAA {} render target with guest format "
++        "{} at EDRAM base {}",
++        width, height, static_cast<u32>(1) << static_cast<u32>(key.msaa_samples),
++        key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format),
++        static_cast<u32>(key.base_tiles));
++  }
++  if (render_target || !bounded) {
+     render_targets_.emplace(key, std::move(created));
+   }
+   return render_target;
+@@ -1124,6 +1206,16 @@
+   }
+   u32 dest_pitch_tiles = dest.GetPitchTiles();
+   bool dest_is_64bpp = dest.Is64bpp();
++#ifndef NDEBUG
++  if (transfers_append_out && CanBoundRenderTarget(dest)) {
++    const auto target = render_targets_.find(dest);
++    REX_ASSERT(target != render_targets_.end() && target->second);
++    REX_ASSERT(target->second->GetPhysicalHeight() >=
++               std::min(GetRenderTargetHeight(dest.pitch_tiles_at_32bpp, dest.msaa_samples),
++                        CompactAttachmentOwnerHeight(start_tiles_base_relative + length_tiles,
++                                                     dest_pitch_tiles)));
++  }
++#endif
+   bool host_depth_encoding_different = dest.is_depth && GetPath() == Path::kHostRenderTargets &&
+                                        IsHostDepthEncodingDifferent(dest.GetDepthFormat());
+   auto change_ownership_in_extent = [&](u32 extent_start, u32 extent_end) {
+diff --git a/tests/unit/gpu/xenos_base_test.cpp b/tests/unit/gpu/xenos_base_test.cpp
+--- a/tests/unit/gpu/xenos_base_test.cpp
++++ b/tests/unit/gpu/xenos_base_test.cpp
+@@ -28,6 +28,7 @@
+ #include "fake_driver_context.h"
+ #include "fake_title_context.h"
+ #include "gpu/xenos/null/null_xenos_graphics_driver.h"
++#include "gpu/xenos/pipeline/render_target/compact_height.h"
+ #include "gpu/xenos/shader_constant_write.h"
+ #include "gpu/xenos/shared_memory.h"
+ #include "test_memory.h"
+@@ -435,3 +436,26 @@
+   CHECK_FALSE(matched_wrong_address.load());
+   CHECK_FALSE(NotifyXenosEventWrite(cursor));
+ }
++
++REX_TEST_CASE("Compact attachment capacity follows draws and owned tile rows", "[gpu][xenos]") {
++  using rex::gpu::AttachmentDrawHeight;
++  using rex::gpu::CompactAttachmentHeight;
++  using rex::gpu::CompactAttachmentOwnerHeight;
++  constexpr rex::u32 logical_height = 2048;
++  constexpr rex::u32 pitch = 16;
++
++  // A 1280 x 544 resolve clear covers 34 rows of 16 tiles.
++  const auto clear_height = CompactAttachmentOwnerHeight(544, pitch);
++  REQUIRE(clear_height == 544);
++  const auto compact_height = CompactAttachmentHeight(logical_height, clear_height);
++  CHECK(compact_height == 640);
++  CHECK(CompactAttachmentHeight(logical_height, 640, compact_height) == 640);
++  CHECK(CompactAttachmentHeight(logical_height, 641, compact_height) == logical_height);
++  CHECK(CompactAttachmentHeight(logical_height, clear_height, logical_height) == logical_height);
++
++  // Nonzero scissor, full-height fallback, and a partial wrapped EDRAM row.
++  CHECK(AttachmentDrawHeight(128, 513, logical_height) == 641);
++  CHECK(AttachmentDrawHeight(0, 8192, logical_height) == logical_height);
++  CHECK(CompactAttachmentOwnerHeight(545, pitch) == 560);
++  CHECK(CompactAttachmentHeight(608, 600) == 608);
++}
+diff --git a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
+--- a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
++++ b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
+@@ -23,6 +23,7 @@
+ REX_VK_FUNCTION(vkCmdClearColorImage)
+ REX_VK_FUNCTION(vkCmdCopyBuffer)
+ REX_VK_FUNCTION(vkCmdCopyBufferToImage)
++REX_VK_FUNCTION(vkCmdCopyImage)
+ REX_VK_FUNCTION(vkCmdCopyImageToBuffer)
+ REX_VK_FUNCTION(vkCmdCopyQueryPoolResults)
+ REX_VK_FUNCTION(vkCmdDispatch)
+diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+@@ -157,6 +157,12 @@
+             reinterpret_cast<const VkBufferImageCopy*>(
+                 reinterpret_cast<const u8*>(stream) +
+                 rex::RoundUpPow2(sizeof(ArgsVkCopyBufferToImage), alignof(VkBufferImageCopy))));
++      } break;
++
++      case Command::kVkCopyImage: {
++        const auto& args = *reinterpret_cast<const ArgsVkCopyImage*>(stream);
++        dfn.vkCmdCopyImage(command_buffer, args.source, args.source_layout,
++                          args.destination, args.destination_layout, 1, &args.region);
+       } break;
+ 
+       case Command::kVkCopyQueryPoolResults: {
+diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.h b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.h
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+@@ -218,6 +218,13 @@
+         regions, sizeof(VkBufferImageCopy) * region_count);
+   }
+ 
++  void CmdVkCopyImage(VkImage source, VkImageLayout source_layout, VkImage destination,
++                      VkImageLayout destination_layout, const VkImageCopy& region) {
++    auto& args = *reinterpret_cast<ArgsVkCopyImage*>(
++        WriteCommand(Command::kVkCopyImage, sizeof(ArgsVkCopyImage)));
++    args = {source, destination, source_layout, destination_layout, region};
++  }
++
+   void CmdVkCopyQueryPoolResults(VkQueryPool query_pool, u32 first_query, u32 query_count,
+                                  VkBuffer dst_buffer, VkDeviceSize dst_offset, VkDeviceSize stride,
+                                  VkQueryResultFlags flags) {
+@@ -387,6 +394,7 @@
+     kVkClearColorImage,
+     kVkCopyBuffer,
+     kVkCopyBufferToImage,
++    kVkCopyImage,
+     kVkCopyQueryPoolResults,
+     kVkDispatch,
+     kVkDraw,
+@@ -502,6 +510,14 @@
+     static_assert(alignof(VkBufferImageCopy) <= alignof(uintmax_t));
+   };
+ 
++  struct ArgsVkCopyImage {
++    VkImage source;
++    VkImage destination;
++    VkImageLayout source_layout;
++    VkImageLayout destination_layout;
++    VkImageCopy region;
++  };
++
+   struct ArgsVkCopyQueryPoolResults {
+     VkQueryPool query_pool;
+     u32 first_query;
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -945,6 +945,30 @@
+   std::ranges::fill(last_update_framebuffer_attachments_, nullptr);
+   last_update_framebuffer_ = VK_NULL_HANDLE;
+ 
++  if (GetPath() == Path::kHostRenderTargets &&
++      command_processor_.GetXenosSettings().compact_rgba8_render_targets.Get()) {
++    const auto query_image_format = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties>(
++        ifn.vkGetInstanceProcAddr(vulkan_device->GetVulkanInstance()->GetInstance(),
++                                  "vkGetPhysicalDeviceImageFormatProperties"));
++    constexpr auto format = xenos::ColorRenderTargetFormat::k_8_8_8_8;
++    constexpr VkFormat vk_format = VK_FORMAT_R8G8B8A8_UNORM;
++    const VkImageCreateFlags flags =
++        GetColorOwnershipTransferVulkanFormat(format, xenos::MSAASamples::k1X) != vk_format
++            ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
++    constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT |
++        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++        VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++    VkImageFormatProperties properties;
++    compact_rgba8_supported_ = query_image_format && GetColorVulkanFormat(format) == vk_format &&
++        query_image_format(physical_device, vk_format, VK_IMAGE_TYPE_2D,
++                           VK_IMAGE_TILING_OPTIMAL, usage, flags, &properties) == VK_SUCCESS &&
++        (properties.sampleCounts & VK_SAMPLE_COUNT_1_BIT) &&
++        properties.maxExtent.width >= GetMaxRenderTargetWidth() &&
++        properties.maxExtent.height >= GetMaxRenderTargetHeight();
++    REXGPU_INFO("Vulkan compact RGBA8 render target image copy support: {}",
++                compact_rgba8_supported_);
++  }
++
+   InitializeCommon();
+   return true;
+ }
+@@ -953,6 +977,8 @@
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
++
++  ReclaimRetiredRenderTargets(UINT64_MAX);
+ 
+   // Must precede pool destruction, as ShutdownCommon runs too late from the destructor.
+   DestroyAllRenderTargets();
+@@ -1092,6 +1118,7 @@
+ }
+ 
+ void VulkanRenderTargetCache::CompletedSubmissionUpdated() {
++  ReclaimRetiredRenderTargets(command_processor_.GetCompletedSubmission());
+   if (transfer_vertex_buffer_pool_) {
+     transfer_vertex_buffer_pool_->Reclaim(command_processor_.GetCompletedSubmission());
+   }
+@@ -1834,7 +1861,7 @@
+ }
+ 
+ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::CreateRenderTarget(
+-    RenderTargetKey key) {
++    RenderTargetKey key, u32 physical_height) {
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+@@ -1845,8 +1872,7 @@
+   image_create_info.flags = 0;
+   image_create_info.imageType = VK_IMAGE_TYPE_2D;
+   image_create_info.extent.width = key.GetWidth() * GetDrawResolutionScaleX();
+-  image_create_info.extent.height =
+-      GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples) * GetDrawResolutionScaleY();
++  image_create_info.extent.height = physical_height * GetDrawResolutionScaleY();
+   image_create_info.extent.depth = 1;
+   image_create_info.mipLevels = 1;
+   image_create_info.arrayLayers = 1;
+@@ -1877,6 +1903,9 @@
+       image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+     }
+     image_create_info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++    if (CanBoundRenderTarget(key)) {
++      image_create_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++    }
+   }
+   if (image_create_info.format == VK_FORMAT_UNDEFINED) {
+     REXGPU_FAIL(nullptr, "VulkanRenderTargetCache: Unknown {} render target format {}",
+@@ -1887,7 +1916,10 @@
+   if (!gpu::vulkan::objects::CreateDedicatedAllocationImage(
+           vulkan_device, image_create_info, gpu::vulkan::objects::MemoryPurpose::kDeviceLocal,
+           image, memory)) {
+-    if (IsDrawResolutionScaled()) command_processor_.ReportResolutionAllocationFailure();
++    if (IsDrawResolutionScaled() &&
++        physical_height == GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples)) {
++      command_processor_.ReportResolutionAllocationFailure();
++    }
+     REXGPU_FAIL(nullptr,
+                 "VulkanRenderTarget: Failed to create a {}x{} {}xMSAA {} render target "
+                 "image",
+@@ -2046,9 +2078,85 @@
+   }
+   dfn.vkUpdateDescriptorSets(device, key.is_depth ? 2 : 1, descriptor_set_write, 0, nullptr);
+ 
++  if (CanBoundRenderTarget(key)) {
++    VkMemoryRequirements requirements;
++    dfn.vkGetImageMemoryRequirements(device, image, &requirements);
++    REXGPU_INFO("Vulkan RGBA8 render target allocation: EDRAM base {}, {}x{}, {} bytes",
++                u32(key.base_tiles), image_create_info.extent.width,
++                image_create_info.extent.height, requirements.size);
++  }
++
+   return std::make_unique<VulkanRenderTarget>(
+-      key, *this, image, memory, view_depth_color, view_depth_stencil, view_stencil, view_srgb,
+-      view_color_transfer_separate, descriptor_set_index_transfer_source);
++      key, physical_height, *this, image, memory, view_depth_color, view_depth_stencil,
++      view_stencil, view_srgb, view_color_transfer_separate, descriptor_set_index_transfer_source);
++}
++
++void VulkanRenderTargetCache::CopyRenderTargetPrefix(RenderTarget& source,
++                                                      RenderTarget& destination) {
++  auto& src = static_cast<VulkanRenderTarget&>(source);
++  auto& dst = static_cast<VulkanRenderTarget&>(destination);
++  REX_ASSERT(src.GetKey() == dst.GetKey());
++  REX_ASSERT(src.GetPhysicalHeight() < dst.GetPhysicalHeight());
++  REX_ASSERT(CanBoundRenderTarget(src.GetKey()));
++  if (src.GetCurrentLayout() == VK_IMAGE_LAYOUT_UNDEFINED) {
++    return;
++  }
++  constexpr auto stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
++  constexpr auto src_access = VK_ACCESS_TRANSFER_READ_BIT;
++  constexpr auto dst_access = VK_ACCESS_TRANSFER_WRITE_BIT;
++  constexpr auto src_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++  constexpr auto dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++  const auto range = gpu::vulkan::objects::BuildSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT);
++  command_processor_.PushImageMemoryBarrier(
++      src.GetImage(), range, src.GetCurrentStageMask(), stage, src.GetCurrentAccessMask(),
++      src_access, src.GetCurrentLayout(), src_layout);
++  command_processor_.PushImageMemoryBarrier(
++      dst.GetImage(), range, dst.GetCurrentStageMask(), stage, dst.GetCurrentAccessMask(),
++      dst_access, dst.GetCurrentLayout(), dst_layout);
++  src.SetUsage(stage, src_access, src_layout);
++  dst.SetUsage(stage, dst_access, dst_layout);
++  VkImageCopy region = {};
++  region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++  region.extent = {src.GetKey().GetWidth() * GetDrawResolutionScaleX(),
++                   src.GetPhysicalHeight() * GetDrawResolutionScaleY(), 1};
++  command_processor_.SubmitBarriers(true);
++  command_processor_.GetDeferredCommandBuffer().CmdVkCopyImage(
++      src.GetImage(), src_layout, dst.GetImage(), dst_layout, region);
++}
++
++void VulkanRenderTargetCache::RetireRenderTarget(std::unique_ptr<RenderTarget> target) {
++  REX_ASSERT(target);
++  const auto image = static_cast<VulkanRenderTarget&>(*target).GetImage();
++  command_processor_.EndRenderPass();
++  auto& retired = retired_render_targets_.emplace_back(
++      command_processor_.GetCurrentSubmission(), std::move(target), std::vector<VkFramebuffer>());
++  for (auto it = framebuffers_.begin(); it != framebuffers_.end();) {
++    const auto& framebuffer = it->second;
++    if (std::ranges::find(framebuffer.attachment_images, image) ==
++        framebuffer.attachment_images.end()) {
++      ++it;
++      continue;
++    }
++    if (last_update_framebuffer_ == &framebuffer) {
++      last_update_framebuffer_ = nullptr;
++      std::ranges::fill(last_update_framebuffer_attachments_, nullptr);
++    }
++    retired.framebuffers.push_back(framebuffer.framebuffer);
++    it = framebuffers_.erase(it);
++  }
++}
++
++void VulkanRenderTargetCache::ReclaimRetiredRenderTargets(u64 completed_submission) {
++  const auto* vulkan_device = command_processor_.GetVulkanDevice();
++  const auto& dfn = vulkan_device->GetFunctions();
++  const auto device = vulkan_device->GetDevice();
++  while (!retired_render_targets_.empty() &&
++         retired_render_targets_.front().last_submission <= completed_submission) {
++    for (const auto framebuffer : retired_render_targets_.front().framebuffers) {
++      dfn.vkDestroyFramebuffer(device, framebuffer, nullptr);
++    }
++    retired_render_targets_.pop_front();
++  }
+ }
+ 
+ bool VulkanRenderTargetCache::IsHostDepthEncodingDifferent(
+@@ -2207,6 +2315,7 @@
+   }
+ 
+   VkImageView attachments[1 + xenos::kMaxColorRenderTargets];
++  std::array<VkImage, 1 + xenos::kMaxColorRenderTargets> attachment_images{};
+   u32 attachment_count = 0;
+   u32 depth_and_color_rts_remaining = render_pass_key.depth_and_color_used;
+   u32 rt_index;
+@@ -2221,6 +2330,7 @@
+     } else {
+       attachment = vulkan_rt.GetViewDepthStencil();
+     }
++    attachment_images[attachment_count] = vulkan_rt.GetImage();
+     attachments[attachment_count++] = attachment;
+   }
+ 
+@@ -2236,6 +2346,12 @@
+     host_extent.width =
+         RenderTargetKey::GetWidth(pitch_tiles_at_32bpp, render_pass_key.msaa_samples);
+     host_extent.height = GetRenderTargetHeight(pitch_tiles_at_32bpp, render_pass_key.msaa_samples);
++    for (u32 i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
++      if (render_pass_key.depth_and_color_used & (1u << i)) {
++        host_extent.height =
++            std::min(host_extent.height, depth_and_color_render_targets[i]->GetPhysicalHeight());
++      }
++    }
+   } else {
+     REX_ASSERT(render_pass_key.depth_and_color_used == 0);
+     // Needed for occlusion queries.
+@@ -2265,11 +2381,11 @@
+       get_render_area_granularity(device, render_pass, &render_area_granularity);
+     }
+   }
+-  // unordered_map node addresses are stable, so returned pointers stay valid.
+-  return &framebuffers_
+-              .emplace(std::piecewise_construct, std::forward_as_tuple(key),
+-                       std::forward_as_tuple(framebuffer, host_extent, render_area_granularity))
+-              .first->second;
++  // unordered_map node addresses stay valid until the framebuffer is retired.
++  auto& result = framebuffers_.try_emplace(key, framebuffer, host_extent,
++                                           render_area_granularity).first->second;
++  result.attachment_images = attachment_images;
++  return &result;
+ }
+ 
+ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key) {
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+--- a/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -19,6 +19,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <cstring>
++#include <deque>
+ #include <functional>
+ #include <memory>
+ #include <type_traits>
+@@ -72,6 +73,7 @@
+     VkFramebuffer framebuffer = VK_NULL_HANDLE;
+     VkExtent2D host_extent{};
+     VkExtent2D render_area_granularity{1, 1};
++    std::array<VkImage, 1 + xenos::kMaxColorRenderTargets> attachment_images{};
+     Framebuffer() = default;
+     Framebuffer(VkFramebuffer framebuffer, const VkExtent2D& host_extent,
+                 VkExtent2D render_area_granularity = {1, 1})
+@@ -185,7 +187,12 @@
+   u32 GetMaxRenderTargetWidth() const override;
+   u32 GetMaxRenderTargetHeight() const override;
+ 
+-  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) override;
++  bool SupportsCompactRenderTargets() const override { return compact_rgba8_supported_; }
++  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key,
++                                                   u32 physical_height) override;
++  void CopyRenderTargetPrefix(RenderTarget& source, RenderTarget& destination) override;
++  void RetireRenderTarget(std::unique_ptr<RenderTarget> target) override;
++  void ReclaimRetiredRenderTargets(u64 completed_submission);
+ 
+   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
+ 
+@@ -294,12 +301,13 @@
+         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+ 
+     /** Takes ownership of the Vulkan objects passed to the constructor. */
+-    VulkanRenderTarget(RenderTargetKey key, VulkanRenderTargetCache& render_target_cache,
++    VulkanRenderTarget(RenderTargetKey key, u32 physical_height,
++                       VulkanRenderTargetCache& render_target_cache,
+                        VkImage image, VkDeviceMemory memory, VkImageView view_depth_color,
+                        VkImageView view_depth_stencil, VkImageView view_stencil,
+                        VkImageView view_srgb, VkImageView view_color_transfer_separate,
+                        size_t descriptor_set_index_transfer_source)
+-        : RenderTarget(key),
++        : RenderTarget(key, physical_height),
+           render_target_cache_(render_target_cache),
+           image_(image),
+           memory_(memory),
+@@ -808,6 +816,14 @@
+ 
+   std::unordered_map<FramebufferKey, Framebuffer, FramebufferKey::Hasher> framebuffers_;
+ 
++  struct RetiredRenderTarget {
++    u64 last_submission;
++    std::unique_ptr<RenderTarget> target;
++    std::vector<VkFramebuffer> framebuffers;
++  };
++  std::deque<RetiredRenderTarget> retired_render_targets_;
++  bool compact_rgba8_supported_ = false;
++
+   /**
+    * Set 0 is the EDRAM storage buffer, set 1 is the source depth sampled image (and unused
+    * stencil from the transfer descriptor set). HostDepthStoreConstants go via push constants.
+diff --git a/src/gpu/xenos/d3d12/render_target_cache.h b/src/gpu/xenos/d3d12/render_target_cache.h
+--- a/src/gpu/xenos/d3d12/render_target_cache.h
++++ b/src/gpu/xenos/d3d12/render_target_cache.h
+@@ -119,7 +119,11 @@
+   u32 GetMaxRenderTargetWidth() const override { return D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
+   u32 GetMaxRenderTargetHeight() const override { return D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
+ 
+-  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) override;
++  bool SupportsCompactRenderTargets() const override { return compact_render_targets_supported_; }
++  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key,
++                                                   u32 physical_height) override;
++  void CopyRenderTargetPrefix(RenderTarget& source, RenderTarget& destination) override;
++  void RetireRenderTarget(std::unique_ptr<RenderTarget> target) override;
+ 
+   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
+ 
+@@ -200,13 +204,13 @@
+      * @param key Selects the EDRAM base, pitch, MSAA sample count, depth or color and format.
+      * @param descriptor_load_separate Descriptor for bit exact loading, if the format differs.
+      */
+-    D3D12RenderTarget(RenderTargetKey key, ID3D12Resource* resource,
++    D3D12RenderTarget(RenderTargetKey key, u32 physical_height, ID3D12Resource* resource,
+                       gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_draw,
+                       gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_load_separate,
+                       gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_srv,
+                       gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_srv_stencil,
+                       D3D12_RESOURCE_STATES resource_state)
+-        : RenderTarget(key),
++        : RenderTarget(key, physical_height),
+           resource_(resource),
+           descriptor_draw_(std::move(descriptor_draw)),
+           descriptor_load_separate_(std::move(descriptor_load_separate)),
+@@ -624,10 +628,14 @@
+   bool depth_float24_convert_in_pixel_shader_ = false;
+ 
+   bool msaa_2x_supported_ = false;
++  bool compact_render_targets_supported_ = false;
+ 
+   std::shared_ptr<gpu::d3d12::D3D12CPUDescriptorPool> descriptor_pool_color_;
+   std::shared_ptr<gpu::d3d12::D3D12CPUDescriptorPool> descriptor_pool_depth_;
+   std::shared_ptr<gpu::d3d12::D3D12CPUDescriptorPool> descriptor_pool_srv_;
++
++  // Retain the resource and its descriptor allocations through deferred replay and execution.
++  std::deque<std::pair<u64, std::unique_ptr<RenderTarget>>> retired_render_targets_;
+   gpu::d3d12::D3D12CPUDescriptorPool::Descriptor null_rtv_descriptor_ss_;
+   gpu::d3d12::D3D12CPUDescriptorPool::Descriptor null_rtv_descriptor_ms_;
+ 
+diff --git a/src/gpu/xenos/d3d12/render_target_cache.cpp b/src/gpu/xenos/d3d12/render_target_cache.cpp
+--- a/src/gpu/xenos/d3d12/render_target_cache.cpp
++++ b/src/gpu/xenos/d3d12/render_target_cache.cpp
+@@ -169,6 +169,21 @@
+   }
+   if (path_ == Path::kPixelShaderInterlock && !provider.IsRasterizerOrderedViewSupported()) {
+     path_ = Path::kHostRenderTargets;
++  }
++
++  compact_render_targets_supported_ = false;
++  if (path_ == Path::kHostRenderTargets && GetXenosSettings().compact_rgba8_render_targets.Get()) {
++#if defined(D3D12_SDK_VERSION) && D3D12_SDK_VERSION >= 614
++    // Compact RGBA8 targets may be bound alongside full-size depth or color targets.
++    D3D12_FEATURE_DATA_D3D12_OPTIONS19 options{};
++    compact_render_targets_supported_ =
++        SUCCEEDED(
++            device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, &options, sizeof(options))) &&
++        options.MismatchingOutputDimensionsSupported;
++#endif
++    if (!compact_render_targets_supported_) {
++      REXGPU_INFO("D3D12 compact RGBA8 render targets unavailable on this device");
++    }
+   }
+ 
+   u32 edram_buffer_size =
+@@ -1004,6 +1019,7 @@
+   }
+   gpu::d3d12::objects::ReleaseAndNull(host_depth_store_root_signature_);
+ 
++  retired_render_targets_.clear();
+   null_rtv_descriptor_ms_.Free();
+   null_rtv_descriptor_ss_.Free();
+   descriptor_pool_srv_.reset();
+@@ -1024,8 +1040,13 @@
+ }
+ 
+ void D3D12RenderTargetCache::CompletedSubmissionUpdated() {
++  const u64 completed_submission = command_processor_.GetCompletedSubmission();
+   if (transfer_vertex_buffer_pool_) {
+-    transfer_vertex_buffer_pool_->Reclaim(command_processor_.GetCompletedSubmission());
++    transfer_vertex_buffer_pool_->Reclaim(completed_submission);
++  }
++  while (!retired_render_targets_.empty() &&
++         retired_render_targets_.front().first <= completed_submission) {
++    retired_render_targets_.pop_front();
+   }
+ }
+ 
+@@ -1511,15 +1532,14 @@
+ }
+ 
+ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateRenderTarget(
+-    RenderTargetKey key) {
++    RenderTargetKey key, u32 physical_height) {
+   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
+ 
+   D3D12_RESOURCE_DESC resource_desc;
+   resource_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+   resource_desc.Alignment = 0;
+   resource_desc.Width = u64{key.GetWidth()} * GetDrawResolutionScaleX();
+-  resource_desc.Height =
+-      GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples) * GetDrawResolutionScaleY();
++  resource_desc.Height = physical_height * GetDrawResolutionScaleY();
+   resource_desc.DepthOrArraySize = 1;
+   resource_desc.MipLevels = 1;
+   if (key.is_depth) {
+@@ -1664,9 +1684,71 @@
+   }
+   device->CreateShaderResourceView(resource.Get(), &srv_desc, descriptor_srv.GetHandle());
+ 
++  if (CanBoundRenderTarget(key) && rex::log::core.IsEnabled(rex::log::Level::kDebug)) {
++    const u32 full_height = GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples) *
++                            GetDrawResolutionScaleY();
++    const u64 allocation_bytes =
++        device->GetResourceAllocationInfo(0, 1, &resource_desc).SizeInBytes;
++    D3D12_RESOURCE_DESC full_resource_desc = resource_desc;
++    full_resource_desc.Height = full_height;
++    const u64 full_allocation_bytes =
++        full_height == resource_desc.Height
++            ? allocation_bytes
++            : device->GetResourceAllocationInfo(0, 1, &full_resource_desc).SizeInBytes;
++    REXLOG_DEBUG(
++        "rtalloc d3d12: edram_base={} pitch_tiles_at_32bpp={} host_extent={}x{} "
++        "allocation_bytes={} full_height={} full_allocation_bytes={}",
++        u32(key.base_tiles), u32(key.pitch_tiles_at_32bpp), resource_desc.Width,
++        resource_desc.Height, allocation_bytes, full_height, full_allocation_bytes);
++  }
++
+   return std::make_unique<D3D12RenderTarget>(
+-      key, resource.Get(), std::move(descriptor_draw), std::move(descriptor_load_separate),
+-      std::move(descriptor_srv), std::move(descriptor_srv_stencil), resource_state);
++      key, physical_height, resource.Get(), std::move(descriptor_draw),
++      std::move(descriptor_load_separate), std::move(descriptor_srv),
++      std::move(descriptor_srv_stencil), resource_state);
++}
++
++void D3D12RenderTargetCache::CopyRenderTargetPrefix(RenderTarget& source,
++                                                    RenderTarget& destination) {
++  const RenderTargetKey key = source.GetKey();
++  REX_ASSERT(key == destination.GetKey());
++  REX_ASSERT(!key.is_depth && key.msaa_samples == xenos::MSAASamples::k1X);
++  REX_ASSERT(key.GetColorFormat() == xenos::ColorRenderTargetFormat::k_8_8_8_8);
++  REX_ASSERT(source.GetPhysicalHeight() < destination.GetPhysicalHeight());
++
++  auto& source_target = static_cast<D3D12RenderTarget&>(source);
++  auto& destination_target = static_cast<D3D12RenderTarget&>(destination);
++  D3D12_TEXTURE_COPY_LOCATION source_location{};
++  source_location.pResource = source_target.GetResource();
++  source_location.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++  source_location.SubresourceIndex = 0;
++  D3D12_TEXTURE_COPY_LOCATION destination_location{};
++  destination_location.pResource = destination_target.GetResource();
++  destination_location.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++  destination_location.SubresourceIndex = 0;
++  const D3D12_BOX source_box{0,
++                             0,
++                             0,
++                             key.GetWidth() * GetDrawResolutionScaleX(),
++                             source.GetPhysicalHeight() * GetDrawResolutionScaleY(),
++                             1};
++
++  command_processor_.PushTransitionBarrier(
++      source_location.pResource, source_target.SetResourceState(D3D12_RESOURCE_STATE_COPY_SOURCE),
++      D3D12_RESOURCE_STATE_COPY_SOURCE);
++  command_processor_.PushTransitionBarrier(
++      destination_location.pResource,
++      destination_target.SetResourceState(D3D12_RESOURCE_STATE_COPY_DEST),
++      D3D12_RESOURCE_STATE_COPY_DEST);
++  command_processor_.SubmitBarriers();
++  command_processor_.GetDeferredCommandList().D3DCopyTextureRegion(&destination_location, 0, 0, 0,
++                                                                   &source_location, &source_box);
++}
++
++void D3D12RenderTargetCache::RetireRenderTarget(std::unique_ptr<RenderTarget> target) {
++  InvalidateCommandListRenderTargets();
++  retired_render_targets_.emplace_back(command_processor_.GetCurrentSubmission(),
++                                       std::move(target));
+ }
+ 
+ bool D3D12RenderTargetCache::IsHostDepthEncodingDifferent(
