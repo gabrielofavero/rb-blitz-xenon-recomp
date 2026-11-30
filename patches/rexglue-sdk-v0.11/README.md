@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-11-28. **75 SDK patches** apply to exact
+Status: registered production stack, 2026-11-29. **76 SDK patches** apply to exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, and new responsibilities **0089**, **0090**, **0091**, **0092**, **0093**, **0094**, **0095**, **0096**, **0097**, **0098**, **0099**, **0100**, **0101**, **0102** and **0103**. Sixty original IDs have candidate
+MoltenVK patch, and new responsibilities **0089**, **0090**, **0091**, **0092**, **0093**, **0094**, **0095**, **0096**, **0097**, **0098**, **0099**, **0100**, **0101**, **0102**, **0103** and **0104**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -45,6 +45,22 @@ MoltenVK), independent of host architecture. Windows AMD64 compilation and
 full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
+
+### Scaled resolve outer-edge half-pixel fill (2026-11-29)
+
+[0104-scaled-resolve-outer-edge-fill.patch](0104-scaled-resolve-outer-edge-fill.patch)
+controls which scaled resolve edges receive a copy of the neighboring pixel.
+The policy has separate X and Y masks and undoes the enabled window translation
+to recover the aligned guest resolve origin before the tile was rebased.
+Blitz enables it at the title layer to retain the outer fill while keeping the
+interior tile samples. SDK consumers retain the existing per-rectangle default.
+The master fill switch and explicit overrides remain effective. The nine scaled
+copy shaders per backend are regenerated from the exact matching Xenia source.
+Clear and unscaled shaders keep their existing bytecode. This patch is distinct
+from 0102's scaled resolve backing management and applies to D3D12, Vulkan and
+MoltenVK on supported host architectures. See the
+[investigation](../../docs/plans/finished/2026-10-29-ui-pixel-imperfections-investigation-plan.md)
+for the capture results and platform coverage.
 
 ### Watched Vulkan guest draws (2026-11-28)
 

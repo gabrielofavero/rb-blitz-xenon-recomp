@@ -233,6 +233,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::input::last_device::SetMouseAsTouch(title::mouse_as_touch.Get());
     REX_TRY_VOID(ApplyLegacyLoggingInputs());
     REX_TRY_VOID(ApplyLegacyGraphicsInputs());
+    // Blitz resolves adjacent tiles into the same frame. Fill only the outer edges.
+    REX_TRY_VOID(SetTitleDefault(
+        registry, "gpu.xenos.resolve_resolution_scale_fill_half_pixel_offset_at_origin_only",
+        "true"));
     auto& graphics = GetGraphics().GetSettings();
     const auto legacy_backend = InspectRuntimeSetting("gpu_backend");
     if (graphics.driver.GetLayer() < legacy_backend.staged_source ||

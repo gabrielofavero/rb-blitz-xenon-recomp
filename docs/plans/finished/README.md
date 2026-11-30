@@ -17,6 +17,7 @@ decisions behind code that is running today, and the per-prompt tables are how a
 
 | Plan | Delivered |
 | --- | --- |
+| [UI pixel investigation](2026-10-29-ui-pixel-imperfections-investigation-plan.md) | Delivered 2026-11-29. The scaled resolve retains outer edge fill and preserves the interior samples through menu text and stars. Windows D3D12 and Vulkan passed at both reported resolutions and the scale-1 control. |
 | [`2026-10-26-in-game-song-management-plan.md`](2026-10-26-in-game-song-management-plan.md) | Landscape My Songs and RhythmVerse management, hidden-song visibility, exact package deletion, DLC dates and failed-load recovery. Windows build and 37 focused tests passed. Live landscape acceptance remains pending. |
 | [Extra song formats](2026-10-26-extra-song-formats-plan.md) | Delivered 2026-11-29. Automatic discovery and playback for compatible PC folders, SNG and YARGSONG archives, extracted PS3 DLC, and custom and licensed PS3 PKGs. The final Windows retest passed. |
 | [Shader Run](2026-11-28-shader-run-plan.md) | Delivered 2026-11-28. Windows native UI and Point Doubler routes, isolated discovery, exact Vulkan ready-draw replay, and ten added FBO startup recipes. |

@@ -160,6 +160,7 @@ IPA build; the original bundled-assets route remains available.
 
 | Document | Status |
 | --- | --- |
+| [`plans/todo/2026-11-29-android-release-plan.md`](plans/todo/2026-11-29-android-release-plan.md) | Planning only. ARM64 Android runtime, first-launch asset import, device acceptance, and signed GitHub APK release. |
 | [`plans/finished/2026-11-28-shader-run-plan.md`](plans/finished/2026-11-28-shader-run-plan.md) | Windows shader discovery pilot, deterministic Point Doubler, and verified Vulkan startup replay. |
 | [`plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md`](plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md) | iOS Render Scale modes, Manual confirmation, frame capture and device rollout gates. |
 | [`plans/todo/2026-11-26-apple-performance-plan.md`](plans/todo/2026-11-26-apple-performance-plan.md) | Planning only: sustained 60 FPS at real 1080p on iOS/macOS; ranked optimization map, existing fixes, phased implementation and physical-device performance gates. |
@@ -172,7 +173,7 @@ IPA build; the original bundled-assets route remains available.
 | [`plans/todo/2026-10-31-content-and-music-closeout-plan.md`](plans/todo/2026-10-31-content-and-music-closeout-plan.md) | Planning only: DLC list, same-session store refresh, Search header and menu-music routes. |
 | [`plans/todo/2026-10-31-runtime-ui-acceptance-plan.md`](plans/todo/2026-10-31-runtime-ui-acceptance-plan.md) | Planning only: HUD, settings restart/recovery, Load Guard and live input acceptance. |
 | [`plans/finished/2026-10-26-extra-song-formats-plan.md`](plans/finished/2026-10-26-extra-song-formats-plan.md) | Delivered 2026-11-29. Automatic discovery and playback for compatible PC folders and archives, extracted PS3 DLC, and custom and licensed PS3 PKGs. The plan records the Windows retest and remaining coverage. |
-| [`plans/todo/2026-10-29-ui-pixel-imperfections-investigation-plan.md`](plans/todo/2026-10-29-ui-pixel-imperfections-investigation-plan.md) | Planning only: locate the cause of reported menu text and star-edge pixel imperfections with original-resolution, cross-stage and cross-renderer comparisons before any fix. |
+| [`plans/finished/2026-10-29-ui-pixel-imperfections-investigation-plan.md`](plans/finished/2026-10-29-ui-pixel-imperfections-investigation-plan.md) | Delivered 2026-11-29. Scaled resolve fill preserves the interior tile samples in menu text and stars. Windows D3D12 and Vulkan capture matrices passed. |
 | [`plans/finished/2026-11-02-icon-rendering-quality-investigation-plan.md`](plans/finished/2026-11-02-icon-rendering-quality-investigation-plan.md) | Finished investigation: refined BC3, premultiplied mips, a shared private 1024 atlas and modest guest icon sizing improve captured keycaps while preserving the current style. The owner's full visual target remains unmet; the plan records the technical ceiling and rejected variants. |
 | [`plans/finished/2026-09-27-launcher-plan.md`](plans/finished/2026-09-27-launcher-plan.md) | Controller Settings' own plan; 27 prompts built, with the residual hand-check list. |
 | [`plans/finished/2026-10-03-customization-plan.md`](plans/finished/2026-10-03-customization-plan.md) | The guest-side enhancement research plan that produced `engine/` and the toggle registry. |

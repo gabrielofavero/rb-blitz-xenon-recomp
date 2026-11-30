@@ -9,6 +9,7 @@
 #include <rex/logging/logger.h>
 #include <rex/path_settings.h>
 #include <rex/ui/ui_system.h>
+#include <gpu/xenos/draw_state.h>
 #include <gpu/xenos/xenos_settings.h>
 #include <gpu/xenos/host/d3d12/d3d12_settings.h>
 #include <gpu/xenos/host/vulkan/vulkan_settings.h>
@@ -108,6 +109,21 @@ class RegistryApp final : public rex::app::App {
 };
 
 int main(int argc, char** argv) {
+  BeginCase("Scaled resolve fill preserves outer edges of adjacent tiles independently");
+  rex::gpu::draw_state::ResolveEDRAMLayout fill;
+  fill.SetHalfPixelFill(true, false, 640, 360);
+  CHECK_TRUE(fill.packed == 0x20000000u);
+  fill.SetHalfPixelFill(true, true, 0, 0);
+  CHECK_TRUE(fill.packed == 0x20000000u);
+  fill.SetHalfPixelFill(true, true, 640, 0);
+  CHECK_TRUE(fill.packed == 0x60000000u);
+  fill.SetHalfPixelFill(true, true, 0, 360);
+  CHECK_TRUE(fill.packed == 0xA0000000u);
+  fill.SetHalfPixelFill(true, true, 640, 360);
+  CHECK_TRUE(fill.packed == 0xE0000000u);
+  fill.SetHalfPixelFill(false, true, 640, 360);
+  CHECK_TRUE(fill.packed == 0);
+
   BeginCase("Consumed process handoff options leave user CLI semantics intact");
   const std::vector<std::string> transport{
       "first positional", "--ui.title", "A title with \"quotes\" and spaces",

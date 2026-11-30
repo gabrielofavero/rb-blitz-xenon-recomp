@@ -13,7 +13,7 @@ section are grouped in the [engine compatibility](../plans/todo/2026-10-31-engin
 and [runtime UI](../plans/todo/2026-10-31-runtime-ui-acceptance-plan.md)
 plans. The existing [button-layout](../plans/finished/2026-10-19-button-layout-hotswap-plan.md),
 [framerate](../plans/todo/2026-10-25-framerate-expansion-plan.md) and
-[pixel investigation](../plans/todo/2026-10-29-ui-pixel-imperfections-investigation-plan.md)
+[pixel investigation](../plans/finished/2026-10-29-ui-pixel-imperfections-investigation-plan.md)
 plans retain their subjects. Rows below that say **fixed**, **closed** or
 **superseded** are historical measurements, not open tasks; retained limits are
 identified in their text. The Button Layout route audit was updated with a

@@ -14,13 +14,23 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **75 registered production SDK patches** for exact release commit
+contains the **76 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the retained nested MoltenVK patch and new 0089/0090/0091/0092/0093/0094/0095/0096/0097/0098/0099/0100/0101/0102/0103**:
+SDK patch IDs, the retained nested MoltenVK patch and new 0089/0090/0091/0092/0093/0094/0095/0096/0097/0098/0099/0100/0101/0102/0103/0104**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+The [0104 outer-edge fill patch](rexglue-sdk-v0.11/0104-scaled-resolve-outer-edge-fill.patch)
+adds independent left and top half-pixel fill control to scaled Xenos resolves.
+It owns shader sampling at resolve boundaries. The 0102 backing-allocation
+policy and the existing master fill setting remain separate. The new SDK
+policy is opt-in. Blitz enables it as a title default while preserving explicit
+settings. The shared constants and scaled copy shaders serve D3D12, Vulkan and
+MoltenVK independently of host architecture. See the
+[UI pixel investigation](../docs/plans/finished/2026-10-29-ui-pixel-imperfections-investigation-plan.md)
+for build, replay and runtime coverage.
 
 The production 0036 keyboard theme patch owns portrait prompt sizing and
 shortcut hint visibility. Portrait dialogs use nearly the full window width
