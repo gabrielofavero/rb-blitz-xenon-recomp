@@ -71,7 +71,9 @@ def command_line(args, run):
         "log_level": "info",
         "log_file": run / "game.log",
         "log_flush_interval": 1,
-        "log_max_file_size_mb": 100,
+        # Native timing emits multiple receipts per submission. Keep startup and
+        # the song-clock window in the same log for the route and report readers.
+        "log_max_file_size_mb": 512 if args.gpu_timing else 100,
     }
     if variant:
         options["ultimate_payload_root"] = args.game / "ultimate"
@@ -87,6 +89,8 @@ def command_line(args, run):
         options["gpu.xenos.compact_rgba8_render_targets"] = "true"
     if args.bounded_transfer_render_area:
         options["gpu.vulkan.bounded_transfer_render_area"] = "true"
+    if args.shared_memory_snapshot_mb is not None:
+        options["gpu.vulkan.shared_memory_snapshot_cache_mb"] = args.shared_memory_snapshot_mb
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
         options["blitz.performance.pace_gpu_ring_wait"] = "true"
     if args.event_gpu_ring_wait:
@@ -260,6 +264,8 @@ def run_game(args):
         fixture["compact_rgba8_render_targets_requested"] = True
     if args.bounded_transfer_render_area:
         fixture["bounded_transfer_render_area_requested"] = True
+    if args.shared_memory_snapshot_mb is not None:
+        fixture["shared_memory_snapshot_mb"] = args.shared_memory_snapshot_mb
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
         fixture["gpu_ring_wait_pacing_requested"] = True
     if args.event_gpu_ring_wait:
@@ -587,6 +593,8 @@ def main(argv=None):
                         help="allocate eligible RGBA8 render targets at their initial row capacity")
     parser.add_argument("--bounded-transfer-render-area", action="store_true",
                         help="bound Vulkan FBO transfer and clear passes to the edited region")
+    parser.add_argument("--shared-memory-snapshot-mb", type=int, metavar="MIB",
+                        help="set the Vulkan exact upload snapshot budget from 0 to 128 MiB")
     parser.add_argument("--pace-gpu-ring-wait", action="store_true",
                         help="enable pacing for the verified guest GPU ring wait")
     parser.add_argument("--event-gpu-ring-wait", action="store_true",
@@ -639,6 +647,9 @@ def main(argv=None):
         parser.error("--compact-rgba8-render-targets requires D3D12 RTV or Vulkan FBO")
     if args.bounded_transfer_render_area and args.renderer != "vulkan/fbo":
         parser.error("--bounded-transfer-render-area requires Vulkan FBO")
+    if args.shared_memory_snapshot_mb is not None and (
+            not 0 <= args.shared_memory_snapshot_mb <= 128 or not args.renderer.startswith("vulkan/")):
+        parser.error("--shared-memory-snapshot-mb requires Vulkan and a budget from 0 to 128")
     if (len(args.watch_key) > 128 or any(not re.fullmatch(r"[0-9a-fA-F]{16}", key) for key in args.watch_key)
             or (args.watch_key and not args.renderer.startswith("vulkan/"))):
         parser.error("--watch-key accepts up to 128 Vulkan portable hashes of 16 hexadecimal digits each")

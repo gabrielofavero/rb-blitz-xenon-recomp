@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0116**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0118**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -54,10 +54,12 @@ No removed SDK API shim or second runtime is introduced.
   mixed owners, depth, array destinations, other formats and sample
   averaging. D3D12 RTV and Vulkan FBO, including MoltenVK, share eligibility,
   coordinate rules and the existing 0104 half-pixel edge policy.
-- [0107](0107-batched-vertex-residency.patch) batches vertex-fetch range
-  requests on D3D12 and Vulkan. The shared mirror merges whole-page spans and
-  keeps single-range requests allocation-free. Existing write notification
-  and Vulkan upload snapshot and hoisting policies still apply.
+- [0107](0107-batched-vertex-residency.patch) batches changed vertex fetches
+  and guest DMA index residency for ready draws on D3D12 and Vulkan. The
+  shared mirror merges whole-page spans and keeps single-range requests
+  allocation-free. MoltenVK hoisting records the exact range read by native
+  index fetch or the vertex shader. Existing write notifications and Vulkan
+  upload snapshots still apply.
 - [0108](0108-host-vector-fma.patch) uses native fused add and negated subtract
   for eligible Clang x64 and NEON ARM64 builds. Host capability checks and
   per-lane fallbacks preserve guest rounding, special values and NJ behavior.
@@ -99,6 +101,12 @@ No removed SDK API shim or second runtime is introduced.
   Shared opt-in Xenos diagnostics count frame work and capture decoder input
   and the initial register file. This patch owns execution measurement.
   Compilation and pipeline preparation diagnostics stay in 0020 and 0021.
+- [0117](0117-shared-viewport-state-cache.patch) shares the last host viewport
+  calculation across D3D12 and Vulkan using a complete value key. It also
+  removes the repeated rasterization predicate in draw preparation.
+- [0118](0118-xenos-idle-worker-waits.patch) parks the shared empty-ring
+  worker on its existing event when shader preparation is inactive.
+  It retains the preparation polling interval and incomplete-packet retry.
 
 The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 records measured validation and outstanding hardware coverage.

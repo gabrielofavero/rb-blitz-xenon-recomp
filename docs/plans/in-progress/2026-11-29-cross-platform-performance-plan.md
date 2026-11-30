@@ -1,8 +1,9 @@
 # Core game performance implementation plan
 
 Status on 2026-11-30. M1 meets the local baseline gate. M2 has native
-resolve and attachment prototypes, attributed Windows gameplay captures,
-and a starting set for native-scene replay. Source baseline is title
+resolve and attachment prototypes and attributed Windows gameplay captures.
+M3 has local CPU and submission candidates and matched Windows evidence.
+Source baseline is title
 revision `950444a5` and
 [the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
 
@@ -936,3 +937,101 @@ opt-in. Follow the sample-count transitions at EDRAM tiles 1232 and 1640
 to find ownership work that can be avoided. R11 needs resource snapshots
 for the identified draws before native replay timing and parity. Repeated
 end-to-end gains and broader platform coverage remain promotion gates.
+
+### 2026-11-30 · M3 draw preparation and command worker
+
+- R5 extends SDK patch 0107. A ready draw submits the exact validated
+  DMA index span and dirty vertex-fetch ranges in one residency request.
+  Vulkan records that same index span before deferred upload hoisting
+  for native and shader-read DMA modes. Converted and auto index paths
+  retain their existing buffers. The Windows fixture was built from the
+  production primitive and shared-memory code. It passed 16- and 32-bit
+  index ranges, built-in DMA expansion, end-of-buffer alignment, indexed
+  and converted fallback cases, overlap and retry. In its overlapping
+  draw, one batch replaced two cold upload calls with three pages staged
+  either way. The warm draw took one validity lock in place of two.
+- R6 adds SDK patch 0117. Both backends reuse the derived viewport while
+  its full key matches, including depth format, half-pixel mode, host
+  scale and limits. Both also skip the duplicate rasterization predicate
+  on the branch that already passed that check. Archived predicate-passing
+  color/depth draw packets repeated the selected viewport registers in
+  about 90% of cases. Including shader and color/mode state yields about
+  62%. Those packet counts estimate reuse opportunities. The rebuilt
+  D3D12 DLL passed 62 cached-versus-canonical field and invalidation
+  checks. Nine alternating pairs with two million evaluations each
+  reduced median cycles per viewport by 25.38% at 90% synthetic reuse
+  and 7.52% at 66⅔% reuse.
+- R7 adds SDK patch 0118. An empty command ring parks on its existing
+  event. Active preparation retains the 5 ms poll to service backend
+  completions, and the incomplete-packet path retains its 1 ms retry.
+  The validated worker callback publishes active preparation before
+  calling the backend, serializing it with completion of the previous
+  generation. The null driver fixture disabled vblank, observed the
+  idle wait, executed actual MMIO ring publication and writeback, and
+  shut down cleanly. The frame and preparation fixtures passed 24
+  assertions. Presentation and vblank cadence remain separate
+  from this worker. Distinct display frames and drawable acquisition
+  still need direct measurements before a presentation trial.
+- R8 retains the existing trained guest PGO profile in both builds.
+  The quieter Vulkan M2 control attributed 2.31 CPU seconds to guest
+  workers, 2.13 to the command processor, 0.97 to the guest main thread,
+  and 0.06 to observed audio threads over song seconds 25–45. The ring
+  watchdog dominates the archived training block counts across boot
+  and gameplay. The prior matched timer route increased CPU work, so
+  timer and shader-event guest ring pacing remain opt-in. Preserve
+  the audio clock and decoder path while collecting finer guest PC
+  attribution.
+
+Evidence is under `out/performance/m3-cpu/`. The three SDK changes
+are shared across D3D12 and Vulkan draw paths and the Xenos worker.
+Windows AMD64 is the native validation platform. Linux, macOS and
+iOS Vulkan, and Xbox D3D12 remain unverified.
+
+- The Windows AMD64 Release build passed 16 focused CTest registrations.
+  The 90-patch stack replayed from the SDK pin and matched all 17 source
+  and test files affected by the three patches and their owning contexts.
+  The archived VMX fused-arithmetic fixture also passed its special-value
+  and result comparisons. See `sdk-replay-final.log`, `ctest.log` and
+  `r8-fma-fixture.log` under the M3 evidence directory.
+- The six matched *One Week* captures used Windows AMD64, the Ultimate
+  venue route without a power-up, 1280×720 at 1×, and song seconds 25–45
+  at the 30 Hz cap. Both builds used the same guest PGO profile and
+  cold application shader caches. Driver cache state was uncontrolled.
+  The control used the same development directory and was replaced with
+  the candidate after each run. All six completed the route with clean
+  shutdowns and complete native timing.
+
+  | Pair | Complete GPU frames | Process CPU ms/draw | Command worker CPU seconds | GPU ms/frame p50 | Non-game system CPU |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Vulkan FBO, control first | 596 → 596 | 9.67 → 9.88 | 1.63 → 1.96 | 17.80 → 17.29 | 5.67% → 6.84% |
+  | D3D12 RTV, control first | 598 → 593 | 6.67 → 7.33 | 1.35 → 1.47 | 14.48 → 13.85 | 2.70% → 6.48% |
+  | Vulkan FBO, candidate first | 589 → 593 | 13.66 → 7.79 | 2.34 → 1.47 | 17.64 → 16.47 | 17.97% → 8.25% |
+
+  The table reads control to candidate for every pair. Recorded cadence
+  ranged from 29.42 to 29.91 draws/s. The Vulkan CPU direction reversed
+  with the run order and system load. Retain prototype status for the
+  measured CPU bundle. Promotion requires quieter repeats and isolated
+  attribution for each candidate. Receipts are under
+  `out/shader-run/runs/m3-*`, with a summary in
+  `out/performance/m3-cpu/matched-results.json`.
+- Two setup attempts are outside the pairs. The first timed out at
+  loadout when whole-frame OCR missed the song title in a wide capture.
+  The route now retries the right-hand song card at higher scale.
+  The relocated executable then completed the route but selected the
+  distributed-build discovery journal. The matched run staged both
+  builds in the configured development directory and used a log budget
+  large enough to retain startup and song-window receipts.
+- The separate 64 MiB Vulkan upload snapshot trial used the candidate
+  build and changed only the snapshot budget. Between two status samples
+  inside the song window, it reused 800,744 pages and staged 21,395.
+  It linked all 595 GPU frames to their PM4 receipts with zero drops.
+  Against the recent 0 MiB candidate run, median GPU time fell from
+  16.47 to 8.10 ms/frame and p95 from 18.03 to 8.80 ms. Issued draws
+  averaged 751 → 814 per frame and guest cadence was 29.64 → 29.75/s.
+  Process CPU rose from 7.79 to 9.05 ms/draw, peak private bytes rose
+  49.27 MiB, and peak working set rose 60.34 MiB. Non-game system CPU
+  was 8.25% → 7.78%. This single sequential comparison keeps the cache
+  opt-in and puts it first for repeated GPU qualification. The six paired
+  draw-preparation runs used 0 MiB. All seven completed at the same
+  internal geometry and restored the rebuilt staged runtime. Logs are
+  in `out/shader-run/runs/m3-vulkan-720-snapshot64/`.

@@ -1,0 +1,338 @@
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -2538,8 +2538,8 @@
+     }
+   }
+   bool memexport_used_pixel = pixel_shader && (pixel_shader->GetMemExportEMWritten() != 0);
+-  if (is_rasterization_done &&
+-      !draw_state::IsRasterizationDone(regs, primitive_polygonal, memexport_used_pixel)) {
++  if (is_rasterization_done && !memexport_used_pixel &&
++      draw_state::IsDepthTestNeverPassing(regs)) {
+     is_rasterization_done = false;
+     pixel_shader = nullptr;
+     memexport_used_pixel = false;
+@@ -2640,32 +2640,10 @@
+       host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader();
+   bool ps_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
+ 
+-  ViewportCacheKey viewport_key;
+-  viewport_key.pa_cl_clip_cntl = regs[std::to_underlying(xenos::Register::PA_CL_CLIP_CNTL)];
+-  viewport_key.pa_cl_vte_cntl = regs[std::to_underlying(xenos::Register::PA_CL_VTE_CNTL)];
+-  viewport_key.pa_su_sc_mode_cntl = regs[std::to_underlying(xenos::Register::PA_SU_SC_MODE_CNTL)];
+-  viewport_key.pa_su_vtx_cntl = regs[std::to_underlying(xenos::Register::PA_SU_VTX_CNTL)];
+-  viewport_key.pa_sc_window_offset = regs[std::to_underlying(xenos::Register::PA_SC_WINDOW_OFFSET)];
+-  viewport_key.normalized_depth_control = normalized_depth_control.value;
+-  std::memcpy(viewport_key.vport_regs,
+-              &regs[std::to_underlying(xenos::Register::PA_CL_VPORT_XSCALE)],
+-              sizeof(viewport_key.vport_regs));
+-  viewport_key.flags = (static_cast<u32>(convert_z_to_float24) << 0) |
+-                       (static_cast<u32>(host_render_targets_used) << 1) |
+-                       (static_cast<u32>(ps_writes_depth) << 2);
+-
+-  draw_state::HostViewport viewport_info;
+-  if (viewport_cache_valid_ && viewport_key == previous_viewport_key_) {
+-    viewport_info = previous_host_viewport_;
+-  } else {
+-    draw_state::GetHostViewport(
+-        GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, true,
+-        D3D12_VIEWPORT_BOUNDS_MAX, D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
+-        convert_z_to_float24, host_render_targets_used, ps_writes_depth, viewport_info);
+-    previous_viewport_key_ = viewport_key;
+-    previous_host_viewport_ = viewport_info;
+-    viewport_cache_valid_ = true;
+-  }
++  const draw_state::HostViewport& viewport_info = viewport_cache_.Get(
++      GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, true,
++      D3D12_VIEWPORT_BOUNDS_MAX, D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
++      convert_z_to_float24, host_render_targets_used, ps_writes_depth);
+ 
+   draw_state::Scissor scissor;
+   draw_state::GetScissor(regs, scissor);
+@@ -3521,7 +3499,7 @@
+     ff_scissor_update_needed_ = true;
+     ff_blend_factor_update_needed_ = true;
+     ff_stencil_ref_update_needed_ = true;
+-    viewport_cache_valid_ = false;
++    viewport_cache_.Reset();
+     current_guest_pipeline_ = nullptr;
+     current_external_pipeline_ = nullptr;
+     current_graphics_root_signature_ = nullptr;
+diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/command_processor.h
+--- a/src/gpu/xenos/d3d12/command_processor.h
++++ b/src/gpu/xenos/d3d12/command_processor.h
+@@ -487,23 +487,7 @@
+ 
+   bool debug_markers_enabled_ = false;
+ 
+-  /** Skips GetHostViewport when the affecting registers are unchanged. */
+-  struct ViewportCacheKey {
+-    u32 pa_cl_clip_cntl;
+-    u32 pa_cl_vte_cntl;
+-    u32 pa_su_sc_mode_cntl;
+-    u32 pa_su_vtx_cntl;
+-    u32 pa_sc_window_offset;
+-    u32 normalized_depth_control;
+-    /** Register order is XSCALE, XOFFSET, YSCALE, YOFFSET, ZSCALE, ZOFFSET. */
+-    u32 vport_regs[6];
+-    /** Packed convert_z_to_float24, full_float24 and ps_writes_depth. */
+-    u32 flags;
+-    bool operator==(const ViewportCacheKey&) const = default;
+-  };
+-  ViewportCacheKey previous_viewport_key_{};
+-  draw_state::HostViewport previous_host_viewport_{};
+-  bool viewport_cache_valid_ = false;
++  draw_state::HostViewportCache viewport_cache_;
+ 
+   /** Bindless is much faster than bindful, where CopyDescriptorsSimple dominates UpdateBindings. */
+   bool bindless_resources_used_ = false;
+diff --git a/src/gpu/xenos/draw_state.cpp b/src/gpu/xenos/draw_state.cpp
+--- a/src/gpu/xenos/draw_state.cpp
++++ b/src/gpu/xenos/draw_state.cpp
+@@ -138,12 +138,14 @@
+   return false;
+ }
+ 
+-void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& regs,
+-                     u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
+-                     bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
+-                     xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+-                     bool convert_z_to_float24, bool full_float24_in_0_to_1,
+-                     bool pixel_shader_writes_depth, HostViewport& viewport_info_out) {
++static void CalculateHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs,
++                                  u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
++                                  bool origin_bottom_left, u32 x_max, u32 y_max,
++                                  bool allow_reverse_z,
++                                  xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
++                                  bool convert_z_to_float24, bool full_float24_in_0_to_1,
++                                  bool pixel_shader_writes_depth,
++                                  HostViewport& viewport_info_out) {
+   REX_ASSERT(draw_resolution_scale_x != 0);
+   REX_ASSERT(draw_resolution_scale_y != 0);
+ 
+@@ -173,8 +175,7 @@
+     offset_add_xy[0] += static_cast<f32>(pa_sc_window_offset.window_x_offset);
+     offset_add_xy[1] += static_cast<f32>(pa_sc_window_offset.window_y_offset);
+   }
+-  if (settings.half_pixel_offset.Get() &&
+-      pa_su_vtx_cntl.pix_center == xenos::PixelCenter::kD3DZero) {
++  if (half_pixel_offset && pa_su_vtx_cntl.pix_center == xenos::PixelCenter::kD3DZero) {
+     offset_add_xy[0] += 0.5f;
+     offset_add_xy[1] += 0.5f;
+   }
+@@ -284,6 +285,53 @@
+     viewport_info_out.ndc_scale[i] = ndc_scale[i];
+     viewport_info_out.ndc_offset[i] = ndc_offset[i];
+   }
++}
++
++void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& regs,
++                     u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
++                     bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
++                     xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
++                     bool convert_z_to_float24, bool full_float24_in_0_to_1,
++                     bool pixel_shader_writes_depth, HostViewport& viewport_info_out) {
++  CalculateHostViewport(settings.half_pixel_offset.Get(), regs, draw_resolution_scale_x,
++                        draw_resolution_scale_y, origin_bottom_left, x_max, y_max, allow_reverse_z,
++                        normalized_depth_control, convert_z_to_float24, full_float24_in_0_to_1,
++                        pixel_shader_writes_depth, viewport_info_out);
++}
++
++const HostViewport& HostViewportCache::Get(
++    const XenosSettings& settings, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
++    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
++    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
++    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth) {
++  const bool half_pixel_offset = settings.half_pixel_offset.Get();
++  using xenos::Register;
++  const Key key{
++      {regs[Register::PA_CL_CLIP_CNTL], regs[Register::PA_CL_VTE_CNTL],
++       regs[Register::PA_SU_SC_MODE_CNTL], regs[Register::PA_SU_VTX_CNTL],
++       regs[Register::PA_SC_WINDOW_OFFSET], regs[Register::PA_CL_VPORT_XSCALE],
++       regs[Register::PA_CL_VPORT_XOFFSET], regs[Register::PA_CL_VPORT_YSCALE],
++       regs[Register::PA_CL_VPORT_YOFFSET], regs[Register::PA_CL_VPORT_ZSCALE],
++       regs[Register::PA_CL_VPORT_ZOFFSET], u32(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format)},
++      draw_resolution_scale_x,
++      draw_resolution_scale_y,
++      x_max,
++      y_max,
++      (u32(half_pixel_offset) << 0) | (u32(origin_bottom_left) << 1) |
++          (u32(allow_reverse_z) << 2) | (u32(normalized_depth_control.z_enable) << 3) |
++          (u32(convert_z_to_float24) << 4) | (u32(full_float24_in_0_to_1) << 5) |
++          (u32(pixel_shader_writes_depth) << 6),
++  };
++
++  if (!valid_ || !(key == key_)) {
++    CalculateHostViewport(half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y,
++                          origin_bottom_left, x_max, y_max, allow_reverse_z,
++                          normalized_depth_control, convert_z_to_float24, full_float24_in_0_to_1,
++                          pixel_shader_writes_depth, viewport_);
++    key_ = key;
++    valid_ = true;
++  }
++  return viewport_;
+ }
+ 
+ VisibleRegion ReadVisibleRegion(const XenosSettings& settings) {
+diff --git a/src/gpu/xenos/draw_state.h b/src/gpu/xenos/draw_state.h
+--- a/src/gpu/xenos/draw_state.h
++++ b/src/gpu/xenos/draw_state.h
+@@ -12,6 +12,7 @@
+ #pragma once
+ 
+ #include <algorithm>
++#include <array>
+ #include <bit>
+ #include <cmath>
+ #include <cstdint>
+@@ -212,6 +213,34 @@
+                                        bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                        bool pixel_shader_writes_depth,
+                                        HostViewport& viewport_info_out);
++
++// Caches only the calculated value. Host viewport and scissor bindings have their own lifetimes.
++class REX_GPU_XENOS_API HostViewportCache {
++ public:
++  const HostViewport& Get(const XenosSettings& settings, const xenos::RegisterFile& regs,
++                          u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
++                          bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
++                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
++                          bool convert_z_to_float24, bool full_float24_in_0_to_1,
++                          bool pixel_shader_writes_depth);
++
++  void Reset() { valid_ = false; }
++
++ private:
++  struct Key {
++    std::array<u32, 12> registers;
++    u32 scale_x;
++    u32 scale_y;
++    u32 x_max;
++    u32 y_max;
++    u32 flags;
++    bool operator==(const Key&) const = default;
++  };
++
++  Key key_{};
++  HostViewport viewport_{};
++  bool valid_ = false;
++};
+ 
+ struct REX_GPU_XENOS_API Scissor {
+   /** Offset from the render target origin in pixels. */
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4005,8 +4005,8 @@
+     }
+   }
+   bool memexport_used_pixel = pixel_shader && (pixel_shader->GetMemExportEMWritten() != 0);
+-  if (is_rasterization_done &&
+-      !draw_state::IsRasterizationDone(regs, primitive_polygonal, memexport_used_pixel)) {
++  if (is_rasterization_done && !memexport_used_pixel &&
++      draw_state::IsDepthTestNeverPassing(regs)) {
+     is_rasterization_done = false;
+     pixel_shader = nullptr;
+     memexport_used_pixel = false;
+@@ -4212,14 +4212,13 @@
+   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
+   u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
+ 
+-  draw_state::HostViewport viewport_info;
+   // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.
+-  draw_state::GetHostViewport(
++  const draw_state::HostViewport& viewport_info = viewport_cache_.Get(
+       GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, false,
+       device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1], true,
+       normalized_depth_control,
+       host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
+-      host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(), viewport_info);
++      host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten());
+ 
+   UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
+       memexport_writes_possible || active_occlusion_query_.valid || (normalized_color_mask & 0xFFF0));
+@@ -5378,6 +5377,7 @@
+     texture_descriptor_cache_.Clear();
+ 
+     dynamic_viewport_update_needed_ = true;
++    viewport_cache_.Reset();
+     dynamic_scissor_update_needed_ = true;
+     dynamic_depth_bias_update_needed_ = true;
+     dynamic_blend_constants_update_needed_ = true;
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -51,6 +51,7 @@
+ class VulkanCommandProcessor : public CommandProcessor {
+  private:
+   draw_state::VisibleRegion visible_region_;
++  draw_state::HostViewportCache viewport_cache_;
+ 
+  public:
+   enum class SingleTransientDescriptorLayout : u8 {
+diff --git a/tests/unit/gpu/draw_state_test.cpp b/tests/unit/gpu/draw_state_test.cpp
+--- a/tests/unit/gpu/draw_state_test.cpp
++++ b/tests/unit/gpu/draw_state_test.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "rex_test.h"
+ 
++#include <algorithm>
+ #include <memory>
+ 
+ #include <rex/xenos/register.h>
+@@ -104,3 +105,54 @@
+   CHECK(normalized.z_enable == 1);
+   CHECK(normalized.zfunc == CompareFunction::kNever);
+ }
++
++REX_TEST_CASE("Host viewport cache follows depth format, settings and host geometry",
++              "[gpu][draw_state]") {
++  struct TestXenosSettings : rex::gpu::XenosSettings {} settings;
++  using rex::gpu::draw_state::GetHostViewport;
++  using rex::gpu::draw_state::HostViewport;
++  using rex::gpu::draw_state::HostViewportCache;
++  using rex::xenos::DepthRenderTargetFormat;
++
++  auto regs = MakeDraw(CompareFunction::kLess, true, false);
++  reg::PA_CL_CLIP_CNTL clip{};
++  clip.clip_disable = 1;
++  Write(*regs, clip);
++  reg::RB_DEPTHCONTROL depth = regs->Get<reg::RB_DEPTHCONTROL>();
++  HostViewportCache cache;
++  const auto read = [&](rex::u32 scale, rex::u32 width, bool origin_bottom_left) {
++    HostViewport expected{};
++    GetHostViewport(settings, *regs, scale, 1, origin_bottom_left, width, 2048, false, depth,
++                    true, true, false, expected);
++    const HostViewport& cached = cache.Get(settings, *regs, scale, 1, origin_bottom_left, width,
++                                           2048, false, depth, true, true, false);
++    CHECK(std::ranges::equal(expected.xy_offset, cached.xy_offset));
++    CHECK(std::ranges::equal(expected.xy_extent, cached.xy_extent));
++    CHECK(expected.z_min == cached.z_min);
++    CHECK(expected.z_max == cached.z_max);
++    CHECK(std::ranges::equal(expected.ndc_scale, cached.ndc_scale));
++    CHECK(std::ranges::equal(expected.ndc_offset, cached.ndc_offset));
++    return cached;
++  };
++
++  const HostViewport initial = read(1, 2048, false);
++  read(1, 2048, false);
++  CHECK(initial.z_max == 1.0f);
++
++  reg::RB_DEPTH_INFO depth_info{};
++  depth_info.depth_format = DepthRenderTargetFormat::kD24FS8;
++  Write(*regs, depth_info);
++  CHECK(read(1, 2048, false).z_max == 0.5f);
++
++  REQUIRE(settings.half_pixel_offset.Set(false));
++  const HostViewport without_half_pixel = read(1, 2048, false);
++  CHECK(without_half_pixel.ndc_offset[0] != initial.ndc_offset[0]);
++  CHECK(read(2, 2048, false).ndc_scale[0] != without_half_pixel.ndc_scale[0]);
++  CHECK(read(2, 1024, false).xy_extent[0] == 1024);
++  CHECK(read(2, 1024, true).ndc_scale[1] == -without_half_pixel.ndc_scale[1]);
++
++  depth.z_enable = 0;
++  CHECK(read(2, 1024, true).z_max == 1.0f);
++  cache.Reset();
++  read(2, 1024, true);
++}

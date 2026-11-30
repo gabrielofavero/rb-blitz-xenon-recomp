@@ -1,0 +1,132 @@
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -177,10 +177,10 @@
+   key.cache_root = u64(std::hash<std::filesystem::path>{}(cache_root));
+   if (!preparation_.Begin(key)) return false;
+   const auto generation = preparation_.generation();
+-  preparation_active_.store(true, std::memory_order_release);
+   CallInThread([this, cache_root, title_id, generation]() {
+     if (!worker_running_.load() || preparation_.generation() != generation ||
+         !preparation_.Active()) return;
++    preparation_active_.store(true, std::memory_order_release);
+     BeginShaderStoragePreparationOnProcessorThread(cache_root, title_id);
+   });
+   // A stop racing the enqueue must not leave a generation without an owner.
+@@ -428,15 +428,18 @@
+       {
+         rex::diagnostics::compile_trace::Scope trace_idle(
+             rex::diagnostics::compile_trace::Event::kGpuIdle, "gpu.command_ring_empty", 0, 0);
+-      do {
+-        const int wait_time_ms = 5;
+-        rex::platform::Wait(write_ptr_index_event_.get(), true,
+-                            std::chrono::milliseconds(wait_time_ms));
+-        ServiceShaderStoragePreparation();
+-        write_ptr_index = write_ptr_index_.load();
+-      } while (worker_running_ && !HasPendingFns() &&
+-               (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index));
+-      trace_idle.Success();
++        do {
++          // Ring publication, queued work and shutdown signal the event. Active shader
++          // preparation still polls for backend workers that complete without this signal.
++          const auto timeout = preparation_active_.load(std::memory_order_acquire)
++                                   ? std::chrono::milliseconds(5)
++                                   : std::chrono::milliseconds::max();
++          rex::platform::Wait(write_ptr_index_event_.get(), true, timeout);
++          ServiceShaderStoragePreparation();
++          write_ptr_index = write_ptr_index_.load();
++        } while (worker_running_ && !HasPendingFns() &&
++                 (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index));
++        trace_idle.Success();
+       }
+       ReturnFromWait();
+       if (!worker_running_ || HasPendingFns()) {
+diff --git a/tests/unit/gpu/frame_trace_test.cpp b/tests/unit/gpu/frame_trace_test.cpp
+--- a/tests/unit/gpu/frame_trace_test.cpp
++++ b/tests/unit/gpu/frame_trace_test.cpp
+@@ -1,7 +1,10 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ #include "rex_test.h"
+ #include <chrono>
++#include <future>
++#include <memory>
+ #include <thread>
++#include <utility>
+ #include <rex/diagnostics/compile_trace.h>
+ #include <rex/settings_registry.h>
+ #include <rex/xenos/packet.h>
+@@ -10,6 +13,30 @@
+ #include "gpu/xenos/null/null_xenos_graphics_driver.h"
+ #include "gpu/xenos/command_processor.h"
+ #include "test_memory.h"
++
++namespace {
++
++class FrameTestInterrupts final : public rex::IGuestInterrupts {
++ public:
++  explicit FrameTestInterrupts(rex::test::FakeTitleContext& title) : title_(title) {}
++
++  rex::Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override {
++    return title_.RaiseGraphicsInterrupt(source, cpu);
++  }
++
++  rex::Result<rex::ScopeGuard> StartHostThread(
++      std::string_view name, rex::MoveOnlyFunction<void(std::stop_token)> fn) override {
++    if (name == "GPU VSync") {
++      return rex::ScopeGuard();
++    }
++    return title_.StartHostThread(name, std::move(fn));
++  }
++
++ private:
++  rex::test::FakeTitleContext& title_;
++};
++
++}  // namespace
+ 
+ REX_TEST_CASE("Command processor produces frame cadence and empty-ring attribution",
+               "[gpu][xenos][diagnostics]") {
+@@ -27,15 +54,12 @@
+   trace::SetPhase(trace::Phase::kPaused, "frame producer test");
+   auto& memory = rex::test::GetTestMemory();
+   rex::test::FakeTitleContext title(memory);
++  FrameTestInterrupts interrupts(title);
+   rex::test::FakeDriverContext context;
+   rex::gpu::null::NullXenosGraphicsDriver driver;
+   REQUIRE(driver.Initialize(context));
+-  // Vblank queues a counter task on this same worker. At 60 Hz it closes every
+-  // idle span before the 50 ms diagnostic threshold; use a one-second cadence
+-  // so the empty-ring producer can be observed independently of interrupts.
+-  rex::TitleInfo info;
+-  info.video_mode.refresh_rate = 1.0f;
+-  REQUIRE(driver.AttachTitle(info, title, title, title));
++  // Suppress vblank counter tasks so the worker must wake on queue publication.
++  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, interrupts));
+   const auto initial_frames = trace::ReadCounter(trace::Phase::kPaused, trace::Event::kGpuFrame);
+   const auto initial_idle = trace::ReadCounter(trace::Phase::kPaused, trace::Event::kGpuIdle);
+   const u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+@@ -51,16 +75,22 @@
+   driver.EnableReadPointerWriteBack(writeback, 6);
+   auto* processor = driver.GetCommandProcessor();
+   REQUIRE(processor);
++  const auto acknowledge = [&] {
++    auto task = std::make_shared<std::promise<void>>();
++    auto future = task->get_future();
++    processor->CallInThread([task] { task->set_value(); });
++    REQUIRE(future.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
++  };
+   // Attachment and ring setup queue worker tasks. A host sleep alone can finish
+   // before a loaded host schedules that worker, so acknowledge its queue first.
+-  processor->CallInThreadAndWait([] {});
++  acknowledge();
+   const auto idle_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+   while (trace::ReadCounter(trace::Phase::kPaused, trace::Event::kGpuIdle).count ==
+              initial_idle.count && std::chrono::steady_clock::now() < idle_deadline) {
+     std::this_thread::sleep_for(std::chrono::milliseconds(80));
+     // Closing a real empty-ring wait publishes its Scope. Retry until the
+     // producer records the long span, rather than assuming a sleep proved idle.
+-    processor->CallInThreadAndWait([] {});
++    acknowledge();
+   }
+   const auto observed_idle = trace::ReadCounter(trace::Phase::kPaused, trace::Event::kGpuIdle);
+   CHECK(observed_idle.count >= initial_idle.count + 1);

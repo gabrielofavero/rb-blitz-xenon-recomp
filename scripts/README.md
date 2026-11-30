@@ -47,6 +47,10 @@ Use `--defer-scaled-resolves` for Vulkan FBO at 2× draw scale and
 `--compact-rgba8-render-targets` for the physical attachment sizing trial.
 Isolate the flags in separate runs when attributing a gain.
 
+Use `--shared-memory-snapshot-mb 64` to trial Vulkan's exact guest upload
+snapshot cache. Pair it with `--shared-memory-snapshot-mb 0` at the same
+profile and song window. The run receipt records the budget.
+
 Add `--gpu-timing --thread-cpu` to a matched run to record native GPU query
 times and Windows thread CPU samples. The GPU report includes complete guest
 submission groups, inclusive resolve/attachment/present preparation spans,

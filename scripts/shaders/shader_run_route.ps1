@@ -265,11 +265,25 @@ function Capture([string]$Name) {
     return $path
 }
 
-function Read-ScreenText([string]$Path) {
+function Read-ScreenText([string]$Path, [string]$SongCardPattern = '') {
     $size = [Drawing.Image]::FromFile($Path)
-    try { $scale = if ($size.Width -gt 2000 -or $size.Height -gt 2000) { '1' } else { '2' } }
+    try {
+        $width = $size.Width
+        $height = $size.Height
+    }
     finally { $size.Dispose() }
-    return ((Invoke-Diagnostic 'ocr_image.ps1' @('-Path', $Path, '-GrayscaleScale', $scale)) -join ' ').ToUpperInvariant()
+    $scale = if ($width -gt 2000 -or $height -gt 2000) { '1' } else { '2' }
+    $text = ((Invoke-Diagnostic 'ocr_image.ps1' @('-Path', $Path, '-GrayscaleScale', $scale)) -join ' ').ToUpperInvariant()
+    if ($SongCardPattern -and $text -notmatch $SongCardPattern -and $width -gt $height) {
+        # Cropping the right-hand song card allows small loadout text to be upscaled on wide captures.
+        $left = [int][Math]::Floor($width / 2)
+        $cropWidth = $width - $left
+        $crop = "$left,0,$cropWidth,$height"
+        $scale = if ($cropWidth -gt 2000 -or $height -gt 2000) { '1' } else { '2' }
+        $card = Invoke-Diagnostic 'ocr_image.ps1' @('-Path', $Path, '-GrayscaleScale', $scale, '-Crop', $crop)
+        $text += ' ' + ($card -join ' ').ToUpperInvariant()
+    }
+    return $text
 }
 
 function Record([string]$Name, $Event, [string]$Image, [string]$ScreenText = '', [string]$Status = 'passed', [switch]$Sample) {
@@ -307,7 +321,10 @@ function Confirm-Screen([string]$Name, [string]$Pattern, [string]$Needle = '', [
         if ($event) {
             try {
                 $image = Capture $Name
-                if ($Needle) { $last = Read-ScreenText $image }
+                if ($Needle) {
+                    $cardPattern = if ($Name -eq 'loadout') { $Needle } else { '' }
+                    $last = Read-ScreenText $image $cardPattern
+                }
             } catch {
                 $last = $_.Exception.Message
                 Start-Sleep -Milliseconds 250

@@ -28,8 +28,10 @@ resolve destination on D3D12 and Vulkan. The existing master switch still
 selects the general path when disabled. Patch 0104 retains ownership of the
 half-pixel fill policy. Patch 0102 retains the scaled storage policy.
 [0107 batched vertex residency](rexglue-sdk-v0.11/0107-batched-vertex-residency.patch)
-owns page-level request planning and coalesces vertex-fetch residency work on
-both backends. Patch 0101 retains Vulkan snapshot handling. [0108 host vector
+owns page-level request planning and combines guest DMA indices and changed
+vertex fetches within a draw on both backends. Its exact guest index range
+also records the read dependency for MoltenVK upload hoisting. Patch 0101
+retains Vulkan snapshot handling. [0108 host vector
 FMA](rexglue-sdk-v0.11/0108-host-vector-fma.patch) owns precise guest VMX fused
 arithmetic dispatch on capable x64 Clang builds and native ARM64 NEON.
 [0109 identical constant writes](rexglue-sdk-v0.11/0109-unchanged-shader-constant-writes.patch)
@@ -58,6 +60,14 @@ counters, attachment work by destination EDRAM owner, and bounded PM4 capture.
 Compilation timing remains in 0020. Review
 the [core performance plan](../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 for measured validation and platform coverage.
+
+[0117 shared viewport state cache](rexglue-sdk-v0.11/0117-shared-viewport-state-cache.patch)
+reuses host viewport calculations on D3D12 and Vulkan from the exact guest
+registers and host parameters that affect the result.
+[0118 Xenos idle worker waits](rexglue-sdk-v0.11/0118-xenos-idle-worker-waits.patch)
+owns the shared command worker's event-driven idle wait. Patch 0021 owns the
+shader preparation lifecycle, whose active worker retains a timed wait for
+backend completions.
 
 The [0105 Xbox UWP runtime patch](rexglue-sdk-v0.11/0105-xbox-uwp-runtime.patch)
 owns the x64 WindowsStore target, CoreWindow and D3D12 presentation, the
