@@ -51,12 +51,19 @@ target_link_libraries(rb_blitz_opusfile PUBLIC Opus::opus Ogg::ogg)
 if(WIN32)
     target_compile_definitions(rb_blitz_opusfile PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+if(RBBLITZ_XBOX_UWP)
+    # The Store CRT exports the Microsoft spelling of this stdio function.
+    target_compile_definitions(rb_blitz_opusfile PRIVATE fdopen=_fdopen)
+endif()
 
 add_library(rb_blitz_song_decoder STATIC "${rb_blitz_miniaudio_SOURCE_DIR}/miniaudio.c")
 target_include_directories(rb_blitz_song_decoder SYSTEM PUBLIC "${rb_blitz_miniaudio_SOURCE_DIR}")
 target_compile_definitions(rb_blitz_song_decoder PUBLIC
     MA_NO_DEVICE_IO MA_NO_ENCODING MA_NO_RESOURCE_MANAGER MA_NO_NODE_GRAPH MA_NO_ENGINE
     MA_NO_THREADING MA_NO_GENERATION MA_NO_RUNTIME_LINKING)
+if(RBBLITZ_XBOX_UWP)
+    target_compile_definitions(rb_blitz_song_decoder PRIVATE MA_FORCE_UWP)
+endif()
 
 if(NOT WIN32)
     target_link_libraries(rb_blitz_song_decoder PUBLIC m)

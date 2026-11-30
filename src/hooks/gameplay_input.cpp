@@ -40,7 +40,9 @@
 #include <mutex>
 #include <utility>
 #include <vector>
+#if !defined(RB_BLITZ_XBOX_UWP)
 #include <SDL3/SDL.h>
+#endif
 
 #include "settings/runtime_settings.h"
 #include <rex/ppc/hook.h>
@@ -212,6 +214,7 @@ void CallRelease(PPCContext& ctx, uint8_t* base, uint32_t controller, int32_t ac
   __imp__sub_824367E0(call, base);
 }
 
+#if !defined(RB_BLITZ_XBOX_UWP)
 void DispatchTouch(PPCContext& ctx, uint8_t* base, uint32_t controller) {
   using namespace rb_blitz::input::touch;
   if (g_touch_controller != controller) {
@@ -282,6 +285,7 @@ void DispatchTouch(PPCContext& ctx, uint8_t* base, uint32_t controller) {
     }
   }
 }
+#endif
 
 void TraceDispatch(bool pressed, Action action, uint32_t controller) {
   if (!TraceOn()) {
@@ -505,7 +509,9 @@ REX_HOOK_RAW(sub_82443A30) {
     // repeating track action even though no new press can be queued outside a live song.
     if (!receives_input) rb_blitz::input::touch::CancelGameplay();
     rb_blitz::gameplay_input::detail::DispatchPending(ctx, base, controller);
+#if !defined(RB_BLITZ_XBOX_UWP)
     rb_blitz::gameplay_input::detail::DispatchTouch(ctx, base, controller);
+#endif
   }
   __imp__sub_82443A30(ctx, base);
 }

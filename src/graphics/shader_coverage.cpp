@@ -61,9 +61,14 @@ bool ReadStore(const std::filesystem::path& file, std::span<uint8_t> bytes) {
 #ifdef _WIN32
   // Preparation may atomically replace a store while this passive reader is
   // open. The CRT's default sharing omits DELETE and can block that replacement.
+#if defined(RB_BLITZ_XBOX_UWP)
+  HANDLE handle = CreateFile2(file.c_str(), GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, nullptr);
+#else
   HANDLE handle = CreateFileW(file.c_str(),GENERIC_READ,
       FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
       FILE_ATTRIBUTE_NORMAL,nullptr);
+#endif
   if (handle == INVALID_HANDLE_VALUE) return false;
   DWORD read = 0;
   const bool ok = ReadFile(handle,bytes.data(),DWORD(bytes.size()),&read,nullptr) &&

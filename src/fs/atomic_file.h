@@ -74,8 +74,12 @@ class FileLock {
     unsigned long last_error = 0;
     for (;;) {
 #ifdef _WIN32
+#if defined(RB_BLITZ_XBOX_UWP)
+      handle_ = CreateFile2(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, OPEN_ALWAYS, nullptr);
+#else
       handle_ = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+#endif
       if (handle_ != INVALID_HANDLE_VALUE) return true;
       last_error = GetLastError();
       if (last_error != ERROR_SHARING_VIOLATION && last_error != ERROR_LOCK_VIOLATION) break;

@@ -199,6 +199,26 @@
             "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
         },
         {
+            "name": "xbox-uwp-amd64-release",
+            "displayName": "Xbox Dev Mode x64 Release",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "toolchainFile": "${sourceDir}/config/xbox-uwp.cmake",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "REXSDK_DIR": "${sourceDir}/rexglue-sdk",
+                "REXGLUE_HOST_EXECUTABLE": "${sourceDir}/rexglue-sdk/out/win-amd64/rexglue.exe",
+                "RBBLITZ_HOST_BUILD_DIR": "${sourceDir}/out/build/win-amd64-release",
+                "BUILD_TESTING": "OFF"
+            }
+        },
+        {
             "name": "ios-arm64-release",
             "displayName": "iOS ARM64 Release (device)",
             "generator": "Ninja",
@@ -253,6 +273,7 @@
         { "name": "mac-arm64-debug", "configurePreset": "mac-arm64-debug" },
         { "name": "mac-arm64-release", "configurePreset": "mac-arm64-release" },
         { "name": "mac-arm64-relwithdebinfo", "configurePreset": "mac-arm64-relwithdebinfo" },
+        { "name": "xbox-uwp-amd64-release", "configurePreset": "xbox-uwp-amd64-release" },
         { "name": "ios-arm64-release", "configurePreset": "ios-arm64-release" },
         { "name": "ios-arm64-importer-release", "configurePreset": "ios-arm64-importer-release" }
     ]

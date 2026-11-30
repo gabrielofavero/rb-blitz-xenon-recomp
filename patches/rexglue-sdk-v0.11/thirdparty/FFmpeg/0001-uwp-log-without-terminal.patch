@@ -1,0 +1,17 @@
+diff --git a/libavutil/log.c b/libavutil/log.c
+index 66defa9c42..afb2fdae95 100644
+--- a/libavutil/log.c
++++ b/libavutil/log.c
+@@ -26,6 +26,12 @@
+ 
+ #include "config.h"
+ 
++#if defined(REX_PLATFORM_XBOX_UWP)
++/* The Store CRT has no console isatty import. */
++#undef HAVE_ISATTY
++#define HAVE_ISATTY 0
++#endif
++
+ #if HAVE_UNISTD_H
+ #include <unistd.h>
+ #endif

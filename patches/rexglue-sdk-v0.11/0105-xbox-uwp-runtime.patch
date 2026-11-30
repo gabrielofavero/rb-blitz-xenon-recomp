@@ -1,0 +1,2320 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3be19e1c..20a4d98f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -57,6 +57,19 @@ option(REXGLUE_VERIFY_HEADERS "Create the CMake targets that compile each public
+ 
+ option(REXGLUE_GPU_VULKAN "Build the Vulkan graphics provider" ON)
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
++  set(REXGLUE_XBOX_UWP ON)
++  set(REXGLUE_GPU_VULKAN OFF)
++  set(REXGLUE_ENABLE_TRACY OFF)
++  string(REGEX REPLACE "[/\\\\]+$" "" xbox_sdk_version "$ENV{WindowsSDKVersion}")
++  set(xbox_cppwinrt "$ENV{WindowsSdkDir}/Include/${xbox_sdk_version}/cppwinrt")
++  if (xbox_sdk_version VERSION_LESS 10.0.22621.0 OR NOT EXISTS "${xbox_cppwinrt}/winrt/base.h")
++    message(FATAL_ERROR "The Xbox target requires a Visual Studio x64 Store shell with Windows SDK 22621 or newer")
++  endif ()
++  include_directories(SYSTEM "${xbox_cppwinrt}")
++  add_compile_definitions(REX_PLATFORM_XBOX_UWP=1 WINAPI_FAMILY=WINAPI_FAMILY_APP)
++endif ()
++
+ if (WIN32)
+   set(REXGLUE_GPU_D3D12 ON)
+ else ()
+@@ -171,7 +184,12 @@ if (APPLE AND CMAKE_OSX_ARCHITECTURES)
+   list(GET CMAKE_OSX_ARCHITECTURES 0 REX_TARGET_PROCESSOR)
+ endif ()
+ 
+-if (WIN32)
++if (REXGLUE_XBOX_UWP)
++  if (NOT REX_TARGET_PROCESSOR MATCHES "^(AMD64|amd64|x86_64)$")
++    message(FATAL_ERROR "Xbox Dev Mode builds require x64")
++  endif ()
++  set(REX_PLATFORM "xbox-uwp-amd64")
++elseif (WIN32)
+   if (REX_TARGET_PROCESSOR MATCHES "AMD64|x86_64")
+     set(REX_PLATFORM "win-amd64")
+   elseif (REX_TARGET_PROCESSOR MATCHES "aarch64|ARM64|arm64")
+@@ -315,10 +333,10 @@ add_subdirectory(src/kernel)
+ add_subdirectory(src/xam)
+ add_subdirectory(src/xbdm)
+ add_subdirectory(src/app)
+-if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
++if (CMAKE_SYSTEM_NAME STREQUAL "iOS" OR REXGLUE_XBOX_UWP)
+   set(REXGLUE_HOST_EXECUTABLE "" CACHE FILEPATH "Native host rexglue for cross-compilation")
+   if (NOT EXISTS "${REXGLUE_HOST_EXECUTABLE}")
+-    message(FATAL_ERROR "iOS requires REXGLUE_HOST_EXECUTABLE pointing to a native Mac rexglue")
++    message(FATAL_ERROR "${CMAKE_SYSTEM_NAME} requires REXGLUE_HOST_EXECUTABLE pointing to a native host rexglue")
+   endif ()
+   add_executable(rex::rexglue IMPORTED GLOBAL)
+   set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION "${REXGLUE_HOST_EXECUTABLE}")
+diff --git a/cmake/rexglueConfig.cmake.in b/cmake/rexglueConfig.cmake.in
+index cd014002..7df585d0 100644
+--- a/cmake/rexglueConfig.cmake.in
++++ b/cmake/rexglueConfig.cmake.in
+@@ -31,7 +31,9 @@ find_dependency(Threads)
+ if (NOT WIN32)
+   find_dependency(Iconv)
+ endif ()
+-find_dependency(SDL3 CONFIG)
++if (NOT CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
++  find_dependency(SDL3 CONFIG)
++endif ()
+ 
+ set(_rexglue_created_targets "")
+ foreach (_rexglue_imported IN ITEMS @REXGLUE_IMPORTED_MODULES@)
+@@ -74,10 +76,11 @@ endif ()
+ 
+ include("${CMAKE_CURRENT_LIST_DIR}/rexglueTargets.cmake")
+ 
+-if (CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT TARGET rex::rexglue)
++if ((CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
++    AND NOT TARGET rex::rexglue)
+   set(REXGLUE_HOST_EXECUTABLE "" CACHE FILEPATH "Native host rexglue for cross-compilation")
+   if (NOT EXISTS "${REXGLUE_HOST_EXECUTABLE}")
+-    message(FATAL_ERROR "iOS requires REXGLUE_HOST_EXECUTABLE pointing to a native Mac rexglue")
++    message(FATAL_ERROR "${CMAKE_SYSTEM_NAME} requires REXGLUE_HOST_EXECUTABLE pointing to a native host rexglue")
+   endif ()
+   add_executable(rex::rexglue IMPORTED GLOBAL)
+   set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION "${REXGLUE_HOST_EXECUTABLE}")
+diff --git a/cmake/rexglue_export_targets.cmake b/cmake/rexglue_export_targets.cmake
+index bddf8d94..45fb3150 100644
+--- a/cmake/rexglue_export_targets.cmake
++++ b/cmake/rexglue_export_targets.cmake
+@@ -27,15 +27,17 @@ set(REXGLUE_MODULE_TARGETS
+     rexhid
+     rexui
+     rexgpu
+-    rexui-sdl3
+-    rexapu-sdl3
+-    rexhid-sdl3
+     rexgpu-xenos-null
+ )
++if (REXGLUE_XBOX_UWP)
++  list(APPEND REXGLUE_MODULE_TARGETS rexui-uwp rexapu-xaudio2 rexhid-uwp)
++else ()
++  list(APPEND REXGLUE_MODULE_TARGETS rexui-sdl3 rexapu-sdl3 rexhid-sdl3)
++endif ()
+ if (REXGLUE_GPU_VULKAN)
+   list(APPEND REXGLUE_MODULE_TARGETS rexgpu-xenos-vulkan)
+ endif ()
+-if (WIN32)
++if (WIN32 AND NOT REXGLUE_XBOX_UWP)
+   list(APPEND REXGLUE_MODULE_TARGETS rexhid-xinput)
+ endif ()
+ 
+diff --git a/cmake/rexglue_link_audit.cmake b/cmake/rexglue_link_audit.cmake
+index add29c69..3d045727 100644
+--- a/cmake/rexglue_link_audit.cmake
++++ b/cmake/rexglue_link_audit.cmake
+@@ -20,6 +20,9 @@ set(REXGLUE_ABOVE_CORE_TARGETS
+     rexapu-sdl3
+     rexhid-sdl3
+     rexhid-xinput
++    rexui-uwp
++    rexhid-uwp
++    rexapu-xaudio2
+ )
+ 
+ # Collects every build system target under a directory, subdirectories included.
+@@ -199,6 +202,9 @@ function (rexglue_audit_host_service_links)
+       "rexapu-sdl3=rexbase|SDL3::SDL3"
+       "rexhid-sdl3=rexbase|SDL3::SDL3"
+       "rexhid-xinput=rexbase"
++      "rexui-uwp=rexbase|WindowsApp"
++      "rexhid-uwp=rexbase|WindowsApp"
++      "rexapu-xaudio2=rexbase|WindowsApp|xaudio2"
+       "${ui_sdl3_allowed}"
+   )
+   foreach (entry IN LISTS module_allowed)
+diff --git a/cmake/rexglue_target.cmake b/cmake/rexglue_target.cmake
+index c9e32880..074be2ab 100644
+--- a/cmake/rexglue_target.cmake
++++ b/cmake/rexglue_target.cmake
+@@ -389,6 +389,9 @@ function (_rexglue_get_staged_modules out_targets out_aliases)
+       rexhid-sdl3
+       rexui-sdl3
+       rexhid-xinput
++      rexui-uwp
++      rexapu-xaudio2
++      rexhid-uwp
+       PARENT_SCOPE
+   )
+   set(${out_aliases}
+@@ -406,6 +409,9 @@ function (_rexglue_get_staged_modules out_targets out_aliases)
+       rex::hid-sdl3
+       rex::ui-sdl3
+       rex::hid-xinput
++      rex::ui-uwp
++      rex::apu-xaudio2
++      rex::hid-uwp
+       PARENT_SCOPE
+   )
+ endfunction ()
+diff --git a/include/rex/apu/audio_system.h b/include/rex/apu/audio_system.h
+index 73922aa6..e0dc429f 100644
+--- a/include/rex/apu/audio_system.h
++++ b/include/rex/apu/audio_system.h
+@@ -40,8 +40,13 @@ class REX_APU_API AudioSettings final : public SettingOwner {
+  public:
+   AudioSettings();
+ 
++#if defined(REX_PLATFORM_XBOX_UWP)
++  REX_SETTING(std::string, driver, "xaudio2",
++              "Audio driver, none for silence in an app that does not require audio", kStartupOnly);
++#else
+   REX_SETTING(std::string, driver, "sdl3",
+               "Audio driver, none for silence in an app that does not require audio", kStartupOnly);
++#endif
+   REX_SETTING(bool, mute, false, "Mute the audio output");
+   REX_SETTING(bool, mute_unfocused, false, "Mute while the window does not have focus");
+   REX_SETTING(f64, gain, 1.0, "Output gain, 1 is unity", Range{0.0, 4.0});
+diff --git a/include/rex/hid/input_system.h b/include/rex/hid/input_system.h
+index 9aef69e2..3d58dafb 100644
+--- a/include/rex/hid/input_system.h
++++ b/include/rex/hid/input_system.h
+@@ -32,8 +32,13 @@ class REX_HID_API InputSettings final : public SettingOwner {
+  public:
+   InputSettings();
+ 
++#if defined(REX_PLATFORM_XBOX_UWP)
++  REX_SETTING(std::string, drivers, "uwp", "Input drivers in priority order, comma separated",
++              kStartupOnly);
++#else
+   REX_SETTING(std::string, drivers, "sdl3", "Input drivers in priority order, comma separated",
+               kStartupOnly);
++#endif
+   REX_SETTING(bool, shared_pads, false, "Every pad feeds user 0", kStartupOnly);
+   REX_SETTING(bool, vibration, true, "Allow vibration");
+   REX_SETTING(bool, guide_button, false, "Pass the guide button to the title");
+diff --git a/include/rex/platform/exception_handler.h b/include/rex/platform/exception_handler.h
+index 132aed3e..b44e8858 100644
+--- a/include/rex/platform/exception_handler.h
++++ b/include/rex/platform/exception_handler.h
+@@ -476,6 +476,19 @@ class REX_API ExceptionHandler {
+    * @param data The value it was installed with.
+    */
+   static void Uninstall(Handler fn, void* data);
++
++#if defined(REX_PLATFORM_XBOX_UWP)
++  /** Gives a continuable native fault to the guest memory handlers before guest SEH. */
++  static int FilterGuestFault(void* exception_pointers);
++
++  /** Install a stack-scoped SEH boundary around a guest entry on this thread or fiber. */
++  static void RunOnGuestStack(void (*entry)(void*), void* context);
++
++  template <typename Entry>
++  static void RunOnGuestStack(Entry& entry) {
++    RunOnGuestStack([](void* context) { (*static_cast<Entry*>(context))(); }, &entry);
++  }
++#endif
+ };
+ 
+ #if !REX_PLATFORM_WIN32
+diff --git a/include/rex/platform/native_window.h b/include/rex/platform/native_window.h
+index c30344ab..3cef122b 100644
+--- a/include/rex/platform/native_window.h
++++ b/include/rex/platform/native_window.h
+@@ -21,6 +21,7 @@ struct NativeWindow {
+     kCocoa,   /**< window is an NSWindow pointer and layer a CAMetalLayer pointer. */
+     kWayland, /**< window is a wl_surface pointer and display a wl_display pointer. */
+     kX11,     /**< window is an X11 Window id stored as an integer and display a Display pointer. */
++    kCoreWindow, /**< window is a borrowed IUnknown pointer to a CoreWindow. */
+   };
+   Type type = Type::kNone;
+   void* window = nullptr;
+diff --git a/include/rex/ui/ui_system.h b/include/rex/ui/ui_system.h
+index 61a64054..0d63d8bd 100644
+--- a/include/rex/ui/ui_system.h
++++ b/include/rex/ui/ui_system.h
+@@ -119,8 +119,13 @@ class REX_UI_API UISettings final : public SettingOwner {
+  public:
+   UISettings();
+ 
++#if REX_PLATFORM_XBOX_UWP
++  REX_SETTING(std::string, driver, "uwp",
++              "UI driver, none for headless in an app that does not require a UI", kStartupOnly);
++#else
+   REX_SETTING(std::string, driver, "sdl3",
+               "UI driver, none for headless in an app that does not require a UI", kStartupOnly);
++#endif
+   REX_SETTING(std::string, title, "", "Window title, the app name when empty");
+   REX_SETTING(i32, window_width, 0, "Window width, 0 for the video mode width", Range{0, 16384});
+   REX_SETTING(i32, window_height, 0, "Window height, 0 for the video mode height", Range{0, 16384});
+diff --git a/src/app/app.cpp b/src/app/app.cpp
+index 6716c1c3..627604f5 100644
+--- a/src/app/app.cpp
++++ b/src/app/app.cpp
+@@ -78,6 +78,9 @@ namespace detail {
+ 
+ #if REX_PLATFORM_WIN32
+ CLIArgList GetWindowsCommandLine() {
++#if REX_PLATFORM_XBOX_UWP
++  return CLIArgList::Parse(std::span<const std::string>{});
++#else
+   i32 count = 0;
+   LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &count);
+   if (!wide) {
+@@ -89,6 +92,7 @@ CLIArgList GetWindowsCommandLine() {
+   }
+   LocalFree(static_cast<HLOCAL>(wide));
+   return CLIArgList::Parse(args);
++#endif
+ }
+ #endif
+ 
+diff --git a/src/app/lifecycle.cpp b/src/app/lifecycle.cpp
+index ad9a0693..6210202f 100644
+--- a/src/app/lifecycle.cpp
++++ b/src/app/lifecycle.cpp
+@@ -35,7 +35,9 @@ detail::StartupBoxFunction g_test_startup_box = nullptr;
+ bool g_test_can_relaunch = true;
+ const void* g_init_owner = nullptr;
+ 
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_XBOX_UWP
++void ResetTeardown() {}
++#elif REX_PLATFORM_WIN32
+ std::atomic<bool> g_teardown_done{false};
+ 
+ BOOL WINAPI ConsoleHandler(DWORD type) {
+@@ -108,7 +110,11 @@ bool IsShutdownRequested() {
+ 
+ namespace detail {
+ 
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_XBOX_UWP
++void InstallSignalHandlers() {}
++void RemoveSignalHandlers() {}
++void FinishTeardown() {}
++#elif REX_PLATFORM_WIN32
+ void InstallSignalHandlers() {
+   SetConsoleCtrlHandler(ConsoleHandler, TRUE);
+ }
+diff --git a/src/apu/CMakeLists.txt b/src/apu/CMakeLists.txt
+index 959f0c91..bae458fa 100644
+--- a/src/apu/CMakeLists.txt
++++ b/src/apu/CMakeLists.txt
+@@ -21,4 +21,8 @@ endforeach ()
+ rex_target_pch(rexapu-objects)
+ rexglue_add_version_resource(rexapu DESCRIPTION "ReXGlue audio")
+ 
+-add_subdirectory(sdl3)
++if(REXGLUE_XBOX_UWP)
++  add_subdirectory(uwp)
++else()
++  add_subdirectory(sdl3)
++endif()
+diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
+index 81547145..bb04064d 100644
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -106,6 +106,9 @@ if (WIN32)
+             utf8_win.cpp
+   )
+   target_compile_definitions(rexbase PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
++  if (REXGLUE_XBOX_UWP)
++    target_compile_definitions(rexbase PUBLIC REX_PLATFORM_XBOX_UWP=1 WINAPI_FAMILY=WINAPI_FAMILY_APP)
++  endif ()
+ elseif (UNIX)
+   # Linux and macOS share the POSIX sources.
+   target_sources(
+diff --git a/src/base/crash_win.cpp b/src/base/crash_win.cpp
+index 2cd13572..1f812852 100644
+--- a/src/base/crash_win.cpp
++++ b/src/base/crash_win.cpp
+@@ -171,8 +171,10 @@ void UninstallPlatform() {
+ }  // namespace detail
+ 
+ void PrepareThreadForCrash() {
++#if !REX_PLATFORM_XBOX_UWP
+   ULONG guarantee = 64 * 1024;
+   SetThreadStackGuarantee(&guarantee);
++#endif
+ }
+ 
+ }  // namespace rex::platform
+diff --git a/src/base/dynlib_win.cpp b/src/base/dynlib_win.cpp
+index 8d9d1959..2b5f3e0a 100644
+--- a/src/base/dynlib_win.cpp
++++ b/src/base/dynlib_win.cpp
+@@ -34,7 +34,12 @@ DynamicLibrary& DynamicLibrary::operator=(DynamicLibrary&& other) noexcept {
+ bool DynamicLibrary::Load(const std::filesystem::path& path, SymbolResolution /*mode*/) {
+   // Windows resolves all imports at load time, so mode has no effect.
+   Close();
++#if REX_PLATFORM_XBOX_UWP
++  // Xbox resolves native modules through the package dependency graph.
++  handle_ = static_cast<void*>(LoadPackagedLibrary(path.filename().c_str(), 0));
++#else
+   handle_ = static_cast<void*>(LoadLibraryW(path.c_str()));
++#endif
+   if (!handle_) {
+     DWORD code = ::GetLastError();
+     char* text = nullptr;
+diff --git a/src/base/exception_handler_win.cpp b/src/base/exception_handler_win.cpp
+index 225ff0f8..2a9e7052 100644
+--- a/src/base/exception_handler_win.cpp
++++ b/src/base/exception_handler_win.cpp
+@@ -27,7 +27,9 @@ namespace rex::platform {
+ namespace {
+ 
+ constexpr DWORD kSetThreadNameException = 0x406D1388;
++#if !defined(REX_PLATFORM_XBOX_UWP)
+ void* g_veh_handle = nullptr;
++#endif
+ 
+ constexpr size_t kMaxHandlerCount = 8;
+ 
+@@ -101,10 +103,32 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
+ }
+ }  // namespace
+ 
++#if defined(REX_PLATFORM_XBOX_UWP)
++int ExceptionHandler::FilterGuestFault(void* exception_pointers) {
++  auto* info = static_cast<PEXCEPTION_POINTERS>(exception_pointers);
++  if (!info || !info->ExceptionRecord || !info->ContextRecord ||
++      (info->ExceptionRecord->ExceptionFlags & EXCEPTION_NONCONTINUABLE)) {
++    return EXCEPTION_CONTINUE_SEARCH;
++  }
++  return ExceptionHandlerCallback(info);
++}
++
++void ExceptionHandler::RunOnGuestStack(void (*entry)(void*), void* context) {
++  // Keep nontrivial C++ objects in the caller. The filter modifies the fault's
++  // original context for a claimed MMIO access and otherwise continues searching.
++  __try {
++    entry(context);
++  } __except (FilterGuestFault(GetExceptionInformation())) {
++  }
++}
++#endif
++
+ void ExceptionHandler::Install(Handler fn, void* data) {
++#if !defined(REX_PLATFORM_XBOX_UWP)
+   if (!g_veh_handle) {
+     g_veh_handle = AddVectoredExceptionHandler(1, ExceptionHandlerCallback);
+   }
++#endif
+ 
+   auto slot = std::ranges::find_if(g_handlers, [](const auto& handler) { return !handler.fn; });
+   if (slot != std::end(g_handlers)) {
+@@ -126,12 +150,14 @@ void ExceptionHandler::Uninstall(Handler fn, void* data) {
+     }
+   }
+ 
++#if !defined(REX_PLATFORM_XBOX_UWP)
+   if (std::ranges::none_of(g_handlers, [](const auto& handler) { return handler.fn; })) {
+     if (g_veh_handle) {
+       RemoveVectoredExceptionHandler(g_veh_handle);
+       g_veh_handle = nullptr;
+     }
+   }
++#endif
+ }
+ 
+ }  // namespace rex::platform
+diff --git a/src/base/fiber_win32.cpp b/src/base/fiber_win32.cpp
+index 40246213..a57efec2 100644
+--- a/src/base/fiber_win32.cpp
++++ b/src/base/fiber_win32.cpp
+@@ -28,7 +28,11 @@ Fiber* Fiber::GetCurrent() {
+ 
+ Fiber* Fiber::ConvertCurrentThread() {
+   auto f = std::make_unique<Fiber>();
++#if defined(REX_PLATFORM_XBOX_UWP)
++  f->handle_ = ::ConvertThreadToFiberEx(nullptr, 0);
++#else
+   f->handle_ = ::ConvertThreadToFiber(nullptr);
++#endif
+   if (!f->handle_) {
+     return nullptr;
+   }
+@@ -39,7 +43,11 @@ Fiber* Fiber::ConvertCurrentThread() {
+ 
+ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
+   auto f = std::make_unique<Fiber>();
++#if defined(REX_PLATFORM_XBOX_UWP)
++  f->handle_ = ::CreateFiberEx(stack_size, 0, 0, reinterpret_cast<LPFIBER_START_ROUTINE>(entry), arg);
++#else
+   f->handle_ = ::CreateFiber(stack_size, reinterpret_cast<LPFIBER_START_ROUTINE>(entry), arg);
++#endif
+   if (!f->handle_) {
+     return nullptr;
+   }
+diff --git a/src/base/mapped_memory_win.cpp b/src/base/mapped_memory_win.cpp
+index a02703c3..d26f43a2 100644
+--- a/src/base/mapped_memory_win.cpp
++++ b/src/base/mapped_memory_win.cpp
+@@ -28,6 +28,18 @@
+ 
+ namespace rex::memory {
+ 
++namespace {
++HANDLE OpenMappingFile(const std::filesystem::path& path, DWORD access, DWORD share,
++                       DWORD disposition) {
++#ifdef REX_BASE_MAPPED_MEMORY_WIN_USE_DESKTOP_FUNCTIONS
++  return CreateFileW(path.c_str(), access, share, nullptr, disposition, FILE_ATTRIBUTE_NORMAL,
++                     nullptr);
++#else
++  return CreateFile2(path.c_str(), access, share, disposition, nullptr);
++#endif
++}
++}  // namespace
++
+ class Win32MappedMemory : public MappedMemory {
+  public:
+   static inline const HANDLE kFileHandleInvalid = INVALID_HANDLE_VALUE;
+@@ -71,13 +83,18 @@ class Win32MappedMemory : public MappedMemory {
+   bool Remap(size_t offset, size_t length) override {
+     size_t aligned_offset = offset & ~(memory::GetAllocationGranularity() - 1);
+     size_t aligned_length = length + (offset - aligned_offset);
++    LARGE_INTEGER file_length{};
++    if (!length && (!GetFileSizeEx(file_handle, &file_length) ||
++                    static_cast<u64>(file_length.QuadPart) < aligned_offset)) {
++      return false;
++    }
+ 
+     UnmapViewOfFile(data_);
+ #ifdef REX_BASE_MAPPED_MEMORY_WIN_USE_DESKTOP_FUNCTIONS
+     data_ = MapViewOfFile(mapping_handle, view_access, aligned_offset >> 32,
+                           aligned_offset & 0xFFFFFFFF, aligned_length);
+ #else
+-    data_ = MapViewOfFileFromApp(mapping_handle, static_cast<ULONG>(view_access_),
++    data_ = MapViewOfFileFromApp(mapping_handle, static_cast<ULONG>(view_access),
+                                  static_cast<ULONG64>(aligned_offset), aligned_length);
+ #endif
+     if (!data_) {
+@@ -87,10 +104,7 @@ class Win32MappedMemory : public MappedMemory {
+     if (length) {
+       size_ = aligned_length;
+     } else {
+-      DWORD length_high;
+-      size_t map_length = GetFileSize(file_handle, &length_high);
+-      map_length |= static_cast<u64>(length_high) << 32;
+-      size_ = map_length - aligned_offset;
++      size_ = static_cast<u64>(file_length.QuadPart) - aligned_offset;
+     }
+ 
+     return true;
+@@ -135,8 +149,7 @@ std::unique_ptr<MappedMemory> MappedMemory::Open(const std::filesystem::path& pa
+   auto mm = std::make_unique<Win32MappedMemory>();
+   mm->view_access = view_access;
+ 
+-  mm->file_handle = CreateFileW(path.c_str(), file_access, file_share, nullptr, create_mode,
+-                                FILE_ATTRIBUTE_NORMAL, nullptr);
++  mm->file_handle = OpenMappingFile(path, file_access, file_share, create_mode);
+   if (mm->file_handle == Win32MappedMemory::kFileHandleInvalid) {
+     return nullptr;
+   }
+@@ -170,10 +183,12 @@ std::unique_ptr<MappedMemory> MappedMemory::Open(const std::filesystem::path& pa
+   if (length) {
+     mm->size_ = aligned_length;
+   } else {
+-    DWORD length_high;
+-    size_t map_length = GetFileSize(mm->file_handle, &length_high);
+-    map_length |= static_cast<u64>(length_high) << 32;
+-    mm->size_ = map_length - aligned_offset;
++    LARGE_INTEGER file_length{};
++    if (!GetFileSizeEx(mm->file_handle, &file_length) ||
++        static_cast<u64>(file_length.QuadPart) < aligned_offset) {
++      return nullptr;
++    }
++    mm->size_ = static_cast<u64>(file_length.QuadPart) - aligned_offset;
+   }
+ 
+   return std::move(mm);
+@@ -252,8 +267,7 @@ class Win32ChunkedMappedMemoryWriter : public ChunkedMappedMemoryWriter {
+       DWORD mapping_protect = PAGE_READWRITE;
+       DWORD view_access = FILE_MAP_READ | FILE_MAP_WRITE;
+ 
+-      file_handle_ = CreateFileW(path.c_str(), file_access, file_share, nullptr, create_mode,
+-                                 FILE_ATTRIBUTE_NORMAL, nullptr);
++      file_handle_ = OpenMappingFile(path, file_access, file_share, create_mode);
+       if (file_handle_ == Win32MappedMemory::kFileHandleInvalid) {
+         return false;
+       }
+diff --git a/src/base/platform/console_win.cpp b/src/base/platform/console_win.cpp
+index 292e0f6c..4a851acb 100644
+--- a/src/base/platform/console_win.cpp
++++ b/src/base/platform/console_win.cpp
+@@ -17,6 +17,10 @@ bool IsTerminal(FILE* stream) {
+ }
+ 
+ bool EnableANSIEscapes(FILE* stream) {
++#if REX_PLATFORM_XBOX_UWP
++  (void)stream;
++  return false;
++#else
+   if (!stream) {
+     return false;
+   }
+@@ -33,10 +37,13 @@ bool EnableANSIEscapes(FILE* stream) {
+     return true;
+   }
+   return SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
++#endif
+ }
+ 
+ void SetUTF8OutputCodePage() {
++#if !REX_PLATFORM_XBOX_UWP
+   SetConsoleOutputCP(CP_UTF8);
++#endif
+ }
+ 
+ }  // namespace rex::platform
+diff --git a/src/base/platform/file_win.cpp b/src/base/platform/file_win.cpp
+index 4b8bc438..ddec9f9b 100644
+--- a/src/base/platform/file_win.cpp
++++ b/src/base/platform/file_win.cpp
+@@ -7,7 +7,11 @@
+ 
+ #include "../platform_win.h"
+ 
++#if REX_PLATFORM_XBOX_UWP
++#include <winrt/Windows.Storage.h>
++#else
+ #include <shlobj.h>
++#endif
+ 
+ #include <rex/string/text.h>
+ 
+@@ -52,6 +56,13 @@ std::filesystem::path GetLibraryFolder() {
+ }
+ 
+ std::filesystem::path GetUserFolder() {
++#if REX_PLATFORM_XBOX_UWP
++  try {
++    return winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path().c_str();
++  } catch (const winrt::hresult_error&) {
++    return {};
++  }
++#else
+   std::filesystem::path result;
+   PWSTR path = nullptr;
+   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &path))) {
+@@ -59,10 +70,15 @@ std::filesystem::path GetUserFolder() {
+   }
+   CoTaskMemFree(path);
+   return result;
++#endif
+ }
+ 
+ bool IsPackagedApp() {
++#if REX_PLATFORM_XBOX_UWP
++  return true;
++#else
+   return false;
++#endif
+ }
+ 
+ std::filesystem::path GetUserConfigFolder(std::string_view app_name) {
+@@ -70,12 +86,16 @@ std::filesystem::path GetUserConfigFolder(std::string_view app_name) {
+   if (name.empty()) {
+     return {};
+   }
++#if REX_PLATFORM_XBOX_UWP
++  const auto result = GetUserFolder();
++#else
+   std::filesystem::path result;
+   PWSTR path = nullptr;
+   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &path))) {
+     result.assign(path);
+   }
+   CoTaskMemFree(path);
++#endif
+   return result.empty() ? result : result / string::to_path(name);
+ }
+ 
+@@ -87,8 +107,16 @@ bool IsDirectoryWritable(const std::filesystem::path& dir) {
+   static std::atomic<u32> counter{0};
+   const std::filesystem::path temp_file =
+       dir / std::format(L".rex_write_check_{}_{}", GetCurrentProcessId(), counter.fetch_add(1));
++#if REX_PLATFORM_XBOX_UWP
++  CREATEFILE2_EXTENDED_PARAMETERS options{};
++  options.dwSize = sizeof(options);
++  options.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
++  options.dwFileFlags = FILE_FLAG_DELETE_ON_CLOSE;
++  const HANDLE file = CreateFile2(temp_file.c_str(), GENERIC_WRITE, 0, CREATE_NEW, &options);
++#else
+   const HANDLE file = CreateFileW(temp_file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
++#endif
+   if (file == INVALID_HANDLE_VALUE) {
+     return false;
+   }
+diff --git a/src/base/platform_win.h b/src/base/platform_win.h
+index 41176167..f37f3cf1 100644
+--- a/src/base/platform_win.h
++++ b/src/base/platform_win.h
+@@ -23,11 +23,13 @@
+ 
+ #include <ObjBase.h>
+ #include <SDKDDKVer.h>
++#if !REX_PLATFORM_XBOX_UWP
+ #include <dwmapi.h>
+ #include <shellapi.h>
+ #include <shlwapi.h>
+ #include <shobjidl.h>
+ #include <tpcshrd.h>
++#endif
+ #undef DeleteBitmap
+ #undef DeleteFile
+ #undef GetFirstChild
+diff --git a/src/base/process_lifecycle.cpp b/src/base/process_lifecycle.cpp
+index 4b6adc0d..6b7390e2 100644
+--- a/src/base/process_lifecycle.cpp
++++ b/src/base/process_lifecycle.cpp
+@@ -4,7 +4,7 @@
+ 
+ #include "base/app_state.h"
+ 
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ #include <windows.h>
+ #include <timeapi.h>
+ #endif
+@@ -18,7 +18,7 @@ std::atomic<IInterfaceFactory*> g_api_factory{nullptr};
+ 
+ namespace detail {
+ 
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ void BeginTimerResolution() {
+   timeBeginPeriod(1);
+ }
+diff --git a/src/base/relaunch_win.cpp b/src/base/relaunch_win.cpp
+index 08182d63..3147a7d4 100644
+--- a/src/base/relaunch_win.cpp
++++ b/src/base/relaunch_win.cpp
+@@ -16,6 +16,7 @@
+ #include <windows.h>
+ 
+ #include <rex/platform/file.h>
++#include <rex/platform.h>
+ 
+ namespace rex::platform {
+ namespace {
+@@ -46,6 +47,12 @@ void AppendQuoted(std::wstring& command, std::wstring_view arg) {
+ 
+ Result<void> Spawn(const std::filesystem::path& exe, std::span<const std::string> args,
+                    const std::filesystem::path& working_directory) {
++#if REX_PLATFORM_XBOX_UWP
++  (void)exe;
++  (void)args;
++  (void)working_directory;
++  return Err<void>(ErrorCategory::kNotImplemented, "process launch in Xbox Dev Mode");
++#else
+   std::wstring command = detail::BuildCommandLine(exe.wstring(), args);
+   STARTUPINFOW startup{};
+   startup.cb = sizeof(startup);
+@@ -60,6 +67,7 @@ Result<void> Spawn(const std::filesystem::path& exe, std::span<const std::string
+   CloseHandle(process.hThread);
+   CloseHandle(process.hProcess);
+   return Ok();
++#endif
+ }
+ 
+ }  // namespace
+@@ -83,7 +91,11 @@ std::wstring detail::BuildCommandLine(std::wstring_view exe, std::span<const std
+ }
+ 
+ bool CanRelaunch() {
++#if REX_PLATFORM_XBOX_UWP
++  return false;
++#else
+   return true;
++#endif
+ }
+ 
+ }  // namespace rex::platform
+diff --git a/src/base/system_win.cpp b/src/base/system_win.cpp
+index 0e79fff7..29bd2017 100644
+--- a/src/base/system_win.cpp
++++ b/src/base/system_win.cpp
+@@ -9,6 +9,11 @@
+ namespace rex {
+ 
+ void ShowMessageBox(MessageType type, std::string_view message) {
++#if REX_PLATFORM_XBOX_UWP
++  (void)type;
++  const auto wide = rex::string::ToUTF16(message);
++  OutputDebugStringW(reinterpret_cast<const wchar_t*>(wide.c_str()));
++#else
+   UINT flags = MB_OK | MB_TOPMOST | MB_SETFOREGROUND;
+   const wchar_t* title = L"ReXGlue";
+   switch (type) {
+@@ -24,6 +29,7 @@ void ShowMessageBox(MessageType type, std::string_view message) {
+   }
+   auto wide = rex::string::ToUTF16(message);
+   ::MessageBoxW(nullptr, reinterpret_cast<const wchar_t*>(wide.c_str()), title, flags);
++#endif
+ }
+ 
+ }  // namespace rex
+diff --git a/src/base/threading_win.cpp b/src/base/threading_win.cpp
+index 8283fbd3..b2895929 100644
+--- a/src/base/threading_win.cpp
++++ b/src/base/threading_win.cpp
+@@ -335,7 +335,14 @@ class Win32Event : public Win32Handle<Event> {
+   ~Win32Event() override = default;
+   void Set() override { SetEvent(handle_); }
+   void Reset() override { ResetEvent(handle_); }
+-  void Pulse() override { PulseEvent(handle_); }
++  void Pulse() override {
++#if REX_PLATFORM_XBOX_UWP
++    // Existing native waiters are released by SetEvent; reset the event for later waits.
++    if (SetEvent(handle_)) ResetEvent(handle_);
++#else
++    PulseEvent(handle_);
++#endif
++  }
+ };
+ 
+ std::unique_ptr<Event> Event::CreateManualResetEvent(bool initial_state) {
+@@ -604,6 +611,12 @@ class Win32Thread : public Win32Handle<Thread> {
+   }
+ 
+   bool Redirect(RedirectFilter filter, void* context, void (*target)()) override {
++#if REX_PLATFORM_XBOX_UWP
++    (void)filter;
++    (void)context;
++    (void)target;
++    return false;
++#else
+     if (SuspendThread(handle_) == UINT_MAX) {
+       return false;
+     }
+@@ -634,6 +647,7 @@ class Win32Thread : public Win32Handle<Thread> {
+ #endif
+     ResumeThread(handle_);
+     return redirected;
++#endif
+   }
+ 
+   bool SuspendIf(RedirectFilter filter, void* context) override {
+@@ -676,8 +690,12 @@ std::unique_ptr<Thread> Thread::Create(CreationParameters params,
+                                        rex::MoveOnlyFunction<void()> start_routine) {
+   auto start_data = std::make_unique<ThreadStartData>(std::move(start_routine));
+   ThreadStartData* const start = start_data.release();
+-  HANDLE handle = CreateThread(nullptr, params.stack_size, ThreadStartRoutine, start,
+-                               params.create_suspended ? CREATE_SUSPENDED : 0, nullptr);
++  DWORD flags = params.create_suspended ? CREATE_SUSPENDED : 0;
++#if defined(REX_PLATFORM_XBOX_UWP)
++  // Keep the guest thread's stack capacity without charging it all to app commit at creation.
++  if (params.stack_size != 0) flags |= STACK_SIZE_PARAM_IS_A_RESERVATION;
++#endif
++  HANDLE handle = CreateThread(nullptr, params.stack_size, ThreadStartRoutine, start, flags, nullptr);
+   if (handle) {
+     return std::make_unique<Win32Thread>(handle);
+   }
+diff --git a/src/filesystem/host_file_win.cpp b/src/filesystem/host_file_win.cpp
+index 7d0e7581..935c816d 100644
+--- a/src/filesystem/host_file_win.cpp
++++ b/src/filesystem/host_file_win.cpp
+@@ -29,6 +29,20 @@ OVERLAPPED OverlappedAt(u64 offset) {
+   return overlapped;
+ }
+ 
++HANDLE OpenNativeFile(const std::filesystem::path& path, DWORD access, DWORD share,
++                      DWORD disposition, DWORD flags = 0) {
++#if REX_PLATFORM_XBOX_UWP
++  CREATEFILE2_EXTENDED_PARAMETERS options{};
++  options.dwSize = sizeof(options);
++  options.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
++  options.dwFileFlags = flags;
++  return CreateFile2(path.c_str(), access, share, disposition, &options);
++#else
++  return CreateFileW(path.c_str(), access, share, nullptr, disposition,
++                     FILE_ATTRIBUTE_NORMAL | flags, nullptr);
++#endif
++}
++
+ rex::Error HostError(std::string_view what, const std::filesystem::path& path) {
+   return BuildError(FileSystemError::kIO, std::format("{} '{}' failed, error {}", what,
+                                                       string::PathToUTF8(path), GetLastError()));
+@@ -68,8 +82,8 @@ Result<std::unique_ptr<HostFile>> HostFile::OpenExisting(const std::filesystem::
+     open_access |= FILE_APPEND_DATA;
+   }
+   constexpr DWORD kShareMode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+-  HANDLE handle = CreateFileW(path.c_str(), open_access, kShareMode, nullptr, OPEN_EXISTING,
+-                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
++  HANDLE handle = OpenNativeFile(path, open_access, kShareMode, OPEN_EXISTING,
++                                 FILE_FLAG_BACKUP_SEMANTICS);
+   if (handle == INVALID_HANDLE_VALUE) {
+     const DWORD error = GetLastError();
+     FileSystemError code = FileSystemError::kIO;
+@@ -131,8 +145,8 @@ Result<void> HostFile::Flush() const {
+ }
+ 
+ [[nodiscard]] Result<void> HostCreateNew(const std::filesystem::path& path) {
+-  HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+-                              nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
++  HANDLE handle = OpenNativeFile(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
++                                 CREATE_NEW);
+   if (handle == INVALID_HANDLE_VALUE) {
+     const DWORD error = GetLastError();
+     FileSystemError code = FileSystemError::kIO;
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+index 43ea6c4e..fbd39ba1 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+@@ -176,7 +176,9 @@ D3D12Presenter::~D3D12Presenter() {
+ 
+ gpu::Surface::TypeFlags D3D12Presenter::GetSupportedSurfaceTypes() const {
+   gpu::Surface::TypeFlags types = 0;
+-#if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_GAMES)
++#if REX_PLATFORM_XBOX_UWP
++  types |= gpu::Surface::kTypeFlagCoreWindow;
++#elif WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_GAMES)
+   types |= gpu::Surface::kTypeFlagWin32HWND;
+ #endif
+   return types;
+@@ -255,7 +257,23 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
+     ID3D12CommandQueue* direct_queue = provider_.GetDirectQueue();
+     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain_1;
+     switch (surface_type) {
+-#if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_GAMES)
++#if REX_PLATFORM_XBOX_UWP
++      case gpu::Surface::kTypeIndexCoreWindow: {
++        auto* core_window = static_cast<IUnknown*>(
++            static_cast<const gpu::NativeSurface&>(new_surface).GetCoreWindow());
++        if (!core_window) {
++          return SurfacePaintConnectResult::kFailureSurfaceUnusable;
++        }
++        swap_chain_desc.Scaling = DXGI_SCALING_STRETCH;
++        const HRESULT result = dxgi_factory->CreateSwapChainForCoreWindow(
++            direct_queue, core_window, &swap_chain_desc, nullptr, &swap_chain_1);
++        if (FAILED(result)) {
++          REXUI_FAIL(SurfacePaintConnectResult::kFailure,
++                     "D3D12Presenter: Failed to create a CoreWindow swap chain: 0x{:08X}",
++                     static_cast<u32>(result));
++        }
++      } break;
++#elif WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_GAMES)
+       case gpu::Surface::kTypeIndexWin32HWND: {
+         HWND surface_hwnd =
+             static_cast<HWND>(static_cast<const gpu::NativeSurface&>(new_surface).GetHWND());
+@@ -665,10 +683,12 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
+   const PresentSync present_sync =
+       ChoosePresentSync(GetPaintConnectionVsync(), paint_context_.swap_chain_allows_tearing);
+   UINT present_flags = 0;
++#if !REX_PLATFORM_XBOX_UWP
+   if (present_sync.sync_interval == 0) {
+     present_flags =
+         DXGI_PRESENT_RESTART | (present_sync.allow_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+   }
++#endif
+   HRESULT present_result;
+   {
+     rex::diagnostics::compile_trace::Scope trace_present(
+@@ -685,6 +705,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
+ }
+ 
+ bool D3D12Presenter::InitializeSurfaceIndependent() {
++#if !REX_PLATFORM_XBOX_UWP
+   {
+     Microsoft::WRL::ComPtr<IDXGIFactory5> dxgi_factory_5;
+     if (SUCCEEDED(provider_.GetDXGIFactory()->QueryInterface(IID_PPV_ARGS(&dxgi_factory_5)))) {
+@@ -695,6 +716,7 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
+                                tearing_feature_data;
+     }
+   }
++#endif
+ 
+   ID3D12Device* device = provider_.GetDevice();
+ 
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+index d834fe72..e9fc3eb0 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+@@ -23,12 +23,17 @@
+ namespace rex::gpu::d3d12 {
+ 
+ bool D3D12Provider::IsD3D12APIAvailable() {
++#if REX_PLATFORM_XBOX_UWP
++  return SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device),
++                                     nullptr));
++#else
+   HMODULE library_d3d12 = LoadLibraryW(L"D3D12.dll");
+   if (!library_d3d12) {
+     return false;
+   }
+   FreeLibrary(library_d3d12);
+   return true;
++#endif
+ }
+ 
+ std::unique_ptr<D3D12Provider> D3D12Provider::Create(i32 adapter_index,
+@@ -83,6 +88,7 @@ D3D12Provider::~D3D12Provider() {
+   }
+ }
+ 
++#if !REX_PLATFORM_XBOX_UWP
+ bool D3D12Provider::EnableIncreaseBasePriorityPrivilege() {
+   TOKEN_PRIVILEGES privileges;
+   privileges.PrivilegeCount = 1;
+@@ -100,8 +106,34 @@ bool D3D12Provider::EnableIncreaseBasePriorityPrivilege() {
+   CloseHandle(token);
+   return enabled;
+ }
++#endif
+ 
+ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
++#if REX_PLATFORM_XBOX_UWP
++  if (adapter_index_wanted != -1) {
++    REXUI_WARN("The Xbox UWP renderer uses the system-selected Direct3D 12 adapter");
++  }
++  pfn_d3d12_serialize_root_signature_ = &D3D12SerializeRootSignature;
++
++  IDXGIFactory2* dxgi_factory;
++  if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&dxgi_factory)))) {
++    REXUI_FAIL(false, "Failed to create a DXGI factory");
++  }
++  ID3D12Device* device;
++  if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
++    dxgi_factory->Release();
++    REXUI_FAIL(false, "Failed to create a Direct3D 12 feature level 11_0 device");
++  }
++  adapter_vendor_id_ = GPUVendorID{};
++  Microsoft::WRL::ComPtr<IDXGIFactory4> factory4;
++  Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
++  DXGI_ADAPTER_DESC1 adapter_desc;
++  if (SUCCEEDED(dxgi_factory->QueryInterface(IID_PPV_ARGS(&factory4))) &&
++      SUCCEEDED(factory4->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) &&
++      SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
++    adapter_vendor_id_ = static_cast<GPUVendorID>(adapter_desc.VendorId);
++  }
++#else
+   library_dxgi_ = LoadLibraryW(L"dxgi.dll");
+   library_d3d12_ = LoadLibraryW(L"D3D12.dll");
+   if (!library_dxgi_ || !library_d3d12_) {
+@@ -280,6 +312,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+     return false;
+   }
+   adapter->Release();
++#endif
+ 
+   ID3D12InfoQueue* d3d12_info_queue;
+   if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&d3d12_info_queue)))) {
+@@ -315,6 +348,9 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+ 
+   D3D12_COMMAND_QUEUE_DESC queue_desc;
+   queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
++#if REX_PLATFORM_XBOX_UWP
++  queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
++#else
+   if (settings_->queue_priority.Get() >= 2) {
+     queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_GLOBAL_REALTIME;
+     if (!EnableIncreaseBasePriorityPrivilege()) {
+@@ -329,11 +365,13 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+   } else {
+     queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+   }
++#endif
+   queue_desc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+   queue_desc.NodeMask = 0;
+   ID3D12CommandQueue* direct_queue;
+   if (FAILED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&direct_queue)))) {
+     bool queue_created = false;
++#if !REX_PLATFORM_XBOX_UWP
+     if (queue_desc.Priority == D3D12_COMMAND_QUEUE_PRIORITY_GLOBAL_REALTIME) {
+       REXUI_WARN(
+           "Failed to create a Direct3D 12 direct command queue with global "
+@@ -343,6 +381,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+       queue_created =
+           SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&direct_queue)));
+     }
++#endif
+     if (!queue_created) {
+       REXUI_ERROR("Failed to create a Direct3D 12 direct command queue");
+       device->Release();
+@@ -418,7 +457,9 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
+       rasterizer_ordered_views_supported_ ? "yes" : "no", static_cast<u32>(resource_binding_tier_),
+       static_cast<u32>(tiled_resources_tier_), unaligned_block_textures_supported_ ? "yes" : "no");
+ 
+-  pfn_dxgi_get_debug_interface1_(0, IID_PPV_ARGS(&graphics_analysis_));
++  if (pfn_dxgi_get_debug_interface1_) {
++    pfn_dxgi_get_debug_interface1_(0, IID_PPV_ARGS(&graphics_analysis_));
++  }
+ 
+   return true;
+ }
+diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
+index e9eb4373..ebb58e6d 100644
+--- a/src/gpu/xenos/host/presenter.cpp
++++ b/src/gpu/xenos/host/presenter.cpp
+@@ -20,7 +20,7 @@
+ #include <rex/ui/window.h>
+ #include <rex/platform.h>
+ #include <rex/platform/thread.h>
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ #include <rex/utility.h>
+ #endif
+ #include "gpu/xenos/host/present_policy.h"
+@@ -51,7 +51,7 @@ void Presenter::FatalErrorHostGPULossCallback([[maybe_unused]] bool is_responsib
+ Presenter::~Presenter() {
+   REX_ASSERT(!is_executing_ui_drawers_);
+ 
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   if (dxgi_ui_tick_thread_.joinable()) {
+     {
+       std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+@@ -60,7 +60,7 @@ Presenter::~Presenter() {
+     dxgi_ui_tick_control_condition_.notify_all();
+     dxgi_ui_tick_thread_.join();
+   }
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ 
+   if (host_) {
+     gpu::IPresentationHost* old_host = host_;
+@@ -361,10 +361,10 @@ bool Presenter::InitializeCommonSurfaceIndependent() {
+     guest_output_paint_config_ = BuildGuestOutputPaintConfig(driver_);
+   }
+ 
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   dxgi_ui_tick_thread_ =
+       platform::Spawn("DXGI UI Tick", [this](const std::stop_token&) { DXGIUITickThread(); });
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ 
+   return true;
+ }
+@@ -715,7 +715,7 @@ bool Presenter::RequestPaintOrConnectionRecoveryViaWindow(bool force_ui_thread_p
+ void Presenter::UpdateSurfaceMonitorFromUIThread(
+     [[maybe_unused]] bool old_monitor_potentially_disconnected) {
+   // A non null monitor requires surface_ (implying host_), so closing a window clears it.
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   HMONITOR surface_new_win32_monitor = nullptr;
+   if (surface_ && surface_->GetType() == gpu::Surface::kTypeIndexWin32HWND) {
+     HWND hwnd = static_cast<HWND>(static_cast<const gpu::NativeSurface*>(surface_)->GetHWND());
+@@ -758,18 +758,18 @@ void Presenter::UpdateSurfaceMonitorFromUIThread(
+       dxgi_ui_tick_control_condition_.notify_all();
+     }
+   }
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ }
+ 
+ bool Presenter::IsSurfaceOnMonitorFromUIThread() const {
+   if (!surface_) {
+     return false;
+   }
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   return surface_win32_monitor_ != nullptr;
+ #else
+   return true;
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ }
+ 
+ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
+@@ -827,7 +827,7 @@ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
+ }
+ 
+ void Presenter::UpdateUITicksNeededFromUIThread() {
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   bool new_needed = IsUITickNeededFromUIThread();
+   if (dxgi_ui_ticks_needed_ == new_needed) {
+     return;
+@@ -845,7 +845,7 @@ void Presenter::UpdateUITicksNeededFromUIThread() {
+ }
+ 
+ void Presenter::WaitForUITickFromUIThread() {
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   if (!IsUITickNeededFromUIThread()) {
+     return;
+   }
+@@ -866,17 +866,17 @@ void Presenter::WaitForUITickFromUIThread() {
+     }
+     dxgi_ui_tick_signal_condition_.wait(dxgi_ui_tick_lock);
+   }
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ }
+ 
+ void Presenter::ForceUIThreadPaintTick() {
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+   dxgi_ui_tick_force_requested_ = true;
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ }
+ 
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ Microsoft::WRL::ComPtr<IDXGIOutput> Presenter::GetDXGIOutputForMonitor(IDXGIFactory1* factory,
+                                                                        HMONITOR monitor) {
+   Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+@@ -921,7 +921,7 @@ void Presenter::DXGIUITickThread() {
+     dxgi_ui_tick_signal_condition_.notify_all();
+   }
+ }
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ 
+ }  // namespace gpu
+ }  // namespace rex
+diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
+index 42aa3e34..164527cd 100644
+--- a/src/gpu/xenos/host/presenter.h
++++ b/src/gpu/xenos/host/presenter.h
+@@ -40,7 +40,7 @@
+ 
+ #include "gpu/xenos/host/present_policy.h"
+ 
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+@@ -51,7 +51,7 @@
+ #include <windows.h>
+ 
+ #include <wrl/client.h>
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ 
+ #include "gpu/xenos/xenos_export.h"
+ 
+@@ -640,7 +640,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+   bool request_ui_paint_after_current_ui_thread_paint_;
+ 
+   // Waits here must stay interruptible by guest output presentation requests to bound latency.
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   static Microsoft::WRL::ComPtr<IDXGIOutput> GetDXGIOutputForMonitor(IDXGIFactory1* factory,
+                                                                      HMONITOR monitor);
+   bool IsDXGIUITickWaitable(
+@@ -684,7 +684,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+   std::condition_variable dxgi_ui_tick_signal_condition_;
+ 
+   std::jthread dxgi_ui_tick_thread_;
+-#endif  // REX_PLATFORM_WIN32
++#endif  // REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+ };
+ 
+ }  // namespace gpu
+diff --git a/src/gpu/xenos/host/renderdoc_api.cpp b/src/gpu/xenos/host/renderdoc_api.cpp
+index 8c0a0c6a..be1d56ee 100644
+--- a/src/gpu/xenos/host/renderdoc_api.cpp
++++ b/src/gpu/xenos/host/renderdoc_api.cpp
+@@ -18,7 +18,7 @@ namespace rex {
+ namespace gpu {
+ 
+ std::unique_ptr<RenderDocAPI> RenderDocAPI::CreateIfConnected() {
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_XBOX_UWP
+   return nullptr;
+ #else
+   auto renderdoc_api = std::make_unique<RenderDocAPI>(Key{});
+diff --git a/src/gpu/xenos/host/surface.cpp b/src/gpu/xenos/host/surface.cpp
+index e902a8aa..26620375 100644
+--- a/src/gpu/xenos/host/surface.cpp
++++ b/src/gpu/xenos/host/surface.cpp
+@@ -18,13 +18,15 @@ Surface::TypeIndex NativeSurface::GetType() const {
+       return kTypeIndexXCBWindow;
+     case NativeWindow::Type::kCocoa:
+       return kTypeIndexCAMetalLayer;
++    case NativeWindow::Type::kCoreWindow:
++      return kTypeIndexCoreWindow;
+     default:
+       return kTypeIndexWin32HWND;
+   }
+ }
+ 
+ void* NativeSurface::GetHINSTANCE() const {
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+   return ::GetModuleHandleW(nullptr);
+ #else
+   return nullptr;
+diff --git a/src/gpu/xenos/host/surface.h b/src/gpu/xenos/host/surface.h
+index 00cbec2f..b519d3ed 100644
+--- a/src/gpu/xenos/host/surface.h
++++ b/src/gpu/xenos/host/surface.h
+@@ -36,6 +36,7 @@ class Surface : public rex::NonCopyable {
+     kTypeIndexXCBWindow,
+     kTypeIndexWin32HWND,
+     kTypeIndexCAMetalLayer, /**< Presented via MoltenVK with VK_EXT_metal_surface. */
++    kTypeIndexCoreWindow,
+   };
+   /** Bit mask of `TypeIndex` values, 1 bit per surface type. */
+   using TypeFlags = u32;
+@@ -44,6 +45,7 @@ class Surface : public rex::NonCopyable {
+     kTypeFlagXCBWindow = static_cast<TypeFlags>(1) << kTypeIndexXCBWindow,
+     kTypeFlagWin32HWND = static_cast<TypeFlags>(1) << kTypeIndexWin32HWND,
+     kTypeFlagCAMetalLayer = static_cast<TypeFlags>(1) << kTypeIndexCAMetalLayer,
++    kTypeFlagCoreWindow = static_cast<TypeFlags>(1) << kTypeIndexCoreWindow,
+   };
+ 
+   virtual ~Surface() = default;
+@@ -104,6 +106,9 @@ class NativeSurface final : public Surface {
+ 
+   void* GetHWND() const { return window_.window; }
+ 
++  /** The borrowed IUnknown pointer for a CoreWindow. */
++  void* GetCoreWindow() const { return window_.window; }
++
+   /** Returns the module instance of the process, null elsewhere. */
+   void* GetHINSTANCE() const;
+ 
+diff --git a/src/hid/CMakeLists.txt b/src/hid/CMakeLists.txt
+index 268e65d0..d02b1bf1 100644
+--- a/src/hid/CMakeLists.txt
++++ b/src/hid/CMakeLists.txt
+@@ -33,7 +33,11 @@ endforeach ()
+ rex_target_pch(rexhid-objects)
+ rexglue_add_version_resource(rexhid DESCRIPTION "ReXGlue input")
+ 
+-add_subdirectory(sdl3)
+-if (WIN32)
+-  add_subdirectory(xinput)
++if (REXGLUE_XBOX_UWP)
++  add_subdirectory(uwp)
++else ()
++  add_subdirectory(sdl3)
++  if (WIN32)
++    add_subdirectory(xinput)
++  endif ()
+ endif ()
+diff --git a/src/kernel/function_dispatcher.cpp b/src/kernel/function_dispatcher.cpp
+index 36bf9e08..79032aec 100644
+--- a/src/kernel/function_dispatcher.cpp
++++ b/src/kernel/function_dispatcher.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/math.h>
++#include <rex/platform/exception_handler.h>
+ #include <rex/platform/perf.h>
+ #include <rex/kernel/types/thread.h>
+ #include <rex/logging/log_category.h>
+@@ -60,7 +61,12 @@ bool FunctionDispatcher::Run(ThreadState* thread_state, u32 address, std::span<c
+     }
+   }
+ 
++#if defined(REX_PLATFORM_XBOX_UWP)
++  auto execute = [&] { fn(*ctx, memory_->GetVirtualMembase()); };
++  rex::platform::ExceptionHandler::RunOnGuestStack(execute);
++#else
+   fn(*ctx, memory_->GetVirtualMembase());
++#endif
+ 
+   ctx->lr = previous_lr;
+   ctx->r1.u64 = caller_r1;
+diff --git a/src/kernel/kernel_thread.cpp b/src/kernel/kernel_thread.cpp
+index 3c80d445..42611ee6 100644
+--- a/src/kernel/kernel_thread.cpp
++++ b/src/kernel/kernel_thread.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include <rex/chrono.h>
+ #include <rex/platform/perf.h>
++#include <rex/platform/exception_handler.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/kernel/types/list.h>
+ #include <rex/kernel/types/thread.h>
+@@ -460,7 +461,12 @@ X_STATUS KernelThread::Create() {
+     running_ = true;
+     int exit_code = 0;
+     try {
++#if defined(REX_PLATFORM_XBOX_UWP)
++      auto execute = [&] { exit_code = Execute(); };
++      rex::platform::ExceptionHandler::RunOnGuestStack(execute);
++#else
+       exit_code = Execute();
++#endif
+     } catch (const rex::ThreadStop& stop) {
+       exit_code = stop.exit_code;
+     }
+diff --git a/src/kernel/shim/threading.cpp b/src/kernel/shim/threading.cpp
+index fd8e34e8..488271e3 100644
+--- a/src/kernel/shim/threading.cpp
++++ b/src/kernel/shim/threading.cpp
+@@ -17,6 +17,7 @@
+ #include <rex/kernel/types/thread.h>
+ #include <rex/memory/mapped_ptr.h>
+ #include <rex/ppc/seh.h>
++#include <rex/platform/exception_handler.h>
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
+ #include "kernel/categories.h"
+@@ -86,7 +87,12 @@ static void FiberEntryPoint(void* raw_arg) {
+ #endif
+ 
+   try {
++#if defined(REX_PLATFORM_XBOX_UWP)
++    auto execute = [&] { args->start_fn(ctx, mem->GetVirtualMembase()); };
++    rex::platform::ExceptionHandler::RunOnGuestStack(execute);
++#else
+     args->start_fn(ctx, mem->GetVirtualMembase());
++#endif
+   } catch (const rex::ThreadStop& stop) {
+     thread->RequestStop(stop.exit_code);
+   }
+diff --git a/src/ppc/seh_win.cpp b/src/ppc/seh_win.cpp
+index b5278863..ef3c0aa8 100644
+--- a/src/ppc/seh_win.cpp
++++ b/src/ppc/seh_win.cpp
+@@ -10,6 +10,7 @@
+ #include <windows.h>
+ 
+ #include <rex/platform.h>
++#include <rex/platform/exception_handler.h>
+ #include <rex/ppc/seh.h>
+ 
+ static_assert(REX_PLATFORM_WIN32, "This file is Windows-only");
+@@ -27,6 +28,13 @@ SEHThreadState& GetSEHThreadState() {
+ }
+ 
+ int SEHFilter(u32 code, void* ep) {
++#if defined(REX_PLATFORM_XBOX_UWP)
++  // Generated guest scopes are closer to the fault than the guest entry frame.
++  // Give the memory handlers the same first opportunity as Windows desktop VEH.
++  if (ExceptionHandler::FilterGuestFault(ep) == EXCEPTION_CONTINUE_EXECUTION) {
++    return EXCEPTION_CONTINUE_EXECUTION;
++  }
++#endif
+   auto* pointers = static_cast<EXCEPTION_POINTERS*>(ep);
+   switch (code) {
+     case EXCEPTION_ACCESS_VIOLATION:
+diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
+index 5185079a..6ddc7293 100644
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -45,4 +45,8 @@ endforeach ()
+ rex_target_pch(rexui-objects)
+ rexglue_add_version_resource(rexui DESCRIPTION "ReXGlue UI")
+ 
+-add_subdirectory(sdl3)
++if (REXGLUE_XBOX_UWP)
++  add_subdirectory(uwp)
++else ()
++  add_subdirectory(sdl3)
++endif ()
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index f0fb2f86..e2a0dcb8 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -250,7 +250,9 @@ if (UNIX AND NOT APPLE)
+   set(SDL_PIPEWIRE_SHARED ON)
+ endif ()
+ 
+-add_subdirectory(sdl3)
++if (NOT REXGLUE_XBOX_UWP)
++  add_subdirectory(sdl3)
++endif ()
+ # The Windows embedding hook repairs SDL keyboard focus for a rendering child.
+ # Keep its private symbol inside the SDK-pinned SDL build, without exposing it
+ # to titles or changing the SDL source/submodule revision.
+diff --git a/src/apu/uwp/CMakeLists.txt b/src/apu/uwp/CMakeLists.txt
+new file mode 100644
+index 00000000..ca026c00
+--- /dev/null
++++ b/src/apu/uwp/CMakeLists.txt
+@@ -0,0 +1,11 @@
++add_library(rexapu-xaudio2 SHARED xaudio2_audio_driver.cpp)
++add_library(rex::apu-xaudio2 ALIAS rexapu-xaudio2)
++rexglue_link_host_allocator(rexapu-xaudio2)
++set_target_properties(
++  rexapu-xaudio2
++  PROPERTIES EXPORT_NAME apu-xaudio2
++             CXX_VISIBILITY_PRESET hidden
++             VISIBILITY_INLINES_HIDDEN ON
++)
++rexglue_add_version_resource(rexapu-xaudio2 DESCRIPTION "ReXGlue Xbox UWP XAudio2 output")
++target_link_libraries(rexapu-xaudio2 PRIVATE rexbase WindowsApp xaudio2)
+diff --git a/src/apu/uwp/xaudio2_audio_driver.cpp b/src/apu/uwp/xaudio2_audio_driver.cpp
+new file mode 100644
+index 00000000..680b1a97
+--- /dev/null
++++ b/src/apu/uwp/xaudio2_audio_driver.cpp
+@@ -0,0 +1,227 @@
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <climits>
++#include <format>
++#include <utility>
++
++#include <windows.h>
++#include <objbase.h>
++#include <mmreg.h>
++#include <xaudio2.h>
++
++#include <rex/apu/audio_driver.h>
++#include <rex/driver_module.h>
++#include <rex/logging/log_category.h>
++#include <rex/platform/perf.h>
++
++namespace rex::apu::uwp {
++
++namespace {
++
++constexpr DWORD kStereoMask = 0x03;  // Front left and front right.
++constexpr DWORD kSurroundMask = 0x3F;  // Front left/right/center, LFE, back left/right.
++constexpr GUID kFloatWaveSubtype{
++    WAVE_FORMAT_IEEE_FLOAT, 0, 0x0010, {0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71}};
++
++class XAudio2AudioDriver final : public IAudioDriver,
++                                 private IXAudio2EngineCallback,
++                                 private IXAudio2VoiceCallback {
++ public:
++  ~XAudio2AudioDriver() override { CloseDevice(); }
++
++  std::string_view GetName() const override { return "xaudio2"; }
++  Result<void> Initialize(IDriverContext&) override { return Ok(); }
++  void Shutdown() override { CloseDevice(); }
++
++  Result<u32> OpenDevice(u32 channels, AudioFill fill) override;
++  void CloseDevice() override;
++  bool IsDeviceLost() const override { return FAILED(device_error_.load()); }
++
++ private:
++  using Clock = std::chrono::steady_clock;
++  using Buffer = std::array<f32, kAudioFrameSamples>;
++
++  HRESULT Submit(Buffer& buffer);
++  Result<u32> OpenFailed(std::string_view operation, HRESULT result);
++
++  void STDMETHODCALLTYPE OnBufferEnd(void* context) noexcept override;
++  void STDMETHODCALLTYPE OnCriticalError(HRESULT result) noexcept override { device_error_ = result; }
++  void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT result) noexcept override { device_error_ = result; }
++  void STDMETHODCALLTYPE OnBufferStart(void*) noexcept override {}
++  void STDMETHODCALLTYPE OnLoopEnd(void*) noexcept override {}
++  void STDMETHODCALLTYPE OnProcessingPassEnd() noexcept override {}
++  void STDMETHODCALLTYPE OnProcessingPassStart() noexcept override {}
++  void STDMETHODCALLTYPE OnStreamEnd() noexcept override {}
++  void STDMETHODCALLTYPE OnVoiceProcessingPassEnd() noexcept override {}
++  void STDMETHODCALLTYPE OnVoiceProcessingPassStart(UINT32) noexcept override {}
++
++  CO_MTA_USAGE_COOKIE mta_cookie_ = nullptr;
++  IXAudio2* engine_ = nullptr;
++  IXAudio2MasteringVoice* output_ = nullptr;
++  IXAudio2SourceVoice* source_ = nullptr;
++  bool registered_ = false;
++  std::atomic<bool> active_{false};
++  std::atomic<HRESULT> device_error_{S_OK};
++  u32 channels_ = 0;
++  AudioFill fill_;
++  // Three 256-sample blocks cover a 10 ms engine pass at 48 kHz. OnBufferEnd
++  // returns a block to the callback only after XAudio2 has finished reading it.
++  std::array<Buffer, 3> buffers_{};
++  Clock::time_point last_callback_{};
++  u64 max_callback_gap_us_ = 0;
++};
++
++Result<u32> XAudio2AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
++  CloseDevice();
++  if ((channels != 2 && channels != kAudioFrameChannels) || !fill) {
++    return Err<u32>(ErrorCategory::kConfig, "XAudio2 requires a stereo or 5.1 audio fill");
++  }
++
++  // Devices may be reopened or closed by the audio monitor thread. The MTA
++  // usage cookie keeps COM alive across those threads for the engine lifetime.
++  HRESULT result = CoIncrementMTAUsage(&mta_cookie_);
++  if (FAILED(result)) return OpenFailed("CoIncrementMTAUsage", result);
++  result = XAudio2Create(&engine_);
++  if (FAILED(result)) return OpenFailed("XAudio2Create", result);
++  result = engine_->RegisterForCallbacks(this);
++  if (FAILED(result)) return OpenFailed("RegisterForCallbacks", result);
++  registered_ = true;
++  result = engine_->CreateMasteringVoice(&output_);
++  if (FAILED(result)) return OpenFailed("CreateMasteringVoice", result);
++
++  XAUDIO2_VOICE_DETAILS details{};
++  output_->GetVoiceDetails(&details);
++  channels_ = details.InputChannels <= 2 ? 2 : channels;
++  fill_ = std::move(fill);
++
++  WAVEFORMATEXTENSIBLE format{};
++  format.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
++  format.Format.nChannels = static_cast<WORD>(channels_);
++  format.Format.nSamplesPerSec = kAudioSampleRate;
++  format.Format.nBlockAlign = static_cast<WORD>(channels_ * sizeof(f32));
++  format.Format.nAvgBytesPerSec = kAudioSampleRate * format.Format.nBlockAlign;
++  format.Format.wBitsPerSample = sizeof(f32) * CHAR_BIT;
++  format.Format.cbSize = sizeof(format) - sizeof(format.Format);
++  format.Samples.wValidBitsPerSample = format.Format.wBitsPerSample;
++  format.dwChannelMask = channels_ == 2 ? kStereoMask : kSurroundMask;
++  format.SubFormat = kFloatWaveSubtype;
++  result = engine_->CreateSourceVoice(&source_, &format.Format, XAUDIO2_VOICE_NOPITCH, 1.0f, this);
++  if (FAILED(result)) return OpenFailed("CreateSourceVoice", result);
++
++  // Prime with silence so only the device thread calls the mixer.
++  for (auto& buffer : buffers_) {
++    buffer.fill(0.0f);
++    result = Submit(buffer);
++    if (FAILED(result)) return OpenFailed("SubmitSourceBuffer", result);
++  }
++  active_.store(true, std::memory_order_release);
++  result = source_->Start();
++  if (FAILED(result)) return OpenFailed("Start source voice", result);
++  return channels_;
++}
++
++void XAudio2AudioDriver::CloseDevice() {
++  active_.store(false, std::memory_order_release);
++  if (engine_) {
++    engine_->StopEngine();
++    if (registered_) {
++      engine_->UnregisterForCallbacks(this);
++      registered_ = false;
++    }
++    if (source_) {
++      source_->DestroyVoice();
++      source_ = nullptr;
++      // DestroyVoice waits for the last callback before its buffers can be reused.
++      REXAPU_INFO("Audio device largest callback gap {:.1f} ms", max_callback_gap_us_ / 1000.0);
++    }
++    if (output_) {
++      output_->DestroyVoice();
++      output_ = nullptr;
++    }
++    engine_->Release();
++    engine_ = nullptr;
++  }
++  if (mta_cookie_) {
++    CoDecrementMTAUsage(mta_cookie_);
++    mta_cookie_ = nullptr;
++  }
++  const HRESULT error = device_error_.exchange(S_OK);
++  if (FAILED(error)) REXAPU_WARN("XAudio2 device error 0x{:08X}", static_cast<u32>(error));
++  channels_ = 0;
++  fill_ = nullptr;
++  last_callback_ = {};
++  max_callback_gap_us_ = 0;
++}
++
++HRESULT XAudio2AudioDriver::Submit(Buffer& buffer) {
++  XAUDIO2_BUFFER playback{};
++  playback.AudioBytes = static_cast<UINT32>(kAudioChannelSamples * channels_ * sizeof(f32));
++  playback.pAudioData = reinterpret_cast<const BYTE*>(buffer.data());
++  playback.pContext = &buffer;
++  return source_->SubmitSourceBuffer(&playback);
++}
++
++Result<u32> XAudio2AudioDriver::OpenFailed(std::string_view operation, HRESULT result) {
++  CloseDevice();
++  return Err<u32>(ErrorCategory::kPlatform,
++                  std::format("{} failed (HRESULT 0x{:08X})", operation, static_cast<u32>(result)));
++}
++
++void XAudio2AudioDriver::OnBufferEnd(void* context) noexcept {
++  if (!active_.load(std::memory_order_acquire) || IsDeviceLost()) return;
++  const auto now = Clock::now();
++  if (last_callback_ != Clock::time_point{}) {
++    const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(now - last_callback_);
++    max_callback_gap_us_ = std::max(max_callback_gap_us_, static_cast<u64>(gap.count()));
++  }
++  last_callback_ = now;
++  auto& buffer = *static_cast<Buffer*>(context);
++  try {
++    fill_(std::span(buffer.data(), kAudioChannelSamples * channels_), channels_);
++  } catch (...) {
++    device_error_ = E_FAIL;
++    return;
++  }
++  if (active_.load(std::memory_order_acquire)) {
++    const HRESULT result = Submit(buffer);
++    if (FAILED(result)) device_error_ = result;
++  }
++}
++
++std::unique_ptr<IDriver> CreateDriver() {
++  return std::make_unique<XAudio2AudioDriver>();
++}
++
++constexpr std::array<DriverRegistration, 1> kDrivers = {
++    DriverRegistration{DriverType::kAudio, "xaudio2", {}, &CreateDriver}};
++
++}  // namespace
++
++class XAudio2AudioProvider final : public IModule, public IDriverModule {
++ public:
++  REX_MODULE_SERVES(::rex::IDriverModule)
++
++  std::string_view GetName() const override { return "rexapu-xaudio2"; }
++  Result<void> Connect(IInterfaceFactory&) override {
++    rex::memory::SetTagName(kAPU, "APU");
++    for (const char* name : {"audio_frame_latency_us", "buffer_queue_depth"}) {
++      if (auto counter = rex::platform::RegisterCounter(name); !counter) {
++        REXAPU_WARN("{}", counter.error().message);
++      }
++    }
++    return Ok();
++  }
++  void Disconnect() override {}
++  Result<void> Init() override { return Ok(); }
++  void Shutdown() override {}
++  IInterface* QueryInterface(std::string_view name, u32 version) override {
++    return FindModuleInterface<IDriverModule>(*this, name, version);
++  }
++  std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
++};
++
++}  // namespace rex::apu::uwp
++
++REX_DECLARE_MODULE(rex::apu::uwp::XAudio2AudioProvider)
+diff --git a/src/hid/uwp/CMakeLists.txt b/src/hid/uwp/CMakeLists.txt
+new file mode 100644
+index 00000000..6b1286f0
+--- /dev/null
++++ b/src/hid/uwp/CMakeLists.txt
+@@ -0,0 +1,12 @@
++add_library(rexhid-uwp SHARED uwp_input_driver.cpp)
++add_library(rex::hid-uwp ALIAS rexhid-uwp)
++rexglue_link_host_allocator(rexhid-uwp)
++set_target_properties(
++  rexhid-uwp
++  PROPERTIES EXPORT_NAME hid-uwp
++             CXX_VISIBILITY_PRESET hidden
++             VISIBILITY_INLINES_HIDDEN ON
++)
++rexglue_add_version_resource(rexhid-uwp DESCRIPTION "ReXGlue Xbox UWP gamepads")
++target_compile_definitions(rexhid-uwp PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
++target_link_libraries(rexhid-uwp PRIVATE rexbase WindowsApp)
+diff --git a/src/hid/uwp/uwp_input_driver.cpp b/src/hid/uwp/uwp_input_driver.cpp
+new file mode 100644
+index 00000000..6be5e556
+--- /dev/null
++++ b/src/hid/uwp/uwp_input_driver.cpp
+@@ -0,0 +1,352 @@
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <condition_variable>
++#include <format>
++#include <limits>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <utility>
++#include <vector>
++
++#include <windows.h>
++#include <winrt/Windows.Foundation.h>
++#include <winrt/Windows.Foundation.Collections.h>
++#include <winrt/Windows.Gaming.Input.h>
++
++#include <rex/driver_module.h>
++#include <rex/hid/input_driver.h>
++#include <rex/hid/input_system.h>
++#include <rex/logging/log_category.h>
++
++namespace rex::hid::uwp {
++namespace {
++
++using winrt::Windows::Gaming::Input::Gamepad;
++using winrt::Windows::Gaming::Input::GamepadButtons;
++using winrt::Windows::Gaming::Input::GamepadReading;
++using winrt::Windows::Gaming::Input::GamepadVibration;
++using winrt::Windows::Gaming::Input::RawGameController;
++
++constexpr auto kHotplugInterval = std::chrono::milliseconds(250);
++constexpr u16 kWirelessCapability = 0x0002;
++constexpr auto kStickCapabilityMask = static_cast<i16>(0xFFFFu);
++
++constexpr std::pair<GamepadButtons, PadButton> kButtons[] = {
++    {GamepadButtons::DPadUp, kPadDPadUp},
++    {GamepadButtons::DPadDown, kPadDPadDown},
++    {GamepadButtons::DPadLeft, kPadDPadLeft},
++    {GamepadButtons::DPadRight, kPadDPadRight},
++    {GamepadButtons::Menu, kPadStart},
++    {GamepadButtons::View, kPadBack},
++    {GamepadButtons::LeftThumbstick, kPadLeftThumb},
++    {GamepadButtons::RightThumbstick, kPadRightThumb},
++    {GamepadButtons::LeftShoulder, kPadLeftShoulder},
++    {GamepadButtons::RightShoulder, kPadRightShoulder},
++    {GamepadButtons::A, kPadA},
++    {GamepadButtons::B, kPadB},
++    {GamepadButtons::X, kPadX},
++    {GamepadButtons::Y, kPadY},
++};
++
++Error NotConnected() {
++  return Error(ErrorCategory::kNotFound, "the pad disconnected");
++}
++
++i16 Stick(double value) {
++  constexpr auto kMax = std::numeric_limits<i16>::max();
++  constexpr auto kMin = std::numeric_limits<i16>::min();
++  value = std::clamp(value, -1.0, 1.0);
++  return static_cast<i16>(std::lround(value * (value < 0 ? -kMin : kMax)));
++}
++
++u8 Trigger(double value) {
++  return static_cast<u8>(std::lround(std::clamp(value, 0.0, 1.0) * std::numeric_limits<u8>::max()));
++}
++
++PadState ReadPad(const GamepadReading& reading) {
++  PadState state;
++  for (const auto& [native, target] : kButtons) {
++    if ((reading.Buttons & native) != GamepadButtons::None) {
++      state.buttons |= target;
++    }
++  }
++  state.left_trigger = Trigger(reading.LeftTrigger);
++  state.right_trigger = Trigger(reading.RightTrigger);
++  state.thumb_lx = Stick(reading.LeftThumbstickX);
++  state.thumb_ly = Stick(reading.LeftThumbstickY);
++  state.thumb_rx = Stick(reading.RightThumbstickX);
++  state.thumb_ry = Stick(reading.RightThumbstickY);
++  return state;
++}
++
++struct PadSlot {
++  Gamepad gamepad{nullptr};
++  winrt::hstring remembered_id;
++  PadDevice device;
++};
++
++struct NewPad {
++  Gamepad gamepad{nullptr};
++  winrt::hstring non_roamable_id;
++  PadDevice device;
++};
++
++NewPad DescribePad(const Gamepad& pad) {
++  NewPad candidate;
++  candidate.gamepad = pad;
++  candidate.device.name = "Xbox Controller";
++  candidate.device.info.type = PadType::kXOne;
++  try {
++    if (const auto raw = RawGameController::FromGameController(pad)) {
++      candidate.non_roamable_id = raw.NonRoamableId();
++      candidate.device.info.vendor = raw.HardwareVendorId();
++      candidate.device.info.product = raw.HardwareProductId();
++      if (const auto name = raw.DisplayName(); !name.empty()) {
++        candidate.device.name = winrt::to_string(name);
++      }
++    }
++  } catch (const winrt::hresult_error&) {
++    // Some gamepads cannot expose raw metadata. The standard gamepad stays usable.
++  }
++  return candidate;
++}
++
++class UwpInputDriver final : public IInputDriver {
++ public:
++  ~UwpInputDriver() override { Shutdown(); }
++
++  std::string_view GetName() const override { return "uwp"; }
++
++  Result<void> Initialize(IDriverContext&) override {
++    try {
++      RefreshDevices();
++    } catch (const winrt::hresult_error& error) {
++      return Err(ErrorCategory::kPlatform,
++                 std::format("Windows.Gaming.Input enumeration failed (0x{:08X})",
++                             static_cast<u32>(error.code().value)));
++    }
++    poll_ = std::jthread([this](std::stop_token stop) { Poll(stop); });
++    return Ok();
++  }
++
++  void Shutdown() override {
++    if (poll_.joinable()) {
++      poll_.request_stop();
++      poll_.join();
++    }
++    std::array<PadSlot, IInputSystem::kMaxUsers> retired;
++    {
++      std::lock_guard lock(slots_mutex_);
++      retired.swap(slots_);
++    }
++    for (auto& slot : retired) {
++      if (slot.gamepad) {
++        try {
++          slot.gamepad.Vibration(GamepadVibration{});
++        } catch (const winrt::hresult_error&) {
++          // The controller may already have been removed.
++        }
++      }
++    }
++  }
++
++  u64 GetDeviceRevision() const override { return revision_.load(); }
++
++  void EnumerateDevices(std::vector<PadDevice>& out) override {
++    std::lock_guard lock(slots_mutex_);
++    out.clear();
++    for (const auto& slot : slots_) {
++      if (slot.gamepad) {
++        out.push_back(slot.device);
++      }
++    }
++  }
++
++  Result<PadState> GetDeviceState(PadDeviceID id) override {
++    const auto pad = FindGamepad(id);
++    if (!pad) {
++      return std::unexpected(NotConnected());
++    }
++    try {
++      return ReadPad(pad.GetCurrentReading());
++    } catch (const winrt::hresult_error&) {
++      return std::unexpected(NotConnected());
++    }
++  }
++
++  Result<PadCapabilities> GetDeviceCapabilities(PadDeviceID id) override {
++    const auto pad = FindGamepad(id);
++    if (!pad) {
++      return std::unexpected(NotConnected());
++    }
++    PadCapabilities caps;
++    try {
++      caps.flags = pad.IsWireless() ? kWirelessCapability : 0;
++    } catch (const winrt::hresult_error&) {
++      return std::unexpected(NotConnected());
++    }
++    for (const auto& button : kButtons) {
++      caps.supported.buttons |= button.second;
++    }
++    caps.supported.left_trigger = std::numeric_limits<u8>::max();
++    caps.supported.right_trigger = std::numeric_limits<u8>::max();
++    caps.supported.thumb_lx = kStickCapabilityMask;
++    caps.supported.thumb_ly = kStickCapabilityMask;
++    caps.supported.thumb_rx = kStickCapabilityMask;
++    caps.supported.thumb_ry = kStickCapabilityMask;
++    caps.motors.left_motor = std::numeric_limits<u16>::max();
++    caps.motors.right_motor = std::numeric_limits<u16>::max();
++    return caps;
++  }
++
++  Result<void> SetDeviceVibration(PadDeviceID id, const PadVibration& vibration) override {
++    const auto pad = FindGamepad(id);
++    if (!pad) {
++      return std::unexpected(NotConnected());
++    }
++    constexpr double kMax = std::numeric_limits<u16>::max();
++    try {
++      pad.Vibration(GamepadVibration{vibration.left_motor / kMax, vibration.right_motor / kMax,
++                                     0.0, 0.0});
++      return Ok();
++    } catch (const winrt::hresult_error& error) {
++      if (error.code() == HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED)) {
++        return std::unexpected(NotConnected());
++      }
++      return Err(ErrorCategory::kPlatform,
++                 std::format("gamepad vibration failed (0x{:08X})",
++                             static_cast<u32>(error.code().value)));
++    }
++  }
++
++ private:
++  Gamepad FindGamepad(PadDeviceID id) {
++    std::lock_guard lock(slots_mutex_);
++    for (const auto& slot : slots_) {
++      if (slot.gamepad && slot.device.id == id) {
++        return slot.gamepad;
++      }
++    }
++    return nullptr;
++  }
++
++  void Poll(std::stop_token stop) {
++    try {
++      winrt::init_apartment(winrt::apartment_type::multi_threaded);
++    } catch (const winrt::hresult_error& error) {
++      REXHID_WARN("Xbox gamepad hotplug initialization failed (0x{:08X})",
++                  static_cast<u32>(error.code().value));
++      return;
++    }
++    // No event tokens retain this driver after shutdown. Reads use the agile native Gamepad
++    // objects directly, independent of the hotplug snapshot interval.
++    std::condition_variable_any wake;
++    std::mutex wait_mutex;
++    std::unique_lock lock(wait_mutex);
++    while (!stop.stop_requested()) {
++      wake.wait_for(lock, stop, kHotplugInterval, [] { return false; });
++      if (stop.stop_requested()) {
++        break;
++      }
++      try {
++        RefreshDevices();
++      } catch (const winrt::hresult_error&) {
++        // Keep the last snapshot if the controller list changes while it is being read.
++      }
++    }
++    winrt::uninit_apartment();
++  }
++
++  void RefreshDevices() {
++    std::vector<Gamepad> current;
++    for (const auto& pad : Gamepad::Gamepads()) {
++      current.push_back(pad);
++    }
++    bool changed = false;
++    std::lock_guard lock(slots_mutex_);
++    for (auto& slot : slots_) {
++      if (slot.gamepad && std::ranges::find(current, slot.gamepad) == current.end()) {
++        slot.gamepad = nullptr;
++        changed = true;
++      }
++    }
++    std::vector<NewPad> arriving;
++    for (const auto& pad : current) {
++      if (std::ranges::none_of(slots_, [&](const PadSlot& slot) { return slot.gamepad == pad; })) {
++        arriving.push_back(DescribePad(pad));
++      }
++    }
++    const auto assign = [&](PadSlot& slot, NewPad& incoming) {
++      const auto user = static_cast<i32>(&slot - slots_.data());
++      slot.gamepad = std::move(incoming.gamepad);
++      slot.remembered_id = std::move(incoming.non_roamable_id);
++      slot.device = std::move(incoming.device);
++      slot.device.id = PadDeviceID{next_device_id_++};
++      slot.device.identity.xinput_slot = user;
++      changed = true;
++    };
++    // Give reconnecting controllers their old vacant slots before assigning new ones.
++    for (auto& incoming : arriving) {
++      if (!incoming.non_roamable_id.empty()) {
++        const auto slot = std::ranges::find_if(slots_, [&](const PadSlot& candidate) {
++          return !candidate.gamepad && candidate.remembered_id == incoming.non_roamable_id;
++        });
++        if (slot != slots_.end()) {
++          assign(*slot, incoming);
++        }
++      }
++    }
++    for (auto& incoming : arriving) {
++      if (incoming.gamepad) {
++        const auto slot = std::ranges::find_if(slots_, [](const PadSlot& pad) { return !pad.gamepad; });
++        if (slot == slots_.end()) {
++          break;
++        }
++        assign(*slot, incoming);
++      }
++    }
++    if (changed) {
++      ++revision_;
++    }
++  }
++
++  std::mutex slots_mutex_;
++  std::array<PadSlot, IInputSystem::kMaxUsers> slots_;
++  std::atomic<u64> revision_{1};
++  u64 next_device_id_ = 1;
++  std::jthread poll_;
++};
++
++std::unique_ptr<IDriver> CreateUwpInput() {
++  return std::make_unique<UwpInputDriver>();
++}
++
++constexpr DriverRegistration kDriver{DriverType::kInput, "uwp", {}, &CreateUwpInput};
++
++}  // namespace
++
++class UwpInputProvider final : public IModule, public IDriverModule {
++ public:
++  REX_MODULE_SERVES(::rex::IDriverModule)
++
++  std::string_view GetName() const override { return "rexhid-uwp"; }
++  Result<void> Connect(IInterfaceFactory&) override {
++    rex::memory::SetTagName(kHID, "HID");
++    return Ok();
++  }
++  void Disconnect() override {}
++  Result<void> Init() override { return Ok(); }
++  void Shutdown() override {}
++  IInterface* QueryInterface(std::string_view name, u32 version) override {
++    return FindModuleInterface<IDriverModule>(*this, name, version);
++  }
++  std::span<const DriverRegistration> GetDrivers() const override { return {&kDriver, 1}; }
++};
++
++}  // namespace rex::hid::uwp
++
++REX_DECLARE_MODULE(rex::hid::uwp::UwpInputProvider)
+diff --git a/src/ui/uwp/CMakeLists.txt b/src/ui/uwp/CMakeLists.txt
+new file mode 100644
+index 00000000..70fb4377
+--- /dev/null
++++ b/src/ui/uwp/CMakeLists.txt
+@@ -0,0 +1,7 @@
++add_library(rexui-uwp SHARED core_window_driver.cpp)
++add_library(rex::ui-uwp ALIAS rexui-uwp)
++rexglue_link_host_allocator(rexui-uwp)
++set_target_properties(rexui-uwp PROPERTIES EXPORT_NAME ui-uwp CXX_VISIBILITY_PRESET hidden
++                                          VISIBILITY_INLINES_HIDDEN ON)
++target_link_libraries(rexui-uwp PRIVATE rexbase WindowsApp)
++rexglue_add_version_resource(rexui-uwp DESCRIPTION "ReXGlue CoreWindow UI")
+diff --git a/src/ui/uwp/core_window_driver.cpp b/src/ui/uwp/core_window_driver.cpp
+new file mode 100644
+index 00000000..17869d45
+--- /dev/null
++++ b/src/ui/uwp/core_window_driver.cpp
+@@ -0,0 +1,256 @@
++#include <windows.h>
++#include <winrt/Windows.Foundation.h>
++#include <winrt/Windows.Foundation.Collections.h>
++#include <winrt/Windows.Graphics.Display.h>
++#include <winrt/Windows.System.UserProfile.h>
++#include <winrt/Windows.System.h>
++#include <winrt/Windows.UI.Core.h>
++#include <winrt/Windows.UI.ViewManagement.h>
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++
++#include <rex/driver_module.h>
++#include <rex/driver_registration.h>
++#include <rex/ui/ui_driver.h>
++#include <rex/utility.h>
++
++namespace rex::ui::uwp {
++
++namespace {
++
++using namespace winrt::Windows::UI::Core;
++using winrt::Windows::Graphics::Display::DisplayInformation;
++using winrt::Windows::UI::ViewManagement::InputPane;
++
++class CoreWindowDriver final : public IUIDriver {
++ public:
++  std::string_view GetName() const override { return "uwp"; }
++
++  Result<void> Initialize(IDriverContext&) override {
++    if (!wake_) {
++      wake_.attach(CreateEventExW(nullptr, nullptr, 0, EVENT_MODIFY_STATE | SYNCHRONIZE));
++      if (!wake_) {
++        return Err(ErrorCategory::kPlatform, "create CoreWindow wake event", GetLastError());
++      }
++    }
++    return Ok();
++  }
++
++  void Shutdown() override { CloseUIWindow(); }
++  bool HasDisplay() const override { return CoreWindow::GetForCurrentThread() != nullptr; }
++
++  Result<void> OpenWindow(const WindowConfig&) override {
++    window_ = CoreWindow::GetForCurrentThread();
++    if (!window_) {
++      return Err(ErrorCategory::kPlatform, "CoreWindow activation is required");
++    }
++    try {
++      display_ = DisplayInformation::GetForCurrentView();
++      visible_ = window_.Visible();
++      closed_ = false;
++      opened_ = true;
++      resize_ = window_.SizeChanged(winrt::auto_revoke,
++          [this](auto&&, auto&&) { EmitSetup(UIEvent::Type::kResize); });
++      visibility_ = window_.VisibilityChanged(winrt::auto_revoke, [this](auto&&, auto const& args) {
++        visible_ = args.Visible();
++        if (listener_) listener_->OnUIEvent(UIEvent(UIEvent::Type::kVisibility));
++      });
++      activation_ = window_.Activated(winrt::auto_revoke, [this](auto&&, auto const& args) {
++        focused_ = args.WindowActivationState() != CoreWindowActivationState::Deactivated;
++        EmitSetup(UIEvent::Type::kFocus);
++      });
++      close_ = window_.Closed(winrt::auto_revoke, [this](auto&&, auto&&) {
++        closed_ = true;
++        if (listener_) listener_->OnUIEvent(UIEvent(UIEvent::Type::kClose));
++      });
++      key_down_ = window_.KeyDown(winrt::auto_revoke, [this](auto&&, auto const& args) {
++        DispatchKey(args, InputEvent::Type::kKeyDown);
++      });
++      key_up_ = window_.KeyUp(winrt::auto_revoke, [this](auto&&, auto const& args) {
++        DispatchKey(args, InputEvent::Type::kKeyUp);
++      });
++      character_ = window_.CharacterReceived(winrt::auto_revoke, [this](auto&&, auto const& args) {
++        if (!listener_) return;
++        InputEvent event{.type = InputEvent::Type::kKeyChar, .character = args.KeyCode()};
++        listener_->OnInputEvent(event);
++        args.Handled(event.handled);
++      });
++      navigation_ = SystemNavigationManager::GetForCurrentView();
++      back_ = navigation_.BackRequested(winrt::auto_revoke,
++          [](auto&&, auto const& args) { args.Handled(true); });
++      window_.Activate();
++      return Ok();
++    } catch (const winrt::hresult_error& error) {
++      CloseUIWindow();
++      return Err(ErrorCategory::kPlatform, winrt::to_string(error.message()), error.code());
++    }
++  }
++
++  void CloseUIWindow() override {
++    back_.revoke();
++    character_.revoke();
++    key_up_.revoke();
++    key_down_.revoke();
++    close_.revoke();
++    activation_.revoke();
++    visibility_.revoke();
++    resize_.revoke();
++    navigation_ = nullptr;
++    display_ = nullptr;
++    window_ = nullptr;
++    focused_ = false;
++    visible_ = false;
++    opened_ = false;
++  }
++
++  // Xbox owns the fullscreen surface and display mode.
++  void SetTitle(std::string_view) override {}
++  void SetSize(u32, u32) override {}
++  void SetLimits(u32, u32, AspectRatio) override {}
++  void SetFullscreen(bool, bool, i32, u32, u32) override {}
++  void RaiseWindow() override { if (window_) window_.Activate(); }
++  void SetCursorShape(bool, CursorShape) override {}
++  void SetPointerMode(PointerMode) override {}
++  void CaptureMouse(bool) override {}
++
++  f32 GetContentScale() const override {
++    return display_ ? static_cast<f32>(display_.RawPixelsPerViewPixel()) : 1.0f;
++  }
++  WindowSize GetWindowSize() const override {
++    if (!window_) return {};
++    const auto bounds = window_.Bounds();
++    const f32 scale = GetContentScale();
++    return {static_cast<u32>(std::lround(bounds.Width * scale)),
++            static_cast<u32>(std::lround(bounds.Height * scale))};
++  }
++  bool HasFocus() const override { return focused_; }
++  bool IsDrawableAvailable() const override { return visible_ && !closed_; }
++
++  void SetTextInputActive(bool active) override {
++    if (!window_) return;
++    try {
++      const auto pane = InputPane::GetForCurrentView();
++      if (active) pane.TryShow();
++      else pane.TryHide();
++    } catch (const winrt::hresult_error&) {
++      // The system keyboard is optional for this view.
++    }
++  }
++
++  Result<NativeWindow> GetNativeWindow() const override {
++    if (!window_) return Err<NativeWindow>(ErrorCategory::kNotFound, "no active CoreWindow");
++    return NativeWindow{.type = NativeWindow::Type::kCoreWindow,
++                        .window = winrt::get_unknown(window_)};
++  }
++
++  bool WaitEvents(IUIEventListener& listener, u32 timeout_ms) override {
++    if (!window_) return false;
++    const auto dispatcher = window_.Dispatcher();
++    listener_ = &listener;
++    ScopeGuard unbind([this] { listener_ = nullptr; });
++    if (opened_) {
++      opened_ = false;
++      focused_ = window_.Visible();
++      listener.OnUIEvent(UISetupEvent(UIEvent::Type::kOpened, true));
++    }
++    const auto start = GetTickCount64();
++    for (;;) {
++      dispatcher.ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
++      if (closed_) return false;
++      const auto elapsed = GetTickCount64() - start;
++      if (elapsed >= timeout_ms) return true;
++      // CoreDispatcher and SDK work use independent queues. Bound dispatch latency.
++      const auto wait = static_cast<DWORD>(std::min<u64>(8, timeout_ms - elapsed));
++      if (WaitForSingleObjectEx(wake_.get(), wait, FALSE) != WAIT_TIMEOUT) return true;
++    }
++  }
++
++  void WakeUp() override { SetEvent(wake_.get()); }
++  Result<u32> ShowMessageBox(MessageType, std::string_view, std::string_view,
++                            std::span<const std::string>) override {
++    return Err<u32>(ErrorCategory::kNotImplemented, "native console message box");
++  }
++  Result<std::vector<std::filesystem::path>> ShowFileDialog(const FileDialogConfig&) override {
++    return Err<std::vector<std::filesystem::path>>(ErrorCategory::kNotImplemented,
++                                                   "native console file picker");
++  }
++  std::vector<Monitor> GetDisplays() override {
++    const auto size = GetWindowSize();
++    if (!size.width_px || !size.height_px) return {};
++    return {{.name = "Xbox display", .width = size.width_px, .height = size.height_px,
++             .content_scale = GetContentScale()}};
++  }
++  std::vector<HostLocale> GetPreferredLocales() override {
++    std::vector<HostLocale> locales;
++    for (const auto& language : winrt::Windows::System::UserProfile::GlobalizationPreferences::Languages()) {
++      std::string tag = winrt::to_string(language);
++      tag.resize(tag.find('-') == std::string::npos ? tag.size() : tag.find('-'));
++      locales.push_back({.language = std::move(tag), .country = {}});
++    }
++    return locales;
++  }
++  std::string GetClipboardText() override { return {}; }
++  void SetClipboardText(std::string_view) override {}
++
++ private:
++  void EmitSetup(UIEvent::Type type) {
++    if (listener_) listener_->OnUIEvent(UISetupEvent(type));
++  }
++
++  void DispatchKey(const KeyEventArgs& args, InputEvent::Type type) {
++    if (!listener_) return;
++    const auto key = static_cast<u16>(args.VirtualKey());
++    // Gamepad keys are read by the Windows.Gaming.Input provider.
++    if (key >= 0xC3 && key <= 0xDA) return;
++    InputEvent event{.type = type, .key = static_cast<VirtualKey>(key),
++                     .repeat = type == InputEvent::Type::kKeyDown && args.KeyStatus().WasKeyDown};
++    listener_->OnInputEvent(event);
++    args.Handled(event.handled);
++  }
++
++  winrt::handle wake_;
++  CoreWindow window_{nullptr};
++  DisplayInformation display_{nullptr};
++  SystemNavigationManager navigation_{nullptr};
++  CoreWindow::SizeChanged_revoker resize_;
++  CoreWindow::VisibilityChanged_revoker visibility_;
++  CoreWindow::Activated_revoker activation_;
++  CoreWindow::Closed_revoker close_;
++  CoreWindow::KeyDown_revoker key_down_;
++  CoreWindow::KeyUp_revoker key_up_;
++  CoreWindow::CharacterReceived_revoker character_;
++  SystemNavigationManager::BackRequested_revoker back_;
++  IUIEventListener* listener_ = nullptr;
++  bool opened_ = false;
++  bool focused_ = false;
++  bool visible_ = false;
++  bool closed_ = false;
++};
++
++std::unique_ptr<IDriver> CreateDriver() { return std::make_unique<CoreWindowDriver>(); }
++constexpr std::array kDrivers{DriverRegistration{DriverType::kUI, "uwp", {}, &CreateDriver}};
++
++}  // namespace
++
++class CoreWindowProvider final : public IModule, public IDriverModule {
++ public:
++  REX_MODULE_SERVES(::rex::IDriverModule)
++  std::string_view GetName() const override { return "rexui-uwp"; }
++  Result<void> Connect(IInterfaceFactory&) override {
++    rex::memory::SetTagName(kUI, "UI");
++    return Ok();
++  }
++  void Disconnect() override {}
++  Result<void> Init() override { return Ok(); }
++  void Shutdown() override {}
++  IInterface* QueryInterface(std::string_view name, u32 version) override {
++    return FindModuleInterface<IDriverModule>(*this, name, version);
++  }
++  std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
++};
++
++}  // namespace rex::ui::uwp
++
++REX_DECLARE_MODULE(rex::ui::uwp::CoreWindowProvider)

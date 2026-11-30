@@ -13,7 +13,9 @@
 #include <string>
 #include <vector>
 #include <imgui.h>
+#if !defined(RB_BLITZ_XBOX_UWP)
 #include <SDL3/SDL.h>
+#endif
 #include <rex/filesystem/xdbf.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
@@ -81,11 +83,18 @@ uint32_t HeldCommands() {
 class Browser final : public rex::ui::DialogBase {
  public:
   Browser(rex::ui::IUISystem& ui, rex::kernel::TitleRuntime& title) : ui_(ui), title_(title) {
+#if !defined(RB_BLITZ_XBOX_UWP)
     if (!SDL_AddEventWatch(Watch, this))
       REXLOG_ERROR("achievements: could not register touch events: {}", SDL_GetError());
+#endif
   }
   bool WantsExclusiveInput() const override { return Active(); }
-  ~Browser() override { SDL_RemoveEventWatch(Watch, this); active.store(false); }
+  ~Browser() override {
+#if !defined(RB_BLITZ_XBOX_UWP)
+    SDL_RemoveEventWatch(Watch, this);
+#endif
+    active.store(false);
+  }
 
   bool Draw(ImGuiIO& io) override {
     if (!title_.IsLoaded()) {
@@ -183,6 +192,7 @@ class Browser final : public rex::ui::DialogBase {
           button_height - ImGui::GetStyle().ItemSpacing.y);
       const bool moved = navigation_.Move(command, static_cast<int>(entries_.size()),
                           std::max(1, int(list_height / (150 * scale))), layout.columns);
+#if !defined(RB_BLITZ_XBOX_UWP)
       const auto native = ui_.GetNativeWindow();
       auto* window = native ? static_cast<SDL_Window*>(native->sdl) : nullptr;
       int window_width = 0, window_height = 0;
@@ -202,12 +212,16 @@ class Browser final : public rex::ui::DialogBase {
         if (scroll_enabled) if (auto y = scroll_.Advance(double(SDL_GetTicksNS()) * 1e-9))
           ImGui::SetNextWindowScroll(ImVec2(-1, *y));
       }
+#endif
       if (ImGui::BeginChild("##achievement_cards", ImVec2(0, list_height),
                             ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar |
                             ImGuiWindowFlags_NoNav)) {
         const bool reflowed = layout.columns != previous_columns_;
         previous_columns_ = layout.columns;
         if (appearing) ImGui::SetScrollY(0);
+#if defined(RB_BLITZ_XBOX_UWP)
+        constexpr bool touch_pointer = false;
+#else
         const auto child_pos = ImGui::GetWindowPos(), child_size = ImGui::GetWindowSize();
         std::optional<ScrollPoint> tap;
         bool touch_owns_view = false;
@@ -224,6 +238,7 @@ class Browser final : public rex::ui::DialogBase {
         }
         const bool touch_pointer = touch_owns_view || io.MouseSource == ImGuiMouseSource_TouchScreen ||
             settings::title::mouse_as_touch.Get();
+#endif
         if (entries_.empty()) ImGui::TextUnformatted("No achievements are available for this title.");
         const float gap = 12 * scale;
         const float card_width = (ImGui::GetContentRegionAvail().x - gap * (layout.columns - 1)) /
@@ -255,8 +270,10 @@ class Browser final : public rex::ui::DialogBase {
             const ImVec2 card = ImGui::GetCursorScreenPos();
             ImGui::PushID(static_cast<int>(entry.id));
             ImGui::InvisibleButton("##card", ImVec2(card_width, row_height));
+#if !defined(RB_BLITZ_XBOX_UWP)
             if (tap && tap->x >= card.x && tap->x < card.x + card_width &&
                 tap->y >= card.y && tap->y < card.y + row_height) navigation_.selected = i;
+#endif
             // A parked pointer does not steal selection back from the controller.
             if (!touch_pointer && ImGui::IsItemHovered() && (ImGui::IsMouseClicked(0) ||
                 io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || io.MouseWheel != 0))
@@ -300,9 +317,13 @@ class Browser final : public rex::ui::DialogBase {
       } else ResetScroll();
       ImGui::EndChild();
       ImGui::AlignTextToFramePadding();
+#if defined(RB_BLITZ_XBOX_UWP)
+      ImGui::TextUnformatted("D-pad / left stick: browse");
+#else
       ImGui::TextUnformatted(layout.portrait || io.MouseSource == ImGuiMouseSource_TouchScreen ||
           settings::title::mouse_as_touch.Get() ? "Drag or flick to scroll" :
           "D-pad / left stick / arrows: browse    |    Mouse wheel: scroll");
+#endif
       ImGui::SameLine();
       const float button_width = 140 * scale;
       ImGui::SetCursorPosX(size.x - pad - button_width);
@@ -324,9 +345,12 @@ class Browser final : public rex::ui::DialogBase {
 
  private:
   void ResetScroll() {
+#if !defined(RB_BLITZ_XBOX_UWP)
     std::lock_guard lock(scroll_mutex_);
     scroll_.Reset(); scroll_ready_ = false;
+#endif
   }
+#if !defined(RB_BLITZ_XBOX_UWP)
   static bool SDLCALL Watch(void* data, SDL_Event* event) {
     auto& self = *static_cast<Browser*>(data);
     if (!Active()) return true;
@@ -386,6 +410,7 @@ class Browser final : public rex::ui::DialogBase {
     self.scroll_.Observe(device, finger, phase, x, y, double(timestamp) * 1e-9);
     return true;
   }
+#endif
   void LoadIcons() {
     const auto db = title_.GetTitleXDBF();
     for (const auto& entry : entries_) {
@@ -403,11 +428,13 @@ class Browser final : public rex::ui::DialogBase {
   std::map<uint32_t, std::unique_ptr<rex::ui::ImageTexture>> icons_;
   std::vector<rex::Achievement> entries_;
   Navigation navigation_;
+#if !defined(RB_BLITZ_XBOX_UWP)
   std::mutex scroll_mutex_;
   CardScroll scroll_;
   ScrollViewport scroll_frame_;
   SDL_WindowID scroll_window_ = 0;
   bool scroll_ready_ = false;
+#endif
   int previous_columns_ = 0;
   bool opened_ = false;
 };

@@ -14,13 +14,20 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **76 registered production SDK patches** for exact release commit
+contains the **77 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the retained nested MoltenVK patch and new 0089/0090/0091/0092/0093/0094/0095/0096/0097/0098/0099/0100/0101/0102/0103/0104**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and new 0089/0090/0091/0092/0093/0094/0095/0096/0097/0098/0099/0100/0101/0102/0103/0104/0105**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+The [0105 Xbox UWP runtime patch](rexglue-sdk-v0.11/0105-xbox-uwp-runtime.patch)
+owns the x64 WindowsStore target, CoreWindow and D3D12 presentation, the
+Windows.Gaming.Input and XAudio2 providers, and Store-compatible file, thread,
+exception and module-loading routes. The nested [FFmpeg terminal log patch](rexglue-sdk-v0.11/thirdparty/FFmpeg/0001-uwp-log-without-terminal.patch)
+removes FFmpeg's `isatty` import in that target. This platform boundary keeps
+the existing desktop providers and Apple/Vulkan patch lineage available.
 
 The [0104 outer-edge fill patch](rexglue-sdk-v0.11/0104-scaled-resolve-outer-edge-fill.patch)
 adds independent left and top half-pixel fill control to scaled Xenos resolves.

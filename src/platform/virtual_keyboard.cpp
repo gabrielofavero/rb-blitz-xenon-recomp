@@ -3,7 +3,10 @@
 
 #include <rex/logging/log_category.h>
 
-#ifdef _WIN32
+#if defined(RB_BLITZ_XBOX_UWP)
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.UI.ViewManagement.h>
+#elif defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -18,6 +21,19 @@
 namespace rb_blitz::platform {
 namespace {
 bool SetKeyboardVisible(void* native_window, bool visible) {
+#if defined(RB_BLITZ_XBOX_UWP)
+  (void)native_window;
+  try {
+    const auto pane = winrt::Windows::UI::ViewManagement::InputPane::GetForCurrentView();
+    const bool accepted = visible ? pane.TryShow() : pane.TryHide();
+    if (visible) REXLOG_INFO("keyboard: Xbox input pane request accepted={}", accepted);
+    return accepted;
+  } catch (const winrt::hresult_error& error) {
+    if (visible) REXLOG_WARN("keyboard: Xbox input pane request failed: {}",
+                            winrt::to_string(error.message()));
+    return false;
+  }
+#else
   if (!native_window) return false;
 #ifdef _WIN32
   // Balance only our initialization. SDL may already own an apartment with a
@@ -48,6 +64,7 @@ bool SetKeyboardVisible(void* native_window, bool visible) {
 #else
   if (visible) REXLOG_WARN("keyboard: OS input pane request is unavailable on this platform");
   return false;
+#endif
 #endif
 }
 }  // namespace

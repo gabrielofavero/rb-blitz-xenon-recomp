@@ -13,7 +13,11 @@
 #include "platform/ios_display.h"
 #include "platform/ios_runtime.h"
 #endif
+#if defined(RB_BLITZ_XBOX_UWP)
+#include <imgui.h>
+#else
 #include <SDL3/SDL.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -30,7 +34,12 @@ class GameplayPresentation final : public rex::ui::DialogBase {
       : context_(context), presentation_(std::move(presentation)),
         preview_notification_(std::move(preview_notification)) {}
  private:
-  bool Draw(ImGuiIO&) override {
+  bool Draw(ImGuiIO& io) override {
+#if defined(RB_BLITZ_XBOX_UWP)
+    const PortraitViewport viewport{io.DisplaySize.x, io.DisplaySize.y, 0, 0,
+                                    io.DisplaySize.x, io.DisplaySize.y};
+#else
+    (void)io;
     const auto native = context_.GetNativeWindow();
     auto* window = native ? static_cast<SDL_Window*>(native->sdl) : nullptr;
     int width = 0, height = 0;
@@ -48,6 +57,7 @@ class GameplayPresentation final : public rex::ui::DialogBase {
       if (native_viewport.width > 0 && native_viewport.height > 0) viewport = native_viewport;
     }
 #endif
+#endif
     const auto previous = CurrentPortraitViewport();
     if (viewport.width != previous.width || viewport.height != previous.height ||
         viewport.safe_x != previous.safe_x || viewport.safe_y != previous.safe_y ||
@@ -56,10 +66,14 @@ class GameplayPresentation final : public rex::ui::DialogBase {
                   viewport.safe_x, viewport.safe_y, viewport.safe_width, viewport.safe_height);
     PublishPortraitViewport(viewport);
     const bool game = input::GameScreenActive();
+#if defined(RB_BLITZ_XBOX_UWP)
+    const bool portrait = false;
+#else
     const bool portrait = game ? settings::GameplayPortraitEnabled() : settings::InterfacePortraitEnabled();
     if (!orientation_ || *orientation_ != portrait) {
       if (ApplyOrientation(portrait)) orientation_ = portrait;
     }
+#endif
     const bool crop = portrait && !settings::CompactPortraitRenderTargetActive() && (game ||
         (settings::InterfacePortraitEnabled() && input::PortraitSplashActive()));
     const bool render_cutoff = crop && game && rb_blitz::settings::title::portrait_render_cutoff.Get();
@@ -110,6 +124,7 @@ class GameplayPresentation final : public rex::ui::DialogBase {
                 settings::CompactPortraitRenderTargetActive() ? "compact portrait" : "landscape");
     return true;
   }
+#if !defined(RB_BLITZ_XBOX_UWP)
   bool ApplyOrientation(bool portrait) {
 #if defined(RB_BLITZ_IOS) || defined(__ANDROID__)
     if (!SDL_SetHint(SDL_HINT_ORIENTATIONS,
@@ -150,9 +165,12 @@ class GameplayPresentation final : public rex::ui::DialogBase {
     return SDL_SetWindowSize(window, target.x, target.y);
 #endif
   }
+#endif
   rex::ui::IUISystem& context_;
+#if !defined(RB_BLITZ_XBOX_UWP)
   std::optional<bool> orientation_;
   std::array<SDL_Point, 2> window_sizes_{};
+#endif
   std::function<rex::gpu::IGraphicsPresentation*()> presentation_;
   std::function<void()> preview_notification_;
   bool cropped_ = false, render_cutoff_ = false;

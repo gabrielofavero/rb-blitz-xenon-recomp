@@ -1,0 +1,24 @@
+schema_version = 1
+target = "xbox-uwp-amd64"
+compiler_family = "Clang"
+
+[sdk]
+commit = "a3e1d82678ca20d68d4837a8e9ee4652ff073745"
+
+[clang]
+version = "20.1.8"
+minimum = "20"
+
+[cmake]
+version = "4.4.0"
+minimum = "3.25"
+
+[ninja]
+version = "1.13.2"
+
+[msvc]
+version = "14.44.35207"
+
+[windows_sdk]
+version = "10.0.26100.0"
+minimum = "10.0.22621.0"

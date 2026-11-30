@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,13 @@
 #endif
 #include <windows.h>
 
+#if defined(RB_BLITZ_XBOX_UWP)
+#include <winrt/Windows.ApplicationModel.Core.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.UI.Core.h>
+#else
 #include <shellapi.h>
+#endif
 #elif defined(RB_BLITZ_IOS)
 #include "platform/ios_runtime.h"
 #elif defined(__APPLE__)
@@ -33,13 +40,61 @@
 #include <SDL3/SDL_main.h>
 #endif
 
+#if defined(RB_BLITZ_XBOX_UWP)
+namespace {
+
+using namespace winrt::Windows::ApplicationModel::Core;
+using winrt::Windows::UI::Core::CoreWindow;
+
+struct XboxView : winrt::implements<XboxView, IFrameworkViewSource, IFrameworkView> {
+  IFrameworkView CreateView() { return *this; }
+
+  void Initialize(const CoreApplicationView& view) {
+    activation_ = view.Activated(winrt::auto_revoke, [](const auto&, const auto&) {
+      CoreWindow::GetForCurrentThread().Activate();
+    });
+  }
+
+  void SetWindow(const CoreWindow&) {}
+  void Load(const winrt::hstring&) {}
+
+  void Run() {
+    exit_code = rex::app::detail::RunGuarded([] {
+      RbBlitzApp app;
+      return app.RunEntry(rex::CLIArgList::Parse(std::span<const std::string>{}));
+    });
+    CoreApplication::Exit();
+  }
+
+  void Uninitialize() { activation_.revoke(); }
+
+  int exit_code = 1;
+
+ private:
+  CoreApplicationView::Activated_revoker activation_;
+};
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+  return rex::app::detail::RunGuarded([] {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    const auto view = winrt::make_self<XboxView>();
+    CoreApplication::Run(view.as<IFrameworkViewSource>());
+    return view->exit_code;
+  });
+}
+#else
 int RunRbBlitz(RbBlitzApp& app, const rex::CLIArgList& args) { return app.RunEntry(args); }
 REX_TITLE_APP_MAIN(RbBlitzApp, RunRbBlitz)
+#endif
 
 // Run the process handoff before SDK initialization so two titles never mount one save tree.
 
 std::vector<std::string> rb_blitz::platform::CommandLineArguments() {
-#if defined(_WIN32)
+#if defined(RB_BLITZ_XBOX_UWP)
+  return {};
+#elif defined(_WIN32)
   int count = 0;
   wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &count);
   std::vector<std::string> out;
@@ -82,6 +137,7 @@ std::vector<std::string> rb_blitz::platform::CommandLineArguments() {
 #endif
 }
 
+#if !defined(RB_BLITZ_XBOX_UWP)
 namespace {
 
 constexpr int kBootstrapRefusedExitCode = 2;
@@ -117,3 +173,4 @@ const RestartBootstrap g_restart_bootstrap;
 #endif
 
 }  // namespace
+#endif

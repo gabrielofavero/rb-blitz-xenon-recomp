@@ -7,7 +7,9 @@
 #include "settings/runtime_values.h"
 #include "ui/achievements_overlay.h"
 
+#if !defined(RB_BLITZ_XBOX_UWP)
 #include <SDL3/SDL.h>
+#endif
 #include <rex/ppc/hook.h>
 #include <rex/memory/endian.h>
 #include <rex/logging/log_category.h>
@@ -46,6 +48,7 @@ REX_HOOK_RAW(sub_822BCE90) {
   const uint32_t panel = ctx.r3.u32;
   // Drain before the native poll can finish the test. Every tap keeps its own
   // time, even if multiple contacts complete during one delayed UI frame.
+#if !defined(RB_BLITZ_XBOX_UWP)
   const auto taps = DrainCalibrationTaps(panel);
   for (const auto timestamp : taps) {
     const auto now = SDL_GetTicksNS();
@@ -62,6 +65,7 @@ REX_HOOK_RAW(sub_822BCE90) {
       REXLOG_INFO("touch calibration: panel={:#x} queue_ms={:.3f}", panel,
           double(InputAgeNs(timestamp, now)) * 1e-6);
   }
+#endif
   __imp__sub_822BCE90(ctx, base);
   PublishCalibrationTarget(Sampling(ctx, base, panel) ? panel : 0);
 }

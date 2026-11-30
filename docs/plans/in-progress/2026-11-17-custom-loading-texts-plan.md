@@ -1,10 +1,9 @@
 # Custom loading texts — implementation plan
 
-**Status:** Planning only, 2026-11-17. Static code inspection and read-only
-decoding of local retail/Ultimate records completed. No feature implementation,
-build, game navigation or visual acceptance in this pass. The inventory below is
-a verified starting point; P0 must close the remaining screen/scene coverage
-before implementation claims a complete map.
+**Status:** Inventory in progress, 2026-11-29. The song-tip chooser, six locale
+tables, and native loading labels have been inspected from local retail and
+Ultimate records. The remaining runtime and transient-screen coverage is listed
+in §7.
 
 ## 1. Requirements
 
@@ -47,13 +46,16 @@ for read-only decoding; they do not establish current-build runtime behavior.
 
 | Context | Text source / known messages | Coverage still required in P0 |
 | --- | --- | --- |
-| Song load: `loading_screen` / `loading_panel` | `tip.lbl`: selected pool below. `loading.lbl`: locale includes `loading_wait` = “Loading” and `loading_press_button` = the begin prompt. Screen changes `loading_state.ep` between loading and waiting-for-button. | Decode scene state/label assignments to prove both status-token routes, timing, wrapping and any other labels. |
-| Tutorial song load, same screen | Normal chooser overrides its result with `tutorial_tip`, initially `loading_tip_00`, when song metadata reports `is_fake_song`. | Find all writers of `tutorial_tip` and whether any entry route bypasses this chooser. |
+| Song load: `loading_screen` / `loading_panel` | `tip.lbl` receives the selected token on entry. During the load, `load_vert.grp` shows `wait.lbl` with `loading_wait`. If `wait_for_button_press` is set, completion switches `loading_state.ep` to `waiting_for_button` and the scene presents `loading.lbl` with `loading_press_button`. Otherwise completion transitions directly to gameplay. | `loading.flow` and the serialized UILabels establish the phase routes. Current-build presentation, timing and wrapping remain unobserved. |
+| Equipped Power-ups, same song load | `name_active_powerup.lbl`, `name_passive_powerup_a.lbl` and `name_passive_powerup_b.lbl` take the three equipped Power-up tokens from `loading_state.ep`. The three corresponding `desc_*.lbl` receive the same token plus `_desc`. `powerups.flow` hides `Powerups.grp` for tutorials or tip 00 and shows it for other tips on regular songs. | Verify which description labels render, including empty slots and trial selections. |
+| Tutorial song load, same screen | The weighted chooser replaces its draw with `tutorial_tip` when song metadata reports `is_fake_song`. The property is `loading_tip_00` and the retail and Ultimate DTB scans found no other references to it. The Unlock All offline branch takes precedence and can draw any pool entry on a tutorial. | Confirm the installed Ultimate setting and tutorial transitions in game. |
 | Post-start content/save loading: `server_connect_screen` / `server_connect_panel` | `status.lbl` receives state-dependent tokens listed in §2.3; footer hints are separate widgets. | Identify states actually reachable after current offline, discovery, recovery and Ultimate transforms. |
 | Graphics preparation, same connect screen | `rbbz_graphics_checking`, `rbbz_graphics_preparing`, `rbbz_graphics_failed`, `rbbz_graphics_failed_data`, `rbbz_graphics_failed_cache`; guest hints include retry/ignore/skip. | Map phase predicates, formatted progress arguments and portrait variant labels. |
-| Content refresh: `content_refresh_panel` | DTB only names `content_refresh.milo`; no text assignment in the decoded record. | Decode MILO and route callers. Do not conclude there is no text from the DTB alone. |
-| Autosave warning / startup icon / loading spinners | DTBs name `autosave_warning.milo` and `spinner_autosave.milo`. The early host boot icon implementation draws an icon. | Inventory scene-authored wording and distinguish spinner-only surfaces from loading-message surfaces. |
-| Other transient loads, including library/store transitions | Not exhaustively inventoried in this pass. | Enumerate guest loading/pending panels and host-owned statuses; explicitly record included surfaces and unrelated progress dialogs. No silent omissions. |
+| Content refresh: `content_refresh_panel` | `content_refresh.milo` supplies `wait.lbl` with `loading_wait`. The shared `refresh_content` handler shows the panel if the content manager is dirty before starting refresh. | Confirm when native code hides or shows the preloaded panel and which callers are reachable in the port. |
+| Autosave warning and spinner | The startup warning uses `autosave.lbl` → `autosave_copy` and advances to the splash. The retail archive starts at the warning and the Ultimate archive starts at the splash. The generated UI payload uses the splash for Fast startup and the warning for normal startup in both variants. `spinner_autosave.milo` has an icon and animation and declares zero text objects. | Check the effective startup sequence on trial and full licenses. |
+| Horizontal and vertical spinner templates | Each declares `wait.lbl` with `loading_wait`. | Confirm the scenes that show the label or hide it. |
+| Host boot icon and native content art | The early host boot icon draws an icon. The `content_art.milo` object table has meshes, material and animation and declares zero text objects. | Separate startup diagnostics and dialogs retain their own content. |
+| Library/store transitions | Refresh Music Library uses the native discovery screen. RhythmVerse catalogue status, package download/install and deletion also have operation-specific messages. | Trace the catalogue and transfer callers before offering their menu and dialog text as loading replacements. |
 
 Status messages and tips have separate roles. Replacements for progress/errors
 must retain their meaning, required counters and actual available actions. Never
@@ -84,16 +86,57 @@ and weight; it does not claim a measured probability distribution.
 | 14 | 1.0 | 49 |
 | 16 | 1.0 | 33, 51, 52 |
 
-The normal chooser counts configured non-upgrade Power-ups unlocked by the
-participating user's cred, sums eligible weights, and selects through its DTA
-loop. Preserve that loop; reproduce its exact boundary behavior in P0 before
-claiming the threshold table equals the set actually selected at runtime.
-`$unlockall && !is_online` uses `random_elem` over the entire array, bypassing
-normal gates and the tutorial override. A non-shipping handler can cycle the
-array through `loading_tip_num`; it is not an end-user tip-rotation feature.
-The ordinary screen entry chooses a tip; no timed rotation appears in this DTB.
+The normal chooser draws once per screen entry from a weighted pool. It counts
+non-upgrade Power-ups in `config/powerups` whose `cred_unlock` the participating
+user meets. The retail thresholds in cred order are 30, 90, 150, 330, 510, 690,
+870, 1050, 1230, 1410, 1650, 1890, 2210, 2530, 2850 and 3170. The chooser
+reads no trial flag, equipped Power-up, song identity other than the tutorial
+test, or previously displayed tip.
 
-The inventory must retain the full original text locally alongside each token,
+The code registered as `random_float` at guest `0x8241CC88` calls
+`0x8231BF18` → `0x8231BDD8` → `0x82315B18`. The last routine advances
+two indices in a 249-word state table, XORs the two words and writes the
+result back. The ranged float takes the low 16 bits of that word and scales
+them by exactly `1/65536`, then scales the result to the sum of eligible
+weights. The DTA subtracts weights in array order. A negative remainder
+fixes the choice. An exact zero provisionally chooses that row and continues
+until the next eligible row, which takes the boundary. If the zero is on
+the final eligible row, that row keeps the choice. There is no history or
+shuffle bag, so consecutive loads can repeat the same tip.
+
+The exported `weighted_draws` table counts which of the 65,536 input values
+select each token. Every authored eligible row gets samples. Eligible counts
+for 0–16 Power-ups are 1, 37, 38, 49, 53, 55, 58, 59, 64, 64, 66, 66, 66,
+66, 67, 67 and 70. At 16, tip 00 receives 1009 samples, tip 16 receives
+303 and tip 62 receives 504. These are input counts from static analysis of
+the chooser, with no assumption about the distribution of seeds or observed
+play sessions.
+
+`$unlockall && !is_online` calls `random_elem` at `0x8241CD10`, which uses
+`0x8231BD38` → `0x82315B80` to take a pseudorandom word modulo 70.
+This bypasses the weights, cred gates and tutorial override. The guest DTA
+does not rotate the tip during a load. A non-shipping Shell Option handler
+provides manual cycling through `loading_tip_num`.
+
+The [inventory exporter](../../../scripts/diagnostics/loading_text_inventory.py)
+reads the local archives with the same patch-before-main record precedence as
+[settings_payload.cpp](../../../src/hooks/settings_payload.cpp). It saves hashes,
+scene object tables, authored locale strings, preprocessor predicates and
+weighted draw sample counts under
+`out/observations/loading-text-inventory/`. Run it from the checkout root after
+building the Windows release preset.
+
+```powershell
+python scripts/diagnostics/loading_text_inventory.py
+```
+
+All six Xbox 360 locales define 71 unique tip tokens each. The Ultimate patch's
+`loading.dtb` has the same SHA-256 as retail and supplies no replacement
+`loading.milo_xbox` or `locale_keep.dtb`. The scene's authored `tip.lbl`
+initial token is `loading_tip_01`. The screen enter handler assigns the
+selected token. Visibility before that assignment remains unobserved.
+
+The inventory retains the full original text locally alongside each token,
 including multiline strings and platform preprocessor branches. For example,
 tip 03 describes deploying an Overdrive Power-up and contains an inline button;
 tip 58 describes the historical Typewriter preset and contains two buttons.
@@ -115,12 +158,41 @@ are candidate routes, not claims that online/login states run in this port.
 | FailedNoAccount / CreatingAccount / Failed | `server_connect_create_account` / `server_connect_creating_account` / `server_connect_failed` |
 | EnumeratingContent / Connected / OfflineMode | `server_connect_enumerating_content` / `server_connect_connected` / `server_connect_offline_mode` |
 | RegisterTrophies / NoSpaceGlobalOptions | `server_connect_registering_trophies` / `global_options_no_space` |
-| Other switch cases/default | `server_connect_connecting`; enumerate effective cases in P0 |
+| Other switch cases/default | `server_connect_connecting`. The composed payload gives state 28 the same discovery label as state 29. |
 
 The PS3-only trophy-error branch has a separate formatted token; record it as
 excluded platform content for this Xbox 360 guest. Save/cache warnings and
 errors require their own state rows even when their screen looks like ordinary
 loading. No online service restoration is part of this feature.
+
+The content-discovery screen can also display the percentage in
+`content_percent.lbl` and state-dependent Continue, Back and Skip
+`InlineHelp` captions. The graphics gate keeps the same native screen.
+It selects Checking while inspecting the cache, Preparing with current and
+total numeric arguments while processing, and one of the three failure
+messages for a missing data record, unwritable cache, or other failure. Ready
+continues to the menu. During preparation, Skip uses Cancel in landscape and
+Confirm in portrait. On failure, Confirm displays Try Again in landscape
+or Retry in portrait and Cancel displays Ignore. The assignments and gates
+live in [menu_payload.cpp](../../../src/settings/menu_payload.cpp).
+
+The ordinary song-selection path switches to `loading_screen` directly when
+the native selection gate is unavailable. With power-up selection active,
+its successful purchase completion supplies the ready prompt and enters the
+same loading screen. The tutorial and restart quick-start route sets
+`wait_for_button_press` too, and the difficulty selector can set it through
+its own entry. The current offline Power-up transform extends the native
+gate for regular songs and excludes tutorials from that extension. With
+Ultimate's Unlock All active, its song choice visits the Power-up selector
+before entry. Its restart branch keeps the tutorial quick-start path.
+
+The retail start prompt uses `<alt1>A</alt1>` in English. The controller
+layout payload uses the live Confirm glyph there and the live Power-up glyph
+in tip 03 and the equipped Bandmate description (`autoplay_desc`). The
+draw-time touch handler rewrites the localized prompt, for example “TOUCH TO
+BEGIN” in English. It keeps the same ready phase. See
+[start_prompt.h](../../../src/input/start_prompt.h) and
+[menu_payload.cpp](../../../src/settings/menu_payload.cpp).
 
 ## 3. Product and integration decisions
 
@@ -223,8 +295,7 @@ the native body exactly once and retain loading/start/cancel behavior.
 
 ## 6. Implementation sequence
 
-All steps below remain unchecked. Move this plan to `in-progress/` when feature
-work begins; static planning evidence alone does not complete P0.
+P0 is in progress. P1–P4 follow the inventory and use its verified selectors.
 
 | Step | Work and deliverable | Completion evidence |
 | --- | --- | --- |
@@ -249,13 +320,21 @@ unless they have authorized autonomous UI testing for the work's scope.
 
 ## 7. Open investigation gates
 
-- Exact effective scene routing and complete localized inventory for loading,
-  refresh, autosave and other transient surfaces remain P0 work.
+2026-11-29 validation used the release inspector, the Windows test runner and
+the local retail and Ultimate archives. Both exports have the same 70 chooser
+rows, 71 tip tokens per locale, and weighted sample counts. All five focused
+CTest registrations passed (`dtb_author`, `menu_payload`, `payload_overlay`,
+`payload_overlay_runtime` and `boot_loading_art`). The full release build
+encountered Windows file locks during SDK compilation. Current-build rendering
+and route timing remain unverified.
+
+- Verify the full/trial startup and refresh routes, individual Power-up
+  labels and spinner visibility, and the reachability of each save/cache/
+  connection state in the effective provider. Inventory the remaining
+  store and library transitions before closing P0.
 - The live setter for the real `tip.lbl`, its dynamic-controller-token variants
   and device-driven reflow need proof. Old memory-patching measurements are not
   evidence that a correct native label route cannot refresh.
-- Tip chooser boundary semantics and every tutorial-tip override need tracing;
-  do not silently repair or replace the guest randomizer in this feature.
 - Mouse activity semantics require a separate loading-copy source if changing
   the shared family tracker would alter existing UI hint behavior.
 - Measure font/atlas capacity, line wrapping and readable text fallback with

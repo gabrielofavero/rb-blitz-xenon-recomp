@@ -7,6 +7,12 @@ the target record in `config/` is the machine-readable half, and
 [tools/toolchain_check.cpp](../../tools/toolchain_check.cpp), run by every build before
 codegen) is what compares a machine against it.
 
+The [Xbox Dev Mode builds](../../installer/xbox/README.md) use the x64 Visual
+Studio Store libraries, Windows SDK 22621+, and Ninja. The diagnostic uses
+clang-cl 20+. The game preset `xbox-uwp-amd64-release` uses the LLVM GNU driver,
+`config/toolchain-xbox-uwp-amd64.toml` and a dedicated WindowsStore build tree.
+Native Windows executables handle code generation and build-time asset checks.
+
 The experimental iOS device target selects `config/toolchain-ios-arm64.toml`
 with the `ios-arm64-release` preset (iOS 17.0 minimum). Full Xcode supplies the
 iPhoneOS SDK. Native Mac `rexglue`, fingerprint and toolchain executables run

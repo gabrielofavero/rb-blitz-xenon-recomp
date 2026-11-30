@@ -92,7 +92,14 @@
 #include <array>
 #include <vector>
 #include <imgui.h>
+#if defined(RB_BLITZ_XBOX_UWP)
+#include <winrt/Windows.ApplicationModel.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Storage.h>
+#include <winrt/Windows.System.h>
+#else
 #include <SDL3/SDL.h>
+#endif
 #include <rex/app/title_app.h>
 #include <rex/path_settings.h>
 #include <rex/platform/file.h>
@@ -192,8 +199,47 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
         REX_TRY_VOID(registry.SetText(rex::SettingLayer::kCommandLine, *canonical,
                                      option.value.value_or("true")));
     }
-    REX_TRY_VOID(SetTitleDefault(root, rex::platform::GetExecutableFolder().string()));
     auto& title_paths = GetTitleRuntime().GetTitlePaths();
+#if defined(RB_BLITZ_XBOX_UWP)
+    std::filesystem::path package_root;
+    try {
+      package_root = winrt::Windows::ApplicationModel::Package::Current()
+                         .InstalledLocation().Path().c_str();
+      const auto app_data = winrt::Windows::Storage::ApplicationData::Current();
+      xbox_local_root_ = app_data.LocalFolder().Path().c_str();
+      xbox_cache_root_ = app_data.LocalCacheFolder().Path().c_str();
+    } catch (const winrt::hresult_error& error) {
+      return rex::Err(rex::ErrorCategory::kPlatform, winrt::to_string(error.message()), error.code());
+    }
+    if (package_root.empty() || xbox_local_root_.empty() || xbox_cache_root_.empty())
+      return rex::Err(rex::ErrorCategory::kPlatform, "Xbox application storage paths are unavailable");
+    const auto config_root = xbox_local_root_ / "Config";
+    const auto saves_root = xbox_local_root_ / "Saves";
+    const auto dlc_root = xbox_local_root_ / "DLCs";
+    const auto updates_root = xbox_local_root_ / "Updates";
+    const auto shaders_root = xbox_cache_root_ / "shaders";
+    const auto logs_root = xbox_cache_root_ / "logs";
+    for (const auto* directory : {&config_root, &saves_root, &dlc_root, &updates_root,
+                                  &shaders_root, &logs_root}) {
+      std::error_code error;
+      std::filesystem::create_directories(*directory, error);
+      if (error)
+        return rex::Err(rex::ErrorCategory::kPlatform,
+                        "cannot prepare Xbox application folder " + directory->string(),
+                        error.value());
+    }
+    REX_TRY_VOID(SetTitleDefault(root, package_root.string()));
+    REX_TRY_VOID(SetTitleDefault(title_paths.game_root, (package_root / "Game").string()));
+    REX_TRY_VOID(SetTitleDefault(title_paths.update_root, updates_root.string()));
+    REX_TRY_VOID(SetTitleDefault(title::dlc_root, dlc_root.string()));
+    REX_TRY_VOID(SetTitleDefault(title::launcher_profile,
+                                (config_root / rb_blitz::profile::kProfileFileName).string()));
+    REX_TRY_VOID(SetTitleDefault(REX_PATHS().config_file, (config_root / "rb_blitz.toml").string()));
+    REX_TRY_VOID(SetTitleDefault(REX_PATHS().user_root, saves_root.string()));
+    REX_TRY_VOID(SetTitleDefault(REX_PATHS().cache_root, shaders_root.string()));
+    REX_TRY_VOID(SetTitleDefault(log_root, logs_root.string()));
+#else
+    REX_TRY_VOID(SetTitleDefault(root, rex::platform::GetExecutableFolder().string()));
     REX_TRY_VOID(SetTitleDefault(title_paths.game_root, (rex::platform::GetExecutableFolder() / "game").string()));
 #if defined(_WIN32)
     REX_TRY_VOID(SetTitleDefault(REX_PATHS().user_root, (rex::platform::GetUserFolder() / "Rock Band Blitz").string()));
@@ -215,16 +261,23 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(SetTitleDefault(title::dlc_root, (ios_documents_root_ / "DLCs").string()));
 #endif
 #endif
+#endif
     schema::SetMobilePreviewEnabled(title::mobile_preview.Get());
     profile_apply_ = rb_blitz::profile::ApplyProfileSettings();
     settings_boot_ = std::make_unique<boot::SettingsBoot>();
     boot::SettingsBoot::SetCurrent(settings_boot_.get());
+#if defined(RB_BLITZ_XBOX_UWP)
+    settings_boot_->ConfigurePaths(config_root);
+#else
     settings_boot_->ConfigurePaths(rex::platform::GetExecutableFolder());
+#endif
     REX_TRY_VOID(SetTitleDefault(GetUI().GetSettings().title, "Rock Band Blitz [rexglue-v" REXGLUE_VERSION_STRING "]"));
+#if !defined(RB_BLITZ_XBOX_UWP)
     if (rb_blitz::platform::window_host::Active()) {
       native_host_ = std::make_shared<NativeWindowHost>();
       native_host_registration_ = rex::ui::RegisterNativeWindowHost(native_host_);
     }
+#endif
     return RegisterLegacyLogCategoryConfig(registry, REX_PATHS().config_file.Get());
   }
 
@@ -238,6 +291,12 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
         registry, "gpu.xenos.resolve_resolution_scale_fill_half_pixel_offset_at_origin_only",
         "true"));
     auto& graphics = GetGraphics().GetSettings();
+#if defined(RB_BLITZ_XBOX_UWP)
+    REX_TRY_VOID(graphics.driver.SetText(rex::SettingLayer::kRuntime, "d3d12"));
+    REX_TRY_VOID(SetTitleDefault(registry, "gpu.d3d12.tiled_shared_memory", "false"));
+    // Keep portable shader preparation and avoid the Xbox driver's native PSO blob path.
+    REX_TRY_VOID(SetTitleDefault(registry, "gpu.xenos.native_pipeline_cache", "false"));
+#else
     const auto legacy_backend = InspectRuntimeSetting("gpu_backend");
     if (graphics.driver.GetLayer() < legacy_backend.staged_source ||
         graphics.driver.GetLayer() == rex::SettingLayer::kDefault)
@@ -253,6 +312,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       REXLOG_WARN("graphics: Vulkan loader is unavailable; selecting the platform default");
       REX_TRY_VOID(graphics.driver.SetText(graphics.driver.GetLayer(), "any"));
     }
+#endif
     selected_backend_ = graphics.driver.Get();
     REX_TRY_VOID(NormalizeInputDrivers());
     REX_TRY_VOID(EnforceWritablePaths());
@@ -270,6 +330,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       diagnostics_root_ = UserRoot();
 #if defined(RB_BLITZ_IOS)
       diagnostics_root_ = ios_documents_root_;
+#elif defined(RB_BLITZ_XBOX_UWP)
+      diagnostics_root_ = xbox_cache_root_;
 #endif
       const auto path = rb_blitz::diag::PrepareSessionLog(diagnostics_root_);
       if (!path.empty()) {
@@ -331,6 +393,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
           if (auto* service = REX_INTERFACE(rex::ui::IAchievementNotifications))
             service->SetEnabled(!hidden);
         });
+#if !defined(RB_BLITZ_XBOX_UWP)
     // The persistent host owns resizing. Changing SDL child flags after attach
     // restores its decorations and creates a second visible title bar.
     if (!rb_blitz::platform::window_host::Active()) {
@@ -338,6 +401,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
         SDL_SetWindowResizable(static_cast<SDL_Window*>(native->sdl),
                               rb_blitz::settings::title::window_resizable.Get());
     }
+#endif
     gameplay_presentation_ = rb_blitz::ui::CreateGameplayPresentation(
         GetUI(),
         [] { return REX_INTERFACE(rex::gpu::IGraphicsPresentation); }, [this] {
@@ -470,14 +534,25 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 
     const auto started = std::chrono::steady_clock::now();
     REXLOG_INFO("boot_timing: pre_launch begin");
+#if defined(RB_BLITZ_XBOX_UWP)
+    try {
+      using winrt::Windows::System::MemoryManager;
+      REXLOG_INFO("xbox_memory: before guest launch usage={} limit={}",
+                  MemoryManager::AppMemoryUsage(), MemoryManager::AppMemoryUsageLimit());
+    } catch (const winrt::hresult_error& error) {
+      REXLOG_WARN("xbox_memory: budget query failed ({:#x})", uint32_t(error.code()));
+    }
+#endif
     rb_blitz::assets::InstallP1TextureOverride();
 
+#if !defined(RB_BLITZ_XBOX_UWP)
     if (rb_blitz::platform::InstallCrashDiagnostics(CacheRoot()))
       REXLOG_INFO("crash_diagnostics: pid={} fatal native exceptions write records to {}",
                   rb_blitz::platform::ThisProcessId(),
                   (CacheRoot() / "crash-dumps").string());
     else
       REXLOG_WARN("crash_diagnostics: could not install native crash capture");
+#endif
     rb_blitz::loading::ConfigureLoadTrace();
     rb_blitz::loading::ConfigureCrashRecovery(CacheRoot(), settings_restart_boot_,
         settings_boot_ && settings_boot_->graphics_recovered());
@@ -522,8 +597,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnTitleExit(rex::kernel::TitleExitReason) override {
+#if !defined(RB_BLITZ_XBOX_UWP)
     if (!rb_blitz::platform::ArmExitDeadline()) std::_Exit(0);
     REXLOG_INFO("shutdown: guest exited; host cleanup has a 2000 ms process-exit deadline");
+#endif
     RequestShutdown();
   }
 
@@ -581,7 +658,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     }
 #endif
   }
-  void OnInputEvent(rex::InputEvent& event) override {
+  void OnInputEvent([[maybe_unused]] rex::InputEvent& event) override {
+#if !defined(RB_BLITZ_XBOX_UWP)
     const auto action = display_hotkey_.Handle(event);
     if (action == rb_blitz::settings::DisplayHotkey::Action::kNone) return;
     if (action == rb_blitz::settings::DisplayHotkey::Action::kTrial) {
@@ -600,6 +678,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     if (!rb_blitz::settings::ApplyRuntimeDisplay(
             GetUI(), previous == "windowed" ? "borderless" : "windowed", &error))
       REXLOG_WARN("settings_display: Alt+Enter failed: {}", error);
+#endif
   }
 #if defined(RB_BLITZ_IOS)
   void SetIOSActive(bool active, bool checkpoint_frame_timing = false) {
@@ -680,7 +759,11 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       const auto begin = token.find_first_not_of(" \t");
       if (begin != std::string::npos) {
         token = token.substr(begin, token.find_last_not_of(" \t") - begin + 1);
+#if defined(RB_BLITZ_XBOX_UWP)
+        if (token == "sdl" || token == "sdl3") token = "uwp";
+#else
         if (token == "sdl") token = "sdl3";
+#endif
         if (!normalized.empty()) normalized += ',';
         normalized += token;
       }
@@ -692,9 +775,17 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
   rex::Result<void> EnforceWritablePaths() {
     const auto game = GameRoot();
+#if defined(RB_BLITZ_XBOX_UWP)
+    const auto safe_user = xbox_local_root_ / "Saves";
+    const auto safe_cache = xbox_cache_root_ / "shaders";
+    const auto safe_updates = xbox_local_root_ / "Updates";
+#else
     const auto native = rb_blitz::settings::NativeUserRootsFromEnvironment();
     const auto safe_user = native.data.empty()
         ? rex::platform::GetUserFolder() / "Rock Band Blitz" : native.data;
+    const auto safe_cache = native.cache.empty() ? safe_user / "cache" : native.cache;
+    const auto safe_updates = safe_user / "updates";
+#endif
     auto redirect = [&](auto& setting, const std::filesystem::path& fallback) -> rex::Result<void> {
       if (!setting.Get().empty() && rb_blitz::fs::IsSameOrInside(setting.Get(), game)) {
         REXLOG_WARN("paths: {} is inside the game root; using {}", setting.GetName(), fallback.string());
@@ -705,10 +796,11 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       return rex::Ok();
     };
     REX_TRY_VOID(redirect(REX_PATHS().user_root, safe_user));
-    REX_TRY_VOID(redirect(REX_PATHS().cache_root, native.cache.empty() ? safe_user / "cache" : native.cache));
-    REX_TRY_VOID(redirect(GetTitleRuntime().GetTitlePaths().update_root, safe_user / "updates"));
+    REX_TRY_VOID(redirect(REX_PATHS().cache_root, safe_cache));
+    REX_TRY_VOID(redirect(GetTitleRuntime().GetTitlePaths().update_root, safe_updates));
     return rex::Ok();
   }
+#if !defined(RB_BLITZ_XBOX_UWP)
   static bool VulkanLoaderIsUsable() {
     rex::platform::DynamicLibrary loader;
 #if defined(RB_BLITZ_IOS)
@@ -724,6 +816,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #endif
     return loader.GetRawSymbol("vkGetInstanceProcAddr") != nullptr;
   }
+#endif
   void CloseDisplayTrial() {
     if (!display_trial_) return;
     std::string error;
@@ -778,6 +871,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
                 rb_blitz::fingerprint::vanilla::kEntrypointSha256);
     return false;
   }
+#if !defined(RB_BLITZ_XBOX_UWP)
   class NativeWindowHost final : public rex::ui::INativeWindowHost {
     bool Attach(void* window, std::function<void(bool)> focus) override {
       mode_.reset();
@@ -793,6 +887,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     std::optional<rex::ui::NativeHostDisplayMode> GetDisplayMode() const override { return mode_; }
     std::optional<rex::ui::NativeHostDisplayMode> mode_;
   };
+#endif
   rex::CLIArgList startup_args_;
   std::unique_ptr<rb_blitz::settings::boot::SettingsBoot> settings_boot_;
   rb_blitz::profile::ProfileApplyReport profile_apply_;
@@ -808,21 +903,27 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   std::unique_ptr<rex::ui::IDialog> fps_overlay_;
   std::unique_ptr<rex::ui::IDialog> achievement_browser_, music_player_, portrait_dialog_;
   std::vector<rex::ScopeGuard> startup_dialogs_, regular_dialogs_;
-  rex::ScopeGuard input_filter_, ui_listener_, notification_policy_, native_host_registration_;
+  rex::ScopeGuard input_filter_, ui_listener_, notification_policy_;
+#if !defined(RB_BLITZ_XBOX_UWP)
+  rex::ScopeGuard native_host_registration_;
   std::shared_ptr<NativeWindowHost> native_host_;
+#endif
   std::unique_ptr<rb_blitz::graphics::CoverageRecorder> coverage_recorder_;
   std::string diagnostics_log_file_;
   std::filesystem::path diagnostics_root_;
 #if defined(RB_BLITZ_IOS)
   std::filesystem::path ios_documents_root_;
   bool ios_event_watch_ = false;
+#elif defined(RB_BLITZ_XBOX_UWP)
+  std::filesystem::path xbox_local_root_;
+  std::filesystem::path xbox_cache_root_;
 #endif
   rb_blitz::settings::DisplayHotkey display_hotkey_;
   std::unique_ptr<rb_blitz::settings::DisplayTrial> display_trial_;
   std::unique_ptr<rb_blitz::settings::DisplayPreviewTransaction> display_preview_;
   std::string display_preview_requested_mode_;
   uint64_t display_preview_present_sequence_ = 0;
-#if !defined(RB_BLITZ_IOS)
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_XBOX_UWP)
   std::unique_ptr<rb_blitz::platform::ChildLauncher> restart_launcher_ =
       rb_blitz::platform::CreateChildLauncher();
   rb_blitz::platform::RestartCoordinator restart_coordinator_{restart_launcher_.get()};
@@ -840,6 +941,17 @@ inline void RbBlitzApp::CreateRegularDialogs() {
   portrait_dialog_ = rb_blitz::ui::portrait_dialog::CreateOverlay(GetUI().GetStyle().toast);
   probe_overlay_ = rb_blitz::diag::CreateOverlayDialog([this] {
     rb_blitz::diag::WindowState state;
+#if defined(RB_BLITZ_XBOX_UWP)
+    const auto displays = GetUI().GetDisplays();
+    if (displays.empty()) return state;
+    const auto& display = displays.front();
+    state.physical_width = display.width;
+    state.physical_height = display.height;
+    state.dpi_scale = display.content_scale > 0 ? display.content_scale : 1.0f;
+    state.logical_width = static_cast<uint32_t>(display.width / state.dpi_scale + 0.5f);
+    state.logical_height = static_cast<uint32_t>(display.height / state.dpi_scale + 0.5f);
+    state.fullscreen = true;
+#else
     auto native = GetUI().GetNativeWindow();
     if (!native || !native->sdl) return state;
     auto* window = static_cast<SDL_Window*>(native->sdl);
@@ -850,6 +962,7 @@ inline void RbBlitzApp::CreateRegularDialogs() {
     state.logical_width = lw; state.logical_height = lh;
     state.fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
     if (lw) state.dpi_scale = float(pw) / float(lw);
+#endif
     return state;
   });
   for (auto* dialog : {&mouse_cursor_, &help_overlay_, &fps_overlay_, &notification_overlay_,
@@ -858,6 +971,7 @@ inline void RbBlitzApp::CreateRegularDialogs() {
 }
 
 inline void RbBlitzApp::ConfigureDisplayAndRestart() {
+#if !defined(RB_BLITZ_XBOX_UWP)
   auto* sink = settings_boot_ ? settings_boot_->sink() : nullptr;
   if (!sink) return;
   if (GetUI().HasWindow() && !settings_boot_->paths().settings_file.empty()) {
@@ -938,5 +1052,6 @@ inline void RbBlitzApp::ConfigureDisplayAndRestart() {
     GetUI().PostTask([this] { RequestShutdown(); });
     return true;
   });
+#endif
 #endif
 }

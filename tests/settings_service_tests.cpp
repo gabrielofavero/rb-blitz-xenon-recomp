@@ -1549,6 +1549,35 @@ void TestVulkanOnlyReleaseSettings() {
   }
 }
 
+void TestXboxReleaseSettings() {
+  BeginCase("Xbox fixes display and orientation while using device render scales");
+  Scratch scratch;
+  const auto paths = Paths(scratch);
+  WriteFile(paths.settings_file, "schema_version = 1\n[graphics]\ndisplay = 'windowed'\n"
+            "interface_orientation = 'portrait'\nforce_16_by_9 = true\n");
+  Service service(paths, schema::SettingsForRelease(schema::HostPlatform::kXbox, "test"));
+  CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+  auto caps = Capabilities();
+  caps.primary_display_size = {1920, 1080};
+  service.SetCapabilities(caps);
+  for (const auto id : {SettingId::kDisplay, SettingId::kResolution, SettingId::kRenderer,
+                        SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
+                        SettingId::kForce16By9, SettingId::kInterfaceOrientation,
+                        SettingId::kGameplayOrientation, SettingId::kTouchButtons}) {
+    CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kHidden);
+  }
+  for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale,
+                        SettingId::kMobileRenderScaleMode, SettingId::kHideExitGame}) {
+    CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kVisible);
+  }
+  CHECK_TRUE(service.EffectiveValue(SettingId::kDisplay).text == "fullscreen");
+  CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).text == "landscape");
+  CHECK_TRUE(service.RequestedValue(SettingId::kButtonScheme).text == "xbox-series");
+  const auto pixels = service.RenderScalePixels(SettingId::kInterfaceRenderScale, 1080);
+  CHECK_EQ(pixels.width, 1920);
+  CHECK_EQ(pixels.height, 1080);
+}
+
 void TestIOSUltimateDefaultUpgrade() {
   BeginCase("iOS upgrades the old retail default once, then preserves later choices");
   Scratch scratch;
@@ -2141,6 +2170,7 @@ int main(int argc, char** argv) {
   TestReleaseSettingsMigration();
   TestVulkanOnlyReleaseSettings();
   TestIOSReleaseSettings();
+  TestXboxReleaseSettings();
   TestFirstBootMobileHudDefaults();
   TestMobilePreviewSettings();
   TestIOSUltimateDefaultUpgrade();

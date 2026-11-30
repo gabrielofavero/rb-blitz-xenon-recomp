@@ -52,9 +52,12 @@
 // and it does not write the guest's mapping table.
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string_view>
+#if !defined(RB_BLITZ_XBOX_UWP)
 #include <SDL3/SDL.h>
+#endif
 #include "diag/gameplay_probe.h"
 #include "graphics/shader_coverage.h"
 #include "input/native_menu.h"
@@ -265,7 +268,11 @@ void ReleaseAction(PPCContext& ctx, uint8_t* base, uint32_t controller, int32_t 
 bool ShaderRunPowerupEnabled() {
   if (!rb_blitz::graphics::IsShaderRunActive()) return false;
   static const bool requested = [] {
+#if defined(RB_BLITZ_XBOX_UWP)
+    const char* value = std::getenv("RBBLITZ_SHADER_RUN_POWERUP");
+#else
     const char* value = SDL_getenv("RBBLITZ_SHADER_RUN_POWERUP");
+#endif
     return value && std::string_view(value) == "1";
   }();
   return requested;
@@ -421,6 +428,9 @@ void ChallengeProducers(PPCContext& ctx, uint8_t* base) {
 }
 
 void SampleSources(PPCContext& ctx, uint8_t* base) {
+#if defined(RB_BLITZ_XBOX_UWP)
+  constexpr uint32_t now = 0;
+#else
   const bool focused = SDL_GetKeyboardFocus() != nullptr;
   const bool* keys = SDL_GetKeyboardState(nullptr);
   const uint32_t mouse = focused ? SDL_GetMouseState(nullptr, nullptr) : 0;
@@ -429,6 +439,7 @@ void SampleSources(PPCContext& ctx, uint8_t* base) {
       (uint32_t((mouse & SDL_BUTTON_LMASK) != 0) << 2) |
       (uint32_t((mouse & SDL_BUTTON_RMASK) != 0) << 3) |
       (uint32_t(keys[SDL_SCANCODE_N]) << 4) | (uint32_t(keys[SDL_SCANCODE_M]) << 5) : 0;
+#endif
   constexpr int32_t actions[] = {kLane0, kLane1, kLane0, kLane1, kTrackDown, kTrackUp};
   for (uint32_t i = 0; i < 6; ++i) {
     const uint32_t bit = 1u << i;

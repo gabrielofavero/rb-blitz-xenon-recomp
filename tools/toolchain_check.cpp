@@ -268,7 +268,8 @@ void ProbeCompiler(const fs::path& cxx, Reported* compiler, Reported* family,
                                      : "from the compiler's include roots";
 
   windows_sdk->value = FirstMatch(
-      output, std::regex("Windows Kits[\\\\/][0-9.]+[\\\\/]Include[\\\\/]([^\\\\/\"\\s]+)"));
+      output, std::regex("Windows Kits[\\\\/][0-9.]+[\\\\/]include[\\\\/]([^\\\\/\"\\s]+)",
+                         std::regex::icase));
   windows_sdk->detail = windows_sdk->value.empty()
                             ? "no Windows Kits include root in the compiler's search path"
                             : "from the compiler's include roots";

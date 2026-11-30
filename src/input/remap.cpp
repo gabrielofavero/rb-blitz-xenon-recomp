@@ -36,7 +36,9 @@
 #include <utility>
 #include <vector>
 
+#if !defined(RB_BLITZ_XBOX_UWP)
 #include <SDL3/SDL.h>
+#endif
 
 #include "settings/runtime_settings.h"
 #include <rex/hid/input_system.h>
@@ -464,6 +466,7 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
           const auto& raw = state;
           auto* modal_gate = user_index < modal_gates.size() ? &modal_gates[user_index] : nullptr;
           bool dialog_key_held = false;
+#if !defined(RB_BLITZ_XBOX_UWP)
           // The system keyboard can consume these key-down events before they
           // reach the window's key latch. Check their physical state until the
           // modal releases ownership of the underlying menu.
@@ -473,6 +476,7 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
             dialog_key_held = keys && key_count > SDL_SCANCODE_KP_ENTER &&
                 (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_ESCAPE]);
           }
+#endif
           const bool held = HostAnyKeyDown() || dialog_key_held || physical.mouse_buttons ||
                             raw.buttons || raw.left_trigger > 30 || raw.right_trigger > 30 ||
                             std::abs(int(raw.thumb_lx)) > 8000 ||

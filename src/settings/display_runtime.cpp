@@ -6,8 +6,10 @@
 
 #include "settings/runtime_settings.h"
 #include <rex/ui/ui_system.h>
+#if !defined(RB_BLITZ_XBOX_UWP)
 #include <rex/ui/native_window_host.h>
 #include <SDL3/SDL.h>
+#endif
 #include "settings/runtime_values.h"
 
 #include "settings/store.h"
@@ -35,6 +37,23 @@ bool WriteMarker(const std::filesystem::path& settings_file, std::string_view pr
 }
 }  // namespace
 
+#if defined(RB_BLITZ_XBOX_UWP)
+std::string RuntimeDisplayMode(rex::ui::IUISystem& context) {
+  return context.HasWindow() ? "fullscreen" : "";
+}
+
+namespace {
+bool ApplyDisplay(rex::ui::IUISystem& context, std::string_view token, bool, std::string* error) {
+  if (token != "fullscreen") {
+    if (error) *error = "Xbox Dev Mode uses a fixed fullscreen surface";
+    return false;
+  }
+  if (context.HasWindow()) return true;
+  if (error) *error = "native display window is unavailable";
+  return false;
+}
+}  // namespace
+#else
 namespace {
 std::string HostDisplayMode(const rex::ui::INativeWindowHost& host) {
   const auto mode = host.GetDisplayMode();
@@ -177,6 +196,7 @@ bool ApplyDisplay(rex::ui::IUISystem& context, std::string_view token,
 }
 
  }  // namespace
+#endif
 
 bool ApplyRuntimeDisplay(rex::ui::IUISystem& context, std::string_view token, std::string* error) {
   return ApplyDisplay(context, token, true, error);

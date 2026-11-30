@@ -151,8 +151,9 @@ budget, and the row-text budget — are a skill:
 
 ### Plans
 
-[Xbox Dev Mode build](plans/todo/2026-11-25-xbox-dev-mode-build-plan.md) plans the UWP
-runtime port, bundled build, first-launch preparation, DLC storage and native compilation research.
+[Xbox Dev Mode release plan](plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md)
+tracks the UWP probe, runtime port, bundled build, first-launch preparation, DLC storage,
+and native compilation research.
 
 The [iOS importer plan](plans/finished/2026-11-16-ios-importer-plan.md) tracks
 the separate first-launch Files importer, optional Ultimate setup and asset-free
@@ -161,11 +162,12 @@ IPA build; the original bundled-assets route remains available.
 | Document | Status |
 | --- | --- |
 | [`plans/todo/2026-11-29-android-release-plan.md`](plans/todo/2026-11-29-android-release-plan.md) | Planning only. ARM64 Android runtime, first-launch asset import, device acceptance, and signed GitHub APK release. |
+| [`plans/todo/2026-11-29-translation-plan.md`](plans/todo/2026-11-29-translation-plan.md) | Planning only. Six translation catalogs for Ultimate and recomp text, automatic system language, and an in-game language override. |
 | [`plans/finished/2026-11-28-shader-run-plan.md`](plans/finished/2026-11-28-shader-run-plan.md) | Windows shader discovery pilot, deterministic Point Doubler, and verified Vulkan startup replay. |
 | [`plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md`](plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md) | iOS Render Scale modes, Manual confirmation, frame capture and device rollout gates. |
 | [`plans/todo/2026-11-26-apple-performance-plan.md`](plans/todo/2026-11-26-apple-performance-plan.md) | Planning only: sustained 60 FPS at real 1080p on iOS/macOS; ranked optimization map, existing fixes, phased implementation and physical-device performance gates. |
 | [`plans/in-progress/2026-11-17-rexglue-v0.11-migration-plan.md`](plans/finished/2026-11-17-rexglue-v0.11-migration-plan.md) | In progress: production adopts ReXGlue v0.11.0 at `a3e1d826` with 65 patches and promoted title integration. Production rebuild is pending; native platform/package and formal performance gates remain open. Limited Windows comparisons establish no universal gain or regression. |
-| [`plans/todo/2026-11-17-custom-loading-texts-plan.md`](plans/todo/2026-11-17-custom-loading-texts-plan.md) | Planning only: loading-message inventory and selective JSON replacements with inline action images and live controller/keyboard/mouse/touch variants. |
+| [Custom loading texts](plans/in-progress/2026-11-17-custom-loading-texts-plan.md) | In progress. Loading-message inventory and guest tip selection, followed by selective JSON replacements with inline action images and live input variants. |
 | [`plans/finished/2026-11-15-rexglue-patch-refactoring-plan.md`](plans/finished/2026-11-15-rexglue-patch-refactoring-plan.md) | Delivered 2026-11-17: 87 to 71 SDK patches, confirmed unused-code retirement, seven byte-equivalent consolidation families, shared replay engine and push/PR CI. Release build and 31 affected suites pass; native platform/UI gates remain unverified. |
 | [`plans/finished/2026-11-15-desktop-render-settings-plan.md`](plans/finished/2026-11-15-desktop-render-settings-plan.md) | Delivered 2026-11-15: separate Aspect Ratio and Render Scale, legacy migration, bounded automatic recommendation and aspect-correct native-scale M1 gameplay. Release build, nine tests and SDK replay pass; authored settings save/restart remains unverified after the owner stopped launches. |
 | [`plans/in-progress/2026-10-26-in-game-song-management-plan.md`](plans/finished/2026-10-26-in-game-song-management-plan.md) | Landscape My Songs and RhythmVerse management, hidden-song visibility, exact package deletion, DLC dates and load recovery. |

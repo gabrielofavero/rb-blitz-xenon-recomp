@@ -869,7 +869,7 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
                                    bool mobile_preview) {
   ReleaseSettings release;
   release.platform = platform;
-  release.mobile_preview = mobile_preview;
+  release.mobile_preview = mobile_preview && platform != HostPlatform::kXbox;
   release.version = version;
   if (!IsMobile(release)) {
     RowRule touch;
@@ -879,12 +879,13 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     release.rules.emplace(SettingId::kTouchMotionDeploy, std::move(touch));
   }
   if (platform == HostPlatform::kLinux || platform == HostPlatform::kMacOS ||
-      platform == HostPlatform::kIOS) {
+      platform == HostPlatform::kIOS || platform == HostPlatform::kXbox) {
     RowRule renderer;
     renderer.hidden = true;
     renderer.fixed_default = true;
-    renderer.default_value = EnumValue("vulkan");
-    renderer.choices = Choices({{"vulkan", "Vulkan"}});
+    const bool xbox = platform == HostPlatform::kXbox;
+    renderer.default_value = EnumValue(xbox ? "d3d12" : "vulkan");
+    renderer.choices = xbox ? Choices({{"d3d12", "D3D12"}}) : Choices({{"vulkan", "Vulkan"}});
     release.rules.emplace(SettingId::kRenderer, std::move(renderer));
   }
   if (IsMobile(release)) {
@@ -901,7 +902,7 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     release.rules.emplace(SettingId::kHideExitGame, exit);
     release.rules.emplace(SettingId::kHidePauseExitGame, std::move(exit));
   }
-  if (mobile_preview) {
+  if (release.mobile_preview) {
     // Match the mobile menu without changing the host's window or graphics backend.
     for (const auto id : {SettingId::kRenderer, SettingId::kDisplay,
                           SettingId::kResolution, SettingId::kVsync})
@@ -915,6 +916,8 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     target.default_value = EnumValue("ultimate");
 #endif
     release.rules.emplace(SettingId::kTarget, std::move(target));
+  }
+  if (platform == HostPlatform::kIOS || platform == HostPlatform::kXbox) {
     // Follow the device's aspect at 1x. The boot planner supplies the internal
     // pixel size; copied desktop preferences cannot choose the device layout.
     for (const auto& [id, value] : std::map<SettingId, Value>{
@@ -929,6 +932,16 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
       rule.default_value = value;
       release.rules.emplace(id, std::move(rule));
     }
+  }
+  if (platform == HostPlatform::kXbox) {
+    for (const auto id : {SettingId::kOrientation, SettingId::kInterfaceOrientation,
+                          SettingId::kGameplayOrientation}) {
+      auto& rule = release.rules[id];
+      rule.hidden = true;
+      rule.fixed_default = true;
+      rule.default_value = EnumValue("landscape");
+    }
+    release.rules[SettingId::kButtonScheme].default_value = EnumValue("xbox-series");
   }
   // A future release adds its reviewed rules here. Exact-version rules take precedence over
   // platform-wide ones; saved values keep their stable IDs and are reconciled by the service.
@@ -951,7 +964,9 @@ ReleaseSettings CurrentReleaseSettings() {
 #else
   constexpr std::string_view version = "unversioned";
 #endif
-#if defined(_WIN32)
+#if defined(RB_BLITZ_XBOX_UWP)
+  constexpr auto platform = HostPlatform::kXbox;
+#elif defined(_WIN32)
   constexpr auto platform = HostPlatform::kWindows;
 #elif defined(RB_BLITZ_IOS)
   constexpr auto platform = HostPlatform::kIOS;
@@ -992,13 +1007,13 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
           caps.verified_sustainable_resolution));
     }
     if (descriptor.id == SettingId::kAspectRatio || descriptor.id == SettingId::kRenderScale ||
-        (descriptor.id == SettingId::kForce16By9 && IsMobile(release)) ||
+        (descriptor.id == SettingId::kForce16By9 && UsesDeviceRenderScale(release)) ||
         ((descriptor.id == SettingId::kInterfaceResolution || descriptor.id == SettingId::kGameplayResolution)
-             ? IsMobile(release)
+             ? UsesDeviceRenderScale(release)
              : (descriptor.id == SettingId::kInterfaceRenderScale ||
                 descriptor.id == SettingId::kGameplayRenderScale ||
                 descriptor.id == SettingId::kMobileRenderScaleMode)
-                   && !IsMobile(release)))
+                   && !UsesDeviceRenderScale(release)))
       descriptor.availability = Availability::kHidden;
     if (descriptor.id == SettingId::kDlcScanThreads && !descriptor.choices.empty())
       descriptor.compiled_default = IntValue(std::stoll(descriptor.choices.back().token));

@@ -120,7 +120,7 @@ struct MusicFaultScope {
 
 std::atomic<uintptr_t> g_music_fault_base{0};
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 LONG CALLBACK LogMusicFault(EXCEPTION_POINTERS* info) {
   const auto* scope = MusicFaultScope::current;
   if (!info || !info->ExceptionRecord ||
@@ -1514,7 +1514,7 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_music_fault_base.store(g_navigation_enabled && runtime && runtime->IsLoaded()
       ? reinterpret_cast<uintptr_t>(runtime->GetMembase().GetBase()) : 0,
       std::memory_order_relaxed);
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
   if (g_music_fault_base.load(std::memory_order_relaxed)) {
     static const auto handler = AddVectoredExceptionHandler(1, LogMusicFault);
     REXLOG_INFO("music_nav: native fault trace {}", handler ? "installed" : "unavailable");

@@ -4,6 +4,12 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [Xbox Dev Mode release plan](2026-11-25-xbox-dev-mode-release-plan.md) tracks the
+x64 UWP toolchain and platform probe, followed by the game runtime and release acceptance.
+
+The [custom loading texts plan](2026-11-17-custom-loading-texts-plan.md) tracks the loading
+message inventory, the guest tip chooser and selective input-specific replacements.
+
 The [mobile adaptive render scale plan](../finished/2026-11-27-mobile-adaptive-render-scale-plan.md)
 tracks iOS Render Scale modes, the native Manual confirmation and the device evidence
 required before automatic tiers can change during a session.

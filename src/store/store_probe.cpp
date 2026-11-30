@@ -8,7 +8,7 @@
 #include <mutex>
 #include <set>
 #include <string>
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 #include <windows.h>
 #endif
 #include "settings/runtime_settings.h"
@@ -66,7 +66,7 @@ std::atomic<bool> g_trace_on{false};
 // The store panel `sub_8274FB60` was last called on. Written by that hook, read by the delivery
 // step in store_fetch.cpp, both on guest threads.
 std::atomic<uint32_t> g_panel{0};
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 PVOID g_fault_handler = nullptr;
 #endif
 
@@ -216,7 +216,7 @@ void LogCache(uint32_t manager, const std::string& path) {
 // Measured 2026-10-21: this is what the store's two open P3 faults needed. The SDK's line names the
 // address and the thread and nothing else, and both faults are null reads inside UI code that runs
 // several guest frames below the last hook that can log.
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 LONG CALLBACK LogFault(EXCEPTION_POINTERS* info) {
   static std::atomic<int> seen{0};
   static std::atomic<int> entries{0};
@@ -273,7 +273,7 @@ void ClosePathProbe() {
   g_trace_on.store(false, std::memory_order_relaxed);
   fs::SetStorePathObserver(nullptr);
   g_panel.store(0, std::memory_order_relaxed);
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
   if (g_fault_handler) RemoveVectoredExceptionHandler(g_fault_handler);
   g_fault_handler = nullptr;
 #endif
@@ -284,7 +284,7 @@ void InstallPathProbe() {
   const bool on = rb_blitz::settings::title::store_trace.Get();
   g_trace_on.store(on, std::memory_order_relaxed);
   fs::SetStorePathObserver(on ? &Observe : nullptr);
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
   if (on) {
     // A guest null read ends the boot with one line that names the address and nothing else. The
     // handler turns it into a host backtrace, which `out/_swap/map_lookup.py` resolves against

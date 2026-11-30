@@ -191,7 +191,7 @@ DocumentStatus Service::Boot(const Profile* legacy, const PathEntry& existing_pa
     store_.MarkChanged(SettingId::kMobileRenderScaleMode, mode, Origin::kManual);
   }
   const auto force = store_.document().values.find(SettingId::kForce16By9);
-  force_16_by_9_at_boot_ = !schema::IsMobile(release_) &&
+  force_16_by_9_at_boot_ = !schema::UsesDeviceRenderScale(release_) &&
       force != store_.document().values.end() && force->second.kind == ValueKind::kBool &&
       force->second.boolean;
   RefreshDescriptors();
@@ -224,7 +224,7 @@ void Service::RefreshDescriptors() {
       descriptor.compiled_default.integer = RecommendedDeviceRenderScale(ResolutionProfileDisplay(), portrait,
           capabilities_.verified_sustainable_resolution);
     }
-    if (!schema::IsMobile(release_) &&
+    if (!schema::UsesDeviceRenderScale(release_) &&
         (descriptor.id == SettingId::kInterfaceResolution ||
          descriptor.id == SettingId::kGameplayResolution))
     {
@@ -331,7 +331,7 @@ void Service::SetBootValues(std::map<SettingId, Value> values, std::string reaso
       force != values.end() && force->second.kind == ValueKind::kBool) {
     // Recovery may select an earlier working aspect before scenes are loaded.
     // A normal settings commit never changes the running aspect this way.
-    force_16_by_9_at_boot_ = !schema::IsMobile(release_) && force->second.boolean;
+    force_16_by_9_at_boot_ = !schema::UsesDeviceRenderScale(release_) && force->second.boolean;
     RefreshDescriptors();
   }
   for (auto& [id, value] : values) {
@@ -442,7 +442,7 @@ Value Service::ReconcileEffective(const Descriptor& descriptor, const Value& req
   const Reconciler* reconciler = reconciler_ != nullptr ? reconciler_ : &default_reconciler_;
   Value compatible = requested;
   bool profile_corrected = false;
-  if (!schema::IsMobile(release_) &&
+  if (!schema::UsesDeviceRenderScale(release_) &&
       (descriptor.id == SettingId::kInterfaceResolution ||
        descriptor.id == SettingId::kGameplayResolution)) {
     compatible.kind = ValueKind::kEnum;

@@ -1,0 +1,27 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+    "configurePresets": [
+        {
+            "name": "xbox-x64-probe",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../../out/xbox-dev-mode/build",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_SYSTEM_NAME": "WindowsStore",
+                "CMAKE_SYSTEM_VERSION": "10.0",
+                "CMAKE_SYSTEM_PROCESSOR": "AMD64",
+                "CMAKE_CXX_COMPILER": "clang-cl",
+                "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDLL"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "xbox-x64-probe", "configurePreset": "xbox-x64-probe" }
+    ]
+}

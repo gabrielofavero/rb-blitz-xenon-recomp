@@ -13,7 +13,14 @@
 #if defined(RB_BLITZ_IOS_IMPORTER)
 #include "platform/ios_importer.h"
 #endif
+#if defined(RB_BLITZ_XBOX_UWP)
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Display.h>
+#include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Core.h>
+#else
 #include <SDL3/SDL.h>
+#endif
 #include "settings/display_runtime.h"
 #if defined(__APPLE__) && !defined(RB_BLITZ_IOS)
 #include "settings/display_probe_mac.h"
@@ -28,7 +35,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -124,6 +131,9 @@ constexpr char kFallbackBackend[] = "vulkan";
 // run Vulkan" are different facts: with no loader, a Vulkan boot builds a Vulkan system and only
 // fails inside presentation setup, where there is nothing left to fall back to.
 bool VulkanLoaderIsUsable() {
+#if defined(RB_BLITZ_XBOX_UWP)
+  return false;
+#else
 #if defined(_WIN32)
   constexpr const char* kVulkanLoader="vulkan-1.dll";
 #elif defined(__APPLE__)
@@ -140,6 +150,7 @@ bool VulkanLoaderIsUsable() {
   if (!loader.Load(kVulkanLoader)) return false;
 #endif
   return loader.GetRawSymbol("vkGetInstanceProcAddr") != nullptr;
+#endif
 }
 
 // Called on the SDK's configuration/UI owner thread. Validate both settings
@@ -165,7 +176,25 @@ std::string PathText(const std::filesystem::path& path) {
 // This query is independent of the game's window and the DLC library. It performs no
 // benchmark or device creation, so saved preferences can be applied on the fast boot path.
 void ProbeDisplay(CapabilityInputs& inputs) {
-#ifdef _WIN32
+#if defined(RB_BLITZ_XBOX_UWP)
+  try {
+    const auto window = winrt::Windows::UI::Core::CoreWindow::GetForCurrentThread();
+    if (!window) return;
+    const auto bounds = window.Bounds();
+    const auto scale = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView()
+                           .RawPixelsPerViewPixel();
+    const auto width = static_cast<int32_t>(bounds.Width * scale);
+    const auto height = static_cast<int32_t>(bounds.Height * scale);
+    if (width > 0 && height > 0) {
+      inputs.primary_display_size = {width, height};
+      inputs.primary_display_id = "xbox:corewindow";
+      inputs.display_enumeration_available = true;
+      inputs.display_modes.push_back(inputs.primary_display_size);
+    }
+  } catch (const winrt::hresult_error& error) {
+    REXLOG_WARN("Xbox display metrics are unavailable: {}", winrt::to_string(error.message()));
+  }
+#elif defined(_WIN32)
   DEVMODEW mode{};
   mode.dmSize = sizeof(mode);
   if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode)) {
@@ -214,7 +243,7 @@ void ProbeDisplay(CapabilityInputs& inputs) {
 // window code uses); a value naming no display leaves the metrics unavailable, and an unavailable
 // measurement means no fit at all rather than a fit against the wrong screen.
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 
 BOOL CALLBACK CollectMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
   reinterpret_cast<std::vector<HMONITOR>*>(data)->push_back(monitor);
@@ -404,7 +433,7 @@ Value SettingsBoot::BootResolutionProfile(SettingId id) const {
 }
 
 bool SettingsBoot::MobileRenderScaleHighRisk(SettingId id, const Value& candidate) const {
-  if (!service_ || !schema::IsMobile(schema::CurrentReleaseSettings())) return false;
+  if (!service_ || !schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings())) return false;
   const bool entering_manual = id == SettingId::kMobileRenderScaleMode &&
       candidate.kind == ValueKind::kEnum && candidate.text == "manual";
   if (!entering_manual && (!IsMobileResolutionProfile(id) ||
@@ -532,7 +561,16 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   // there is nothing to detect before the plugin loads). A compiled backend this machine cannot run
   // is reported as such rather than offered, which is what keeps the Renderer row honest.
   CapabilityInputs cap_inputs;
+#if defined(RB_BLITZ_XBOX_UWP)
+  try {
+    cap_inputs.system_memory_mb = winrt::Windows::System::MemoryManager::AppMemoryUsageLimit() /
+                                  (1024 * 1024);
+  } catch (const winrt::hresult_error& error) {
+    REXLOG_WARN("Xbox app memory limit is unavailable: {}", winrt::to_string(error.message()));
+  }
+#else
   cap_inputs.system_memory_mb = uint64_t(SDL_GetSystemRAM());
+#endif
   const unsigned cpus = std::thread::hardware_concurrency();
   cap_inputs.logical_processors = cpus == 0 ? 1u : static_cast<uint32_t>(cpus);
   ProbeDisplay(cap_inputs);
@@ -576,7 +614,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   capability_snapshot_ = BuildCapabilitySnapshot(cap_inputs);
   if (service_) {
     service_->SetReconciler(&reconciler_);
-    const auto mobile_release = schema::IsMobile(schema::CurrentReleaseSettings());
+    const bool device_render_scale = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings());
     const auto mobile_portrait = [&](SettingId orientation) {
       return schema::IsMobile(schema::CurrentReleaseSettings().platform) &&
              service_->EffectiveValue(orientation).text == "portrait";
@@ -587,7 +625,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       budget = platform::IOSRenderBudget(true);
 #endif
     MobileRenderPresets mobile_presets;
-    if (mobile_release) {
+    if (device_render_scale) {
       // The early service display basis is populated by SetCapabilities below.
       const bool preview = schema::CurrentReleaseSettings().mobile_preview;
       const auto native = preview ? MobilePreviewDisplayBasis(capability_snapshot_.primary_display_size)
@@ -638,7 +676,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
           capability_snapshot_.verified_sustainable_resolution);
       recommendations[id] = value;
     }
-    if (mobile_release) {
+    if (device_render_scale) {
       const auto id = SettingId::kMobileRenderScaleMode;
       recommendations[id] = service_->DescriptorFor(id)->compiled_default;
     }
@@ -686,7 +724,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       }
     }
     const auto render_mode = service_->EffectiveValue(SettingId::kMobileRenderScaleMode);
-    if (mobile_release) mobile_render_scale_mode_ = ParseMobileRenderScaleMode(render_mode.text);
+    if (device_render_scale) mobile_render_scale_mode_ = ParseMobileRenderScaleMode(render_mode.text);
     if (MobileRenderScaleAutomatic()) {
       for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale}) {
         const bool gameplay = id == SettingId::kGameplayRenderScale;
@@ -702,7 +740,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     }
     // The legacy resolution value remains the internal pixel plan used
     // by the renderer/recovery journal. Only the two new preferences choose it.
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_XBOX_UWP)
     const auto aspect = service_->EffectiveValue(SettingId::kAspectRatio);
     const auto scale_value = service_->EffectiveValue(SettingId::kRenderScale);
 #else
@@ -720,7 +758,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     if (!plan.supported) plan = PlanRenderSettings(render_limits_, capability_snapshot_.primary_display_size,
                                                    "auto", 1, orientation.text);
     if (plan.supported) {
-      const bool mobile = schema::IsMobile(schema::CurrentReleaseSettings());
+      const bool mobile = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings());
       const auto profile_pixels = mobile
           ? service_->RenderScalePixels(SettingId::kInterfaceRenderScale,
                                     BootResolutionProfile(SettingId::kInterfaceRenderScale).integer)
@@ -828,7 +866,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       // Internal pixel plans may exceed the display's old preset offer gate.
       // Rebuild them from recovered controls rather than clamping their shape.
       if (profile_draw_scale_) {
-        const bool mobile = schema::IsMobile(schema::CurrentReleaseSettings());
+        const bool mobile = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings());
         const auto pixels = mobile
             ? service_->RenderScalePixels(SettingId::kInterfaceRenderScale,
                                       selected.at(SettingId::kInterfaceRenderScale).integer)
@@ -1195,8 +1233,6 @@ void SettingsBoot::ApplyWindowPolicy() {
         service_ ? service_->ResolutionProfileDisplay() : capability_snapshot_.primary_display_size,
         portrait);
   }
-  const DisplayMode render = portrait ? PortraitCropSize(source) : source;
-
   // The presenter derives the shape of its output region from the *video mode* aspect, not from the
   // frame's (docs/settings/graphics.md part 1 ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§3), so a size the title would not have chosen has to
   // be reported there or the correct frame is squashed into a 16:9-shaped region. The title itself
@@ -1223,6 +1259,8 @@ void SettingsBoot::ApplyWindowPolicy() {
   WriteWindowCvar("video_mode_width", std::to_string(presentation.width));
   WriteWindowCvar("video_mode_height", std::to_string(presentation.height));
 
+#if !defined(RB_BLITZ_XBOX_UWP)
+  const DisplayMode render = portrait ? PortraitCropSize(source) : source;
   // Fit the backing-pixel client into the usable desktop. The SDK converts once
   // to native window units. Explicit window settings retain their rank.
   const long monitor_index =
@@ -1282,6 +1320,7 @@ void SettingsBoot::ApplyWindowPolicy() {
     REXLOG_WARN("settings_boot: the fitted window {}x{} is not the render size's aspect {:.4f}",
                 fit.client.width, fit.client.height, aspect);
   }
+#endif
 }
 
 bool SettingsBoot::ExplicitlyOwned(const std::string& name, const SettingId id) {
@@ -1401,7 +1440,7 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
     screen_plan_ = PlanGuestScreen(render_limits_, {1280, 720});
 #endif
     if (profile_draw_scale_ && service_) {
-      const auto pixels = schema::IsMobile(schema::CurrentReleaseSettings())
+      const auto pixels = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings())
           ? service_->RenderScalePixels(SettingId::kInterfaceRenderScale,
                                     BootResolutionProfile(SettingId::kInterfaceRenderScale).integer)
           : ProfileResolution(service_->EffectiveValue(SettingId::kInterfaceResolution).text,
@@ -1477,7 +1516,7 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
                             SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
         profiles[id] = BootResolutionProfile(id);
       ConfigureResolutionProfiles(service_->ResolutionProfileDisplay(), screen_plan_.draw_scale,
-          schema::IsMobile(schema::CurrentReleaseSettings()), profiles,
+          schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings()), profiles,
           schema::IsMobile(schema::CurrentReleaseSettings().platform));
       WriteRuntimeSetting("gpu.xenos.present_source_aspect", "true", rex::SettingLayer::kTitle);
       WriteRuntimeSetting("gpu.xenos.clear_caches_on_present_resize", "true", rex::SettingLayer::kTitle);
@@ -1518,7 +1557,7 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
     if (graphics_boot_.active() && !probe_render_active_ &&
         !graphics_boot_.Begin(effective, &error))
       REXLOG_WARN("settings_boot: {}", error);
-    const auto active_profile = schema::IsMobile(schema::CurrentReleaseSettings())
+    const auto active_profile = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings())
         ? SettingId::kInterfaceRenderScale : SettingId::kInterfaceResolution;
     const auto profile = BootResolutionProfile(active_profile);
     const auto source = IsMobileResolutionProfile(active_profile)
@@ -1530,7 +1569,7 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
     }
   }
   if (profile_draw_scale_ && service_) {
-    const bool mobile = schema::IsMobile(schema::CurrentReleaseSettings());
+    const bool mobile = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings());
     for (const auto id : {mobile ? SettingId::kInterfaceRenderScale : SettingId::kInterfaceResolution,
                           mobile ? SettingId::kGameplayRenderScale : SettingId::kGameplayResolution}) {
       const auto value = BootResolutionProfile(id);

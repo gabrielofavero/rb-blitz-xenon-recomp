@@ -1,0 +1,136 @@
+# Xbox Dev Mode builds
+
+The x64 UWP probe reports process memory, sparse guest mappings, D3D12
+capability, presentation, controller input and audio on a retail Xbox in
+Developer Mode. It builds independently of ReXGlue and needs no game files.
+The [release plan](../../docs/plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md)
+tracks the game port and hardware acceptance.
+
+## Private bundled build
+
+Use the tools listed below and the LLVM `clang` and `clang++` drivers. Prepare
+the SDK patch stack and the verified local base game using the Windows
+[build guide](../../docs/tech-guides/build-and-run.md). Build the native desktop
+tools before opening the Store environment. The Xbox build runs the desktop
+ReXGlue generator, fingerprint, toolchain and controller artwork tools.
+
+From a native x64 developer command prompt at the checkout root:
+
+```bat
+cmake --build --preset win-amd64-release
+```
+
+From a fresh command prompt at the checkout root, initialize the Store target:
+
+```bat
+call "<Visual Studio>\VC\Auxiliary\Build\vcvarsall.bat" x64 store 10.0.26100.0
+cmake --preset xbox-uwp-amd64-release
+cmake --build --preset xbox-uwp-amd64-release --target rb_blitz
+pwsh -NoProfile -File installer/xbox/package.ps1 -Mode Bundled -SdkVersion 10.0.26100.0
+```
+
+The packager verifies the XEX and the two base-game archives from `game/`.
+Use `-GameDir` to stage a different local copy of the same verified files. The
+private `out/xbox-dev-mode/RBBlitz.DevModeBundled.x64.appx` includes those retail
+files. Keep the package local. For repeat deployments, use a development signing
+certificate with subject `CN=RB Blitz Dev Mode Bundled` and supply its
+`-SigningThumbprint`.
+
+Install the bundled AppX from Xbox Device Portal with the VCLibs framework if
+required. The command-line alternative is `installer/xbox/deploy.ps1 -Mode Bundled`
+with `-Address` and, when requested by the console, `-Pin`. In Dev Home set
+**App type** to **Game** before starting the package. Recheck the app type
+after updating. The game uses packaged `Game/` and stores configuration, saves,
+DLC and optional update content in LocalState. Logs and shader data use
+LocalCache. Download the current session log from `LocalCache/Diagnostics/game.log`
+in Device Portal. See the [release plan](../../docs/plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md)
+for the console acceptance status and test cases.
+
+Xbox controls the output display. Use **Graphics → Render Scale** to choose
+separate internal render scales for the interface and gameplay. The default
+controller artwork is Xbox Series. Restart-required changes show an instruction
+to quit and reopen the game from Dev Home.
+
+The Xbox build uses a committed D3D12 shared buffer and prepares shaders from
+portable recipes. It disables driver-native pipeline cache blobs. Start the
+title as a Game so the console grants the larger memory budget.
+
+Before replacing an installation, quit the game and use Device Portal's file
+explorer to copy the package's `LocalState/Config` and `LocalState/Saves` files
+to the PC. Keep a local copy of any DLC and Updates you want to restore. On a
+fresh installation, launch once to create the directories, quit, then restore
+the files to their original subdirectories. LocalCache is regenerated.
+
+For the first internal DLC check, quit the game after its initial launch and
+upload a known-good STFS file to `LocalState/DLCs` through Device Portal. Wait
+for the upload to finish and compare a downloaded copy's SHA-256 with the
+source before relaunching. A failed transfer must be removed or retried before
+opening the library. The release plan tracks staged transfers, structured DLC
+and USB acceptance.
+
+## Build and sign the platform probe
+
+Use Visual Studio 2022 with x64 C++ Store libraries, Windows SDK 22621 or later
+(including C++/WinRT headers, MakeAppx, and SignTool), clang-cl 20 or later,
+CMake 3.25 or later, Ninja, and PowerShell 7.4 or later.
+
+From a command prompt at the checkout root:
+
+```bat
+call "<Visual Studio>\VC\Auxiliary\Build\vcvarsall.bat" x64 store 10.0.26100.0
+cmake -S installer/xbox --preset xbox-x64-probe
+cmake --build out/xbox-dev-mode/build
+pwsh -NoProfile -File installer/xbox/package.ps1 -SdkVersion 10.0.26100.0
+```
+
+The package is `out/xbox-dev-mode/RBBlitz.DevModeProbe.x64.appx`. The script emits
+the public signing certificate alongside it. The default development certificate
+is created for the build without adding it to Windows' certificate trust stores.
+To reuse a signing certificate, pass its `-SigningThumbprint`. The
+certificate needs a private key in the current user's Personal store and subject
+`CN=RB Blitz Dev Mode Probe`.
+
+The probe requires the x64 UWP Microsoft Visual C++ framework. If the Xbox lacks
+`Microsoft.VCLibs.140.00` at the version declared in the manifest, supply its
+Microsoft-signed x64 retail AppX to the packaging command with `-VCLibs`. The
+script checks the package identity, architecture, version, and signature before
+staging it under `out/xbox-dev-mode/dependencies/`. Microsoft lists the retail
+UWP framework under its Visual Studio side-loading redistributables.
+[Visual Studio 2022 redistribution](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution#universal-windows-apps-and-windows-store-apps).
+
+## Deploy and collect evidence
+
+1. In Xbox Dev Home, open **Remote Access Settings**, enable Xbox Device Portal,
+   and configure authentication. Use the URL shown by Dev Home to sign in from
+   the PC. [Microsoft's Device Portal setup](https://learn.microsoft.com/en-us/previous-versions/windows/uwp/xbox-apps/device-portal-xbox).
+2. Use Device Portal's app deployment page to add the probe AppX and the x64
+   framework if the console requires it. Save the deployment result.
+3. Launch the probe from Dev Home with the debugger detached. Record the console
+   model and whether Dev Home classified the package as an app or a game.
+4. In Device Portal's file explorer, open the probe's local app data and download
+   `xbox-probe.txt`. It reports device family, OS version, the memory limit and
+   usage in bytes, the result of creating a feature-level 11.0 D3D12 device, and
+   the highest shader model found up to 6.4. It also records D3D12 resource tiers
+   and GPU virtual-address widths when the driver reports them. The guest
+   memory check maps the nine SDK views, tests alias coherence and protection
+   on one committed page, and precommits the raw GPU view. The report also
+   records native storage and packaged DLL loading checks. Save the report and
+   deployment evidence under `out/xbox-dev-mode/`.
+
+While the probe is in the foreground, it clears the screen blue with a
+controller connected and green while **A** is held. The probe plays a soft
+400 Hz tone. The report records presented frames, controller count changes,
+A presses, audio samples, and suspend/resume events. To check the lifecycle,
+switch away from the probe, wait for suspension, and return. Confirm that
+frames and audio start advancing again. Disconnect and reconnect the
+controller to confirm that the background and input counters respond.
+
+To measure the game-class memory limit, open the probe's **View details** menu
+in Dev Home, change **App type** to **Game**, and relaunch the probe. Check the
+app type again after updating the package.
+[Game Mode on Xbox UWP](https://walbourn.github.io/directx-and-uwp-on-xbox-one/#game-mode).
+
+For command-line installation, run `pwsh -NoProfile -File installer/xbox/deploy.ps1`
+from the checkout root with `-Address` set to the Xbox IP and `-Pin` if the Xbox
+requests pairing. The script uses WinAppDeployCmd and the staged framework.
+[Microsoft's deployment command reference](https://learn.microsoft.com/en-us/windows/uwp/packaging/install-universal-windows-apps-with-the-winappdeploycmd-tool).

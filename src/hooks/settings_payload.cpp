@@ -284,7 +284,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
       configuration.hidden.insert("gameplay.note_precision");
       REXLOG_WARN("settings_menu: note precision unavailable: {}", scoring_reason);
     }
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_XBOX_UWP)
     configuration.manual_restart = true;
 #endif
     configuration.controller_layout_enabled =

@@ -127,6 +127,7 @@ bool HandoffTokenText(std::string_view argument, std::string_view* out) {
 }
 
 #if defined(_WIN32)
+#if !defined(RB_BLITZ_XBOX_UWP)
 std::wstring ToWide(std::string_view text) {
   if (text.empty()) {
     return {};
@@ -140,6 +141,7 @@ std::wstring ToWide(std::string_view text) {
   MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), count);
   return out;
 }
+#endif
 
 uint64_t TicksOf(const FILETIME& time) {
   return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
@@ -425,7 +427,11 @@ bool ProcessCreatedTicks(uint32_t pid, uint64_t* out) {
   if (out == nullptr) {
     return false;
   }
-#if defined(_WIN32)
+#if defined(RB_BLITZ_XBOX_UWP)
+  if (pid != ThisProcessId()) return false;
+  *out = ThisProcessCreatedTicks();
+  return *out != 0;
+#elif defined(_WIN32)
   HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
   if (handle == nullptr) {
     return false;
@@ -455,7 +461,7 @@ bool ProcessCreatedTicks(uint32_t pid, uint64_t* out) {
 
 namespace {
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 class WindowsChildLauncher : public ChildLauncher {
  public:
   ~WindowsChildLauncher() override {
@@ -523,7 +529,7 @@ class WindowsChildLauncher : public ChildLauncher {
 };
 #endif
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 class WindowsParentWaiter : public ParentWaiter {
  public:
   WaitResult WaitForExit(uint32_t pid, uint64_t created, uint32_t timeout_ms,
@@ -720,7 +726,7 @@ class PosixParentWaiter : public ParentWaiter {
 }  // namespace
 
 std::unique_ptr<ChildLauncher> CreateChildLauncher() {
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
   return std::make_unique<WindowsChildLauncher>();
 #elif defined(__linux__) || (defined(__APPLE__) && !defined(RB_BLITZ_IOS))
   return std::make_unique<PosixChildLauncher>();
@@ -730,7 +736,7 @@ std::unique_ptr<ChildLauncher> CreateChildLauncher() {
 }
 
 std::unique_ptr<ParentWaiter> CreateParentWaiter() {
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
   return std::make_unique<WindowsParentWaiter>();
 #elif defined(__linux__) || (defined(__APPLE__) && !defined(RB_BLITZ_IOS))
   return std::make_unique<PosixParentWaiter>();
@@ -790,7 +796,11 @@ RestartOutcome RestartCoordinator::Request(uint64_t saved_revision, uint64_t cur
     outcome.status = rb_blitz::settings::RestartStatus::kChildFailed;
     outcome.phase = RestartPhase::kFailed;
     phase_ = RestartPhase::kFailed;
+#if defined(RB_BLITZ_XBOX_UWP)
+    error_ = "Close and relaunch the game from Xbox Dev Home to apply saved settings.";
+#else
     error_ = "this build has no way to start a process";
+#endif
     outcome.error = error_;
     return outcome;
   }

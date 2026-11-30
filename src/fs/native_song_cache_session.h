@@ -53,9 +53,17 @@ class Lease {
 
   bool Open(const disk::path& path) {
 #ifdef _WIN32
+#if defined(RB_BLITZ_XBOX_UWP)
+    CREATEFILE2_EXTENDED_PARAMETERS parameters{};
+    parameters.dwSize = sizeof(parameters);
+    parameters.dwFileFlags = FILE_FLAG_OPEN_REPARSE_POINT;
+    handle_ = CreateFile2(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS, &parameters);
+#else
     handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
                           FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+#endif
     BY_HANDLE_FILE_INFORMATION info{};
     return handle_ != INVALID_HANDLE_VALUE && GetFileInformationByHandle(handle_, &info) &&
            !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&

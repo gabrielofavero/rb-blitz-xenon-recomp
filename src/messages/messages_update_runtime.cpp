@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "messages/messages_update.h"
 
-#if defined(_WIN32)
+#if defined(RB_BLITZ_XBOX_UWP)
+// The PC Setup update action is unavailable for Dev Mode packages.
+#elif defined(_WIN32)
 #include <windows.h>
 #include <shellapi.h>
 #elif defined(RB_BLITZ_IOS)
@@ -31,6 +33,15 @@ namespace {
 std::unique_ptr<UpdateAction> g_action;
 constexpr std::string_view kPrefix = "rbbz-messages/update/";
 
+bool HasInstallerUpdate() {
+#if defined(RB_BLITZ_XBOX_UWP)
+  return false;
+#else
+  return UpdateOffer() == VersionStatus::kUpdateAvailable;
+#endif
+}
+
+#if !defined(RB_BLITZ_XBOX_UWP)
 #if defined(_WIN32)
 std::wstring Wide(const std::string& utf8) {
   if (utf8.empty()) return {};
@@ -92,9 +103,13 @@ bool OpenBrowser(const std::string& diagnostic_path, std::string_view url) {
   return true;
 #endif
 }
+#endif
 }  // namespace
 
 void InstallUpdateAction(UpdateAction::Close close) {
+#if defined(RB_BLITZ_XBOX_UWP)
+  (void)close;
+#else
   if (g_action) return;
   const std::string diagnostic_path = rb_blitz::settings::title::messages_browser_opener_path.Get();
   if (!diagnostic_path.empty())
@@ -116,13 +131,14 @@ void InstallUpdateAction(UpdateAction::Close close) {
         return queued;
       },
       [](std::function<void()> work) { std::thread(std::move(work)).detach(); });
+#endif
 }
 
 bool AnswerUpdateQuery(std::string_view path, bool* answer) {
   if (!path.starts_with(kPrefix)) return false;
   *answer = false;
   if (path == "rbbz-messages/update/available") {
-    *answer = UpdateOffer() == VersionStatus::kUpdateAvailable;
+    *answer = HasInstallerUpdate();
   } else if (path == "rbbz-messages/update/open-failed") {
     *answer = g_action && g_action->state() == OpenState::kFailed;
   }
@@ -130,7 +146,7 @@ bool AnswerUpdateQuery(std::string_view path, bool* answer) {
 }
 
 std::string UpdateMessage() {
-  if (UpdateOffer() != VersionStatus::kUpdateAvailable) return {};
+  if (!HasInstallerUpdate()) return {};
   const auto feed = Snapshot();
   if (!feed) return {};
   return "UPDATE GAME\nVersion " + feed->latest_version +
@@ -140,7 +156,7 @@ std::string UpdateMessage() {
 bool HandleUpdateWrite(std::string_view path) {
   if (!path.starts_with(kPrefix)) return false;
   if (path == "rbbz-messages/update/open-releases/0" && g_action &&
-      UpdateOffer() == VersionStatus::kUpdateAvailable) {
+      HasInstallerUpdate()) {
     if (g_action->Press()) REXLOG_INFO("messages: releases browser handoff requested");
   }
   return true;

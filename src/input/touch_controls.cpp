@@ -1,6 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "input/touch_controls.h"
 #include <rex/ui/ui_system.h>
+
+#include <atomic>
+
+namespace rb_blitz::input::touch {
+namespace {
+std::atomic<bool> g_powerup_ready{false};
+}
+bool PowerupReady() { return g_powerup_ready; }
+}
+
+#if defined(RB_BLITZ_XBOX_UWP)
+
+namespace rb_blitz::input::touch {
+
+// CoreWindow input on the console has no touch controls or motion sensors.
+bool PreviewEnabled() { return false; }
+Actions SampleGameplay(bool) { return {}; }
+void CancelGameplay() {}
+std::vector<GameplayEvent> DrainGameplay() { return {}; }
+void PublishCalibrationTarget(uint32_t) {}
+std::vector<uint64_t> DrainCalibrationTaps(uint32_t) { return {}; }
+bool ConsumeMouse(bool, Phase, bool) { return false; }
+bool ConsumeLanePointer(Phase, float, float) { return false; }
+bool LanePowerupAvailable() { return false; }
+Layout CurrentLayout() { return {}; }
+bool ControlsVisible() { return false; }
+bool TouchInputActive() { return false; }
+bool ButtonsEnabled() { return false; }
+void PublishPowerupReady(bool ready) { g_powerup_ready = ready; }
+void PublishLanePowerup(Rect) {}
+std::unique_ptr<rex::ui::IDialog> CreateControls(rex::ui::IUISystem&) { return {}; }
+
+}  // namespace rb_blitz::input::touch
+
+#else
+
 #include "settings/runtime_settings.h"
 
 
@@ -12,7 +48,6 @@ namespace rb_blitz::input::touch {
 bool PreviewEnabled() { return rb_blitz::settings::title::touch_preview.Get(); }
 }
 
-#include <atomic>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -45,7 +80,6 @@ uint64_t g_lane_timestamp = 0;
 MouseGate g_mouse_gate;
 std::atomic<bool> g_foreground{true};
 std::atomic<bool> g_visible{false};
-std::atomic<bool> g_powerup_ready{false};
 Layout g_layout;
 bool Available() {
   return g_foreground && GameScreenActive() && HostInputFocused() &&
@@ -303,7 +337,6 @@ void PublishPowerupReady(bool ready) {
   if (!observed.exchange(true) || changed)
     REXLOG_INFO("touch_hud: native power-up deployable={}", ready);
 }
-bool PowerupReady() { return g_powerup_ready; }
 bool LanePowerupAvailable() {
   if (!Available() || !g_powerup_ready) return false;
   std::lock_guard lock(g_mutex);
@@ -340,3 +373,5 @@ std::unique_ptr<rex::ui::IDialog> CreateControls(rex::ui::IUISystem& ui) {
   return std::make_unique<Controls>(ui);
 }
 }
+
+#endif

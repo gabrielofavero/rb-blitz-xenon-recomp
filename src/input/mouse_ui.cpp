@@ -1,5 +1,212 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "input/mouse_ui.h"
+
+#if defined(RB_BLITZ_XBOX_UWP)
+
+#include <atomic>
+#include <bitset>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <rex/logging/log_category.h>
+
+#include "input/last_device.h"
+#include "input/native_menu.h"
+#include "input/remap.h"
+#include "input/song_search_shortcut.h"
+
+namespace rb_blitz::input {
+namespace {
+
+using rex::VirtualKey;
+
+std::atomic<bool> g_window_focused{false};
+std::atomic<bool> g_search_shortcut_held{false};
+std::mutex g_keys_mutex;
+std::bitset<256> g_keys_down;
+std::deque<std::pair<uint64_t, std::string>> g_key_events;
+uint64_t g_key_serial = 0;
+
+VirtualKey BindingKey(std::string_view name) {
+  if (name.size() == 1 && name.front() >= 'a' && name.front() <= 'z') {
+    return static_cast<VirtualKey>('A' + (name.front() - 'a'));
+  }
+  // Saved bindings can use the names emitted by the desktop keyboard.
+  constexpr std::pair<std::string_view, VirtualKey> aliases[] = {
+      {"Enter", VirtualKey::kReturn}, {"Keypad Enter", VirtualKey::kReturn},
+      {"Left Shift", VirtualKey::kShift}, {"Right Shift", VirtualKey::kShift},
+      {"Left Ctrl", VirtualKey::kControl}, {"Right Ctrl", VirtualKey::kControl},
+      {"Left Alt", VirtualKey::kMenu}, {"Right Alt", VirtualKey::kMenu},
+      {";", VirtualKey::kOem1}, {"/", VirtualKey::kOem2}, {"`", VirtualKey::kOem3},
+      {"[", VirtualKey::kOem4}, {"\\", VirtualKey::kOem5}, {"]", VirtualKey::kOem6},
+      {"'", VirtualKey::kOem7}, {"=", VirtualKey::kOemPlus}, {"-", VirtualKey::kOemMinus},
+      {",", VirtualKey::kOemComma}, {".", VirtualKey::kOemPeriod},
+  };
+  for (const auto& [alias, key] : aliases) {
+    if (name == alias) return key;
+  }
+  return rex::ParseVirtualKey(name);
+}
+
+VirtualKey NormalizeModifier(VirtualKey key) {
+  switch (key) {
+    case VirtualKey::kLShift: case VirtualKey::kRShift: return VirtualKey::kShift;
+    case VirtualKey::kLControl: case VirtualKey::kRControl: return VirtualKey::kControl;
+    case VirtualKey::kLMenu: case VirtualKey::kRMenu: return VirtualKey::kMenu;
+    default: return key;
+  }
+}
+
+bool KeyDownLocked(VirtualKey key) {
+  const auto index = static_cast<uint16_t>(NormalizeModifier(key));
+  return index && index < g_keys_down.size() && g_keys_down[index];
+}
+
+void LatchKey(VirtualKey event_key, bool down) {
+  const auto key = NormalizeModifier(event_key);
+  const auto index = static_cast<uint16_t>(key);
+  if (!index || index >= g_keys_down.size()) return;
+  {
+    std::lock_guard lock(g_keys_mutex);
+    if (g_keys_down[index] == down) return;
+    g_keys_down[index] = down;
+    if (down) {
+      auto name = rex::VirtualKeyToString(key);
+      if (!name.empty()) {
+        g_key_events.emplace_back(++g_key_serial, std::move(name));
+        if (g_key_events.size() > 32) g_key_events.pop_front();
+      }
+    }
+  }
+  if (down) {
+    if (auto changed = last_device::KeyDown())
+      REXLOG_INFO("button_schemes: active {} (device keyboard)", changed->scheme);
+  }
+}
+
+class ConsoleInputFocus final : public rex::ui::DialogBase, public rex::ui::IUIEventListener {
+ public:
+  explicit ConsoleInputFocus(rex::ui::IUISystem& ui) : ui_(ui) {
+    listener_ = ui_.AddEventListener(*this);
+    SetFocus(ui_.IsFocused());
+  }
+
+  ~ConsoleInputFocus() override {
+    listener_ = {};
+    SetFocus(false);
+  }
+
+ private:
+  void SetFocus(bool focused) {
+    if (g_window_focused.exchange(focused) == focused) return;
+    last_device::Focus(focused);
+    if (!focused) {
+      MouseMenuFocus(false);
+      search_.Reset();
+      g_search_shortcut_held = false;
+      std::lock_guard lock(g_keys_mutex);
+      g_keys_down.reset();
+      g_key_events.clear();
+    }
+  }
+
+  void OnUIEvent(const rex::ui::UIEvent& event) override {
+    using Type = rex::ui::UIEvent::Type;
+    switch (event.GetType()) {
+      case Type::kOpened:
+      case Type::kFocus:
+      case Type::kVisibility:
+        SetFocus(ui_.IsFocused());
+        break;
+      case Type::kClosing:
+        SetFocus(false);
+        break;
+      default:
+        break;
+    }
+  }
+
+  void OnInputEvent(rex::InputEvent& event) override {
+    if (!g_window_focused) return;
+    using Type = rex::InputEvent::Type;
+    auto shortcut_event = event;
+    if (event.key == VirtualKey::kF) {
+      using Mod = rex::KeyModifiers;
+      auto modifiers = static_cast<unsigned>(event.modifiers);
+      std::lock_guard lock(g_keys_mutex);
+      if (KeyDownLocked(VirtualKey::kControl)) modifiers |= static_cast<unsigned>(Mod::kCtrl);
+      if (KeyDownLocked(VirtualKey::kShift)) modifiers |= static_cast<unsigned>(Mod::kShift);
+      if (KeyDownLocked(VirtualKey::kMenu)) modifiers |= static_cast<unsigned>(Mod::kAlt);
+      shortcut_event.modifiers = static_cast<Mod>(modifiers);
+    }
+    if (search_.Consume(shortcut_event, false, [] {
+          if (!KeyboardSupportEnabled() || !QueueSongSearchShortcut()) return false;
+          g_search_shortcut_held = true;
+          return true;
+        })) {
+      if (event.type == Type::kKeyUp) g_search_shortcut_held = false;
+      event.handled = true;
+      return;
+    }
+    if (event.type == Type::kKeyUp || (event.type == Type::kKeyDown && !event.handled))
+      LatchKey(event.key, event.type == Type::kKeyDown);
+  }
+
+  bool Draw(ImGuiIO&) override {
+    SetFocus(ui_.IsFocused());
+    if (auto changed = last_device::Tick())
+      REXLOG_INFO("button_schemes: active {} (device {})", changed->scheme,
+                  changed->family == last_device::Family::kController ? "controller" : "keyboard");
+    return true;
+  }
+
+  rex::ui::IUISystem& ui_;
+  rex::ScopeGuard listener_;
+  SongSearchShortcut search_;
+};
+
+}  // namespace
+
+// The console provider supplies keyboard events and focus through the CoreWindow.
+uint32_t HostMouseButtons() { return 0; }
+bool HostPointerIsTouch() { return false; }
+int32_t HostTakeMouseWheel() { return 0; }
+bool HostInputFocused() { return g_window_focused; }
+bool HostSdlKeyboardFocused() { return false; }
+
+bool HostKeyDown(std::string_view name) {
+  const auto key = BindingKey(name);
+  if (key == VirtualKey::kF && g_search_shortcut_held) return false;
+  std::lock_guard lock(g_keys_mutex);
+  return KeyDownLocked(key);
+}
+
+bool HostAnyKeyDown() {
+  std::lock_guard lock(g_keys_mutex);
+  return g_search_shortcut_held || g_keys_down.any();
+}
+
+void HostKeyEventsSince(uint64_t* serial, std::vector<std::string>* names) {
+  if (!serial || !names) return;
+  std::lock_guard lock(g_keys_mutex);
+  for (const auto& [sequence, key] : g_key_events) {
+    if (sequence > *serial) names->push_back(key);
+  }
+  *serial = g_key_serial;
+}
+
+std::unique_ptr<rex::ui::IDialog> CreateMouseMenuCursor(rex::ui::IUISystem& ui) {
+  return std::make_unique<ConsoleInputFocus>(ui);
+}
+
+}  // namespace rb_blitz::input
+
+#else
+
 #include "input/native_menu.h"
 #include "input/remap.h"
 #include "input/last_device.h"
@@ -568,3 +775,5 @@ std::unique_ptr<rex::ui::IDialog> CreateMouseMenuCursor(rex::ui::IUISystem& ui) 
   return std::make_unique<MouseCursor>(ui);
 }
 }
+
+#endif

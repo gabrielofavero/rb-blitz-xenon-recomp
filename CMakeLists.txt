@@ -7,6 +7,20 @@ project(rb_blitz LANGUAGES CXX)
 
 option(RBBLITZ_IOS_IMPORTER "Build the separate first-launch iOS importer" OFF)
 set(RBBLITZ_IOS OFF)
+set(RBBLITZ_XBOX_UWP OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
+    set(RBBLITZ_XBOX_UWP ON)
+    add_compile_definitions(RB_BLITZ_XBOX_UWP=1 WINAPI_FAMILY=WINAPI_FAMILY_APP NOMINMAX WIN32_LEAN_AND_MEAN)
+    string(REGEX REPLACE "[/\\\\]+$" "" RBBLITZ_XBOX_SDK_VERSION "$ENV{WindowsSDKVersion}")
+    set(RBBLITZ_XBOX_CPPWINRT "$ENV{WindowsSdkDir}/Include/${RBBLITZ_XBOX_SDK_VERSION}/cppwinrt")
+    set(RBBLITZ_HOST_BUILD_DIR "" CACHE PATH "Desktop Windows build containing build-time tools")
+    set(RBBLITZ_HOST_TOOL_SUFFIX ".exe")
+    foreach(tool rb_blitz_fingerprint rb_blitz_toolchain rb_blitz_controller_schemes)
+        if(NOT EXISTS "${RBBLITZ_HOST_BUILD_DIR}/${tool}.exe")
+            message(FATAL_ERROR "Build the Windows desktop host tools first: missing ${tool}.exe")
+        endif()
+    endforeach()
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(RBBLITZ_IOS ON)
     add_compile_definitions(RB_BLITZ_IOS=1)
@@ -57,6 +71,9 @@ endif()
 # Include Vulkan in dev and shipping builds, including configurations made without a preset.
 # The SDK and project default to both available desktop graphics backends.
 option(REXGLUE_USE_VULKAN "Enable Vulkan graphics backend" ON)
+if(RBBLITZ_XBOX_UWP)
+    set(REXGLUE_USE_VULKAN OFF)
+endif()
 set(REXGLUE_GPU_VULKAN "${REXGLUE_USE_VULKAN}")
 set(REXGLUE_VULKAN_SOURCE_ROOT "${CMAKE_BINARY_DIR}/_deps/rex-vulkan"
     CACHE PATH "Prepared pinned Vulkan dependency sources")
@@ -404,7 +421,13 @@ else()
     endif()
 endif()
 
-if(WIN32)
+if(RBBLITZ_XBOX_UWP)
+    list(REMOVE_ITEM RBBLITZ_SOURCES src/platform/crash_diagnostics.cpp)
+    add_executable(rb_blitz WIN32 ${RBBLITZ_SOURCES})
+    target_include_directories(rb_blitz SYSTEM PRIVATE
+        "${RBBLITZ_XBOX_CPPWINRT}" "${REXSDK_DIR}/thirdparty/sdl3/include")
+    target_link_options(rb_blitz PRIVATE "LINKER:/APPCONTAINER")
+elseif(WIN32)
     # rb_blitz.rc carries the Windows resources (assets/icon/blitz.ico) and the WIN32
     # subsystem is already selected, so the icon applies to the GUI executable.
     #
@@ -457,7 +480,7 @@ elseif(APPLE)
     target_link_libraries(rb_blitz PRIVATE "-framework AppKit" "-framework Metal")
     set_target_properties(rb_blitz PROPERTIES OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED ON)
 endif()
-if(WIN32)
+if(WIN32 AND NOT RBBLITZ_XBOX_UWP)
     # Acceptance-only diagnostic opener. The game gives this process the fixed
     # Releases URL; it writes the URL to an inherited environment path.
     add_executable(rb_blitz_messages_browser_stub
@@ -498,7 +521,10 @@ endforeach()
 if(NOT RBBLITZ_GAME_VERSION)
     message(FATAL_ERROR "installer/config/pins.toml [installer] version is missing or invalid")
 endif()
-target_compile_definitions(rb_blitz PRIVATE RB_BLITZ_TOUCH_HUD=1 "RBBLITZ_GAME_VERSION=\"${RBBLITZ_GAME_VERSION}\"")
+target_compile_definitions(rb_blitz PRIVATE "RBBLITZ_GAME_VERSION=\"${RBBLITZ_GAME_VERSION}\"")
+if(NOT RBBLITZ_XBOX_UWP)
+    target_compile_definitions(rb_blitz PRIVATE RB_BLITZ_TOUCH_HUD=1)
+endif()
 message(STATUS "rb_blitz: game version ${RBBLITZ_GAME_VERSION}")
 # A checkout boot runs rb_blitz.exe from the build tree; make its offline fallback available there
 # too. The installer stages the canonical source file separately in make_payload.ps1.
@@ -532,8 +558,13 @@ file(RELATIVE_PATH RBBLITZ_DEVELOPMENT_JOURNAL "${CMAKE_CURRENT_BINARY_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/out/shader-coverage/discoveries.jsonl")
 set_source_files_properties(src/graphics/development_coverage.cpp PROPERTIES COMPILE_DEFINITIONS
     "RBBLITZ_DEVELOPMENT_DIRECTORY_HASH=\"${RBBLITZ_DEVELOPMENT_DIRECTORY_HASH}\";RBBLITZ_DEVELOPMENT_JOURNAL=\"${RBBLITZ_DEVELOPMENT_JOURNAL}\"")
-target_link_libraries(rb_blitz PRIVATE xxhash SDL3::SDL3 ${RBBLITZ_SONG_CRYPTO} rb_blitz_native_song_codecs)
-if(WIN32)
+target_link_libraries(rb_blitz PRIVATE xxhash ${RBBLITZ_SONG_CRYPTO} rb_blitz_native_song_codecs)
+if(NOT RBBLITZ_XBOX_UWP)
+    target_link_libraries(rb_blitz PRIVATE SDL3::SDL3)
+endif()
+if(RBBLITZ_XBOX_UWP)
+    target_link_libraries(rb_blitz PRIVATE winhttp windowscodecs WindowsApp)
+elseif(WIN32)
     target_link_libraries(rb_blitz PRIVATE winhttp windowscodecs ole32 runtimeobject dbghelp shell32 user32 gdi32)
 elseif(NOT RBBLITZ_IOS)
     # The native adapter uses curl_url() for strict HTTPS URL parsing.
@@ -574,13 +605,19 @@ endif()
 # The packer validates source images and stages the internal keyboard layout
 # beside the selectable controller packages.
 if(WIN32)
-    add_executable(rb_blitz_controller_schemes
-        tools/controller_schemes_main.cpp
-        src/controller_schemes/schemes.cpp
-        src/controller_schemes/png_wic.cpp
-        src/assets/texture_codec.cpp)
-    target_include_directories(rb_blitz_controller_schemes PRIVATE src)
-    target_link_libraries(rb_blitz_controller_schemes PRIVATE windowscodecs ole32)
+    if(RBBLITZ_XBOX_UWP)
+        add_executable(rb_blitz_controller_schemes IMPORTED GLOBAL)
+        set_target_properties(rb_blitz_controller_schemes PROPERTIES
+            IMPORTED_LOCATION "${RBBLITZ_HOST_BUILD_DIR}/rb_blitz_controller_schemes.exe")
+    else()
+        add_executable(rb_blitz_controller_schemes
+            tools/controller_schemes_main.cpp
+            src/controller_schemes/schemes.cpp
+            src/controller_schemes/png_wic.cpp
+            src/assets/texture_codec.cpp)
+        target_include_directories(rb_blitz_controller_schemes PRIVATE src)
+        target_link_libraries(rb_blitz_controller_schemes PRIVATE windowscodecs ole32)
+    endif()
     add_custom_target(rb_blitz_controller_art
         COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/controllers/controller_schemes.ps1
@@ -661,10 +698,10 @@ set(RBBLITZ_FINGERPRINT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/config/game_fingerprin
 set(RBBLITZ_GAME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game")
 set(RBBLITZ_EXPECTED_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/generated/fingerprint_expected.h")
 
-if(RBBLITZ_IOS)
+if(RBBLITZ_IOS OR RBBLITZ_XBOX_UWP)
     add_executable(rb_blitz_fingerprint IMPORTED GLOBAL)
     set_target_properties(rb_blitz_fingerprint PROPERTIES
-        IMPORTED_LOCATION "${RBBLITZ_HOST_BUILD_DIR}/rb_blitz_fingerprint")
+        IMPORTED_LOCATION "${RBBLITZ_HOST_BUILD_DIR}/rb_blitz_fingerprint${RBBLITZ_HOST_TOOL_SUFFIX}")
 else()
 add_executable(rb_blitz_fingerprint
     tools/fingerprint_check.cpp
@@ -735,7 +772,10 @@ option(RBBLITZ_STRICT_TOOLCHAIN
 option(RBBLITZ_ALLOW_OTHER_TOOLCHAIN
     "Report a toolchain that is not the frozen one, but never fail the build" OFF)
 
-if(WIN32)
+if(RBBLITZ_XBOX_UWP)
+    set(RBBLITZ_TOOLCHAIN_RECORD "toolchain-xbox-uwp-amd64.toml")
+    set(RBBLITZ_TOOLCHAIN_TARGET "xbox-uwp-amd64")
+elseif(WIN32)
     set(RBBLITZ_TOOLCHAIN_RECORD "toolchain.toml")
     set(RBBLITZ_TOOLCHAIN_TARGET "win-amd64")
 elseif(RBBLITZ_IOS)
@@ -763,10 +803,10 @@ file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(RBBLITZ_TOOLCHAIN_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/toolchain_build.h")
 target_include_directories(rb_blitz BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
-if(RBBLITZ_IOS)
+if(RBBLITZ_IOS OR RBBLITZ_XBOX_UWP)
     add_executable(rb_blitz_toolchain IMPORTED GLOBAL)
     set_target_properties(rb_blitz_toolchain PROPERTIES
-        IMPORTED_LOCATION "${RBBLITZ_HOST_BUILD_DIR}/rb_blitz_toolchain")
+        IMPORTED_LOCATION "${RBBLITZ_HOST_BUILD_DIR}/rb_blitz_toolchain${RBBLITZ_HOST_TOOL_SUFFIX}")
 else()
 add_executable(rb_blitz_toolchain
     tools/toolchain_check.cpp

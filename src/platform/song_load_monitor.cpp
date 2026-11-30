@@ -9,7 +9,7 @@
 #include <mutex>
 #include <string_view>
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -54,7 +54,7 @@ std::vector<std::string> RecoveryArguments(const std::vector<std::string>& argum
   return out;
 }
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 namespace {
 constexpr uint64_t kMagic = 0x5242425A4C473033ull;
 constexpr uint64_t kHandoffMagic = 0x5242425A4C474830ull;
@@ -382,7 +382,11 @@ Session::Session() : impl_(std::make_unique<Impl>()) {}
 Session::~Session() = default;
 bool Session::Start(const std::filesystem::path&, const std::vector<std::string>&,
                     const std::filesystem::path&, std::string* error, bool) {
+#if defined(RB_BLITZ_XBOX_UWP)
+  if (error) *error = "the external song load monitor is unavailable on Xbox Dev Mode";
+#else
   if (error) *error = "crash restart is supported on Windows only";
+#endif
   return false;
 }
 void Session::SetLoading(bool, uint32_t, const FailedSong&) {}

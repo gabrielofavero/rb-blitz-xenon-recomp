@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-11-29. **76 SDK patches** apply to exact
+Status: registered production stack, 2026-11-29. **77 SDK patches** apply to exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, and new responsibilities **0089**, **0090**, **0091**, **0092**, **0093**, **0094**, **0095**, **0096**, **0097**, **0098**, **0099**, **0100**, **0101**, **0102**, **0103** and **0104**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089**, **0090**, **0091**, **0092**, **0093**, **0094**, **0095**, **0096**, **0097**, **0098**, **0099**, **0100**, **0101**, **0102**, **0103**, **0104** and **0105**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -47,6 +47,19 @@ Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
 
 ### Scaled resolve outer-edge half-pixel fill (2026-11-29)
+
+[0105-xbox-uwp-runtime.patch](0105-xbox-uwp-runtime.patch) adds the WindowsStore
+x64 runtime. It keeps the existing provider interfaces, selects CoreWindow and
+its D3D12 presenter, installs the Windows.Gaming.Input and XAudio2 modules, and
+uses packaged DLL loading, app-compatible files and fibers, and per-guest-stack
+SEH. Guest host threads reserve stack space and commit it as needed on Xbox.
+It coexists with 0104 in the shared D3D12 backend. Vulkan and Metal source
+paths retain their own surfaces and providers. In the shared Win32 file code,
+file-size lookup uses `GetFileSizeEx` on both Windows targets. The companion
+[FFmpeg patch](thirdparty/FFmpeg/0001-uwp-log-without-terminal.patch) applies to
+submodule `0604b464c7cb4ebc94940cf1f324a3b26b87717c` and gates only terminal
+detection in app builds. Xbox hardware acceptance and build evidence are in
+the [release plan](../../docs/plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md).
 
 [0104-scaled-resolve-outer-edge-fill.patch](0104-scaled-resolve-outer-edge-fill.patch)
 controls which scaled resolve edges receive a copy of the neighboring pixel.

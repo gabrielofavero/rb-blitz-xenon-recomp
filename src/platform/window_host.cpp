@@ -9,7 +9,7 @@
 
 #include "platform/game_restart.h"
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -46,7 +46,7 @@ bool Decode(std::string_view text, Identity* out) {
   return true;
 }
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
 namespace {
 constexpr wchar_t kClass[] = L"RbBlitzPersistentWindow";
 constexpr ULONG_PTR kProtocol = 0x52425731;

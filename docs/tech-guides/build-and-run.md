@@ -11,6 +11,9 @@ root `dev.sh` and `dev.ps1` helpers, launch flags, and installer shortcuts.
 Platform instructions: [Windows](#windows), [Linux](#linux),
 [macOS](#macos), [iPhone/iPad](#iphone-and-ipad).
 
+The experimental [Xbox Dev Mode build guide](../../installer/xbox/README.md)
+covers the x64 UWP bundled build and the standalone console capability probe.
+
 ## Platforms and current limits
 
 These are the routes implemented in this repository. A preset or package builder

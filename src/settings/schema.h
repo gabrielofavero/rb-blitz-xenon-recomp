@@ -41,7 +41,7 @@ struct SchemaRow {
 
 // A release may change which guest-authored rows and choices it exposes and which value a
 // missing or obsolete preference uses. Keep these rules separate from the stable storage IDs.
-enum class HostPlatform { kWindows, kLinux, kMacOS, kIOS, kAndroid };
+enum class HostPlatform { kWindows, kLinux, kMacOS, kIOS, kAndroid, kXbox };
 constexpr bool IsMobile(HostPlatform platform) {
   return platform == HostPlatform::kIOS || platform == HostPlatform::kAndroid;
 }
@@ -59,6 +59,9 @@ struct ReleaseSettings {
 };
 inline bool IsMobile(const ReleaseSettings& release) {
   return release.mobile_preview || IsMobile(release.platform);
+}
+inline bool UsesDeviceRenderScale(const ReleaseSettings& release) {
+  return IsMobile(release) || release.platform == HostPlatform::kXbox;
 }
 
 struct VersionRule {
