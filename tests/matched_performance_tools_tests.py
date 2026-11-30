@@ -273,6 +273,16 @@ class PerformanceTests(unittest.TestCase):
             self.assertAlmostEqual(full["observed_seconds"], 2.7, places=6)
             self.assertAlmostEqual(full["process_cpu_seconds"], 1.35, places=6)
 
+            log.write_text("".join(self.song_probe(origin + timedelta(seconds=i), clock, 60, 60*i)
+                                   for i, clock in enumerate((10000, 11000, 10500, 13000))), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "song or UTC clock did not advance"):
+                perf.analyze_song(capture, log, 10.25, 12.25)
+            report = perf.analyze_song(capture, log, 10.25, 12.25, guest_frames=frames,
+                                       full_song_checkpoints=checkpoints)
+            self.assertEqual(report["fixed_song_window"]["status"], "unavailable")
+            self.assertEqual(report["fixed_song_window"]["song_seconds"], [10.25, 12.25])
+            self.assertEqual(report["full_song_route"], full)
+
     def test_full_song_route_uses_guest_clock_and_requires_verified_results(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "checkpoints.jsonl"
@@ -482,6 +492,58 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(triangle["index_bits"], 32)
         self.assertTrue(triangle["predicated"])
         self.assertEqual((triangle["packets"], triangle["bin_allowed_packets"]), (2, 1))
+
+    def test_pm4_surface_inventory_preserves_binding_sources_across_draws_and_swaps(self):
+        def record(word, offset, payload):
+            return pm4.PACKET.pack(1, 0x1000, offset, word, len(payload)) + b"".join(
+                value.to_bytes(4, "big") for value in payload)
+
+        def type3(opcode, offset, *payload, predicated=False):
+            return record((3 << 30) | ((len(payload) - 1) << 16) | (opcode << 8) | predicated,
+                          offset, payload)
+
+        auto_rect = 8 | (2 << 6) | (3 << 16)
+        packets = (
+            type3(0x36, 0, auto_rect) +
+            type3(0x2d, 8, 4 << 16, (2 << 16) | 480, predicated=True) +
+            type3(0x36, 20, auto_rect) +
+            type3(0x2d, 28, 4 << 16, (2 << 16) | 480) +
+            type3(0x36, 40, auto_rect) +
+            type3(0x2f, 48, 0, (4 << 16) | 2, 1) +
+            type3(0x36, 64, auto_rect) +
+            record((1 << 16) | 0x8000 | 0x2000, 72, [0, (1 << 16) | 480]) +
+            type3(0x55, 84, 0x2002, 0x10668) +
+            type3(0x36, 96, auto_rect) +
+            type3(0x64, 104, 0) +
+            type3(0x45, 112, 0x13, 0, 0, 0, 0x2208, 6) +
+            type3(0x36, 140, auto_rect) +
+            type3(0x56, 148, 0x2208, 6) +
+            type3(0x36, 160, auto_rect) +
+            type3(0x64, 168, 0)
+        )
+        registers = bytearray(pm4.REGISTER_COUNT * 4)
+        for index, value in [(0x2000, 960), (0x2001, 1232), (0x2002, 0x10668), (0x2208, 4)]:
+            registers[index * 4:(index + 1) * 4] = value.to_bytes(4, "little")
+        header = pm4.HEADER.pack(b"RXPM4V1\0", 50, 0, 2, 2, 0, pm4.REGISTER_COUNT, len(packets),
+                                 0, 0, 0, 0)
+        with tempfile.TemporaryDirectory() as folder:
+            capture = Path(folder) / "commands.pm4"
+            capture.write_bytes(header + registers + packets)
+            result = pm4.analyze(capture)
+
+        inventory = result["surface_inventory"]
+        states = inventory["states"]
+        self.assertEqual([(s["swap"], s["offset"], s["pitch_pixels"], s["guest_samples"],
+                           s["color_base_tiles"], s["depth_base_tiles"], s["mode"]) for s in states],
+                         [(50, 0, 960, 1, 1232, 1640, 4), (50, 40, 480, 4, 1232, 1640, 4),
+                          (50, 64, 480, 4, 1232, None, 4), (50, 96, 480, 2, 1232, 1640, 4),
+                          (51, 140, 480, 2, 1232, 1640, None)])
+        self.assertEqual(states[0]["registers"], inventory["initial_register_state"]["registers"])
+        self.assertEqual(states[2]["registers"]["depth_info"], dict(value=None, source="unknown"))
+        self.assertEqual(states[3]["registers"]["depth_info"], dict(value=0x10668, source="packet"))
+        self.assertEqual(states[4]["registers"]["color_info"], dict(value=1232, source="snapshot"))
+        seeds = result["draw_inventory"]["three_vertex_auto_index_locations"]
+        self.assertEqual(seeds[-1]["surface_state"]["mode"], 6)
 
     def test_native_gpu_timing_exposes_missing_duplicate_and_dropped_queries(self):
         with tempfile.TemporaryDirectory() as folder:

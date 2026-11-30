@@ -4,8 +4,10 @@ Status on 2026-11-30. M1 meets the local baseline gate. M2 has native
 resolve and attachment prototypes and attributed Windows gameplay captures.
 M3 has local CPU and submission candidates and matched Windows evidence.
 M4 has full-song tooling and Xbox provider compile evidence.
-R5 upload-cache qualification has verified offline reporting and a prepared
-full-song run sequence. Live repeats remain open.
+R5 has repeated Windows Vulkan gains at 720p, a 60 Hz host-display comparison,
+and a 1080p full-song pair with Point Doubler. The 64 MiB cache remains opt-in.
+Budget confirmation on other workloads and devices and exact displayed guest
+frame attribution remain open.
 Source baseline is title
 revision `950444a5` and
 [the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
@@ -1227,3 +1229,139 @@ The normalized archive reports, test log and launch sequence are under
 `out/performance/r5-snapshot-qualification/`. Live gameplay repeats and
 display validation are pending. Keep the cache opt-in while those gates
 remain open.
+
+### 2026-11-30 · R4 surface transitions in captured PM4
+
+- The PM4 inspector tracks the declared color and depth bindings, guest pitch
+  and sample count at changed, bin-eligible draw states. It marks whether each
+  register came from the initial snapshot, a visited packet or a write whose
+  value needs external state. Replay seeds include the same state.
+- Both archived 1080p captures produced 24 state rows across two swaps with
+  zero omissions. At color tile 1232 and depth tile 1640, the rectangle
+  sequences included changes from 960-pixel pitch at 1× to 480 at 4× and
+  back, and from 480 at 2× to 240 at 4× and back. Native 2× backing can
+  affect the latter family. The 1× to 4× guest transitions remain candidates
+  for skipping preservation when subsequent draws prove a full overwrite.
+- The PM4 tests and both archived inspections passed. Receipts are
+  `out/performance/r5-snapshot-qualification/r4-{d3d12,vulkan}-1080-surface.json`.
+  Physical samples, actual attachment use and the geometry's coverage of
+  touched EDRAM rows remain open. Use the inventory to target the next
+  scoped runtime capture.
+
+### 2026-11-30 · R5 repeated Vulkan upload-cache gameplay at 30 Hz
+
+- The full-song shader-cache seed and all six measured runs completed
+  `One Week` to verified Results and shut down cleanly. The measured runs
+  used one Windows AMD64 release runtime, Vulkan FBO, a 1280×720 guest
+  frontbuffer at 1× scale, and the same shader-cache seed. Application
+  cache input was matched. Driver cache state was uncontrolled. The paired
+  order was 0/64, 64/0, 0/64 MiB. All full-song GPU frames linked to PM4.
+
+  | Pair | Full-route GPU p50 (ms) | GPU p95 (ms) | Process CPU ms/draw | Peak working set (MiB delta) | Issued draws/swap change |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 1 | 18.00 → 8.26 | 21.05 → 9.71 | 8.59 → 8.21 | +43.68 | +0.6% |
+  | 2 | 17.34 → 8.29 | 21.49 → 9.87 | 8.64 → 8.49 | +62.10 | +2.3% |
+  | 3 | 17.11 → 8.24 | 20.66 → 9.82 | 9.39 → 7.25 | +61.99 | +0.4% |
+
+  The table reads 0 to 64 MiB. Median GPU reductions were 51.8–54.1%.
+  In the two valid song-clock 25–45 s comparisons, both arms held about
+  29.90 guest draws/s. Process CPU rose 0.70 and 1.31 ms/draw, respectively.
+  Full-route CPU moves in the other direction, alongside lower background
+  CPU on every enabled run and incomplete role samples. Use the narrower
+  results for CPU overhead and keep attribution open. The full-route
+  interval includes the finish transition to verified Results.
+- An initial 30–150 s control and the third 64 MiB run had raw song-clock
+  reversals. The analyzer still rejects those fixed windows. It now
+  reports a verified full-song route from independent guest-clock anchors,
+  preserving usable full-route measurements when the fixed window fails.
+  The measured set used a fresh 25–45 s comparison after the initial
+  rejection. Full-route evidence is in `qualified-30.json` under
+  `out/performance/r5-snapshot-qualification/`.
+- A one-run screen at 16 and 32 MiB reused the same build and warm seed.
+  The 16 MiB fixed interval rewound near second 28, so the reanalysis
+  compared all four budgets over the common 29–45 s interval. The 16 MiB
+  arm ran at 29.06 guest draws/s. The other three ran at 29.87 draws/s.
+
+  | Budget (MiB) | GPU p50 (ms) | GPU p95 (ms) | Process CPU ms/draw | Peak working set (MiB) |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 0 | 18.15 | 19.99 | 7.69 | 3,136.0 |
+  | 16 | 9.14 | 11.41 | 6.89 | 3,160.8 |
+  | 32 | 8.24 | 8.90 | 9.88 | 3,165.7 |
+  | 64 | 8.20 | 8.60 | 8.79 | 3,196.7 |
+
+  In this screen, 32 MiB recovered nearly all of the 64 MiB GPU reduction
+  at about 31 MiB lower peak process working set. Its higher CPU figure
+  and the limited sampling warrant repeated full-song and deadline
+  checks before selecting a budget. See `budget-screen.json`.
+
+### 2026-11-30 · R5 60 Hz Vulkan output and display cadence
+
+- Patch 0116 carries the observed guest swap ID with the Vulkan presenter
+  image. Windows desktop GPU diagnostics record a QPC bracket around the
+  native present. The PresentMon 2.3.1 mode keeps raw QPC timestamps and
+  display observations. The analyzer counts host display events and
+  successfully submitted guest generations independently, then reports
+  reciprocal in-call matches. [PresentMon CSV definitions](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CsvOutput.cpp)
+- On the rebuilt Windows release, a same-cap warm seed and the 0/64 MiB
+  pair completed `One Week` at 1280×720 and reached verified Results.
+  Native GPU and PM4 evidence was complete in both arms. In the 25–45 s
+  window, issued draws per swap differed by −4.4%, and guest draws/s rose
+  from 54.00 to 59.65. Across the full route, issued draws per swap differed
+  by −0.4%.
+
+  | Window | GPU p50 (ms) | GPU p95 (ms) | Host displays/s | Host display interval p95 (ms) |
+  | --- | ---: | ---: | ---: | ---: |
+  | Song seconds 25–45 | 17.88 → 7.17 | 19.07 → 7.63 | 54.10 → 59.65 | 33.35 → 16.70 |
+  | Full route to Results | 17.49 → 7.26 | 20.92 → 7.81 | 54.30 → 59.40 | 33.35 → 16.70 |
+
+  The table reads 0 to 64 MiB. Fixed-window process CPU moved from 13.00 to
+  4.16 ms/draw, including guest main-thread CPU from 7.20 to 0.84 seconds in
+  that interval. Background CPU also moved from 7.37% to 2.98%. The pair
+  measures throughput under different guest draw rates. The 30 Hz fixed
+  comparisons remain the control for the cache's CPU cost at a common rate.
+- The driver records most ETW present starts after the Vulkan call bracket.
+  Only 17 of 10,268 control and 20 of 11,205 enabled full-route display
+  events matched in-call. The strict guest counts are lower bounds. Host
+  display cadence is measured independently. Keep distinct displayed guest
+  cadence open until a native presentation identity can be observed.
+  The GTX 970 advertises `VK_KHR_present_id` and `VK_KHR_present_wait`.
+  A future probe can test presentation completion separately from display
+  timing. [Vulkan present-wait semantics](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitForPresentKHR.html)
+- The Windows AMD64 release rebuilt Vulkan, D3D12 and null providers.
+  Eleven focused CTest registrations passed. All 90 pinned SDK patches
+  replayed and the 18 files touched by 0116 matched. The live SDK audit
+  reports the existing local edit to `src/base/memory_posix.cpp`. The
+  display capture is Windows desktop Vulkan only. Native validation on
+  Linux, macOS, iOS, Xbox and Windows ARM64 remains open. Evidence includes
+  `qualified-60.json`, `presentmon-cadence-60.json`, `ctest-display.log`
+  and `sdk-replay.log` under `out/performance/r5-snapshot-qualification/`.
+
+### 2026-11-30 · R5 1080p dense gameplay and Point Doubler
+
+- A 0/64 MiB pair used Windows Vulkan FBO at 1920×1080, with a 960×540
+  guest frontbuffer and 2× draw scale at the 30 Hz cap. Both arms started
+  with empty application shader stores. Driver caches were uncontrolled.
+  Both runs activated Point Doubler, reached verified Results and shut
+  down cleanly. The fixed song-clock window was seconds 98–118. The bundled
+  chart's densest 20 seconds starts near 98.8 s and contains 621 expert
+  instrument or pitched vocal note starts, including simultaneous notes.
+  See `chart-workload.json` for the local chart comparison.
+
+  | Window | GPU p50 (ms) | GPU p95 (ms) | Process CPU ms/draw | GPU frames within 16.67 ms |
+  | --- | ---: | ---: | ---: | ---: |
+  | Song seconds 98–118 | 27.28 → 14.94 | 30.82 → 15.51 | 8.28 → 8.54 | 0/598 → 597/598 |
+  | Full route to Results | 25.90 → 15.04 | 28.98 → 15.60 | 8.65 → 10.37 | 11/5,548 → 5,538/5,547 |
+
+  The table reads 0 to 64 MiB. Fixed-window guest cadence was 29.90 and
+  29.89 draws/s. Issued draws per swap differed by −0.6% in that window and
+  by +0.04% across the full route. Peak process working set rose about
+  35 MiB. The measured explicit attachment scope held at about 4.38 ms per
+  frame in the fixed window, which makes it a larger share of the remaining
+  GPU work. Prioritize the owner transitions under R4. GPU budget coverage
+  motivates a 1080p throughput test. This pair used the 30 Hz title cap.
+- The Windows Vulkan evidence supports continuing with the 64 MiB opt-in
+  reference. Repeat 32 MiB under full-song and 60 Hz conditions before
+  selecting a smaller budget. Shared-memory and constrained devices still
+  need their own memory and deadline qualification. Native upload copy,
+  barrier and pass-restart costs remain unmeasured. See `qualified-1080.json`
+  and `ctest-final.log` under `out/performance/r5-snapshot-qualification/`.

@@ -99,7 +99,10 @@ No removed SDK API shim or second runtime is introduced.
   The same query spans carry logical attachment coverage by destination EDRAM
   owner. Vulkan also counts actual transfer render-pass starts and their area.
   Shared opt-in Xenos diagnostics count frame work and capture decoder input
-  and the initial register file. This patch owns execution measurement.
+  and the initial register file. On Windows desktop, Vulkan also carries the
+  observed guest swap ID through the presenter mailbox and records the QPC
+  bounds of native present calls that draw that output. This patch owns
+  execution measurement.
   Compilation and pipeline preparation diagnostics stay in 0020 and 0021.
 - [0117](0117-shared-viewport-state-cache.patch) shares the last host viewport
   calculation across D3D12 and Vulkan using a complete value key. It also

@@ -1155,6 +1155,8 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shader_cache_trace_tools_tests.py")
     add_test(NAME matched_performance_tools
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/matched_performance_tools_tests.py")
+    add_test(NAME presented_guest_frames
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/presented_guest_frames_tests.py")
     add_test(NAME xex_key_source_tools
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/xex_key_source_tests.py")
     add_test(NAME shader_coverage_tools

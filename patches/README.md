@@ -14,9 +14,9 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **87 registered production SDK patches** for exact release commit
+contains the **90 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0115**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0118**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
@@ -57,7 +57,8 @@ transfer render areas.
 [0116 Xenos frame diagnostics](rexglue-sdk-v0.11/0116-xenos-frame-diagnostics.patch)
 owns native execution timestamps on Vulkan and D3D12, shared frame work
 counters, attachment work by destination EDRAM owner, and bounded PM4 capture.
-Compilation timing remains in 0020. Review
+It also links guest output to QPC-bracketed Vulkan present calls on Windows
+desktop. Compilation timing remains in 0020. Review
 the [core performance plan](../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 for measured validation and platform coverage.
 

@@ -757,6 +757,64 @@ diff --git a/src/gpu/xenos/d3d12/render_target_cache.cpp b/src/gpu/xenos/d3d12/r
        u64 clear_value = render_target_resolve_clear_values[i];
        if (dest_rt_key.is_depth) {
          u32 depth_guest_clear_value = (static_cast<u32>(clear_value) >> 8) & 0xFFFFFF;
+diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
+--- a/src/gpu/xenos/host/presenter.cpp
++++ b/src/gpu/xenos/host/presenter.cpp
+@@ -226,7 +226,8 @@
+ bool Presenter::RefreshGuestOutput(
+     u32 frontbuffer_width, u32 frontbuffer_height, u32 display_aspect_ratio_x,
+     u32 display_aspect_ratio_y,
+-    rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher) {
++    rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher,
++    u64 observed_swap_id) {
+   GuestOutputProperties& writable_properties =
+       guest_output_properties_[guest_output_mailbox_writable_];
+   writable_properties.frontbuffer_width = frontbuffer_width;
+@@ -248,6 +249,9 @@
+     }
+     guest_output_active_last_refresh_ = false;
+   }
++
++  // The ID travels with the output so coalesced and repeated paints retain its identity.
++  writable_properties.observed_swap_id = is_active ? observed_swap_id : 0;
+ 
+   // Replaces the pending ready image rather than queueing behind it, for the lowest latency.
+   u32 last_acquired_and_ready =
+diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
+--- a/src/gpu/xenos/host/presenter.h
++++ b/src/gpu/xenos/host/presenter.h
+@@ -150,12 +150,14 @@
+    * @param display_aspect_ratio_x Display aspect ratio numerator.
+    * @param display_aspect_ratio_y Display aspect ratio denominator.
+    * @param refresher Callback that updates the image.
++   * @param observed_swap_id Diagnostic swap ID attached to this output, or 0 when disabled.
+    * @return True when the callback was called and returned true.
+    */
+   bool RefreshGuestOutput(
+       u32 frontbuffer_width, u32 frontbuffer_height, u32 display_aspect_ratio_x,
+       u32 display_aspect_ratio_y,
+-      rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher);
++      rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher,
++      u64 observed_swap_id = 0);
+ 
+   void AddOverlayLayer(gpu::IOverlayLayer* layer, size_t z_order) override;
+   void RemoveOverlayLayer(gpu::IOverlayLayer* layer) override;
+@@ -232,6 +234,7 @@
+     u32 display_aspect_ratio_x;
+     u32 display_aspect_ratio_y;
+     bool is_8bpc;
++    u64 observed_swap_id;
+ 
+     GuestOutputProperties() { SetToInactive(); }
+ 
+@@ -246,6 +249,7 @@
+       display_aspect_ratio_x = 0;
+       display_aspect_ratio_y = 0;
+       is_8bpc = false;
++      observed_swap_id = 0;
+     }
+   };
+ 
 diff --git a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
 --- a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
 +++ b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
@@ -776,6 +834,70 @@ diff --git a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc b/src/gpu/xenos/
  REX_VK_FUNCTION(vkGetImageMemoryRequirements)
  REX_VK_FUNCTION(vkInvalidateMappedMemoryRanges)
  REX_VK_FUNCTION(vkMapMemory)
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -28,6 +28,9 @@
+ #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
+ #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+ 
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++#include <rex/chrono.h>
++#endif
+ #if REX_PLATFORM_GNU_LINUX
+ #include <X11/Xlib-xcb.h>
+ #endif
+@@ -1266,6 +1269,9 @@
+   GuestOutputProperties guest_output_properties;
+   GuestOutputPaintConfig guest_output_paint_config;
+   std::shared_ptr<GuestOutputImage> guest_output_image;
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++  u64 painted_swap_id = 0;
++#endif
+   {
+     u32 guest_output_mailbox_index;
+     std::unique_lock<std::mutex> guest_output_consumer_lock(ConsumeGuestOutput(
+@@ -1478,6 +1484,9 @@
+         }
+ 
+         dfn.vkCmdDraw(draw_command_buffer, 4, 1, 0, 0);
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++        painted_swap_id = guest_output_properties.observed_swap_id;
++#endif
+ #if REX_PLATFORM_IOS
+         if (ios_trace_paint)
+           REXUI_INFO("ios_present: draw effect={} rect={},{} {}x{} viewport={}x{} ndc={},{},{}x{}",
+@@ -1638,14 +1647,30 @@
+   present_info.pImageIndices = &swapchain_image_index;
+   present_info.pResults = nullptr;
+   VkResult present_result;
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++  u64 present_qpc_begin = 0;
++  u64 present_qpc_end = 0;
++#endif
+   {
+     const VulkanDevice::Queue::Acquisition queue_acquisition =
+         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
+     rex::diagnostics::compile_trace::Scope trace_present(
+         rex::diagnostics::compile_trace::Event::kPresent, "vulkan.queue_present");
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++    if (painted_swap_id) present_qpc_begin = Clock::GetHostTickCount();
++#endif
+     present_result = dfn.vkQueuePresentKHR(queue_acquisition.GetQueue(), &present_info);
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++    if (painted_swap_id) present_qpc_end = Clock::GetHostTickCount();
++#endif
+     trace_present.Success(present_result == VK_SUCCESS || present_result == VK_SUBOPTIMAL_KHR);
+   }
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++  if (painted_swap_id) {
++    REXUI_INFO("gpu_present: backend=vulkan swap={} qpc_begin={} qpc_end={} result={}",
++               painted_swap_id, present_qpc_begin, present_qpc_end, int(present_result));
++  }
++#endif
+ #if REX_PLATFORM_IOS
+   if (ios_trace_paint) REXUI_INFO("ios_present: vkQueuePresentKHR={}", int(present_result));
+ #endif
 diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
 --- a/src/gpu/xenos/pipeline/render_target/cache.h
 +++ b/src/gpu/xenos/pipeline/render_target/cache.h
@@ -1233,7 +1355,19 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    if (swap_texture_view == VK_NULL_HANDLE) {
      REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
      return;
-@@ -2576,6 +2798,7 @@
+@@ -2567,6 +2789,11 @@
+     display_height = std::max(u32{1}, frontbuffer_height);
+   }
+ 
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++  const u64 observed_swap_id = gpu_timing_ ? GetObservedSwapId() : 0;
++#else
++  constexpr u64 observed_swap_id = 0;
++#endif
+   presenter->RefreshGuestOutput(
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
+@@ -2576,6 +2803,7 @@
          if (!BeginSubmission(true)) {
            return false;
          }
@@ -1241,15 +1375,20 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
          auto& vulkan_context =
              static_cast<gpu::vulkan::VulkanPresenter::VulkanGuestOutputRefreshContext&>(context);
-@@ -3048,6 +3271,7 @@
+@@ -3048,9 +3276,11 @@
          }
  
          // Everything submits before the image returns to the presenter, release barrier included.
 +        timing.End();
          EndSubmission(true);
          return true;
-       });
-@@ -3280,7 +3504,7 @@
+-      });
++      },
++      observed_swap_id);
+ 
+   // The frame ends even without presenting, otherwise per frame resources leak.
+   EndSubmission(true);
+@@ -3280,7 +3510,7 @@
    in_render_pass_ = true;
  }
  
@@ -1258,7 +1397,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
      VkImageView transfer_dest_view, bool transfer_dest_is_depth, const VkRect2D& render_area) {
    SubmitBarriers(false);
-@@ -3292,12 +3516,12 @@
+@@ -3292,12 +3522,12 @@
      if (in_render_pass_ && current_framebuffer_ == framebuffer &&
          current_render_pass_ == VK_NULL_HANDLE &&
          RenderAreaContains(current_render_area_, render_area)) {
@@ -1273,7 +1412,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      }
    }
  
-@@ -3376,6 +3600,7 @@
+@@ -3376,6 +3606,7 @@
                                                    VK_SUBPASS_CONTENTS_INLINE);
    }
    in_render_pass_ = true;
@@ -1281,7 +1420,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  }
  
  void VulkanCommandProcessor::EndRenderPass() {
-@@ -5017,6 +5242,9 @@
+@@ -5020,6 +5251,9 @@
    submissions_in_flight_fences_.erase(submissions_in_flight_fences_.cbegin(),
                                        submissions_in_flight_fences_awaited_end);
    submission_completed_ += fences_awaited;
@@ -1291,7 +1430,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
    while (!submissions_in_flight_semaphores_.empty()) {
      const auto& semaphore_submission = submissions_in_flight_semaphores_.front();
-@@ -5135,11 +5363,15 @@
+@@ -5138,11 +5372,15 @@
      }
    }
  
@@ -1308,7 +1447,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      texture_descriptor_cache_.Clear();
  
      dynamic_viewport_update_needed_ = true;
-@@ -5168,6 +5400,10 @@
+@@ -5171,6 +5409,10 @@
  
    if (is_opening_frame) {
      frame_open_ = true;
@@ -1319,7 +1458,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      texture_descriptor_cache_.Clear();
      frame_used_async_placeholder_pipeline_ = false;
  
-@@ -5383,11 +5619,17 @@
+@@ -5386,11 +5628,17 @@
      if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
        REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
      }
@@ -1337,7 +1476,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      }
      if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
        REXGPU_FAIL(false, "Failed to end a Vulkan command buffer");
-@@ -5442,6 +5684,9 @@
+@@ -5445,6 +5693,9 @@
        return false;
      }
      u64 submission_current = GetCurrentSubmission();
@@ -1347,7 +1486,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      if (shader_draw_trace_) shader_draw_trace_->Publish(submission_current);
      current_submission_wait_stage_masks_.clear();
      for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
-@@ -5457,6 +5702,15 @@
+@@ -5460,6 +5711,15 @@
    }
  
    if (is_closing_frame) {

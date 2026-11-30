@@ -339,6 +339,8 @@ def run_game(args):
         tools = [Path(__file__), ROUTE]
         if args.perf_window:
             tools.append(PERFORMANCE)
+            if args.presentmon_guest_frames:
+                tools.append(PERFORMANCE.with_name("presented_guest_frames.py"))
         if args.pm4_capture:
             tools.append(PM4_CAPTURE)
         manifest["diagnostic_tool_sha256"] = {path.name: trace.digest(path) for path in tools}
@@ -397,6 +399,8 @@ def run_game(args):
                            "--output", str(run / "performance-capture")]
                 if args.presentmon:
                     command.extend(["--presentmon", str(args.presentmon)])
+                if args.presentmon_guest_frames:
+                    command.append("--presentmon-guest-frames")
                 if args.thread_cpu:
                     command.append("--thread-cpu")
                 with (run / "performance-capture.log").open("wb") as perf_log:
@@ -453,7 +457,8 @@ def run_game(args):
             failure = "the full-song performance report was incomplete or unavailable"
         if args.gpu_timing and not result.returncode:
             report = json.loads((run / "performance.json").read_text(encoding="utf-8"))
-            manifest["native_gpu_timing_status"] = report["gpu_timing"]["status"]
+            primary_report = report["full_song_route"] if args.full_song else report
+            manifest["native_gpu_timing_status"] = primary_report["gpu_timing"]["status"]
     if args.pm4_capture:
         command = [sys.executable, str(PM4_CAPTURE), str(run / "commands.pm4"), "--require-complete",
                    "--output", str(run / "pm4.json")]
@@ -634,6 +639,8 @@ def main(argv=None):
     parser.add_argument("--pm4-skip-swaps", type=int, default=0,
                         help="number of swaps in the selected phase to skip before PM4 capture")
     parser.add_argument("--presentmon", type=Path, help="optional pinned PresentMon executable for --perf-window")
+    parser.add_argument("--presentmon-guest-frames", action="store_true",
+                        help="correlate Windows Vulkan guest swaps, native presents and ETW display observations")
     parser.add_argument("--watch-key", action="append", default=[], metavar="HASH",
                         help="record submitted ready draws for a Vulkan recipe, repeatable")
     parser.add_argument("--driver-cache", choices=("uncontrolled", "cold", "warm"), default="uncontrolled")
@@ -648,6 +655,9 @@ def main(argv=None):
         parser.error("--perf-window requires increasing song-clock bounds up to 400 and replaces --sample-seconds")
     if args.presentmon and not args.perf_window:
         parser.error("--presentmon requires --perf-window")
+    if args.presentmon_guest_frames and not (
+            args.presentmon and args.gpu_timing and args.renderer.startswith("vulkan/")):
+        parser.error("--presentmon-guest-frames requires Vulkan, --presentmon and --gpu-timing")
     if (args.gpu_timing or args.thread_cpu or args.through_results or args.full_song) and not args.perf_window:
         parser.error("--gpu-timing, --thread-cpu, --through-results and --full-song require --perf-window")
     if not 0 <= args.pm4_skip_swaps <= 20000:

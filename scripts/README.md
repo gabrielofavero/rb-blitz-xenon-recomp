@@ -81,12 +81,23 @@ Results after the timed window.
 Use `--full-song` with `--perf-window` to finish the song continuously.
 `performance.json` keeps the fixed song-clock comparison and adds a
 `full_song_route` report aligned to the active gameplay and verified Results
-checkpoints. The route interval includes the finish transition.
+checkpoints. The route interval includes the finish transition. A rejected
+raw song-clock interval is reported in `fixed_song_window` while the
+checkpoint-aligned route remains available.
 
 Use `--presentmon <path>` with the pinned 2.3.1 x64 executable in an
 ETW-authorized shell for per-present GPU and display observations. The
 no-ETW counter records elapsed engine work for the selected process. Engines
 can overlap, and the aggregate does not supply individual GPU frame times.
+On Windows Vulkan, add `--gpu-timing --presentmon-guest-frames` to attempt
+guest swap attribution. The SDK carries the swap ID with the painted guest
+output and records a QPC bracket for the Vulkan present. PresentMon writes
+raw QPC present timestamps and display times. The report counts a guest
+generation only when the native call and display observation join uniquely
+and the observation has a display time. Host display cadence and native
+guest submissions remain available independently of this association. It
+reports unmatched and ambiguous coverage explicitly. [PresentMon 2.3.1 CSV definitions](https://github.com/GameTechDev/PresentMon/blob/v2.3.1/PresentMon/CsvOutput.cpp)
+
 For a capture attached independently to a running game, use
 `matched_performance.py capture --pid <rendering-child> --gpu-engines` and
 `matched_performance.py song --window 15 30` with the capture and game log.

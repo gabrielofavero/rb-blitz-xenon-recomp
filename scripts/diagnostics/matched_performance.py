@@ -325,11 +325,12 @@ def sample_thread_cpu(thread_sampler, row, frequency):
     return sample
 
 
-def presentmon_command(tool, pid, output, duration, session):
+def presentmon_command(tool, pid, output, duration, session, guest_frames=False):
     if sha256(tool) != PRESENTMON_SHA256:
         raise ValueError("PresentMon must match the pinned official 2.3.1 x64 binary")
+    metrics = ["--v1_metrics", "--write_display_time"] if guest_frames else ["--v2_metrics"]
     return [str(Path(tool).resolve()), "--process_id", str(pid), "--output_file", str(output),
-            "--no_console_stats", "--qpc_time", "--v2_metrics", "--session_name", session,
+            "--no_console_stats", "--qpc_time", *metrics, "--session_name", session,
             "--timed", str(math.ceil(duration)), "--terminate_after_timed", "--terminate_on_proc_exit"]
 
 
@@ -417,6 +418,9 @@ def capture(args):
         raise ValueError("interval and duration must be positive")
     gpu_enabled = getattr(args, "gpu_engines", False)
     thread_enabled = getattr(args, "thread_cpu", False)
+    presentmon_guest_frames = getattr(args, "presentmon_guest_frames", False)
+    if presentmon_guest_frames and not args.presentmon:
+        raise ValueError("Guest-frame display observation requires PresentMon")
     if args.pid is None and gpu_enabled:
         raise ValueError("GPU Engine sampling requires the actual rendering child --pid")
     if args.pid is None and thread_enabled:
@@ -457,9 +461,10 @@ def capture(args):
                 raise ValueError("PresentMon requires the actual rendering child --pid")
             session = "rb-blitz-" + uuid.uuid4().hex
             command = presentmon_command(args.presentmon, args.pid, output / "presentmon.csv",
-                                         args.duration, session)
+                                         args.duration, session, presentmon_guest_frames)
             metadata["presentmon"] = dict(command=command, sha256=PRESENTMON_SHA256,
-                                         source=PRESENTMON_SOURCE, session_name=session)
+                                         source=PRESENTMON_SOURCE, session_name=session,
+                                         guest_frames=presentmon_guest_frames)
             console = (output / "presentmon-console.raw").open("xb")
             presentmon = subprocess.Popen(command, stdout=console, stderr=subprocess.STDOUT,
                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -764,7 +769,7 @@ def analyze_gpu_engine_window(rows, first, last, frequency, frame_count):
                 scope="Per-process Windows GPU Engine running time. Engines may overlap. This is not per-frame GPU timing.")
 
 
-def analyze_guest_frame_window(path, window):
+def read_guest_frame_capture(path):
     with Path(path).open(encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
     if not rows:
@@ -773,6 +778,12 @@ def analyze_guest_frame_window(path, window):
     if len(anchors) != 1:
         raise ValueError("guest frame capture contains incompatible clocks")
     anchor_utc, anchor_steady = anchors.pop()
+    return rows, dict(unix_us=anchor_utc, steady_us=anchor_steady)
+
+
+def analyze_guest_frame_window(path, window):
+    rows, anchor = read_guest_frame_capture(path)
+    anchor_utc, anchor_steady = anchor["unix_us"], anchor["steady_us"]
     begin, end = [round(window[field] * 1e6) - anchor_utc + anchor_steady for field in ("utc_begin", "utc_end")]
     if min(int(row["begin_us"]) for row in rows) > begin or max(int(row["end_us"]) for row in rows) < end:
         raise ValueError("guest frame capture does not bracket the song window")
@@ -785,7 +796,7 @@ def analyze_guest_frame_window(path, window):
     draws = [row for row in samples if row["event"] == "draw"]
     starts = sorted(int(row["begin_us"]) for row in draws)
     return dict(source_sha256=sha256(path), attempt=attempts.pop(), draw_count=len(draws),
-                clock_anchor=dict(unix_us=anchor_utc, steady_us=anchor_steady),
+                clock_anchor=anchor,
                 swap_count=sum(row["event"] == "swap" for row in samples),
                 draw_wall_ms=summarize_values([(int(row["end_us"]) - int(row["begin_us"])) / 1000
                                                for row in draws]),
@@ -1218,19 +1229,27 @@ def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None
     with path.open(encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
     normalize_process_samples(rows)
-    window = select_song_window(log, begin, end)
-    result = analyze_performance_window(capture_dir, path, metadata, rows, log, window,
-                                        swapchain, guest_frames, gpu_timing)
+    full = None
     if full_song_checkpoints:
-        guest = result["guest_frames"]
-        if guest is None:
-            raise ValueError(f"full-song capture requires guest frame receipts: {result['guest_frame_capture_issue']}")
-        route = full_song_route_window(full_song_checkpoints, guest["clock_anchor"])
-        if not route["utc_begin"] <= window["utc_begin"] < window["utc_end"] <= route["utc_end"]:
-            raise ValueError("the matched interval lies outside the full-song route")
+        if not guest_frames:
+            raise ValueError("full-song capture requires guest frame receipts")
+        _, anchor = read_guest_frame_capture(guest_frames)
+        route = full_song_route_window(full_song_checkpoints, anchor)
         full = analyze_performance_window(capture_dir, path, metadata, rows, log, route,
                                           swapchain, guest_frames, gpu_timing, require_guest=True)
-        if full["guest_frames"]["attempt"] != guest["attempt"]:
+    try:
+        window = select_song_window(log, begin, end)
+    except ValueError as error:
+        if full is None:
+            raise
+        return dict(schema=1, full_song_route=full, fixed_song_window=dict(
+            status="unavailable", song_seconds=[begin, end], reason=str(error)))
+    result = analyze_performance_window(capture_dir, path, metadata, rows, log, window,
+                                        swapchain, guest_frames, gpu_timing, require_guest=full is not None)
+    if full is not None:
+        if not route["utc_begin"] <= window["utc_begin"] < window["utc_end"] <= route["utc_end"]:
+            raise ValueError("the matched interval lies outside the full-song route")
+        if full["guest_frames"]["attempt"] != result["guest_frames"]["attempt"]:
             raise ValueError("full-song and matched intervals disagree on the gameplay attempt")
         result["full_song_route"] = full
     return result
@@ -1289,9 +1308,23 @@ def analyze_performance_window(capture_dir, path, metadata, rows, log, window, s
                 int(rows[0]["creation_100ns"]), window, frequency, cpu)
         except (KeyError, OSError, ValueError) as error:
             result["thread_cpu"] = dict(status="unavailable", reason=str(error))
-    if (capture_dir / "presentmon.csv").is_file() and result["capture_quality"]["raw_capture_complete"]:
-        result["presentmon"] = analyze_presentmon(capture_dir / "presentmon.csv", metadata["pid"],
-                                                     swapchain, window["qpc_begin"], window["qpc_end"])
+    presentmon_path = capture_dir / "presentmon.csv"
+    if metadata.get("presentmon", {}).get("guest_frames"):
+        import presented_guest_frames
+
+        if result["capture_quality"]["raw_capture_complete"]:
+            try:
+                result["presentmon_guest_frames"] = presented_guest_frames.analyze(
+                    log, presentmon_path, metadata["pid"], window["qpc_begin"], window["qpc_end"],
+                    frequency, swapchain=swapchain)
+            except (OSError, ValueError) as error:
+                result["presentmon_guest_frames"] = dict(status="unavailable", reason=str(error))
+        else:
+            result["presentmon_guest_frames"] = dict(
+                status="unavailable", capture_issues=result["capture_quality"]["acceptance_issues"])
+    elif presentmon_path.is_file() and result["capture_quality"]["raw_capture_complete"]:
+        result["presentmon"] = analyze_presentmon(presentmon_path, metadata["pid"], swapchain,
+                                                 window["qpc_begin"], window["qpc_end"])
     return result
 
 
@@ -1354,6 +1387,8 @@ def main():
     run = commands.add_parser("capture", help="attach sampler and optional pinned PresentMon; never launch game")
     run.add_argument("--pid", type=int)
     run.add_argument("--presentmon", type=Path)
+    run.add_argument("--presentmon-guest-frames", action="store_true",
+                     help="collect raw PresentMon QPC and display times for Vulkan guest swap attribution")
     run.add_argument("--gpu-engines", action="store_true", help="sample per-process GPU Engine time without ETW")
     run.add_argument("--thread-cpu", action="store_true", help="sample running CPU time of target threads")
     run.add_argument("--output", type=Path, required=True)
