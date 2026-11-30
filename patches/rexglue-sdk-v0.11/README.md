@@ -115,6 +115,8 @@ No removed SDK API shim or second runtime is introduced.
   retaining the destination preclear and depth transfer. The shared opt-in
   policy applies to D3D12 RTV and Vulkan FBO where stencil requires per-bit
   transfer draws. It adds logical skip coverage and sample/pass diagnostics.
+  The Vulkan depth-to-stencil-bit fallback tests the sampled stencil aspect
+  and discards fragments for clear bits.
 
 The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 records measured validation and outstanding hardware coverage.

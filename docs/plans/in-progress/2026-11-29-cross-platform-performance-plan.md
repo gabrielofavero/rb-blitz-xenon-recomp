@@ -5,11 +5,18 @@ resolve and attachment prototypes and attributed Windows gameplay captures.
 M3 has local CPU and submission candidates and matched Windows evidence.
 M4 has full-song tooling and Xbox provider compile evidence.
 R5 has repeated Windows Vulkan gains at 720p, a 60 Hz host-display comparison,
-and a 1080p full-song pair with Point Doubler. The 64 MiB cache remains opt-in.
-Budget confirmation on other workloads and devices and exact displayed guest
-frame attribution remain open.
-R4 has an opt-in stencil transfer candidate and isolated sample-backing
-fixtures. Matched gameplay and native image parity remain open.
+and a 1080p full-song pair with Point Doubler. The Windows 1080p60 budget
+gate selected 32 MiB as the local opt-in reference with stencil skip.
+Other device classes, default AA and exact displayed guest frame attribution
+remain open.
+R4 captured and replayed production stencil transfers on Windows Vulkan
+and D3D12. The replay exposed and corrected the Vulkan per-bit fallback.
+Vulkan full-song and 60 Hz timing with the correction needs a new baseline.
+Default-AA coverage and other native platforms remain open.
+R4/R5 has passed the local combined Vulkan 1080p measurement gate.
+The cache and stencil skip together cut full-song median GPU time
+from 25.56 to 12.34 ms, with a 51.6–53.4% reduction across three matched
+song-window blocks. Both trials remain opt-in pending qualification.
 Source baseline is title
 revision `950444a5` and
 [the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
@@ -382,23 +389,25 @@ Begin this prototype with the first comparable replay, alongside R3–R6. Measur
 
 ### Next work in order of measured opportunity
 
-1. **Qualify the Vulkan upload cache.** Start with the 720p `One Week`
-   control and reproduce the 0/64 MiB result. Once reproduced, add 1080p,
-   a dense chart with a power-up, and 60 Hz display observation. Select a
-   budget from the measured reuse, CPU overhead and memory peak. Use the page
-   inventory to identify the first producer that can stay resident under R5.
-2. **Remove 1080p attachment work.** Capture the owner transitions and the
-   resources needed for a deterministic R4 replay. Isolate the sample-backing
-   effect, then measure removed transfers and pass breaks on both backends.
-   Keep R2 and R3 changes in the comparison when they affect the same owner
-   lifetime or retention peak. This work can proceed alongside the cache runs.
-3. **Find what limits the improved build.** Record the combined result against
-   the current control and the frozen baseline. Use low-resolution and
-   target-resolution captures to distinguish CPU draw production, command
-   recording, GPU execution and display waits. Drive R6, R7 and R8 from those
-   traces. Reuse the highest-cost semantically identified draw group and its
-   resource capture for the R11 prototype. Compare scene cost including legacy
-   interop before deciding whether to expand the native path.
+1. **Qualify the Vulkan upload cache.** Use 32 MiB as the local 1080p60
+   reference and retain 64 MiB for comparison. Repeat with default AA and
+   representative content on shared-memory or constrained devices before
+   choosing release defaults. Count pass exits during shared-memory
+   uploads and use the page inventory to identify the first producer that
+   can stay resident under R5.
+2. **Remove 1080p attachment work.** Build on the captured production
+   stencil replay. Qualify the corrected Vulkan fallback and the stencil
+   skip with default AA, dense gameplay, power-up effects and native device
+   coverage. Use the remaining owner transitions to identify transfers and
+   pass breaks that can be removed. Include relevant R2 and R3 lifetime
+   overlaps.
+3. **Find what limits the improved build.** Correlate the long host display
+   gaps seen in the 1080p60 runs with guest frame production, recording and
+   scheduler waits. Use low- and target-resolution captures to distinguish
+   CPU draw production, command recording, GPU execution and display waits.
+   Drive R6, R7 and R8 from those traces.
+   Reuse the highest-cost semantically identified draw group and its
+   resources for R11 and measure its native scene including legacy interop.
 4. **Repeat on the target device classes.** Re-rank bottlenecks on discrete
    GPUs, shared-memory GPUs and constrained devices. Qualify 60 Hz throughput
    and larger scenes with the accepted equivalent-output build before testing
@@ -1482,3 +1491,211 @@ remain open.
   and `stencil-native/native.log` records the depth/stencil differential.
   The Windows AMD64 release build and all 13 focused CTest registrations
   passed again after the live runs. See `build-final.log` and `ctest-final.log`.
+
+### 2026-11-30 · R4/R5 combined Vulkan 1080p gate
+
+- The Windows AMD64 GTX 970 comparison held the release runtime, Ultimate
+  `One Week` venue route, 30 Hz cap, 960×540 guest frontbuffer at 2× draw
+  scale, compositor AA off and no power-up constant. The four arms use
+  0 or 64 MiB upload snapshots with stencil skip off or on. All six
+  application shader inputs matched byte for byte. The source preparation
+  journals matched their recipe and completion data. Driver cache state
+  was uncontrolled.
+- The first block ran uninterrupted to Results in all four arms with the
+  same 500-point score. All 5,546–5,550 complete GPU frames per arm linked
+  to PM4. Full-route metrics include the finish transition.
+
+  | Configuration | GPU p50 (ms) | GPU p95 (ms) | Attachment p50 (ms) | Ordinary draw passes/frame | Peak process working set (MiB) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Control | 25.56 | 28.41 | 4.39 | 516.71 | 3,156.37 |
+  | 64 MiB cache | 14.79 | 15.39 | 4.40 | 51.39 | 3,193.94 |
+  | Stencil skip | 22.50 | 25.72 | 2.02 | 493.57 | 3,154.65 |
+  | Both | 12.34 | 12.95 | 2.03 | 51.36 | 3,193.34 |
+
+  The combined median fell 51.72%. The cache saved 10.77 ms with stencil
+  skip off and 10.16 ms with it on. Stencil skip saved 3.06 ms at 0 MiB
+  and 2.45 ms at 64 MiB. The gains largely persisted together. The 0.61 ms
+  difference from the sum of the isolated median savings includes run
+  variation. Issued draws per swap differed by −1.7% between the control
+  and the combined run.
+- With the cache, ordinary draw-pass starts fell by about 90%. Both
+  64 MiB arms reported about 97% page reuse between their first and
+  last full-route snapshot counter samples. Stencil skip removed all 56
+  steady gameplay redraws per frame in both budget arms. The counters
+  measure logical work and leave physical bandwidth and pass-exit
+  attribution open.
+- The combined run fit the 16.67 ms GPU budget in 5,547/5,549 frames,
+  compared with 11/5,550 for the control. PresentMon GPUBusy p50 moved
+  from 26.11 to 12.96 ms in the same full-route window. DisplayedTime p95
+  was about 33.38 ms in both arms, consistent with the 30 Hz cap. Actual
+  1080p delivery at 60 Hz and distinct displayed guest generations
+  require their own capture.
+- The subsequent two blocks changed arm order and stopped after completing
+  the fixed song window. All 12 arms returned cleanly. Song seconds 29–45
+  held 29.87–29.93 guest draws/s across the three blocks. All sampled GPU
+  frames linked to PM4.
+
+  | Block | Control GPU p50 (ms) | Cache GPU p50 (ms) | Stencil GPU p50 (ms) | Both GPU p50 (ms) | Combined reduction |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 1 | 26.34 | 14.62 | 23.30 | 12.28 | 53.4% |
+  | 2 | 25.48 | 14.86 | 22.90 | 12.32 | 51.6% |
+  | 3 | 25.93 | 14.90 | 22.40 | 12.38 | 52.3% |
+
+  Adding stencil skip to the cache saved 2.34–2.54 ms in the matched
+  windows. The combined GPU p95 was 12.77–12.87 ms, down from
+  26.56–27.45 ms. Combined process CPU changes versus control ranged
+  from −0.39 to +0.43 ms/draw while background CPU varied. Peak private
+  bytes rose 32–44 MiB in the matched windows and 38 MiB across the
+  full route. The full-route peak process working set rose about 37 MiB.
+  Physical GPU residency and audio or input deadline attribution remain
+  open. See `matrix-30-fixed.json` and `matrix-30-full.json` under
+  `out/performance/r4-r5-combined/`.
+- A separate warmed full-song pair compared the archived `950444a5`
+  release with the current release using both candidates. Recorder flags,
+  execution directory, content, profile and guest cap matched. Each build
+  used its own successful shader-store seed. The archive predates native
+  GPU timestamps, so both runs used PresentMon 2.3.1 and process sampling
+  with native GPU timing disabled. Both completed `One Week` to verified
+  Results. The staged current runtime was backed up, restored and verified
+  by file hash before running its comparison arm.
+
+  | Full-route metric | Frozen release | Current with both |
+  | --- | ---: | ---: |
+  | PresentMon GPU busy p50 (ms) | 26.48 | 13.03 |
+  | PresentMon GPU busy p95 (ms) | 29.75 | 13.65 |
+  | Summed GPU-engine time (ms/guest draw) | 28.20 | 13.95 |
+  | Process CPU (ms/guest draw) | 11.43 | 8.25 |
+  | Non-game system CPU | 10.22% | 3.46% |
+  | Peak process working set (MiB) | 3,151.51 | 3,191.51 |
+  | PresentMon DisplayedTime p95 (ms) | 33.37 | 33.37 |
+
+  The external pair measured a 50.8% reduction in median GPU busy time.
+  The CPU difference includes the trained profile in the current build and
+  different background load. Treat this as one cumulative runtime
+  comparison. Native per-frame GPU and PM4 receipts against the frozen
+  release need a diagnostics backport. See `frozen-950444a5-external.json`.
+- The local combined performance gate passes. Both features remain opt-in
+  for release while the 32/64 MiB budget, 1080p60 delivery, production
+  stencil replay parity and wider device coverage are open.
+  The Windows AMD64 release build and 13 focused CTest registrations
+  passed after the frozen comparison. See `build-final.log` and
+  `ctest-final.log` under the same evidence directory.
+
+### 2026-11-30 · R5 Windows Vulkan 1080p60 cache budget gate
+
+- The Windows AMD64 GTX 970 release ran the Ultimate `One Week` venue
+  route through verified Results at the 60 Hz cap, with no power-up.
+  All arms held Vulkan FBO, the 960×540 guest frontbuffer at 2× draw scale,
+  compositor AA off and known-zero stencil skip on. The measured arms
+  copied one successful 60 Hz shader seed. Binary, content, profile and
+  application shader input hashes matched. Driver cache state was
+  uncontrolled. Pair order was 32/64, 64/32, 32/64 MiB.
+
+  | Pair | GPU p50 (ms) | GPU p95 (ms) | Host displays/s | Host display interval p99 (ms) | Peak working-set delta (MiB) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 1 | 12.41 → 12.35 | 12.99 → 12.96 | 55.30 → 59.45 | 50.00 → 16.76 | +33.26 |
+  | 2 | 12.31 → 12.38 | 12.98 → 13.05 | 59.50 → 59.59 | 16.71 → 16.77 | +29.72 |
+  | 3 | 12.32 → 12.31 | 13.03 → 12.94 | 59.58 → 59.59 | 16.72 → 16.76 | +37.08 |
+
+  The table reads 32 to 64 MiB over each full route, including the finish
+  transition. Every timed GPU frame linked to PM4. GPU budget coverage
+  at 16.67 ms was 99.87–99.98% in the enabled runs. The 32 MiB arm saved
+  30–37 MiB peak working set and 33–38 MiB peak private bytes across the
+  pairs. Sampled page reuse was 96.44–96.57% at 32 MiB and 97.01–97.20% at
+  64 MiB. CPU direction changed across pairs as background load varied.
+- The first 32 MiB route had a 3.62-second gap between GPU frame markers
+  and a 3.61-second guest draw interval. Its fixed 29–45 s report rejected
+  a stalled song-clock probe interval. The full route remained valid.
+  The other five enabled runs all delivered 59.50–59.69 host displays/s
+  in their valid 29–45 s windows, with all measured GPU frames inside
+  16.67 ms. The long gap did not repeat in the next two 32 MiB runs.
+  The available samples leave the wait source open.
+- The 0 MiB reference used the same stencil setting and warm input. The
+  full route measured 22.22 ms GPU p50, 25.36 ms GPU p95, and 44.33 host
+  displays/s. Only 0.32% of GPU frames fit 16.67 ms. The valid 29–45 s
+  window measured 45.24 guest draws and host displays per second, with
+  22.96 ms GPU p95. The cache-off arm delivered fewer guest updates.
+  Its higher CPU per draw is a throughput observation.
+- All seven arms reached the same verified 500-point Results and
+  reported zero process-lifetime audio queue starvation. PresentMon
+  counted host displays independently. The strict in-call join matched
+  only 0.15–0.86% of present rows, so it gives lower bounds for distinct
+  displayed guest generations. Input deadline attribution remains open.
+- Reanalysis of the previously identified dense chart window at song
+  seconds 98–118 succeeded for all seven arms. Every timed GPU frame in
+  the enabled runs fit 16.67 ms, with GPU p95 of 12.43–13.04 ms. The 0 MiB
+  reference had 25.48 ms GPU p95 and 44.60 host displays/s. The first
+  32 MiB run had 58.04 displays/s there. The other five enabled arms
+  reached 59.55–59.70 displays/s. The issued draw mix and system load
+  varied across pairs.
+- Use 32 MiB as the local opt-in budget for this renderer and workload.
+  It recovered the measurable GPU gain with less process memory.
+  Keep both features opt-in for release while default-AA, production
+  stencil parity, varied content and other device classes are qualified.
+  The current Windows AMD64 release build and all 13 focused CTest
+  registrations passed. Evidence is in `out/performance/r45-vulkan-1080p60/`
+  under `budget-1080p60-full.json`, `budget-1080p60-fixed.json`,
+  `budget-1080p60-reanalysis.json`, `build-final.log` and `ctest-final.log`.
+
+### 2026-11-30 · R4 production stencil transfer replay
+
+- A temporary bounded diagnostic build captured two 1080p gameplay swaps
+  on each Windows backend in the same `One Week` venue fixture. Every
+  swap recorded the six stencil rectangle draws and seven proven-zero
+  transfers at tile 1640. The 12 ordered CPU-authoritative 84-byte vertex
+  payloads and normalized transfer sequences matched across APIs. The
+  transfer range was tiles 1640–2047, with six distinct key and rectangle
+  pairs. The viewport and vertex bounds left 4–8 bottom rows outside the
+  draw geometry. The 1× and 2× rectangles also left most of the transferred
+  height untouched. Those observations preserve the requirement to keep
+  transferring depth.
+- The Windows Vulkan replay reproduced an existing error in the pinned
+  fallback. A depth-to-stencil-bit shader read the stencil aspect, but
+  only selected a value for the discard test if a depth sample was present.
+  This shader binds only stencil. Its eight draws wrote all stencil bits,
+  producing `0xFF` from a zero source in the fixture. Patch 0119 now
+  supplies the sampled stencil value to the bit test. The correction is
+  specific to Vulkan depth-source stencil-bit transfer shaders. D3D12
+  uses its separate implementation.
+- The replay fixtures link the production ownership and transfer routines.
+  They recreate the captured keys, scaled rectangles and physical
+  backing, seed deterministic depth and stencil canaries, and read all
+  destination samples after separate skip-off and skip-on submissions.
+  This validates the captured transfer shapes and controlled fallback
+  cases. Full guest frame replay requires the other scene resources.
+- The D3D12 replay passed 17 cases. All six captured cases matched
+  17,049,600 physical sample pairs, or 136,396,800 depth and stencil
+  bytes, with nine transfer draws reduced to one per case. Eleven
+  synthetic cases covered native and emulated sample backing, nonzero and
+  partial clears, aliased ranges, cutouts and preserved host-depth inputs.
+  The nonzero, partial and aliased cases kept the full fallback.
+- Vulkan reproduced the original failure with the pinned shader generator.
+  The corrected Release objects passed all six captured shapes, matching
+  16,711,680 transferred and 337,920 outside depth and stencil sample
+  pairs. Sixteen synthetic off/on comparisons also passed, covering
+  native and emulated 2× backing, nonzero stencil, mixed partial clears,
+  ownership aliases and resolve cutouts. Pinned SPIR-V validation passed
+  all 55 generated modules, including 21 depth-to-stencil-bit variants
+  checked for the bit test and conditional discard.
+- The temporary capture code was removed. The final Windows AMD64
+  release build and 16 focused CTest registrations passed. The first
+  relink attempt hit a runtime DLL lock during a native fixture and the
+  serialized retry passed. All 91 SDK patches replayed from the pin, and
+  all eight source files owned by 0119 matched the working SDK. Native
+  Linux, macOS, iOS, Xbox and Windows ARM64 runtime validation remain open.
+- A reversed 1080p Vulkan gameplay pair used the corrected release,
+  the 64 MiB upload cache and the 30 Hz cap. Both runs cleared the
+  29–45 s window at 29.94 draws/s, with 479 complete GPU frames per run.
+  With the skip enabled, median GPU time moved from 18.42 to 13.77 ms
+  and p95 from 18.95 to 14.33 ms. Attachment time moved from 7.16 to
+  2.25 ms and stencil redraws from 56 to zero per frame. The enabled run
+  issued 5.27% more guest draws per swap. This is a single fixed-window
+  check. Earlier Vulkan stencil and combined results used the original
+  fallback. Refresh the full-song and 60 Hz results before promotion.
+  The skip remains opt-in. See `r4-fallback-fixed-vulkan-fbo-stencil-fixed.json`
+  under `out/performance/r4-attachment-milestone/`.
+- Evidence is under `out/performance/r4-production-stencil/`. Inputs are
+  `capture-d3d12.json` and `capture-vulkan.json`. Native receipts are
+  `d3d12/captured-native.log`, `vulkan/native-legacy.log`,
+  `vulkan/native-final.log` and `vulkan/spirv-final.log`. The native
+  fixture directories contain the build scripts and replay recipes.

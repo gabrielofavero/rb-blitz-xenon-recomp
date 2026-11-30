@@ -72,7 +72,9 @@ backend completions.
 [0119 known-zero stencil transfers](rexglue-sdk-v0.11/0119-known-zero-stencil-transfers.patch)
 owns the optional elimination of stencil-bit redraws for proven-zero depth
 tiles. It keeps the destination preclear and depth transfer on D3D12 RTV
-and Vulkan FBO. Patch 0116 retains ownership of the GPU timing infrastructure.
+and Vulkan FBO. It also makes the Vulkan depth-to-stencil-bit fallback test
+the sampled stencil value for each bit. Patch 0116 owns the GPU timing
+infrastructure.
 
 The [0105 Xbox UWP runtime patch](rexglue-sdk-v0.11/0105-xbox-uwp-runtime.patch)
 owns the x64 WindowsStore target, CoreWindow and D3D12 presentation, the
