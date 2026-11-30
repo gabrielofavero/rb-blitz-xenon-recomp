@@ -113,7 +113,7 @@ builder and development `.app`/`.pkg` now build and pass native package audits.
 The owner is testing installation and first launch. Unsigned first-open behavior,
 updates and clean minimum-OS support remain unverified; Intel has no accepted
 native package. See [the Mac installer guide](../../installer/macos/README.md)
-and [release plan](../plans/in-progress/2026-11-09-linux-macos-release-plan.md).
+and [release plan](../plans/finished/2026-11-09-macos-release-plan.md).
 The macOS package now runs Xbox 360 import followed by optional Ultimate setup
 inside installation, under the active desktop account. Successful Ultimate setup
 saves its boot target without a success prompt. Headless import, settings and
@@ -172,7 +172,7 @@ about 14 GB of system swap and a 4.4 GB game peak footprint; this does not isola
 one process as its cause. The vertex/fragment arithmetic GPU fixture passes on
 the native Metal device. Other songs, physical input, Intel Mac and installer
 acceptance remain unproven. See the
-[native Mac release evidence](../plans/in-progress/2026-11-09-linux-macos-release-plan.md).
+[native Mac release evidence](../plans/finished/2026-11-09-macos-release-plan.md).
 
 **Bounce Man first-play stalls remain undiagnosed (2026-11-15):** the supplied
 session has seven 791–823 ms guest submission gaps with no recorded compilation

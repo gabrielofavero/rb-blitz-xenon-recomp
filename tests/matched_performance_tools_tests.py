@@ -15,6 +15,9 @@ TOOL = Path(__file__).resolve().parents[1] / "scripts/diagnostics/matched_perfor
 spec = importlib.util.spec_from_file_location("matched_performance", TOOL)
 perf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(perf)
+spec = importlib.util.spec_from_file_location("pm4_capture", TOOL.with_name("pm4_capture.py"))
+pm4 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pm4)
 
 
 class PerformanceTests(unittest.TestCase):
@@ -335,6 +338,84 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual((receipt["frame"], receipt["frontbuffer_addr"], receipt["scale_y"]), (10, 16384, 2))
         self.assertEqual(receipt["scope_sum_ms"], {"attachment": 1.5, "resolve": 2.0})
         self.assertEqual(report["pm4"]["totals"]["issued_draws"], 32)
+        self.assertEqual(backend["attachment_work"]["status"], "unavailable")
+
+    def test_attachment_work_joins_fenced_spans_without_double_counting_owner_time(self):
+        frame = "gpu_timing_frame: backend=vulkan frame=10 first_submission=120 last_submission=120 host_us=3000"
+        query = "gpu_timing: backend=vulkan frame=10 submission=120 begin_tick=10 end_tick=100"
+        owner = "gpu_timing_attachment: backend=vulkan frame=10 submission=120"
+        work = ("pitch_tiles=12 guest_samples=1 prefix_copy_bytes=0 depth_snapshot_bytes=0 "
+                "transfer_draws=1 stencil_draws=0 pass_starts=1 pass_pixels=480")
+        rows = [
+            frame,
+            f"{query} scope=submission duration_ns=10000000 span=0 owners=0",
+            f"{query} scope=attachment duration_ns=3000000 span=1 owners=2",
+            f"{owner} span=1 owners=2 slot=0 base_tiles=10 depth=0 format=0 transfer_bytes=80 clear_bytes=0 {work}",
+            f"{owner} span=1 owners=2 slot=1 base_tiles=30 depth=1 format=1 transfer_bytes=0 clear_bytes=160 {work}",
+            f"{query} scope=attachment duration_ns=1000000 span=2 owners=1",
+            f"{owner} span=2 owners=1 slot=0 base_tiles=10 depth=0 format=0 transfer_bytes=40 clear_bytes=0 {work}",
+        ]
+        window = {"utc_begin": 10.001, "utc_end": 10.0015}
+        guest = {"clock_anchor": {"unix_us": 10_000_000, "steady_us": 2000}}
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            log.write_text("\n".join(rows), encoding="utf-8")
+            result = perf.analyze_gpu_timing_window(log, window, guest)
+            coverage = result["backends"]["vulkan"]["attachment_work"]
+            self.assertEqual(coverage["status"], "observed")
+            self.assertEqual(coverage["attributed_spans"], 2)
+            self.assertEqual(coverage["multi_owner_span_ms"]["median"], 3)
+            color, depth = coverage["by_owner"]
+            self.assertEqual((color["transfer_bytes"], color["pass_starts"], color["pass_pixels"]), (120, 2, 960))
+            self.assertEqual(color["single_owner_span_ms"]["median"], 1)
+            self.assertEqual(depth["clear_bytes"], 160)
+            self.assertEqual(depth["single_owner_span_ms"]["samples"], 0)
+
+            log.write_text("\n".join(rows[:-1] + [rows[4]]), encoding="utf-8")
+            result = perf.analyze_gpu_timing_window(log, window, guest)
+            coverage = result["backends"]["vulkan"]["attachment_work"]
+            self.assertEqual(result["malformed_records"], 1)
+            self.assertEqual(coverage["status"], "partial")
+            self.assertEqual(coverage["rejected_batches"], 2)
+            self.assertEqual(coverage["by_owner"], [])
+
+    def test_pm4_draw_inventory_uses_the_correct_initiator_and_frame(self):
+        def packet(opcode, offset, payload, predicated=False):
+            word = (3 << 30) | ((len(payload) - 1) << 16) | (opcode << 8) | predicated
+            return pm4.PACKET.pack(1, 0x1000, offset, word, len(payload)) + b"".join(
+                value.to_bytes(4, "big") for value in payload)
+
+        auto_rect = 8 | (2 << 6) | (3 << 16)
+        dma_triangle = 4 | (1 << 11) | (9 << 16)
+        packets = (packet(0x22, 0, [0x1234, auto_rect]) +
+                   packet(0x36, 12, [auto_rect]) +
+                   packet(0x64, 20, [0]) +
+                   packet(0x22, 28, [0x5678, dma_triangle], predicated=True) +
+                   packet(0x61, 40, [4]) +
+                   packet(0x51, 48, [4, 0]) +
+                   packet(0x22, 60, [0x5678, dma_triangle], predicated=True) +
+                   packet(0x22, 72, [0]) +
+                   packet(0x64, 80, [0]))
+        header = pm4.HEADER.pack(b"RXPM4V1\0", 50, 0, 2, 2, 0, pm4.REGISTER_COUNT, len(packets),
+                                 0, 0, 0, 0)
+        with tempfile.TemporaryDirectory() as folder:
+            capture = Path(folder) / "commands.pm4"
+            capture.write_bytes(header + bytes(pm4.REGISTER_COUNT * 4) + packets)
+            result = pm4.analyze(capture)
+        self.assertTrue(result["complete"])
+        inventory = result["draw_inventory"]
+        self.assertEqual((inventory["packets"], inventory["missing_initiators"]), (4, 1))
+        rectangle, triangle = inventory["shapes"]
+        self.assertEqual(inventory["three_vertex_auto_index_packets"], 2)
+        self.assertEqual([seed["opcode"] for seed in inventory["three_vertex_auto_index_locations"]],
+                         [0x22, 0x36])
+        self.assertEqual(inventory["omitted_three_vertex_locations"], 0)
+        self.assertEqual(rectangle["packets"], 2)
+        self.assertEqual(rectangle["first_packet"], dict(swap=50, stream="indirect", address=0x1000, offset=0))
+        self.assertEqual(triangle["first_packet"]["swap"], 51)
+        self.assertEqual(triangle["index_bits"], 32)
+        self.assertTrue(triangle["predicated"])
+        self.assertEqual((triangle["packets"], triangle["bin_allowed_packets"]), (2, 1))
 
     def test_native_gpu_timing_exposes_missing_duplicate_and_dropped_queries(self):
         with tempfile.TemporaryDirectory() as folder:

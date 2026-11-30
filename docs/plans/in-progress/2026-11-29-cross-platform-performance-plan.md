@@ -1,8 +1,9 @@
 # Core game performance implementation plan
 
-Status on 2026-11-30. Implementation in progress. The first shared CPU
-and GPU candidates are built, with matched Windows gameplay qualification
-and further GPU work underway. Source baseline is title revision `950444a5` and
+Status on 2026-11-30. M1 meets the local baseline gate. M2 has native
+resolve and attachment prototypes, attributed Windows gameplay captures,
+and a starting set for native-scene replay. Source baseline is title
+revision `950444a5` and
 [the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
 
 ## 1. Goal and priorities
@@ -841,3 +842,97 @@ The larger performance plan stays in progress. Full-scene PM4 replay needs
 external guest/GPU resource state. Distinct displayed frame IDs, scheduler
 waits, implicit load/store traffic and additional OS/device qualification
 remain open.
+
+### 2026-11-30 · M2 attachment work and replay inventory
+
+- Reanalysis of the archived matched *One Week* windows splits each
+  attachment timestamp against resolve timestamps within its submission.
+  The table gives the median per-frame sum of attachment time overlapping
+  a resolve and time outside resolve scopes. Scopes are inclusive.
+  Implicit attachment traffic requires separate measurement.
+
+  | Control | Complete frames | Overlapping resolve (ms/frame) | Outside resolves (ms/frame) |
+  | --- | ---: | ---: | ---: |
+  | D3D12 RTV 720p | 577 | 0.032 | 1.775 |
+  | D3D12 RTV 1080p | 588 | 0.066 | 5.689 |
+  | Vulkan FBO 720p | 589 | 0.036 | 1.061 |
+  | Vulkan FBO 1080p | 596 | 0.070 | 4.304 |
+
+  For R4, prioritize draw-time ownership transfers and pass boundaries
+  when examining the remaining 1080p attachment cost. Resolve-contained
+  attachment work accounts for a small share of the measured scope on both
+  APIs. The input geometry and scale differ between the two resolutions.
+  The split is recorded in `out/performance/m2-attachment/archive-scope-overlap.json`.
+- SDK patch 0116 now records logical bytes for ownership transfers,
+  resolve clears, depth preservation and compact prefix copies, by
+  destination EDRAM base, pitch, format and guest samples. Vulkan records
+  actual transfer-pass starts and render area, including reuse. Counts
+  ride on the existing fenced spans and add no GPU queries. The report
+  treats a span with several owners as one time sample and flags missing
+  or duplicate owner rows. Byte coverage uses guest sample count and
+  format at draw scale. Physical MSAA expansion, compression, implicit
+  LOAD/STORE traffic and device residency still require native measurement.
+- The live Windows controls used *One Week* song seconds 25–45 at 30 Hz
+  with a 960×540 guest frontbuffer and 2× draw scale. Both routes completed
+  and shut down cleanly. All frames linked to their PM4 work receipts,
+  with zero missing submissions, query drops, or rejected owner batches.
+
+  | Control | Complete frames | GPU ms/frame p50 / p95 | Attributed attachment spans | Transfer pass starts/frame |
+  | --- | ---: | ---: | ---: | ---: |
+  | D3D12 RTV | 559 | 20.93 / 21.91 | 7,826 | — |
+  | Vulkan FBO | 596 | 25.72 / 27.69 | 8,344 | 21 |
+
+  Both controls recorded 119.65 MiB of logical transfer destination and
+  31.88 MiB of clear destination per frame. The color owner at tile 1232
+  and depth owner at tile 1640 accounted for 99.90% of the transfer
+  coverage. Tile 1640 accounted for all 56 stencil redraws per frame.
+  Vulkan opened 10 passes for tile 1232, nine for tile 1640 and two for
+  tile 0 per frame. The D3D12 route recorded 53.58% non-game CPU activity,
+  versus 5.23% for Vulkan. Relative backend CPU cost requires a repeat
+  at comparable system load. The normalized receipt is
+  `out/performance/m2-attachment/live-attachment-controls.json`.
+- A third route isolated patch 0113's bounded Vulkan transfer areas on
+  the same build, profile and song window. The candidate captured 598
+  complete frames and 8,372 attributed spans with zero rejected batches.
+  Transfer and clear work held at 21 pass starts per frame, while the
+  total pass area fell from 131.31 to 24.05 million pixels per frame
+  (81.68%). Attachment time held at 4.37 → 4.38 ms/frame p50, and whole-frame
+  GPU time moved from 25.72 to 26.42 ms/frame p50. Ordinary draw-pass
+  restarts and physical attachment traffic still need direct
+  counters. See `out/performance/m2-attachment/vulkan-bounded-comparison.json`.
+- For R2, the archived combined Vulkan route reduced peak process private
+  bytes by 53.0, 34.0 and 53.0 MiB across two 30 Hz pairs and the 60 Hz pair.
+  Peak working-set deltas on those pairs were −8.6, +1.0 and −19.2 MiB.
+  These are process measurements in the matched song windows. The existing
+  compact fixture separately measures a 40 MiB full image and a 52.5 MiB
+  growth overlap at 2×. Use fence-retained allocation peaks to evaluate
+  further R2 backing changes. Segment migration and local video-memory
+  residency still need separate measurements.
+- For R11, the first two-frame capture on each backend now has a draw
+  inventory with topology, index source and ordered replay packet positions. D3D12
+  has 1,500 bin-eligible packets out of 1,504 visited, and Vulkan has 1,734
+  out of 1,738. Tracking the captured writes to `RB_MODECONTROL` finds
+  34 of each backend's 46 three-vertex auto-index rectangles in copy
+  mode and 12 in color/depth mode. The 34 copy-mode packets agree with
+  the live counters for those same swaps. The 12 rasterization packets
+  share one inline shader pair and the same four surface states on both
+  backends. The packet positions, shader hashes and target registers
+  give a starting set for locating a pass to replay. The
+  guest-side boundary still needs to tie these packets to draw purpose
+  and resources before taking renderer measurements. Inventories and the
+  mode check are in `out/performance/m2-attachment/`.
+- The Windows AMD64 Release build rebuilt both native backend DLLs and
+  staged them with the game. Thirteen focused CTest registrations passed.
+  The 88-patch SDK stack replayed from the pin and matched the eight
+  updated source files. The live patch audit stopped at existing local
+  edits in `src/base/memory_posix.cpp`. Native parity reruns passed for
+  Vulkan transfer area, Vulkan and D3D12 prefix copies, and Vulkan
+  deferred resolves. The D3D12 prefix fixture used WARP with its debug
+  layer. Linux, macOS and iOS Vulkan, and Xbox D3D12 remain unverified.
+  Logs are in `out/performance/m2-attachment/`.
+
+M2 has local prototype and gameplay evidence. Keep the R3 and R4 candidates
+opt-in. Follow the sample-count transitions at EDRAM tiles 1232 and 1640
+to find ownership work that can be avoided. R11 needs resource snapshots
+for the identified draws before native replay timing and parity. Repeated
+end-to-end gains and broader platform coverage remain promotion gates.

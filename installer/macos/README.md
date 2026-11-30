@@ -192,9 +192,9 @@ python3 -m unittest discover -s installer/tests -p '*packaging_tests.py' -v
 ```
 
 Packaging tests use tiny, non-game Mach-O fixtures and create/expand a real test
-package without installing it or opening any UI. See Prompt 4 of the
-[platform release plan](../../docs/plans/in-progress/2026-11-09-linux-macos-release-plan.md)
-for dated evidence and the remaining owner tests.
+package without installing it or opening any UI. See the
+[macOS release plan](../../docs/plans/finished/2026-11-09-macos-release-plan.md)
+for dated evidence and recorded qualification limits.
 
 The Ultimate addition passed four native importer CTest suites (including
 synthetic ZIP/folder, traversal, corrupt input and cancellation rollback checks)

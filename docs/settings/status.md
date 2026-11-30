@@ -213,9 +213,10 @@ No game/UI navigation was performed for this delivery.
   explicitly stopped further game/UI launches. The delivery plan records the
   exact manual gate for a future owner-led pass.
 
-- **Platform/version settings pre-step (2026-11-10):** the active
-  [Linux/macOS plan](../plans/in-progress/2026-11-09-linux-macos-release-plan.md) adds release-specific
-  row visibility, choices and defaults without changing stable setting IDs. Linux/macOS policy
+- **Platform/version settings (2026-11-10):** the
+  [Linux release plan](../plans/in-progress/2026-11-09-linux-release-plan.md) and
+  [macOS release plan](../plans/finished/2026-11-09-macos-release-plan.md) record release-specific
+  row visibility, choices and defaults with stable setting IDs. Linux/macOS policy
   hides Renderer and uses Vulkan even with a saved DirectX choice. Windows build and host simulations
   pass; native target builds and visible guest behavior remain unverified.
 

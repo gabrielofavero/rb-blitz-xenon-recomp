@@ -14,7 +14,8 @@ contains retail data and stays local. The public importer needs its own audit.
 
 This audit currently covers the Windows PE/Inno payload. The Linux ELF and macOS
 Mach-O/package manifests and their negative checks are defined in the
-[platform expansion plan](../plans/in-progress/2026-11-09-linux-macos-release-plan.md);
+[Linux release plan](../plans/in-progress/2026-11-09-linux-release-plan.md) and the
+[macOS release plan](../plans/finished/2026-11-09-macos-release-plan.md);
 the earlier Apple Silicon development app/package passed its native audit on 2026-11-16.
 The migrated SDK requires macOS 13.3 and a modular runtime payload; that package
 layout still needs a fresh native audit.

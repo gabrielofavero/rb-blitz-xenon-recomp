@@ -202,9 +202,9 @@ Both are cached like any CMake option, so turn them back off by naming them
 - **The installer's own toolchain.** [installer/](../../installer) needs Inno Setup 6
   (`ISCC`) and PowerShell 5.1; neither is in the record or checked.
 - **Native Linux/macOS acceptance.** Target records now prevent Windows MSVC and
-  Windows SDK values from being compared on those hosts, but native compiler,
-  OS ABI and graphics evidence is still pending. See the
-  [platform expansion plan](../plans/in-progress/2026-11-09-linux-macos-release-plan.md).
+  Windows SDK values from being compared on those hosts. See the
+  [Linux release plan](../plans/in-progress/2026-11-09-linux-release-plan.md) for pending native inventory
+  and the [macOS release plan](../plans/finished/2026-11-09-macos-release-plan.md) for dated Apple Silicon evidence.
 - **Python.** Python 3.10+ runs SDK patch/dependency preparation and tooling. The checker does not freeze its interpreter version.
 - **The graphics driver and the machine itself.** Frame pacing, and whether a graphics
   backend can run at all, are properties of the host too ([known-issues.md](../reference/known-issues.md)):

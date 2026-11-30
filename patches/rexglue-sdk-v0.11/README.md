@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0115**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0116**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -94,6 +94,8 @@ No removed SDK API shim or second runtime is introduced.
   D3D12 RTV devices use the shared policy.
 - [0116](0116-xenos-frame-diagnostics.patch) measures graphics queue work on
   Vulkan and D3D12 using bounded query storage and existing submission fences.
+  The same query spans carry logical attachment coverage by destination EDRAM
+  owner. Vulkan also counts actual transfer render-pass starts and their area.
   Shared opt-in Xenos diagnostics count frame work and capture decoder input
   and the initial register file. This patch owns execution measurement.
   Compilation and pipeline preparation diagnostics stay in 0020 and 0021.

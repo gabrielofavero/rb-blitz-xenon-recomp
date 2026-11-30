@@ -17,6 +17,7 @@ decisions behind code that is running today, and the per-prompt tables are how a
 
 | Plan | Delivered |
 | --- | --- |
+| [macOS release plan](2026-11-09-macos-release-plan.md) | Native Apple Silicon build, direct build/run route, and audited development app and installer with base import and optional Ultimate setup. The plan preserves the measured evidence and release qualification limits. |
 | [UI pixel investigation](2026-10-29-ui-pixel-imperfections-investigation-plan.md) | Delivered 2026-11-29. The scaled resolve retains outer edge fill and preserves the interior samples through menu text and stars. Windows D3D12 and Vulkan passed at both reported resolutions and the scale-1 control. |
 | [`2026-10-26-in-game-song-management-plan.md`](2026-10-26-in-game-song-management-plan.md) | Landscape My Songs and RhythmVerse management, hidden-song visibility, exact package deletion, DLC dates and failed-load recovery. Windows build and 37 focused tests passed. Live landscape acceptance remains pending. |
 | [Extra song formats](2026-10-26-extra-song-formats-plan.md) | Delivered 2026-11-29. Automatic discovery and playback for compatible PC folders, SNG and YARGSONG archives, extracted PS3 DLC, and custom and licensed PS3 PKGs. The final Windows retest passed. |

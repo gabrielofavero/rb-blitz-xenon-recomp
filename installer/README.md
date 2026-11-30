@@ -231,9 +231,9 @@ ctest --test-dir out/build/portable-import -R '^portable_import$' --output-on-fa
 ```
 
 It accepts a caller-supplied native source picker, progress callback and
-cancellation callback. The native player window and first-launch wiring are
-part of the Linux/macOS prompts in the
-[platform expansion plan](../docs/plans/in-progress/2026-11-09-linux-macos-release-plan.md).
+cancellation callback. The native importer routes are documented in the
+[Linux release plan](../docs/plans/in-progress/2026-11-09-linux-release-plan.md) and the
+[macOS release plan](../docs/plans/finished/2026-11-09-macos-release-plan.md).
 The native build and staging routes now have instructions in
 [`linux/README.md`](linux/README.md) and [`macos/README.md`](macos/README.md).
 Their release gates still require testing on the target machines.

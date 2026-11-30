@@ -25,9 +25,12 @@ import uuid
 PRESENTMON_SHA256 = "364e5d98d4d134bd54dd25c22ed2ca2f4883f8bc3ed6502bee0c151e3436d30c"
 PRESENTMON_SOURCE = "https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1"
 LOG_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+")
-GPU_TIMING_RECORD = re.compile(r"\b(gpu_timing(?:_frame|_dropped|_config|_unavailable|_pm4)?):\s+")
+GPU_TIMING_RECORD = re.compile(r"\b(gpu_timing(?:_frame|_dropped|_config|_unavailable|_pm4|_attachment)?):\s+")
 GPU_TIMING_MARKERS = ("gpu_timing_frame", "gpu_timing_config", "gpu_timing_unavailable", "gpu_timing_pm4")
 GPU_TIMING_SCOPES = ("submission", "resolve", "attachment", "present")
+ATTACHMENT_OWNER_FIELDS = ("base_tiles", "pitch_tiles", "format", "guest_samples", "depth")
+ATTACHMENT_WORK_FIELDS = ("transfer_bytes", "clear_bytes", "depth_snapshot_bytes", "prefix_copy_bytes",
+                          "transfer_draws", "stencil_draws", "pass_starts", "pass_pixels")
 GPU_TIMING_PM4_COUNTERS = ("packets", "dwords", "draw_packets", "issued_draws", "copy_draws",
                            "indirect_packets", "wait_packets", "indices_bytes")
 THREAD_CPU_INTERVAL_SECONDS = 1
@@ -903,6 +906,55 @@ def gpu_timing_marker_us(prefix, fields, anchor):
     return wall_us, "log_wall", None
 
 
+def gpu_attachment_owner(fields):
+    count = gpu_timing_uint(fields, "owners")
+    slot = gpu_timing_uint(fields, "slot")
+    owner = tuple(gpu_timing_uint(fields, name) for name in ATTACHMENT_OWNER_FIELDS)
+    _, pitch, _, samples, depth = owner
+    if not 1 <= count <= 5 or slot >= 5 or not pitch or samples not in (1, 2, 4) or depth > 1:
+        raise ValueError("invalid GPU attachment owner")
+    work = Counter({name: gpu_timing_uint(fields, name) for name in ATTACHMENT_WORK_FIELDS})
+    return count, slot, owner, work
+
+
+def summarize_gpu_attachment_work(timings, batches, invalid_batches):
+    owners = defaultdict(Counter)
+    owner_times = defaultdict(list)
+    multi_owner_times = []
+    attributed_spans = 0
+    rejected = set(invalid_batches)
+    for span, (count, slots) in batches.items():
+        if span in rejected or len(slots) != count or span not in timings or timings[span][1] != count:
+            rejected.add(span)
+            continue
+        if not count:
+            continue
+        attributed_spans += 1
+        duration_ms = timings[span][0] / 1e6
+        if count == 1:
+            owner_times[next(iter(slots.values()))[0]].append(duration_ms)
+        else:
+            multi_owner_times.append(duration_ms)
+        for owner, work in slots.values():
+            owners[owner].update(work)
+            owners[owner]["batches"] += 1
+
+    return dict(
+        status="partial" if rejected else "observed" if attributed_spans else "unavailable",
+        attributed_spans=attributed_spans,
+        unattributed_indexed_spans=len(timings) - attributed_spans,
+        rejected_batches=len(rejected),
+        multi_owner_span_ms=summarize_values(multi_owner_times),
+        by_owner=[dict(**dict(zip(ATTACHMENT_OWNER_FIELDS, owner)), **work,
+                       single_owner_span_ms=summarize_values(owner_times[owner]))
+                  for owner, work in sorted(owners.items())],
+        measurement_scope=("Logical destination bytes at guest format and draw scale. Transfer coverage "
+                           "excludes stencil-only redraws. Pass starts and render-area pixels are Vulkan "
+                           "transfer/clear passes. Timestamps are inclusive per batch. A shared span "
+                           "appears once in the multi-owner distribution.")
+    )
+
+
 def summarize_gpu_timing_backend(frames, spans, dropped, duplicates):
     frame_ns = []
     scope_ns = defaultdict(list)
@@ -1012,6 +1064,9 @@ def analyze_gpu_timing_window(log, window, guest=None):
     spans = defaultdict(lambda: defaultdict(dict))
     dropped = defaultdict(lambda: defaultdict(Counter))
     duplicate_submissions = defaultdict(set)
+    attachment_timings = defaultdict(dict)
+    attachment_batches = defaultdict(dict)
+    invalid_attachment_batches = defaultdict(set)
     for tag, _, fields in gpu_timing_records(log, markers=False):
         try:
             backend = fields["backend"]
@@ -1020,15 +1075,40 @@ def analyze_gpu_timing_window(log, window, guest=None):
             if receipt is None:
                 continue
             submission = gpu_timing_uint(fields, "submission")
+            if not receipt["first_submission"] <= submission <= receipt["last_submission"]:
+                raise ValueError("GPU submission is outside the frame")
+            if tag == "gpu_timing_attachment":
+                span = (frame, submission, gpu_timing_uint(fields, "span"))
+                try:
+                    count, slot, owner, work = gpu_attachment_owner(fields)
+                    batch_count, slots = attachment_batches[backend].setdefault(span, (count, {}))
+                    if count != batch_count or slot in slots:
+                        raise ValueError("inconsistent GPU attachment batch")
+                    slots[slot] = (owner, work)
+                except (KeyError, ValueError):
+                    invalid_attachment_batches[backend].add(span)
+                    raise
+                continue
             scope = fields["scope"]
-            if scope not in GPU_TIMING_SCOPES or not receipt["first_submission"] <= submission <= receipt["last_submission"]:
-                raise ValueError("GPU scope or submission is outside the frame")
+            if scope not in GPU_TIMING_SCOPES:
+                raise ValueError("unknown GPU scope")
             if tag == "gpu_timing_dropped":
                 dropped[backend][frame][scope] += gpu_timing_uint(fields, "count")
                 continue
             gpu_timing_uint(fields, "begin_tick")
             gpu_timing_uint(fields, "end_tick")
             duration = gpu_timing_uint(fields, "duration_ns")
+            if scope == "attachment" and "span" in fields:
+                span = (frame, submission, gpu_timing_uint(fields, "span"))
+                if span in attachment_timings[backend]:
+                    invalid_attachment_batches[backend].add(span)
+                    raise ValueError("duplicate GPU attachment span")
+                count = gpu_timing_uint(fields, "owners")
+                if count > 5:
+                    invalid_attachment_batches[backend].add(span)
+                    raise ValueError("invalid GPU attachment batch size")
+                attachment_timings[backend][span] = (duration, count)
+                attachment_batches[backend].setdefault(span, (count, {}))
             frame_spans = spans[backend][frame]
             if scope == "submission":
                 submission_ns = frame_spans.setdefault(scope, {})
@@ -1051,6 +1131,8 @@ def analyze_gpu_timing_window(log, window, guest=None):
         skew_us = maximum_clock_skew_us.get(backend)
         report["max_frame_marker_clock_skew_ms"] = skew_us / 1000 if skew_us is not None else None
         report["pm4_linked_frames"] = sum(receipt.get("swap") in pm4 for receipt in report["frame_receipts"])
+        report["attachment_work"] = summarize_gpu_attachment_work(
+            attachment_timings[backend], attachment_batches[backend], invalid_attachment_batches[backend])
     pm4_summary = None
     if pm4:
         pm4_summary = dict(swaps=len(pm4), missing_swap_markers=max(pm4) - min(pm4) + 1 - len(pm4),
@@ -1059,7 +1141,8 @@ def analyze_gpu_timing_window(log, window, guest=None):
                            swap_receipts=[row for _, row in sorted(pm4.items())])
     partial = malformed or any(skew > 50_000 for skew in maximum_clock_skew_us.values()) or any(
         report["incomplete_frames"] or report["missing_frame_markers"] or
-        not report["marker_window_bracketed"] or any(report["dropped_spans"].values())
+        not report["marker_window_bracketed"] or any(report["dropped_spans"].values()) or
+        report["attachment_work"]["rejected_batches"]
         for report in backends.values())
     return dict(status=("partial" if partial else "complete") if backends else "unavailable",
                 malformed_records=malformed, guest_attempt=guest.get("attempt") if guest else None,

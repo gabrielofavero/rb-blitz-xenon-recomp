@@ -1,3 +1,72 @@
+diff --git a/src/gpu/xenos/attachment_work.h b/src/gpu/xenos/attachment_work.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/attachment_work.h
+@@ -0,0 +1,64 @@
++#pragma once
++
++#include <array>
++#include <string_view>
++
++#include <rex/logging/log_category.h>
++#include <rex/types.h>
++#include <rex/xenos/state.h>
++
++namespace rex::gpu {
++
++// Logical destination coverage, expressed in guest-format bytes at draw scale.
++// Physical traffic depends on host formats, compression and render-pass behavior.
++struct AttachmentWork {
++  struct Owner {
++    u32 base_tiles;
++    u32 pitch_tiles;
++    u32 format;
++    u32 guest_samples;
++    bool is_depth;
++    u64 transfer_bytes = 0;
++    u64 clear_bytes = 0;
++    u64 depth_snapshot_bytes = 0;
++    u64 prefix_copy_bytes = 0;
++    u32 transfer_draws = 0;
++    u32 stencil_draws = 0;
++    u32 pass_starts = 0;
++    u64 pass_pixels = 0;
++  };
++
++  std::array<Owner, 1 + xenos::kMaxColorRenderTargets> owners{};
++
++  u32 OwnerCount() const {
++    u32 count = 0;
++    for (const auto& owner : owners) {
++      count += Recorded(owner);
++    }
++    return count;
++  }
++
++  void Log(std::string_view backend, u64 frame, u64 submission, u32 span, u32 count) const {
++    for (u32 slot = 0; slot < owners.size(); ++slot) {
++      const auto& owner = owners[slot];
++      if (!Recorded(owner)) continue;
++      REXGPU_INFO(
++          "gpu_timing_attachment: backend={} frame={} submission={} span={} owners={} slot={} "
++          "base_tiles={} pitch_tiles={} format={} guest_samples={} depth={} "
++          "transfer_bytes={} clear_bytes={} depth_snapshot_bytes={} prefix_copy_bytes={} "
++          "transfer_draws={} stencil_draws={} pass_starts={} pass_pixels={}",
++          backend, frame, submission, span, count, slot, owner.base_tiles, owner.pitch_tiles,
++          owner.format, owner.guest_samples, u32(owner.is_depth), owner.transfer_bytes,
++          owner.clear_bytes, owner.depth_snapshot_bytes, owner.prefix_copy_bytes,
++          owner.transfer_draws, owner.stencil_draws, owner.pass_starts, owner.pass_pixels);
++    }
++  }
++
++ private:
++  static bool Recorded(const Owner& owner) {
++    return owner.transfer_draws || owner.stencil_draws || owner.clear_bytes ||
++           owner.depth_snapshot_bytes || owner.prefix_copy_bytes || owner.pass_starts;
++  }
++};
++
++}  // namespace rex::gpu
 diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
 --- a/src/gpu/xenos/command_processor.cpp
 +++ b/src/gpu/xenos/command_processor.cpp
@@ -194,7 +263,7 @@ diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor
 diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
 --- a/src/gpu/xenos/d3d12/command_processor.cpp
 +++ b/src/gpu/xenos/d3d12/command_processor.cpp
-@@ -53,6 +53,44 @@
+@@ -53,6 +53,45 @@
  #include "../shaders/bytecode/d3d12_5_1/resolve_downscale_cs.h"
  }  // namespace shaders
  
@@ -210,6 +279,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
 +    GpuTimingKind kind;
 +    u32 begin_query;
 +    u32 end_query = UINT32_MAX;
++    std::optional<AttachmentWork> attachment_work;
 +  };
 +  struct Page {
 +    u64 submission = 0;
@@ -239,16 +309,17 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
  D3D12CommandProcessor::D3D12CommandProcessor(D3D12XenosGraphicsDriver* graphics_system,
                                               const TitleInfo& info, IPhysicalMemory& memory,
                                               IPhysicalWriteWatch& watch,
-@@ -65,6 +103,154 @@
+@@ -65,6 +104,164 @@
  
  const D3D12Settings& D3D12CommandProcessor::GetD3D12Settings() const {
    return static_cast<const D3D12XenosGraphicsDriver*>(graphics_system_)->GetD3D12Settings();
 +}
 +
 +D3D12CommandProcessor::GpuTimingScope::GpuTimingScope(D3D12CommandProcessor& processor,
-+                                                      GpuTimingKind kind)
++                                                      GpuTimingKind kind,
++                                                      const AttachmentWork* attachment_work)
 +    : processor_(processor), submission_(processor.submission_current_),
-+      span_(processor.BeginGpuTimingSpan(kind)) {}
++      span_(processor.BeginGpuTimingSpan(kind)), attachment_work_(attachment_work) {}
 +
 +D3D12CommandProcessor::GpuTimingScope::~GpuTimingScope() {
 +  Finish();
@@ -256,7 +327,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
 +
 +void D3D12CommandProcessor::GpuTimingScope::Finish() {
 +  if (span_ != UINT32_MAX && processor_.submission_current_ == submission_) {
-+    processor_.EndGpuTimingSpan(span_);
++    processor_.EndGpuTimingSpan(span_, attachment_work_);
 +  }
 +  span_ = UINT32_MAX;
 +}
@@ -327,19 +398,23 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
 +  const u32 query_index =
 +      static_cast<u32>(submission_current_ % GpuTiming::kPages) * GpuTiming::kQueriesPerPage +
 +      page->query_count++;
-+  page->spans[span_index] = {kind, query_index};
++  page->spans[span_index] = {kind, query_index, UINT32_MAX, std::nullopt};
 +  deferred_command_list_.D3DEndQuery(gpu_timing_->heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
 +                                    query_index);
 +  return span_index;
 +}
 +
-+void D3D12CommandProcessor::EndGpuTimingSpan(u32 span) {
++void D3D12CommandProcessor::EndGpuTimingSpan(u32 span,
++                                              const AttachmentWork* attachment_work) {
 +  auto& timing = *gpu_timing_;
 +  auto& page = *timing.active_page;
 +  const u32 query_index =
 +      static_cast<u32>(submission_current_ % GpuTiming::kPages) * GpuTiming::kQueriesPerPage +
 +      page.query_count++;
 +  page.spans[span].end_query = query_index;
++  if (attachment_work && attachment_work->OwnerCount()) {
++    page.spans[span].attachment_work = *attachment_work;
++  }
 +  deferred_command_list_.D3DEndQuery(timing.heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query_index);
 +}
 +
@@ -384,17 +459,22 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
 +      const u64 end = timing.mapping[span.end_query];
 +      const u64 nanoseconds =
 +          static_cast<u64>(static_cast<double>(end - start) * timing.nanoseconds_per_tick + 0.5);
++      const auto& work = span.attachment_work;
++      const u32 owners = work ? work->OwnerCount() : 0;
 +      REXGPU_INFO(
 +          "gpu_timing: backend=d3d12 frame={} submission={} scope={} begin_tick={} end_tick={} "
-+          "duration_ns={}",
-+          page.frame, page.submission, scope, start, end, nanoseconds);
++          "duration_ns={} span={} owners={}",
++          page.frame, page.submission, scope, start, end, nanoseconds, i, owners);
++      if (work) {
++        work->Log("d3d12", page.frame, page.submission, i, owners);
++      }
 +    }
 +    page.submission = 0;
 +  }
  }
  
  namespace {
-@@ -1604,6 +1790,7 @@
+@@ -1604,6 +1801,7 @@
    }
  
    occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
@@ -402,7 +482,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
  
    std::memset(&system_constants_, 0, sizeof(system_constants_));
  
-@@ -1613,6 +1800,11 @@
+@@ -1613,6 +1811,11 @@
  void D3D12CommandProcessor::ShutdownContext() {
    window_title_state_.store(0, std::memory_order_release);
    AwaitAllQueueOperationsCompletion();
@@ -414,7 +494,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
    InvalidateAllVertexBufferResidency();
    ShutdownOcclusionQueryResources();
  
-@@ -1886,7 +2078,7 @@
+@@ -1886,7 +2089,7 @@
    gamma_ramp_pwl_up_to_date_ = false;
  }
  
@@ -423,7 +503,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
                                        u32 frontbuffer_height) {
    CheckPresentResize(frontbuffer_width, frontbuffer_height);
    visible_region_ = draw_state::ReadVisibleRegion(GetXenosSettings());
-@@ -1908,6 +2100,7 @@
+@@ -1908,6 +2111,7 @@
      REXGPU_ERROR("IssueSwap: BeginSubmission failed");
      return;
    }
@@ -431,7 +511,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
  
    D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
    xenos::TextureFormat frontbuffer_format;
-@@ -2006,10 +2199,16 @@
+@@ -2006,10 +2210,16 @@
      }
    }
  
@@ -449,7 +529,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
          const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
          ID3D12Device* device = provider.GetDevice();
  
-@@ -2250,11 +2449,13 @@
+@@ -2250,11 +2460,13 @@
  
          // Submit all commands before returning the image, as the presenter submits its own after.
          SubmitBarriers();
@@ -463,7 +543,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
    EndSubmission(true);
    trace_swap.Success();
  }
-@@ -3154,6 +3355,9 @@
+@@ -3154,6 +3366,9 @@
    if (submission_completed_ <= submission_completed_before) {
      return;
    }
@@ -473,7 +553,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
  
    while (command_allocator_submitted_first_) {
      if (command_allocator_submitted_first_->last_usage_submission > submission_completed_) {
-@@ -3296,6 +3500,9 @@
+@@ -3296,6 +3511,9 @@
      submission_open_ = true;
  
      deferred_command_list_.Reset();
@@ -483,7 +563,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
  
      ff_viewport_update_needed_ = true;
      ff_scissor_update_needed_ = true;
-@@ -3324,6 +3531,9 @@
+@@ -3324,6 +3542,9 @@
  
    if (is_opening_frame) {
      frame_open_ = true;
@@ -493,7 +573,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
  
      std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
      std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-@@ -3402,6 +3612,9 @@
+@@ -3402,6 +3623,9 @@
  
      // Resources with queued barriers may be destroyed between frames, so submit barriers now.
      SubmitBarriers();
@@ -503,7 +583,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/com
  
      ID3D12CommandQueue* direct_queue = provider.GetDirectQueue();
  
-@@ -3452,6 +3665,16 @@
+@@ -3452,6 +3676,16 @@
    }
  
    if (is_closing_frame) {
@@ -532,7 +612,7 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/comma
    draw_state::VisibleRegion visible_region_;
  
   public:
-@@ -356,6 +358,30 @@
+@@ -356,6 +358,32 @@
    }
    void LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason);
  
@@ -540,7 +620,8 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/comma
 +  struct GpuTiming;
 +  class GpuTimingScope {
 +   public:
-+    GpuTimingScope(D3D12CommandProcessor& processor, GpuTimingKind kind);
++    GpuTimingScope(D3D12CommandProcessor& processor, GpuTimingKind kind,
++                   const AttachmentWork* attachment_work = nullptr);
 +    ~GpuTimingScope();
 +
 +    GpuTimingScope(const GpuTimingScope&) = delete;
@@ -551,13 +632,14 @@ diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/comma
 +    D3D12CommandProcessor& processor_;
 +    const u64 submission_;
 +    u32 span_;
++    const AttachmentWork* attachment_work_;
 +  };
 +  void InitializeGpuTiming();
 +  void BeginGpuTimingSubmission();
 +  void EndGpuTimingSubmission();
 +  void CollectGpuTimings();
 +  u32 BeginGpuTimingSpan(GpuTimingKind kind);
-+  void EndGpuTimingSpan(u32 span);
++  void EndGpuTimingSpan(u32 span, const AttachmentWork* attachment_work = nullptr);
 +  std::unique_ptr<GpuTiming> gpu_timing_;
 +
    void UpdateDebugMarkersEnabled();
@@ -583,29 +665,98 @@ diff --git a/src/gpu/xenos/d3d12/render_target_cache.cpp b/src/gpu/xenos/d3d12/r
    DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
  
    bool copied = false;
-@@ -1710,6 +1713,8 @@
- 
- void D3D12RenderTargetCache::CopyRenderTargetPrefix(RenderTarget& source,
-                                                     RenderTarget& destination) {
-+  D3D12CommandProcessor::GpuTimingScope timing(command_processor_,
-+                                               D3D12CommandProcessor::GpuTimingKind::kAttachment);
-   const RenderTargetKey key = source.GetKey();
-   REX_ASSERT(key == destination.GetKey());
+@@ -1715,6 +1718,15 @@
    REX_ASSERT(!key.is_depth && key.msaa_samples == xenos::MSAASamples::k1X);
-@@ -3504,6 +3509,13 @@
+   REX_ASSERT(key.GetColorFormat() == xenos::ColorRenderTargetFormat::k_8_8_8_8);
+   REX_ASSERT(source.GetPhysicalHeight() < destination.GetPhysicalHeight());
++
++  AttachmentWork work;
++  if (command_processor_.gpu_timing_) {
++    auto& owner = work.owners[0];
++    SetAttachmentOwner(owner, key);
++    owner.prefix_copy_bytes = GetAttachmentLogicalBytes(key, key.GetWidth(), source.GetPhysicalHeight());
++  }
++  D3D12CommandProcessor::GpuTimingScope timing(
++      command_processor_, D3D12CommandProcessor::GpuTimingKind::kAttachment, &work);
+ 
+   auto& source_target = static_cast<D3D12RenderTarget&>(source);
+   auto& destination_target = static_cast<D3D12RenderTarget&>(destination);
+@@ -3504,6 +3516,15 @@
    DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
  
    bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
++  std::optional<AttachmentWork> work;
 +  std::optional<D3D12CommandProcessor::GpuTimingScope> timing;
 +  if (command_processor_.gpu_timing_ &&
 +      (resolve_clear_needed ||
 +       std::any_of(render_target_transfers, render_target_transfers + render_target_count,
 +                   [](const auto& transfers) { return !transfers.empty(); }))) {
-+    timing.emplace(command_processor_, D3D12CommandProcessor::GpuTimingKind::kAttachment);
++    work.emplace();
++    timing.emplace(command_processor_, D3D12CommandProcessor::GpuTimingKind::kAttachment, &*work);
 +  }
    D3D12_RECT clear_rect;
    if (resolve_clear_needed) {
      // The rectangle is clamped by the common render target cache setup.
+@@ -3598,6 +3619,12 @@
+             offsetof(HostDepthStoreConstants, rectangle) / sizeof(u32));
+         command_processor_.SubmitBarriers();
+         command_list.D3DDispatch(group_count_x, group_count_y, 1);
++        if (work) {
++          auto& owner = work->owners[i];
++          SetAttachmentOwner(owner, dest_rt_key);
++          owner.depth_snapshot_bytes += GetAttachmentLogicalBytes(
++              dest_rt_key, transfer_rectangles[j].width_pixels, transfer_rectangles[j].height_pixels);
++        }
+         MarkEDRAMBufferModified();
+       }
+     }
+@@ -3772,6 +3799,8 @@
+ 
+     auto& dest_d3d12_rt = *static_cast<D3D12RenderTarget*>(dest_rt);
+     RenderTargetKey dest_rt_key = dest_d3d12_rt.GetKey();
++    auto* owner = work ? &work->owners[i] : nullptr;
++    if (owner) SetAttachmentOwner(*owner, dest_rt_key);
+ 
+     // Late barrier for cross copying that prevented merging barriers.
+     D3D12_RESOURCE_STATES dest_state = dest_rt_key.is_depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE
+@@ -3988,6 +4017,7 @@
+         if (!transfer_rectangle_write_ptr) {
+           continue;
+         }
++        u64 transfer_bytes = 0;
+         for (auto it_merged = it_merged_first; it_merged <= it_merged_last; ++it_merged) {
+           Transfer::Rectangle transfer_invocation_rectangles[Transfer::kMaxRectanglesWithCutout];
+           u32 transfer_invocation_rectangle_count = it_merged->transfer.GetRectangles(
+@@ -3996,6 +4026,10 @@
+           REX_ASSERT(transfer_invocation_rectangle_count != 0);
+           for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
+             const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];
++            if (owner && !is_stencil_bit) {
++              transfer_bytes += GetAttachmentLogicalBytes(dest_rt_key, transfer_rectangle.width_pixels,
++                                                          transfer_rectangle.height_pixels);
++            }
+             f32 transfer_rectangle_x0 =
+                 -1.0f + static_cast<f32>(transfer_rectangle.x_pixels) * pixels_to_ndc_x;
+             f32 transfer_rectangle_y0 =
+@@ -4185,11 +4219,17 @@
+           }
+           command_processor_.SetExternalPipeline(transfer_pipelines[j]);
+           command_list.D3DDrawInstanced(transfer_vertex_count, 1, 0, 0);
+-        }
++          if (owner) ++(is_stencil_bit ? owner->stencil_draws : owner->transfer_draws);
++        }
++        if (owner) owner->transfer_bytes += transfer_bytes;
+       }
+     }
+ 
+     if (resolve_clear_needed) {
++      if (owner) {
++        owner->clear_bytes += GetAttachmentLogicalBytes(
++            dest_rt_key, resolve_clear_rectangle->width_pixels, resolve_clear_rectangle->height_pixels);
++      }
+       u64 clear_value = render_target_resolve_clear_values[i];
+       if (dest_rt_key.is_depth) {
+         u32 depth_guest_clear_value = (static_cast<u32>(clear_value) >> 8) & 0xFFFFFF;
 diff --git a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
 --- a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
 +++ b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
@@ -625,6 +776,37 @@ diff --git a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc b/src/gpu/xenos/
  REX_VK_FUNCTION(vkGetImageMemoryRequirements)
  REX_VK_FUNCTION(vkInvalidateMappedMemoryRanges)
  REX_VK_FUNCTION(vkMapMemory)
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
+--- a/src/gpu/xenos/pipeline/render_target/cache.h
++++ b/src/gpu/xenos/pipeline/render_target/cache.h
+@@ -27,6 +27,7 @@
+ #include "gpu/xenos/pipeline/shader/shader.h"
+ #include <rex/utility.h>
+ #include <rex/xenos/register.h>
++#include "gpu/xenos/attachment_work.h"
+ #include "gpu/xenos/draw_state.h"
+ #include "gpu/xenos/draw_extent_estimator.h"
+ #include <rex/xenos/format.h>
+@@ -226,6 +227,19 @@
+                          static_cast<u32>(1) << static_cast<u32>(msaa_samples), GetFormatName());
+     }
+   };
++
++  static void SetAttachmentOwner(AttachmentWork::Owner& owner, RenderTargetKey key) {
++    owner.base_tiles = key.base_tiles;
++    owner.pitch_tiles = key.GetPitchTiles();
++    owner.format = key.resource_format;
++    owner.guest_samples = u32(1) << u32(key.msaa_samples);
++    owner.is_depth = key.is_depth;
++  }
++
++  u64 GetAttachmentLogicalBytes(RenderTargetKey key, u32 width, u32 height) const {
++    return u64(width) * height * GetDrawResolutionScaleX() * GetDrawResolutionScaleY() *
++           (u32(4) << (u32(key.msaa_samples) + u32(key.Is64bpp())));
++  }
+ 
+   class RenderTarget : public rex::NonCopyable {
+    public:
 diff --git a/src/gpu/xenos/pm4_capture.h b/src/gpu/xenos/pm4_capture.h
 new file mode 100644
 --- /dev/null
@@ -779,7 +961,7 @@ new file mode 100644
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -14,6 +14,7 @@
+@@ -14,10 +14,12 @@
  #include <array>
  #include <bit>
  #include <charconv>
@@ -787,7 +969,12 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  #include <cstdint>
  #include <cstring>
  #include <iterator>
-@@ -574,6 +575,205 @@
+ #include <mutex>
++#include <optional>
+ #include <span>
+ #include <string>
+ #include <string_view>
+@@ -574,6 +576,215 @@
      {VK_DESCRIPTOR_TYPE_SAMPLER, kLinkedTypeDescriptorPoolSetCount},
  };
  
@@ -802,6 +989,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 +  struct Span {
 +    GpuTimingScope scope;
 +    bool closed;
++    std::optional<AttachmentWork> attachment_work;
 +  };
 +
 +  struct Batch {
@@ -856,13 +1044,16 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 +      return UINT32_MAX;
 +    }
 +    const u32 span = recording->span_count++;
-+    recording->spans[span] = {scope, false};
++    recording->spans[span] = {scope, false, std::nullopt};
 +    commands.CmdVkWriteTimestamp(pool, FirstQuery(*recording) + 2 * span);
 +    return span;
 +  }
 +
-+  void EndSpan(u32 span, DeferredCommandBuffer& commands) {
++  void EndSpan(u32 span, DeferredCommandBuffer& commands, const AttachmentWork* attachment_work) {
 +    recording->spans[span].closed = true;
++    if (attachment_work && attachment_work->OwnerCount()) {
++      recording->spans[span].attachment_work = *attachment_work;
++    }
 +    commands.CmdVkWriteTimestamp(pool, FirstQuery(*recording) + 2 * span + 1);
 +  }
 +
@@ -921,10 +1112,15 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 +          ++missing[scope];
 +          continue;
 +        }
++        const auto& work = batch.spans[span].attachment_work;
++        const u32 owners = work ? work->OwnerCount() : 0;
 +        REXGPU_INFO("gpu_timing: backend=vulkan frame={} submission={} scope={} begin_tick={} "
-+                    "end_tick={} duration_ns={}",
++                    "end_tick={} duration_ns={} span={} owners={}",
 +                    batch.frame, batch.submission, kScopeNames[scope], begin_tick, end_tick,
-+                    static_cast<u64>(elapsed_ns));
++                    static_cast<u64>(elapsed_ns), span, owners);
++        if (work) {
++          work->Log("vulkan", batch.frame, batch.submission, span, owners);
++        }
 +      }
 +      for (size_t scope = 0; scope < kScopeCount; ++scope) {
 +        ReportDrop(batch.frame, batch.submission, scope, missing[scope]);
@@ -984,16 +1180,17 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 +                                         : UINT32_MAX;
 +}
 +
-+void VulkanCommandProcessor::EndGpuTimingScope(u64 submission, u32 query) {
++void VulkanCommandProcessor::EndGpuTimingScope(u64 submission, u32 query,
++                                               const AttachmentWork* attachment_work) {
 +  if (submission == GetCurrentSubmission() && submission_open_) {
-+    gpu_timing_->EndSpan(query, deferred_command_buffer_);
++    gpu_timing_->EndSpan(query, deferred_command_buffer_, attachment_work);
 +  }
 +}
 +
  struct VulkanCommandProcessor::ShaderDrawTrace {
    using Phase = rex::diagnostics::compile_trace::Phase;
    static_assert(static_cast<u32>(Phase::kCount) <= 32);
-@@ -1998,11 +2198,13 @@
+@@ -1998,11 +2209,13 @@
    std::memset(&system_constants_, 0, sizeof(system_constants_));
  
    shader_draw_trace_ = ShaderDrawTrace::Create();
@@ -1007,7 +1204,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    if (GetVulkanSettings().bounded_transfer_render_area.Get()) {
      REXGPU_INFO("Vulkan bounded transfer render areas: {} passes, {} attachment pixels excluded",
                  bounded_transfer_passes_, bounded_transfer_pixels_excluded_);
-@@ -2423,6 +2625,11 @@
+@@ -2423,6 +2636,11 @@
      REXGPU_ERROR("XELOG_GPU PRESENT: BeginSubmission FAILED");
      return;
    }
@@ -1019,7 +1216,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
    bool skip_present_due_async_placeholder =
        GetXenosSettings().async_shader_compilation.Get() &&
-@@ -2446,9 +2653,13 @@
+@@ -2446,9 +2664,13 @@
    u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
    xenos::TextureFormat frontbuffer_format;
    bool swap_source_needs_rb_swap = false;
@@ -1036,7 +1233,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    if (swap_texture_view == VK_NULL_HANDLE) {
      REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
      return;
-@@ -2576,6 +2787,7 @@
+@@ -2576,6 +2798,7 @@
          if (!BeginSubmission(true)) {
            return false;
          }
@@ -1044,7 +1241,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
          auto& vulkan_context =
              static_cast<gpu::vulkan::VulkanPresenter::VulkanGuestOutputRefreshContext&>(context);
-@@ -3048,6 +3260,7 @@
+@@ -3048,6 +3271,7 @@
          }
  
          // Everything submits before the image returns to the presenter, release barrier included.
@@ -1052,7 +1249,39 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
          EndSubmission(true);
          return true;
        });
-@@ -5017,6 +5230,9 @@
+@@ -3280,7 +3504,7 @@
+   in_render_pass_ = true;
+ }
+ 
+-void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
++bool VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+     VkImageView transfer_dest_view, bool transfer_dest_is_depth, const VkRect2D& render_area) {
+   SubmitBarriers(false);
+@@ -3292,12 +3516,12 @@
+     if (in_render_pass_ && current_framebuffer_ == framebuffer &&
+         current_render_pass_ == VK_NULL_HANDLE &&
+         RenderAreaContains(current_render_area_, render_area)) {
+-      return;
++      return false;
+     }
+   } else {
+     if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer &&
+         RenderAreaContains(current_render_area_, render_area)) {
+-      return;
++      return false;
+     }
+   }
+ 
+@@ -3376,6 +3600,7 @@
+                                                   VK_SUBPASS_CONTENTS_INLINE);
+   }
+   in_render_pass_ = true;
++  return true;
+ }
+ 
+ void VulkanCommandProcessor::EndRenderPass() {
+@@ -5017,6 +5242,9 @@
    submissions_in_flight_fences_.erase(submissions_in_flight_fences_.cbegin(),
                                        submissions_in_flight_fences_awaited_end);
    submission_completed_ += fences_awaited;
@@ -1062,7 +1291,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
    while (!submissions_in_flight_semaphores_.empty()) {
      const auto& semaphore_submission = submissions_in_flight_semaphores_.front();
-@@ -5135,11 +5351,15 @@
+@@ -5135,11 +5363,15 @@
      }
    }
  
@@ -1079,7 +1308,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      texture_descriptor_cache_.Clear();
  
      dynamic_viewport_update_needed_ = true;
-@@ -5168,6 +5388,10 @@
+@@ -5168,6 +5400,10 @@
  
    if (is_opening_frame) {
      frame_open_ = true;
@@ -1090,7 +1319,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      texture_descriptor_cache_.Clear();
      frame_used_async_placeholder_pipeline_ = false;
  
-@@ -5383,11 +5607,17 @@
+@@ -5383,11 +5619,17 @@
      if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
        REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
      }
@@ -1108,7 +1337,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      }
      if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
        REXGPU_FAIL(false, "Failed to end a Vulkan command buffer");
-@@ -5442,6 +5672,9 @@
+@@ -5442,6 +5684,9 @@
        return false;
      }
      u64 submission_current = GetCurrentSubmission();
@@ -1118,7 +1347,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      if (shader_draw_trace_) shader_draw_trace_->Publish(submission_current);
      current_submission_wait_stage_masks_.clear();
      for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
-@@ -5457,6 +5690,15 @@
+@@ -5457,6 +5702,15 @@
    }
  
    if (is_closing_frame) {
@@ -1137,7 +1366,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
 --- a/src/gpu/xenos/vulkan/command_processor.h
 +++ b/src/gpu/xenos/vulkan/command_processor.h
-@@ -176,6 +176,35 @@
+@@ -176,6 +176,38 @@
                          VkPipelineStageFlags wait_stage_mask);
  
    u64 GetCurrentFrame() const { return frame_current_; }
@@ -1148,8 +1377,10 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/com
 +
 +  class ScopedGpuTiming {
 +   public:
-+    ScopedGpuTiming(VulkanCommandProcessor& processor, GpuTimingScope scope, bool enabled = true)
-+        : processor_(processor), submission_(processor.GetCurrentSubmission()) {
++    ScopedGpuTiming(VulkanCommandProcessor& processor, GpuTimingScope scope, bool enabled = true,
++                    const AttachmentWork* attachment_work = nullptr)
++        : processor_(processor), submission_(processor.GetCurrentSubmission()),
++          attachment_work_(attachment_work) {
 +      if (enabled && processor.IsGpuTimingEnabled()) {
 +        query_ = processor.BeginGpuTimingScope(scope);
 +      }
@@ -1160,7 +1391,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/com
 +
 +    void End() {
 +      if (query_ != UINT32_MAX) {
-+        processor_.EndGpuTimingScope(submission_, query_);
++        processor_.EndGpuTimingScope(submission_, query_, attachment_work_);
 +        query_ = UINT32_MAX;
 +      }
 +    }
@@ -1169,22 +1400,32 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/com
 +    VulkanCommandProcessor& processor_;
 +    u64 submission_;
 +    u32 query_ = UINT32_MAX;
++    const AttachmentWork* attachment_work_;
 +  };
    u64 GetCompletedFrame() const { return frame_completed_; }
  
    /**
-@@ -436,6 +465,10 @@
+@@ -222,7 +254,7 @@
+    */
+   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer);
+-  void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
++  bool SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+       VkImageView transfer_dest_view, bool transfer_dest_is_depth, const VkRect2D& render_area);
+   /**
+@@ -436,6 +468,10 @@
     * @param await_submission Submission to await, 0 only checks status.
     */
    void CheckSubmissionFenceAndDeviceLoss(u64 await_submission);
 +  void InitializeGpuTiming();
 +  void ShutdownGpuTiming();
 +  u32 BeginGpuTimingScope(GpuTimingScope scope);
-+  void EndGpuTimingScope(u64 submission, u32 query);
++  void EndGpuTimingScope(u64 submission, u32 query, const AttachmentWork* attachment_work);
    /**
     * Opens a submission. An open non frame submission is promoted to a frame when is_guest_command
     * is true. Unlike Direct3D 12, submission boundaries imply no memory barriers aside from an
-@@ -567,6 +600,8 @@
+@@ -567,6 +603,8 @@
    std::vector<CommandBuffer> command_buffers_writable_;
    std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
    DeferredCommandBuffer deferred_command_buffer_;
@@ -1249,7 +1490,15 @@ diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.h b/src/gpu/xenos/vulk
 diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
 --- a/src/gpu/xenos/vulkan/render_target_cache.cpp
 +++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
-@@ -1149,6 +1149,8 @@
+@@ -19,6 +19,7 @@
+ #include <format>
+ #include <iterator>
+ #include <memory>
++#include <optional>
+ #include <tuple>
+ #include <utility>
+ #include <vector>
+@@ -1149,6 +1150,8 @@
    if (!resolve_info.coordinate_info.width_div_8 || !resolve_info.height_div_8) {
      return true;
    }
@@ -1258,16 +1507,24 @@ diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan
  
    const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
-@@ -2101,6 +2103,8 @@
+@@ -2101,6 +2104,16 @@
    if (src.GetCurrentLayout() == VK_IMAGE_LAYOUT_UNDEFINED) {
      return;
    }
++  const RenderTargetKey key = src.GetKey();
++  AttachmentWork work;
++  if (command_processor_.IsGpuTimingEnabled()) {
++    auto& owner = work.owners[0];
++    SetAttachmentOwner(owner, key);
++    owner.prefix_copy_bytes = GetAttachmentLogicalBytes(key, key.GetWidth(), source.GetPhysicalHeight());
++  }
 +  VulkanCommandProcessor::ScopedGpuTiming timing(
-+      command_processor_, VulkanCommandProcessor::GpuTimingScope::kAttachment);
++      command_processor_, VulkanCommandProcessor::GpuTimingScope::kAttachment, true, &work);
++
    constexpr auto stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
    constexpr auto src_access = VK_ACCESS_TRANSFER_READ_BIT;
    constexpr auto dst_access = VK_ACCESS_TRANSFER_WRITE_BIT;
-@@ -4409,6 +4413,12 @@
+@@ -4409,6 +4422,15 @@
    const bool bound_transfer_render_area =
        command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get();
    bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
@@ -1275,11 +1532,106 @@ diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan
 +      (resolve_clear_needed || std::any_of(render_target_transfers,
 +                                           render_target_transfers + render_target_count,
 +                                           [](const auto& transfers) { return !transfers.empty(); }));
++  std::optional<AttachmentWork> work;
++  if (has_timed_work) work.emplace();
 +  VulkanCommandProcessor::ScopedGpuTiming timing(
-+      command_processor_, VulkanCommandProcessor::GpuTimingScope::kAttachment, has_timed_work);
++      command_processor_, VulkanCommandProcessor::GpuTimingScope::kAttachment, has_timed_work,
++      work ? &*work : nullptr);
    VkClearRect resolve_clear_rect;
    if (resolve_clear_needed) {
      resolve_clear_rect.rect = scale_rectangle(*resolve_clear_rectangle);
+@@ -4483,6 +4505,12 @@
+             sizeof(host_depth_store_rectangle_constant), &host_depth_store_rectangle_constant);
+         command_processor_.SubmitBarriers(true);
+         command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
++        if (work) {
++          auto& owner = work->owners[i];
++          SetAttachmentOwner(owner, dest_rt_key);
++          owner.depth_snapshot_bytes += GetAttachmentLogicalBytes(
++              dest_rt_key, transfer_rectangles[j].width_pixels, transfer_rectangles[j].height_pixels);
++        }
+         MarkEDRAMBufferModified();
+       }
+     }
+@@ -4600,6 +4628,8 @@
+ 
+     auto& dest_vulkan_rt = *static_cast<VulkanRenderTarget*>(dest_rt);
+     RenderTargetKey dest_rt_key = dest_vulkan_rt.GetKey();
++    auto* owner = work ? &work->owners[i] : nullptr;
++    if (owner) SetAttachmentOwner(*owner, dest_rt_key);
+ 
+     // Barriers for cross copies that could not be merged earlier.
+     {
+@@ -4664,6 +4694,16 @@
+       }
+       render_area = bounds.Get(transfer_framebuffer->render_area_granularity);
+     }
++
++    const auto enter_transfer_pass = [&] {
++      const bool started = command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
++          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
++          render_area);
++      if (owner && started) {
++        ++owner->pass_starts;
++        owner->pass_pixels += u64(render_area.extent.width) * render_area.extent.height;
++      }
++    };
+ 
+     if (!current_transfers.empty()) {
+       bool need_stencil_bit_draws =
+@@ -4780,9 +4820,7 @@
+         }
+       }
+ 
+-      command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
+-          render_area);
++      enter_transfer_pass();
+ 
+       if (stencil_clear_rectangle_count) {
+         VkClearAttachment* stencil_clear_attachment;
+@@ -4877,6 +4915,7 @@
+         if (!transfer_rectangle_write_ptr) {
+           continue;
+         }
++        u64 transfer_bytes = 0;
+         for (auto it_merged = it_merged_first; it_merged <= it_merged_last; ++it_merged) {
+           Transfer::Rectangle transfer_invocation_rectangles[Transfer::kMaxRectanglesWithCutout];
+           u32 transfer_invocation_rectangle_count = it_merged->transfer.GetRectangles(
+@@ -4885,6 +4924,10 @@
+           REX_ASSERT(transfer_invocation_rectangle_count != 0);
+           for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
+             const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];
++            if (owner && !transfer_is_stencil_bit) {
++              transfer_bytes += GetAttachmentLogicalBytes(dest_rt_key, transfer_rectangle.width_pixels,
++                                                          transfer_rectangle.height_pixels);
++            }
+             f32 transfer_rectangle_x0 =
+                 -1.0f + static_cast<f32>(transfer_rectangle.x_pixels) * pixels_to_ndc_x;
+             f32 transfer_rectangle_y0 =
+@@ -5057,15 +5100,19 @@
+                                                       transfer_stencil_bit);
+             }
+             command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0);
++            if (owner) ++(transfer_is_stencil_bit ? owner->stencil_draws : owner->transfer_draws);
+           }
+         }
++        if (owner) owner->transfer_bytes += transfer_bytes;
+       }
+     }
+ 
+     if (resolve_clear_needed) {
+-      command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
+-          render_area);
++      enter_transfer_pass();
++      if (owner) {
++        owner->clear_bytes += GetAttachmentLogicalBytes(
++            dest_rt_key, resolve_clear_rectangle->width_pixels, resolve_clear_rectangle->height_pixels);
++      }
+       VkClearAttachment resolve_clear_attachment;
+       resolve_clear_attachment.colorAttachment = 0;
+       resolve_clear_attachment.clearValue = {};
 diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
 --- a/src/gpu/xenos/xenos_settings.h
 +++ b/src/gpu/xenos/xenos_settings.h

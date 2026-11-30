@@ -51,6 +51,11 @@ Add `--gpu-timing --thread-cpu` to a matched run to record native GPU query
 times and Windows thread CPU samples. The GPU report includes complete guest
 submission groups, inclusive resolve/attachment/present preparation spans,
 query drops and PM4 work counts. The attachment scopes cover explicit work.
+The attachment-work report joins destination EDRAM owners to fenced batches
+and totals logical transfer, resolve clear, depth snapshot and prefix-copy
+bytes. Vulkan includes actual transfer render-pass starts and their render
+area. Multi-owner timestamps are kept at batch level. Logical byte coverage
+excludes compression, physical sample expansion and implicit load/store traffic.
 The present scope ends at guest output preparation. PresentMon remains the
 independent source for displayed observations. Use timing-off controls at the
 same cap to check capture overhead before comparing render options.
@@ -60,6 +65,8 @@ Use `--pm4-capture 2 --pm4-phase active_song --pm4-skip-swaps 60` to write
 decoder input, including visited indirect packets, and the registers at the
 preceding swap. It does not serialize GPU resources or external guest memory.
 Inspect an existing capture with `python scripts/diagnostics/pm4_capture.py`.
+The draw inventory lists the most frequent topology and index shapes, their
+first packet locations, and how many packets pass the captured bin predicate.
 Use `--through-results` to keep the trace running through pause, resume and
 Results after the timed window.
 

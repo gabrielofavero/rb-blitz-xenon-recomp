@@ -34,12 +34,8 @@ the former 4:3 and diagnostic-choice work is superseded. The 3840×1600 Auto pat
 Windows release build and focused tests; its guest visuals and scale-4/32:9 game validation remain
 open for beta testers with matching displays.
 
-The [Linux and macOS release plan](2026-11-09-linux-macos-release-plan.md) started on 2026-11-10.
-Its settings pre-step is implemented and passes the Windows release build and focused host tests.
-The native M1 build and audited Apple Silicon development app/installer are delivered,
-with a separate direct build/run route (2026-11-16). The owner is testing installation
-and first launch. Linux, Intel Mac, clean-machine security/update behavior and release
-acceptance remain open; the plan records each prompt's evidence and limits.
+The [Linux release plan](2026-11-09-linux-release-plan.md) tracks the native x86-64 build,
+ELF dependency inventory, `.deb`/`.rpm` packaging, and installed play validation.
 
 Song Load Guard **finished on 2026-10-26** and moved to
 [`2026-10-13-load-guard.md`](../finished/2026-10-13-load-guard.md).

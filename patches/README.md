@@ -54,7 +54,8 @@ owns physical row capacity and fence-safe growth independently of 0113's
 transfer render areas.
 [0116 Xenos frame diagnostics](rexglue-sdk-v0.11/0116-xenos-frame-diagnostics.patch)
 owns native execution timestamps on Vulkan and D3D12, shared frame work
-counters, and bounded PM4 capture. Compilation timing remains in 0020. Review
+counters, attachment work by destination EDRAM owner, and bounded PM4 capture.
+Compilation timing remains in 0020. Review
 the [core performance plan](../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 for measured validation and platform coverage.
 
@@ -562,7 +563,7 @@ extends the MoltenVK lowering to vertex shaders and advances that version to 14.
 `vulkan_fragment_gradient` test renders the production builder's operations,
 checks derivatives at 1Ã—/2Ã—/4Ã— and verifies separate arithmetic rounding;
 `--baseline` reproduces the defect. See the dated native Mac evidence in the
-[release plan](../docs/plans/in-progress/2026-11-09-linux-macos-release-plan.md).
+[release plan](../docs/plans/finished/2026-11-09-macos-release-plan.md).
 
 `0064-macos-vulkan-icd-stage.patch` resolves the in-tree MoltenVK ICD relative
 to the SDK helper's definition. A parent project does not inherit the SDK's
