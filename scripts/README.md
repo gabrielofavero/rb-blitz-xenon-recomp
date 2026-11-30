@@ -49,12 +49,17 @@ Isolate the flags in separate runs when attributing a gain.
 
 Use `--shared-memory-snapshot-mb 64` to trial Vulkan's exact guest upload
 snapshot cache. Pair it with `--shared-memory-snapshot-mb 0` at the same
-profile and song window. The run receipt records the budget.
+profile and song window. The run receipt records the budget. For a warm
+comparison, seed both arms from the same completed run at the same cap.
+With `--gpu-timing`, the report includes snapshot page-counter deltas
+between the first and last samples inside each window when both exist.
+An unavailable delta leaves upload traffic unmeasured for that interval.
 
 Add `--gpu-timing --thread-cpu` to a matched run to record native GPU query
 times and Windows thread CPU samples. The GPU report includes complete guest
 submission groups, inclusive resolve/attachment/present preparation spans,
-query drops and PM4 work counts. The attachment scopes cover explicit work.
+query drops, PM4 work counts and the numbers of complete GPU frames within
+the 30 Hz and 60 Hz GPU budgets. The attachment scopes cover explicit work.
 The attachment-work report joins destination EDRAM owners to fenced batches
 and totals logical transfer, resolve clear, depth snapshot and prefix-copy
 bytes. Vulkan includes actual transfer render-pass starts and their render

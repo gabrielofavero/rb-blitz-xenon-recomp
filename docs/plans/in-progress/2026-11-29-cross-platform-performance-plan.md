@@ -4,6 +4,8 @@ Status on 2026-11-30. M1 meets the local baseline gate. M2 has native
 resolve and attachment prototypes and attributed Windows gameplay captures.
 M3 has local CPU and submission candidates and matched Windows evidence.
 M4 has full-song tooling and Xbox provider compile evidence.
+R5 upload-cache qualification has verified offline reporting and a prepared
+full-song run sequence. Live repeats remain open.
 Source baseline is title
 revision `950444a5` and
 [the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
@@ -49,6 +51,7 @@ the scene or requiring faster hardware. [ReXGlue graphics architecture](https://
 | D4 | Use real device budgets and measured peaks. Admit a profile only when the old frame, new frame, tentative resources, and resources retained by the GPU fit together. Report process commit/residency, GPU allocation/residency, and reserved VA separately. |
 | D5 | Start on D3D12 RTV and Vulkan FBO. Keep ROV/FSI as independently measured paths where supported. Share address, lifetime, and eligibility rules while giving each backend its own resource, barrier, and presentation implementation. |
 | D6 | Keep the current path as a parity oracle and rollback for each large candidate. Default only work that passes repeated paired measurements and the corresponding native coverage. Fold changes into the active patch owner where practical. |
+| D7 | Treat the initial 20% reductions as a checkpoint. Re-measure after each promoted change and pursue the next limiting stage on each hardware class. Keep a cumulative comparison against the frozen source baseline. |
 
 ## 2. Source findings and optimization hypotheses
 
@@ -73,15 +76,37 @@ backend scale axes grows the logical resolve span by 4×. The physical
 working set depends on which ranges are used and how the backend backs them.
 Use measured bytes, lifetimes and GPU timing to rank an optimization.
 
+### Priorities from the Windows gameplay captures
+
+- **1080p GPU execution.** The GTX 970 controls took 26.59 ms per frame on
+  Vulkan FBO and 21.39 ms on D3D12 RTV at the median. Both exceed a 16.67 ms
+  frame budget. Attachment work outside resolves accounted for 4.30 and
+  5.69 ms per frame respectively in the inclusive scopes. Use R4 to remove
+  ownership work and pass breaks first. Rank additional R3 resolve variants
+  by residual whole-frame cost.
+- **720p Vulkan upload traffic.** The single 64 MiB snapshot comparison moved
+  median GPU time from 16.47 to 8.10 ms and p95 from 18.03 to 8.80 ms. Process
+  CPU rose from 7.79 to 9.05 ms per draw and peak working set rose 60.34 MiB.
+  The issued draw mix differed and both runs were capped at 30 Hz. Make this
+  the first R5 experiment to repeat at equal work, then measure delivered
+  cadence at 60 Hz. Prior Apple captures also showed page reuse with variable
+  system pressure. Qualify the budget by device class. [Vulkan performance study](../../engine/vulkan-performance.md#exact-upload-snapshots)
+- **CPU and memory pressure.** At 720p the D3D12 control fit the GPU budget
+  at p95. Once GPU time falls, measure guest production, command recording,
+  queue starvation and presentation before choosing the next target. Track
+  upload and attachment traffic separately from memory capacity. Current byte
+  counts establish logical work, and physical bandwidth, residency and paging
+  require their own measurements.
+
 ## 3. Implementation packages
 
 | ID | Work | Priority and scope | Dependency |
 | --- | --- | --- | --- |
 | R1 | Matched capture, timelines, and differential replay | First, all hosts | — |
 | R2 | Bound scaled resolve backing and resource retention | High if memory or copy pressure dominates, both backends | R1 resource lifetime measurements, coordinate with R3–R4 |
-| R3 | Eliminate EDRAM dump/resolve/reload and unnecessary readback | Highest shared GPU upside, both backends | R1 resolve trace and replay |
-| R4 | Pass and attachment lifetimes, transient memory and pass merging | High bandwidth and footprint upside, both backends | R1 lifetime trace, coordinate storage contract with R2–R3 |
-| R5 | Persistent vertex/index data, immutable uploads and precise GPU hazards | High shared bandwidth and command-thread upside | R1 upload trace, proceed independently from R3 |
+| R3 | Eliminate EDRAM dump/resolve/reload and unnecessary readback | Continue where residual resolve costs warrant it, both backends | R1 resolve trace and replay |
+| R4 | Pass and attachment lifetimes, transient memory and pass merging | First 1080p GPU refactor, both backends | R1 lifetime trace, coordinate storage contract with R2–R3 |
+| R5 | Persistent vertex/index data, immutable uploads and precise GPU hazards | First Vulkan qualification, then evaluate shared upload changes | R1 upload trace, proceed independently from R4 |
 | R6 | Reduce command generation, shader work, and PSO disruption | High if CPU recording, draw overhead, or shader execution dominates | R1 shader and packet trace |
 | R7 | Presentation and frame pacing | High if the producer is blocked or scanout duplicates frames | R1 correlated frame timeline |
 | R8 | AOT PPC, guest hot loops, audio and loading | High on CPU-limited devices, shared with ARM64 specialization | R1 CPU and audio trace |
@@ -96,6 +121,12 @@ Use measured bytes, lifetimes and GPU timing to rank an optimization.
 - Start on an available host with both backends. Use ETW/PresentMon or PIX for D3D12 timing, Vulkan timestamp queries and RenderDoc for Vulkan, and system CPU sampling when attributable to the built modules. Add platform-native tools where available, such as Metal System Trace or Perfetto. Mark unavailable counters. [Apple bandwidth profiling](https://developer.apple.com/documentation/xcode/measuring-the-gpus-use-of-memory-bandwidth) · [PIX timing captures](https://devblogs.microsoft.com/pix/timing-captures-new/)
 - Add a bounded PM4 recorder and replay at the SDK command-processor boundary. Preserve the required initial register and memory snapshots, packet order, synchronization and upload lifetimes. Feed both backends from the same fixture. Capture the title, song-select scroll, dense gameplay with power-ups and pause-to-Results around the measured costly ranges. Preserve representative retail and Ultimate frames, compare hashes at stable intermediate resources and use pixel diffs for approximate host format paths. A replay removes live sampling noise for GPU work. Use full gameplay runs for end-to-end results, including audio, timing and sustained load.
 - Use a fixed low and high internal resolution that the available host can render, with the same aspect, content, AA, cache state, cap and output extent. Compare different guest geometries and multipliers that produce the same final extent where valid. Bin costs by pixels, draws, copied bytes and waits. A flat CPU slope, a pixel-sensitive GPU slope, and an idle GPU behind a fence identify different priorities.
+- For late frames, follow the dependency from guest input and update through
+  command submission, GPU completion and the first display of that generation.
+  Attribute stalls to CPU submission, GPU work, memory paging or presentation
+  using queue occupancy, wait reasons and correlated timestamps. Report CPU
+  work across threads and elapsed time on the limiting thread separately.
+  Report attribution gaps when a platform cannot observe a dependency.
 
 **Exit gate.** Produce reproducible, time-aligned control captures for D3D12 RTV and Vulkan FBO, plus a deterministic replay or synthetic case for the first refactor. Use local development hardware and keep complete baseline telemetry. Additional hardware broadens qualification as it becomes available.
 
@@ -148,6 +179,17 @@ reserved virtual address space as distinct metrics.
 2. Add a pass planner that computes full overwrites, discarded regions, live depth/stencil, persistent aliases and dependencies. Merge compatible draw batches, hoist safe uploads, turn proven overwrites into native attachment clears, and drop stores for dead aspects. On Vulkan/MoltenVK prototype transient or memoryless attachments and hardware resolve for eligible lifetimes. Validate actual Metal encoder/load/store counts and bandwidth. On D3D12 benchmark native render passes and placed-resource reuse with explicit alias transitions. Check graphics API and driver feature support before choosing an implementation. Retain compressed color/depth paths where useful. Test untouched pixels outside a partial clear and later alias reads. [Khronos tile rendering guidance](https://github.com/KhronosGroup/Vulkan-Guide/blob/main/chapters/tile_based_rendering_best_practices.adoc) · [Apple tile rendering guidance](https://developer.apple.com/documentation/Metal/tailor-your-apps-for-apple-gpus-and-tile-based-deferred-rendering) · [D3D12 render passes](https://learn.microsoft.com/en-us/windows/win32/direct3d12/direct3d-12-render-passes)
 3. Replace coarse cache lifecycle rules with a budgeted working set where captures show churn. Track current resources, reusable completed resources, and resource generations still referenced by submissions. Warm mode changes using bounded arenas sized for actual use. Reclaim by fence and working-set cost. Use dedicated allocations for resources that require them. Delay aliasing and evacuation until hazards are proven. Record allocator padding, fragment size, eviction churn, work reissued after trim and worst transition peak. Start with exact render extents and reuse before introducing relocation.
 4. Decouple source, scene, interface and output geometry under a preflighted frame receipt. Preserve the title's 540p/720p guest layout assumptions. Extend compact authored targets to additional camera/Results routes only after proving visible content and pointer mapping. Compare matched dimensions at 1× and 2× where supported and use the smallest capacity for admitted profiles. Continue to account for first-frame and full-width return buffers, including a pause or Results entered while a prior frame is on the GPU.
+5. Start with the color and depth owners at EDRAM tiles 1232 and 1640 in
+   the 1080p fixture. Together they cover 99.90% of logical transfer destination
+   bytes in the measured window. Trace prior and next owner, physical and guest
+   samples, affected tiles, last reader, first overwrite and every stencil
+   redraw. Build a replay with the surrounding draws. Test native 2× backing
+   in isolation where guest sample behavior can be preserved, then test skipping
+   transfers for fully overwritten tiles or dead aspects and keeping compatible
+   draws in one pass. Measure ordinary draw-pass restarts as well as transfer
+   passes. The bounded Vulkan trial reduced pass area by 81.68% with flat
+   attachment time. Use removed operations, native bandwidth where available,
+   and whole-frame timings to choose the next change.
 
 **Validation.** Replay adversarial ownership, partial clears, sample changes, simultaneous reads, failed growth and suspend/resize. Compare allocation and traffic reductions in ordinary gameplay and full-width transitions. Inspect the resulting Vulkan or D3D12 passes and Metal encoders to prove intended loads/stores were actually removed. Require bounded peaks under repeated changes and no increase in memory-induced stutter.
 
@@ -157,6 +199,22 @@ reserved virtual address space as distinct metrics.
 - Add persistent native buffers for proven immutable mesh/index data and cache its decoded stream by covered pages, generation, layout, primitive type and endian interpretation. For dynamic data use aligned per-frame upload arenas and cache immutable snapshots across draws until a write. Coalesce intervals, avoid redundant scrub/copy of identical proven data and collect explicit dirty spans from the title's dynamic vertex writers. Profile a restricted coherent host-visible arena on UMA plus Vulkan discrete staging and D3D12 staging/GPU upload capability. Compare buffer bandwidth and BAR or UMA behavior before choosing each device path.
 - Audit page invalidation and writable spans including PPC stores, DMA, kernel bulk writes, files, aliases, CPU-visible resolve/memexport and writes made through raw host pointers. Only bypass frame-wide invalidation for ranges with proven producer coverage. Keep conservative invalidation for uncontrolled spans, and implement exact snapshot or generation checks on candidate bypasses. Protect immutable snapshots from subsequent guest writes and include the submit fence in each arena's reuse policy. A global relaxation of page validity is already known to be unsafe. Preserve SDK-wide behavior when a scope is Blitz-specific.
 - Batch Vulkan uploads under the existing 0070 rules and extend to transfer/state-aware segments with minimal barriers. On D3D12 coalesce early or small submissions only when measured; `d3d12/command_processor.cpp:2250` has a primary-ring-end submission and `:3388–3476` uses submission boundaries for UAV and alias order. Preserve those dependencies explicitly if submissions merge. Start on one queue; compare a transfer queue only if captures show useful overlap after ownership and synchronization costs.
+- Repeat the 0/64 MiB pair with the same Vulkan binary and replay or matched
+  guest work. Confirm with full songs at a common cap and a separate 60 Hz
+  run. Measure bytes compared and staged, cache hits and evictions, copy and
+  barrier counts, pass restarts, GPU queue idle time, CPU comparison time and
+  command-worker wall time. This distinguishes work saved on the GPU from GPU
+  starvation and CPU or driver synchronization. If the improvement repeats,
+  screen intermediate budgets up to the documented 128 MiB maximum and confirm
+  the smallest budget that captures the gain for each tested device class.
+- Group repeated pages by vertex, index and other consumer where attribution is
+  possible. Measure reuse across menus, gameplay, transitions and multiple
+  songs. Prioritize proven immutable producers for generation-based residency
+  to remove both per-frame comparisons and uploads. Keep exact snapshots for
+  ranges that still require comparison. Investigate equivalent D3D12 residency
+  changes if its upload trace shows the same pressure. Under constrained memory,
+  measure process and device peaks, eviction or paging stalls, and the cost of
+  repopulation after trim and resume before selecting a default.
 
 **Validation.** Replay self-modifying buffers, writes after draw submission, suspend/reload, GPU writeback and same-address reuse. Measure CPU memory traffic, GPU copies, render-pass interruptions, p99 frame time and power. Track every fast-path hit and its canonical fallback. A cache that eliminates bytes without improving a limiting resource remains diagnostic.
 
@@ -166,6 +224,13 @@ reserved virtual address space as distinct metrics.
 2. Audit the most expensive translated shader IDs in DXBC/host DXIL where available, SPIR-V and generated MSL. Look for repeated endian/format conversion, manual vertex fetch, register spills, dynamic indexing, branching and overdraw. Prototype native vertex inputs for stable layout families, static state specialization, dead instruction removal, or native compressed inputs from R5. Keep portable shader/pipeline keys stable until semantics change, then version translator and cache together. Validate NaN, signed-zero, LOD/gradients, alpha and blend edges. Allow approximate precision or effects only in a named, visually reviewed quality tier.
 3. Use existing `src/graphics/` preparation assets, shader-run watch IDs and `config/shader_vertex_layouts.json`. Warm only entry-critical recipes first, prefetch predicted song-specific and effect recipes during established load windows, and bound background work by CPU and resident memory. Keep portable recipes and driver caches separate. Preserve real pending-draw correctness and qualify console native cache interfaces independently after the prior blob failure. Measure compilation time, missing first effects, cache bytes and warmed gameplay independently.
 4. Measure texture conversion and expansion on the available backend. Preserve supported compressed formats, reduce format conversion passes and cache immutable derived assets where repeated conversions dominate. Compare native compressed variants on backends that otherwise expand frequently used textures. Check all mips, alpha, color space and custom asset invalidation. Report image error separately for lossy recompression and keep user assets usable on existing fallback paths.
+5. Once transfers and pass breaks are accounted for, rank the remaining draw
+   groups by CPU producer time, GPU time and shaded fragments. Check whether
+   static scene traversal, offscreen geometry, repeated material setup or
+   overdraw remains expensive. Prototype reuse and culling before PM4 emission
+   where camera, effect and query semantics prove the eliminated work invisible.
+   Use the same groups to choose R11's first semantic scene and compare against
+   the improved legacy path.
 
 **Validation.** Keep first-use and representative full-song data, including Point Doubler, alpha-composited text and dense charts. Attribute reduction to encoding, GPU instructions or late pipeline work with A/B capture. Use offline differential replay for order, vertex data and shader parity. Qualify default RTV/FBO before extending optimizations to supported ROV/FSI.
 
@@ -274,6 +339,34 @@ Begin this prototype with the first comparable replay, alongside R3–R6. Measur
    patch and backend scope, update patch lineage and replay the full active
    stack from the pin.
 
+### Compare individual changes and the combined build
+
+- Use matching replay input or matching full-song frame receipts for isolated
+  A/B comparisons. Hold song, input, internal and output extent, sample
+  backing, effects, asset and shader cache state, and guest optimization
+  settings constant unless one is the variable under test. Report changes in
+  draws, passes and bytes, and account for differences in the guest workload
+  before attributing gains. Separate warm gameplay from cold-start costs.
+- Once upload and attachment candidates have isolated results, compare the
+  control, each candidate alone and both together on Vulkan. A change that
+  removes a copy or pass boundary may reduce the other change's opportunity.
+  Repeat qualifying pairs for the combined build. Compare it with the frozen
+  `950444a5` source baseline using equivalent instrumentation and compatible
+  settings. Record the scope of any metric the baseline cannot provide.
+- A candidate that trades CPU work or memory for faster GPU execution can
+  qualify on a device if it improves the limiting stage, preserves audio and
+  input deadlines, and fits memory budgets during steady gameplay and
+  transitions. Use p95/p99 frame and display intervals, missed deadlines and
+  time on the limiting CPU thread alongside total process CPU. At 60 Hz,
+  verify the rate and pacing of distinct displayed frames over a full song
+  and inspect the frames that exceed 16.67 ms. Use a sustained session to
+  check whether the gain persists through repeated songs and thermal changes.
+- Keep a cumulative result for each tested hardware class and backend. For
+  each result report CPU work, GPU time, delivered cadence, memory peaks and
+  copy volume at equivalent output. Report the first stage that misses its
+  budget after each change. Repeat on a discrete desktop and a shared-memory
+  or memory-constrained device where available before choosing broader defaults.
+
 ## 5. Delivery order
 
 | Milestone | Deliverable and decision |
@@ -283,13 +376,41 @@ Begin this prototype with the first comparable replay, alongside R3–R6. Measur
 | M3. Reduce CPU and submission work | R5 immutable geometry and upload improvements, R6 common draw preparation and batching, and R8 measured guest hotspots. R7 removes presentation work or stalls when quantified. Promote whichever prototypes remove the most end-to-end work with equivalent output. |
 | M4. Demonstrate headroom | Repeat the matched full-song suite and add supported architectures and backends. Qualify more scene pixels, better cadence and optional quality tiers through R9–R10. |
 
-### Open questions for the first controls
+### Next work in order of measured opportunity
 
-- What fraction of full-song frame time is GPU execution, host encoding, guest CPU, queue wait or presentation? How do these costs change with scene pixels and draw count?
-- Which resolve families account for most bytes and how often are they GPU-only? Can a few common cases justify host-image aliasing over fused guest-layout copies alone?
-- How many full-height attachments, physical MSAA samples, segment migrations and retained references dominate transition peaks? Which surfaces remain live across passes, and which state changes prevent merging?
-- Which game render boundaries expose enough semantics for a shared native path? What does it cost to match legacy effects, custom content, and variant-specific data outside the first scene?
-- Which high-rate costs come from repeated simulation, and which come from rendering or presentation?
+1. **Qualify the Vulkan upload cache.** Start with the 720p `One Week`
+   control and reproduce the 0/64 MiB result. Once reproduced, add 1080p,
+   a dense chart with a power-up, and 60 Hz display observation. Select a
+   budget from the measured reuse, CPU overhead and memory peak. Use the page
+   inventory to identify the first producer that can stay resident under R5.
+2. **Remove 1080p attachment work.** Capture the owner transitions and the
+   resources needed for a deterministic R4 replay. Isolate the sample-backing
+   effect, then measure removed transfers and pass breaks on both backends.
+   Keep R2 and R3 changes in the comparison when they affect the same owner
+   lifetime or retention peak. This work can proceed alongside the cache runs.
+3. **Find what limits the improved build.** Record the combined result against
+   the current control and the frozen baseline. Use low-resolution and
+   target-resolution captures to distinguish CPU draw production, command
+   recording, GPU execution and display waits. Drive R6, R7 and R8 from those
+   traces. Reuse the highest-cost semantically identified draw group and its
+   resource capture for the R11 prototype. Compare scene cost including legacy
+   interop before deciding whether to expand the native path.
+4. **Repeat on the target device classes.** Re-rank bottlenecks on discrete
+   GPUs, shared-memory GPUs and constrained devices. Qualify 60 Hz throughput
+   and larger scenes with the accepted equivalent-output build before testing
+   higher rates and optional quality tiers. Where deadline or budget headroom
+   remains scarce, keep the next proven bottleneck in the optimization backlog.
+
+### Closure criteria
+
+Close the delivery milestones after the combined build passes the acceptance
+suite and records cumulative gains and remaining limits by tested backend and
+device class. Resolve each major candidate with a measured decision to enable it,
+keep it opt-in, or defer it with a reason and a concrete next experiment. Record
+the native-scene decision and outstanding platform coverage. After the 20%
+checkpoint, continue with changes that produce repeatable gains at equivalent
+output. Use a follow-up plan for work that needs unavailable hardware, a new
+renderer route or a separate high-refresh delivery effort.
 
 
 ## 6. Implementation record
@@ -1074,4 +1195,35 @@ iOS Vulkan, and Xbox D3D12 remain unverified.
 Evidence and the local run inventory are under
 `out/performance/m4-headroom/`. The repeated 0/64 MiB full-song
 comparisons, 60 Hz and larger-scene captures, and quality-tier validation
+remain open.
+
+### 2026-11-30 · R5 upload-cache qualification preparation
+
+- The matched analyzer now reports the 30 Hz and 60 Hz budget counts for
+  complete GPU submission groups. It also reports deltas between cumulative
+  Vulkan snapshot counters inside each measured window, keeping that sampled
+  interval explicit. Disabled snapshots yield no page-counter sample. Native
+  GPU budget counts and host display timing remain separate measurements.
+- Reanalysis of the existing `One Week` 720p captures reproduced the 60 Hz
+  GPU budget counts of 244/596 and 343/593 for the 0 MiB runs and 591/595 for
+  the 64 MiB run. The enabled run reused 800,744 pages and staged 21,395
+  between two samples about 10 seconds apart inside the 20-second window.
+  Process GPU-engine time fell from 16.87 to 8.88 ms per draw against the
+  adjacent 0 MiB run, while command-worker CPU rose from 1.47 to 2.00 s.
+  The measured resolve, attachment and present-preparation scope medians
+  were slightly higher in the enabled run. This leaves most of the GPU
+  difference outside those measured scopes. Actual copy and barrier costs
+  and upload bytes on the disabled path remain unmeasured.
+- The Windows AMD64 Release build and six focused CTest registrations passed,
+  including the snapshot and upload-hazard oracles and the matched analyzer.
+  The archived comparison uses an older executable and shader-cache seed.
+  The prepared run sequence seeds each cap on the rebuilt binary, then runs
+  three alternating 0/64 MiB full-song pairs at 30 Hz and a 0/64 MiB pair at
+  60 Hz. The 60 Hz driver can collect PresentMon host display timings on an
+  ETW-authorized shell. Distinct guest content displayed still needs a
+  presenter-to-guest generation link.
+
+The normalized archive reports, test log and launch sequence are under
+`out/performance/r5-snapshot-qualification/`. Live gameplay repeats and
+display validation are pending. Keep the cache opt-in while those gates
 remain open.

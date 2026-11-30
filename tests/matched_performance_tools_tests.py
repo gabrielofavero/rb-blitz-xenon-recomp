@@ -373,6 +373,7 @@ class PerformanceTests(unittest.TestCase):
         self.assertTrue(backend["marker_window_bracketed"])
         self.assertEqual(backend["complete_frames"], 1)
         self.assertEqual(backend["frame_gpu_ms"]["median"], 10)
+        self.assertEqual(backend["frame_budget_counts"]["60"]["within_budget"], 1)
         self.assertEqual(backend["scopes_ms"]["submission"]["samples"], 2)
         self.assertEqual(backend["scopes_ms"]["resolve"]["p95"], 2)
         self.assertEqual(backend["scopes_ms"]["present"]["samples"], 0)
@@ -382,6 +383,28 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(receipt["scope_sum_ms"], {"attachment": 1.5, "resolve": 2.0})
         self.assertEqual(report["pm4"]["totals"]["issued_draws"], 32)
         self.assertEqual(backend["attachment_work"]["status"], "unavailable")
+
+    def test_snapshot_deltas_use_only_monotonic_samples_inside_the_window(self):
+        stamp = datetime(2026, 11, 30, 12)
+
+        def row(second, reused, uploaded):
+            when = (stamp + timedelta(seconds=second)).isoformat(sep=" ", timespec="milliseconds")
+            return (f"{when} shared_memory_snapshots: capacity_bytes=67108864 "
+                    f"reused_pages={reused} uploaded_pages={uploaded}\n")
+
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            window = {"utc_begin": stamp.timestamp() + 5, "utc_end": stamp.timestamp() + 30}
+            samples = row(0, 1, 1) + row(10, 1000, 100) + row(20, 9000, 200)
+            log.write_text(samples + row(30, 15000, 300), encoding="utf-8")
+            report = perf.analyze_gpu_timing_window(log, window)["upload_snapshots"]
+            self.assertEqual((report["status"], report["samples"]), ("sampled", 2))
+            self.assertEqual(report["delta"], {"reused_pages": 8000, "uploaded_pages": 100})
+
+            log.write_text(samples + row(25, 2, 300), encoding="utf-8")
+            report = perf.analyze_gpu_timing_window(log, window)["upload_snapshots"]
+            self.assertEqual(report["status"], "invalid")
+            self.assertNotIn("delta", report)
 
     def test_attachment_work_joins_fenced_spans_without_double_counting_owner_time(self):
         frame = "gpu_timing_frame: backend=vulkan frame=10 first_submission=120 last_submission=120 host_us=3000"

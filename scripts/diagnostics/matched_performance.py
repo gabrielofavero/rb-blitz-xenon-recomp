@@ -25,9 +25,12 @@ import uuid
 PRESENTMON_SHA256 = "364e5d98d4d134bd54dd25c22ed2ca2f4883f8bc3ed6502bee0c151e3436d30c"
 PRESENTMON_SOURCE = "https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1"
 LOG_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+")
-GPU_TIMING_RECORD = re.compile(r"\b(gpu_timing(?:_frame|_dropped|_config|_unavailable|_pm4|_attachment)?):\s+")
-GPU_TIMING_MARKERS = ("gpu_timing_frame", "gpu_timing_config", "gpu_timing_unavailable", "gpu_timing_pm4")
+GPU_TIMING_RECORD = re.compile(
+    r"\b(gpu_timing(?:_frame|_dropped|_config|_unavailable|_pm4|_attachment)?|shared_memory_snapshots):\s+")
+GPU_TIMING_MARKERS = ("gpu_timing_frame", "gpu_timing_config", "gpu_timing_unavailable", "gpu_timing_pm4",
+                      "shared_memory_snapshots")
 GPU_TIMING_SCOPES = ("submission", "resolve", "attachment", "present")
+SNAPSHOT_PAGE_COUNTERS = ("reused_pages", "uploaded_pages")
 ATTACHMENT_OWNER_FIELDS = ("base_tiles", "pitch_tiles", "format", "guest_samples", "depth")
 ATTACHMENT_WORK_FIELDS = ("transfer_bytes", "clear_bytes", "depth_snapshot_bytes", "prefix_copy_bytes",
                           "transfer_draws", "stencil_draws", "pass_starts", "pass_pixels")
@@ -995,8 +998,29 @@ def summarize_gpu_timing_backend(frames, spans, dropped, duplicates):
                 missing_submissions=missing, dropped_spans=dict(dropped_scopes),
                 frames_with_duplicate_submissions=len(duplicates),
                 frame_gpu_ms=summarize_ns(frame_ns),
+                frame_budget_counts={str(hz): dict(budget_ms=1000 / hz,
+                    within_budget=sum(duration * hz <= 10**9 for duration in frame_ns)) for hz in (30, 60)},
                 scopes_ms={scope: summarize_ns(scope_ns[scope]) for scope in GPU_TIMING_SCOPES},
                 frame_receipts=[receipt for _, receipt in sorted(frames.items())])
+
+
+def summarize_upload_snapshots(samples, malformed):
+    report = dict(samples=len(samples), status="unavailable")
+    if malformed:
+        return {**report, "status": "invalid", "malformed_records": malformed}
+    if len(samples) < 2:
+        return report
+    first, last = samples[0], samples[-1]
+    capacity = first["capacity_bytes"]
+    for previous, current in zip(samples, samples[1:]):
+        if (not capacity or current["capacity_bytes"] != capacity or
+                current["utc_us"] <= previous["utc_us"] or
+                any(current[field] < previous[field] for field in SNAPSHOT_PAGE_COUNTERS)):
+            return {**report, "status": "invalid", "reason": "snapshot time, capacity or counters changed unexpectedly"}
+    return dict(status="sampled", samples=len(samples), capacity_bytes=capacity,
+                first_sample_utc_us=first["utc_us"], last_sample_utc_us=last["utc_us"],
+                delta={field: last[field] - first[field] for field in SNAPSHOT_PAGE_COUNTERS},
+                scope="Cumulative Vulkan snapshot counters between the first and last samples inside the window.")
 
 
 def analyze_gpu_timing_window(log, window, guest=None):
@@ -1008,6 +1032,8 @@ def analyze_gpu_timing_window(log, window, guest=None):
     marker_bounds = {}
     maximum_clock_skew_us = {}
     pm4 = {}
+    snapshot_samples = []
+    malformed_snapshots = 0
     malformed = 0
     for tag, prefix, fields in gpu_timing_records(log, markers=True):
         try:
@@ -1031,6 +1057,12 @@ def analyze_gpu_timing_window(log, window, guest=None):
                 configuration[backend] = config
                 continue
             utc_us, clock_source, clock_skew_us = gpu_timing_marker_us(prefix, fields, anchor)
+            if tag == "shared_memory_snapshots":
+                if begin <= utc_us < end:
+                    snapshot_samples.append(dict(utc_us=utc_us, **{
+                        field: gpu_timing_uint(fields, field)
+                        for field in ("capacity_bytes", *SNAPSHOT_PAGE_COUNTERS)}))
+                continue
             if tag == "gpu_timing_pm4":
                 if not begin <= utc_us < end:
                     continue
@@ -1062,7 +1094,10 @@ def analyze_gpu_timing_window(log, window, guest=None):
             if clock_skew_us is not None:
                 maximum_clock_skew_us[backend] = max(maximum_clock_skew_us.get(backend, 0), clock_skew_us)
         except (KeyError, ValueError, OverflowError):
-            malformed += 1
+            if tag == "shared_memory_snapshots":
+                malformed_snapshots += 1
+            else:
+                malformed += 1
 
     spans = defaultdict(lambda: defaultdict(dict))
     dropped = defaultdict(lambda: defaultdict(Counter))
@@ -1150,6 +1185,7 @@ def analyze_gpu_timing_window(log, window, guest=None):
     return dict(status=("partial" if partial else "complete") if backends else "unavailable",
                 malformed_records=malformed, guest_attempt=guest.get("attempt") if guest else None,
                 backends=backends, configuration=configuration, unavailable=unavailable, pm4=pm4_summary,
+                upload_snapshots=summarize_upload_snapshots(snapshot_samples, malformed_snapshots),
                 frame_selection="Guest swap submission closes in the half-open song-clock window.",
                 measurement_scope=("Native graphics queue timestamps. Frame GPU time sums complete submission "
                                    "spans. Pass scopes are inclusive and may overlap. Presentation spans cover "
