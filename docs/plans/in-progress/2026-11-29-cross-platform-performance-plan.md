@@ -128,7 +128,7 @@ reserved virtual address space as distinct metrics.
 
 ### R3. Eliminate EDRAM round trips and keep GPU data on the GPU
 
-**Current path.** The default-enabled `gpu.xenos.direct_host_resolve` reaches `TryResolveCopyDirectly` in `d3d12/render_target_cache.cpp:4784–4826` and `TryDirectResolve` in `vulkan/render_target_cache.cpp:5511–5553`. Both find dispatches, check pipelines and call `DumpRenderTargets`. The caller then dispatches resolve copy from the EDRAM buffer. The reported direct-success counter can describe that two-stage path. Resolved guest-layout bytes can subsequently be loaded into a host texture, including for scanout. CPU readback is an additional conditional path that can downscale, stage and on some paths wait for submission completion (`d3d12/command_processor.cpp:2859`, `vulkan/command_processor.cpp:4414`). Capture readback mode and actual CPU consumers before attributing waits.
+**Baseline and current path.** The original direct-resolve scaffold found eligible dispatches and still called `DumpRenderTargets`, followed by a copy from the EDRAM buffer. Patch 0106 fuses those two stages for eligible host RGBA8 attachments. The canonical guest-layout bytes can subsequently be loaded into a host texture, including for scanout. Patch 0110 removes the Vulkan reload scratch copy in eligible cases. Patch 0112 trials refreshing an exact cached image inside the resolve while preserving the guest write. CPU readback is an additional conditional path that can downscale, stage and wait for submission completion. Capture readback mode and actual CPU consumers before attributing waits.
 
 1. Classify the current scaffold separately from a fused dispatch. Record bytes and ownership rectangles, source/destination formats, guest/host sample count, alignment, downscale, CPU use and destination reuse. A/B the scaffold overhead and inventory dominant pairs by bandwidth and time, including main color, post effects and the final frontbuffer. Define eligibility using the shared resolve request and EDRAM owner rectangles.
 2. Build a fused source attachment → final guest-layout buffer compute shader for the highest-volume exact color case. Apply the existing sample selection, scale and outer-edge half-pixel policy in that dispatch. Emit both Vulkan and D3D12 helper shaders from a common specification and compare the destination bytes against the canonical two-stage path. Add support for more formats, split owners and MSAA only as measured coverage warrants it. Preserve depth/stencil reconstruction, aliasing, endian order, clipping, gamma, rounding, clears and weird pitch or format through the general route until qualified.
@@ -563,3 +563,97 @@ work is the R3 native-image alias prototype and R4 attachment lifetime
 planner. Use their measured residual copy, pass and memory costs to decide
 whether to advance the R11 title-native scene replay. Broader scene and
 architecture qualification are required before changing the trial defaults.
+
+### 2026-11-30 · Resolve write-through and transfer render areas
+
+- R3's first native-image reuse experiment refreshes a warmed, exact RGBA8
+  texture in the dispatch that writes canonical tiled guest memory. It
+  targets two full-width reloads per traced frame group. The candidate
+  requires the complete logical image at the same guest address, pitch,
+  endian and scale. Shader writes clip the rounded resolve rectangle to
+  the logical texture. The normal cache retains the resource through its
+  submission fence. Canonical guest bytes remain available for readback,
+  incompatible views and fallback.
+- The shared-memory write notification retains only the exact image's
+  still-live watch under the same lock used by CPU invalidation.
+  Other overlapping views invalidate normally. A missing or partially
+  covered watch cannot make a stale image current. The Windows fixture
+  compiled against the production shared-memory code passed live-watch
+  retention, overlapping alias invalidation, partial-write rejection,
+  CPU invalidation and adjacent-range checks. See
+  `out/performance/resolve-write-through-shared/watch_probe.log`.
+- The Vulkan device-local fixture passed 20 combined image and guest-buffer
+  byte comparisons, including endian, swap, half-pixel fill, asymmetric
+  scale, logical edge clipping and selected MSAA samples. Median GPU
+  time fell **12.48% at 1×** and **15.43% at 2×** versus separate 0106 and
+  0110 dispatches. All 18 paired timing samples favored write-through. See
+  `out/performance/resolve-write-through-vulkan/parity_vulkan_device_local.log`.
+- D3D12 passed 16 combined byte comparisons with the final UNORM shader,
+  including all physical 2× and 4× sample slots. Against the fused resolve
+  plus canonical detile and copy, 1× was 3.76% slower. At 2× the median was
+  1.38% faster with mixed paired results from 5.62% slower to 5.70% faster.
+  The D3D12 prototype is restricted to scaled rendering and remains opt-in.
+  See `out/performance/resolve-write-through-d3d12/native_d3d12_single_hook.log`.
+- The archived R4 traces include a 1× RGBA8 attachment with a 1280×2048
+  logical allocation at a recurring 1280×544 resolve extent. At 2× draw
+  scale those extents represent about 40 MiB of raw attachment storage
+  and 10.6 MiB of resolved pixels. The resolve rectangle alone cannot
+  establish the maximum rendered or transferred rows. The first R4
+  prototype bounds Vulkan transfer and resolve-clear passes using the
+  actual transfer rectangles. It preserves full attachment allocation
+  and reports attachment pixels excluded from the pass render area.
+  [Vulkan render-area rules](https://docs.vulkan.org/refpages/latest/refpages/source/VkRenderPassBeginInfo.html)
+- The R4 native fixture matched all 10,485,760 output pixels in full and
+  bounded passes on both Vulkan render APIs. It preserved 9,069,312 outside
+  pixels and passed a later draw outside the bounded area. Over 36
+  same-scissor timing pairs per API, the GTX 970 showed effectively flat
+  GPU time. The Vulkan validation layer was unavailable. See
+  `out/performance/r4-vulkan-transfer-render-area/native-parity.log`
+  and `native-timing.log`. The prototype remains opt-in.
+- The Windows AMD64 release rebuilt the Xenos base and both native
+  providers. Twelve focused CTest registrations passed. The exact 85-patch
+  SDK stack replayed from the pin, and all 26 touched files matched the
+  live source. The live audit stopped on an unrelated local edit in
+  `src/base/memory_posix.cpp`. The documentation checker still reports
+  the 13 existing issues for the separate Linux/macOS release plan.
+- The first write-through gameplay pairs used `One Week`, a 960×540 base
+  at 2× scale, the 30 Hz title cap and song seconds 25–45. On Vulkan both
+  runs enabled the existing direct RGBA8 load. Each backend used the same
+  executable and sample backing in its control and candidate.
+
+  | Backend | Guest draws/s | CPU ms/draw | Busiest GPU engine ms/draw | Non-game CPU |
+  | --- | --- | --- | --- | --- |
+  | Vulkan FBO, write-through off → on | 29.50 → 29.79 | 10.54 → 8.31 | 23.75 → 24.58 | 7.80% → 5.20% |
+  | D3D12 RTV, write-through off → on | 29.83 → 29.90 | 7.36 → 7.60 | 21.64 → 21.49 | 7.42% → 4.45% |
+
+  Vulkan recorded 7,496 write-through dispatches and D3D12 recorded 5,424
+  across their full candidate runs. Each pair completed its route and shut
+  down cleanly. The first Vulkan CPU reduction coincided with lower system
+  activity. The aggregate D3D12 cost was effectively flat. Receipts use
+  `core-perf-r3-vulkan-{control,write}-1080` and
+  `core-perf-r3-d3d12-{control,write}-1080` under `out/shader-run/runs/`.
+- The separate Vulkan transfer-area route completed and recorded 116,781
+  bounded pass starts and 560.84 billion attachment pixels excluded from
+  render areas across boot, menus and gameplay. This measures geometric
+  coverage. Busiest-engine cost was 25.16 ms/draw versus 23.75 ms/draw on
+  the unbounded control. Non-game CPU activity was 20.13% versus 7.80%.
+  Together with the near-equal native timings, the gameplay result gives
+  no basis for defaulting the prototype. The next R4 comparison needs
+  total pass counts and actual attachment traffic, since a later full-area
+  draw can cause an extra pass after a bounded transfer. See
+  `out/shader-run/runs/core-perf-r4-vulkan-bounded-1080/`.
+- The reversed warm-cache Vulkan repeat completed both routes. Guest draws
+  were 29.74/s with write-through off and 29.80/s on. CPU time moved from
+  7.98 to 8.44 ms/draw, and busiest-engine time from 25.61 to 25.52 ms/draw.
+  Non-game CPU activity was 6.76% and 4.46% respectively. The warm repeat
+  leaves the earlier CPU reduction unconfirmed and whole-frame GPU cost
+  effectively flat. Receipts use
+  `core-perf-r3-vulkan-{control,write}-1080-repeat`.
+
+R3 now has a measured exact native-image refresh on both desktop APIs.
+The whole-frame GPU goal and promotion gates are still open. The next R3
+step is selective materialization for one proven GPU-only consumer, with
+canonical bytes generated before incompatible reads or partial overwrites.
+The next R4 step is physical attachment sizing with fence-safe growth.
+Collect per-frame GPU timestamps and actual load/store traffic before
+interpreting pass area or dispatch counts as whole-frame savings.

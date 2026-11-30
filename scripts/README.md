@@ -41,6 +41,8 @@ cap. Check the recorded guest draw counts to confirm both builds sustain
 the selected cadence. The song clock must advance through the chosen window.
 Use `--direct-rgba8-texture-load` to trial the Vulkan storage-image path
 and `--event-gpu-ring-wait` to trial event-driven guest ring pacing.
+Use `--resolve-write-through` for Vulkan FBO or scaled D3D12 RTV and
+`--bounded-transfer-render-area` for the Vulkan FBO transfer-area trial.
 Isolate the flags in separate runs when attributing a gain.
 
 Use `--presentmon <path>` with the pinned 2.3.1 x64 executable in an

@@ -78,6 +78,10 @@ def command_line(args, run):
         options["gpu.xenos.native_2x_msaa"] = "true"
     if args.direct_rgba8_texture_load:
         options["gpu.vulkan.direct_rgba8_texture_load"] = "true"
+    if args.resolve_write_through:
+        options[f"gpu.{backend}.resolve_direct_to_texture"] = "true"
+    if args.bounded_transfer_render_area:
+        options["gpu.vulkan.bounded_transfer_render_area"] = "true"
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
         options["blitz.performance.pace_gpu_ring_wait"] = "true"
     if args.event_gpu_ring_wait:
@@ -236,6 +240,10 @@ def run_game(args):
         fixture["native_2x_msaa_requested"] = True
     if args.direct_rgba8_texture_load:
         fixture["direct_rgba8_texture_load_requested"] = True
+    if args.resolve_write_through:
+        fixture["resolve_write_through_requested"] = True
+    if args.bounded_transfer_render_area:
+        fixture["bounded_transfer_render_area_requested"] = True
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
         fixture["gpu_ring_wait_pacing_requested"] = True
     if args.event_gpu_ring_wait:
@@ -520,6 +528,10 @@ def main(argv=None):
                         help="allow native 2x host backing on a supported renderer")
     parser.add_argument("--direct-rgba8-texture-load", action="store_true",
                         help="write eligible Vulkan RGBA8 texture reloads directly into images")
+    parser.add_argument("--resolve-write-through", action="store_true",
+                        help="refresh a matching resolved RGBA8 texture during the host resolve")
+    parser.add_argument("--bounded-transfer-render-area", action="store_true",
+                        help="bound Vulkan FBO transfer and clear passes to the edited region")
     parser.add_argument("--pace-gpu-ring-wait", action="store_true",
                         help="enable pacing for the verified guest GPU ring wait")
     parser.add_argument("--event-gpu-ring-wait", action="store_true",
@@ -548,6 +560,10 @@ def main(argv=None):
         parser.error("--presentmon requires --perf-window")
     if args.direct_rgba8_texture_load and not args.renderer.startswith("vulkan/"):
         parser.error("--direct-rgba8-texture-load requires a Vulkan renderer")
+    if args.resolve_write_through and args.renderer not in ("d3d12/rtv", "vulkan/fbo"):
+        parser.error("--resolve-write-through requires D3D12 RTV or Vulkan FBO")
+    if args.bounded_transfer_render_area and args.renderer != "vulkan/fbo":
+        parser.error("--bounded-transfer-render-area requires Vulkan FBO")
     if (len(args.watch_key) > 128 or any(not re.fullmatch(r"[0-9a-fA-F]{16}", key) for key in args.watch_key)
             or (args.watch_key and not args.renderer.startswith("vulkan/"))):
         parser.error("--watch-key accepts up to 128 Vulkan portable hashes of 16 hexadecimal digits each")

@@ -27,6 +27,16 @@ Eligible images use the same guest layout and texture invalidation rules as
 the scratch-and-copy path. Patch 0110 owns the Vulkan capability and fallback
 checks.
 
+`gpu.d3d12.resolve_direct_to_texture` and `gpu.vulkan.resolve_direct_to_texture`
+(SDK default **false**, startup-only) refresh a matching cached RGBA8 image
+during the fused resolve. The dispatch also writes canonical guest bytes.
+Eligible paths are scaled D3D12 RTV and Vulkan FBO. Patch 0112 owns the
+write-through dispatch and exact texture watch retention.
+
+`gpu.vulkan.bounded_transfer_render_area` (SDK default **false**, startup-only)
+bounds Vulkan FBO ownership-transfer and resolve-clear render areas to the
+affected rectangles. Patch 0113 owns the pass bounds and pass reuse checks.
+
 `gpu.vulkan.resolution_scale_strict` (SDK default **false**, startup-only) refuses
 unsupported draw multipliers and dense scaled-resolve allocations that exceed a
 conservative device budget, including sparse-to-dense fallback. Off retains the

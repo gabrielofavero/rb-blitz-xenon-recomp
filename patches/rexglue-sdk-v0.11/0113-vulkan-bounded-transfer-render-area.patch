@@ -1,0 +1,408 @@
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -48,6 +48,8 @@
+               "Reuse identical texture/sampler descriptor sets within a submission");
+   REX_SETTING(bool, dynamic_rendering, true,
+               "Use VK_KHR_dynamic_rendering when the device supports it, render passes otherwise");
++  REX_SETTING(bool, bounded_transfer_render_area, false,
++              "Bound render areas for EDRAM transfers and resolve clears", kRestart);
+   REX_SETTING(i32, pipeline_creation_threads, -1,
+               "Number of pipeline creation threads for async pipeline creation, -1 for auto",
+               Range{-1, 32}, kRestart);
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -50,6 +50,7 @@
+ #include "gpu/xenos/vulkan/resolve_scale.h"
+ #include "gpu/xenos/vulkan/shader.h"
+ #include "gpu/xenos/vulkan/shared_memory.h"
++#include "gpu/xenos/vulkan/transfer_render_area.h"
+ #include <rex/xenos/fetch.h>
+ #include <rex/xenos/format.h>
+ #include <rex/xenos/state.h>
+@@ -1997,6 +1998,12 @@
+ 
+ void VulkanCommandProcessor::ShutdownContext() {
+   AwaitAllQueueOperationsCompletion();
++  if (GetVulkanSettings().bounded_transfer_render_area.Get()) {
++    REXGPU_INFO("Vulkan bounded transfer render areas: {} passes, {} attachment pixels excluded",
++                bounded_transfer_passes_, bounded_transfer_pixels_excluded_);
++    bounded_transfer_passes_ = 0;
++    bounded_transfer_pixels_excluded_ = 0;
++  }
+   InvalidateAllVertexBufferResidency();
+   ShutdownOcclusionQueryResources();
+ 
+@@ -3199,6 +3206,7 @@
+ 
+ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer) {
++  const VkRect2D render_area{{0, 0}, framebuffer->host_extent};
+   SubmitBarriers(false);
+   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+   bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
+@@ -3206,11 +3214,13 @@
+ 
+   if (use_dynamic_rendering) {
+     if (in_render_pass_ && current_framebuffer_ == framebuffer &&
+-        current_render_pass_ == VK_NULL_HANDLE) {
++        current_render_pass_ == VK_NULL_HANDLE &&
++        RenderAreaContains(current_render_area_, render_area)) {
+       return;
+     }
+   } else {
+-    if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer) {
++    if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer &&
++        RenderAreaContains(current_render_area_, render_area)) {
+       return;
+     }
+   }
+@@ -3226,6 +3236,7 @@
+ 
+   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
+   current_framebuffer_ = framebuffer;
++  current_render_area_ = render_area;
+ 
+   if (use_dynamic_rendering) {
+     VkRenderingAttachmentInfo color_attachments[xenos::kMaxColorRenderTargets];
+@@ -3241,9 +3252,7 @@
+     rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+     rendering_info.pNext = nullptr;
+     rendering_info.flags = 0;
+-    rendering_info.renderArea.offset.x = 0;
+-    rendering_info.renderArea.offset.y = 0;
+-    rendering_info.renderArea.extent = framebuffer->host_extent;
++    rendering_info.renderArea = render_area;
+     rendering_info.layerCount = 1;
+     rendering_info.viewMask = 0;
+     rendering_info.colorAttachmentCount = color_attachment_count;
+@@ -3257,9 +3266,7 @@
+     render_pass_begin_info.pNext = nullptr;
+     render_pass_begin_info.renderPass = render_pass;
+     render_pass_begin_info.framebuffer = framebuffer->framebuffer;
+-    render_pass_begin_info.renderArea.offset.x = 0;
+-    render_pass_begin_info.renderArea.offset.y = 0;
+-    render_pass_begin_info.renderArea.extent = framebuffer->host_extent;
++    render_pass_begin_info.renderArea = render_area;
+     render_pass_begin_info.clearValueCount = 0;
+     render_pass_begin_info.pClearValues = nullptr;
+     deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
+@@ -3270,7 +3277,7 @@
+ 
+ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+-    VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
++    VkImageView transfer_dest_view, bool transfer_dest_is_depth, const VkRect2D& render_area) {
+   SubmitBarriers(false);
+   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+   bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
+@@ -3278,11 +3285,13 @@
+ 
+   if (use_dynamic_rendering) {
+     if (in_render_pass_ && current_framebuffer_ == framebuffer &&
+-        current_render_pass_ == VK_NULL_HANDLE) {
++        current_render_pass_ == VK_NULL_HANDLE &&
++        RenderAreaContains(current_render_area_, render_area)) {
+       return;
+     }
+   } else {
+-    if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer) {
++    if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer &&
++        RenderAreaContains(current_render_area_, render_area)) {
+       return;
+     }
+   }
+@@ -3298,6 +3307,14 @@
+ 
+   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
+   current_framebuffer_ = framebuffer;
++  current_render_area_ = render_area;
++
++  const u64 full_pixels = u64(framebuffer->host_extent.width) * framebuffer->host_extent.height;
++  const u64 pass_pixels = u64(render_area.extent.width) * render_area.extent.height;
++  if (pass_pixels < full_pixels) {
++    ++bounded_transfer_passes_;
++    bounded_transfer_pixels_excluded_ += full_pixels - pass_pixels;
++  }
+ 
+   if (use_dynamic_rendering) {
+     VkRenderingAttachmentInfo color_attachment = {};
+@@ -3333,9 +3350,7 @@
+     rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+     rendering_info.pNext = nullptr;
+     rendering_info.flags = 0;
+-    rendering_info.renderArea.offset.x = 0;
+-    rendering_info.renderArea.offset.y = 0;
+-    rendering_info.renderArea.extent = framebuffer->host_extent;
++    rendering_info.renderArea = render_area;
+     rendering_info.layerCount = 1;
+     rendering_info.viewMask = 0;
+     rendering_info.colorAttachmentCount = transfer_dest_is_depth ? 0 : 1;
+@@ -3349,9 +3364,7 @@
+     render_pass_begin_info.pNext = nullptr;
+     render_pass_begin_info.renderPass = render_pass;
+     render_pass_begin_info.framebuffer = framebuffer->framebuffer;
+-    render_pass_begin_info.renderArea.offset.x = 0;
+-    render_pass_begin_info.renderArea.offset.y = 0;
+-    render_pass_begin_info.renderArea.extent = framebuffer->host_extent;
++    render_pass_begin_info.renderArea = render_area;
+     render_pass_begin_info.clearValueCount = 0;
+     render_pass_begin_info.pClearValues = nullptr;
+     deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -223,7 +223,7 @@
+       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer);
+   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+-      VkImageView transfer_dest_view, bool transfer_dest_is_depth);
++      VkImageView transfer_dest_view, bool transfer_dest_is_depth, const VkRect2D& render_area);
+   /**
+    * Ends the render pass. Needed before anything outside the render pass scope, including
+    * pipeline barriers that are not part of it. The submission must be open.
+@@ -775,6 +775,9 @@
+   /** VK_NULL_HANDLE with dynamic rendering, where in_render_pass_ is still true. */
+   VkRenderPass current_render_pass_;
+   const VulkanRenderTargetCache::Framebuffer* current_framebuffer_;
++  VkRect2D current_render_area_{};
++  u64 bounded_transfer_passes_ = 0;
++  u64 bounded_transfer_pixels_excluded_ = 0;
+   bool in_render_pass_ = false;
+ 
+   /** Exactly one of the title and external graphics pipelines is bound, the other is null. */
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -34,6 +34,7 @@
+ #include "gpu/xenos/vulkan/command_processor.h"
+ #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+ #include "gpu/xenos/vulkan/render_target_cache.h"
++#include "gpu/xenos/vulkan/transfer_render_area.h"
+ #include <rex/xenos/fetch.h>
+ #include <rex/xenos/format.h>
+ #include <rex/xenos/state.h>
+@@ -2243,10 +2244,20 @@
+       VK_SUCCESS) {
+     return nullptr;
+   }
++  VkExtent2D render_area_granularity{1, 1};
++  if (command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get()) {
++    const auto get_render_area_granularity = reinterpret_cast<PFN_vkGetRenderAreaGranularity>(
++        vulkan_device->GetVulkanInstance()->GetFunctions().vkGetDeviceProcAddr(
++            device, "vkGetRenderAreaGranularity"));
++    if (get_render_area_granularity) {
++      // Exact for legacy render passes and an alignment hint for dynamic rendering.
++      get_render_area_granularity(device, render_pass, &render_area_granularity);
++    }
++  }
+   // unordered_map node addresses are stable, so returned pointers stay valid.
+   return &framebuffers_
+               .emplace(std::piecewise_construct, std::forward_as_tuple(key),
+-                       std::forward_as_tuple(framebuffer, host_extent))
++                       std::forward_as_tuple(framebuffer, host_extent, render_area_granularity))
+               .first->second;
+ }
+ 
+@@ -4262,17 +4273,18 @@
+   u64 current_submission = command_processor_.GetCurrentSubmission();
+   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+ 
++  const auto scale_rectangle = [this](const Transfer::Rectangle& rectangle) -> VkRect2D {
++    return {{static_cast<i32>(rectangle.x_pixels * GetDrawResolutionScaleX()),
++             static_cast<i32>(rectangle.y_pixels * GetDrawResolutionScaleY())},
++            {rectangle.width_pixels * GetDrawResolutionScaleX(),
++             rectangle.height_pixels * GetDrawResolutionScaleY()}};
++  };
++  const bool bound_transfer_render_area =
++      command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get();
+   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
+   VkClearRect resolve_clear_rect;
+   if (resolve_clear_needed) {
+-    resolve_clear_rect.rect.offset.x =
+-        static_cast<i32>(resolve_clear_rectangle->x_pixels * GetDrawResolutionScaleX());
+-    resolve_clear_rect.rect.offset.y =
+-        static_cast<i32>(resolve_clear_rectangle->y_pixels * GetDrawResolutionScaleY());
+-    resolve_clear_rect.rect.extent.width =
+-        resolve_clear_rectangle->width_pixels * GetDrawResolutionScaleX();
+-    resolve_clear_rect.rect.extent.height =
+-        resolve_clear_rectangle->height_pixels * GetDrawResolutionScaleY();
++    resolve_clear_rect.rect = scale_rectangle(*resolve_clear_rectangle);
+     resolve_clear_rect.baseArrayLayer = 0;
+     resolve_clear_rect.layerCount = 1;
+   }
+@@ -4505,10 +4517,28 @@
+     VkImageView transfer_dest_view = dest_rt_key.is_depth ? dest_vulkan_rt.GetViewDepthStencil()
+                                                           : dest_vulkan_rt.GetViewColorTransfer();
+ 
++    const u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
++    const bool dest_is_64bpp = dest_rt_key.Is64bpp();
++    VkRect2D render_area{{0, 0}, transfer_framebuffer->host_extent};
++    if (bound_transfer_render_area) {
++      TransferRenderArea bounds(transfer_framebuffer->host_extent);
++      if (resolve_clear_needed) {
++        bounds.Include(resolve_clear_rect.rect);
++      }
++      // All transfers and the following resolve clear may share this pass.
++      for (const Transfer& transfer : current_transfers) {
++        Transfer::Rectangle rectangles[Transfer::kMaxRectanglesWithCutout];
++        const u32 count = transfer.GetRectangles(
++            dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++            rectangles, resolve_clear_rectangle);
++        for (u32 rectangle = 0; rectangle < count; ++rectangle) {
++          bounds.Include(scale_rectangle(rectangles[rectangle]));
++        }
++      }
++      render_area = bounds.Get(transfer_framebuffer->render_area_granularity);
++    }
++
+     if (!current_transfers.empty()) {
+-      u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
+-      bool dest_is_64bpp = dest_rt_key.Is64bpp();
+-
+       bool need_stencil_bit_draws =
+           dest_rt_key.is_depth && !vulkan_device->GetExtensions().ext_EXT_shader_stencil_export;
+       current_transfer_invocations_.clear();
+@@ -4624,7 +4654,8 @@
+       }
+ 
+       command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
++          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
++          render_area);
+ 
+       if (stencil_clear_rectangle_count) {
+         VkClearAttachment* stencil_clear_attachment;
+@@ -4644,14 +4675,7 @@
+           for (u32 j = 0; j < transfer_stencil_clear_rectangle_count; ++j) {
+             const Transfer::Rectangle& stencil_clear_rectangle =
+                 transfer_stencil_clear_rectangles[j];
+-            stencil_clear_rect_write_ptr->rect.offset.x =
+-                static_cast<i32>(stencil_clear_rectangle.x_pixels * GetDrawResolutionScaleX());
+-            stencil_clear_rect_write_ptr->rect.offset.y =
+-                static_cast<i32>(stencil_clear_rectangle.y_pixels * GetDrawResolutionScaleY());
+-            stencil_clear_rect_write_ptr->rect.extent.width =
+-                stencil_clear_rectangle.width_pixels * GetDrawResolutionScaleX();
+-            stencil_clear_rect_write_ptr->rect.extent.height =
+-                stencil_clear_rectangle.height_pixels * GetDrawResolutionScaleY();
++            stencil_clear_rect_write_ptr->rect = scale_rectangle(stencil_clear_rectangle);
+             stencil_clear_rect_write_ptr->baseArrayLayer = 0;
+             stencil_clear_rect_write_ptr->layerCount = 1;
+             ++stencil_clear_rect_write_ptr;
+@@ -4676,11 +4700,7 @@
+           (2.0f / transfer_viewport.width) * static_cast<f32>(GetDrawResolutionScaleX());
+       f32 pixels_to_ndc_y =
+           (2.0f / transfer_viewport.height) * static_cast<f32>(GetDrawResolutionScaleY());
+-      VkRect2D transfer_scissor;
+-      transfer_scissor.offset.x = 0;
+-      transfer_scissor.offset.y = 0;
+-      transfer_scissor.extent = transfer_framebuffer->host_extent;
+-      command_processor_.SetScissor(transfer_scissor);
++      command_processor_.SetScissor(render_area);
+ 
+       for (auto it = current_transfer_invocations_.cbegin();
+            it != current_transfer_invocations_.cend(); ++it) {
+@@ -4917,7 +4937,8 @@
+ 
+     if (resolve_clear_needed) {
+       command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+-          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
++          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
++          render_area);
+       VkClearAttachment resolve_clear_attachment;
+       resolve_clear_attachment.colorAttachment = 0;
+       resolve_clear_attachment.clearValue = {};
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+--- a/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -71,9 +71,13 @@
+   struct Framebuffer {
+     VkFramebuffer framebuffer = VK_NULL_HANDLE;
+     VkExtent2D host_extent{};
++    VkExtent2D render_area_granularity{1, 1};
+     Framebuffer() = default;
+-    Framebuffer(VkFramebuffer framebuffer, const VkExtent2D& host_extent)
+-        : framebuffer(framebuffer), host_extent(host_extent) {}
++    Framebuffer(VkFramebuffer framebuffer, const VkExtent2D& host_extent,
++                VkExtent2D render_area_granularity = {1, 1})
++        : framebuffer(framebuffer),
++          host_extent(host_extent),
++          render_area_granularity(render_area_granularity) {}
+   };
+ 
+   VulkanRenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
+diff --git a/src/gpu/xenos/vulkan/transfer_render_area.h b/src/gpu/xenos/vulkan/transfer_render_area.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/transfer_render_area.h
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++#include <vulkan/vulkan_core.h>
++
++namespace rex::gpu::vulkan {
++
++inline bool RenderAreaContains(const VkRect2D& area, const VkRect2D& rect) {
++  return rect.offset.x >= area.offset.x && rect.offset.y >= area.offset.y &&
++         int64_t(rect.offset.x) + rect.extent.width <= int64_t(area.offset.x) + area.extent.width &&
++         int64_t(rect.offset.y) + rect.extent.height <= int64_t(area.offset.y) + area.extent.height;
++}
++
++class TransferRenderArea {
++ public:
++  explicit TransferRenderArea(VkExtent2D extent) : full_{{0, 0}, extent} {}
++
++  void Include(const VkRect2D& rect) {
++    if (!rect.extent.width || !rect.extent.height) {
++      return;
++    }
++    if (!RenderAreaContains(full_, rect)) {
++      bounds_ = full_;
++      return;
++    }
++    if (!bounds_.extent.width) {
++      bounds_ = rect;
++      return;
++    }
++    const auto right = std::max(uint32_t(bounds_.offset.x) + bounds_.extent.width,
++                                uint32_t(rect.offset.x) + rect.extent.width);
++    const auto bottom = std::max(uint32_t(bounds_.offset.y) + bounds_.extent.height,
++                                 uint32_t(rect.offset.y) + rect.extent.height);
++    bounds_.offset.x = std::min(bounds_.offset.x, rect.offset.x);
++    bounds_.offset.y = std::min(bounds_.offset.y, rect.offset.y);
++    bounds_.extent.width = right - uint32_t(bounds_.offset.x);
++    bounds_.extent.height = bottom - uint32_t(bounds_.offset.y);
++  }
++
++  VkRect2D Get(VkExtent2D granularity) const {
++    if (!bounds_.extent.width) {
++      return full_;
++    }
++    VkRect2D result;
++    AlignAxis(bounds_.offset.x, bounds_.extent.width, full_.extent.width, granularity.width,
++              result.offset.x, result.extent.width);
++    AlignAxis(bounds_.offset.y, bounds_.extent.height, full_.extent.height, granularity.height,
++              result.offset.y, result.extent.height);
++    return result;
++  }
++
++ private:
++  static void AlignAxis(int32_t offset, uint32_t size, uint32_t limit, uint32_t granularity,
++                        int32_t& aligned_offset, uint32_t& aligned_size) {
++    granularity = std::max(granularity, 1u);
++    const auto begin = uint32_t(offset) / granularity * granularity;
++    const auto end = (uint64_t(offset) + size + granularity - 1) / granularity * granularity;
++    aligned_offset = int32_t(begin);
++    aligned_size = uint32_t(std::min(end, uint64_t(limit))) - begin;
++  }
++
++  VkRect2D full_;
++  VkRect2D bounds_{};
++};
++
++}  // namespace rex::gpu::vulkan

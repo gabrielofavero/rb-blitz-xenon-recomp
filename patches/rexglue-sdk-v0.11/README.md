@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-11-30. **83 SDK patches** target exact
+Status: registered production stack, 2026-11-30. **85 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0111**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0113**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -74,6 +74,14 @@ No removed SDK API shim or second runtime is introduced.
   event stores to a bounded exact-address wait. The shared packet processor
   retains guest byte order and releases waiters only after the store.
   The title enables and consumes the observer as a startup opt-in.
+- [0112](0112-resolve-write-through.patch) optionally refreshes a matching cached
+  RGBA8 texture in the existing fused resolve dispatch. It preserves canonical
+  guest bytes and the exact cache watch through GPU publication. Scope is
+  scaled D3D12 RTV and Vulkan FBO.
+- [0113](0113-vulkan-bounded-transfer-render-area.patch) optionally bounds
+  Vulkan FBO transfer and resolve-clear render areas to the touched region,
+  in dynamic rendering and legacy passes. It keeps existing attachment
+  formats, allocation and load/store operations.
 
 The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 records measured validation and outstanding hardware coverage.
