@@ -47,6 +47,22 @@ Use `--defer-scaled-resolves` for Vulkan FBO at 2× draw scale and
 `--compact-rgba8-render-targets` for the physical attachment sizing trial.
 Isolate the flags in separate runs when attributing a gain.
 
+Add `--gpu-timing --thread-cpu` to a matched run to record native GPU query
+times and Windows thread CPU samples. The GPU report includes complete guest
+submission groups, inclusive resolve/attachment/present preparation spans,
+query drops and PM4 work counts. The attachment scopes cover explicit work.
+The present scope ends at guest output preparation. PresentMon remains the
+independent source for displayed observations. Use timing-off controls at the
+same cap to check capture overhead before comparing render options.
+
+Use `--pm4-capture 2 --pm4-phase active_song --pm4-skip-swaps 60` to write
+`commands.pm4` and `pm4.json` alongside the measurements. The capture keeps
+decoder input, including visited indirect packets, and the registers at the
+preceding swap. It does not serialize GPU resources or external guest memory.
+Inspect an existing capture with `python scripts/diagnostics/pm4_capture.py`.
+Use `--through-results` to keep the trace running through pause, resume and
+Results after the timed window.
+
 Use `--presentmon <path>` with the pinned 2.3.1 x64 executable in an
 ETW-authorized shell for per-present GPU and display observations. The
 no-ETW counter records elapsed engine work for the selected process. Engines

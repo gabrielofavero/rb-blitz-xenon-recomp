@@ -249,6 +249,9 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(result["working_set_bytes_maximum"], 24)
             self.assertFalse(result["capture_quality"]["raw_capture_complete"])
             self.assertNotIn("presentmon", result)
+            self.assertNotIn("gpu_timing", result)
+            with_gpu = perf.analyze_song(capture, log, 10.25, 12.25, gpu_timing=True)
+            self.assertEqual(with_gpu["gpu_timing"]["status"], "unavailable")
 
     def test_song_window_rejects_ambiguous_attempts_and_stalled_clock(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -291,6 +294,123 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual((result["attempt"], result["draw_count"], result["swap_count"]), (2, 2, 1))
             self.assertAlmostEqual(result["draw_wall_ms"]["p95"], .3)
             self.assertAlmostEqual(result["draw_interval_ms"]["p95"], .45)
+
+    def test_native_gpu_timing_uses_guest_clock_and_sums_fenced_submissions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            log.write_text(
+                "gpu_timing_config: backend=vulkan timestamp_bits=32 period_ns=2.5\n"
+                "gpu_timing_frame: backend=vulkan frame=9 first_submission=119 last_submission=119 host_us=2999\n"
+                "gpu_timing: backend=vulkan frame=10 submission=120 scope=submission "
+                "begin_tick=4294967200 end_tick=2399904 duration_ns=6000000\n"
+                "gpu_timing_frame: backend=vulkan frame=10 first_submission=120 last_submission=121 "
+                "host_us=3000 swap=8 frontbuffer_addr=16384 width=960 height=540 scale_x=2 scale_y=2\n"
+                "gpu_timing_pm4: host_us=3100 swap=8 packets=120 dwords=480 draw_packets=40 "
+                "issued_draws=32 copy_draws=4 indirect_packets=18 wait_packets=3 indices_bytes=1024 "
+                "width=960 height=540\n"
+                "gpu_timing_frame: backend=vulkan frame=11 first_submission=122 last_submission=122 host_us=4000\n"
+                "gpu_timing: backend=vulkan frame=10 submission=120 scope=attachment "
+                "begin_tick=10 end_tick=600010 duration_ns=1500000\n"
+                "gpu_timing: backend=vulkan frame=10 submission=121 scope=resolve "
+                "begin_tick=600 end_tick=800600 duration_ns=2000000\n"
+                "gpu_timing: backend=vulkan frame=10 submission=121 scope=submission "
+                "begin_tick=500 end_tick=1600500 duration_ns=4000000\n"
+                "gpu_timing: backend=vulkan frame=11 submission=122 scope=submission "
+                "begin_tick=2000 end_tick=1002000 duration_ns=2500000\n", encoding="utf-8")
+            report = perf.analyze_gpu_timing_window(
+                log, {"utc_begin": 10.001, "utc_end": 10.002},
+                {"clock_anchor": {"unix_us": 10_000_000, "steady_us": 2000}, "attempt": 4})
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["guest_attempt"], 4)
+        self.assertEqual(report["configuration"]["vulkan"], {"timestamp_bits": 32, "period_ns": 2.5})
+        backend = report["backends"]["vulkan"]
+        self.assertTrue(backend["marker_window_bracketed"])
+        self.assertEqual(backend["complete_frames"], 1)
+        self.assertEqual(backend["frame_gpu_ms"]["median"], 10)
+        self.assertEqual(backend["scopes_ms"]["submission"]["samples"], 2)
+        self.assertEqual(backend["scopes_ms"]["resolve"]["p95"], 2)
+        self.assertEqual(backend["scopes_ms"]["present"]["samples"], 0)
+        self.assertEqual(backend["pm4_linked_frames"], 1)
+        receipt, = backend["frame_receipts"]
+        self.assertEqual((receipt["frame"], receipt["frontbuffer_addr"], receipt["scale_y"]), (10, 16384, 2))
+        self.assertEqual(receipt["scope_sum_ms"], {"attachment": 1.5, "resolve": 2.0})
+        self.assertEqual(report["pm4"]["totals"]["issued_draws"], 32)
+
+    def test_native_gpu_timing_exposes_missing_duplicate_and_dropped_queries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            origin = datetime(2026, 11, 30, 12)
+            stamp = origin.strftime("%Y-%m-%d %H:%M:%S.%f")
+            instant = origin.timestamp()
+            log.write_text(
+                "gpu_timing_config: backend=d3d12 timestamp_bits=64 frequency_hz=1000000\n"
+                f"{stamp} gpu_timing_frame: backend=d3d12 frame=10 first_submission=120 last_submission=121\n"
+                f"{stamp} gpu_timing_frame: backend=d3d12 frame=12 first_submission=123 last_submission=123\n"
+                "gpu_timing: backend=d3d12 frame=10 submission=120 scope=submission "
+                "begin_tick=10 end_tick=20 duration_ns=10000\n"
+                "gpu_timing: backend=d3d12 frame=12 submission=123 scope=submission "
+                "begin_tick=30 end_tick=40 duration_ns=10000\n"
+                "gpu_timing: backend=d3d12 frame=12 submission=123 scope=submission "
+                "begin_tick=34 end_tick=40 duration_ns=6000\n"
+                "gpu_timing_dropped: backend=d3d12 frame=10 submission=121 scope=submission count=1\n"
+                "gpu_timing_dropped: backend=d3d12 frame=10 submission=120 scope=present count=2\n"
+                "gpu_timing: backend=d3d12 frame=12 submission=123 scope=resolve "
+                "begin_tick=1 end_tick=2 duration_ns=-1000\n", encoding="utf-8")
+            report = perf.analyze_gpu_timing_window(log, {"utc_begin": instant - 1, "utc_end": instant + 1})
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["malformed_records"], 1)
+        backend = report["backends"]["d3d12"]
+        self.assertFalse(backend["marker_window_bracketed"])
+        self.assertEqual(backend["incomplete_frames"], 2)
+        self.assertEqual(backend["missing_frame_markers"], 1)
+        self.assertEqual(backend["missing_submissions"], 1)
+        self.assertEqual(backend["frames_with_duplicate_submissions"], 1)
+        self.assertEqual(backend["dropped_spans"], {"submission": 1, "present": 2})
+        self.assertIsNone(backend["frame_gpu_ms"]["median"])
+
+    def test_thread_cpu_prorates_boundaries_without_reused_thread_ids(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "threads.ndjson"
+
+            def thread(tid, creation, name, cpu):
+                return dict(tid=tid, creation_100ns=creation, name=name, user_100ns=cpu, kernel_100ns=0)
+
+            rows = [dict(pid=22, process_creation_100ns=1000, qpc=100 + i*100,
+                         sample_duration_ns=100000, unreadable_threads=0, threads=[
+                             thread(10, 1000, "Main XThread (00000000)", i*10000000),
+                             thread(11, 1111, None, i*2000000),
+                             thread(15, 1222, "Audio Worker", 100000000) if i == 0 else
+                             thread(15, 1333, "D3D12 Prep Pipelines", (i-1)*5000000)])
+                    for i in range(3)]
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            window = {"qpc_begin": 150, "qpc_end": 275}
+            result = perf.analyze_thread_cpu_window(path, 22, 1000, window, 100, 2.1)
+            with self.assertRaisesRegex(ValueError, "captured process instance"):
+                perf.analyze_thread_cpu_window(path, 22, 999, window, 100, 2.1)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["thread_appearances"], 1)
+        self.assertEqual(result["thread_disappearances"], 1)
+        self.assertAlmostEqual(result["covered_seconds"], 1.25)
+        self.assertAlmostEqual(result["by_role"]["guest_main"]["cpu_seconds"], 1.25)
+        self.assertAlmostEqual(result["by_role"]["shader_compile"]["cpu_seconds"], .375)
+        self.assertAlmostEqual(result["by_role"]["unattributed"]["cpu_seconds"], .25)
+        self.assertAlmostEqual(result["process_minus_observed_cpu_seconds"], .225)
+        self.assertIn("audio", result["unobserved_roles"])
+        self.assertNotIn(1222, {row["creation_100ns"] for row in result["threads"]})
+        self.assertEqual(result["threads"][0]["name_source"], "GetThreadDescription")
+
+    def test_thread_role_names_use_sourced_sdk_and_sdl_formats(self):
+        for name, role in (
+                ("GPU Commands (00000000)", "gpu_commands"), ("GPU VSync", "gpu_vsync"),
+                ("Main XThread (00000000)", "guest_main"), ("XThread3CFC (F8000090)", "guest_worker"),
+                ("Audio Worker (00000000)", "audio"), ("XMA Decoder", "audio"),
+                ("SDLAudioP19", "audio"), ("SDLAudioC20", "audio"), ("SDLWASAPIMgmt", "audio"),
+                ("Vulkan Storage writer", "io"), ("Vulkan Prep Pipelines", "shader_compile"),
+                ("Kernel Dispatch (00000000)", "kernel_dispatch"),
+                ("GPU Commands (invalid)", "unattributed"), ("XThreadSomething", "unattributed"),
+                ("SDLAudioPrototype", "unattributed"), (None, "unattributed")):
+            with self.subTest(name=name):
+                self.assertEqual(perf.describe_thread_role(name), role)
 
     def test_nearest_rank_uses_full_selected_rows_and_retains_not_displayed(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -411,6 +531,7 @@ class PerformanceTests(unittest.TestCase):
             child = subprocess.Popen([sys.executable, "-c", "import time; p=bytearray(1048576); time.sleep(.6)"])
             try:
                 run = subprocess.run([sys.executable, str(TOOL), "capture", "--pid", str(child.pid),
+                                      "--thread-cpu",
                                       "--interval", ".05", "--duration", "3", "--output", str(output)],
                                      capture_output=True, text=True, timeout=10)
                 self.assertEqual(run.returncode, 0, run.stderr)
@@ -420,6 +541,10 @@ class PerformanceTests(unittest.TestCase):
                 result = perf.analyze_process(output / "process.csv")
                 self.assertTrue(result["process_exited"])
                 self.assertGreater(result["samples"], 2)
+                rows = [json.loads(line) for line in (output / "threads.ndjson").read_text().splitlines()]
+                self.assertEqual(metadata["thread_cpu"]["sample_rows"], len(rows))
+                self.assertTrue(any(row["threads"] for row in rows), rows)
+                self.assertEqual({row["pid"] for row in rows}, {child.pid})
                 self.assertGreater(result["peak_working_set_bytes_maximum"], 0)
             finally:
                 child.wait(timeout=5)

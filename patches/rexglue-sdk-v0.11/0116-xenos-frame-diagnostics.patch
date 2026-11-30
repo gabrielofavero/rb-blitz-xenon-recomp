@@ -1,0 +1,1301 @@
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -27,6 +27,7 @@
+ #include <rex/logging/log_category.h>
+ #include <rex/chrono.h>
+ #include "gpu/xenos/command_processor.h"
++#include "gpu/xenos/pm4_capture.h"
+ #include "gpu/xenos/xenos_graphics_driver_base.h"
+ #include "gpu/xenos/physical_memory.h"
+ #include <rex/xenos/texture.h>
+@@ -104,7 +105,16 @@
+ CommandProcessor::~CommandProcessor() = default;
+ 
+ bool CommandProcessor::Initialize() {
+-  skip_unchanged_shader_constants_ = GetXenosSettings().skip_unchanged_shader_constants.Get();
++  const auto& settings = GetXenosSettings();
++  skip_unchanged_shader_constants_ = settings.skip_unchanged_shader_constants.Get();
++  gpu_timing_enabled_ = settings.gpu_timing.Get();
++  const auto capture_path = settings.pm4_capture.Get();
++  if (!capture_path.empty()) {
++    pm4_capture_ = std::make_unique<Pm4Capture>(std::filesystem::u8path(capture_path),
++                                               settings.pm4_capture_phase.Get(),
++                                               settings.pm4_capture_skip_swaps.Get(),
++                                               settings.pm4_capture_frames.Get());
++  }
+   for (u32 i = 0; i < 256; ++i) {
+     u32 value = i * 0x3FF / 0xFF;
+     xenos::reg::DC_LUT_30_COLOR& gamma_ramp_entry = gamma_ramp_256_entry_table_[i];
+@@ -142,6 +152,16 @@
+   // No backend slice can run now; release every remaining generation waiter.
+   preparation_.Reset();
+   preparation_active_.store(false, std::memory_order_release);
++  if (pm4_capture_) {
++    if (pm4_capture_->Write()) {
++      REXGPU_INFO("pm4_capture: frames={} packet_bytes={} truncated={} path={}",
++                  pm4_capture_->frame_count(), pm4_capture_->packet_bytes(),
++                  pm4_capture_->truncated(), pm4_capture_->path().string());
++    } else {
++      REXGPU_WARN("PM4 capture produced no readable file at {}", pm4_capture_->path().string());
++    }
++    pm4_capture_.reset();
++  }
+ }
+ 
+ void CommandProcessor::InitializeShaderStorage(
+@@ -729,7 +749,7 @@
+   reader.SetWriteOffset(write_index * sizeof(u32));
+   while (reader.GetReadCount()) {
+     const u32 packet_start = reader.GetReadOffset();
+-    if (ExecutePacket(&reader)) {
++    if (ExecutePacket(&reader, Pm4Stream::kPrimary, primary_buffer_ptr_)) {
+       incomplete_packet_retries_ = 0;
+       incomplete_packet_offset_ = ~u32{0};
+       continue;
+@@ -816,7 +836,7 @@
+   reader.SetWriteOffset(count * sizeof(u32));
+   do {
+     const u32 packet_start = reader.GetReadOffset();
+-    if (!ExecutePacket(&reader)) {
++    if (!ExecutePacket(&reader, Pm4Stream::kIndirect, ptr)) {
+       REXGPU_ERROR("INDIRECT RINGBUFFER: failed packet at {:08X} (ptr {:08X}, {} dwords)",
+                    packet_start, ptr, count);
+       return false;
+@@ -834,7 +854,7 @@
+   memory::RingBuffer reader(packet_buffer, count * sizeof(u32));
+   reader.SetWriteOffset(count * sizeof(u32));
+   do {
+-    if (!ExecutePacket(&reader)) {
++    if (!ExecutePacket(&reader, Pm4Stream::kDirect, ptr)) {
+       REXGPU_ERROR("ExecutePacket failed to execute a packet");
+       REX_ASSERT_ALWAYS();
+       break;
+@@ -842,10 +862,32 @@
+   } while (reader.GetReadCount());
+ }
+ 
+-bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
++bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader, Pm4Stream stream,
++                                     u32 stream_address) {
+   last_packet_incomplete_ = false;
++  const u32 packet_offset = reader->GetReadOffset();
+   const u32 packet = reader->ReadAndSwap<u32>();
+   const u32 packet_type = packet >> 30;
++  if (gpu_timing_enabled_ || (pm4_capture_ && pm4_capture_->recording())) {
++    u32 payload_words = 0;
++    if (packet && packet_type != 2) {
++      payload_words = packet_type == 1 ? 2 : ((packet >> 16) & 0x3FFF) + 1;
++    }
++    if (gpu_timing_enabled_ && reader->GetReadCount() >= payload_words * sizeof(u32)) {
++      ++pm4_frame_work_.packets;
++      pm4_frame_work_.dwords += payload_words + 1;
++      if (packet_type == 3) {
++        const u32 opcode = (packet >> 8) & 0x7F;
++        pm4_frame_work_.draw_packets += opcode == PM4_DRAW_INDX || opcode == PM4_DRAW_INDX_2;
++        pm4_frame_work_.indirect_packets +=
++            opcode == PM4_INDIRECT_BUFFER || opcode == PM4_INDIRECT_BUFFER_PFD;
++        pm4_frame_work_.wait_packets += opcode == PM4_WAIT_REG_MEM;
++      }
++    }
++    if (pm4_capture_) {
++      pm4_capture_->Record(*reader, packet, payload_words, stream, stream_address, packet_offset);
++    }
++  }
+   if (packet == 0) {
+     return true;
+   }
+@@ -1137,11 +1179,28 @@
+   u32 frontbuffer_height = reader->ReadAndSwap<u32>();
+   reader->AdvanceRead((count - 4) * sizeof(u32));
+ 
++  if (gpu_timing_enabled_ || pm4_capture_) ++observed_swaps_;
+   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+   if (graphics_system_) {
+     graphics_system_->NotifySwap();
+   }
+ 
++  if (gpu_timing_enabled_ || pm4_capture_) {
++    if (gpu_timing_enabled_) {
++      REXGPU_INFO("gpu_timing_pm4: host_us={} swap={} packets={} dwords={} draw_packets={} "
++                  "issued_draws={} copy_draws={} indirect_packets={} wait_packets={} "
++                  "indices_bytes={} width={} height={}",
++                  rex::diagnostics::compile_trace::Now(), observed_swaps_, pm4_frame_work_.packets,
++                  pm4_frame_work_.dwords, pm4_frame_work_.draw_packets, pm4_frame_work_.issued_draws,
++                  pm4_frame_work_.copy_draws, pm4_frame_work_.indirect_packets,
++                  pm4_frame_work_.wait_packets, pm4_frame_work_.indices_bytes, frontbuffer_width,
++                  frontbuffer_height);
++      pm4_frame_work_ = {};
++    }
++    if (pm4_capture_) {
++      pm4_capture_->OnSwap(observed_swaps_, *register_file_, bin_select_, bin_mask_);
++    }
++  }
+   ++counter_;
+   return true;
+ }
+@@ -1535,6 +1594,13 @@
+   if (draw_succeeded) {
+     auto viz_query = register_file_->Get<xenos::reg::PA_SC_VIZ_QUERY>();
+     if (!(viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z)) {
++      if (gpu_timing_enabled_) {
++        ++pm4_frame_work_.issued_draws;
++        pm4_frame_work_.copy_draws +=
++            register_file_->Get<xenos::reg::RB_MODECONTROL>().edram_mode ==
++            xenos::EDRAMMode::kCopy;
++        if (is_indexed) pm4_frame_work_.indices_bytes += index_buffer_info.length;
++      }
+       bool major_mode_explicit =
+           xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
+       draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -49,6 +49,8 @@
+ class XenosSettings;
+ class Shader;
+ class SharedMemory;
++class Pm4Capture;
++enum class Pm4Stream : u32;
+ 
+ enum class ReadbackResolveMode : u8 {
+   kDisabled,
+@@ -295,8 +297,9 @@
+ 
+   u32 ExecutePrimaryBuffer(u32 start_index, u32 end_index);
+   virtual void OnPrimaryBufferEnd() {}
++  u64 GetObservedSwapId() const { return observed_swaps_; }
+   bool ExecuteIndirectBuffer(u32 ptr, u32 length);
+-  bool ExecutePacket(memory::RingBuffer* reader);
++  bool ExecutePacket(memory::RingBuffer* reader, Pm4Stream stream, u32 stream_address);
+   bool ExecutePacketType0(memory::RingBuffer* reader, u32 packet);
+   bool ExecutePacketType1(memory::RingBuffer* reader, u32 packet);
+   bool ExecutePacketType2(memory::RingBuffer* reader, u32 packet);
+@@ -412,6 +415,19 @@
+   std::vector<u32> me_bin_;
+ 
+   u32 counter_ = 0;
++  bool gpu_timing_enabled_ = false;
++  u64 observed_swaps_ = 0;
++  struct {
++    u64 packets = 0;
++    u64 dwords = 0;
++    u64 draw_packets = 0;
++    u64 issued_draws = 0;
++    u64 copy_draws = 0;
++    u64 indirect_packets = 0;
++    u64 wait_packets = 0;
++    u64 indices_bytes = 0;
++  } pm4_frame_work_;
++  std::unique_ptr<Pm4Capture> pm4_capture_;
+ 
+   u32 primary_buffer_ptr_ = 0;
+   u32 primary_buffer_size_ = 0;
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -53,6 +53,44 @@
+ #include "../shaders/bytecode/d3d12_5_1/resolve_downscale_cs.h"
+ }  // namespace shaders
+ 
++struct D3D12CommandProcessor::GpuTiming {
++  // Reserve independent pages so completed submissions never race current query writes.
++  static constexpr u32 kPages = 16;
++  static constexpr u32 kSpansPerPage = 512;
++  static constexpr u32 kQueriesPerPage = kSpansPerPage * 2;
++  static constexpr u32 kQueryCount = kPages * kQueriesPerPage;
++  static constexpr const char* kScopeNames[] = {"submission", "resolve", "attachment", "present"};
++
++  struct Span {
++    GpuTimingKind kind;
++    u32 begin_query;
++    u32 end_query = UINT32_MAX;
++  };
++  struct Page {
++    u64 submission = 0;
++    u64 frame = 0;
++    std::array<Span, kSpansPerPage> spans;
++    u32 span_count = 0;
++    u32 query_count = 0;
++  };
++
++  Microsoft::WRL::ComPtr<ID3D12QueryHeap> heap;
++  Microsoft::WRL::ComPtr<ID3D12Resource> readback;
++  const u64* mapping = nullptr;
++  double nanoseconds_per_tick = 0.0;
++
++  std::array<Page, kPages> pages;
++  Page* active_page = nullptr;
++  u32 submission_span = UINT32_MAX;
++  std::array<u32, static_cast<u32>(GpuTimingKind::kCount)> dropped{};
++  struct Frame {
++    u64 first_submission = 0;
++    u32 frontbuffer_addr = 0;
++    u32 width = 0;
++    u32 height = 0;
++  } frame;
++};
++
+ D3D12CommandProcessor::D3D12CommandProcessor(D3D12XenosGraphicsDriver* graphics_system,
+                                              const TitleInfo& info, IPhysicalMemory& memory,
+                                              IPhysicalWriteWatch& watch,
+@@ -65,6 +103,154 @@
+ 
+ const D3D12Settings& D3D12CommandProcessor::GetD3D12Settings() const {
+   return static_cast<const D3D12XenosGraphicsDriver*>(graphics_system_)->GetD3D12Settings();
++}
++
++D3D12CommandProcessor::GpuTimingScope::GpuTimingScope(D3D12CommandProcessor& processor,
++                                                      GpuTimingKind kind)
++    : processor_(processor), submission_(processor.submission_current_),
++      span_(processor.BeginGpuTimingSpan(kind)) {}
++
++D3D12CommandProcessor::GpuTimingScope::~GpuTimingScope() {
++  Finish();
++}
++
++void D3D12CommandProcessor::GpuTimingScope::Finish() {
++  if (span_ != UINT32_MAX && processor_.submission_current_ == submission_) {
++    processor_.EndGpuTimingSpan(span_);
++  }
++  span_ = UINT32_MAX;
++}
++
++void D3D12CommandProcessor::InitializeGpuTiming() {
++  if (!GetXenosSettings().gpu_timing.Get()) {
++    return;
++  }
++  const auto& provider = GetD3D12Provider();
++  ID3D12Device* device = provider.GetDevice();
++  ID3D12CommandQueue* queue = provider.GetDirectQueue();
++  UINT64 frequency = 0;
++  if (FAILED(queue->GetTimestampFrequency(&frequency)) || !frequency) {
++    REXGPU_WARN("gpu_timing_unavailable: backend=d3d12 reason=timestamp_frequency");
++    return;
++  }
++
++  auto timing = std::make_unique<GpuTiming>();
++  const D3D12_QUERY_HEAP_DESC heap_desc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, GpuTiming::kQueryCount, 0};
++  if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&timing->heap)))) {
++    REXGPU_WARN("gpu_timing_unavailable: backend=d3d12 reason=query_heap");
++    return;
++  }
++  constexpr size_t readback_size = GpuTiming::kQueryCount * sizeof(u64);
++  D3D12_RESOURCE_DESC buffer_desc;
++  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, readback_size, D3D12_RESOURCE_FLAG_NONE);
++  if (FAILED(device->CreateCommittedResource(
++          &gpu::d3d12::objects::kHeapPropertiesReadback, provider.GetHeapFlagCreateNotZeroed(),
++          &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&timing->readback)))) {
++    REXGPU_WARN("gpu_timing_unavailable: backend=d3d12 reason=readback_allocation");
++    return;
++  }
++  D3D12_RANGE read_range{0, readback_size};
++  void* mapping = nullptr;
++  if (FAILED(timing->readback->Map(0, &read_range, &mapping))) {
++    REXGPU_WARN("gpu_timing_unavailable: backend=d3d12 reason=readback_mapping");
++    return;
++  }
++  timing->mapping = static_cast<const u64*>(mapping);
++  timing->nanoseconds_per_tick = 1.0e9 / static_cast<double>(frequency);
++  gpu_timing_ = std::move(timing);
++  REXGPU_INFO("gpu_timing_config: backend=d3d12 timestamp_bits=64 frequency_hz={}", frequency);
++}
++
++void D3D12CommandProcessor::BeginGpuTimingSubmission() {
++  auto& timing = *gpu_timing_;
++  auto& page = timing.pages[submission_current_ % GpuTiming::kPages];
++  timing.dropped.fill(0);
++  if (!page.submission) {
++    page.submission = submission_current_;
++    page.span_count = 0;
++    page.query_count = 0;
++    timing.active_page = &page;
++  }
++  timing.submission_span = BeginGpuTimingSpan(GpuTimingKind::kSubmission);
++}
++
++u32 D3D12CommandProcessor::BeginGpuTimingSpan(GpuTimingKind kind) {
++  if (!gpu_timing_) {
++    return UINT32_MAX;
++  }
++  auto* page = gpu_timing_->active_page;
++  if (!page || page->span_count == GpuTiming::kSpansPerPage) {
++    ++gpu_timing_->dropped[static_cast<u32>(kind)];
++    return UINT32_MAX;
++  }
++  const u32 span_index = page->span_count++;
++  const u32 query_index =
++      static_cast<u32>(submission_current_ % GpuTiming::kPages) * GpuTiming::kQueriesPerPage +
++      page->query_count++;
++  page->spans[span_index] = {kind, query_index};
++  deferred_command_list_.D3DEndQuery(gpu_timing_->heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
++                                    query_index);
++  return span_index;
++}
++
++void D3D12CommandProcessor::EndGpuTimingSpan(u32 span) {
++  auto& timing = *gpu_timing_;
++  auto& page = *timing.active_page;
++  const u32 query_index =
++      static_cast<u32>(submission_current_ % GpuTiming::kPages) * GpuTiming::kQueriesPerPage +
++      page.query_count++;
++  page.spans[span].end_query = query_index;
++  deferred_command_list_.D3DEndQuery(timing.heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query_index);
++}
++
++void D3D12CommandProcessor::EndGpuTimingSubmission() {
++  auto& timing = *gpu_timing_;
++  const u64 frame = frame_open_ ? frame_current_ : 0;
++  if (timing.active_page) {
++    EndGpuTimingSpan(timing.submission_span);
++    auto& page = *timing.active_page;
++    page.frame = frame;
++    const u32 first_query =
++        static_cast<u32>(submission_current_ % GpuTiming::kPages) * GpuTiming::kQueriesPerPage;
++    deferred_command_list_.D3DResolveQueryData(
++        timing.heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first_query, page.query_count,
++        timing.readback.Get(), first_query * sizeof(u64));
++    timing.active_page = nullptr;
++  }
++  for (u32 kind = 0; kind < timing.dropped.size(); ++kind) {
++    if (timing.dropped[kind]) {
++      REXGPU_INFO("gpu_timing_dropped: backend=d3d12 frame={} submission={} scope={} count={}",
++                  frame, submission_current_, GpuTiming::kScopeNames[kind], timing.dropped[kind]);
++    }
++  }
++}
++
++void D3D12CommandProcessor::CollectGpuTimings() {
++  auto& timing = *gpu_timing_;
++  for (auto& page : timing.pages) {
++    if (!page.submission || page.submission > submission_completed_) {
++      continue;
++    }
++    for (u32 i = 0; i < page.span_count; ++i) {
++      const auto& span = page.spans[i];
++      const char* scope = GpuTiming::kScopeNames[static_cast<u32>(span.kind)];
++      if (span.end_query == UINT32_MAX ||
++          timing.mapping[span.end_query] < timing.mapping[span.begin_query]) {
++        REXGPU_INFO("gpu_timing_dropped: backend=d3d12 frame={} submission={} scope={} count=1",
++                    page.frame, page.submission, scope);
++        continue;
++      }
++      const u64 start = timing.mapping[span.begin_query];
++      const u64 end = timing.mapping[span.end_query];
++      const u64 nanoseconds =
++          static_cast<u64>(static_cast<double>(end - start) * timing.nanoseconds_per_tick + 0.5);
++      REXGPU_INFO(
++          "gpu_timing: backend=d3d12 frame={} submission={} scope={} begin_tick={} end_tick={} "
++          "duration_ns={}",
++          page.frame, page.submission, scope, start, end, nanoseconds);
++    }
++    page.submission = 0;
++  }
+ }
+ 
+ namespace {
+@@ -1604,6 +1790,7 @@
+   }
+ 
+   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
++  InitializeGpuTiming();
+ 
+   std::memset(&system_constants_, 0, sizeof(system_constants_));
+ 
+@@ -1613,6 +1800,11 @@
+ void D3D12CommandProcessor::ShutdownContext() {
+   window_title_state_.store(0, std::memory_order_release);
+   AwaitAllQueueOperationsCompletion();
++  if (gpu_timing_) {
++    const D3D12_RANGE written_range{};
++    gpu_timing_->readback->Unmap(0, &written_range);
++    gpu_timing_.reset();
++  }
+   InvalidateAllVertexBufferResidency();
+   ShutdownOcclusionQueryResources();
+ 
+@@ -1886,7 +2078,7 @@
+   gamma_ramp_pwl_up_to_date_ = false;
+ }
+ 
+-void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
++void D3D12CommandProcessor::IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width,
+                                       u32 frontbuffer_height) {
+   CheckPresentResize(frontbuffer_width, frontbuffer_height);
+   visible_region_ = draw_state::ReadVisibleRegion(GetXenosSettings());
+@@ -1908,6 +2100,7 @@
+     REXGPU_ERROR("IssueSwap: BeginSubmission failed");
+     return;
+   }
++  GpuTimingScope present_timing(*this, GpuTimingKind::kPresent);
+ 
+   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
+   xenos::TextureFormat frontbuffer_format;
+@@ -2006,10 +2199,16 @@
+     }
+   }
+ 
++  if (gpu_timing_) {
++    gpu_timing_->frame.frontbuffer_addr = frontbuffer_ptr;
++    gpu_timing_->frame.width = guest_output_width;
++    gpu_timing_->frame.height = guest_output_height;
++  }
+   presenter->RefreshGuestOutput(
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
+-       guest_output_height](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
++       guest_output_height,
++       &present_timing](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
+         const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+         ID3D12Device* device = provider.GetDevice();
+ 
+@@ -2250,11 +2449,13 @@
+ 
+         // Submit all commands before returning the image, as the presenter submits its own after.
+         SubmitBarriers();
++        present_timing.Finish();
+         EndSubmission(true);
+         return true;
+       });
+ 
+   // End the frame even without presenting, to prevent leaking per frame resources.
++  present_timing.Finish();
+   EndSubmission(true);
+   trace_swap.Success();
+ }
+@@ -3154,6 +3355,9 @@
+   if (submission_completed_ <= submission_completed_before) {
+     return;
+   }
++  if (gpu_timing_) {
++    CollectGpuTimings();
++  }
+ 
+   while (command_allocator_submitted_first_) {
+     if (command_allocator_submitted_first_->last_usage_submission > submission_completed_) {
+@@ -3296,6 +3500,9 @@
+     submission_open_ = true;
+ 
+     deferred_command_list_.Reset();
++    if (gpu_timing_) {
++      BeginGpuTimingSubmission();
++    }
+ 
+     ff_viewport_update_needed_ = true;
+     ff_scissor_update_needed_ = true;
+@@ -3324,6 +3531,9 @@
+ 
+   if (is_opening_frame) {
+     frame_open_ = true;
++    if (gpu_timing_) {
++      gpu_timing_->frame = {submission_current_};
++    }
+ 
+     std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
+     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
+@@ -3402,6 +3612,9 @@
+ 
+     // Resources with queued barriers may be destroyed between frames, so submit barriers now.
+     SubmitBarriers();
++    if (gpu_timing_) {
++      EndGpuTimingSubmission();
++    }
+ 
+     ID3D12CommandQueue* direct_queue = provider.GetDirectQueue();
+ 
+@@ -3452,6 +3665,16 @@
+   }
+ 
+   if (is_closing_frame) {
++    if (gpu_timing_) {
++      const auto& frame = gpu_timing_->frame;
++      REXGPU_INFO(
++          "gpu_timing_frame: backend=d3d12 frame={} first_submission={} last_submission={} "
++          "host_us={} frontbuffer_addr={} width={} height={} scale_x={} scale_y={} swap={}",
++          frame_current_, frame.first_submission, submission_current_ - 1,
++          rex::diagnostics::compile_trace::Now(), frame.frontbuffer_addr, frame.width, frame.height,
++          texture_cache_->GetDrawResolutionScaleX(), texture_cache_->GetDrawResolutionScaleY(),
++          GetObservedSwapId());
++    }
+     if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
+       shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
+     }
+diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/command_processor.h
+--- a/src/gpu/xenos/d3d12/command_processor.h
++++ b/src/gpu/xenos/d3d12/command_processor.h
+@@ -47,6 +47,8 @@
+ 
+ class D3D12CommandProcessor : public CommandProcessor {
+  private:
++  friend class D3D12RenderTargetCache;
++
+   draw_state::VisibleRegion visible_region_;
+ 
+  public:
+@@ -356,6 +358,30 @@
+   }
+   void LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason);
+ 
++  enum class GpuTimingKind : u32 { kSubmission, kResolve, kAttachment, kPresent, kCount };
++  struct GpuTiming;
++  class GpuTimingScope {
++   public:
++    GpuTimingScope(D3D12CommandProcessor& processor, GpuTimingKind kind);
++    ~GpuTimingScope();
++
++    GpuTimingScope(const GpuTimingScope&) = delete;
++    GpuTimingScope& operator=(const GpuTimingScope&) = delete;
++    void Finish();
++
++   private:
++    D3D12CommandProcessor& processor_;
++    const u64 submission_;
++    u32 span_;
++  };
++  void InitializeGpuTiming();
++  void BeginGpuTimingSubmission();
++  void EndGpuTimingSubmission();
++  void CollectGpuTimings();
++  u32 BeginGpuTimingSpan(GpuTimingKind kind);
++  void EndGpuTimingSpan(u32 span);
++  std::unique_ptr<GpuTiming> gpu_timing_;
++
+   void UpdateDebugMarkersEnabled();
+   void PushDebugMarker(const char* format, ...);
+   void PopDebugMarker();
+diff --git a/src/gpu/xenos/d3d12/render_target_cache.cpp b/src/gpu/xenos/d3d12/render_target_cache.cpp
+--- a/src/gpu/xenos/d3d12/render_target_cache.cpp
++++ b/src/gpu/xenos/d3d12/render_target_cache.cpp
+@@ -18,6 +18,7 @@
+ #include <cstring>
+ #include <iterator>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <tuple>
+ #include <utility>
+@@ -1178,6 +1179,8 @@
+     return true;
+   }
+ 
++  D3D12CommandProcessor::GpuTimingScope timing(command_processor_,
++                                               D3D12CommandProcessor::GpuTimingKind::kResolve);
+   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
+ 
+   bool copied = false;
+@@ -1710,6 +1713,8 @@
+ 
+ void D3D12RenderTargetCache::CopyRenderTargetPrefix(RenderTarget& source,
+                                                     RenderTarget& destination) {
++  D3D12CommandProcessor::GpuTimingScope timing(command_processor_,
++                                               D3D12CommandProcessor::GpuTimingKind::kAttachment);
+   const RenderTargetKey key = source.GetKey();
+   REX_ASSERT(key == destination.GetKey());
+   REX_ASSERT(!key.is_depth && key.msaa_samples == xenos::MSAASamples::k1X);
+@@ -3504,6 +3509,13 @@
+   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
+ 
+   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
++  std::optional<D3D12CommandProcessor::GpuTimingScope> timing;
++  if (command_processor_.gpu_timing_ &&
++      (resolve_clear_needed ||
++       std::any_of(render_target_transfers, render_target_transfers + render_target_count,
++                   [](const auto& transfers) { return !transfers.empty(); }))) {
++    timing.emplace(command_processor_, D3D12CommandProcessor::GpuTimingKind::kAttachment);
++  }
+   D3D12_RECT clear_rect;
+   if (resolve_clear_needed) {
+     // The rectangle is clamped by the common render target cache setup.
+diff --git a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
+--- a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
++++ b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
+@@ -42,6 +42,7 @@
+ REX_VK_FUNCTION(vkCmdSetStencilReference)
+ REX_VK_FUNCTION(vkCmdSetStencilWriteMask)
+ REX_VK_FUNCTION(vkCmdSetViewport)
++REX_VK_FUNCTION(vkCmdWriteTimestamp)
+ REX_VK_FUNCTION(vkCreateBuffer)
+ REX_VK_FUNCTION(vkCreateBufferView)
+ REX_VK_FUNCTION(vkCreateCommandPool)
+@@ -83,6 +84,7 @@
+ REX_VK_FUNCTION(vkGetBufferMemoryRequirements)
+ REX_VK_FUNCTION(vkGetDeviceQueue)
+ REX_VK_FUNCTION(vkGetFenceStatus)
++REX_VK_FUNCTION(vkGetQueryPoolResults)
+ REX_VK_FUNCTION(vkGetImageMemoryRequirements)
+ REX_VK_FUNCTION(vkInvalidateMappedMemoryRanges)
+ REX_VK_FUNCTION(vkMapMemory)
+diff --git a/src/gpu/xenos/pm4_capture.h b/src/gpu/xenos/pm4_capture.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/pm4_capture.h
+@@ -0,0 +1,146 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <array>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include <rex/diagnostics/compile_trace.h>
++#include <rex/memory/stream.h>
++#include <rex/types.h>
++#include <rex/xenos/register.h>
++
++namespace rex::gpu {
++
++enum class Pm4Stream : u32 { kPrimary, kIndirect, kDirect };
++
++// Records decoder input in execution order, including visited indirect words,
++// and the register state at the preceding swap. This is a packet trace. It
++// carries no implicit copy of texture, vertex or GPU-owned EDRAM contents.
++class Pm4Capture {
++ public:
++  static constexpr size_t kPacketBytes = 8 * 1024 * 1024;
++
++  Pm4Capture(std::filesystem::path path, std::string phase, u32 skip_swaps, u32 frame_count)
++      : path_(std::move(path)), phase_(std::move(phase)), skip_swaps_(skip_swaps),
++        frame_count_(frame_count) {
++    bytes_.reserve(kPacketBytes);
++  }
++
++  bool recording() const { return first_swap_ && frames_ < frame_count_ && !truncated_; }
++  bool started() const { return first_swap_ != 0; }
++  const std::filesystem::path& path() const { return path_; }
++  u32 frame_count() const { return frames_; }
++  size_t packet_bytes() const { return bytes_.size(); }
++  bool truncated() const { return truncated_; }
++
++  void OnSwap(u64 swap, const xenos::RegisterFile& registers, u64 bin_select, u64 bin_mask) {
++    if (recording()) {
++      ++frames_;
++      return;
++    }
++    if (started() || !MatchesPhase()) return;
++    if (skip_swaps_) {
++      --skip_swaps_;
++      return;
++    }
++    first_swap_ = swap + 1;
++    std::memcpy(registers_.data(), registers.values, sizeof(registers.values));
++    bin_select_ = bin_select;
++    bin_mask_ = bin_mask;
++  }
++
++  void Record(memory::RingBuffer& reader, u32 packet, u32 payload_words, Pm4Stream stream,
++              u32 stream_address, u32 packet_offset) {
++    if (!recording()) return;
++    const size_t payload_bytes = size_t(payload_words) * sizeof(u32);
++    constexpr size_t kRecordHeaderBytes = 5 * sizeof(u32);
++    if (reader.GetReadCount() < payload_bytes ||
++        kRecordHeaderBytes + payload_bytes > kPacketBytes - bytes_.size()) {
++      truncated_ = true;
++      return;
++    }
++    Append(static_cast<u32>(stream));
++    Append(stream_address);
++    Append(packet_offset);
++    Append(packet);
++    Append(payload_words);
++    if (payload_bytes) {
++      auto range = reader.BeginRead(payload_bytes);
++      bytes_.insert(bytes_.end(), range.first, range.first + range.first_length);
++      if (range.second_length) {
++        bytes_.insert(bytes_.end(), range.second, range.second + range.second_length);
++      }
++    }
++  }
++
++  bool Write() const {
++    if (!started()) return false;
++    std::ofstream output(path_, std::ios::binary | std::ios::trunc);
++    output.write("RXPM4V1\0", 8);
++    WriteWord(output, u32(first_swap_));
++    WriteWord(output, u32(first_swap_ >> 32));
++    WriteWord(output, frames_);
++    WriteWord(output, frame_count_);
++    WriteWord(output, truncated_ ? 1u : 0u);
++    WriteWord(output, u32(registers_.size()));
++    WriteWord(output, u32(bytes_.size()));
++    WriteWord(output, u32(bin_select_));
++    WriteWord(output, u32(bin_select_ >> 32));
++    WriteWord(output, u32(bin_mask_));
++    WriteWord(output, u32(bin_mask_ >> 32));
++    for (u32 value : registers_) WriteWord(output, value);
++    if (!bytes_.empty()) {
++      output.write(reinterpret_cast<const char*>(bytes_.data()), bytes_.size());
++    }
++    output.close();
++    return bool(output);
++  }
++
++ private:
++  bool MatchesPhase() const {
++    using rex::diagnostics::compile_trace::CurrentPhase;
++    using rex::diagnostics::compile_trace::Phase;
++    switch (CurrentPhase()) {
++      case Phase::kBoot:
++      case Phase::kPreA:
++      case Phase::kPostALoading: return phase_ == "any" || phase_ == "boot";
++      case Phase::kMenu: return phase_ == "any" || phase_ == "menu";
++      case Phase::kActiveSong: return phase_ == "any" || phase_ == "active_song";
++      case Phase::kPaused: return phase_ == "any" || phase_ == "paused";
++      default: return phase_ == "any";
++    }
++  }
++
++  static std::array<u8, 4> Word(u32 value) {
++    return {u8(value), u8(value >> 8), u8(value >> 16), u8(value >> 24)};
++  }
++
++  static void WriteWord(std::ofstream& output, u32 value) {
++    const auto word = Word(value);
++    output.write(reinterpret_cast<const char*>(word.data()), word.size());
++  }
++
++  void Append(u32 value) {
++    const auto word = Word(value);
++    bytes_.insert(bytes_.end(), word.begin(), word.end());
++  }
++
++  std::filesystem::path path_;
++  std::string phase_;
++  u32 skip_swaps_;
++  u32 frame_count_;
++  u32 frames_ = 0;
++  bool truncated_ = false;
++  u64 first_swap_ = 0;
++  u64 bin_select_ = 0;
++  u64 bin_mask_ = 0;
++  std::array<u32, xenos::RegisterFile::kRegisterCount> registers_;
++  std::vector<u8> bytes_;
++};
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -14,6 +14,7 @@
+ #include <array>
+ #include <bit>
+ #include <charconv>
++#include <cmath>
+ #include <cstdint>
+ #include <cstring>
+ #include <iterator>
+@@ -574,6 +575,205 @@
+     {VK_DESCRIPTOR_TYPE_SAMPLER, kLinkedTypeDescriptorPoolSetCount},
+ };
+ 
++struct VulkanCommandProcessor::GpuTiming {
++  static constexpr u32 kBatchCount = 16;
++  static constexpr u32 kSpansPerBatch = 128;
++  static constexpr u32 kQueriesPerBatch = 2 * kSpansPerBatch;
++  static constexpr size_t kScopeCount = static_cast<size_t>(GpuTimingScope::kCount);
++  static constexpr const char* kScopeNames[kScopeCount] = {
++      "submission", "resolve", "attachment", "present"};
++
++  struct Span {
++    GpuTimingScope scope;
++    bool closed;
++  };
++
++  struct Batch {
++    u64 submission = 0;
++    u64 frame = 0;
++    u32 span_count = 0;
++    std::array<Span, kSpansPerBatch> spans;
++  };
++
++  struct QueryResult {
++    u64 tick;
++    u64 available;
++  };
++
++  VkQueryPool pool = VK_NULL_HANDLE;
++  u64 tick_mask = 0;
++  double period_ns = 0;
++  u64 first_submission = 0;
++  u32 frontbuffer = 0;
++  u32 width = 0;
++  u32 height = 0;
++  std::array<Batch, kBatchCount> batches{};
++  Batch* recording = nullptr;
++  std::array<u32, kScopeCount> dropped{};
++
++  u32 FirstQuery(const Batch& batch) const {
++    return static_cast<u32>(&batch - batches.data()) * kQueriesPerBatch;
++  }
++
++  static void ReportDrop(u64 frame, u64 submission, size_t scope, u32 count) {
++    if (count) {
++      REXGPU_INFO("gpu_timing_dropped: backend=vulkan frame={} submission={} scope={} count={}",
++                  frame, submission, kScopeNames[scope], count);
++    }
++  }
++
++  void BeginSubmission(u64 frame, DeferredCommandBuffer& commands) {
++    const auto batch = std::ranges::find_if(batches, [](const Batch& entry) {
++      return entry.submission == 0;
++    });
++    if (batch != batches.end()) {
++      recording = &*batch;
++      recording->frame = frame;
++      recording->span_count = 0;
++    }
++    BeginSpan(GpuTimingScope::kSubmission, commands);
++  }
++
++  u32 BeginSpan(GpuTimingScope scope, DeferredCommandBuffer& commands) {
++    if (!recording || recording->span_count == kSpansPerBatch) {
++      ++dropped[static_cast<size_t>(scope)];
++      return UINT32_MAX;
++    }
++    const u32 span = recording->span_count++;
++    recording->spans[span] = {scope, false};
++    commands.CmdVkWriteTimestamp(pool, FirstQuery(*recording) + 2 * span);
++    return span;
++  }
++
++  void EndSpan(u32 span, DeferredCommandBuffer& commands) {
++    recording->spans[span].closed = true;
++    commands.CmdVkWriteTimestamp(pool, FirstQuery(*recording) + 2 * span + 1);
++  }
++
++  void ResetRecordedQueries(const VulkanDevice::Functions& dfn, VkCommandBuffer commands) const {
++    if (recording) {
++      dfn.vkCmdResetQueryPool(commands, pool, FirstQuery(*recording), 2 * recording->span_count);
++    }
++  }
++
++  void FinishRecordedQueries(const VulkanDevice::Functions& dfn, VkCommandBuffer commands) const {
++    if (!recording) return;
++    // End still-open scopes at the submission boundary. Record in the primary command buffer
++    // so a failed submit can replay the same deferred stream without writing a query twice.
++    for (u32 span = recording->span_count; span > 0; --span) {
++      if (!recording->spans[span - 1].closed) {
++        dfn.vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool,
++                                FirstQuery(*recording) + 2 * span - 1);
++      }
++    }
++  }
++
++  void Submit(u64 frame, u64 submission) {
++    if (recording) {
++      recording->submission = submission;
++      recording = nullptr;
++    }
++    for (size_t scope = 0; scope < kScopeCount; ++scope) {
++      ReportDrop(frame, submission, scope, dropped[scope]);
++    }
++    dropped.fill(0);
++  }
++
++  void ReadCompleted(const VulkanDevice& device, u64 completed_submission) {
++    const auto& dfn = device.GetFunctions();
++    for (Batch& batch : batches) {
++      if (!batch.submission || batch.submission > completed_submission) continue;
++      std::array<QueryResult, kQueriesPerBatch> results{};
++      const u32 query_count = 2 * batch.span_count;
++      const VkResult status = dfn.vkGetQueryPoolResults(
++          device.GetDevice(), pool, FirstQuery(batch), query_count, query_count * sizeof(results[0]),
++          results.data(), sizeof(results[0]), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
++      const bool usable = status == VK_SUCCESS || status == VK_NOT_READY;
++      std::array<u32, kScopeCount> missing{};
++      for (u32 span = 0; span < batch.span_count; ++span) {
++        const auto& begin = results[2 * span];
++        const auto& end = results[2 * span + 1];
++        const auto scope = static_cast<size_t>(batch.spans[span].scope);
++        if (!usable || !begin.available || !end.available) {
++          ++missing[scope];
++          continue;
++        }
++        const u64 begin_tick = begin.tick & tick_mask;
++        const u64 end_tick = end.tick & tick_mask;
++        const double elapsed_ns = static_cast<double>((end_tick - begin_tick) & tick_mask) * period_ns;
++        if (elapsed_ns >= static_cast<double>(UINT64_MAX)) {
++          ++missing[scope];
++          continue;
++        }
++        REXGPU_INFO("gpu_timing: backend=vulkan frame={} submission={} scope={} begin_tick={} "
++                    "end_tick={} duration_ns={}",
++                    batch.frame, batch.submission, kScopeNames[scope], begin_tick, end_tick,
++                    static_cast<u64>(elapsed_ns));
++      }
++      for (size_t scope = 0; scope < kScopeCount; ++scope) {
++        ReportDrop(batch.frame, batch.submission, scope, missing[scope]);
++      }
++      batch.submission = 0;
++    }
++  }
++};
++
++void VulkanCommandProcessor::InitializeGpuTiming() {
++  if (!GetXenosSettings().gpu_timing.Get()) return;
++
++  const VulkanDevice& device = *GetVulkanDevice();
++  const auto& ifn = device.GetVulkanInstance()->GetFunctions();
++  const VkPhysicalDevice physical_device = device.GetPhysicalDevice();
++  u32 queue_count = 0;
++  ifn.vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &queue_count, nullptr);
++  std::vector<VkQueueFamilyProperties> queues(queue_count);
++  ifn.vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &queue_count, queues.data());
++  const u32 queue_family = device.GetQueueFamilyGraphicsCompute();
++  VkPhysicalDeviceProperties properties;
++  ifn.vkGetPhysicalDeviceProperties(physical_device, &properties);
++  const u32 timestamp_bits = queue_family < queue_count ? queues[queue_family].timestampValidBits : 0;
++  const double period_ns = properties.limits.timestampPeriod;
++  if (timestamp_bits == 0 || timestamp_bits > 64 || !std::isfinite(period_ns) || period_ns <= 0) {
++    REXGPU_WARN("gpu_timing_unavailable: backend=vulkan reason=queue_timestamps");
++    return;
++  }
++
++  VkQueryPoolCreateInfo info{};
++  info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
++  info.queryType = VK_QUERY_TYPE_TIMESTAMP;
++  info.queryCount = GpuTiming::kBatchCount * GpuTiming::kQueriesPerBatch;
++  auto timing = std::make_unique<GpuTiming>();
++  if (device.GetFunctions().vkCreateQueryPool(device.GetDevice(), &info, nullptr, &timing->pool) !=
++      VK_SUCCESS) {
++    REXGPU_WARN("gpu_timing_unavailable: backend=vulkan reason=query_pool");
++    return;
++  }
++  timing->tick_mask = UINT64_MAX >> (64 - timestamp_bits);
++  timing->period_ns = period_ns;
++  gpu_timing_ = std::move(timing);
++  REXGPU_INFO("gpu_timing_config: backend=vulkan timestamp_bits={} period_ns={}", timestamp_bits,
++              period_ns);
++}
++
++void VulkanCommandProcessor::ShutdownGpuTiming() {
++  if (gpu_timing_) {
++    const VulkanDevice& device = *GetVulkanDevice();
++    device.GetFunctions().vkDestroyQueryPool(device.GetDevice(), gpu_timing_->pool, nullptr);
++    gpu_timing_.reset();
++  }
++}
++
++u32 VulkanCommandProcessor::BeginGpuTimingScope(GpuTimingScope scope) {
++  return frame_open_ && submission_open_ ? gpu_timing_->BeginSpan(scope, deferred_command_buffer_)
++                                         : UINT32_MAX;
++}
++
++void VulkanCommandProcessor::EndGpuTimingScope(u64 submission, u32 query) {
++  if (submission == GetCurrentSubmission() && submission_open_) {
++    gpu_timing_->EndSpan(query, deferred_command_buffer_);
++  }
++}
++
+ struct VulkanCommandProcessor::ShaderDrawTrace {
+   using Phase = rex::diagnostics::compile_trace::Phase;
+   static_assert(static_cast<u32>(Phase::kCount) <= 32);
+@@ -1998,11 +2198,13 @@
+   std::memset(&system_constants_, 0, sizeof(system_constants_));
+ 
+   shader_draw_trace_ = ShaderDrawTrace::Create();
++  InitializeGpuTiming();
+   return true;
+ }
+ 
+ void VulkanCommandProcessor::ShutdownContext() {
+   AwaitAllQueueOperationsCompletion();
++  ShutdownGpuTiming();
+   if (GetVulkanSettings().bounded_transfer_render_area.Get()) {
+     REXGPU_INFO("Vulkan bounded transfer render areas: {} passes, {} attachment pixels excluded",
+                 bounded_transfer_passes_, bounded_transfer_pixels_excluded_);
+@@ -2423,6 +2625,11 @@
+     REXGPU_ERROR("XELOG_GPU PRESENT: BeginSubmission FAILED");
+     return;
+   }
++  if (gpu_timing_) {
++    gpu_timing_->frontbuffer = frontbuffer_ptr;
++    gpu_timing_->width = frontbuffer_width;
++    gpu_timing_->height = frontbuffer_height;
++  }
+ 
+   bool skip_present_due_async_placeholder =
+       GetXenosSettings().async_shader_compilation.Get() &&
+@@ -2446,9 +2653,13 @@
+   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
+   xenos::TextureFormat frontbuffer_format;
+   bool swap_source_needs_rb_swap = false;
+-  VkImageView swap_texture_view = texture_cache_->RequestSwapTexture(
+-      frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format,
+-      &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_needs_rb_swap);
++  VkImageView swap_texture_view;
++  {
++    ScopedGpuTiming timing(*this, GpuTimingScope::kPresent);
++    swap_texture_view = texture_cache_->RequestSwapTexture(
++        frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format,
++        &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_needs_rb_swap);
++  }
+   if (swap_texture_view == VK_NULL_HANDLE) {
+     REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
+     return;
+@@ -2576,6 +2787,7 @@
+         if (!BeginSubmission(true)) {
+           return false;
+         }
++        ScopedGpuTiming timing(*this, GpuTimingScope::kPresent);
+ 
+         auto& vulkan_context =
+             static_cast<gpu::vulkan::VulkanPresenter::VulkanGuestOutputRefreshContext&>(context);
+@@ -3048,6 +3260,7 @@
+         }
+ 
+         // Everything submits before the image returns to the presenter, release barrier included.
++        timing.End();
+         EndSubmission(true);
+         return true;
+       });
+@@ -5017,6 +5230,9 @@
+   submissions_in_flight_fences_.erase(submissions_in_flight_fences_.cbegin(),
+                                       submissions_in_flight_fences_awaited_end);
+   submission_completed_ += fences_awaited;
++  if (gpu_timing_) {
++    gpu_timing_->ReadCompleted(*vulkan_device, submission_completed_);
++  }
+ 
+   while (!submissions_in_flight_semaphores_.empty()) {
+     const auto& semaphore_submission = submissions_in_flight_semaphores_.front();
+@@ -5135,11 +5351,15 @@
+     }
+   }
+ 
+-  if (!submission_open_) {
++  const bool is_opening_submission = !submission_open_;
++  if (is_opening_submission) {
+     submission_open_ = true;
+ 
+     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
+     deferred_command_buffer_.Reset();
++    if (frame_open_ && gpu_timing_) {
++      gpu_timing_->BeginSubmission(frame_current_, deferred_command_buffer_);
++    }
+     texture_descriptor_cache_.Clear();
+ 
+     dynamic_viewport_update_needed_ = true;
+@@ -5168,6 +5388,10 @@
+ 
+   if (is_opening_frame) {
+     frame_open_ = true;
++    if (gpu_timing_) {
++      gpu_timing_->first_submission = GetCurrentSubmission();
++      gpu_timing_->BeginSubmission(frame_current_, deferred_command_buffer_);
++    }
+     texture_descriptor_cache_.Clear();
+     frame_used_async_placeholder_pipeline_ = false;
+ 
+@@ -5383,11 +5607,17 @@
+     if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
+       REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
+     }
++    if (gpu_timing_) {
++      gpu_timing_->ResetRecordedQueries(dfn, command_buffer.buffer);
++    }
+     {
+       rex::diagnostics::compile_trace::Scope trace_replay(
+           rex::diagnostics::compile_trace::Event::kGpuOperation, "vulkan.command_replay", 0, 0);
+       deferred_command_buffer_.Execute(command_buffer.buffer);
+       trace_replay.Success();
++    }
++    if (gpu_timing_) {
++      gpu_timing_->FinishRecordedQueries(dfn, command_buffer.buffer);
+     }
+     if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
+       REXGPU_FAIL(false, "Failed to end a Vulkan command buffer");
+@@ -5442,6 +5672,9 @@
+       return false;
+     }
+     u64 submission_current = GetCurrentSubmission();
++    if (gpu_timing_ && frame_open_) {
++      gpu_timing_->Submit(frame_current_, submission_current);
++    }
+     if (shader_draw_trace_) shader_draw_trace_->Publish(submission_current);
+     current_submission_wait_stage_masks_.clear();
+     for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
+@@ -5457,6 +5690,15 @@
+   }
+ 
+   if (is_closing_frame) {
++    if (gpu_timing_) {
++      REXGPU_INFO("gpu_timing_frame: backend=vulkan frame={} first_submission={} last_submission={} "
++                  "host_us={} frontbuffer_addr={} width={} height={} scale_x={} scale_y={} swap={}",
++                  frame_current_, gpu_timing_->first_submission, GetCurrentSubmission() - 1,
++                  rex::diagnostics::compile_trace::Now(), gpu_timing_->frontbuffer,
++                  gpu_timing_->width, gpu_timing_->height,
++                  texture_cache_->GetDrawResolutionScaleX(),
++                  texture_cache_->GetDrawResolutionScaleY(), GetObservedSwapId());
++    }
+     if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
+       shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
+     }
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -176,6 +176,35 @@
+                         VkPipelineStageFlags wait_stage_mask);
+ 
+   u64 GetCurrentFrame() const { return frame_current_; }
++
++  enum class GpuTimingScope : u8 { kSubmission, kResolve, kAttachment, kPresent, kCount };
++
++  bool IsGpuTimingEnabled() const { return gpu_timing_ != nullptr; }
++
++  class ScopedGpuTiming {
++   public:
++    ScopedGpuTiming(VulkanCommandProcessor& processor, GpuTimingScope scope, bool enabled = true)
++        : processor_(processor), submission_(processor.GetCurrentSubmission()) {
++      if (enabled && processor.IsGpuTimingEnabled()) {
++        query_ = processor.BeginGpuTimingScope(scope);
++      }
++    }
++    ~ScopedGpuTiming() { End(); }
++    ScopedGpuTiming(const ScopedGpuTiming&) = delete;
++    ScopedGpuTiming& operator=(const ScopedGpuTiming&) = delete;
++
++    void End() {
++      if (query_ != UINT32_MAX) {
++        processor_.EndGpuTimingScope(submission_, query_);
++        query_ = UINT32_MAX;
++      }
++    }
++
++   private:
++    VulkanCommandProcessor& processor_;
++    u64 submission_;
++    u32 query_ = UINT32_MAX;
++  };
+   u64 GetCompletedFrame() const { return frame_completed_; }
+ 
+   /**
+@@ -436,6 +465,10 @@
+    * @param await_submission Submission to await, 0 only checks status.
+    */
+   void CheckSubmissionFenceAndDeviceLoss(u64 await_submission);
++  void InitializeGpuTiming();
++  void ShutdownGpuTiming();
++  u32 BeginGpuTimingScope(GpuTimingScope scope);
++  void EndGpuTimingScope(u64 submission, u32 query);
+   /**
+    * Opens a submission. An open non frame submission is promoted to a frame when is_guest_command
+    * is true. Unlike Direct3D 12, submission boundaries imply no memory barriers aside from an
+@@ -567,6 +600,8 @@
+   std::vector<CommandBuffer> command_buffers_writable_;
+   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
+   DeferredCommandBuffer deferred_command_buffer_;
++  struct GpuTiming;
++  std::unique_ptr<GpuTiming> gpu_timing_;
+   struct ShaderDrawTrace;
+   std::unique_ptr<ShaderDrawTrace> shader_draw_trace_;
+ 
+diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+@@ -281,6 +281,12 @@
+         auto& args = *reinterpret_cast<const ArgsVkResetQueryPool*>(stream);
+         dfn.vkCmdResetQueryPool(command_buffer, args.query_pool, args.first_query,
+                                 args.query_count);
++      } break;
++
++      case Command::kVkWriteTimestamp: {
++        auto& args = *reinterpret_cast<const ArgsVkWriteTimestamp*>(stream);
++        dfn.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++                                args.query_pool, args.query);
+       } break;
+ 
+       case Command::kVkSetBlendConstants: {
+diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.h b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.h
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+@@ -293,6 +293,13 @@
+     args.query_pool = query_pool;
+     args.first_query = first_query;
+     args.query_count = query_count;
++  }
++
++  void CmdVkWriteTimestamp(VkQueryPool query_pool, u32 query) {
++    auto& args = *reinterpret_cast<ArgsVkWriteTimestamp*>(
++        WriteCommand(Command::kVkWriteTimestamp, sizeof(ArgsVkWriteTimestamp)));
++    args.query_pool = query_pool;
++    args.query = query;
+   }
+ 
+   // pNext of all barriers must be null.
+@@ -413,6 +420,7 @@
+     kVkSetStencilReference,
+     kVkSetStencilWriteMask,
+     kVkSetViewport,
++    kVkWriteTimestamp,
+   };
+ 
+   using Stream = gpu::DeferredStream<Command>;
+@@ -558,6 +566,11 @@
+     VkQueryPool query_pool;
+     u32 first_query;
+     u32 query_count;
++  };
++
++  struct ArgsVkWriteTimestamp {
++    VkQueryPool query_pool;
++    u32 query;
+   };
+ 
+   struct ArgsVkPipelineBarrier {
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -1149,6 +1149,8 @@
+   if (!resolve_info.coordinate_info.width_div_8 || !resolve_info.height_div_8) {
+     return true;
+   }
++  VulkanCommandProcessor::ScopedGpuTiming timing(command_processor_,
++                                                  VulkanCommandProcessor::GpuTimingScope::kResolve);
+ 
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+@@ -2101,6 +2103,8 @@
+   if (src.GetCurrentLayout() == VK_IMAGE_LAYOUT_UNDEFINED) {
+     return;
+   }
++  VulkanCommandProcessor::ScopedGpuTiming timing(
++      command_processor_, VulkanCommandProcessor::GpuTimingScope::kAttachment);
+   constexpr auto stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+   constexpr auto src_access = VK_ACCESS_TRANSFER_READ_BIT;
+   constexpr auto dst_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+@@ -4409,6 +4413,12 @@
+   const bool bound_transfer_render_area =
+       command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get();
+   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
++  const bool has_timed_work = command_processor_.IsGpuTimingEnabled() &&
++      (resolve_clear_needed || std::any_of(render_target_transfers,
++                                           render_target_transfers + render_target_count,
++                                           [](const auto& transfers) { return !transfers.empty(); }));
++  VulkanCommandProcessor::ScopedGpuTiming timing(
++      command_processor_, VulkanCommandProcessor::GpuTimingScope::kAttachment, has_timed_work);
+   VkClearRect resolve_clear_rect;
+   if (resolve_clear_needed) {
+     resolve_clear_rect.rect = scale_rectangle(*resolve_clear_rectangle);
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -25,6 +25,15 @@
+               "Use the current frontbuffer aspect instead of the startup video mode");
+   REX_SETTING(bool, clear_caches_on_present_resize, false,
+               "Prune unused GPU caches at frame end when frontbuffer dimensions change");
++  REX_SETTING(bool, gpu_timing, false, "Capture native GPU query timing and frame work counters",
++              kRestart);
++  REX_SETTING(std::string, pm4_capture, "", "Write a bounded PM4 capture at shutdown", kRestart);
++  REX_SETTING(std::string, pm4_capture_phase, "active_song", "Select the PM4 capture phase",
++              Allowed("any", "boot", "menu", "active_song", "paused"), kRestart);
++  REX_SETTING(u32, pm4_capture_skip_swaps, 0, "Matching swaps before starting a PM4 capture",
++              Range{0u, 20000u}, kRestart);
++  REX_SETTING(u32, pm4_capture_frames, 2, "Guest swap intervals in the PM4 capture",
++              Range{1u, 8u}, kRestart);
+   REX_SETTING(bool, present_letterbox, true, "Keep the title's aspect ratio when presenting");
+   REX_SETTING(i32, present_safe_area_x, 90, "Horizontal title safe area percent", Range{1, 100});
+   REX_SETTING(i32, present_safe_area_y, 90, "Vertical title safe area percent", Range{1, 100});

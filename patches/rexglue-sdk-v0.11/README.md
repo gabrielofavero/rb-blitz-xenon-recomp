@@ -92,6 +92,11 @@ No removed SDK API shim or second runtime is introduced.
   growth copies the existing rows before ownership changes and retains the
   prior backing through the submission fence. Vulkan FBO and supported
   D3D12 RTV devices use the shared policy.
+- [0116](0116-xenos-frame-diagnostics.patch) measures graphics queue work on
+  Vulkan and D3D12 using bounded query storage and existing submission fences.
+  Shared opt-in Xenos diagnostics count frame work and capture decoder input
+  and the initial register file. This patch owns execution measurement.
+  Compilation and pipeline preparation diagnostics stay in 0020 and 0021.
 
 The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 records measured validation and outstanding hardware coverage.

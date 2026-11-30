@@ -40,6 +40,13 @@ affected rectangles. Patch 0113 owns the pass bounds and pass reuse checks.
 `gpu.vulkan.defer_scaled_rgba8_resolves` (SDK default **false**, startup-only)
 keeps eligible 2× RGBA8 resolves in their cached image until an overlapping
 guest-layout access needs the deferred pixels. It requires `resolve_direct_to_texture`.
+
+`gpu.xenos.gpu_timing` (SDK default **false**, startup-only) enables native
+graphics queue timestamps on D3D12 and Vulkan and shared Xenos packet counters.
+`gpu.xenos.pm4_capture` (SDK default empty, startup-only) selects a decoder
+capture output path. `pm4_capture_phase`, `pm4_capture_skip_swaps` and
+`pm4_capture_frames` choose its bounded frame interval under `gpu.xenos`.
+SDK patch 0116 owns these diagnostics.
 Patch 0114 owns the native backing lifetime and materialization.
 
 `gpu.xenos.compact_rgba8_render_targets` (SDK default **false**, restart)

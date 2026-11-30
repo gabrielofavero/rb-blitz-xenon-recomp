@@ -1091,6 +1091,13 @@ if(BUILD_TESTING)
             add_test(NAME ${name} COMMAND ${target} ${ARGN})
         endif()
     endfunction()
+    if(TARGET rexgpu-xenos-base)
+        add_executable(rb_blitz_pm4_capture_tests tests/pm4_capture_tests.cpp)
+        target_include_directories(rb_blitz_pm4_capture_tests PRIVATE tests "${REXSDK_DIR}/src")
+        target_link_libraries(rb_blitz_pm4_capture_tests PRIVATE rex::base)
+        add_payload_test(pm4_capture rb_blitz_pm4_capture_tests)
+        set_tests_properties(pm4_capture PROPERTIES TIMEOUT 15)
+    endif()
     # Exercise the keyboard modal's production ownership/navigation rules without
     # booting the game, opening a window, or synthesizing controller input.
     add_executable(rb_blitz_keyboard_controller_tests tests/keyboard_controller_tests.cpp)

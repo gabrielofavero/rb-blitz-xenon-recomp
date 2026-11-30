@@ -22,6 +22,7 @@ BUILD = ROOT / "out/build/win-amd64-release"
 CATALOGUE = ROOT / "config/graphics_preparation.json"
 ROUTE = Path(__file__).with_name("shader_run_route.ps1")
 PERFORMANCE = ROUTE.parent.parent / "diagnostics" / "matched_performance.py"
+PM4_CAPTURE = PERFORMANCE.with_name("pm4_capture.py")
 RENDER_PID = re.compile(r"crash_diagnostics: pid=(\d+) fatal native exceptions")
 SHUTDOWN = re.compile(r"Title (?:shutdown completed|terminated)")
 PREPARED = re.compile(r"graphics_loading: attempt \d+ released generation \d+ exactly once "
@@ -92,6 +93,13 @@ def command_line(args, run):
         options["blitz.performance.event_gpu_ring_wait"] = "true"
     if args.guest_fps_limit is not None:
         options["blitz.gpu.fps_limit"] = args.guest_fps_limit
+    if args.gpu_timing:
+        options["gpu.xenos.gpu_timing"] = "true"
+    if args.pm4_capture:
+        options.update({"gpu.xenos.pm4_capture": run / "commands.pm4",
+                        "gpu.xenos.pm4_capture_phase": args.pm4_phase,
+                        "gpu.xenos.pm4_capture_skip_swaps": args.pm4_skip_swaps,
+                        "gpu.xenos.pm4_capture_frames": args.pm4_capture})
     if args.perf_window:
         options["probe_framerate"] = "true"
         options["blitz.diagnostics.probe_frame_timing"] = "true"
@@ -258,6 +266,15 @@ def run_game(args):
         fixture["gpu_ring_event_wait_requested"] = True
     if args.guest_fps_limit is not None:
         fixture["guest_fps_limit"] = args.guest_fps_limit
+    if args.gpu_timing:
+        fixture["gpu_timing_requested"] = True
+    if args.thread_cpu:
+        fixture["thread_cpu_requested"] = True
+    if args.through_results:
+        fixture["through_results"] = True
+    if args.pm4_capture:
+        fixture["pm4_capture"] = dict(frames=args.pm4_capture, phase=args.pm4_phase,
+                                      skip_swaps=args.pm4_skip_swaps)
     if args.profile:
         fixture["profile_sha256"] = trace.digest(args.profile)
         settings = profile_settings(args.profile)
@@ -275,10 +292,12 @@ def run_game(args):
         previous = run_directory(args.warm_from)
         previous_record = json.loads((previous / "run.json").read_text(encoding="utf-8"))
         def cache_inputs(recorded):
-            # The sample length determines when observation stops. The saved
-            # fixture and rendering inputs determine cache compatibility.
+            # The renderer and content determine compatibility. Observation
+            # settings can differ between timing-on and timing-off runs.
+            diagnostics = {"venue_seconds", "perf_window", "gpu_timing_requested",
+                           "thread_cpu_requested", "pm4_capture", "through_results"}
             return {**recorded, "fixture": {key: value for key, value in recorded["fixture"].items()
-                                            if key not in ("venue_seconds", "perf_window")}}
+                                            if key not in diagnostics}}
         if (cache_inputs(previous_record["identity"]) != cache_inputs(identity) or
                 previous_record["status"] != "complete"):
             raise ValueError("warm runs require a completed run with matching binaries and fixture")
@@ -304,6 +323,13 @@ def run_game(args):
                 "started_utc": datetime.now(timezone.utc).isoformat(), "argv": argv,
                 "warm_from": args.warm_from, "driver_cache": args.driver_cache,
                 "watch_keys": args.watch_key}
+    if args.perf_window or args.pm4_capture:
+        tools = [Path(__file__), ROUTE]
+        if args.perf_window:
+            tools.append(PERFORMANCE)
+        if args.pm4_capture:
+            tools.append(PM4_CAPTURE)
+        manifest["diagnostic_tool_sha256"] = {path.name: trace.digest(path) for path in tools}
     write_json(run / "run.json", manifest)
     shutil.copy2(args.catalogue, run / "input-catalogue.json")
     env = dict(os.environ, RBBLITZ_SHADER_RUN="1", RBBLITZ_PROBE_PAD_FILE=str(run / "pad.txt"),
@@ -359,6 +385,8 @@ def run_game(args):
                            "--output", str(run / "performance-capture")]
                 if args.presentmon:
                     command.extend(["--presentmon", str(args.presentmon)])
+                if args.thread_cpu:
+                    command.append("--thread-cpu")
                 with (run / "performance-capture.log").open("wb") as perf_log:
                     performance_capture = subprocess.Popen(command, stdout=perf_log,
                                                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -372,6 +400,8 @@ def run_game(args):
                 adapter.extend(["-VenueSeconds", str(args.venue_seconds)])
             if args.perf_window:
                 adapter.extend(["-PerformanceEndSeconds", str(math.ceil(args.perf_window[1]))])
+            if args.through_results:
+                adapter.append("-CaptureThroughResults")
             with (run / "route.log").open("wb") as route_log:
                 route_status = subprocess.run(adapter, timeout=args.timeout, env=env,
                                               stdout=route_log, stderr=subprocess.STDOUT).returncode
@@ -398,9 +428,22 @@ def run_game(args):
         guest_frames = run / "user-data/Diagnostics/guest-frame-timing.csv"
         if guest_frames.is_file():
             command.extend(["--guest-frames", str(guest_frames)])
+        if args.gpu_timing:
+            command.append("--gpu-timing")
         with (run / "performance-report.log").open("wb") as perf_log:
             result = subprocess.run(command, stdout=perf_log, stderr=subprocess.STDOUT, check=False)
         manifest["performance_report_exit"] = result.returncode
+        if args.gpu_timing and not result.returncode:
+            report = json.loads((run / "performance.json").read_text(encoding="utf-8"))
+            manifest["native_gpu_timing_status"] = report["gpu_timing"]["status"]
+    if args.pm4_capture:
+        command = [sys.executable, str(PM4_CAPTURE), str(run / "commands.pm4"), "--require-complete",
+                   "--output", str(run / "pm4.json")]
+        with (run / "pm4-report.log").open("wb") as pm4_log:
+            result = subprocess.run(command, stdout=pm4_log, stderr=subprocess.STDOUT, check=False)
+        manifest["pm4_capture_exit"] = result.returncode
+        if result.returncode and not failure:
+            failure = "the requested PM4 capture was incomplete or unavailable"
 
     log_path = run / "game.log"
     try:
@@ -555,6 +598,18 @@ def main(argv=None):
     parser.add_argument("--warm-from", help="name of a completed run with matching inputs")
     parser.add_argument("--perf-window", type=float, nargs=2, metavar=("BEGIN", "END"),
                         help="collect process and GPU counters over a guest song-clock interval")
+    parser.add_argument("--gpu-timing", action="store_true",
+                        help="record GPU query timing and PM4 work counters with --perf-window")
+    parser.add_argument("--thread-cpu", action="store_true",
+                        help="sample named thread CPU running time with --perf-window")
+    parser.add_argument("--through-results", action="store_true",
+                        help="keep capture through pause, resume and Results after --perf-window")
+    parser.add_argument("--pm4-capture", type=int, choices=range(1, 9), metavar="FRAMES",
+                        help="capture 1 to 8 guest frame intervals and their initial registers")
+    parser.add_argument("--pm4-phase", choices=("any", "boot", "menu", "active_song", "paused"),
+                        default="active_song", help="phase that arms the PM4 capture")
+    parser.add_argument("--pm4-skip-swaps", type=int, default=0,
+                        help="number of swaps in the selected phase to skip before PM4 capture")
     parser.add_argument("--presentmon", type=Path, help="optional pinned PresentMon executable for --perf-window")
     parser.add_argument("--watch-key", action="append", default=[], metavar="HASH",
                         help="record submitted ready draws for a Vulkan recipe, repeatable")
@@ -570,6 +625,10 @@ def main(argv=None):
         parser.error("--perf-window requires increasing song-clock bounds up to 400 and replaces --sample-seconds")
     if args.presentmon and not args.perf_window:
         parser.error("--presentmon requires --perf-window")
+    if (args.gpu_timing or args.thread_cpu or args.through_results) and not args.perf_window:
+        parser.error("--gpu-timing, --thread-cpu and --through-results require --perf-window")
+    if not 0 <= args.pm4_skip_swaps <= 20000:
+        parser.error("--pm4-skip-swaps must be between 0 and 20000")
     if args.direct_rgba8_texture_load and not args.renderer.startswith("vulkan/"):
         parser.error("--direct-rgba8-texture-load requires a Vulkan renderer")
     if args.resolve_write_through and args.renderer not in ("d3d12/rtv", "vulkan/fbo"):

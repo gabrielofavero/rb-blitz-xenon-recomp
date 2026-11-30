@@ -13,7 +13,8 @@ param(
     [ValidateRange(1, 900)][int]$TimeoutSec = 120,
     [ValidateRange(1, 900)][int]$SongTimeoutSec = 420,
     [ValidateRange(0, 420)][int]$VenueSeconds = 0,
-    [ValidateRange(0, 400)][int]$PerformanceEndSeconds = 0
+    [ValidateRange(0, 400)][int]$PerformanceEndSeconds = 0,
+    [switch]$CaptureThroughResults
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,8 +27,7 @@ $legacyMenu = $SelectKey -eq 'a'
 $runPowerup = $Route -eq 'pilot' -and -not $NoPowerup
 $padFile = $env:RBBLITZ_PROBE_PAD_FILE
 $script:padSerial = 0
-$script:logSize = -1
-$script:logText = ''
+$script:routeLog = $null
 $script:traceUs = [long]0
 $script:step = 'title'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -107,25 +107,132 @@ function Move-Menu([string]$Direction, [int]$Count = 1) {
 function Read-RunLog {
     $game.Refresh()
     if ($game.HasExited) { throw "Game exited before checkpoint $script:step" }
-    try {
-        $size = (Get-Item -LiteralPath $LogPath -ErrorAction Stop).Length
-        if ($size -ne $script:logSize) {
-            $script:logText = [string](Get-Content -LiteralPath $LogPath -Raw)
-            $script:logSize = $size
+    if (-not $script:routeLog) {
+        $script:routeLog = @{
+            Offset = [long]0
+            Creation = $null
+            Boundary = ''
+            Pending = ''
+            SkippingLongLine = $false
+            Bytes = [byte[]]::new(65536)
+            Chars = [char[]]::new($utf8.GetMaxCharCount(65536))
+            Decoder = $utf8.GetDecoder()
+            Markers = @{
+                Boot = 'ultimate: '
+                Pad = 'input: diagnostic pad serial '
+                Phase = 'shader_trace: phase='
+                Context = 'shader_trace: ui_context='
+                Powerup = 'shader_run: powerup activated '
+                Probe = 'framerate_probe:'
+            }
+            Rows = [ordered]@{
+                Boot = [Collections.Generic.Queue[string]]::new()
+                Pad = [Collections.Generic.Queue[string]]::new()
+                Phase = [Collections.Generic.Queue[string]]::new()
+                Context = [Collections.Generic.Queue[string]]::new()
+                Powerup = [Collections.Generic.Queue[string]]::new()
+                Probe = [Collections.Generic.Queue[string]]::new()
+            }
+            Limits = @{ Boot = 8; Pad = 64; Phase = 64; Context = 256; Powerup = 64; Probe = 1 }
+            Text = ''
         }
-    } catch [System.IO.IOException] { return $script:logText }
-    catch [System.Management.Automation.ItemNotFoundException] { return $script:logText }
-    return $script:logText
+    }
+    $log = $script:routeLog
+    $stream = $null
+    $changed = $false
+    try {
+        $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $stream = [IO.File]::Open($LogPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+        $creation = [IO.File]::GetCreationTimeUtc($LogPath)
+        $limit = $stream.Length
+        $reset = $creation -ne $log.Creation -or $limit -lt $log.Offset
+        if (-not $reset -and $log.Offset) {
+            # Check the previous byte boundary as well as length for a log
+            # replaced or truncated and already grown before the next poll.
+            $tail = [int][Math]::Min(64, $log.Offset)
+            $stream.Position = $log.Offset - $tail
+            $reset = $stream.Read($log.Bytes, 0, $tail) -ne $tail -or
+                [Convert]::ToBase64String($log.Bytes, 0, $tail) -ne $log.Boundary
+        }
+        if (-not $reset -and $log.Offset -eq $limit) { return $log.Text }
+        if ($reset) {
+            $log.Offset = [long]0
+            $log.Creation = $creation
+            $log.Boundary = ''
+            $log.Pending = ''
+            $log.SkippingLongLine = $false
+            $log.Decoder.Reset()
+            # Boot evidence remains relevant to the same running process.
+            foreach ($kind in $log.Rows.Keys) {
+                if ($kind -ne 'Boot') { $log.Rows[$kind].Clear() }
+            }
+        }
+        $changed = $reset
+        $stream.Position = $log.Offset
+        while ($log.Offset -lt $limit) {
+            $count = $stream.Read($log.Bytes, 0, [int][Math]::Min($log.Bytes.Length, $limit - $log.Offset))
+            if (-not $count) { break }
+            $log.Offset += $count
+            $characters = $log.Decoder.GetChars($log.Bytes, 0, $count, $log.Chars, 0, $false)
+            $chunk = $log.Pending + [string]::new($log.Chars, 0, $characters)
+            $log.Pending = ''
+            if ($log.SkippingLongLine) {
+                $firstLineEnd = $chunk.IndexOf("`n")
+                if ($firstLineEnd -lt 0) { continue }
+                $log.SkippingLongLine = $false
+                $chunk = $chunk.Substring($firstLineEnd + 1)
+            }
+            $lastLineEnd = $chunk.LastIndexOf("`n")
+            $log.Pending = $chunk.Substring($lastLineEnd + 1)
+            if ($log.Pending.Length -gt 65536) {
+                $log.Pending = ''
+                $log.SkippingLongLine = $true
+            }
+            if ($lastLineEnd -lt 0) { continue }
+            foreach ($kind in $log.Rows.Keys) {
+                $marker = $log.Markers[$kind]
+                $records = $log.Rows[$kind]
+                $cursor = 0
+                while ($cursor -lt $lastLineEnd) {
+                    $hit = $chunk.IndexOf($marker, $cursor, $lastLineEnd - $cursor, [StringComparison]::Ordinal)
+                    if ($hit -lt 0) { break }
+                    $lineStart = $chunk.LastIndexOf([char]10, $hit) + 1
+                    $lineEnd = $chunk.IndexOf([char]10, $hit)
+                    $line = $chunk.Substring($lineStart, $lineEnd - $lineStart)
+                    $cursor = $lineEnd + 1
+                    if ($kind -eq 'Boot' -and $line -notmatch 'ultimate: (?:off,|no payload at |payload |forced on but neither)') { continue }
+                    $records.Enqueue($line)
+                    if ($records.Count -gt $log.Limits[$kind]) { $null = $records.Dequeue() }
+                    $changed = $true
+                }
+            }
+        }
+        if ($log.Offset) {
+            $tail = [int][Math]::Min(64, $log.Offset)
+            $stream.Position = $log.Offset - $tail
+            $read = $stream.Read($log.Bytes, 0, $tail)
+            $log.Boundary = [Convert]::ToBase64String($log.Bytes, 0, $read)
+        }
+    } catch [System.IO.IOException] {
+        # Opening may race a log refresh. Retain the last complete records.
+    } finally {
+        if ($stream) { $stream.Dispose() }
+    }
+    if ($changed) {
+        $log.Text = ($log.Rows.Values | ForEach-Object { $_.ToArray() }) -join "`n"
+    }
+    return $log.Text
 }
 
 function Read-Trace([string]$Pattern, [long]$AfterUs, [switch]$Current) {
-    $events = [regex]::Matches((Read-RunLog), "(?m)$Pattern[^\r\n]*?\bt_us=(?<time>\d+)")
+    $log = Read-RunLog
+    $events = [regex]::Matches($log, "(?m)$Pattern[^\r\n]*?\bt_us=(?<time>\d+)")
     if ($events.Count -eq 0) { return }
     $event = $events[$events.Count - 1]
     if ([long]$event.Groups['time'].Value -le $AfterUs) { return }
     if ($Current) {
         $state = if ($Pattern.StartsWith('shader_trace: phase=')) { 'phase=\S+ [^\r\n]*?\b' } else { 'ui_context=\S+ ' }
-        $contexts = [regex]::Matches($script:logText, "(?m)shader_trace: $($state)t_us=(?<time>\d+)")
+        $contexts = [regex]::Matches($log, "(?m)shader_trace: $($state)t_us=(?<time>\d+)")
         if ($contexts.Count -eq 0 -or $contexts[$contexts.Count - 1].Groups['time'].Value -ne $event.Groups['time'].Value) { return }
     }
     return $event
@@ -326,7 +433,9 @@ try {
         $script:traceUs = [long]$effect.Groups['time'].Value
     }
 
-    if (-not $PerformanceEndSeconds) {
+    if ($PerformanceEndSeconds) { Confirm-PerformanceWindow }
+
+    if (-not $PerformanceEndSeconds -or $CaptureThroughResults) {
         Drive @('key:pause')
         Confirm-Screen 'pause' $paused
         Drive @('key:pause')
@@ -334,8 +443,9 @@ try {
     }
 
     if ($PerformanceEndSeconds) {
-        Confirm-PerformanceWindow
-        if ($Route -eq 'retail') { Confirm-Screen 'results' $results ([regex]::Escape($SongName)) $SongTimeoutSec }
+        if ($Route -eq 'retail' -or $CaptureThroughResults) {
+            Confirm-Screen 'results' $results ([regex]::Escape($SongName)) $SongTimeoutSec
+        }
     } elseif ($Route -ne 'retail' -and $VenueSeconds -gt 0) {
         Start-Sleep -Seconds $VenueSeconds
         $script:step = if ($Route -eq 'venue') { 'venue_sample' } else { 'gameplay_sample' }

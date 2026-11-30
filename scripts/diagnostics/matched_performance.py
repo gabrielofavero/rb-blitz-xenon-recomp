@@ -6,6 +6,7 @@ them. Use schedule to create an inert, alternating cold/warm run inventory.
 """
 import argparse
 from bisect import bisect_left
+from collections import Counter, defaultdict
 import csv
 import ctypes as C
 from ctypes import wintypes as W
@@ -23,10 +24,39 @@ import uuid
 
 PRESENTMON_SHA256 = "364e5d98d4d134bd54dd25c22ed2ca2f4883f8bc3ed6502bee0c151e3436d30c"
 PRESENTMON_SOURCE = "https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1"
+LOG_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+")
+GPU_TIMING_RECORD = re.compile(r"\b(gpu_timing(?:_frame|_dropped|_config|_unavailable|_pm4)?):\s+")
+GPU_TIMING_MARKERS = ("gpu_timing_frame", "gpu_timing_config", "gpu_timing_unavailable", "gpu_timing_pm4")
+GPU_TIMING_SCOPES = ("submission", "resolve", "attachment", "present")
+GPU_TIMING_PM4_COUNTERS = ("packets", "dwords", "draw_packets", "issued_draws", "copy_draws",
+                           "indirect_packets", "wait_packets", "indices_bytes")
+THREAD_CPU_INTERVAL_SECONDS = 1
+THREAD_ROLES = {
+    "main xthread": "guest_main",
+    "gpu commands": "gpu_commands",
+    "gpu vsync": "gpu_vsync",
+    "audio worker": "audio",
+    "xma decoder": "audio",
+    "sdlwasapimgmt": "audio",
+    "shader translation": "shader_compile",
+    "vulkan pipelines": "shader_compile",
+    "vulkan prep pipelines": "shader_compile",
+    "d3d12 pipelines": "shader_compile",
+    "d3d12 prep pipelines": "shader_compile",
+    "vulkan storage writer": "io",
+    "kernel dispatch": "kernel_dispatch",
+}
+SDK_THREAD_HANDLE_SUFFIX = re.compile(r" \([0-9a-f]{8}\)$")
+SDK_GUEST_WORKER_NAME = re.compile(r"xthread[0-9a-f]{4,8}")
+SDL_AUDIO_THREAD_NAME = re.compile(r"sdlaudio[cp][0-9]+")
 
 
 def sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def write_json(path, value):
@@ -192,6 +222,103 @@ class WindowsSampler:
             self.handle = None
 
 
+class ThreadEntry(C.Structure):
+    _fields_ = [("size", W.DWORD), ("usage", W.DWORD), ("tid", W.DWORD), ("owner_pid", W.DWORD),
+                ("base_priority", W.LONG), ("priority_delta", W.LONG), ("flags", W.DWORD)]
+
+
+class WindowsThreadSampler:
+    """Read running CPU time without suspending or synchronizing with the game."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.api = C.WinDLL("kernel32", use_last_error=True)
+        signatures = {
+            "CreateToolhelp32Snapshot": ([W.DWORD, W.DWORD], W.HANDLE),
+            "Thread32First": ([W.HANDLE, C.POINTER(ThreadEntry)], W.BOOL),
+            "Thread32Next": ([W.HANDLE, C.POINTER(ThreadEntry)], W.BOOL),
+            "OpenThread": ([W.DWORD, W.BOOL, W.DWORD], W.HANDLE),
+            "GetProcessIdOfThread": ([W.HANDLE], W.DWORD),
+            "GetThreadTimes": ([W.HANDLE] + [C.POINTER(W.FILETIME)] * 4, W.BOOL),
+            "CloseHandle": ([W.HANDLE], W.BOOL),
+            "LocalFree": ([C.c_void_p], C.c_void_p),
+        }
+        for name, (arguments, result) in signatures.items():
+            function = getattr(self.api, name)
+            function.argtypes, function.restype = arguments, result
+        self.get_description = getattr(self.api, "GetThreadDescription", None)
+        if self.get_description is None:
+            try:
+                self.get_description = getattr(C.WinDLL("KernelBase", use_last_error=True),
+                                               "GetThreadDescription", None)
+            except OSError:
+                pass
+        if self.get_description:
+            self.get_description.argtypes = [W.HANDLE, C.POINTER(C.c_void_p)]
+            self.get_description.restype = W.LONG
+
+    def read_thread(self, tid):
+        handle = self.api.OpenThread(0x0800, False, tid)  # THREAD_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            # The snapshot entry can race a thread exiting and its ID being reused.
+            if self.api.GetProcessIdOfThread(handle) != self.pid:
+                return None
+            creation, exit_time, kernel, user = (W.FILETIME() for _ in range(4))
+            if not self.api.GetThreadTimes(handle, C.byref(creation), C.byref(exit_time),
+                                           C.byref(kernel), C.byref(user)):
+                return None
+            name = None
+            description = C.c_void_p()
+            if self.get_description and self.get_description(handle, C.byref(description)) >= 0 and description:
+                try:
+                    name = C.wstring_at(description, -1)[:256].strip() or None
+                finally:
+                    self.api.LocalFree(description)
+            return dict(tid=tid, creation_100ns=filetime(creation), kernel_100ns=filetime(kernel),
+                        user_100ns=filetime(user), name=name)
+        finally:
+            self.api.CloseHandle(handle)
+
+    def sample(self):
+        snapshot = self.api.CreateToolhelp32Snapshot(4, 0)  # TH32CS_SNAPTHREAD
+        if snapshot == C.c_void_p(-1).value:
+            raise C.WinError(C.get_last_error())
+        try:
+            entry = ThreadEntry(C.sizeof(ThreadEntry))
+            present = self.api.Thread32First(snapshot, C.byref(entry))
+            threads, unreadable = [], 0
+            while present:
+                if entry.size >= ThreadEntry.owner_pid.offset + C.sizeof(W.DWORD) and entry.owner_pid == self.pid:
+                    thread = self.read_thread(entry.tid)
+                    if thread is None:
+                        unreadable += 1
+                    else:
+                        threads.append(thread)
+                entry.size = C.sizeof(ThreadEntry)
+                present = self.api.Thread32Next(snapshot, C.byref(entry))
+            # ERROR_NO_MORE_FILES is the normal end of a Tool Help inventory.
+            if C.get_last_error() != 18:
+                raise C.WinError(C.get_last_error())
+            return dict(threads=threads, unreadable_threads=unreadable)
+        finally:
+            self.api.CloseHandle(snapshot)
+
+
+def sample_thread_cpu(thread_sampler, row, frequency):
+    before = time.perf_counter_ns()
+    try:
+        sample = thread_sampler.sample()
+    except OSError as error:
+        sample = dict(threads=[], error=str(error))
+    after = time.perf_counter_ns()
+    sample.update(pid=thread_sampler.pid, process_creation_100ns=row["creation_100ns"],
+                  qpc=row["qpc"] + round(((before + after) // 2 - row["monotonic_ns"]) * frequency / 1e9),
+                  sample_duration_ns=after - before)
+    return sample
+
+
 def presentmon_command(tool, pid, output, duration, session):
     if sha256(tool) != PRESENTMON_SHA256:
         raise ValueError("PresentMon must match the pinned official 2.3.1 x64 binary")
@@ -283,8 +410,11 @@ def capture(args):
     if args.interval <= 0 or args.duration <= 0:
         raise ValueError("interval and duration must be positive")
     gpu_enabled = getattr(args, "gpu_engines", False)
+    thread_enabled = getattr(args, "thread_cpu", False)
     if args.pid is None and gpu_enabled:
         raise ValueError("GPU Engine sampling requires the actual rendering child --pid")
+    if args.pid is None and thread_enabled:
+        raise ValueError("thread CPU sampling requires the actual rendering child --pid")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     sampler = WindowsSampler(args.pid)
@@ -297,6 +427,8 @@ def capture(args):
     presentmon = None
     console = None
     gpu = None
+    thread_sampler = None
+    thread_stream = None
     try:
         if gpu_enabled:
             try:
@@ -304,6 +436,16 @@ def capture(args):
                 metadata["gpu_engines"] = {"counter": r"\GPU Engine(*)\Running Time", "units": "100 ns"}
             except OSError as error:
                 metadata["gpu_engines"] = {"unavailable": str(error)}
+        if thread_enabled:
+            try:
+                thread_sampler = WindowsThreadSampler(args.pid)
+                thread_stream = (output / "threads.ndjson").open("x", encoding="utf-8")
+                metadata["thread_cpu"] = dict(interval_seconds=THREAD_CPU_INTERVAL_SECONDS,
+                                              thread_descriptions=bool(thread_sampler.get_description),
+                                              sample_rows=0)
+            except (AttributeError, OSError) as error:
+                thread_sampler = None
+                metadata["thread_cpu"] = {"unavailable": str(error)}
         if args.presentmon:
             if args.pid is None:
                 raise ValueError("PresentMon requires the actual rendering child --pid")
@@ -316,6 +458,7 @@ def capture(args):
             presentmon = subprocess.Popen(command, stdout=console, stderr=subprocess.STDOUT,
                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         start = time.perf_counter()
+        next_thread_sample = start
         rows = 0
         sample_slot = 0
         with (output / "process.csv").open("x", newline="", encoding="utf-8") as stream:
@@ -334,6 +477,13 @@ def capture(args):
                 writer.writerow(row)
                 stream.flush()
                 rows += 1
+                if thread_sampler and not row["exit_100ns"] and time.perf_counter() >= next_thread_sample:
+                    snapshot = sample_thread_cpu(thread_sampler, row, sampler.frequency)
+                    thread_stream.write(json.dumps(snapshot, separators=(",", ":")) + "\n")
+                    thread_stream.flush()
+                    metadata["thread_cpu"]["sample_rows"] += 1
+                    thread_slot = (time.perf_counter() - start) // THREAD_CPU_INTERVAL_SECONDS + 1
+                    next_thread_sample = start + thread_slot * THREAD_CPU_INTERVAL_SECONDS
                 if args.pid is not None and row["exit_100ns"]:
                     metadata["stop_reason"] = "process exited"
                     metadata["target_exit_code"] = row["exit_code"]
@@ -353,6 +503,8 @@ def capture(args):
         sampler.close()
         if gpu:
             gpu.close()
+        if thread_stream:
+            thread_stream.close()
         if presentmon and presentmon.poll() is None:
             try:
                 finish_presentmon(presentmon, metadata, args.presentmon, session, output, cleanup=True)
@@ -492,23 +644,24 @@ def select_song_window(log, begin, end):
     if not (math.isfinite(begin) and math.isfinite(end) and 0 <= begin < end):
         raise ValueError("song window requires increasing nonnegative seconds")
     attempts = [[]]
-    for line in Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        if "framerate_probe:" not in line:
-            continue
-        fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
-        if not int(fields["song_clock_samples"]):
-            if attempts[-1]:
-                attempts.append([])
-            continue
-        stamp = re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+", line)
-        if not stamp:
-            raise ValueError("song-clock probe has no wall timestamp")
-        point = dict(utc=datetime.fromisoformat(stamp[0]).astimezone(timezone.utc).timestamp(),
-                     song=float(fields["song_clock_raw"]) / 1000,
-                     iterations=int(fields["total_iterations"]), presents=int(fields["total_present_calls"]))
-        if not math.isfinite(point["song"]):
-            raise ValueError("song-clock probe must be finite")
-        attempts[-1].append(point)
+    with Path(log).open(encoding="utf-8-sig", errors="replace") as stream:
+        for line in stream:
+            if "framerate_probe:" not in line:
+                continue
+            fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
+            if not int(fields["song_clock_samples"]):
+                if attempts[-1]:
+                    attempts.append([])
+                continue
+            stamp = LOG_TIMESTAMP.search(line)
+            if not stamp:
+                raise ValueError("song-clock probe has no wall timestamp")
+            point = dict(utc=datetime.fromisoformat(stamp[0]).astimezone(timezone.utc).timestamp(),
+                         song=float(fields["song_clock_raw"]) / 1000,
+                         iterations=int(fields["total_iterations"]), presents=int(fields["total_present_calls"]))
+            if not math.isfinite(point["song"]):
+                raise ValueError("song-clock probe must be finite")
+            attempts[-1].append(point)
     candidates = [points for points in attempts if points and points[0]["song"] <= begin <= end <= points[-1]["song"]]
     if len(candidates) != 1:
         raise ValueError("one song-clock attempt must bracket both bounds; check probe and route duration")
@@ -623,13 +776,301 @@ def analyze_guest_frame_window(path, window):
     draws = [row for row in samples if row["event"] == "draw"]
     starts = sorted(int(row["begin_us"]) for row in draws)
     return dict(source_sha256=sha256(path), attempt=attempts.pop(), draw_count=len(draws),
+                clock_anchor=dict(unix_us=anchor_utc, steady_us=anchor_steady),
                 swap_count=sum(row["event"] == "swap" for row in samples),
                 draw_wall_ms=summarize_values([(int(row["end_us"]) - int(row["begin_us"])) / 1000
                                                for row in draws]),
                 draw_interval_ms=summarize_values([(b - a) / 1000 for a, b in zip(starts, starts[1:])]))
 
 
-def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None):
+def describe_thread_role(name):
+    # KernelThread::SetName adds a formatted guest handle to the host description.
+    normalized = SDK_THREAD_HANDLE_SUFFIX.sub("", (name or "").strip().casefold())
+    if SDK_GUEST_WORKER_NAME.fullmatch(normalized):
+        return "guest_worker"
+    if SDL_AUDIO_THREAD_NAME.fullmatch(normalized):
+        return "audio"
+    return THREAD_ROLES.get(normalized, "unattributed")
+
+
+def analyze_thread_cpu_window(path, pid, process_creation, window, frequency, process_cpu_seconds):
+    with Path(path).open(encoding="utf-8") as stream:
+        snapshots = [json.loads(line) for line in stream if line.strip()]
+    if any((row["pid"], row["process_creation_100ns"]) != (pid, process_creation) for row in snapshots):
+        raise ValueError("thread samples do not belong to the captured process instance")
+    if any(before["qpc"] >= after["qpc"] for before, after in zip(snapshots, snapshots[1:])):
+        raise ValueError("thread sample clock must increase")
+    begin, end = window["qpc_begin"], window["qpc_end"]
+    covered_qpc = 0
+    skipped_intervals = 0
+    thread_appearances = 0
+    thread_disappearances = 0
+    thread_rows = {}
+    role_cpu = defaultdict(Counter)
+    roles_seen = set()
+    encountered = set()
+
+    def index(sample):
+        threads = {(t["tid"], t["creation_100ns"]): t for t in sample["threads"]}
+        if len(threads) != len(sample["threads"]):
+            raise ValueError("duplicate thread identity in one snapshot")
+        return threads
+
+    for before, after in zip(snapshots, snapshots[1:]):
+        overlap = min(after["qpc"], end) - max(before["qpc"], begin)
+        if overlap <= 0:
+            continue
+        encountered.update((before["qpc"], after["qpc"]))
+        if "error" in before or "error" in after:
+            skipped_intervals += 1
+            continue
+        lifetime_begin, lifetime_end = index(before), index(after)
+        covered_qpc += overlap
+        fraction = overlap / (after["qpc"] - before["qpc"])
+        thread_appearances += len(lifetime_end.keys() - lifetime_begin.keys())
+        thread_disappearances += len(lifetime_begin.keys() - lifetime_end.keys())
+        for identity in lifetime_begin.keys() & lifetime_end.keys():
+            first, last = lifetime_begin[identity], lifetime_end[identity]
+            kernel = last["kernel_100ns"] - first["kernel_100ns"]
+            user = last["user_100ns"] - first["user_100ns"]
+            if kernel < 0 or user < 0:
+                raise ValueError("thread CPU counters decreased inside one lifetime")
+            first_role = describe_thread_role(first["name"])
+            last_role = describe_thread_role(last["name"])
+            role = first_role if first_role == last_role else "unattributed"
+            roles_seen.add(role)
+            kernel, user = kernel * fraction / 1e7, user * fraction / 1e7
+            row = thread_rows.setdefault(identity, dict(tid=identity[0], creation_100ns=identity[1],
+                name=None, kernel_cpu_seconds=0, user_cpu_seconds=0, observed_seconds=0, roles=set()))
+            row["name"] = last["name"] or first["name"] or row["name"]
+            row["kernel_cpu_seconds"] += kernel
+            row["user_cpu_seconds"] += user
+            row["observed_seconds"] += overlap / frequency
+            row["roles"].add(role)
+            role_cpu[role].update(kernel_cpu_seconds=kernel, user_cpu_seconds=user)
+
+    selected = [sample for sample in snapshots if sample["qpc"] in encountered]
+    unreadable = sum(sample.get("unreadable_threads", 0) for sample in selected)
+    threads = sorted(thread_rows.values(), key=lambda r: (
+        -r["kernel_cpu_seconds"] - r["user_cpu_seconds"], r["tid"], r["creation_100ns"]))
+    for row in threads:
+        row["roles"] = sorted(row["roles"])
+        row["name_source"] = "GetThreadDescription" if row["name"] else None
+        row["cpu_seconds"] = row["kernel_cpu_seconds"] + row["user_cpu_seconds"]
+    observed_cpu = sum(row["cpu_seconds"] for row in threads)
+    partial = (covered_qpc != end - begin or unreadable or skipped_intervals or
+               thread_appearances or thread_disappearances)
+    return dict(status=("partial" if partial else "complete") if threads else "unavailable",
+                source_sha256=sha256(path), snapshots=len(selected), covered_seconds=covered_qpc / frequency,
+                max_snapshot_ms=max((r["sample_duration_ns"] / 1e6 for r in selected), default=None),
+                unreadable_thread_snapshots=unreadable, skipped_intervals=skipped_intervals,
+                thread_appearances=thread_appearances, thread_disappearances=thread_disappearances,
+                observed_cpu_seconds=observed_cpu, process_minus_observed_cpu_seconds=process_cpu_seconds-observed_cpu,
+                by_role={role: dict(kernel_cpu_seconds=cpu["kernel_cpu_seconds"],
+                                   user_cpu_seconds=cpu["user_cpu_seconds"],
+                                   cpu_seconds=cpu["kernel_cpu_seconds"] + cpu["user_cpu_seconds"])
+                         for role, cpu in sorted(role_cpu.items())},
+                unobserved_roles=sorted((set(THREAD_ROLES.values()) | {"guest_worker"}) - roles_seen), threads=threads,
+                scope=("Running kernel and user CPU time of observed Windows thread lifetimes. "
+                       "Boundary intervals are prorated. Threads that start or exit between snapshots may be missed. "
+                       "GetThreadDescription supplies the names. Generic XThread names identify guest workers "
+                       "without assigning a subsystem. Wait time and work within unnamed threads are unavailable."))
+
+
+def gpu_timing_records(log, markers):
+    with Path(log).open(encoding="utf-8-sig", errors="replace") as stream:
+        for line in stream:
+            tag = GPU_TIMING_RECORD.search(line)
+            if tag and (tag[1] in GPU_TIMING_MARKERS) == markers:
+                yield tag[1], line[:tag.start()], dict(re.findall(r"(\w+)=([^\s]+)", line[tag.end():]))
+
+
+def gpu_timing_uint(fields, name):
+    value = fields[name]
+    if not value.isascii() or not value.isdecimal() or len(value) > 20 or int(value) >= 2**64:
+        raise ValueError(f"invalid GPU timing field {name}")
+    return int(value)
+
+
+def gpu_timing_marker_us(prefix, fields, anchor):
+    stamp = LOG_TIMESTAMP.search(prefix)
+    wall_us = round(datetime.fromisoformat(stamp[0]).timestamp() * 1e6) if stamp else None
+    if anchor and "host_us" in fields:
+        host_us = gpu_timing_uint(fields, "host_us") - anchor["steady_us"] + anchor["unix_us"]
+        return host_us, "guest_steady", abs(host_us - wall_us) if wall_us is not None else None
+    if wall_us is None:
+        raise ValueError("GPU frame marker has no host timestamp")
+    return wall_us, "log_wall", None
+
+
+def summarize_gpu_timing_backend(frames, spans, dropped, duplicates):
+    frame_ns = []
+    scope_ns = defaultdict(list)
+    dropped_scopes = Counter()
+    missing = 0
+    discarded = 0
+    for frame, receipt in sorted(frames.items()):
+        frame_spans = spans.get(frame, {})
+        frame_drops = dropped.get(frame, Counter())
+        dropped_scopes.update(frame_drops)
+        for scope, durations in frame_spans.items():
+            if scope == "submission":
+                durations = list(durations.values())
+            scope_ns[scope].extend(durations)
+        expected = receipt["last_submission"] - receipt["first_submission"] + 1
+        returned = len(frame_spans.get("submission", {}))
+        missing += expected - returned
+        complete = returned == expected and frame not in duplicates and not frame_drops["submission"]
+        duration = sum(frame_spans["submission"].values()) if complete else None
+        if duration is not None:
+            frame_ns.append(duration)
+        else:
+            discarded += 1
+        receipt.update(expected_submissions=expected, returned_submissions=returned,
+                       gpu_ms=duration / 1e6 if duration is not None else None,
+                       scope_sum_ms={scope: sum(values) / 1e6 for scope, values in frame_spans.items()
+                                     if scope != "submission"},
+                       dropped_spans=dict(frame_drops))
+
+    def summarize_ns(values):
+        return summarize_values([value / 1e6 for value in values])
+
+    return dict(frames=len(frames), complete_frames=len(frame_ns),
+                incomplete_frames=discarded, missing_frame_markers=max(frames) - min(frames) + 1 - len(frames),
+                missing_submissions=missing, dropped_spans=dict(dropped_scopes),
+                frames_with_duplicate_submissions=len(duplicates),
+                frame_gpu_ms=summarize_ns(frame_ns),
+                scopes_ms={scope: summarize_ns(scope_ns[scope]) for scope in GPU_TIMING_SCOPES},
+                frame_receipts=[receipt for _, receipt in sorted(frames.items())])
+
+
+def analyze_gpu_timing_window(log, window, guest=None):
+    begin, end = (round(window[field] * 1e6) for field in ("utc_begin", "utc_end"))
+    anchor = guest.get("clock_anchor") if guest else None
+    frames = defaultdict(dict)
+    configuration = {}
+    unavailable = {}
+    marker_bounds = {}
+    maximum_clock_skew_us = {}
+    pm4 = {}
+    malformed = 0
+    for tag, prefix, fields in gpu_timing_records(log, markers=True):
+        try:
+            if tag == "gpu_timing_unavailable":
+                unavailable[fields["backend"]] = fields["reason"]
+                continue
+            if tag == "gpu_timing_config":
+                backend = fields["backend"]
+                bits = gpu_timing_uint(fields, "timestamp_bits")
+                if backend not in ("vulkan", "d3d12") or not 1 <= bits <= 64:
+                    raise ValueError("invalid GPU timing configuration")
+                config = {"timestamp_bits": bits}
+                if "frequency_hz" in fields:
+                    config["frequency_hz"] = gpu_timing_uint(fields, "frequency_hz")
+                if "period_ns" in fields:
+                    config["period_ns"] = numeric(fields["period_ns"])
+                if any(not value for value in config.values()):
+                    raise ValueError("timestamp period and frequency must be positive")
+                if backend in configuration and configuration[backend] != config:
+                    raise ValueError("GPU timestamp configuration changed during the run")
+                configuration[backend] = config
+                continue
+            utc_us, clock_source, clock_skew_us = gpu_timing_marker_us(prefix, fields, anchor)
+            if tag == "gpu_timing_pm4":
+                if not begin <= utc_us < end:
+                    continue
+                swap = gpu_timing_uint(fields, "swap")
+                if swap in pm4:
+                    raise ValueError("duplicate PM4 swap ID")
+                pm4[swap] = dict(swap=swap, utc_us=utc_us, **{
+                    field: gpu_timing_uint(fields, field)
+                    for field in ("host_us", "width", "height", *GPU_TIMING_PM4_COUNTERS)})
+                continue
+            backend = fields["backend"]
+            if backend not in ("vulkan", "d3d12"):
+                raise ValueError("unknown GPU timing backend")
+            first_us, last_us = marker_bounds.get(backend, (utc_us, utc_us))
+            marker_bounds[backend] = (min(first_us, utc_us), max(last_us, utc_us))
+            if not begin <= utc_us < end:
+                continue
+            frame = gpu_timing_uint(fields, "frame")
+            first = gpu_timing_uint(fields, "first_submission")
+            last = gpu_timing_uint(fields, "last_submission")
+            if last < first or frame in frames.get(backend, {}):
+                raise ValueError("invalid GPU frame submission range or duplicate frame")
+            receipt = dict(frame=frame, utc_us=utc_us, clock_source=clock_source,
+                           first_submission=first, last_submission=last)
+            for name in ("host_us", "swap", "frontbuffer_addr", "width", "height", "scale_x", "scale_y"):
+                if name in fields:
+                    receipt[name] = gpu_timing_uint(fields, name)
+            frames[backend][frame] = receipt
+            if clock_skew_us is not None:
+                maximum_clock_skew_us[backend] = max(maximum_clock_skew_us.get(backend, 0), clock_skew_us)
+        except (KeyError, ValueError, OverflowError):
+            malformed += 1
+
+    spans = defaultdict(lambda: defaultdict(dict))
+    dropped = defaultdict(lambda: defaultdict(Counter))
+    duplicate_submissions = defaultdict(set)
+    for tag, _, fields in gpu_timing_records(log, markers=False):
+        try:
+            backend = fields["backend"]
+            frame = gpu_timing_uint(fields, "frame")
+            receipt = frames.get(backend, {}).get(frame)
+            if receipt is None:
+                continue
+            submission = gpu_timing_uint(fields, "submission")
+            scope = fields["scope"]
+            if scope not in GPU_TIMING_SCOPES or not receipt["first_submission"] <= submission <= receipt["last_submission"]:
+                raise ValueError("GPU scope or submission is outside the frame")
+            if tag == "gpu_timing_dropped":
+                dropped[backend][frame][scope] += gpu_timing_uint(fields, "count")
+                continue
+            gpu_timing_uint(fields, "begin_tick")
+            gpu_timing_uint(fields, "end_tick")
+            duration = gpu_timing_uint(fields, "duration_ns")
+            frame_spans = spans[backend][frame]
+            if scope == "submission":
+                submission_ns = frame_spans.setdefault(scope, {})
+                if submission in submission_ns:
+                    duplicate_submissions[backend].add(frame)
+                else:
+                    submission_ns[submission] = duration
+            else:
+                frame_spans.setdefault(scope, []).append(duration)
+        except (KeyError, ValueError):
+            malformed += 1
+
+    backends = {backend: summarize_gpu_timing_backend(
+        markers, spans[backend], dropped[backend], duplicate_submissions[backend])
+        for backend, markers in frames.items()}
+    for backend, report in backends.items():
+        first_us, last_us = marker_bounds[backend]
+        report.update(marker_window_bracketed=first_us <= begin and end <= last_us,
+                      first_marker_utc_us=first_us, last_marker_utc_us=last_us)
+        skew_us = maximum_clock_skew_us.get(backend)
+        report["max_frame_marker_clock_skew_ms"] = skew_us / 1000 if skew_us is not None else None
+        report["pm4_linked_frames"] = sum(receipt.get("swap") in pm4 for receipt in report["frame_receipts"])
+    pm4_summary = None
+    if pm4:
+        pm4_summary = dict(swaps=len(pm4), missing_swap_markers=max(pm4) - min(pm4) + 1 - len(pm4),
+                           totals={field: sum(row[field] for row in pm4.values())
+                                   for field in GPU_TIMING_PM4_COUNTERS},
+                           swap_receipts=[row for _, row in sorted(pm4.items())])
+    partial = malformed or any(skew > 50_000 for skew in maximum_clock_skew_us.values()) or any(
+        report["incomplete_frames"] or report["missing_frame_markers"] or
+        not report["marker_window_bracketed"] or any(report["dropped_spans"].values())
+        for report in backends.values())
+    return dict(status=("partial" if partial else "complete") if backends else "unavailable",
+                malformed_records=malformed, guest_attempt=guest.get("attempt") if guest else None,
+                backends=backends, configuration=configuration, unavailable=unavailable, pm4=pm4_summary,
+                frame_selection="Guest swap submission closes in the half-open song-clock window.",
+                measurement_scope=("Native graphics queue timestamps. Frame GPU time sums complete submission "
+                                   "spans. Pass scopes are inclusive and may overlap. Presentation spans cover "
+                                   "guest output preparation; PresentMon reports host presentation separately."))
+
+
+def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None, gpu_timing=False):
     capture_dir = Path(capture_dir)
     metadata = json.loads((capture_dir / "capture.json").read_text(encoding="utf-8"))
     path = capture_dir / "process.csv"
@@ -674,6 +1115,17 @@ def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None
     for name in ("working_set_bytes", "private_bytes"):
         result[name + "_maximum"] = max((int(row[name]) for row in samples if row.get(name) and
             window["qpc_begin"] <= row["qpc"] < window["qpc_end"]), default=None)
+    if gpu_timing:
+        result["gpu_timing"] = analyze_gpu_timing_window(log, window, guest)
+    if "thread_cpu" in metadata:
+        try:
+            reason = metadata["thread_cpu"].get("unavailable")
+            if reason:
+                raise ValueError(reason)
+            result["thread_cpu"] = analyze_thread_cpu_window(capture_dir / "threads.ndjson", metadata["pid"],
+                int(rows[0]["creation_100ns"]), window, frequency, cpu)
+        except (KeyError, OSError, ValueError) as error:
+            result["thread_cpu"] = dict(status="unavailable", reason=str(error))
     if (capture_dir / "presentmon.csv").is_file() and result["capture_quality"]["raw_capture_complete"]:
         result["presentmon"] = analyze_presentmon(capture_dir / "presentmon.csv", metadata["pid"],
                                                      swapchain, window["qpc_begin"], window["qpc_end"])
@@ -740,6 +1192,7 @@ def main():
     run.add_argument("--pid", type=int)
     run.add_argument("--presentmon", type=Path)
     run.add_argument("--gpu-engines", action="store_true", help="sample per-process GPU Engine time without ETW")
+    run.add_argument("--thread-cpu", action="store_true", help="sample running CPU time of target threads")
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--interval", type=float, default=.25)
     run.add_argument("--duration", type=float, default=600)
@@ -761,6 +1214,7 @@ def main():
     song.add_argument("--window", type=float, nargs=2, metavar=("BEGIN", "END"), required=True)
     song.add_argument("--swapchain")
     song.add_argument("--guest-frames", type=Path, help="optional guest-frame-timing.csv receipt")
+    song.add_argument("--gpu-timing", action="store_true", help="report native GPU timestamp receipts")
     song.add_argument("--output", type=Path, required=True)
     plan = commands.add_parser("schedule", help="write inert ordered run inventory")
     plan.add_argument("--pairs", type=int, default=5)
@@ -792,8 +1246,8 @@ def main():
     elif args.command == "schedule":
         write_json(args.output, schedule(args.pairs, list(dict.fromkeys(args.backend or ["d3d12", "vulkan"]))))
     elif args.command == "song":
-        write_json(args.output, analyze_song(args.capture, args.log, *args.window,
-                                            swapchain=args.swapchain, guest_frames=args.guest_frames))
+        write_json(args.output, analyze_song(args.capture, args.log, *args.window, swapchain=args.swapchain,
+                                            guest_frames=args.guest_frames, gpu_timing=args.gpu_timing))
     elif args.command == "mark":
         clock = WindowsSampler()
         try:

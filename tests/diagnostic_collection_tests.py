@@ -1,9 +1,10 @@
-"""Exercise the shipped collector against isolated files; never launches the game."""
+"""Exercise diagnostics against isolated files; never launches the game."""
 import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -77,6 +78,18 @@ class CollectionTests(unittest.TestCase):
             manifest = json.loads(archive.read('manifest.json'))
             self.assertEqual(manifest['skipped'][0]['name'], 'unmapped-shaders.jsonl')
             self.assertNotIn('diagnostics/unmapped-shaders.jsonl', archive.namelist())
+
+
+@unittest.skipUnless(sys.platform == 'win32' and SHELL, 'Windows PowerShell is required')
+class RouteLogTests(unittest.TestCase):
+    def test_partial_append_rotation_and_compact_records(self):
+        with tempfile.TemporaryDirectory(prefix='rb route log ') as folder:
+            result = subprocess.run([SHELL, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', str(ROOT / 'tests/shader_run_log_reader_fixture.ps1'),
+                '-RoutePath', str(ROOT / 'scripts/shaders/shader_run_route.ps1'),
+                '-LogPath', str(Path(folder) / 'game.log')],
+                capture_output=True, text=True, errors='replace', timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

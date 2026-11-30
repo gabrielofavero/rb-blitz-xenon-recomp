@@ -758,3 +758,86 @@ unverified. Add native GPU timestamps for complete guest frame submissions
 on both backends, with separate scopes for resolves, attachment transfers
 and presentation work. Use the measured costs to rank the next backend
 refactor and to select the draw clusters for the R11 native scene replay.
+
+### 2026-11-30 · R1 frame timing and PM4 capture
+
+- SDK patch 0116 separates execution diagnostics from the existing compilation
+  trace. Opt-in Vulkan and D3D12 timestamps cover guest submissions, resolves,
+  explicit attachment operations and guest-output preparation. Query slots
+  retire after existing fences. The frame receipt lists its submission range,
+  host clock, output extent, draw scale and shared Xenos swap ID. Frame GPU
+  time sums complete submissions. Nested scopes are inclusive. Displayed
+  frames require a separate presentation observation.
+  [Vulkan query semantics](https://docs.vulkan.org/spec/latest/chapters/queries.html)
+  · [D3D12 timing](https://learn.microsoft.com/en-us/windows/win32/direct3d12/timing)
+- Shared Xenos frame markers count decoded packets, issued draws and copies,
+  indirect dispatches, waits and requested index bytes. The same swap ID
+  links those counts to native frame receipts. The song report aligns its
+  window to the guest attempt and records timestamp coverage, drops and per-pass
+  distributions. Windows thread samples identify running CPU time by thread
+  name and creation time, with unobserved roles and partial lifetimes reported.
+- The optional PM4 recorder captures 1–8 swap intervals with an 8 MiB packet
+  budget. It preserves initial registers, bin state, stream addresses, offsets
+  and visited packet payloads. A deterministic recorder fixture validates byte
+  order, wrap, frame cutoff and budget exhaustion. Arbitrary scene replay also
+  requires external guest memory, active shader and EDRAM/host resource state.
+  The current trace is decoder input for preparing such a replay.
+- The rebuilt 0106 fixtures provide the deterministic first-refactor case.
+  Both APIs pass 12 single-sample and eight MSAA cases. All 3,768,320 tiled
+  bytes match in the timed 720p case. Median resolve time fell 51.60% on
+  D3D12 and 49.69% on Vulkan over nine alternating pairs of 64 resolves.
+  Commands and hashes are in `out/performance/r1-fixtures/README.md`.
+- Windows AMD64 Release and 12 focused CTest registrations passed. A clean
+  replay applied all 88 SDK patches and matched the 38 files touched since
+  patch 0112. The native Vulkan query fixture verified nested timestamp
+  scopes, capacity drops and fence-safe reuse on the local GPU.
+  The live SDK check stopped on existing edits in `src/gpu/xenos/CMakeLists.txt`.
+  The docs checker still reports 13 errors tied to the missing Linux/macOS
+  release plan.
+- The matched Windows controls sampled *One Week* from song seconds 25–45
+  with the 30 Hz guest cap. The 1080p profile has a 960×540 guest frontbuffer
+  and 2× draw scale. The 720p profile has a 1280×720 frontbuffer and 1× scale.
+  The size comparison includes that guest geometry and scale change.
+
+  | Control | Complete GPU frames | GPU ms/frame p50 / p95 | Attachment ms/frame p50 | Resolve ms/frame p50 |
+  | --- | ---: | ---: | ---: | ---: |
+  | Vulkan FBO 1080p | 596 | 26.59 / 28.07 | 4.37 | 1.09 |
+  | D3D12 RTV 1080p | 588 | 21.39 / 22.79 | 5.76 | 1.08 |
+  | D3D12 RTV 720p | 577 | 13.58 / 15.37 | 1.81 | 0.53 |
+  | Vulkan FBO 720p | 589 | 18.14 / 19.80 | 1.10 | 0.53 |
+
+  Attachment and resolve columns sum each scope's spans per frame before
+  taking the median. These are inclusive scopes. Each listed window had zero
+  missing submissions or query drops and every sampled frame linked to PM4
+  work counts. The 1080p routes each captured two live PM4 frames and passed
+  the capture inspector. The D3D12 720p route continued through pause, resume
+  and the verified Results screen. Individual receipts are under
+  `out/shader-run/runs/r1-{vulkan-fbo,d3d12-rtv}-{1080,720}-a/`.
+- The normalized 1080p Vulkan thread report attributes 5.32 CPU seconds to
+  guest workers, 3.74 to the command processor and 1.22 to the guest main
+  thread over 20 song seconds. The raw Windows names and per-thread identity
+  remain in `out/performance/r1-tools/vulkan-1080-role-report.json`.
+- Continuous frame diagnostics grew the raw log to tens of megabytes. The
+  route driver now reads appended bytes and retains bounded checkpoint and
+  pad records. It preserved the latest route evidence from a 50.59 MB log
+  and averaged 0.91 ms per unchanged poll in the fixture. The first three
+  controls used the previous full-file reader. CPU and system-load figures
+  across that observer change require separate interpretation. See
+  `out/performance/r1-tools/route-log-test.log`.
+- The warm 1080p Vulkan observer pair used identical binaries, profile,
+  tool hashes and shader cache seed. Both kept the 30 Hz cap. Timing off
+  and on measured 29.85 and 29.90 guest draws/s, 26.87 and 27.13 GPU-engine
+  ms/draw, and 17.12 and 8.07 process CPU ms/draw. Non-game CPU activity
+  was 21.32% and 3.30%, so this pair cannot isolate CPU observer cost.
+  Timing on produced 598 complete frames and 26.82/28.45 ms native
+  p50/p95, close to the original Vulkan 1080p capture. Receipts are
+  `out/shader-run/runs/r1-vulkan-fbo-1080-observer-{off,on}/`.
+
+R1 meets the local baseline gate. Both backends have time-aligned 720p
+and 1080p controls, with a deterministic synthetic resolve case. At 1080p,
+explicit attachment transfers and clears are the largest instrumented
+scope. Break them down by owner, pass and bytes as the first R4 follow-up.
+The larger performance plan stays in progress. Full-scene PM4 replay needs
+external guest/GPU resource state. Distinct displayed frame IDs, scheduler
+waits, implicit load/store traffic and additional OS/device qualification
+remain open.

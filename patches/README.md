@@ -51,7 +51,10 @@ owns temporary native-image authority and guest-layout materialization for
 eligible Vulkan write-through resolves from 0112.
 [0115 compact RGBA8 render targets](rexglue-sdk-v0.11/0115-compact-rgba8-render-targets.patch)
 owns physical row capacity and fence-safe growth independently of 0113's
-transfer render areas. Review
+transfer render areas.
+[0116 Xenos frame diagnostics](rexglue-sdk-v0.11/0116-xenos-frame-diagnostics.patch)
+owns native execution timestamps on Vulkan and D3D12, shared frame work
+counters, and bounded PM4 capture. Compilation timing remains in 0020. Review
 the [core performance plan](../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 for measured validation and platform coverage.
 
