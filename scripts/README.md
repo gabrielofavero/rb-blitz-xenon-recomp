@@ -73,6 +73,10 @@ The draw inventory lists the most frequent topology and index shapes, their
 first packet locations, and how many packets pass the captured bin predicate.
 Use `--through-results` to keep the trace running through pause, resume and
 Results after the timed window.
+Use `--full-song` with `--perf-window` to finish the song continuously.
+`performance.json` keeps the fixed song-clock comparison and adds a
+`full_song_route` report aligned to the active gameplay and verified Results
+checkpoints. The route interval includes the finish transition.
 
 Use `--presentmon <path>` with the pinned 2.3.1 x64 executable in an
 ETW-authorized shell for per-present GPU and display observations. The

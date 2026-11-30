@@ -255,6 +255,49 @@ class PerformanceTests(unittest.TestCase):
             self.assertNotIn("gpu_timing", result)
             with_gpu = perf.analyze_song(capture, log, 10.25, 12.25, gpu_timing=True)
             self.assertEqual(with_gpu["gpu_timing"]["status"], "unavailable")
+            frames = capture / "guest-frame-timing.csv"
+            anchor = round(origin.timestamp() * 1e6)
+            self.make_csv(frames, [dict(anchor_unix_us=anchor, anchor_steady_us=1_000_000,
+                begin_us=1_000_000 + i*500_000, end_us=1_005_000 + i*500_000,
+                begin_route="active_song", end_route="active_song", begin_attempt=7, end_attempt=7,
+                event="draw") for i in range(7)])
+            checkpoints = capture / "checkpoints.jsonl"
+            checkpoints.write_text(
+                '{"checkpoint":"active_gameplay","trace_us":1100000}\n'
+                '{"checkpoint":"results","trace_us":3800000,"status":"passed","render_verified":true}\n',
+                encoding="utf-8")
+            full = perf.analyze_song(capture, log, 10.25, 12.25, guest_frames=frames,
+                                     full_song_checkpoints=checkpoints)["full_song_route"]
+            self.assertEqual(full["guest_frames"]["attempt"], 7)
+            self.assertEqual(full["guest_frames"]["draw_count"], 5)
+            self.assertAlmostEqual(full["observed_seconds"], 2.7, places=6)
+            self.assertAlmostEqual(full["process_cpu_seconds"], 1.35, places=6)
+
+    def test_full_song_route_uses_guest_clock_and_requires_verified_results(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "checkpoints.jsonl"
+            rows = [
+                dict(checkpoint="active_gameplay", trace_us=2_500_000),
+                dict(checkpoint="results", trace_us=8_000_000, status="passed", render_verified=True),
+            ]
+            anchor = dict(unix_us=1_000_000_000, steady_us=2_000_000)
+
+            def write_rows():
+                path.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+
+            write_rows()
+            route = perf.full_song_route_window(path, anchor)
+            self.assertEqual((route["utc_begin"], route["utc_end"]), (1000.5, 1006.0))
+            self.assertEqual(route["checkpoints_sha256"], perf.sha256(path))
+            rows.insert(1, dict(checkpoint="pause", trace_us=5_000_000))
+            write_rows()
+            with self.assertRaisesRegex(ValueError, "uninterrupted"):
+                perf.full_song_route_window(path, anchor)
+            rows.pop(1)
+            rows[-1]["render_verified"] = False
+            write_rows()
+            with self.assertRaisesRegex(ValueError, "verified Results"):
+                perf.full_song_route_window(path, anchor)
 
     def test_song_window_rejects_ambiguous_attempts_and_stalled_clock(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -14,7 +14,8 @@ param(
     [ValidateRange(1, 900)][int]$SongTimeoutSec = 420,
     [ValidateRange(0, 420)][int]$VenueSeconds = 0,
     [ValidateRange(0, 400)][int]$PerformanceEndSeconds = 0,
-    [switch]$CaptureThroughResults
+    [switch]$CaptureThroughResults,
+    [switch]$FullSong
 )
 
 $ErrorActionPreference = 'Stop'
@@ -322,7 +323,7 @@ function Confirm-Screen([string]$Name, [string]$Pattern, [string]$Needle = '', [
             try {
                 $image = Capture $Name
                 if ($Needle) {
-                    $cardPattern = if ($Name -eq 'loadout') { $Needle } else { '' }
+                    $cardPattern = if ($Name -in @('loadout', 'results')) { $Needle } else { '' }
                     $last = Read-ScreenText $image $cardPattern
                 }
             } catch {
@@ -460,8 +461,8 @@ try {
     }
 
     if ($PerformanceEndSeconds) {
-        if ($Route -eq 'retail' -or $CaptureThroughResults) {
-            Confirm-Screen 'results' $results ([regex]::Escape($SongName)) $SongTimeoutSec
+        if ($Route -eq 'retail' -or $CaptureThroughResults -or $FullSong) {
+            Confirm-Screen 'results' $results $SongTitlePattern $SongTimeoutSec
         }
     } elseif ($Route -ne 'retail' -and $VenueSeconds -gt 0) {
         Start-Sleep -Seconds $VenueSeconds

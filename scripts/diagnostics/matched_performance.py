@@ -689,9 +689,7 @@ def select_song_window(log, begin, end):
                 source_sha256=sha256(log))
 
 
-def selected_process_windows(rows, window, frequency):
-    if not isinstance(frequency, int) or frequency <= 0:
-        raise ValueError("capture has no valid QPC frequency")
+def normalize_process_samples(rows):
     for row in rows:
         row.update(utc=datetime.fromisoformat(row["utc"]).timestamp(), qpc=int(row["qpc"]))
         for field in ("process_cpu_100ns", "system_idle_100ns", "system_kernel_100ns", "system_user_100ns"):
@@ -700,6 +698,11 @@ def selected_process_windows(rows, window, frequency):
         raise ValueError("capture requires two or more samples from the same process")
     if any(a["utc"] >= b["utc"] or a["qpc"] >= b["qpc"] for a, b in zip(rows, rows[1:])):
         raise ValueError("process clock calibration must increase")
+
+
+def selected_process_windows(rows, window, frequency):
+    if not isinstance(frequency, int) or frequency <= 0:
+        raise ValueError("capture has no valid QPC frequency")
     utc = [row["utc"] for row in rows]
     first, last = (bracket(rows, utc, window[field]) for field in ("utc_begin", "utc_end"))
     selected = [row for row in rows if first[0]["qpc"] <= row["qpc"] <= last[1]["qpc"]]
@@ -1153,13 +1156,52 @@ def analyze_gpu_timing_window(log, window, guest=None):
                                    "guest output preparation; PresentMon reports host presentation separately."))
 
 
-def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None, gpu_timing=False):
+def full_song_route_window(checkpoints, clock_anchor):
+    with Path(checkpoints).open(encoding="utf-8-sig") as stream:
+        rows = [json.loads(line) for line in stream if line.strip()]
+    active = [row for row in rows if row["checkpoint"] == "active_gameplay"]
+    results = [row for row in rows if row["checkpoint"] == "results"]
+    if (len(active) != 1 or len(results) != 1 or
+            any(row["checkpoint"] in ("pause", "resume") for row in rows) or
+            results[0]["status"] != "passed" or results[0]["render_verified"] is not True):
+        raise ValueError("full-song capture requires one uninterrupted attempt and verified Results")
+    begin, end = active[0]["trace_us"], results[0]["trace_us"]
+    if not (isinstance(begin, int) and isinstance(end, int) and 0 < begin < end):
+        raise ValueError("full-song checkpoint trace clocks must increase")
+    utc_offset = clock_anchor["unix_us"] - clock_anchor["steady_us"]
+    return dict(utc_begin=(utc_offset + begin) / 1e6, utc_end=(utc_offset + end) / 1e6,
+                checkpoints_sha256=sha256(checkpoints),
+                selection="Guest active-gameplay checkpoint through verified Results, including the finish transition.")
+
+
+def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None, gpu_timing=False,
+                 full_song_checkpoints=None):
     capture_dir = Path(capture_dir)
     metadata = json.loads((capture_dir / "capture.json").read_text(encoding="utf-8"))
     path = capture_dir / "process.csv"
     with path.open(encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
+    normalize_process_samples(rows)
     window = select_song_window(log, begin, end)
+    result = analyze_performance_window(capture_dir, path, metadata, rows, log, window,
+                                        swapchain, guest_frames, gpu_timing)
+    if full_song_checkpoints:
+        guest = result["guest_frames"]
+        if guest is None:
+            raise ValueError(f"full-song capture requires guest frame receipts: {result['guest_frame_capture_issue']}")
+        route = full_song_route_window(full_song_checkpoints, guest["clock_anchor"])
+        if not route["utc_begin"] <= window["utc_begin"] < window["utc_end"] <= route["utc_end"]:
+            raise ValueError("the matched interval lies outside the full-song route")
+        full = analyze_performance_window(capture_dir, path, metadata, rows, log, route,
+                                          swapchain, guest_frames, gpu_timing, require_guest=True)
+        if full["guest_frames"]["attempt"] != guest["attempt"]:
+            raise ValueError("full-song and matched intervals disagree on the gameplay attempt")
+        result["full_song_route"] = full
+    return result
+
+
+def analyze_performance_window(capture_dir, path, metadata, rows, log, window, swapchain,
+                               guest_frames, gpu_timing, require_guest=False):
     frequency = metadata["qpc_frequency"]
     first, last, samples = selected_process_windows(rows, window, frequency)
     elapsed = (window["qpc_end"] - window["qpc_begin"]) / frequency
@@ -1175,6 +1217,8 @@ def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None
             guest = analyze_guest_frame_window(guest_frames, window)
         except (OSError, ValueError) as error:
             guest_capture_issue = str(error)
+    if require_guest and guest is None:
+        raise ValueError(f"full-song guest frame receipts are unavailable: {guest_capture_issue}")
     draws = guest["draw_count"] if guest else window["estimated_guest_draws"]
     if elapsed <= 0 or draws <= 0 or cpu < 0 or system <= 0 or not 0 <= idle <= system:
         raise ValueError("invalid time or counter delta in the selected window")
@@ -1192,7 +1236,7 @@ def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None
                   process_samples=len(samples), capture_quality=capture_quality(capture_dir),
                   gpu_engines=analyze_gpu_engine_window(gpu_samples, window["qpc_begin"], window["qpc_end"],
                                                         frequency, draws),
-                  limitations=["Guest draw counts and QPC bounds are interpolated from the song-clock probe.",
+                  limitations=["QPC bounds use interpolated process sample timestamps.",
                                "Per-draw wall time includes waits. Process CPU includes all target threads.",
                                "PresentMon rows describe presentation, not distinct guest frames."])
     for name in ("working_set_bytes", "private_bytes"):
@@ -1298,6 +1342,8 @@ def main():
     song.add_argument("--swapchain")
     song.add_argument("--guest-frames", type=Path, help="optional guest-frame-timing.csv receipt")
     song.add_argument("--gpu-timing", action="store_true", help="report native GPU timestamp receipts")
+    song.add_argument("--full-song-checkpoints", type=Path,
+                      help="also report the verified uninterrupted route using checkpoints.jsonl")
     song.add_argument("--output", type=Path, required=True)
     plan = commands.add_parser("schedule", help="write inert ordered run inventory")
     plan.add_argument("--pairs", type=int, default=5)
@@ -1330,7 +1376,8 @@ def main():
         write_json(args.output, schedule(args.pairs, list(dict.fromkeys(args.backend or ["d3d12", "vulkan"]))))
     elif args.command == "song":
         write_json(args.output, analyze_song(args.capture, args.log, *args.window, swapchain=args.swapchain,
-                                            guest_frames=args.guest_frames, gpu_timing=args.gpu_timing))
+                                            guest_frames=args.guest_frames, gpu_timing=args.gpu_timing,
+                                            full_song_checkpoints=args.full_song_checkpoints))
     elif args.command == "mark":
         clock = WindowsSampler()
         try:

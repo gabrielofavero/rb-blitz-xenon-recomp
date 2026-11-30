@@ -3,6 +3,7 @@
 Status on 2026-11-30. M1 meets the local baseline gate. M2 has native
 resolve and attachment prototypes and attributed Windows gameplay captures.
 M3 has local CPU and submission candidates and matched Windows evidence.
+M4 has full-song tooling and Xbox provider compile evidence.
 Source baseline is title
 revision `950444a5` and
 [the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
@@ -1035,3 +1036,42 @@ iOS Vulkan, and Xbox D3D12 remain unverified.
   draw-preparation runs used 0 MiB. All seven completed at the same
   internal geometry and restored the rebuilt staged runtime. Logs are
   in `out/shader-run/runs/m3-vulkan-720-snapshot64/`.
+
+### 2026-11-30 · M4 full-song measurement and platform checks
+
+- Shader Run's `--full-song` keeps the verified Results checkpoint and
+  omits the pause/resume insertion used by `--through-results`. It
+  reports both a fixed song-clock interval and the uninterrupted route
+  from enabled song controller to Results. The latter includes the
+  finish transition and verifies the same guest attempt as the fixed
+  interval. The guest steady-clock anchor correlates these boundaries
+  with the process and GPU receipts. The archived paused R1 route is
+  rejected by the uninterrupted-route selector.
+- The Windows AMD64 Release build and eight focused CTest registrations
+  passed. The offline analyzer covers checkpoint order, pause rejection,
+  Results verification and full-route CPU time.
+  The Xbox WindowsStore AMD64 SDK compile linked the current D3D12 and
+  null Xenos providers with Clang 20.1.8 and Windows SDK 10.0.26100.
+  `llvm-readobj` identified both outputs as AMD64 COFF. Native console
+  execution remains open. An isolated Windows ARM64 compile of the
+  production VMX fused helpers emitted NEON fused instructions. Full
+  linking requires the MSVC ARM64 libraries. The local Ubuntu WSL image
+  lacks Clang, CMake and Ninja. Native Linux and Apple validation remains
+  open.
+- Desktop hardware probes on the GTX 970 with driver 566.14 found
+  D3D12 rasterizer-ordered views and Vulkan sample/pixel fragment
+  interlock support. Backend execution remains a separate check.
+  The pinned PresentMon 2.3.1 recorder opened an ETW session from the
+  unrestricted host shell. The sandboxed probe returned access denied.
+  Gameplay cadence, distinct displayed frames and rates above the
+  supported 60 Hz guest cap remain open.
+- Against a 16.67 ms GPU budget, 591 of 595 native Vulkan frames in
+  the archived 64 MiB run fit the budget. The two archived 0 MiB
+  candidate controls fit on 244 of 596 and 343 of 593 frames. All
+  three used the 30 Hz guest cap. The budget check motivates the
+  60 Hz capture and is saved in `archived-60-budget.json`.
+
+Evidence and the local run inventory are under
+`out/performance/m4-headroom/`. The repeated 0/64 MiB full-song
+comparisons, 60 Hz and larger-scene captures, and quality-tier validation
+remain open.

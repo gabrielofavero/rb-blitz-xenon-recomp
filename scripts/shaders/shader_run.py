@@ -52,6 +52,9 @@ def write_json(path, value):
 def command_line(args, run):
     backend, path = args.renderer.split("/")
     variant = 0 if args.route == "retail" else 1
+    log_limit_mb = 100
+    if args.gpu_timing:
+        log_limit_mb = 1024 if args.full_song else 512
     options = {
         "game_data_root": args.game,
         "user_data_root": run / "user-data",
@@ -73,7 +76,7 @@ def command_line(args, run):
         "log_flush_interval": 1,
         # Native timing emits multiple receipts per submission. Keep startup and
         # the song-clock window in the same log for the route and report readers.
-        "log_max_file_size_mb": 512 if args.gpu_timing else 100,
+        "log_max_file_size_mb": log_limit_mb,
     }
     if variant:
         options["ultimate_payload_root"] = args.game / "ultimate"
@@ -278,6 +281,8 @@ def run_game(args):
         fixture["thread_cpu_requested"] = True
     if args.through_results:
         fixture["through_results"] = True
+    if args.full_song:
+        fixture["full_song"] = True
     if args.pm4_capture:
         fixture["pm4_capture"] = dict(frames=args.pm4_capture, phase=args.pm4_phase,
                                       skip_swaps=args.pm4_skip_swaps)
@@ -298,10 +303,11 @@ def run_game(args):
         previous = run_directory(args.warm_from)
         previous_record = json.loads((previous / "run.json").read_text(encoding="utf-8"))
         def cache_inputs(recorded):
-            # The renderer and content determine compatibility. Observation
-            # settings can differ between timing-on and timing-off runs.
+            # Observation settings and the exact upload cache budget leave
+            # shader keys unchanged.
             diagnostics = {"venue_seconds", "perf_window", "gpu_timing_requested",
-                           "thread_cpu_requested", "pm4_capture", "through_results"}
+                           "thread_cpu_requested", "pm4_capture", "through_results", "full_song",
+                           "shared_memory_snapshot_mb"}
             return {**recorded, "fixture": {key: value for key, value in recorded["fixture"].items()
                                             if key not in diagnostics}}
         if (cache_inputs(previous_record["identity"]) != cache_inputs(identity) or
@@ -408,6 +414,8 @@ def run_game(args):
                 adapter.extend(["-PerformanceEndSeconds", str(math.ceil(args.perf_window[1]))])
             if args.through_results:
                 adapter.append("-CaptureThroughResults")
+            if args.full_song:
+                adapter.append("-FullSong")
             with (run / "route.log").open("wb") as route_log:
                 route_status = subprocess.run(adapter, timeout=args.timeout, env=env,
                                               stdout=route_log, stderr=subprocess.STDOUT).returncode
@@ -436,9 +444,13 @@ def run_game(args):
             command.extend(["--guest-frames", str(guest_frames)])
         if args.gpu_timing:
             command.append("--gpu-timing")
+        if args.full_song:
+            command.extend(["--full-song-checkpoints", str(run / "checkpoints.jsonl")])
         with (run / "performance-report.log").open("wb") as perf_log:
             result = subprocess.run(command, stdout=perf_log, stderr=subprocess.STDOUT, check=False)
         manifest["performance_report_exit"] = result.returncode
+        if args.full_song and result.returncode and not failure:
+            failure = "the full-song performance report was incomplete or unavailable"
         if args.gpu_timing and not result.returncode:
             report = json.loads((run / "performance.json").read_text(encoding="utf-8"))
             manifest["native_gpu_timing_status"] = report["gpu_timing"]["status"]
@@ -610,8 +622,11 @@ def main(argv=None):
                         help="record GPU query timing and PM4 work counters with --perf-window")
     parser.add_argument("--thread-cpu", action="store_true",
                         help="sample named thread CPU running time with --perf-window")
-    parser.add_argument("--through-results", action="store_true",
+    finish = parser.add_mutually_exclusive_group()
+    finish.add_argument("--through-results", action="store_true",
                         help="keep capture through pause, resume and Results after --perf-window")
+    finish.add_argument("--full-song", action="store_true",
+                        help="capture an uninterrupted song through verified Results with --perf-window")
     parser.add_argument("--pm4-capture", type=int, choices=range(1, 9), metavar="FRAMES",
                         help="capture 1 to 8 guest frame intervals and their initial registers")
     parser.add_argument("--pm4-phase", choices=("any", "boot", "menu", "active_song", "paused"),
@@ -633,8 +648,8 @@ def main(argv=None):
         parser.error("--perf-window requires increasing song-clock bounds up to 400 and replaces --sample-seconds")
     if args.presentmon and not args.perf_window:
         parser.error("--presentmon requires --perf-window")
-    if (args.gpu_timing or args.thread_cpu or args.through_results) and not args.perf_window:
-        parser.error("--gpu-timing, --thread-cpu and --through-results require --perf-window")
+    if (args.gpu_timing or args.thread_cpu or args.through_results or args.full_song) and not args.perf_window:
+        parser.error("--gpu-timing, --thread-cpu, --through-results and --full-song require --perf-window")
     if not 0 <= args.pm4_skip_swaps <= 20000:
         parser.error("--pm4-skip-swaps must be between 0 and 20000")
     if args.direct_rgba8_texture_load and not args.renderer.startswith("vulkan/"):
