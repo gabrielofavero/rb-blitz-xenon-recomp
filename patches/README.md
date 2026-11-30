@@ -14,9 +14,9 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **90 registered production SDK patches** for exact release commit
+contains the **91 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0118**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0119**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
@@ -69,6 +69,10 @@ registers and host parameters that affect the result.
 owns the shared command worker's event-driven idle wait. Patch 0021 owns the
 shader preparation lifecycle, whose active worker retains a timed wait for
 backend completions.
+[0119 known-zero stencil transfers](rexglue-sdk-v0.11/0119-known-zero-stencil-transfers.patch)
+owns the optional elimination of stencil-bit redraws for proven-zero depth
+tiles. It keeps the destination preclear and depth transfer on D3D12 RTV
+and Vulkan FBO. Patch 0116 retains ownership of the GPU timing infrastructure.
 
 The [0105 Xbox UWP runtime patch](rexglue-sdk-v0.11/0105-xbox-uwp-runtime.patch)
 owns the x64 WindowsStore target, CoreWindow and D3D12 presentation, the

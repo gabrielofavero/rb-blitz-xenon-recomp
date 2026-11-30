@@ -34,6 +34,7 @@ SNAPSHOT_PAGE_COUNTERS = ("reused_pages", "uploaded_pages")
 ATTACHMENT_OWNER_FIELDS = ("base_tiles", "pitch_tiles", "format", "guest_samples", "depth")
 ATTACHMENT_WORK_FIELDS = ("transfer_bytes", "clear_bytes", "depth_snapshot_bytes", "prefix_copy_bytes",
                           "transfer_draws", "stencil_draws", "pass_starts", "pass_pixels")
+DRAW_PASS_COUNTERS = ("draw_pass_starts", "draw_entry_barrier_breaks")
 GPU_TIMING_PM4_COUNTERS = ("packets", "dwords", "draw_packets", "issued_draws", "copy_draws",
                            "indirect_packets", "wait_packets", "indices_bytes")
 THREAD_CPU_INTERVAL_SECONDS = 1
@@ -931,6 +932,8 @@ def gpu_attachment_owner(fields):
     if not 1 <= count <= 5 or slot >= 5 or not pitch or samples not in (1, 2, 4) or depth > 1:
         raise ValueError("invalid GPU attachment owner")
     work = Counter({name: gpu_timing_uint(fields, name) for name in ATTACHMENT_WORK_FIELDS})
+    if "stencil_zero_transfer_bytes" in fields:
+        work["stencil_zero_transfer_bytes"] = gpu_timing_uint(fields, "stencil_zero_transfer_bytes")
     return count, slot, owner, work
 
 
@@ -1063,6 +1066,14 @@ def analyze_gpu_timing_window(log, window, guest=None):
                     config["period_ns"] = numeric(fields["period_ns"])
                 if any(not value for value in config.values()):
                     raise ValueError("timestamp period and frequency must be positive")
+                for field in ("native_2x_attachments", "skip_known_zero_stencil_transfers"):
+                    if field in fields:
+                        value = gpu_timing_uint(fields, field)
+                        if value > 1:
+                            raise ValueError(f"invalid GPU timing configuration field {field}")
+                        config[field] = value
+                if "swap_post_effect" in fields:
+                    config["swap_post_effect"] = gpu_timing_uint(fields, "swap_post_effect")
                 if backend in configuration and configuration[backend] != config:
                     raise ValueError("GPU timestamp configuration changed during the run")
                 configuration[backend] = config
@@ -1098,7 +1109,8 @@ def analyze_gpu_timing_window(log, window, guest=None):
                 raise ValueError("invalid GPU frame submission range or duplicate frame")
             receipt = dict(frame=frame, utc_us=utc_us, clock_source=clock_source,
                            first_submission=first, last_submission=last)
-            for name in ("host_us", "swap", "frontbuffer_addr", "width", "height", "scale_x", "scale_y"):
+            for name in ("host_us", "swap", "frontbuffer_addr", "width", "height", "scale_x", "scale_y",
+                         *DRAW_PASS_COUNTERS):
                 if name in fields:
                     receipt[name] = gpu_timing_uint(fields, name)
             frames[backend][frame] = receipt
@@ -1180,6 +1192,11 @@ def analyze_gpu_timing_window(log, window, guest=None):
         skew_us = maximum_clock_skew_us.get(backend)
         report["max_frame_marker_clock_skew_ms"] = skew_us / 1000 if skew_us is not None else None
         report["pm4_linked_frames"] = sum(receipt.get("swap") in pm4 for receipt in report["frame_receipts"])
+        draw_pass_frames = [receipt for receipt in report["frame_receipts"]
+                            if all(field in receipt for field in DRAW_PASS_COUNTERS)]
+        if draw_pass_frames:
+            report["draw_passes"] = dict(samples=len(draw_pass_frames), **{
+                field: sum(receipt[field] for receipt in draw_pass_frames) for field in DRAW_PASS_COUNTERS})
         report["attachment_work"] = summarize_gpu_attachment_work(
             attachment_timings[backend], attachment_batches[backend], invalid_attachment_batches[backend])
     pm4_summary = None

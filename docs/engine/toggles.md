@@ -56,6 +56,11 @@ A larger draw, transfer or clear promotes the target to full size and
 retires the prior backing at the submission fence. Patch 0115 owns the
 allocation and growth policy. D3D12 requires mixed output dimensions.
 
+`gpu.xenos.skip_known_zero_stencil_transfers` (SDK default **false**, startup-only)
+keeps the destination stencil clear and omits per-bit copy draws when the entire
+depth source tile range is proven to contain zero stencil. Patch 0119 owns the
+trial on D3D12 RTV and Vulkan FBO.
+
 `gpu.vulkan.resolution_scale_strict` (SDK default **false**, startup-only) refuses
 unsupported draw multipliers and dense scaled-resolve allocations that exceed a
 conservative device budget, including sparse-to-dense fallback. Off retains the

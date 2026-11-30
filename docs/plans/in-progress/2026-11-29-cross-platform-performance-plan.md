@@ -8,6 +8,8 @@ R5 has repeated Windows Vulkan gains at 720p, a 60 Hz host-display comparison,
 and a 1080p full-song pair with Point Doubler. The 64 MiB cache remains opt-in.
 Budget confirmation on other workloads and devices and exact displayed guest
 frame attribution remain open.
+R4 has an opt-in stencil transfer candidate and isolated sample-backing
+fixtures. Matched gameplay and native image parity remain open.
 Source baseline is title
 revision `950444a5` and
 [the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
@@ -1365,3 +1367,118 @@ remain open.
   need their own memory and deadline qualification. Native upload copy,
   barrier and pass-restart costs remain unmeasured. See `qualified-1080.json`
   and `ctest-final.log` under `out/performance/r5-snapshot-qualification/`.
+
+### 2026-11-30 · R4 known-zero stencil transfer candidate
+
+- The archived depth owner at tile 1640 incurred seven transfers and 56
+  stencil redraws per frame on each API. Its two clear spans and seven
+  transfer spans cover the byte equivalent of two and seven 408-tile
+  ranges at 2× draw scale. The sampled depth clears use zero stencil.
+  The observed stencil-writing rectangles use zero replacement and otherwise
+  preserve zero. Their vertices read 84 bytes of external guest memory per
+  draw. The PM4 capture omits those bytes, so it cannot establish complete
+  draw coverage, including padded rows. Skipping full depth or color transfers
+  remains open.
+- SDK patch 0119 tracks zero stencil for full logical EDRAM tiles after
+  recording a clear. It invalidates proof when an owner changes, a nonzero
+  clear touches the tile, a draw can write nonzero stencil, or the cache
+  resets. For a proven-zero depth-to-depth transfer, the 8-bit fallback
+  retains its destination clear and depth draw and omits the stencil-bit
+  redraws. Partial, unknown, or color-source ranges use the general path.
+  Native stencil export and interlock paths stay on their existing routes.
+  The trial defaults off and uses the same policy for D3D12 RTV and Vulkan
+  FBO on supported SDK platforms. The owner report counts logical destination
+  bytes covered by the skip. Vulkan also reports ordinary draw-pass starts
+  and barrier-driven breaks at draw entry.
+- On the Windows GTX 970, the native 2× capability probe passed the D3D12
+  format checks and the Vulkan attachment and integer sampling gates.
+  The native resolve fixtures matched legacy bytes for every selected sample
+  in guest 2× with physical 2× and 4× backing, and guest 4×. Each comparison
+  held physical backing fixed. This validates the resolve fixtures and
+  leaves whole-game parity between physical sample modes open.
+- The Windows AMD64 release built both native providers and the 13 focused
+  CTest registrations passed. All 91 pinned SDK patches replayed, and the
+  eight 0119 source files matched. SDK, build and sample fixture receipts
+  are under `out/performance/r4-stencil/`. Linux, macOS, iOS, Xbox and
+  Windows ARM64 runtime validation remain open.
+- A deterministic fixture linked each new provider and called the shared
+  production cache policy. Both passed 48 checks covering full and partial
+  clears, aliases, wraparound, ownership transfers, potentially nonzero
+  stencil writes, cache resets and the disabled fallback. Staged and SDK
+  provider hashes matched. The fixture uses the production host allocator
+  shim. Its first standalone D3D12 link without that shim hit a heap error.
+  See `out/performance/r5-snapshot-qualification/known-zero-stencil-policy/run.log`
+  and `staged-runtime-hashes.log`. The live SDK audit still reports the
+  existing local `src/base/memory_posix.cpp` edit.
+
+### 2026-11-30 · R4 Windows 1080p attachment comparisons
+
+- The isolated driver under `out/performance/r4-attachment-milestone/`
+  used `One Week` with no power-up on the Windows AMD64 GTX 970 release.
+  Both arms held the 30 Hz guest cap, 960×540 guest frontbuffer, 2× draw
+  scale, 1920×1080 output and compositor AA off. The first pairs used
+  empty application shader stores and song seconds 29–45. Driver cache
+  state was uncontrolled. The Vulkan stencil pair held the upload cache
+  at 64 MiB. The Vulkan native 2× pair held it at 0 MiB. The D3D12 marker
+  records the scaled extent and the Vulkan marker records the guest
+  extent. The linked PM4 swap confirmed the guest extent on both APIs.
+
+  | Backend and trial | GPU p50 (ms) | GPU p95 (ms) | Attachment p50 (ms) | Stencil redraws/frame | Issued draws/swap change |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Vulkan FBO, stencil skip | 18.27 → 13.93 | 18.97 → 14.52 | 4.91 → 2.25 | 56 → 0 | +0.7% |
+  | D3D12 RTV, stencil skip | 21.87 → 18.46 | 22.75 → 19.38 | 5.75 → 2.10 | 56 → 0 | −3.2% |
+  | Vulkan FBO, native 2× | 25.66 → 25.20 | 26.58 → 26.24 | 4.39 → 3.57 | 56 → 56 | +4.3% |
+  | D3D12 RTV, native 2× | 20.67 → 20.72 | 23.49 → 21.83 | 5.75 → 5.48 | 56 → 56 | +5.1% |
+
+  The table reads off to on, with 478–479 complete GPU frames per arm,
+  all linked to PM4. Both APIs reported effective physical 2× backing
+  in the native 2× trial. Its attachment-time gain translated to a small
+  whole-frame Vulkan change and a flat D3D12 median. Keep it opt-in while
+  the live draw mix varies and cross-backing output parity is open.
+- The stencil skip retained 17 transfer draws and 125,460,480 logical
+  transfer destination bytes per frame. The skipped stencil work covered
+  58,490,880 logical destination bytes per frame. Vulkan retained 21
+  attachment-pass starts per frame, with about 46 ordinary draw-pass
+  starts per frame in both arms. These counters establish saved stencil
+  redraws. Physical memory traffic remains unmeasured.
+- The reverse-order stencil repeat ran the enabled arm first and used
+  each arm's previous shader-store output as its warm input. The four
+  application shader stores matched byte for byte across all repeat arms.
+  All four runs completed `One Week` to verified Results with the same
+  500-point score. Full-route coverage includes the finish transition.
+
+  | Backend | GPU p50 (ms) | GPU p95 (ms) | Attachment p50 (ms) | GPU frames within 16.67 ms | Issued draws/swap change |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Vulkan FBO | 16.75 → 14.08 | 18.02 → 16.99 | 4.70 → 2.25 | 2,469/5,534 → 5,176/5,550 | −1.2% |
+  | D3D12 RTV | 21.23 → 18.11 | 24.58 → 20.43 | 5.75 → 1.99 | 21/5,529 → 964/5,543 | −0.2% |
+
+  The repeat's 29–45 s GPU median fell from 16.38 to 13.91 ms on Vulkan
+  and from 22.05 to 18.63 ms on D3D12. D3D12's repeat held background CPU
+  at about 4.4% in both arms during that window. Its full-route process
+  CPU was 8.34 → 8.25 ms per draw. Vulkan's CPU readings varied with
+  background load, so the Vulkan CPU effect remains open. Complete GPU
+  frames in both reports linked to PM4. Actual 60 Hz delivery remains
+  open because these runs used the 30 Hz guest cap.
+- An independent offscreen Vulkan fixture matched every destination depth
+  and stencil sample between the masked redraw and zero-source skip.
+  It covered physical 1→4, 4→1, 2→4, 4→2 and the 1→4 emulated-2×
+  write mask. Untouched samples, a rectangular cutout and nonzero
+  stencil controls passed. The fixture uses independent shaders on
+  D32 float/S8. The full-game route validates progress through Results.
+  Exact parity in a deterministic replay of the production transfer
+  path and native validation on other platforms remain open. The
+  stencil skip and native 2× backing remain opt-in.
+- The 0 MiB control from the Vulkan native 2× screen opened about 502
+  ordinary draw passes per frame. The 64 MiB control from the stencil
+  screen opened about 46. Both reported zero barrier breaks at draw
+  entry. The screens ran separately. Test the pass-start gap in a direct
+  0/32/64 MiB sequence under R5. The all-hit snapshot path returns before
+  `VulkanSharedMemory::UploadRanges` would force a pass exit for an
+  unhoisted upload. The draw path currently admits read-only hoisting
+  on MoltenVK. Count active draw-pass exits at that upload call and
+  classify the other pass exits before trials that change hoist eligibility.
+- Evidence is under `out/performance/r4-attachment-milestone/`. The
+  `*-fixed.json` and `*-full.json` files contain matched arm receipts,
+  and `stencil-native/native.log` records the depth/stencil differential.
+  The Windows AMD64 release build and all 13 focused CTest registrations
+  passed again after the live runs. See `build-final.log` and `ctest-final.log`.

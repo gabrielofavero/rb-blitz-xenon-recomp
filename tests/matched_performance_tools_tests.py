@@ -355,12 +355,14 @@ class PerformanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "game.log"
             log.write_text(
-                "gpu_timing_config: backend=vulkan timestamp_bits=32 period_ns=2.5\n"
+                "gpu_timing_config: backend=vulkan timestamp_bits=32 period_ns=2.5 "
+                "native_2x_attachments=0 skip_known_zero_stencil_transfers=1 swap_post_effect=0\n"
                 "gpu_timing_frame: backend=vulkan frame=9 first_submission=119 last_submission=119 host_us=2999\n"
                 "gpu_timing: backend=vulkan frame=10 submission=120 scope=submission "
                 "begin_tick=4294967200 end_tick=2399904 duration_ns=6000000\n"
                 "gpu_timing_frame: backend=vulkan frame=10 first_submission=120 last_submission=121 "
-                "host_us=3000 swap=8 frontbuffer_addr=16384 width=960 height=540 scale_x=2 scale_y=2\n"
+                "host_us=3000 swap=8 frontbuffer_addr=16384 width=960 height=540 scale_x=2 scale_y=2 "
+                "draw_pass_starts=22 draw_entry_barrier_breaks=3\n"
                 "gpu_timing_pm4: host_us=3100 swap=8 packets=120 dwords=480 draw_packets=40 "
                 "issued_draws=32 copy_draws=4 indirect_packets=18 wait_packets=3 indices_bytes=1024 "
                 "width=960 height=540\n"
@@ -378,7 +380,8 @@ class PerformanceTests(unittest.TestCase):
                 {"clock_anchor": {"unix_us": 10_000_000, "steady_us": 2000}, "attempt": 4})
         self.assertEqual(report["status"], "complete")
         self.assertEqual(report["guest_attempt"], 4)
-        self.assertEqual(report["configuration"]["vulkan"], {"timestamp_bits": 32, "period_ns": 2.5})
+        self.assertEqual(report["configuration"]["vulkan"], dict(timestamp_bits=32, period_ns=2.5,
+            native_2x_attachments=0, skip_known_zero_stencil_transfers=1, swap_post_effect=0))
         backend = report["backends"]["vulkan"]
         self.assertTrue(backend["marker_window_bracketed"])
         self.assertEqual(backend["complete_frames"], 1)
@@ -388,6 +391,7 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(backend["scopes_ms"]["resolve"]["p95"], 2)
         self.assertEqual(backend["scopes_ms"]["present"]["samples"], 0)
         self.assertEqual(backend["pm4_linked_frames"], 1)
+        self.assertEqual(backend["draw_passes"], dict(samples=1, draw_pass_starts=22, draw_entry_barrier_breaks=3))
         receipt, = backend["frame_receipts"]
         self.assertEqual((receipt["frame"], receipt["frontbuffer_addr"], receipt["scale_y"]), (10, 16384, 2))
         self.assertEqual(receipt["scope_sum_ms"], {"attachment": 1.5, "resolve": 2.0})
@@ -427,7 +431,8 @@ class PerformanceTests(unittest.TestCase):
             f"{query} scope=submission duration_ns=10000000 span=0 owners=0",
             f"{query} scope=attachment duration_ns=3000000 span=1 owners=2",
             f"{owner} span=1 owners=2 slot=0 base_tiles=10 depth=0 format=0 transfer_bytes=80 clear_bytes=0 {work}",
-            f"{owner} span=1 owners=2 slot=1 base_tiles=30 depth=1 format=1 transfer_bytes=0 clear_bytes=160 {work}",
+            f"{owner} span=1 owners=2 slot=1 base_tiles=30 depth=1 format=1 transfer_bytes=64 clear_bytes=160 "
+            f"stencil_zero_transfer_bytes=64 {work}",
             f"{query} scope=attachment duration_ns=1000000 span=2 owners=1",
             f"{owner} span=2 owners=1 slot=0 base_tiles=10 depth=0 format=0 transfer_bytes=40 clear_bytes=0 {work}",
         ]
@@ -445,6 +450,8 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual((color["transfer_bytes"], color["pass_starts"], color["pass_pixels"]), (120, 2, 960))
             self.assertEqual(color["single_owner_span_ms"]["median"], 1)
             self.assertEqual(depth["clear_bytes"], 160)
+            self.assertEqual(depth["stencil_zero_transfer_bytes"], 64)
+            self.assertNotIn("stencil_zero_transfer_bytes", color)
             self.assertEqual(depth["single_owner_span_ms"]["samples"], 0)
 
             log.write_text("\n".join(rows[:-1] + [rows[4]]), encoding="utf-8")

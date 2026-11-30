@@ -1,0 +1,539 @@
+diff --git a/src/gpu/xenos/attachment_work.h b/src/gpu/xenos/attachment_work.h
+--- a/src/gpu/xenos/attachment_work.h
++++ b/src/gpu/xenos/attachment_work.h
+@@ -22,6 +22,7 @@
+     u64 clear_bytes = 0;
+     u64 depth_snapshot_bytes = 0;
+     u64 prefix_copy_bytes = 0;
++    u64 stencil_zero_transfer_bytes = 0;
+     u32 transfer_draws = 0;
+     u32 stencil_draws = 0;
+     u32 pass_starts = 0;
+@@ -46,11 +47,12 @@
+           "gpu_timing_attachment: backend={} frame={} submission={} span={} owners={} slot={} "
+           "base_tiles={} pitch_tiles={} format={} guest_samples={} depth={} "
+           "transfer_bytes={} clear_bytes={} depth_snapshot_bytes={} prefix_copy_bytes={} "
+-          "transfer_draws={} stencil_draws={} pass_starts={} pass_pixels={}",
++          "transfer_draws={} stencil_draws={} pass_starts={} pass_pixels={} stencil_zero_transfer_bytes={}",
+           backend, frame, submission, span, count, slot, owner.base_tiles, owner.pitch_tiles,
+           owner.format, owner.guest_samples, u32(owner.is_depth), owner.transfer_bytes,
+           owner.clear_bytes, owner.depth_snapshot_bytes, owner.prefix_copy_bytes,
+-          owner.transfer_draws, owner.stencil_draws, owner.pass_starts, owner.pass_pixels);
++          owner.transfer_draws, owner.stencil_draws, owner.pass_starts, owner.pass_pixels,
++          owner.stencil_zero_transfer_bytes);
+     }
+   }
+ 
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -160,7 +160,11 @@
+   timing->mapping = static_cast<const u64*>(mapping);
+   timing->nanoseconds_per_tick = 1.0e9 / static_cast<double>(frequency);
+   gpu_timing_ = std::move(timing);
+-  REXGPU_INFO("gpu_timing_config: backend=d3d12 timestamp_bits=64 frequency_hz={}", frequency);
++  REXGPU_INFO("gpu_timing_config: backend=d3d12 timestamp_bits=64 frequency_hz={} "
++              "native_2x_attachments={} skip_known_zero_stencil_transfers={} swap_post_effect={}",
++              frequency, u32(render_target_cache_->IsMSAA2xSupported()),
++              u32(GetXenosSettings().skip_known_zero_stencil_transfers.Get()),
++              u32(GetActualSwapPostEffect()));
+ }
+ 
+ void D3D12CommandProcessor::BeginGpuTimingSubmission() {
+diff --git a/src/gpu/xenos/d3d12/render_target_cache.cpp b/src/gpu/xenos/d3d12/render_target_cache.cpp
+--- a/src/gpu/xenos/d3d12/render_target_cache.cpp
++++ b/src/gpu/xenos/d3d12/render_target_cache.cpp
+@@ -948,7 +948,7 @@
+     return false;
+   }
+ 
+-  InitializeCommon();
++  InitializeCommon(!use_stencil_reference_output_);
+ 
+   return true;
+ }
+@@ -1073,6 +1073,9 @@
+       RenderTarget* const* depth_and_color_render_targets = GetLastUpdateAccumulatedRenderTargets();
+       PerformTransfersAndResolveClears(1 + xenos::kMaxColorRenderTargets,
+                                        depth_and_color_render_targets, GetLastUpdateTransfers());
++      if (IsKnownZeroStencilTrackingEnabled()) {
++        InvalidateStencilAfterDraw(normalized_depth_control);
++      }
+       SetCommandListRenderTargets(depth_and_color_render_targets);
+     } break;
+     case Path::kPixelShaderInterlock: {
+@@ -3871,12 +3874,15 @@
+                   ? host_depth_source_d3d12_rt->GetKey().msaa_samples
+                   : xenos::MSAASamples::k1X;
+           if (j) {
++            stencil_clear_rectangle_count += transfer.GetRectangles(
++                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++                nullptr, resolve_clear_rectangle);
++            if (transfer.stencil_known_zero) {
++              continue;
++            }
+             new_transfer_shader_key.mode = source_rt_key.is_depth
+                                                ? TransferMode::kDepthToStencilBit
+                                                : TransferMode::kColorToStencilBit;
+-            stencil_clear_rectangle_count += transfer.GetRectangles(
+-                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+-                nullptr, resolve_clear_rectangle);
+           } else {
+             if (dest_rt_key.is_depth) {
+               if (host_depth_source_d3d12_rt) {
+@@ -3930,6 +3936,14 @@
+                  static_cast<LONG>(stencil_clear_rectangle.height_pixels)) *
+                 static_cast<LONG>(GetDrawResolutionScaleY());
+             ++stencil_clear_rect_write_ptr;
++            if (owner && transfer.stencil_known_zero) {
++              owner->stencil_zero_transfer_bytes += GetAttachmentLogicalBytes(
++                  dest_rt_key, stencil_clear_rectangle.width_pixels,
++                  stencil_clear_rectangle.height_pixels);
++            }
++          }
++          if (transfer.stencil_known_zero && transfer_stencil_clear_rectangle_count) {
++            RecordZeroStencilTransfer(dest_rt_key, transfer, resolve_clear_rectangle);
+           }
+         }
+       }
+@@ -4252,6 +4266,9 @@
+             dest_d3d12_rt.GetDescriptorDraw().GetHandle(),
+             D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth_host_clear_value,
+             static_cast<UINT>(clear_value) & 0xFF, 1, &clear_rect);
++        if (IsKnownZeroStencilTrackingEnabled()) {
++          RecordStencilClear(dest_rt_key, *resolve_clear_rectangle, static_cast<u8>(clear_value));
++        }
+       } else {
+         f32 color_clear_value[4] = {};
+         bool clear_via_drawing = false;
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.cpp b/src/gpu/xenos/pipeline/render_target/cache.cpp
+--- a/src/gpu/xenos/pipeline/render_target/cache.cpp
++++ b/src/gpu/xenos/pipeline/render_target/cache.cpp
+@@ -289,7 +289,9 @@
+   ShutdownCommon();
+ }
+ 
+-void RenderTargetCache::InitializeCommon() {
++void RenderTargetCache::InitializeCommon(bool uses_stencil_bit_transfers) {
++  track_known_zero_stencil_ = uses_stencil_bit_transfers && GetPath() == Path::kHostRenderTargets &&
++                              settings_.skip_known_zero_stencil_transfers.Get();
+   REX_ASSERT(ownership_ranges_.empty());
+   ownership_ranges_.emplace(std::piecewise_construct, std::forward_as_tuple(static_cast<u32>(0)),
+                             std::forward_as_tuple(xenos::kEDRAMTileCount, RenderTargetKey(),
+@@ -297,6 +299,7 @@
+ }
+ 
+ void RenderTargetCache::DestroyAllRenderTargets() noexcept {
++  known_zero_stencil_tiles_.reset();
+   ownership_ranges_.clear();
+   render_targets_.clear();
+ }
+@@ -306,6 +309,7 @@
+ }
+ 
+ void RenderTargetCache::ClearCache() {
++  known_zero_stencil_tiles_.reset();
+   const size_t previous_count = render_targets_.size();
+   if (!render_targets_.empty()) {
+     std::unordered_set<RenderTargetKey, RenderTargetKey::Hasher> used_render_targets;
+@@ -1041,6 +1045,127 @@
+   return true;
+ }
+ 
++void RenderTargetCache::SetKnownZeroStencilTiles(u32 start_tiles, u32 end_tiles, bool known_zero) {
++  for (u32 tile = start_tiles; tile < end_tiles; ++tile) {
++    known_zero_stencil_tiles_.set(tile, known_zero);
++  }
++}
++
++void RenderTargetCache::SetOwnedStencilTiles(RenderTargetKey key, u32 start_tiles, u32 end_tiles,
++                                            bool known_zero) {
++  for (auto owner = std::prev(ownership_ranges_.upper_bound(start_tiles));
++       owner != ownership_ranges_.end() && owner->first < end_tiles; ++owner) {
++    if (owner->second.render_target == key) {
++      SetKnownZeroStencilTiles(std::max(start_tiles, owner->first),
++                               std::min(end_tiles, owner->second.end_tiles), known_zero);
++    }
++  }
++}
++
++bool RenderTargetCache::IsStencilRangeKnownZero(u32 start_tiles, u32 end_tiles) const {
++  for (u32 tile = start_tiles; tile < end_tiles; ++tile) {
++    if (!known_zero_stencil_tiles_.test(tile)) {
++      return false;
++    }
++  }
++  return true;
++}
++
++void RenderTargetCache::RecordStencilClear(RenderTargetKey key,
++                                           const Transfer::Rectangle& rectangle, u8 stencil) {
++  if (!track_known_zero_stencil_ || !key.is_depth || !rectangle.width_pixels ||
++      !rectangle.height_pixels) {
++    return;
++  }
++  const u32 tile_width = xenos::kEDRAMTileWidthSamples >>
++                         static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k4X);
++  const u32 tile_height = xenos::kEDRAMTileHeightSamples >>
++                         static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k2X);
++  const u32 pitch = key.GetPitchTiles();
++  const bool known_zero = stencil == 0;
++  // A zero clear establishes proof only on whole tiles. A partial nonzero clear spoils proof.
++  const u32 x_start = (rectangle.x_pixels + (known_zero ? tile_width - 1 : 0)) / tile_width;
++  const u32 y_start = (rectangle.y_pixels + (known_zero ? tile_height - 1 : 0)) / tile_height;
++  const u32 x_end = std::min(pitch, (rectangle.x_pixels + rectangle.width_pixels +
++                                     (known_zero ? 0 : tile_width - 1)) / tile_width);
++  const u32 y_end = (rectangle.y_pixels + rectangle.height_pixels +
++                     (known_zero ? 0 : tile_height - 1)) / tile_height;
++  if (x_start >= x_end) {
++    return;
++  }
++  for (u32 y = y_start; y < y_end; ++y) {
++    const u32 local_start = y * pitch + x_start;
++    if (local_start >= xenos::kEDRAMTileCount) {
++      break;
++    }
++    const u32 start = (key.base_tiles + local_start) & (xenos::kEDRAMTileCount - 1);
++    const u32 end = start + std::min(x_end - x_start, xenos::kEDRAMTileCount - local_start);
++    SetOwnedStencilTiles(key, start, std::min(end, xenos::kEDRAMTileCount), known_zero);
++    if (end > xenos::kEDRAMTileCount) {
++      SetOwnedStencilTiles(key, 0, end - xenos::kEDRAMTileCount, known_zero);
++    }
++  }
++}
++
++void RenderTargetCache::RecordZeroStencilTransfer(RenderTargetKey key, const Transfer& transfer,
++                                                  const Transfer::Rectangle* resolve_clear_cutout) {
++  if (!track_known_zero_stencil_ || !transfer.stencil_known_zero) {
++    return;
++  }
++  if (!resolve_clear_cutout) {
++    SetOwnedStencilTiles(key, transfer.start_tiles, transfer.end_tiles, true);
++    return;
++  }
++  Transfer::Rectangle rectangles[Transfer::kMaxRectanglesWithCutout];
++  const u32 count = transfer.GetRectangles(key.base_tiles, key.GetPitchTiles(), key.msaa_samples,
++                                           false, rectangles, resolve_clear_cutout);
++  for (u32 i = 0; i < count; ++i) {
++    RecordStencilClear(key, rectangles[i], 0);
++  }
++}
++
++void RenderTargetCache::InvalidateStencilAfterDraw(
++    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
++  if (!track_known_zero_stencil_ || !normalized_depth_control.stencil_enable ||
++      !last_update_used_render_targets_[0]) {
++    return;
++  }
++  const auto& regs = GetRegisterFile();
++  const auto depth_control = normalized_depth_control;
++  const auto front = regs.Get<xenos::reg::RB_STENCILREFMASK>();
++  u32 write_mask = front.stencilwritemask;
++  u32 reference = front.stencilref;
++  if (depth_control.backface_enable) {
++    const auto back = regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
++    // Some hosts use the same mask and reference on both faces. Include either selection.
++    write_mask |= back.stencilwritemask;
++    reference |= back.stencilref;
++  }
++  if (!write_mask) {
++    return;
++  }
++  const auto changes_zero = [&](xenos::StencilOp op) {
++    switch (op) {
++      case xenos::StencilOp::kKeep:
++      case xenos::StencilOp::kZero:
++        return false;
++      case xenos::StencilOp::kReplace:
++        return (reference & write_mask) != 0;
++      default:
++        return true;
++    }
++  };
++  if (changes_zero(depth_control.stencilfail) || changes_zero(depth_control.stencilzpass) ||
++      changes_zero(depth_control.stencilzfail) ||
++      (depth_control.backface_enable &&
++       (changes_zero(depth_control.stencilfail_bf) || changes_zero(depth_control.stencilzpass_bf) ||
++        changes_zero(depth_control.stencilzfail_bf)))) {
++    const RenderTargetKey key = last_update_used_render_targets_[0]->GetKey();
++    // The possible write extent may be larger than the estimated draw footprint.
++    SetOwnedStencilTiles(key, 0, xenos::kEDRAMTileCount, false);
++  }
++}
++
+ void RenderTargetCache::PixelShaderInterlockFullEDRAMBarrierPlaced() {
+   REX_ASSERT(GetPath() == Path::kPixelShaderInterlock);
+   OwnershipRange empty_range(xenos::kEDRAMTileCount, RenderTargetKey(), RenderTargetKey(),
+@@ -1241,14 +1366,18 @@
+         ownership_ranges_.emplace(extent_end, it->second);
+         it->second.end_tiles = extent_end;
+       }
++      const u32 changed_end_tiles = std::min(it->second.end_tiles, extent_end);
+       if (transfers_append_out) {
+         RenderTargetKey transfer_source = it->second.render_target;
+         if (!transfer_source.IsEmpty() && transfer_source != dest) {
+-          u32 transfer_end_tiles = std::min(it->second.end_tiles, extent_end);
++          const u32 transfer_end_tiles = changed_end_tiles;
+           if (!resolve_clear_cutout ||
+               Transfer::GetRangeRectangles(it->first, transfer_end_tiles, dest.base_tiles,
+                                            dest_pitch_tiles, dest.msaa_samples, dest_is_64bpp,
+                                            nullptr, resolve_clear_cutout)) {
++            const bool stencil_known_zero = track_known_zero_stencil_ && dest.is_depth &&
++                                            transfer_source.is_depth &&
++                                            IsStencilRangeKnownZero(it->first, transfer_end_tiles);
+             RenderTargetKey transfer_host_depth_source =
+                 host_depth_encoding_different
+                     ? it->second.GetHostDepthRenderTarget(dest.GetDepthFormat())
+@@ -1259,6 +1388,7 @@
+             if (!transfers_append_out->empty() &&
+                 transfers_append_out->back().end_tiles == it->first &&
+                 transfers_append_out->back().source->GetKey() == transfer_source &&
++                transfers_append_out->back().stencil_known_zero == stencil_known_zero &&
+                 ((transfers_append_out->back().host_depth_source == nullptr) ==
+                  transfer_host_depth_source.IsEmpty()) &&
+                 (transfer_host_depth_source.IsEmpty() ||
+@@ -1281,12 +1411,17 @@
+                       it->first, transfer_end_tiles, transfer_source_rt_it->second.get(),
+                       transfer_host_depth_source_rt_it != render_targets_.end()
+                           ? transfer_host_depth_source_rt_it->second.get()
+-                          : nullptr);
++                          : nullptr,
++                      stencil_known_zero);
+                 }
+               }
+             }
+           }
+         }
++      }
++      if (track_known_zero_stencil_) {
++        // The new owner establishes proof only after recording an effective stencil clear.
++        SetKnownZeroStencilTiles(it->first, changed_end_tiles, false);
+       }
+       it->second.render_target = dest;
+       if (host_depth_encoding_different) {
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
+--- a/src/gpu/xenos/pipeline/render_target/cache.h
++++ b/src/gpu/xenos/pipeline/render_target/cache.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <bitset>
+ #include <cmath>
+ #include <cstdint>
+ #include <functional>
+@@ -165,7 +166,7 @@
+   virtual bool IsGammaFormatHostStorageSeparate() const = 0;
+ 
+   /** Initializes the EDRAM ownership ranges as a single empty range. */
+-  void InitializeCommon();
++  void InitializeCommon(bool uses_stencil_bit_transfers = false);
+   void DestroyAllRenderTargets() noexcept;
+   /** Destroys all render targets and EDRAM ownership ranges. */
+   void ShutdownCommon() noexcept;
+@@ -265,11 +266,14 @@
+     u32 end_tiles;
+     RenderTarget* source;
+     RenderTarget* host_depth_source;
+-    Transfer(u32 start_tiles, u32 end_tiles, RenderTarget* source, RenderTarget* host_depth_source)
++    bool stencil_known_zero;
++    Transfer(u32 start_tiles, u32 end_tiles, RenderTarget* source, RenderTarget* host_depth_source,
++             bool stencil_known_zero = false)
+         : start_tiles(start_tiles),
+           end_tiles(end_tiles),
+           source(source),
+-          host_depth_source(host_depth_source) {
++          host_depth_source(host_depth_source),
++          stencil_known_zero(stencil_known_zero) {
+       REX_ASSERT(start_tiles < end_tiles);
+     }
+     struct Rectangle {
+@@ -518,6 +522,14 @@
+                                             RenderTarget*& color_render_target_out,
+                                             std::vector<Transfer>& color_transfers_out);
+ 
++  bool IsKnownZeroStencilTrackingEnabled() const { return track_known_zero_stencil_; }
++  // Record only clear commands that were queued to the actual host target.
++  void RecordStencilClear(RenderTargetKey key, const Transfer::Rectangle& rectangle, u8 stencil);
++  void RecordZeroStencilTransfer(RenderTargetKey key, const Transfer& transfer,
++                                 const Transfer::Rectangle* resolve_clear_cutout);
++  // Transfers are recorded before a guest draw can change the destination stencil.
++  void InvalidateStencilAfterDraw(xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
++
+   virtual void RequestPixelShaderInterlockBarrier() {}
+ 
+   /** Clears the ownership ranges after a barrier committed interlocked writes to all EDRAM. */
+@@ -612,6 +624,9 @@
+   void ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative, u32 length_tiles,
+                        std::vector<Transfer>* transfers_append_out,
+                        const Transfer::Rectangle* resolve_clear_cutout = nullptr);
++  void SetKnownZeroStencilTiles(u32 start_tiles, u32 end_tiles, bool known_zero);
++  void SetOwnedStencilTiles(RenderTargetKey key, u32 start_tiles, u32 end_tiles, bool known_zero);
++  bool IsStencilRangeKnownZero(u32 start_tiles, u32 end_tiles) const;
+ 
+   /** Full-path creation failures are cached. Compact allocation and growth may be retried. */
+   std::unordered_map<RenderTargetKey, std::unique_ptr<RenderTarget>, RenderTargetKey::Hasher>
+@@ -622,6 +637,9 @@
+    * represented by empty render target keys.
+    */
+   std::map<u32, OwnershipRange> ownership_ranges_;
++  // Proof applies to complete tiles of their current depth owner only.
++  std::bitset<xenos::kEDRAMTileCount> known_zero_stencil_tiles_;
++  bool track_known_zero_stencil_ = false;
+ 
+   /**
+    * Render targets of the last successful update draw. Index 0 is depth, colors start from 1.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -609,6 +609,8 @@
+   u32 frontbuffer = 0;
+   u32 width = 0;
+   u32 height = 0;
++  u32 draw_pass_starts = 0;
++  u32 draw_entry_barrier_breaks = 0;
+   std::array<Batch, kBatchCount> batches{};
+   Batch* recording = nullptr;
+   std::array<u32, kScopeCount> dropped{};
+@@ -761,8 +763,11 @@
+   timing->tick_mask = UINT64_MAX >> (64 - timestamp_bits);
+   timing->period_ns = period_ns;
+   gpu_timing_ = std::move(timing);
+-  REXGPU_INFO("gpu_timing_config: backend=vulkan timestamp_bits={} period_ns={}", timestamp_bits,
+-              period_ns);
++  REXGPU_INFO("gpu_timing_config: backend=vulkan timestamp_bits={} period_ns={} "
++              "native_2x_attachments={} skip_known_zero_stencil_transfers={} swap_post_effect={}",
++              timestamp_bits, period_ns, u32(render_target_cache_->IsMSAA2xAttachmentsSupported()),
++              u32(GetXenosSettings().skip_known_zero_stencil_transfers.Get()),
++              u32(GetActualSwapPostEffect()));
+ }
+ 
+ void VulkanCommandProcessor::ShutdownGpuTiming() {
+@@ -3442,7 +3447,11 @@
+ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer) {
+   const VkRect2D render_area{{0, 0}, framebuffer->host_extent};
+-  SubmitBarriers(false);
++  const bool was_in_render_pass = in_render_pass_;
++  const bool barriers_submitted = SubmitBarriers(false);
++  if (gpu_timing_ && was_in_render_pass && barriers_submitted) {
++    ++gpu_timing_->draw_entry_barrier_breaks;
++  }
+   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+   bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
+                                vulkan_device->GetProperties().dynamicRendering;
+@@ -3508,6 +3517,9 @@
+                                                   VK_SUBPASS_CONTENTS_INLINE);
+   }
+   in_render_pass_ = true;
++  if (gpu_timing_) {
++    ++gpu_timing_->draw_pass_starts;
++  }
+ }
+ 
+ bool VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -5411,6 +5423,8 @@
+     frame_open_ = true;
+     if (gpu_timing_) {
+       gpu_timing_->first_submission = GetCurrentSubmission();
++      gpu_timing_->draw_pass_starts = 0;
++      gpu_timing_->draw_entry_barrier_breaks = 0;
+       gpu_timing_->BeginSubmission(frame_current_, deferred_command_buffer_);
+     }
+     texture_descriptor_cache_.Clear();
+@@ -5713,12 +5727,14 @@
+   if (is_closing_frame) {
+     if (gpu_timing_) {
+       REXGPU_INFO("gpu_timing_frame: backend=vulkan frame={} first_submission={} last_submission={} "
+-                  "host_us={} frontbuffer_addr={} width={} height={} scale_x={} scale_y={} swap={}",
++                  "host_us={} frontbuffer_addr={} width={} height={} scale_x={} scale_y={} swap={} "
++                  "draw_pass_starts={} draw_entry_barrier_breaks={}",
+                   frame_current_, gpu_timing_->first_submission, GetCurrentSubmission() - 1,
+                   rex::diagnostics::compile_trace::Now(), gpu_timing_->frontbuffer,
+                   gpu_timing_->width, gpu_timing_->height,
+                   texture_cache_->GetDrawResolutionScaleX(),
+-                  texture_cache_->GetDrawResolutionScaleY(), GetObservedSwapId());
++                  texture_cache_->GetDrawResolutionScaleY(), GetObservedSwapId(),
++                  gpu_timing_->draw_pass_starts, gpu_timing_->draw_entry_barrier_breaks);
+     }
+     if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
+       shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -970,7 +970,7 @@
+                 compact_rgba8_supported_);
+   }
+ 
+-  InitializeCommon();
++  InitializeCommon(!vulkan_device->GetExtensions().ext_EXT_shader_stencil_export);
+   return true;
+ }
+ 
+@@ -1502,6 +1502,9 @@
+             vulkan_rt.GetCurrentStageMask(), rt_dst_stage_mask, vulkan_rt.GetCurrentAccessMask(),
+             rt_dst_access_mask, vulkan_rt.GetCurrentLayout(), rt_new_layout);
+         vulkan_rt.SetUsage(rt_dst_stage_mask, rt_dst_access_mask, rt_new_layout);
++      }
++      if (IsKnownZeroStencilTrackingEnabled()) {
++        InvalidateStencilAfterDraw(normalized_depth_control);
+       }
+     } break;
+ 
+@@ -4750,12 +4753,16 @@
+                   ? host_depth_source_vulkan_rt->GetKey().msaa_samples
+                   : xenos::MSAASamples::k1X;
+           if (j) {
++            // The fallback always clears destination stencil before setting nonzero bits.
++            stencil_clear_rectangle_count += transfer.GetRectangles(
++                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++                nullptr, resolve_clear_rectangle);
++            if (transfer.stencil_known_zero) {
++              continue;
++            }
+             new_transfer_shader_key.mode = source_rt_key.is_depth
+                                                ? TransferMode::kDepthToStencilBit
+                                                : TransferMode::kColorToStencilBit;
+-            stencil_clear_rectangle_count += transfer.GetRectangles(
+-                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+-                nullptr, resolve_clear_rectangle);
+           } else {
+             if (dest_rt_key.is_depth) {
+               if (host_depth_source_vulkan_rt) {
+@@ -4844,6 +4851,14 @@
+             stencil_clear_rect_write_ptr->baseArrayLayer = 0;
+             stencil_clear_rect_write_ptr->layerCount = 1;
+             ++stencil_clear_rect_write_ptr;
++            if (owner && transfer.stencil_known_zero) {
++              owner->stencil_zero_transfer_bytes += GetAttachmentLogicalBytes(
++                  dest_rt_key, stencil_clear_rectangle.width_pixels,
++                  stencil_clear_rectangle.height_pixels);
++            }
++          }
++          if (transfer.stencil_known_zero) {
++            RecordZeroStencilTransfer(dest_rt_key, transfer, resolve_clear_rectangle);
+           }
+         }
+       }
+@@ -5231,6 +5246,9 @@
+         }
+       }
+       command_buffer.CmdVkClearAttachments(1, &resolve_clear_attachment, 1, &resolve_clear_rect);
++      if (dest_rt_key.is_depth && IsKnownZeroStencilTrackingEnabled()) {
++        RecordStencilClear(dest_rt_key, *resolve_clear_rectangle, static_cast<u8>(clear_value));
++      }
+     }
+   }
+ }
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -123,6 +123,8 @@
+               "Convert float24 depth in pixel shader");
+   REX_SETTING(bool, depth_transfer_not_equal_test, true,
+               "Use the not equal test for depth transfer");
++  REX_SETTING(bool, skip_known_zero_stencil_transfers, false,
++              "Skip bit-plane stencil draws when a depth tile is proven zero", kRestart);
+   REX_SETTING(bool, gamma_render_target_as_unorm16, true,
+               "Use R16G16B16A16_UNORM for gamma render targets (more accurate than sRGB)");
+   REX_SETTING(bool, snorm16_render_target_full_range, true,

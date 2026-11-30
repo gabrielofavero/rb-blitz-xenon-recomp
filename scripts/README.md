@@ -45,6 +45,9 @@ Use `--resolve-write-through` for Vulkan FBO or scaled D3D12 RTV and
 `--bounded-transfer-render-area` for the Vulkan FBO transfer-area trial.
 Use `--defer-scaled-resolves` for Vulkan FBO at 2× draw scale and
 `--compact-rgba8-render-targets` for the physical attachment sizing trial.
+Use `--skip-known-zero-stencil-transfers` on D3D12 RTV or Vulkan FBO to trial
+skipping per-bit draws after the destination stencil preclear. With GPU timing,
+the owner report records logical destination bytes covered by the skip.
 Isolate the flags in separate runs when attributing a gain.
 
 Use `--shared-memory-snapshot-mb 64` to trial Vulkan's exact guest upload

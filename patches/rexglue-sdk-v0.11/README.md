@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0118**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0119**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -110,6 +110,11 @@ No removed SDK API shim or second runtime is introduced.
 - [0118](0118-xenos-idle-worker-waits.patch) parks the shared empty-ring
   worker on its existing event when shader preparation is inactive.
   It retains the preparation polling interval and incomplete-packet retry.
+- [0119](0119-known-zero-stencil-transfers.patch) omits fallback stencil-bit
+  redraws for wholly proven-zero depth-to-depth ownership transfers while
+  retaining the destination preclear and depth transfer. The shared opt-in
+  policy applies to D3D12 RTV and Vulkan FBO where stencil requires per-bit
+  transfer draws. It adds logical skip coverage and sample/pass diagnostics.
 
 The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 records measured validation and outstanding hardware coverage.

@@ -92,6 +92,8 @@ def command_line(args, run):
         options["gpu.xenos.compact_rgba8_render_targets"] = "true"
     if args.bounded_transfer_render_area:
         options["gpu.vulkan.bounded_transfer_render_area"] = "true"
+    if args.skip_known_zero_stencil_transfers:
+        options["gpu.xenos.skip_known_zero_stencil_transfers"] = "true"
     if args.shared_memory_snapshot_mb is not None:
         options["gpu.vulkan.shared_memory_snapshot_cache_mb"] = args.shared_memory_snapshot_mb
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
@@ -267,6 +269,8 @@ def run_game(args):
         fixture["compact_rgba8_render_targets_requested"] = True
     if args.bounded_transfer_render_area:
         fixture["bounded_transfer_render_area_requested"] = True
+    if args.skip_known_zero_stencil_transfers:
+        fixture["skip_known_zero_stencil_transfers_requested"] = True
     if args.shared_memory_snapshot_mb is not None:
         fixture["shared_memory_snapshot_mb"] = args.shared_memory_snapshot_mb
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
@@ -610,6 +614,8 @@ def main(argv=None):
                         help="allocate eligible RGBA8 render targets at their initial row capacity")
     parser.add_argument("--bounded-transfer-render-area", action="store_true",
                         help="bound Vulkan FBO transfer and clear passes to the edited region")
+    parser.add_argument("--skip-known-zero-stencil-transfers", action="store_true",
+                        help="skip stencil redraws for ownership transfers from proven zero stencil")
     parser.add_argument("--shared-memory-snapshot-mb", type=int, metavar="MIB",
                         help="set the Vulkan exact upload snapshot budget from 0 to 128 MiB")
     parser.add_argument("--pace-gpu-ring-wait", action="store_true",
@@ -672,6 +678,8 @@ def main(argv=None):
         parser.error("--compact-rgba8-render-targets requires D3D12 RTV or Vulkan FBO")
     if args.bounded_transfer_render_area and args.renderer != "vulkan/fbo":
         parser.error("--bounded-transfer-render-area requires Vulkan FBO")
+    if args.skip_known_zero_stencil_transfers and args.renderer not in ("d3d12/rtv", "vulkan/fbo"):
+        parser.error("--skip-known-zero-stencil-transfers requires D3D12 RTV or Vulkan FBO")
     if args.shared_memory_snapshot_mb is not None and (
             not 0 <= args.shared_memory_snapshot_mb <= 128 or not args.renderer.startswith("vulkan/")):
         parser.error("--shared-memory-snapshot-mb requires Vulkan and a budget from 0 to 128")
