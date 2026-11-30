@@ -14,13 +14,34 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **77 registered production SDK patches** for exact release commit
+contains the **83 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and new 0089/0090/0091/0092/0093/0094/0095/0096/0097/0098/0099/0100/0101/0102/0103/0104/0105**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0111**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+[0106 fused RGBA8 host resolves](rexglue-sdk-v0.11/0106-fused-rgba8-host-resolves.patch)
+owns the direct path from a single host color attachment to a tiled guest
+resolve destination on D3D12 and Vulkan. The existing master switch still
+selects the general path when disabled. Patch 0104 retains ownership of the
+half-pixel fill policy. Patch 0102 retains the scaled storage policy.
+[0107 batched vertex residency](rexglue-sdk-v0.11/0107-batched-vertex-residency.patch)
+owns page-level request planning and coalesces vertex-fetch residency work on
+both backends. Patch 0101 retains Vulkan snapshot handling. [0108 host vector
+FMA](rexglue-sdk-v0.11/0108-host-vector-fma.patch) owns precise guest VMX fused
+arithmetic dispatch on capable x64 Clang builds and native ARM64 NEON.
+[0109 identical constant writes](rexglue-sdk-v0.11/0109-unchanged-shader-constant-writes.patch)
+retains already-current shader bindings across duplicate ALU, bool and loop
+packets on both backends.
+[0110 direct RGBA8 texture load](rexglue-sdk-v0.11/0110-direct-rgba8-texture-load.patch)
+owns the optional Vulkan detile-to-image path after texture authority and
+residency have been established. [0111 Xenos event-write wait](rexglue-sdk-v0.11/0111-xenos-event-write-wait.patch)
+publishes successful shader event writes to exact-address waiters in the
+shared command processor. Review
+the [core performance plan](../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
+for measured validation and platform coverage.
 
 The [0105 Xbox UWP runtime patch](rexglue-sdk-v0.11/0105-xbox-uwp-runtime.patch)
 owns the x64 WindowsStore target, CoreWindow and D3D12 presentation, the

@@ -1,5 +1,6 @@
 """Capture attribution, frame selection and isolated matched-run ordering."""
 import csv
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -215,6 +216,81 @@ class PerformanceTests(unittest.TestCase):
         return dict(ProcessID=pid, SwapChainAddress=chain, CPUStartQPC=str(qpc),
                     FrameTime=str(duration), CPUBusy="NA", GPUTime="5.5",
                     DisplayedTime=displayed, PresentRuntime="DXGI", PresentMode="Composed: Flip")
+
+    def song_probe(self, stamp, clock, samples, iterations):
+        return (f"{stamp.strftime('%Y-%m-%d %H:%M:%S.%f')} I framerate_probe: window_ms=1000 "
+                f"song_clock_samples={samples} song_clock_raw={clock} "
+                f"total_iterations={iterations} total_present_calls={iterations}\n")
+
+    def test_song_report_uses_same_clock_interval_for_process_and_gpu(self):
+        with tempfile.TemporaryDirectory() as folder:
+            capture = Path(folder)
+            log = capture / "game.log"
+            origin = datetime(2026, 11, 29, 12)
+            log.write_text("".join(self.song_probe(origin + timedelta(seconds=i), 10000 + 1000*i, 60, 60*i)
+                                   for i in range(4)), encoding="utf-8")
+            frequency = 10_000_000
+            rows = [dict(utc=(origin + timedelta(seconds=i/2)).astimezone(timezone.utc).isoformat(),
+                         qpc=100_000_000 + i*frequency//2, creation_100ns=123, exit_100ns=0,
+                         process_cpu_100ns=i*frequency//4, system_kernel_100ns=i*frequency,
+                         system_user_100ns=i*frequency//2, system_idle_100ns=i*frequency,
+                         working_set_bytes=20+i, private_bytes=40+i,
+                         gpu_engine_running_100ns=json.dumps({"engtype_3D": i*frequency//8}),
+                         gpu_sample_age_ns=0) for i in range(7)]
+            self.make_csv(capture / "process.csv", rows)
+            (capture / "capture.json").write_text(json.dumps({"pid": 22, "qpc_frequency": frequency,
+                                                           "stop_reason": "process exited"}), encoding="utf-8")
+            result = perf.analyze_song(capture, log, 10.25, 12.25)
+            self.assertAlmostEqual(result["observed_seconds"], 2)
+            self.assertAlmostEqual(result["process_cpu_seconds"], 1)
+            self.assertAlmostEqual(result["process_cpu_ms_per_guest_draw"], 1000/120)
+            self.assertAlmostEqual(result["gpu_engines"]["summed_engine_seconds"], .5)
+            self.assertAlmostEqual(result["gpu_engines"]["summed_engine_ms_per_guest_draw"], 500/120)
+            self.assertEqual(result["working_set_bytes_maximum"], 24)
+            self.assertFalse(result["capture_quality"]["raw_capture_complete"])
+            self.assertNotIn("presentmon", result)
+
+    def test_song_window_rejects_ambiguous_attempts_and_stalled_clock(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            origin = datetime(2026, 11, 29, 12)
+            def points(clocks):
+                return "".join(self.song_probe(origin + timedelta(seconds=i), clock, samples, i*60)
+                               for i, (clock, samples) in enumerate(clocks))
+            log.write_text(points([(10000, 60), (11000, 60), (11000, 0), (10000, 60), (11000, 60)]),
+                           encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "one song-clock attempt"):
+                perf.select_song_window(log, 10.25, 10.75)
+            log.write_text(points([(10000, 60), (10750, 60), (10750, 60), (11000, 60)]),
+                           encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "did not advance"):
+                perf.select_song_window(log, 10.25, 10.9)
+
+            log.write_text(points([(5000, 60), (4000, 60), (10000, 60), (11000, 60),
+                                   (12000, 60)]), encoding="utf-8")
+            window = perf.select_song_window(log, 10.25, 11.75)
+            self.assertAlmostEqual(window["utc_end"] - window["utc_begin"], 1.5)
+
+    def test_gpu_engine_report_requires_stable_instances_and_monotonic_counters(self):
+        rows = [{"qpc": 100 + i,
+                 "gpu_engine_running_100ns": json.dumps(engines)} for i, engines in enumerate(
+                    ({"3D": 100}, {"3D": 101, "Compute": 1}, {"3D": 102}))]
+        self.assertIsNone(perf.analyze_gpu_engine_window(rows, 100, 102, 1000, 20))
+        rows[1]["gpu_engine_running_100ns"] = json.dumps({"3D": 103})
+        self.assertIsNone(perf.analyze_gpu_engine_window(rows, 100, 102, 1000, 20))
+
+    def test_guest_frames_filter_other_attempts_and_boundary_spanning_draws(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "guest.csv"
+            self.make_csv(path, [dict(anchor_unix_us=10_000_000, anchor_steady_us=2000,
+                begin_us=a, end_us=b, event=event, begin_route="active_song", end_route="active_song",
+                begin_attempt=attempt, end_attempt=attempt) for a, b, event, attempt in (
+                    (2100, 3001, "draw", 1), (3100, 3350, "draw", 2), (3400, 3500, "swap", 2),
+                    (3550, 3850, "draw", 2), (3900, 4020, "draw", 3))])
+            result = perf.analyze_guest_frame_window(path, {"utc_begin": 10.001, "utc_end": 10.002})
+            self.assertEqual((result["attempt"], result["draw_count"], result["swap_count"]), (2, 2, 1))
+            self.assertAlmostEqual(result["draw_wall_ms"]["p95"], .3)
+            self.assertAlmostEqual(result["draw_interval_ms"]["p95"], .45)
 
     def test_nearest_rank_uses_full_selected_rows_and_retains_not_displayed(self):
         with tempfile.TemporaryDirectory() as folder:

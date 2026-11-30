@@ -5,6 +5,7 @@ quantiles require PresentMon v2 rows; the game's one-second probe cannot supply
 them. Use schedule to create an inert, alternating cold/warm run inventory.
 """
 import argparse
+from bisect import bisect_left
 import csv
 import ctypes as C
 from ctypes import wintypes as W
@@ -48,6 +49,72 @@ class MemoryCounters(C.Structure):
 
 def filetime(value):
     return (value.dwHighDateTime << 32) | value.dwLowDateTime
+
+
+class RawGpuCounter(C.Structure):
+    _fields_ = [("status", W.DWORD), ("timestamp", W.FILETIME),
+                ("first", C.c_longlong), ("second", C.c_longlong), ("multiplicity", W.DWORD)]
+
+
+class RawGpuInstance(C.Structure):
+    _fields_ = [("name", W.LPWSTR), ("value", RawGpuCounter)]
+
+
+class GpuEngineSampler:
+    """Windows GPU engine running-time counters for one process, without ETW."""
+
+    def __init__(self, pid):
+        self.api = C.WinDLL("pdh", use_last_error=True)
+        signatures = {
+            "PdhOpenQueryW": [W.LPCWSTR, C.c_size_t, C.POINTER(W.HANDLE)],
+            "PdhAddEnglishCounterW": [W.HANDLE, W.LPCWSTR, C.c_size_t, C.POINTER(W.HANDLE)],
+            "PdhCollectQueryData": [W.HANDLE],
+            "PdhGetRawCounterArrayW": [W.HANDLE, C.POINTER(W.DWORD), C.POINTER(W.DWORD),
+                                       C.POINTER(RawGpuInstance)],
+            "PdhCloseQuery": [W.HANDLE],
+        }
+        for name, args in signatures.items():
+            function = getattr(self.api, name)
+            function.argtypes, function.restype = args, C.c_uint32
+        self.prefix = f"pid_{pid}_"
+        self.query = W.HANDLE()
+        self.counter = W.HANDLE()
+        self.check(self.api.PdhOpenQueryW(None, 0, C.byref(self.query)))
+        try:
+            self.check(self.api.PdhAddEnglishCounterW(
+                self.query, r"\GPU Engine(*)\Running Time", 0, C.byref(self.counter)))
+        except OSError:
+            self.close()
+            raise
+
+    @staticmethod
+    def check(status):
+        if status:
+            raise OSError(f"GPU Engine performance counter returned 0x{status:08x}")
+
+    def sample(self):
+        if self.api.PdhCollectQueryData(self.query) != 0:
+            return None
+        size, count = W.DWORD(), W.DWORD()
+        for _ in range(3):
+            status = self.api.PdhGetRawCounterArrayW(self.counter, C.byref(size), C.byref(count), None)
+            if status != 0x800007D2 or not size.value:
+                return None
+            buffer = C.create_string_buffer(size.value)
+            items = C.cast(buffer, C.POINTER(RawGpuInstance))
+            status = self.api.PdhGetRawCounterArrayW(self.counter, C.byref(size), C.byref(count), items)
+            if status == 0:
+                return {item.name: item.value.first for item in items[:count.value]
+                        if item.name and item.name.startswith(self.prefix) and item.value.status in (0, 1)
+                        and item.value.first >= 0}
+            if status != 0x800007D2:
+                return None
+        return None
+
+    def close(self):
+        if self.query:
+            self.api.PdhCloseQuery(self.query)
+            self.query = None
 
 
 class WindowsSampler:
@@ -215,6 +282,9 @@ def capture_quality(folder):
 def capture(args):
     if args.interval <= 0 or args.duration <= 0:
         raise ValueError("interval and duration must be positive")
+    gpu_enabled = getattr(args, "gpu_engines", False)
+    if args.pid is None and gpu_enabled:
+        raise ValueError("GPU Engine sampling requires the actual rendering child --pid")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     sampler = WindowsSampler(args.pid)
@@ -226,7 +296,14 @@ def capture(args):
                     argv=sys.argv, purpose="attach-only; no game launch or UI input")
     presentmon = None
     console = None
+    gpu = None
     try:
+        if gpu_enabled:
+            try:
+                gpu = GpuEngineSampler(args.pid)
+                metadata["gpu_engines"] = {"counter": r"\GPU Engine(*)\Running Time", "units": "100 ns"}
+            except OSError as error:
+                metadata["gpu_engines"] = {"unavailable": str(error)}
         if args.presentmon:
             if args.pid is None:
                 raise ValueError("PresentMon requires the actual rendering child --pid")
@@ -245,6 +322,12 @@ def capture(args):
             writer = None
             while True:
                 row = sampler.sample()
+                if gpu:
+                    before_gpu = time.perf_counter_ns()
+                    engines = gpu.sample()
+                    after_gpu = time.perf_counter_ns()
+                    row["gpu_engine_running_100ns"] = json.dumps(engines, separators=(",", ":"))
+                    row["gpu_sample_age_ns"] = (after_gpu + before_gpu) // 2 - row["monotonic_ns"]
                 if writer is None:
                     writer = csv.DictWriter(stream, fieldnames=list(row))
                     writer.writeheader()
@@ -268,6 +351,8 @@ def capture(args):
             finish_presentmon(presentmon, metadata, args.presentmon, session, output, cleanup=True)
     finally:
         sampler.close()
+        if gpu:
+            gpu.close()
         if presentmon and presentmon.poll() is None:
             try:
                 finish_presentmon(presentmon, metadata, args.presentmon, session, output, cleanup=True)
@@ -389,6 +474,212 @@ def analyze_process(path):
     return result
 
 
+def bracket(rows, stamps, target):
+    index = bisect_left(stamps, target)
+    if index < len(stamps) and stamps[index] == target:
+        return rows[index], rows[index], 0
+    if not 0 < index < len(stamps):
+        raise ValueError("requested window does not fit the captured samples")
+    return rows[index - 1], rows[index], (target - stamps[index - 1]) / (stamps[index] - stamps[index - 1])
+
+
+def interpolate(boundary, field):
+    before, after, fraction = boundary
+    return before[field] + fraction * (after[field] - before[field])
+
+
+def select_song_window(log, begin, end):
+    if not (math.isfinite(begin) and math.isfinite(end) and 0 <= begin < end):
+        raise ValueError("song window requires increasing nonnegative seconds")
+    attempts = [[]]
+    for line in Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        if "framerate_probe:" not in line:
+            continue
+        fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
+        if not int(fields["song_clock_samples"]):
+            if attempts[-1]:
+                attempts.append([])
+            continue
+        stamp = re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+", line)
+        if not stamp:
+            raise ValueError("song-clock probe has no wall timestamp")
+        point = dict(utc=datetime.fromisoformat(stamp[0]).astimezone(timezone.utc).timestamp(),
+                     song=float(fields["song_clock_raw"]) / 1000,
+                     iterations=int(fields["total_iterations"]), presents=int(fields["total_present_calls"]))
+        if not math.isfinite(point["song"]):
+            raise ValueError("song-clock probe must be finite")
+        attempts[-1].append(point)
+    candidates = [points for points in attempts if points and points[0]["song"] <= begin <= end <= points[-1]["song"]]
+    if len(candidates) != 1:
+        raise ValueError("one song-clock attempt must bracket both bounds; check probe and route duration")
+    attempt = candidates[0]
+    first = next(i for i, point in enumerate(attempt) if point["song"] >= begin)
+    last = next(i for i in range(first, len(attempt)) if attempt[i]["song"] >= end)
+    # Keep both boundary brackets. A rebase before the measured interval can
+    # differ between runs, while a rebase inside it makes that run incomparable.
+    points = attempt[max(0, first - 1):last + 1]
+    for a, b in zip(points, points[1:]):
+        if b["song"] <= a["song"] or b["utc"] <= a["utc"]:
+            raise ValueError("song or UTC clock did not advance within the selected attempt")
+        if a["song"] < end and b["song"] > begin and (
+                b["song"] - a["song"] > 3 or b["utc"] - a["utc"] > 2.5):
+            raise ValueError("song window crosses a missing or stalled probe interval")
+    clocks = [point["song"] for point in points]
+    first, last = (bracket(points, clocks, bound) for bound in (begin, end))
+    return dict(song_seconds=[begin, end], utc_begin=interpolate(first, "utc"),
+                utc_end=interpolate(last, "utc"),
+                estimated_guest_draws=interpolate(last, "iterations") - interpolate(first, "iterations"),
+                estimated_guest_presents=interpolate(last, "presents") - interpolate(first, "presents"),
+                source_sha256=sha256(log))
+
+
+def selected_process_windows(rows, window, frequency):
+    if not isinstance(frequency, int) or frequency <= 0:
+        raise ValueError("capture has no valid QPC frequency")
+    for row in rows:
+        row.update(utc=datetime.fromisoformat(row["utc"]).timestamp(), qpc=int(row["qpc"]))
+        for field in ("process_cpu_100ns", "system_idle_100ns", "system_kernel_100ns", "system_user_100ns"):
+            row[field] = int(row[field])
+    if len(rows) < 2 or len({row["creation_100ns"] for row in rows}) != 1:
+        raise ValueError("capture requires two or more samples from the same process")
+    if any(a["utc"] >= b["utc"] or a["qpc"] >= b["qpc"] for a, b in zip(rows, rows[1:])):
+        raise ValueError("process clock calibration must increase")
+    utc = [row["utc"] for row in rows]
+    first, last = (bracket(rows, utc, window[field]) for field in ("utc_begin", "utc_end"))
+    selected = [row for row in rows if first[0]["qpc"] <= row["qpc"] <= last[1]["qpc"]]
+    skew = max(abs((b["utc"] - a["utc"]) - (b["qpc"] - a["qpc"]) / frequency)
+               for a, b in zip(selected, selected[1:]))
+    if skew > .05:
+        raise ValueError("process clock calibration changed by over 50ms inside the selected window")
+    if any(int(row["exit_100ns"]) for row in selected[:-1]):
+        raise ValueError("target stopped inside the selected window")
+    window.update(qpc_begin=round(interpolate(first, "qpc")), qpc_end=round(interpolate(last, "qpc")),
+                  max_adjacent_clock_skew_seconds=skew)
+    return first, last, selected
+
+
+def analyze_gpu_engine_window(rows, first, last, frequency, frame_count):
+    samples = []
+    for row in rows:
+        engines = json.loads(row.get("gpu_engine_running_100ns") or "null")
+        if not engines:
+            continue
+        delay = int(row.get("gpu_sample_age_ns") or 0)
+        samples.append(dict(engines=engines, qpc=row["qpc"] + round(delay * frequency / 1e9)))
+    if len(samples) < 2:
+        return None
+    clocks = [row["qpc"] for row in samples]
+    if clocks != sorted(set(clocks)):
+        return None
+    try:
+        start, stop = bracket(samples, clocks, first), bracket(samples, clocks, last)
+    except ValueError:
+        return None
+    selected = [row for row in samples if start[0]["qpc"] <= row["qpc"] <= stop[1]["qpc"]]
+    # An active instance added or lost inside the window cannot be attributed
+    # across both boundaries. Report incomplete coverage rather than dropping it.
+    names = set(selected[0]["engines"])
+    if any(set(row["engines"]) != names for row in selected):
+        return None
+    elapsed = (last - first) / frequency
+    engine_seconds = {}
+    for name in sorted(names):
+        if any(b["engines"][name] < a["engines"][name] for a, b in zip(selected, selected[1:])):
+            return None
+        def value(boundary):
+            before, after, fraction = boundary
+            a, b = before["engines"][name], after["engines"][name]
+            return a + fraction * (b - a)
+        engine_seconds[name] = (value(stop) - value(start)) / 1e7
+    busiest = max(engine_seconds.values())
+    total = sum(engine_seconds.values())
+    sample_gap = max((b["qpc"] - a["qpc"] for a, b in zip(selected, selected[1:])), default=0)
+    return dict(engine_seconds=engine_seconds, summed_engine_seconds=total,
+                busiest_engine_seconds=busiest, busiest_engine_percent=100 * busiest / elapsed,
+                summed_engine_ms_per_guest_draw=1000 * total / frame_count if frame_count > 0 else None,
+                samples=len(selected),
+                largest_sample_gap_seconds=sample_gap / frequency,
+                scope="Per-process Windows GPU Engine running time. Engines may overlap. This is not per-frame GPU timing.")
+
+
+def analyze_guest_frame_window(path, window):
+    with Path(path).open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows:
+        raise ValueError("guest frame capture is empty")
+    anchors = {(int(row["anchor_unix_us"]), int(row["anchor_steady_us"])) for row in rows}
+    if len(anchors) != 1:
+        raise ValueError("guest frame capture contains incompatible clocks")
+    anchor_utc, anchor_steady = anchors.pop()
+    begin, end = [round(window[field] * 1e6) - anchor_utc + anchor_steady for field in ("utc_begin", "utc_end")]
+    if min(int(row["begin_us"]) for row in rows) > begin or max(int(row["end_us"]) for row in rows) < end:
+        raise ValueError("guest frame capture does not bracket the song window")
+    samples = [row for row in rows if begin <= int(row["begin_us"]) <= int(row["end_us"]) <= end
+               and row["begin_route"] == row["end_route"] == "active_song"
+               and row["begin_attempt"] == row["end_attempt"] and int(row["begin_attempt"]) > 0]
+    attempts = {int(row["begin_attempt"]) for row in samples}
+    if len(attempts) != 1:
+        raise ValueError("expected one active song attempt in the captured frame records")
+    draws = [row for row in samples if row["event"] == "draw"]
+    starts = sorted(int(row["begin_us"]) for row in draws)
+    return dict(source_sha256=sha256(path), attempt=attempts.pop(), draw_count=len(draws),
+                swap_count=sum(row["event"] == "swap" for row in samples),
+                draw_wall_ms=summarize_values([(int(row["end_us"]) - int(row["begin_us"])) / 1000
+                                               for row in draws]),
+                draw_interval_ms=summarize_values([(b - a) / 1000 for a, b in zip(starts, starts[1:])]))
+
+
+def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None):
+    capture_dir = Path(capture_dir)
+    metadata = json.loads((capture_dir / "capture.json").read_text(encoding="utf-8"))
+    path = capture_dir / "process.csv"
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    window = select_song_window(log, begin, end)
+    frequency = metadata["qpc_frequency"]
+    first, last, samples = selected_process_windows(rows, window, frequency)
+    elapsed = (window["qpc_end"] - window["qpc_begin"]) / frequency
+    def delta(field):
+        return (interpolate(last, field) - interpolate(first, field)) / 1e7
+    cpu = delta("process_cpu_100ns")
+    system = delta("system_kernel_100ns") + delta("system_user_100ns")
+    idle = delta("system_idle_100ns")
+    guest = None
+    guest_capture_issue = None
+    if guest_frames:
+        try:
+            guest = analyze_guest_frame_window(guest_frames, window)
+        except (OSError, ValueError) as error:
+            guest_capture_issue = str(error)
+    draws = guest["draw_count"] if guest else window["estimated_guest_draws"]
+    if elapsed <= 0 or draws <= 0 or cpu < 0 or system <= 0 or not 0 <= idle <= system:
+        raise ValueError("invalid time or counter delta in the selected window")
+    # Include one adjacent process sample at each edge for the GPU counter,
+    # since PDH is collected after the process QPC snapshot.
+    gpu_samples = [row for row in rows if first[0]["qpc"] - frequency <= row["qpc"] <= last[1]["qpc"]]
+    result = dict(schema=1, window=window, process_id=metadata["pid"], guest_frames=guest,
+                  guest_frame_capture_issue=guest_capture_issue,
+                  image_sha256=metadata.get("image_sha256"), source_sha256=sha256(path),
+                  observed_seconds=elapsed, process_cpu_seconds=cpu,
+                  process_cpu_ms_per_guest_draw=1000 * cpu / draws,
+                  guest_draws_per_second=draws / elapsed,
+                  guest_draw_count_source="recorded frames" if guest else "interpolated probe totals",
+                  non_game_cpu_percent=max(0, 100 * (system - idle - cpu) / system),
+                  process_samples=len(samples), capture_quality=capture_quality(capture_dir),
+                  gpu_engines=analyze_gpu_engine_window(gpu_samples, window["qpc_begin"], window["qpc_end"],
+                                                        frequency, draws),
+                  limitations=["Guest draw counts and QPC bounds are interpolated from the song-clock probe.",
+                               "Per-draw wall time includes waits. Process CPU includes all target threads.",
+                               "PresentMon rows describe presentation, not distinct guest frames."])
+    for name in ("working_set_bytes", "private_bytes"):
+        result[name + "_maximum"] = max((int(row[name]) for row in samples if row.get(name) and
+            window["qpc_begin"] <= row["qpc"] < window["qpc_end"]), default=None)
+    if (capture_dir / "presentmon.csv").is_file() and result["capture_quality"]["raw_capture_complete"]:
+        result["presentmon"] = analyze_presentmon(capture_dir / "presentmon.csv", metadata["pid"],
+                                                     swapchain, window["qpc_begin"], window["qpc_end"])
+    return result
+
+
 def analyze_logs(path):
     lines = Path(path).read_text(encoding="utf-8-sig", errors="replace").splitlines()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shaders"))
@@ -448,6 +739,7 @@ def main():
     run = commands.add_parser("capture", help="attach sampler and optional pinned PresentMon; never launch game")
     run.add_argument("--pid", type=int)
     run.add_argument("--presentmon", type=Path)
+    run.add_argument("--gpu-engines", action="store_true", help="sample per-process GPU Engine time without ETW")
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--interval", type=float, default=.25)
     run.add_argument("--duration", type=float, default=600)
@@ -463,6 +755,13 @@ def main():
     report.add_argument("--budget-ms", type=float, default=1000 / 60)
     report.add_argument("--tolerance-ms", type=float, default=.05)
     report.add_argument("--output", type=Path, required=True)
+    song = commands.add_parser("song", help="align process and GPU capture to an observed guest-song interval")
+    song.add_argument("--log", type=Path, required=True)
+    song.add_argument("--capture", type=Path, required=True)
+    song.add_argument("--window", type=float, nargs=2, metavar=("BEGIN", "END"), required=True)
+    song.add_argument("--swapchain")
+    song.add_argument("--guest-frames", type=Path, help="optional guest-frame-timing.csv receipt")
+    song.add_argument("--output", type=Path, required=True)
     plan = commands.add_parser("schedule", help="write inert ordered run inventory")
     plan.add_argument("--pairs", type=int, default=5)
     plan.add_argument("--backend", action="append", choices=("d3d12", "vulkan"))
@@ -492,6 +791,9 @@ def main():
             raise SystemExit(2)
     elif args.command == "schedule":
         write_json(args.output, schedule(args.pairs, list(dict.fromkeys(args.backend or ["d3d12", "vulkan"]))))
+    elif args.command == "song":
+        write_json(args.output, analyze_song(args.capture, args.log, *args.window,
+                                            swapchain=args.swapchain, guest_frames=args.guest_frames))
     elif args.command == "mark":
         clock = WindowsSampler()
         try:

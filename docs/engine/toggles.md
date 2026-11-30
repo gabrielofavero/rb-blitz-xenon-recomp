@@ -1,5 +1,32 @@
 # Enhancement toggles
 
+`gpu.xenos.direct_host_resolve` (SDK default **true**) enables the fused
+single-owner RGBA8 resolve on D3D12 RTV and Vulkan FBO. Disable it to compare
+the general EDRAM dump and copy route. SDK patch 0106 owns eligibility and
+dispatch. Patch 0104 supplies the scaled edge-fill policy.
+
+`gpu.xenos.skip_unchanged_shader_constants` (SDK default **true**, startup-only)
+keeps current D3D12 and Vulkan shader bindings after bit-identical bulk ALU,
+bool and loop writes. Disable it for matched testing of constant upload work.
+SDK patch 0109 owns the comparison.
+
+`blitz.performance.pace_gpu_ring_wait` (default **false**, startup-only)
+paces repeated polls of the same guest graphics ring cursor at the verified
+ring-space call site. The guest watchdog and non-ring calls retain their
+original logic. Windows desktop uses a thread-local high-resolution timer
+when available. The matched Shader Run workflow can enable it explicitly.
+
+`blitz.performance.event_gpu_ring_wait` (default **false**, startup-only)
+allows ring pacing to wake on the exact Xenos shader event write. It requires
+`blitz.performance.pace_gpu_ring_wait`. The original watchdog and cursor
+recheck run after the bounded wait. SDK patch 0111 owns event publication.
+
+`gpu.vulkan.direct_rgba8_texture_load` (SDK default **false**, startup-only)
+writes qualifying tiled RGBA8 texture reloads into a typed storage image.
+Eligible images use the same guest layout and texture invalidation rules as
+the scratch-and-copy path. Patch 0110 owns the Vulkan capability and fallback
+checks.
+
 `gpu.vulkan.resolution_scale_strict` (SDK default **false**, startup-only) refuses
 unsupported draw multipliers and dense scaled-resolve allocations that exceed a
 conservative device budget, including sparse-to-dense fallback. Off retains the

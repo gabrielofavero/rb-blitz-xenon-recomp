@@ -1,0 +1,764 @@
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -98,6 +98,8 @@
+   REX_SETTING(bool, prefer_fill_mode_non_solid, true,
+               "Prefer physical devices supporting fillModeNonSolid when selecting automatically",
+               kStartupOnly);
++  REX_SETTING(bool, direct_rgba8_texture_load, false,
++              "Load large tiled RGBA8 textures directly into a writable image", kStartupOnly);
+ };
+ 
+ }  // namespace rex::gpu::vulkan
+diff --git a/src/gpu/xenos/shaders/texture_load_direct_rgba8.cs.glsl b/src/gpu/xenos/shaders/texture_load_direct_rgba8.cs.glsl
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/shaders/texture_load_direct_rgba8.cs.glsl
+@@ -0,0 +1,28 @@
++#version 450
++#extension GL_GOOGLE_include_directive : require
++#define UVec4 uvec4
++#define FVec4 vec4
++#define UNROLL
++layout(push_constant) uniform Constants {
++  uint flags;
++  uint guest_offset;
++  uint guest_pitch;
++  uint ignored_z;
++  uint width;
++  uint height;
++} load_constants;
++layout(set = 1, binding = 0, std430) readonly buffer Source { uvec4 source_data[]; };
++layout(set = 0, binding = 0, rgba8) writeonly uniform image2D image_data;
++#define FLAGS load_constants.flags
++#define GUEST_OFFSET load_constants.guest_offset
++#define GUEST_PITCH load_constants.guest_pitch
++#define WIDTH load_constants.width
++#define HEIGHT load_constants.height
++#define LOAD_SOURCE(x) source_data[x]
++#define STORE_IMAGE(x, y, v) imageStore(image_data, ivec2(x, y), v)
++#include "texture_load_direct_rgba8.inc"
++
++layout(local_size_x = 8, local_size_y = 16) in;
++void main() {
++  LoadDirectRGBA8(gl_GlobalInvocationID.x << 2u, gl_GlobalInvocationID.y);
++}
+diff --git a/src/gpu/xenos/shaders/texture_load_direct_rgba8.inc b/src/gpu/xenos/shaders/texture_load_direct_rgba8.inc
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/shaders/texture_load_direct_rgba8.inc
+@@ -0,0 +1,48 @@
++// Guest addressing and byte conversion for the 2D RGBA8 texture-cache load.
++uint TiledRGBA8ByteOffset(uint x, uint y, uint pitch) {
++  uint macro = ((x >> 5u) + (y >> 5u) * (pitch >> 5u)) << 9u;
++  uint micro = ((x & 7u) + ((y & 14u) << 2u)) << 2u;
++  uint offset = macro + ((micro & ~15u) << 1u) + (micro & 15u) + ((y & 1u) << 4u);
++  return ((offset & ~511u) << 3u) + ((y & 16u) << 7u) + ((offset & 448u) << 2u) +
++         (((((y & 8u) >> 2u) + (x >> 3u)) & 3u) << 6u) + (offset & 63u);
++}
++
++UVec4 LoadRGBA8Subunit(uint x, uint y) {
++#ifdef SCALED_LOAD
++  // Four guest RGBA8 pixels form each scaled unit. Host subunits are column-major.
++  uint sx = (FLAGS >> 4u) & 7u;
++  uint sy = (FLAGS >> 7u) & 7u;
++  uint x_subunit = x >> 2u;
++  uint guest_x = x_subunit / sx;
++  uint guest_y = y / sy;
++  uint subunit = (x_subunit - guest_x * sx) * sy + y - guest_y * sy;
++  uint address = TiledRGBA8ByteOffset(guest_x << 2u, guest_y, GUEST_PITCH) * sx * sy +
++                 (subunit << 4u);
++#else
++  uint address = TiledRGBA8ByteOffset(x, y, GUEST_PITCH);
++#endif
++  UVec4 data = LOAD_SOURCE((GUEST_OFFSET + address) >> 4u);
++  uint endian = (FLAGS >> 2u) & 3u;
++  if (endian == 1u || endian == 2u) {
++    data = ((data & 0x00FF00FFu) << 8u) | ((data & 0xFF00FF00u) >> 8u);
++  }
++  if (endian >= 2u) {
++    data = (data << 16u) | (data >> 16u);
++  }
++  return data;
++}
++
++void LoadDirectRGBA8(uint x, uint y) {
++  // Reuse the legacy vectorized tile reads. Only the image stores need scalar coordinates.
++  if (x >= WIDTH || y >= HEIGHT) return;
++  UVec4 data = LoadRGBA8Subunit(x, y);
++  UNROLL for (uint lane = 0u; lane < 4u; ++lane) {
++    uint px = x + lane;
++    if (px < WIDTH) {
++      uint packed = data[lane];
++      UVec4 bytes = (UVec4(packed, packed, packed, packed) >>
++                     UVec4(0u, 8u, 16u, 24u)) & 255u;
++      STORE_IMAGE(px, y, FVec4(bytes) * (1.0 / 255.0));
++    }
++  }
++}
+diff --git a/src/gpu/xenos/shaders/vulkan_spirv/texture_load_direct_rgba8_cs.h b/src/gpu/xenos/shaders/vulkan_spirv/texture_load_direct_rgba8_cs.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/shaders/vulkan_spirv/texture_load_direct_rgba8_cs.h
+@@ -0,0 +1,121 @@
++// Generated from texture_load_direct_rgba8.cs.glsl with glslang and spirv-opt.
++constexpr u32 kTextureLoadDirectRGBA8CS[] = {
++    0x07230203, 0x00010000, 0x0008000A, 0x000001C1, 0x00000000, 0x00020011, 0x00000001, 0x0006000B,
++    0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
++    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x000000F6, 0x00060010, 0x00000004,
++    0x00000011, 0x00000008, 0x00000010, 0x00000001, 0x00050048, 0x00000062, 0x00000000, 0x00000023,
++    0x00000000, 0x00050048, 0x00000062, 0x00000001, 0x00000023, 0x00000004, 0x00050048, 0x00000062,
++    0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000062, 0x00000003, 0x00000023, 0x0000000C,
++    0x00050048, 0x00000062, 0x00000004, 0x00000023, 0x00000010, 0x00050048, 0x00000062, 0x00000005,
++    0x00000023, 0x00000014, 0x00030047, 0x00000062, 0x00000002, 0x00040047, 0x00000072, 0x00000006,
++    0x00000010, 0x00040048, 0x00000073, 0x00000000, 0x00000018, 0x00050048, 0x00000073, 0x00000000,
++    0x00000023, 0x00000000, 0x00030047, 0x00000073, 0x00000003, 0x00040047, 0x00000075, 0x00000022,
++    0x00000001, 0x00040047, 0x00000075, 0x00000021, 0x00000000, 0x00040047, 0x000000E5, 0x00000022,
++    0x00000000, 0x00040047, 0x000000E5, 0x00000021, 0x00000000, 0x00030047, 0x000000E5, 0x00000019,
++    0x00040047, 0x000000F6, 0x0000000B, 0x0000001C, 0x00040047, 0x00000100, 0x0000000B, 0x00000019,
++    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
++    0x00000000, 0x00040020, 0x00000007, 0x00000007, 0x00000006, 0x00040017, 0x0000000E, 0x00000006,
++    0x00000004, 0x0004002B, 0x00000006, 0x0000001B, 0x00000005, 0x0004002B, 0x00000006, 0x00000023,
++    0x00000009, 0x0004002B, 0x00000006, 0x00000027, 0x00000007, 0x0004002B, 0x00000006, 0x0000002A,
++    0x0000000E, 0x0004002B, 0x00000006, 0x0000002C, 0x00000002, 0x0004002B, 0x00000006, 0x00000033,
++    0xFFFFFFF0, 0x0004002B, 0x00000006, 0x00000035, 0x00000001, 0x0004002B, 0x00000006, 0x00000039,
++    0x0000000F, 0x0004002B, 0x00000006, 0x0000003E, 0x00000004, 0x0004002B, 0x00000006, 0x00000042,
++    0xFFFFFE00, 0x0004002B, 0x00000006, 0x00000044, 0x00000003, 0x0004002B, 0x00000006, 0x00000047,
++    0x00000010, 0x0004002B, 0x00000006, 0x0000004C, 0x000001C0, 0x0004002B, 0x00000006, 0x00000051,
++    0x00000008, 0x0004002B, 0x00000006, 0x00000058, 0x00000006, 0x0004002B, 0x00000006, 0x0000005C,
++    0x0000003F, 0x0008001E, 0x00000062, 0x00000006, 0x00000006, 0x00000006, 0x00000006, 0x00000006,
++    0x00000006, 0x00040020, 0x00000063, 0x00000009, 0x00000062, 0x0004003B, 0x00000063, 0x00000064,
++    0x00000009, 0x00040015, 0x00000065, 0x00000020, 0x00000001, 0x0004002B, 0x00000065, 0x00000066,
++    0x00000002, 0x00040020, 0x0000006C, 0x00000009, 0x00000006, 0x00040020, 0x00000070, 0x00000007,
++    0x0000000E, 0x0003001D, 0x00000072, 0x0000000E, 0x0003001E, 0x00000073, 0x00000072, 0x00040020,
++    0x00000074, 0x00000002, 0x00000073, 0x0004003B, 0x00000074, 0x00000075, 0x00000002, 0x0004002B,
++    0x00000065, 0x00000076, 0x00000000, 0x0004002B, 0x00000065, 0x00000077, 0x00000001, 0x00040020,
++    0x0000007D, 0x00000002, 0x0000000E, 0x00020014, 0x00000086, 0x0004002B, 0x00000006, 0x0000008E,
++    0x00FF00FF, 0x0004002B, 0x00000006, 0x00000094, 0xFF00FF00, 0x0004002B, 0x00000065, 0x000000A9,
++    0x00000004, 0x0004002B, 0x00000065, 0x000000B1, 0x00000005, 0x0004002B, 0x00000006, 0x000000C0,
++    0x00000000, 0x0004002B, 0x00000006, 0x000000DC, 0x00000018, 0x0007002C, 0x0000000E, 0x000000DD,
++    0x000000C0, 0x00000051, 0x00000047, 0x000000DC, 0x0004002B, 0x00000006, 0x000000DF, 0x000000FF,
++    0x00030016, 0x000000E2, 0x00000020, 0x00090019, 0x000000E3, 0x000000E2, 0x00000001, 0x00000000,
++    0x00000000, 0x00000000, 0x00000002, 0x00000004, 0x00040020, 0x000000E4, 0x00000000, 0x000000E3,
++    0x0004003B, 0x000000E4, 0x000000E5, 0x00000000, 0x00040017, 0x000000EB, 0x00000065, 0x00000002,
++    0x00040017, 0x000000EE, 0x000000E2, 0x00000004, 0x0004002B, 0x000000E2, 0x000000F0, 0x3B808081,
++    0x00040017, 0x000000F4, 0x00000006, 0x00000003, 0x00040020, 0x000000F5, 0x00000001, 0x000000F4,
++    0x0004003B, 0x000000F5, 0x000000F6, 0x00000001, 0x00040020, 0x000000F7, 0x00000001, 0x00000006,
++    0x0006002C, 0x000000F4, 0x00000100, 0x00000051, 0x00000047, 0x00000035, 0x0007002C, 0x0000000E,
++    0x000001BB, 0x0000008E, 0x0000008E, 0x0000008E, 0x0000008E, 0x0007002C, 0x0000000E, 0x000001BC,
++    0x00000051, 0x00000051, 0x00000051, 0x00000051, 0x0007002C, 0x0000000E, 0x000001BD, 0x00000094,
++    0x00000094, 0x00000094, 0x00000094, 0x0007002C, 0x0000000E, 0x000001BE, 0x00000047, 0x00000047,
++    0x00000047, 0x00000047, 0x0007002C, 0x0000000E, 0x000001C0, 0x000000DF, 0x000000DF, 0x000000DF,
++    0x000000DF, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
++    0x0004003B, 0x00000070, 0x00000108, 0x00000007, 0x00050041, 0x000000F7, 0x000000F8, 0x000000F6,
++    0x000000C0, 0x0004003D, 0x00000006, 0x000000F9, 0x000000F8, 0x000500C4, 0x00000006, 0x000000FA,
++    0x000000F9, 0x0000002C, 0x00050041, 0x000000F7, 0x000000FD, 0x000000F6, 0x00000035, 0x0004003D,
++    0x00000006, 0x000000FE, 0x000000FD, 0x000300F7, 0x00000148, 0x00000000, 0x000300FB, 0x000000C0,
++    0x00000110, 0x000200F8, 0x00000110, 0x00050041, 0x0000006C, 0x00000112, 0x00000064, 0x000000A9,
++    0x0004003D, 0x00000006, 0x00000113, 0x00000112, 0x000500AE, 0x00000086, 0x00000114, 0x000000FA,
++    0x00000113, 0x000400A8, 0x00000086, 0x00000115, 0x00000114, 0x000300F7, 0x0000011B, 0x00000000,
++    0x000400FA, 0x00000115, 0x00000116, 0x0000011B, 0x000200F8, 0x00000116, 0x00050041, 0x0000006C,
++    0x00000118, 0x00000064, 0x000000B1, 0x0004003D, 0x00000006, 0x00000119, 0x00000118, 0x000500AE,
++    0x00000086, 0x0000011A, 0x000000FE, 0x00000119, 0x000200F9, 0x0000011B, 0x000200F8, 0x0000011B,
++    0x000700F5, 0x00000086, 0x0000011C, 0x00000114, 0x00000110, 0x0000011A, 0x00000116, 0x000300F7,
++    0x0000011E, 0x00000000, 0x000400FA, 0x0000011C, 0x0000011D, 0x0000011E, 0x000200F8, 0x0000011D,
++    0x000200F9, 0x00000148, 0x000200F8, 0x0000011E, 0x00050041, 0x0000006C, 0x00000153, 0x00000064,
++    0x00000066, 0x0004003D, 0x00000006, 0x00000154, 0x00000153, 0x000500C2, 0x00000006, 0x00000185,
++    0x000000FA, 0x0000001B, 0x000500C2, 0x00000006, 0x00000187, 0x000000FE, 0x0000001B, 0x000500C2,
++    0x00000006, 0x00000189, 0x00000154, 0x0000001B, 0x00050084, 0x00000006, 0x0000018A, 0x00000187,
++    0x00000189, 0x00050080, 0x00000006, 0x0000018B, 0x00000185, 0x0000018A, 0x000500C4, 0x00000006,
++    0x0000018C, 0x0000018B, 0x00000023, 0x000500C7, 0x00000006, 0x0000018E, 0x000000FA, 0x00000027,
++    0x000500C7, 0x00000006, 0x00000190, 0x000000FE, 0x0000002A, 0x000500C4, 0x00000006, 0x00000191,
++    0x00000190, 0x0000002C, 0x00050080, 0x00000006, 0x00000192, 0x0000018E, 0x00000191, 0x000500C4,
++    0x00000006, 0x00000193, 0x00000192, 0x0000002C, 0x000500C7, 0x00000006, 0x00000196, 0x00000193,
++    0x00000033, 0x000500C4, 0x00000006, 0x00000197, 0x00000196, 0x00000035, 0x00050080, 0x00000006,
++    0x00000198, 0x0000018C, 0x00000197, 0x000500C7, 0x00000006, 0x0000019A, 0x00000193, 0x00000039,
++    0x00050080, 0x00000006, 0x0000019B, 0x00000198, 0x0000019A, 0x000500C7, 0x00000006, 0x0000019D,
++    0x000000FE, 0x00000035, 0x000500C4, 0x00000006, 0x0000019E, 0x0000019D, 0x0000003E, 0x00050080,
++    0x00000006, 0x0000019F, 0x0000019B, 0x0000019E, 0x000500C7, 0x00000006, 0x000001A1, 0x0000019F,
++    0x00000042, 0x000500C4, 0x00000006, 0x000001A2, 0x000001A1, 0x00000044, 0x000500C7, 0x00000006,
++    0x000001A4, 0x000000FE, 0x00000047, 0x000500C4, 0x00000006, 0x000001A5, 0x000001A4, 0x00000027,
++    0x00050080, 0x00000006, 0x000001A6, 0x000001A2, 0x000001A5, 0x000500C7, 0x00000006, 0x000001A8,
++    0x0000019F, 0x0000004C, 0x000500C4, 0x00000006, 0x000001A9, 0x000001A8, 0x0000002C, 0x00050080,
++    0x00000006, 0x000001AA, 0x000001A6, 0x000001A9, 0x000500C7, 0x00000006, 0x000001AC, 0x000000FE,
++    0x00000051, 0x000500C2, 0x00000006, 0x000001AD, 0x000001AC, 0x0000002C, 0x000500C2, 0x00000006,
++    0x000001AF, 0x000000FA, 0x00000044, 0x00050080, 0x00000006, 0x000001B0, 0x000001AD, 0x000001AF,
++    0x000500C7, 0x00000006, 0x000001B1, 0x000001B0, 0x00000044, 0x000500C4, 0x00000006, 0x000001B2,
++    0x000001B1, 0x00000058, 0x00050080, 0x00000006, 0x000001B3, 0x000001AA, 0x000001B2, 0x000500C7,
++    0x00000006, 0x000001B5, 0x0000019F, 0x0000005C, 0x00050080, 0x00000006, 0x000001B6, 0x000001B3,
++    0x000001B5, 0x00050041, 0x0000006C, 0x00000156, 0x00000064, 0x00000077, 0x0004003D, 0x00000006,
++    0x00000157, 0x00000156, 0x00050080, 0x00000006, 0x00000159, 0x00000157, 0x000001B6, 0x000500C2,
++    0x00000006, 0x0000015A, 0x00000159, 0x0000003E, 0x00060041, 0x0000007D, 0x0000015B, 0x00000075,
++    0x00000076, 0x0000015A, 0x0004003D, 0x0000000E, 0x0000015C, 0x0000015B, 0x00050041, 0x0000006C,
++    0x0000015D, 0x00000064, 0x00000076, 0x0004003D, 0x00000006, 0x0000015E, 0x0000015D, 0x000500C2,
++    0x00000006, 0x0000015F, 0x0000015E, 0x0000002C, 0x000500C7, 0x00000006, 0x00000160, 0x0000015F,
++    0x00000044, 0x000500AA, 0x00000086, 0x00000162, 0x00000160, 0x00000035, 0x000500AA, 0x00000086,
++    0x00000164, 0x00000160, 0x0000002C, 0x000500A6, 0x00000086, 0x00000165, 0x00000162, 0x00000164,
++    0x000300F7, 0x00000172, 0x00000000, 0x000400FA, 0x00000165, 0x00000166, 0x00000172, 0x000200F8,
++    0x00000166, 0x000500C7, 0x0000000E, 0x00000169, 0x0000015C, 0x000001BB, 0x000500C4, 0x0000000E,
++    0x0000016B, 0x00000169, 0x000001BC, 0x000500C7, 0x0000000E, 0x0000016E, 0x0000015C, 0x000001BD,
++    0x000500C2, 0x0000000E, 0x00000170, 0x0000016E, 0x000001BC, 0x000500C5, 0x0000000E, 0x00000171,
++    0x0000016B, 0x00000170, 0x000200F9, 0x00000172, 0x000200F8, 0x00000172, 0x000700F5, 0x0000000E,
++    0x000001B7, 0x0000015C, 0x0000011E, 0x00000171, 0x00000166, 0x000500AE, 0x00000086, 0x00000174,
++    0x00000160, 0x0000002C, 0x000300F7, 0x0000017D, 0x00000000, 0x000400FA, 0x00000174, 0x00000175,
++    0x0000017D, 0x000200F8, 0x00000175, 0x000500C4, 0x0000000E, 0x00000178, 0x000001B7, 0x000001BE,
++    0x000500C2, 0x0000000E, 0x0000017B, 0x000001B7, 0x000001BE, 0x000500C5, 0x0000000E, 0x0000017C,
++    0x00000178, 0x0000017B, 0x000200F9, 0x0000017D, 0x000200F8, 0x0000017D, 0x000700F5, 0x0000000E,
++    0x000001B8, 0x000001B7, 0x00000172, 0x0000017C, 0x00000175, 0x0003003E, 0x00000108, 0x000001B8,
++    0x000200F9, 0x00000122, 0x000200F8, 0x00000122, 0x000700F5, 0x00000006, 0x000001B9, 0x000000C0,
++    0x0000017D, 0x00000146, 0x00000144, 0x000500B0, 0x00000086, 0x00000125, 0x000001B9, 0x0000003E,
++    0x000400F6, 0x00000147, 0x00000144, 0x00000000, 0x000400FA, 0x00000125, 0x00000126, 0x00000147,
++    0x000200F8, 0x00000126, 0x00050080, 0x00000006, 0x00000129, 0x000000FA, 0x000001B9, 0x000500B0,
++    0x00000086, 0x0000012D, 0x00000129, 0x00000113, 0x000300F7, 0x00000143, 0x00000000, 0x000400FA,
++    0x0000012D, 0x0000012E, 0x00000143, 0x000200F8, 0x0000012E, 0x00050041, 0x00000007, 0x00000130,
++    0x00000108, 0x000001B9, 0x0004003D, 0x00000006, 0x00000131, 0x00000130, 0x00070050, 0x0000000E,
++    0x00000136, 0x00000131, 0x00000131, 0x00000131, 0x00000131, 0x000500C2, 0x0000000E, 0x00000137,
++    0x00000136, 0x000000DD, 0x000500C7, 0x0000000E, 0x00000139, 0x00000137, 0x000001C0, 0x0004003D,
++    0x000000E3, 0x0000013A, 0x000000E5, 0x0004007C, 0x00000065, 0x0000013C, 0x00000129, 0x0004007C,
++    0x00000065, 0x0000013E, 0x000000FE, 0x00050050, 0x000000EB, 0x0000013F, 0x0000013C, 0x0000013E,
++    0x00040070, 0x000000EE, 0x00000141, 0x00000139, 0x0005008E, 0x000000EE, 0x00000142, 0x00000141,
++    0x000000F0, 0x00040063, 0x0000013A, 0x0000013F, 0x00000142, 0x000200F9, 0x00000143, 0x000200F8,
++    0x00000143, 0x000200F9, 0x00000144, 0x000200F8, 0x00000144, 0x00050080, 0x00000006, 0x00000146,
++    0x000001B9, 0x00000077, 0x000200F9, 0x00000122, 0x000200F8, 0x00000147, 0x000200F9, 0x00000148,
++    0x000200F8, 0x00000148, 0x000100FD, 0x00010038,
++};
+diff --git a/src/gpu/xenos/shaders/vulkan_spirv/texture_load_direct_rgba8_scaled_cs.h b/src/gpu/xenos/shaders/vulkan_spirv/texture_load_direct_rgba8_scaled_cs.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/shaders/vulkan_spirv/texture_load_direct_rgba8_scaled_cs.h
+@@ -0,0 +1,132 @@
++// Generated from texture_load_direct_rgba8.cs.glsl with SCALED_LOAD.
++constexpr u32 kTextureLoadDirectRGBA8ScaledCS[] = {
++    0x07230203, 0x00010000, 0x0008000A, 0x00000217, 0x00000000, 0x00020011, 0x00000001, 0x0006000B,
++    0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E, 0x00000000, 0x0003000E, 0x00000000, 0x00000001,
++    0x0006000F, 0x00000005, 0x00000004, 0x6E69616D, 0x00000000, 0x00000121, 0x00060010, 0x00000004,
++    0x00000011, 0x00000008, 0x00000010, 0x00000001, 0x00050048, 0x00000062, 0x00000000, 0x00000023,
++    0x00000000, 0x00050048, 0x00000062, 0x00000001, 0x00000023, 0x00000004, 0x00050048, 0x00000062,
++    0x00000002, 0x00000023, 0x00000008, 0x00050048, 0x00000062, 0x00000003, 0x00000023, 0x0000000C,
++    0x00050048, 0x00000062, 0x00000004, 0x00000023, 0x00000010, 0x00050048, 0x00000062, 0x00000005,
++    0x00000023, 0x00000014, 0x00030047, 0x00000062, 0x00000002, 0x00040047, 0x0000009E, 0x00000006,
++    0x00000010, 0x00040048, 0x0000009F, 0x00000000, 0x00000018, 0x00050048, 0x0000009F, 0x00000000,
++    0x00000023, 0x00000000, 0x00030047, 0x0000009F, 0x00000003, 0x00040047, 0x000000A1, 0x00000022,
++    0x00000001, 0x00040047, 0x000000A1, 0x00000021, 0x00000000, 0x00040047, 0x00000110, 0x00000022,
++    0x00000000, 0x00040047, 0x00000110, 0x00000021, 0x00000000, 0x00030047, 0x00000110, 0x00000019,
++    0x00040047, 0x00000121, 0x0000000B, 0x0000001C, 0x00040047, 0x0000012B, 0x0000000B, 0x00000019,
++    0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006, 0x00000020,
++    0x00000000, 0x00040020, 0x00000007, 0x00000007, 0x00000006, 0x00040017, 0x0000000E, 0x00000006,
++    0x00000004, 0x0004002B, 0x00000006, 0x0000001B, 0x00000005, 0x0004002B, 0x00000006, 0x00000023,
++    0x00000009, 0x0004002B, 0x00000006, 0x00000027, 0x00000007, 0x0004002B, 0x00000006, 0x0000002A,
++    0x0000000E, 0x0004002B, 0x00000006, 0x0000002C, 0x00000002, 0x0004002B, 0x00000006, 0x00000033,
++    0xFFFFFFF0, 0x0004002B, 0x00000006, 0x00000035, 0x00000001, 0x0004002B, 0x00000006, 0x00000039,
++    0x0000000F, 0x0004002B, 0x00000006, 0x0000003E, 0x00000004, 0x0004002B, 0x00000006, 0x00000042,
++    0xFFFFFE00, 0x0004002B, 0x00000006, 0x00000044, 0x00000003, 0x0004002B, 0x00000006, 0x00000047,
++    0x00000010, 0x0004002B, 0x00000006, 0x0000004C, 0x000001C0, 0x0004002B, 0x00000006, 0x00000051,
++    0x00000008, 0x0004002B, 0x00000006, 0x00000058, 0x00000006, 0x0004002B, 0x00000006, 0x0000005C,
++    0x0000003F, 0x0008001E, 0x00000062, 0x00000006, 0x00000006, 0x00000006, 0x00000006, 0x00000006,
++    0x00000006, 0x00040020, 0x00000063, 0x00000009, 0x00000062, 0x0004003B, 0x00000063, 0x00000064,
++    0x00000009, 0x00040015, 0x00000065, 0x00000020, 0x00000001, 0x0004002B, 0x00000065, 0x00000066,
++    0x00000000, 0x00040020, 0x00000067, 0x00000009, 0x00000006, 0x0004002B, 0x00000065, 0x0000008D,
++    0x00000002, 0x00040020, 0x0000009C, 0x00000007, 0x0000000E, 0x0003001D, 0x0000009E, 0x0000000E,
++    0x0003001E, 0x0000009F, 0x0000009E, 0x00040020, 0x000000A0, 0x00000002, 0x0000009F, 0x0004003B,
++    0x000000A0, 0x000000A1, 0x00000002, 0x0004002B, 0x00000065, 0x000000A2, 0x00000001, 0x00040020,
++    0x000000A8, 0x00000002, 0x0000000E, 0x00020014, 0x000000B1, 0x0004002B, 0x00000006, 0x000000B9,
++    0x00FF00FF, 0x0004002B, 0x00000006, 0x000000BF, 0xFF00FF00, 0x0004002B, 0x00000065, 0x000000D4,
++    0x00000004, 0x0004002B, 0x00000065, 0x000000DC, 0x00000005, 0x0004002B, 0x00000006, 0x000000EB,
++    0x00000000, 0x0004002B, 0x00000006, 0x00000107, 0x00000018, 0x0007002C, 0x0000000E, 0x00000108,
++    0x000000EB, 0x00000051, 0x00000047, 0x00000107, 0x0004002B, 0x00000006, 0x0000010A, 0x000000FF,
++    0x00030016, 0x0000010D, 0x00000020, 0x00090019, 0x0000010E, 0x0000010D, 0x00000001, 0x00000000,
++    0x00000000, 0x00000000, 0x00000002, 0x00000004, 0x00040020, 0x0000010F, 0x00000000, 0x0000010E,
++    0x0004003B, 0x0000010F, 0x00000110, 0x00000000, 0x00040017, 0x00000116, 0x00000065, 0x00000002,
++    0x00040017, 0x00000119, 0x0000010D, 0x00000004, 0x0004002B, 0x0000010D, 0x0000011B, 0x3B808081,
++    0x00040017, 0x0000011F, 0x00000006, 0x00000003, 0x00040020, 0x00000120, 0x00000001, 0x0000011F,
++    0x0004003B, 0x00000120, 0x00000121, 0x00000001, 0x00040020, 0x00000122, 0x00000001, 0x00000006,
++    0x0006002C, 0x0000011F, 0x0000012B, 0x00000051, 0x00000047, 0x00000035, 0x0007002C, 0x0000000E,
++    0x00000211, 0x000000B9, 0x000000B9, 0x000000B9, 0x000000B9, 0x0007002C, 0x0000000E, 0x00000212,
++    0x00000051, 0x00000051, 0x00000051, 0x00000051, 0x0007002C, 0x0000000E, 0x00000213, 0x000000BF,
++    0x000000BF, 0x000000BF, 0x000000BF, 0x0007002C, 0x0000000E, 0x00000214, 0x00000047, 0x00000047,
++    0x00000047, 0x00000047, 0x0007002C, 0x0000000E, 0x00000216, 0x0000010A, 0x0000010A, 0x0000010A,
++    0x0000010A, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005,
++    0x0004003B, 0x0000009C, 0x00000133, 0x00000007, 0x00050041, 0x00000122, 0x00000123, 0x00000121,
++    0x000000EB, 0x0004003D, 0x00000006, 0x00000124, 0x00000123, 0x000500C4, 0x00000006, 0x00000125,
++    0x00000124, 0x0000002C, 0x00050041, 0x00000122, 0x00000128, 0x00000121, 0x00000035, 0x0004003D,
++    0x00000006, 0x00000129, 0x00000128, 0x000300F7, 0x00000173, 0x00000000, 0x000300FB, 0x000000EB,
++    0x0000013B, 0x000200F8, 0x0000013B, 0x00050041, 0x00000067, 0x0000013D, 0x00000064, 0x000000D4,
++    0x0004003D, 0x00000006, 0x0000013E, 0x0000013D, 0x000500AE, 0x000000B1, 0x0000013F, 0x00000125,
++    0x0000013E, 0x000400A8, 0x000000B1, 0x00000140, 0x0000013F, 0x000300F7, 0x00000146, 0x00000000,
++    0x000400FA, 0x00000140, 0x00000141, 0x00000146, 0x000200F8, 0x00000141, 0x00050041, 0x00000067,
++    0x00000143, 0x00000064, 0x000000DC, 0x0004003D, 0x00000006, 0x00000144, 0x00000143, 0x000500AE,
++    0x000000B1, 0x00000145, 0x00000129, 0x00000144, 0x000200F9, 0x00000146, 0x000200F8, 0x00000146,
++    0x000700F5, 0x000000B1, 0x00000147, 0x0000013F, 0x0000013B, 0x00000145, 0x00000141, 0x000300F7,
++    0x00000149, 0x00000000, 0x000400FA, 0x00000147, 0x00000148, 0x00000149, 0x000200F8, 0x00000148,
++    0x000200F9, 0x00000173, 0x000200F8, 0x00000149, 0x00050041, 0x00000067, 0x00000182, 0x00000064,
++    0x00000066, 0x0004003D, 0x00000006, 0x00000183, 0x00000182, 0x000500C2, 0x00000006, 0x00000184,
++    0x00000183, 0x0000003E, 0x000500C7, 0x00000006, 0x00000185, 0x00000184, 0x00000027, 0x000500C2,
++    0x00000006, 0x00000188, 0x00000183, 0x00000027, 0x000500C7, 0x00000006, 0x00000189, 0x00000188,
++    0x00000027, 0x000500C2, 0x00000006, 0x0000018B, 0x00000125, 0x0000002C, 0x00050086, 0x00000006,
++    0x0000018E, 0x0000018B, 0x00000185, 0x00050086, 0x00000006, 0x00000191, 0x00000129, 0x00000189,
++    0x00050084, 0x00000006, 0x00000195, 0x0000018E, 0x00000185, 0x00050082, 0x00000006, 0x00000196,
++    0x0000018B, 0x00000195, 0x00050084, 0x00000006, 0x00000198, 0x00000196, 0x00000189, 0x00050080,
++    0x00000006, 0x0000019A, 0x00000198, 0x00000129, 0x00050084, 0x00000006, 0x0000019D, 0x00000191,
++    0x00000189, 0x00050082, 0x00000006, 0x0000019E, 0x0000019A, 0x0000019D, 0x000500C4, 0x00000006,
++    0x000001A0, 0x0000018E, 0x0000002C, 0x00050041, 0x00000067, 0x000001A2, 0x00000064, 0x0000008D,
++    0x0004003D, 0x00000006, 0x000001A3, 0x000001A2, 0x000500C2, 0x00000006, 0x000001DB, 0x000001A0,
++    0x0000001B, 0x000500C2, 0x00000006, 0x000001DD, 0x00000191, 0x0000001B, 0x000500C2, 0x00000006,
++    0x000001DF, 0x000001A3, 0x0000001B, 0x00050084, 0x00000006, 0x000001E0, 0x000001DD, 0x000001DF,
++    0x00050080, 0x00000006, 0x000001E1, 0x000001DB, 0x000001E0, 0x000500C4, 0x00000006, 0x000001E2,
++    0x000001E1, 0x00000023, 0x000500C7, 0x00000006, 0x000001E4, 0x000001A0, 0x00000027, 0x000500C7,
++    0x00000006, 0x000001E6, 0x00000191, 0x0000002A, 0x000500C4, 0x00000006, 0x000001E7, 0x000001E6,
++    0x0000002C, 0x00050080, 0x00000006, 0x000001E8, 0x000001E4, 0x000001E7, 0x000500C4, 0x00000006,
++    0x000001E9, 0x000001E8, 0x0000002C, 0x000500C7, 0x00000006, 0x000001EC, 0x000001E9, 0x00000033,
++    0x000500C4, 0x00000006, 0x000001ED, 0x000001EC, 0x00000035, 0x00050080, 0x00000006, 0x000001EE,
++    0x000001E2, 0x000001ED, 0x000500C7, 0x00000006, 0x000001F0, 0x000001E9, 0x00000039, 0x00050080,
++    0x00000006, 0x000001F1, 0x000001EE, 0x000001F0, 0x000500C7, 0x00000006, 0x000001F3, 0x00000191,
++    0x00000035, 0x000500C4, 0x00000006, 0x000001F4, 0x000001F3, 0x0000003E, 0x00050080, 0x00000006,
++    0x000001F5, 0x000001F1, 0x000001F4, 0x000500C7, 0x00000006, 0x000001F7, 0x000001F5, 0x00000042,
++    0x000500C4, 0x00000006, 0x000001F8, 0x000001F7, 0x00000044, 0x000500C7, 0x00000006, 0x000001FA,
++    0x00000191, 0x00000047, 0x000500C4, 0x00000006, 0x000001FB, 0x000001FA, 0x00000027, 0x00050080,
++    0x00000006, 0x000001FC, 0x000001F8, 0x000001FB, 0x000500C7, 0x00000006, 0x000001FE, 0x000001F5,
++    0x0000004C, 0x000500C4, 0x00000006, 0x000001FF, 0x000001FE, 0x0000002C, 0x00050080, 0x00000006,
++    0x00000200, 0x000001FC, 0x000001FF, 0x000500C7, 0x00000006, 0x00000202, 0x00000191, 0x00000051,
++    0x000500C2, 0x00000006, 0x00000203, 0x00000202, 0x0000002C, 0x000500C2, 0x00000006, 0x00000205,
++    0x000001A0, 0x00000044, 0x00050080, 0x00000006, 0x00000206, 0x00000203, 0x00000205, 0x000500C7,
++    0x00000006, 0x00000207, 0x00000206, 0x00000044, 0x000500C4, 0x00000006, 0x00000208, 0x00000207,
++    0x00000058, 0x00050080, 0x00000006, 0x00000209, 0x00000200, 0x00000208, 0x000500C7, 0x00000006,
++    0x0000020B, 0x000001F5, 0x0000005C, 0x00050080, 0x00000006, 0x0000020C, 0x00000209, 0x0000020B,
++    0x00050084, 0x00000006, 0x000001A6, 0x0000020C, 0x00000185, 0x00050084, 0x00000006, 0x000001A8,
++    0x000001A6, 0x00000189, 0x000500C4, 0x00000006, 0x000001AA, 0x0000019E, 0x0000003E, 0x00050080,
++    0x00000006, 0x000001AB, 0x000001A8, 0x000001AA, 0x00050041, 0x00000067, 0x000001AC, 0x00000064,
++    0x000000A2, 0x0004003D, 0x00000006, 0x000001AD, 0x000001AC, 0x00050080, 0x00000006, 0x000001AF,
++    0x000001AD, 0x000001AB, 0x000500C2, 0x00000006, 0x000001B0, 0x000001AF, 0x0000003E, 0x00060041,
++    0x000000A8, 0x000001B1, 0x000000A1, 0x00000066, 0x000001B0, 0x0004003D, 0x0000000E, 0x000001B2,
++    0x000001B1, 0x000500C2, 0x00000006, 0x000001B5, 0x00000183, 0x0000002C, 0x000500C7, 0x00000006,
++    0x000001B6, 0x000001B5, 0x00000044, 0x000500AA, 0x000000B1, 0x000001B8, 0x000001B6, 0x00000035,
++    0x000500AA, 0x000000B1, 0x000001BA, 0x000001B6, 0x0000002C, 0x000500A6, 0x000000B1, 0x000001BB,
++    0x000001B8, 0x000001BA, 0x000300F7, 0x000001C8, 0x00000000, 0x000400FA, 0x000001BB, 0x000001BC,
++    0x000001C8, 0x000200F8, 0x000001BC, 0x000500C7, 0x0000000E, 0x000001BF, 0x000001B2, 0x00000211,
++    0x000500C4, 0x0000000E, 0x000001C1, 0x000001BF, 0x00000212, 0x000500C7, 0x0000000E, 0x000001C4,
++    0x000001B2, 0x00000213, 0x000500C2, 0x0000000E, 0x000001C6, 0x000001C4, 0x00000212, 0x000500C5,
++    0x0000000E, 0x000001C7, 0x000001C1, 0x000001C6, 0x000200F9, 0x000001C8, 0x000200F8, 0x000001C8,
++    0x000700F5, 0x0000000E, 0x0000020D, 0x000001B2, 0x00000149, 0x000001C7, 0x000001BC, 0x000500AE,
++    0x000000B1, 0x000001CA, 0x000001B6, 0x0000002C, 0x000300F7, 0x000001D3, 0x00000000, 0x000400FA,
++    0x000001CA, 0x000001CB, 0x000001D3, 0x000200F8, 0x000001CB, 0x000500C4, 0x0000000E, 0x000001CE,
++    0x0000020D, 0x00000214, 0x000500C2, 0x0000000E, 0x000001D1, 0x0000020D, 0x00000214, 0x000500C5,
++    0x0000000E, 0x000001D2, 0x000001CE, 0x000001D1, 0x000200F9, 0x000001D3, 0x000200F8, 0x000001D3,
++    0x000700F5, 0x0000000E, 0x0000020E, 0x0000020D, 0x000001C8, 0x000001D2, 0x000001CB, 0x0003003E,
++    0x00000133, 0x0000020E, 0x000200F9, 0x0000014D, 0x000200F8, 0x0000014D, 0x000700F5, 0x00000006,
++    0x0000020F, 0x000000EB, 0x000001D3, 0x00000171, 0x0000016F, 0x000500B0, 0x000000B1, 0x00000150,
++    0x0000020F, 0x0000003E, 0x000400F6, 0x00000172, 0x0000016F, 0x00000000, 0x000400FA, 0x00000150,
++    0x00000151, 0x00000172, 0x000200F8, 0x00000151, 0x00050080, 0x00000006, 0x00000154, 0x00000125,
++    0x0000020F, 0x000500B0, 0x000000B1, 0x00000158, 0x00000154, 0x0000013E, 0x000300F7, 0x0000016E,
++    0x00000000, 0x000400FA, 0x00000158, 0x00000159, 0x0000016E, 0x000200F8, 0x00000159, 0x00050041,
++    0x00000007, 0x0000015B, 0x00000133, 0x0000020F, 0x0004003D, 0x00000006, 0x0000015C, 0x0000015B,
++    0x00070050, 0x0000000E, 0x00000161, 0x0000015C, 0x0000015C, 0x0000015C, 0x0000015C, 0x000500C2,
++    0x0000000E, 0x00000162, 0x00000161, 0x00000108, 0x000500C7, 0x0000000E, 0x00000164, 0x00000162,
++    0x00000216, 0x0004003D, 0x0000010E, 0x00000165, 0x00000110, 0x0004007C, 0x00000065, 0x00000167,
++    0x00000154, 0x0004007C, 0x00000065, 0x00000169, 0x00000129, 0x00050050, 0x00000116, 0x0000016A,
++    0x00000167, 0x00000169, 0x00040070, 0x00000119, 0x0000016C, 0x00000164, 0x0005008E, 0x00000119,
++    0x0000016D, 0x0000016C, 0x0000011B, 0x00040063, 0x00000165, 0x0000016A, 0x0000016D, 0x000200F9,
++    0x0000016E, 0x000200F8, 0x0000016E, 0x000200F9, 0x0000016F, 0x000200F8, 0x0000016F, 0x00050080,
++    0x00000006, 0x00000171, 0x0000020F, 0x000000A2, 0x000200F9, 0x0000014D, 0x000200F8, 0x00000172,
++    0x000200F9, 0x00000173, 0x000200F8, 0x00000173, 0x000100FD, 0x00010038,
++};
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -564,6 +564,9 @@
+ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeStorageBuffer = {
+     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kLinkedTypeDescriptorPoolSetCount};
+ 
++const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeStorageImage = {
++    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024};
++
+ // 2x descriptors for texture images because of unsigned and signed bindings.
+ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeTextures[2] = {
+     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * kLinkedTypeDescriptorPoolSetCount},
+@@ -668,6 +671,10 @@
+           static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
+               ->GetVulkanDevice(),
+           &kDescriptorPoolSizeStorageBuffer, 1, kLinkedTypeDescriptorPoolSetCount),
++      transient_descriptor_allocator_storage_image_(
++          static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
++              ->GetVulkanDevice(),
++          &kDescriptorPoolSizeStorageImage, 1, 1024),
+       transient_descriptor_allocator_textures_(
+           static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
+               ->GetVulkanDevice(),
+@@ -915,6 +922,18 @@
+     REXGPU_FAIL(false,
+                 "Failed to create a Vulkan descriptor set layout for 2 storage "
+                 "buffers bound to the compute shader");
++  }
++
++  if (GetVulkanSettings().direct_rgba8_texture_load.Get()) {
++    descriptor_set_layout_binding_transient.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++    descriptor_set_layout_create_info.bindingCount = 1;
++    descriptor_set_layout_create_info.pBindings = &descriptor_set_layout_binding_transient;
++    auto& layout = descriptor_set_layouts_single_transient_[
++        static_cast<size_t>(SingleTransientDescriptorLayout::kStorageImageCompute)];
++    if (dfn.vkCreateDescriptorSetLayout(device, &descriptor_set_layout_create_info, nullptr,
++                                        &layout) != VK_SUCCESS) {
++      layout = VK_NULL_HANDLE;
++    }
+   }
+ 
+   u32 draw_resolution_scale_x, draw_resolution_scale_y;
+@@ -3367,19 +3386,16 @@
+     [[maybe_unused]] const gpu::vulkan::VulkanDevice::Functions& dfn =
+         vulkan_device->GetFunctions();
+     [[maybe_unused]] const VkDevice device = vulkan_device->GetDevice();
+-    bool is_storage_buffer =
+-        transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferCompute ||
++    const bool is_storage_image =
++        transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageImageCompute;
++    const bool is_buffer_pair =
+         transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferPairCompute;
+-    gpu::vulkan::LinkedTypeDescriptorSetAllocator& transient_descriptor_allocator =
+-        is_storage_buffer ? transient_descriptor_allocator_storage_buffer_
+-                          : transient_descriptor_allocator_uniform_buffer_;
+-    VkDescriptorPoolSize descriptor_count;
+-    descriptor_count.type =
+-        is_storage_buffer ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+-    descriptor_count.descriptorCount =
+-        transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferPairCompute
+-            ? 2
+-            : 1;
++    auto& transient_descriptor_allocator = is_storage_image
++        ? transient_descriptor_allocator_storage_image_
++        : transient_descriptor_allocator_storage_buffer_;
++    VkDescriptorPoolSize descriptor_count = {
++        is_storage_image ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++        is_buffer_pair ? 2u : 1u};
+     descriptor_set = transient_descriptor_allocator.Allocate(
+         GetSingleTransientDescriptorLayout(transient_descriptor_layout), &descriptor_count, 1);
+     if (descriptor_set == VK_NULL_HANDLE) {
+@@ -5470,6 +5486,7 @@
+   }
+   single_transient_descriptors_used_.clear();
+   transient_descriptor_allocator_storage_buffer_.Reset();
++  transient_descriptor_allocator_storage_image_.Reset();
+   transient_descriptor_allocator_uniform_buffer_.Reset();
+ }
+ 
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -56,6 +56,7 @@
+   enum class SingleTransientDescriptorLayout : u8 {
+     kStorageBufferCompute,
+     kStorageBufferPairCompute,
++    kStorageImageCompute,
+     kCount,
+   };
+ 
+@@ -596,9 +597,11 @@
+   static constexpr u32 kLinkedTypeDescriptorPoolSetCount = 32768;
+   static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBuffer;
+   static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBuffer;
++  static const VkDescriptorPoolSize kDescriptorPoolSizeStorageImage;
+   static const VkDescriptorPoolSize kDescriptorPoolSizeTextures[2];
+   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_uniform_buffer_;
+   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_storage_buffer_;
++  gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_storage_image_;
+   std::deque<UsedSingleTransientDescriptor> single_transient_descriptors_used_;
+   std::array<std::vector<VkDescriptorSet>,
+              static_cast<size_t>(SingleTransientDescriptorLayout::kCount)>
+diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/texture_cache.cpp
+--- a/src/gpu/xenos/vulkan/texture_cache.cpp
++++ b/src/gpu/xenos/vulkan/texture_cache.cpp
+@@ -43,6 +43,8 @@
+ #include "../shaders/vulkan_spirv/texture_load_16bpb_scaled_cs.h"
+ #include "../shaders/vulkan_spirv/texture_load_32bpb_cs.h"
+ #include "../shaders/vulkan_spirv/texture_load_32bpb_scaled_cs.h"
++#include "../shaders/vulkan_spirv/texture_load_direct_rgba8_cs.h"
++#include "../shaders/vulkan_spirv/texture_load_direct_rgba8_scaled_cs.h"
+ #include "../shaders/vulkan_spirv/texture_load_64bpb_cs.h"
+ #include "../shaders/vulkan_spirv/texture_load_64bpb_scaled_cs.h"
+ #include "../shaders/vulkan_spirv/texture_load_8bpb_cs.h"
+@@ -442,6 +444,17 @@
+     dfn.vkDestroyPipelineLayout(device, load_pipeline_layout_, nullptr);
+   }
+ 
++  if (direct_rgba8_load_pipeline_layout_) {
++    for (VkPipeline pipeline : direct_rgba8_load_pipelines_) {
++      if (pipeline) dfn.vkDestroyPipeline(device, pipeline, nullptr);
++    }
++    dfn.vkDestroyPipelineLayout(device, direct_rgba8_load_pipeline_layout_, nullptr);
++  }
++  if (command_processor_.GetVulkanSettings().direct_rgba8_texture_load.Get()) {
++    REXGPU_INFO("Vulkan direct RGBA8 texture loads: {} dispatches, {} pixels",
++                direct_rgba8_load_count_, direct_rgba8_load_pixels_);
++  }
++
+   // Destroy all textures before VMA, which allocated their memory.
+   DestroyAllTextures(true);
+ 
+@@ -1149,6 +1162,28 @@
+ 
+   VkImage image;
+   VmaAllocation allocation;
++  if (CanLoadDirectRGBA8(key) && direct_rgba8_load_pipelines_[key.scaled_resolve] &&
++      formats[0] == VK_FORMAT_R8G8B8A8_UNORM &&
++      (formats[1] == VK_FORMAT_UNDEFINED || direct_rgba8_snorm_storage_)) {
++    image_create_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
++    if (vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
++                       &allocation, nullptr) == VK_SUCCESS) {
++      VkImageViewCreateInfo view_info = {};
++      view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
++      view_info.image = image;
++      view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
++      view_info.format = VK_FORMAT_R8G8B8A8_UNORM;
++      view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++      VkImageView storage_view;
++      const auto& dfn = vulkan_device->GetFunctions();
++      if (dfn.vkCreateImageView(vulkan_device->GetDevice(), &view_info, nullptr,
++                                &storage_view) == VK_SUCCESS) {
++        return std::make_unique<VulkanTexture>(*this, key, image, allocation, true, storage_view);
++      }
++      vmaDestroyImage(vma_allocator_, image, allocation);
++    }
++    image_create_info.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
++  }
+   if (vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
+                      &allocation, nullptr)) {
+     if (key.scaled_resolve) command_processor_.ReportResolutionAllocationFailure();
+@@ -1253,10 +1288,116 @@
+   return true;
+ }
+ 
++bool VulkanTextureCache::CanLoadDirectRGBA8(TextureKey key) {
++  return key.format == xenos::TextureFormat::k_8_8_8_8 &&
++         key.dimension == xenos::DataDimension::k2DOrStacked && key.tiled && !key.packed_mips &&
++         !key.mip_max_level && !key.depth_or_array_size_minus_1 && !key.signed_separate &&
++         !key.num_format && key.base_page && key.GetWidth() >= 256 && key.GetHeight() >= 128;
++}
++
++bool VulkanTextureCache::LoadDirectRGBA8(VulkanTexture& texture) {
++  const TextureKey key = texture.GetKey();
++  const VkPipeline pipeline = direct_rgba8_load_pipelines_[key.scaled_resolve];
++  const VkImageView storage_view = texture.GetStorageView();
++  if (!pipeline || !storage_view || texture.IsForceLoad3DTiling()) return false;
++
++  const u32 guest_pitch = texture.GetGuestLayout().base.row_pitch_bytes / 4;
++  if (!guest_pitch || (guest_pitch & 31)) return false;
++  const u32 guest_address = key.base_page << 12;
++  constexpr u32 kSourceElementLog2 = 4;
++  const auto* vulkan_device = command_processor_.GetVulkanDevice();
++  const auto& limits = vulkan_device->GetProperties();
++  VulkanSharedMemory& shared_memory = static_cast<VulkanSharedMemory&>(GetSharedMemory());
++  VkDescriptorBufferInfo source_info = {};
++  if (key.scaled_resolve) {
++    u64 source_start, source_range;
++    if (!GetScaledResolveRange(guest_address, texture.GetGuestBaseSize(), kSourceElementLog2,
++                               source_start, source_range) ||
++        !GetScaledResolveBinding(source_start, source_range, source_info)) {
++      return false;
++    }
++  } else {
++    const u64 source_range =
++        rex::RoundUpPow2(u64(texture.GetGuestBaseSize()), u64(1) << kSourceElementLog2);
++    if (source_range > u64(SharedMemory::kBufferSize) - guest_address) return false;
++    source_info = {shared_memory.GetBuffer(), guest_address, source_range};
++  }
++  if (!source_info.range || source_info.range > limits.maxStorageBufferRange ||
++      source_info.offset % limits.minStorageBufferOffsetAlignment) {
++    return false;
++  }
++
++  using TransientLayout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
++  VkDescriptorSet sets[kLoadDescriptorSetCount];
++  sets[kLoadDescriptorSetIndexSource] = command_processor_.AllocateSingleTransientDescriptor(
++      TransientLayout::kStorageBufferCompute);
++  sets[kLoadDescriptorSetIndexDestination] = command_processor_.AllocateSingleTransientDescriptor(
++      TransientLayout::kStorageImageCompute);
++  if (!sets[kLoadDescriptorSetIndexSource] || !sets[kLoadDescriptorSetIndexDestination]) {
++    return false;
++  }
++  VkDescriptorImageInfo image_info = {VK_NULL_HANDLE, storage_view, VK_IMAGE_LAYOUT_GENERAL};
++  VkWriteDescriptorSet writes[2] = {};
++  writes[0].sType = writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++  writes[0].dstSet = sets[kLoadDescriptorSetIndexSource];
++  writes[0].descriptorCount = writes[1].descriptorCount = 1;
++  writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++  writes[0].pBufferInfo = &source_info;
++  writes[1].dstSet = sets[kLoadDescriptorSetIndexDestination];
++  writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++  writes[1].pImageInfo = &image_info;
++  vulkan_device->GetFunctions().vkUpdateDescriptorSets(
++      vulkan_device->GetDevice(), 2, writes, 0, nullptr);
++
++  if (key.scaled_resolve) {
++    UseScaledResolveBufferForRead();
++  } else {
++    shared_memory.Use(VulkanSharedMemory::Usage::kRead);
++  }
++  texture.MarkAsUsed();
++  const auto old_usage = texture.SetUsage(VulkanTexture::Usage::kComputeDestination);
++  VkPipelineStageFlags old_stage, new_stage;
++  VkAccessFlags old_access, new_access;
++  VkImageLayout old_layout, new_layout;
++  GetTextureUsageMasks(old_usage, old_stage, old_access, old_layout);
++  GetTextureUsageMasks(VulkanTexture::Usage::kComputeDestination, new_stage, new_access,
++                       new_layout);
++  command_processor_.PushImageMemoryBarrier(
++      texture.GetImage(), gpu::vulkan::objects::BuildSubresourceRange(), old_stage, new_stage,
++      old_access, new_access, old_layout, new_layout, VK_QUEUE_FAMILY_IGNORED,
++      VK_QUEUE_FAMILY_IGNORED, false);
++
++  const u32 scale_x = key.scaled_resolve ? GetDrawResolutionScaleX() : 1;
++  const u32 scale_y = key.scaled_resolve ? GetDrawResolutionScaleY() : 1;
++  LoadConstants constants = {};
++  constants.is_tiled_3d_endian_scale = 1 | (u32(key.endianness) << 2) |
++                                      (scale_x << 4) | (scale_y << 7);
++  constants.guest_pitch_aligned = guest_pitch;
++  constants.size_blocks[0] = key.GetWidth() * scale_x;
++  constants.size_blocks[1] = key.GetHeight() * scale_y;
++  command_processor_.BindExternalComputePipeline(pipeline);
++  auto& commands = command_processor_.GetDeferredCommandBuffer();
++  commands.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE,
++                                   direct_rgba8_load_pipeline_layout_, 0,
++                                   kLoadDescriptorSetCount, sets, 0, nullptr);
++  commands.CmdVkPushConstants(direct_rgba8_load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
++                              0, sizeof(constants), &constants);
++  command_processor_.SubmitBarriers(true);
++  commands.CmdVkDispatch((constants.size_blocks[0] + 31) / 32,
++                         (constants.size_blocks[1] + 15) / 16, 1);
++  ++direct_rgba8_load_count_;
++  direct_rgba8_load_pixels_ += u64(constants.size_blocks[0]) * constants.size_blocks[1];
++  return true;
++}
++
+ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
+                                                                bool load_mips) {
+   VulkanTexture& vulkan_texture = static_cast<VulkanTexture&>(texture);
+   TextureKey texture_key = vulkan_texture.GetKey();
++  if (load_base && !load_mips && CanLoadDirectRGBA8(texture_key) &&
++      LoadDirectRGBA8(vulkan_texture)) {
++    return true;
++  }
+ 
+   if ((load_base || load_mips) &&
+       GetHostFormatPair(texture_key).format_unsigned.format == VK_FORMAT_BC3_UNORM_BLOCK) {
+@@ -1915,8 +2056,12 @@
+ 
+ VulkanTextureCache::VulkanTexture::VulkanTexture(VulkanTextureCache& texture_cache,
+                                                  const TextureKey& key, VkImage image,
+-                                                 VmaAllocation allocation, bool track_usage)
+-    : Texture(texture_cache, key, track_usage), image_(image), allocation_(allocation) {
++                                                 VmaAllocation allocation, bool track_usage,
++                                                 VkImageView storage_view)
++    : Texture(texture_cache, key, track_usage),
++      image_(image),
++      allocation_(allocation),
++      storage_view_(storage_view) {
+   VmaAllocationInfo allocation_info;
+   vmaGetAllocationInfo(texture_cache.vma_allocator_, allocation_, &allocation_info);
+   SetHostMemoryUsage(static_cast<u64>(allocation_info.size));
+@@ -1938,6 +2083,7 @@
+   if (image_view_3d_as_2d_signed_ != VK_NULL_HANDLE) {
+     dfn.vkDestroyImageView(device, image_view_3d_as_2d_signed_, nullptr);
+   }
++  if (storage_view_) dfn.vkDestroyImageView(device, storage_view_, nullptr);
+   vmaDestroyImage(vulkan_texture_cache.vma_allocator_, image_, allocation_);
+ }
+ 
+@@ -2993,6 +3139,41 @@
+   if (dfn.vkCreatePipelineLayout(device, &load_pipeline_layout_create_info, nullptr,
+                                  &load_pipeline_layout_)) {
+     REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the texture load pipeline layout");
++  }
++
++  if (command_processor_.GetVulkanSettings().direct_rgba8_texture_load.Get()) {
++    using TransientLayout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
++    const VkDescriptorSetLayout storage_image_layout =
++        command_processor_.GetSingleTransientDescriptorLayout(TransientLayout::kStorageImageCompute);
++    VkFormatProperties unorm_properties = {}, snorm_properties = {};
++    ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R8G8B8A8_UNORM,
++                                             &unorm_properties);
++    ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R8G8B8A8_SNORM,
++                                             &snorm_properties);
++    direct_rgba8_snorm_storage_ =
++        (snorm_properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
++    load_descriptor_set_layouts[kLoadDescriptorSetIndexDestination] = storage_image_layout;
++    if (storage_image_layout &&
++        (unorm_properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&
++        dfn.vkCreatePipelineLayout(device, &load_pipeline_layout_create_info, nullptr,
++                                   &direct_rgba8_load_pipeline_layout_) == VK_SUCCESS) {
++      using diagnostics::compile_trace::HelperKey;
++      using diagnostics::compile_trace::HelperKind;
++      direct_rgba8_load_pipelines_[0] = gpu::vulkan::objects::CreateComputePipeline(
++          vulkan_device, direct_rgba8_load_pipeline_layout_, shaders::kTextureLoadDirectRGBA8CS,
++          sizeof(shaders::kTextureLoadDirectRGBA8CS), nullptr, "main",
++          HelperKey(HelperKind::kTextureLoad, 0x200));
++      if (IsDrawResolutionScaled()) {
++        direct_rgba8_load_pipelines_[1] = gpu::vulkan::objects::CreateComputePipeline(
++            vulkan_device, direct_rgba8_load_pipeline_layout_,
++            shaders::kTextureLoadDirectRGBA8ScaledCS,
++            sizeof(shaders::kTextureLoadDirectRGBA8ScaledCS), nullptr, "main",
++            HelperKey(HelperKind::kTextureLoad, 0x201));
++      }
++    }
++    REXGPU_INFO("Vulkan direct RGBA8 texture loads: unscaled {}, scaled {}, mutable SNORM {}",
++                bool(direct_rgba8_load_pipelines_[0]), bool(direct_rgba8_load_pipelines_[1]),
++                direct_rgba8_snorm_storage_);
+   }
+ 
+   // Compile once at device initialization, never on a texture load during gameplay.
+@@ -3448,6 +3629,11 @@
+       access_mask = VK_ACCESS_TRANSFER_WRITE_BIT;
+       layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+       break;
++    case VulkanTexture::Usage::kComputeDestination:
++      stage_mask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
++      access_mask = VK_ACCESS_SHADER_WRITE_BIT;
++      layout = VK_IMAGE_LAYOUT_GENERAL;
++      break;
+     case VulkanTexture::Usage::kGuestShaderSampled:
+       stage_mask = guest_shader_pipeline_stages_;
+       access_mask = VK_ACCESS_SHADER_READ_BIT;
+diff --git a/src/gpu/xenos/vulkan/texture_cache.h b/src/gpu/xenos/vulkan/texture_cache.h
+--- a/src/gpu/xenos/vulkan/texture_cache.h
++++ b/src/gpu/xenos/vulkan/texture_cache.h
+@@ -195,6 +195,7 @@
+     enum class Usage : u8 {
+       kUndefined,
+       kTransferDestination,
++      kComputeDestination,
+       kGuestShaderSampled,
+       kSwapSampled,
+     };
+@@ -208,10 +209,12 @@
+      * @param track_usage Whether usage transitions are tracked.
+      */
+     explicit VulkanTexture(VulkanTextureCache& texture_cache, const TextureKey& key, VkImage image,
+-                           VmaAllocation allocation, bool track_usage = true);
++                           VmaAllocation allocation, bool track_usage = true,
++                           VkImageView storage_view = VK_NULL_HANDLE);
+     ~VulkanTexture();
+ 
+     VkImage GetImage() const { return image_; }
++    VkImageView GetStorageView() const { return storage_view_; }
+ 
+     /**
+      * Sets the usage without a transition, the caller inserts the barrier.
+@@ -271,6 +274,7 @@
+ 
+     VkImage image_;
+     VmaAllocation allocation_;
++    VkImageView storage_view_;
+ 
+     Usage usage_ = Usage::kUndefined;
+ 
+@@ -365,6 +369,13 @@
+   bool ConvertTextureRange(u32 guest_address, u32 size, TextureKey key,
+                            VkDescriptorBufferInfo& source);
+ 
++  static bool CanLoadDirectRGBA8(TextureKey key);
++  bool LoadDirectRGBA8(VulkanTexture& texture);
++  VkPipelineLayout direct_rgba8_load_pipeline_layout_ = VK_NULL_HANDLE;
++  std::array<VkPipeline, 2> direct_rgba8_load_pipelines_ = {};
++  bool direct_rgba8_snorm_storage_ = false;
++  u64 direct_rgba8_load_count_ = 0;
++  u64 direct_rgba8_load_pixels_ = 0;
+   VkPipelineLayout load_pipeline_layout_ = VK_NULL_HANDLE;
+   std::array<VkPipeline, kLoadShaderCount> load_pipelines_{};
+   std::array<VkPipeline, kLoadShaderCount> load_pipelines_scaled_{};

@@ -1,5 +1,7 @@
 # Apple performance implementation plan
 
+Shared renderer and CPU optimization work is tracked in the [core game performance plan](../in-progress/2026-11-29-cross-platform-performance-plan.md). This document retains the Apple investigation and platform-specific qualification.
+
 The [interface memory delivery](../finished/2026-11-26-interface-render-memory.md)
 implements compact non-sparse MoltenVK scaled-resolve backing, authored portrait
 Interface targets and late allocation rejection. Those allocation paths supersede

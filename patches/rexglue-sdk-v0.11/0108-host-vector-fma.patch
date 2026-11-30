@@ -1,0 +1,133 @@
+diff --git a/include/rex/ppc/fpu.h b/include/rex/ppc/fpu.h
+--- a/include/rex/ppc/fpu.h
++++ b/include/rex/ppc/fpu.h
+@@ -21,6 +21,16 @@
+ #endif
+ 
+ #include <rex/types.h>
++
++#if defined(__clang__) && defined(__x86_64__) && defined(SIMDE_X86_SSE_NATIVE) && !defined(__FMA__)
++#include <immintrin.h>
++#if defined(_MSC_VER)
++#include <intrin.h>
++#else
++#include <cpuid.h>
++#endif
++#define REX_PPC_RUNTIME_X64_FMA 1
++#endif
+ 
+ namespace rex::ppc {
+ 
+@@ -1291,7 +1301,32 @@
+   return simde_mm_castsi128_ps(result);
+ }
+ 
+-#if defined(__FMA__)
++#if defined(REX_PPC_RUNTIME_X64_FMA)
++[[gnu::target("xsave")]] inline bool HasXmmAndYmmState() {
++  return (_xgetbv(0) & 0x6) == 0x6;
++}
++
++inline const bool kHostFmaSupported = [] {
++#if defined(_MSC_VER)
++  int registers[4];
++  __cpuid(registers, 1);
++  const auto ecx = static_cast<unsigned>(registers[2]);
++#else
++  unsigned eax, ebx, ecx, edx;
++  if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
++    return false;
++  }
++#endif
++  constexpr unsigned kFma = 1u << 12;
++  constexpr unsigned kOsXsave = 1u << 27;
++  constexpr unsigned kAvx = 1u << 28;
++  constexpr unsigned kRequired = kFma | kOsXsave | kAvx;
++  // Only execute XGETBV once the OS declares it can save extended state.
++  return (ecx & kRequired) == kRequired && HasXmmAndYmmState();
++}();
++#endif
++
++#if defined(__FMA__) || defined(SIMDE_ARM_NEON_A64V8_NATIVE) || defined(REX_PPC_RUNTIME_X64_FMA)
+ /**
+  * Computes the fused multiply add of 4 lanes, or its negated subtract form, with the host fused
+  * instruction. A NaN result lane and a result of exactly the smallest normal take MultiplyAddFull,
+@@ -1300,12 +1335,29 @@
+  * @tparam Negate True for -(a * b - c).
+  */
+ template <bool Negate>
++#if defined(REX_PPC_RUNTIME_X64_FMA)
++[[gnu::target("avx,fma")]]
++#endif
+ inline simde__m128 MultiplyAddFused(simde__m128 a, simde__m128 b, simde__m128 c) {
+   const auto flushed_a = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(a)));
+   const auto flushed_b = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(b)));
+   const auto flushed_c = simde_mm_castsi128_ps(FlushDenormals(simde_mm_castps_si128(c)));
++#if defined(SIMDE_ARM_NEON_A64V8_NATIVE)
++  // SIMDe's fmsub fallback can round twice on Arm. Negate the addend,
++  // then use one native fused operation, rounding before the final sign flip.
++  simde__m128_private raw_private;
++  const auto addend = simde__m128_to_private(flushed_c).neon_f32;
++  raw_private.neon_f32 = vfmaq_f32(Negate ? vnegq_f32(addend) : addend,
++                                  simde__m128_to_private(flushed_a).neon_f32,
++                                  simde__m128_to_private(flushed_b).neon_f32);
++  const auto raw = simde__m128_from_private(raw_private);
++#elif defined(REX_PPC_RUNTIME_X64_FMA)
++  const auto raw = Negate ? _mm_fmsub_ps(flushed_a, flushed_b, flushed_c)
++                          : _mm_fmadd_ps(flushed_a, flushed_b, flushed_c);
++#else
+   const auto raw = Negate ? simde_mm_fmsub_ps(flushed_a, flushed_b, flushed_c)
+                           : simde_mm_fmadd_ps(flushed_a, flushed_b, flushed_c);
++#endif
+   const auto bits = simde_mm_castps_si128(raw);
+   const auto magnitude = simde_mm_andnot_si128(Set(kSign32), bits);
+   const auto unordered = simde_mm_castps_si128(simde_mm_cmpunord_ps(raw, raw));
+@@ -1330,17 +1382,26 @@
+  */
+ template <bool Negate>
+ inline simde__m128 MultiplyAdd(simde__m128 a, simde__m128 b, simde__m128 c, bool flush) {
+-#if defined(__FMA__)
++#if defined(__FMA__) || defined(SIMDE_ARM_NEON_A64V8_NATIVE)
+   if (flush) [[likely]] {
+     return MultiplyAddFused<Negate>(a, b, c);
+   }
+-  return MultiplyAddFull<Negate>(a, b, c, flush);
++  return MultiplyAddFull<Negate>(a, b, c, false);
+ #else
++#if defined(REX_PPC_RUNTIME_X64_FMA)
++  if (flush && kHostFmaSupported) [[likely]] {
++    return MultiplyAddFused<Negate>(a, b, c);
++  }
++#endif
+   return MultiplyAddWide<Negate>(a, b, c, flush);
+ #endif
+ }
+ 
+ }  // namespace detail
++
++#if defined(REX_PPC_RUNTIME_X64_FMA)
++#undef REX_PPC_RUNTIME_X64_FMA
++#endif
+ 
+ /**
+  * Computes vmaddfp, vmaddfp128 and vmaddcfp128 with a single rounding.
+diff --git a/tests/unit/ppc/multiply_add_test.cpp b/tests/unit/ppc/multiply_add_test.cpp
+--- a/tests/unit/ppc/multiply_add_test.cpp
++++ b/tests/unit/ppc/multiply_add_test.cpp
+@@ -266,6 +266,16 @@
+   }
+ }
+ 
++REX_TEST_CASE("Negated multiply subtract rounds after cancellation", "[ppc][multiply_add]") {
++  // (1 + 2^-23)^2 - (1 + 2^-22) is 2^-46. Rounding the product first gives zero.
++  const auto a = simde_mm_castsi128_ps(simde_mm_set1_epi32(0x3F800001));
++  const auto c = simde_mm_castsi128_ps(simde_mm_set1_epi32(0x3F800002));
++  const auto expected = simde_mm_set1_epi32(static_cast<i32>(0xA8800000u));
++  const auto actual =
++      simde_mm_castps_si128(rex::ppc::simd::NegativeMultiplySubtract(a, a, c));
++  CHECK(simde_mm_movemask_epi8(simde_mm_cmpeq_epi32(actual, expected)) == 0xFFFF);
++}
++
+ REX_TEST_CASE("MultiplyAdd keeps each lane apart in a mixed vector", "[ppc][multiply_add]") {
+   CheckLanes<rex::ppc::simd::MultiplyAdd>(kMultiplyAddCases, 97);
+ }

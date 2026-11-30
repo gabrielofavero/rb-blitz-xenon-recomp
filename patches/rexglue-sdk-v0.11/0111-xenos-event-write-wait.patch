@@ -1,0 +1,250 @@
+diff --git a/include/rex/gpu/xenos_event_write_wait.h b/include/rex/gpu/xenos_event_write_wait.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/gpu/xenos_event_write_wait.h
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <chrono>
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::gpu {
++
++enum class XenosEventWriteWaitResult { kUnsupported, kAlreadyChanged, kSignaled, kTimeout };
++
++// Enable this optional observer during application configuration, before any
++// guest or command processor threads can publish or wait for an event write.
++REX_API void EnableXenosEventWriteWaits();
++
++// Wait for an exact guest word to change. A timed-out waiter must run the
++// original guest poll again so guest CPU writes and watchdogs still progress.
++REX_API XenosEventWriteWaitResult WaitForXenosEventWrite(
++    u32 physical_address, const be_u32& observed_word, u32 previous,
++    std::chrono::milliseconds timeout = std::chrono::milliseconds(1));
++
++// Publish after the event packet's release store succeeds. The address excludes
++// the packet's endian bits. The receipt counts only matching registered waits.
++REX_API bool NotifyXenosEventWrite(u32 physical_address);
++
++}  // namespace rex::gpu
+diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -11,6 +11,7 @@
+           byte_swap.cpp
+           cli_arg_list.cpp
+           compile_trace.cpp
++          xenos_event_write_wait.cpp
+           clock.cpp
+           crash.cpp
+           exception_handler.cpp
+diff --git a/src/base/xenos_event_write_wait.cpp b/src/base/xenos_event_write_wait.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/base/xenos_event_write_wait.cpp
+@@ -0,0 +1,101 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#include <rex/gpu/xenos_event_write_wait.h>
++
++#include <atomic>
++#include <mutex>
++
++#include <rex/platform/sync.h>
++#include <rex/utility.h>
++
++namespace rex::gpu {
++namespace {
++
++struct Waiter {
++  u32 physical_address;
++  platform::Event* event;
++  Waiter* next;
++};
++
++std::atomic<bool> enabled{false};
++std::mutex waiters_mutex;
++Waiter* waiters = nullptr;
++
++}  // namespace
++
++void EnableXenosEventWriteWaits() {
++  enabled.store(true, std::memory_order_release);
++}
++
++XenosEventWriteWaitResult WaitForXenosEventWrite(
++    u32 physical_address, const be_u32& observed_word, u32 previous,
++    std::chrono::milliseconds timeout) {
++  using Result = XenosEventWriteWaitResult;
++  if (!enabled.load(std::memory_order_acquire) || physical_address > 0x1FFFFFFCu ||
++      (physical_address & 3u) || timeout <= std::chrono::milliseconds::zero()) {
++    return Result::kUnsupported;
++  }
++
++  thread_local auto event = platform::Event::CreateAutoResetEvent(false);
++  if (!event) {
++    return Result::kUnsupported;
++  }
++
++  Waiter waiter{physical_address, event.get(), nullptr};
++  bool linked = false;
++  const ScopeGuard unlink([&] {
++    if (!linked) return;
++    std::lock_guard lock(waiters_mutex);
++    auto** entry = &waiters;
++    while (*entry != &waiter) {
++      entry = &(*entry)->next;
++    }
++    *entry = waiter.next;
++  });
++  {
++    std::lock_guard lock(waiters_mutex);
++    if (observed_word.Load(std::memory_order_acquire) != previous) {
++      return Result::kAlreadyChanged;
++    }
++    event->Reset();
++    waiter.next = waiters;
++    waiters = &waiter;
++    linked = true;
++  }
++
++  using Clock = std::chrono::steady_clock;
++  const auto deadline = Clock::now() + timeout;
++  auto remaining = timeout;
++  do {
++    const auto result = platform::Wait(event.get(), false, remaining);
++    if (result == platform::WaitResult::kTimeout) {
++      return Result::kTimeout;
++    }
++    if (result != platform::WaitResult::kSuccess) {
++      return Result::kUnsupported;
++    }
++    if (observed_word.Load(std::memory_order_acquire) != previous) {
++      return Result::kSignaled;
++    }
++    // A same-value write or a different title with this physical address may
++    // signal the event. Only the actual observed guest word completes a wait.
++    remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
++  } while (remaining > std::chrono::milliseconds::zero());
++  return Result::kTimeout;
++}
++
++bool NotifyXenosEventWrite(u32 physical_address) {
++  if (!enabled.load(std::memory_order_acquire)) {
++    return false;
++  }
++  std::lock_guard lock(waiters_mutex);
++  bool matched = false;
++  for (auto* waiter = waiters; waiter; waiter = waiter->next) {
++    if (waiter->physical_address == physical_address) {
++      waiter->event->Set();
++      matched = true;
++    }
++  }
++  return matched;
++}
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <rex/diagnostics/compile_trace.h>
++#include <rex/gpu/xenos_event_write_wait.h>
+ #include <bit>
+ #include <algorithm>
+ #include <array>
+@@ -64,16 +65,18 @@
+ 
+ log::OncePerKey<1> store_failed_once;
+ 
+-void StoreReleaseHost(IPhysicalMemory& memory, u32 address, u32 value) {
++bool StoreReleaseHost(IPhysicalMemory& memory, u32 address, u32 value) {
+   const u32 physical = address & kPhysicalAddressMask;
+   if (auto stored = memory.StoreRelease32(physical, value); !stored) {
+     REXGPU_WARN_ONCE(store_failed_once, 0, "GPU: Store to physical {:08X} failed, {}", physical,
+                      stored.error().message);
+-  }
+-}
+-
+-void StoreRelease(IPhysicalMemory& memory, u32 address, u32 value) {
+-  StoreReleaseHost(memory, address, rex::byte_swap(value));
++    return false;
++  }
++  return true;
++}
++
++bool StoreRelease(IPhysicalMemory& memory, u32 address, u32 value) {
++  return StoreReleaseHost(memory, address, rex::byte_swap(value));
+ }
+ 
+ u32 LoadAcquire(IPhysicalMemory& memory, u32 address) {
+@@ -1392,7 +1395,9 @@
+   auto endianness = static_cast<xenos::Endian>(address & 0x3);
+   address &= ~0x3;
+   data_value = GPUSwap(data_value, endianness);
+-  StoreRelease(physical_memory_, address, data_value);
++  if (StoreRelease(physical_memory_, address, data_value)) {
++    NotifyXenosEventWrite(address & kPhysicalAddressMask);
++  }
+   return true;
+ }
+ 
+diff --git a/tests/unit/gpu/xenos_base_test.cpp b/tests/unit/gpu/xenos_base_test.cpp
+--- a/tests/unit/gpu/xenos_base_test.cpp
++++ b/tests/unit/gpu/xenos_base_test.cpp
+@@ -19,6 +19,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include <rex/gpu/xenos_event_write_wait.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/xenos/register.h>
+ #include <rex/xenos/format.h>
+@@ -342,3 +343,42 @@
+   CHECK_FALSE(ShaderConstantRangeUnchanged(registers.data(), packet.data(), 1));
+   CHECK(ShaderConstantRangeUnchanged(nullptr, nullptr, 0));
+ }
++
++REX_TEST_CASE("Xenos event waits recheck the exact published word", "[gpu][xenos]") {
++  using rex::gpu::EnableXenosEventWriteWaits;
++  using rex::gpu::NotifyXenosEventWrite;
++  using rex::gpu::WaitForXenosEventWrite;
++  using Result = rex::gpu::XenosEventWriteWaitResult;
++  using namespace std::chrono_literals;
++  constexpr rex::u32 cursor = 0x12340;
++  rex::be_u32 observed(0x12345678u);
++
++  EnableXenosEventWriteWaits();
++  CHECK(WaitForXenosEventWrite(cursor + 1, observed, 0) == Result::kUnsupported);
++  CHECK(WaitForXenosEventWrite(cursor, observed, 0) == Result::kAlreadyChanged);
++  CHECK(WaitForXenosEventWrite(cursor, observed, 0x12345678u) == Result::kTimeout);
++  CHECK_FALSE(NotifyXenosEventWrite(cursor));
++
++  std::atomic<bool> observed_registration{false};
++  std::atomic<bool> matched_wrong_address{false};
++  std::jthread publisher([&] {
++    const auto deadline = std::chrono::steady_clock::now() + 100ms;
++    while (std::chrono::steady_clock::now() < deadline) {
++      if (NotifyXenosEventWrite(cursor + 60)) {
++        matched_wrong_address.store(true);
++      }
++      if (NotifyXenosEventWrite(cursor)) {
++        observed_registration.store(true);
++        observed.Store(0xCAFEBABEu, std::memory_order_release);
++        NotifyXenosEventWrite(cursor);
++        return;
++      }
++      std::this_thread::yield();
++    }
++  });
++  CHECK(WaitForXenosEventWrite(cursor, observed, 0x12345678u, 150ms) == Result::kSignaled);
++  publisher.join();
++  CHECK(observed_registration.load());
++  CHECK_FALSE(matched_wrong_address.load());
++  CHECK_FALSE(NotifyXenosEventWrite(cursor));
++}

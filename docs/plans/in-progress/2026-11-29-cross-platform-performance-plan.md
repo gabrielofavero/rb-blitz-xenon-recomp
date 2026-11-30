@@ -1,0 +1,565 @@
+# Core game performance implementation plan
+
+Status on 2026-11-30. Implementation in progress. The first shared CPU
+and GPU candidates are built, with matched Windows gameplay qualification
+and further GPU work underway. Source baseline is title revision `950444a5` and
+[the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
+
+## 1. Goal and priorities
+
+Make Blitz render the same frames with substantially less CPU work, GPU work,
+memory traffic and peak render memory. Apply shared improvements to retail
+and Ultimate, bundled and imported content, and both Direct3D 12 and Vulkan.
+Use the savings to improve frame pacing and make native resolutions and
+higher refresh rates affordable on capable hardware.
+
+- **GPU.** Remove the EDRAM dump/resolve/reload chain, shrink and reuse
+  attachments, eliminate repeated loads/stores and full-screen copies, and
+  keep static geometry and resolved images resident.
+- **CPU.** Cut guest scene traversal and draw production, repeated packet
+  decoding and draw setup, and CPU-side staging and conversions. Optimize
+  executed PPC hot paths and audio or streaming work that competes for frame
+  time.
+- **Architecture.** Compare incremental SDK improvements against a
+  title-native renderer for one expensive scene early. A successful native
+  path can eliminate entire layers of translation for additional routes.
+
+The plan starts from checked-in code and generates its own baselines and
+replay fixtures. See §4 for the comparison protocol. The title's output,
+quality, content and cadence form the control. Lower-cost quality modes are
+an additional option after equivalent-output savings are measured.
+
+Blitz guest PPC is compiled ahead of time and still drives the Xenos command
+ring. The host command processor consumes PM4 packets and maps vertex fetch,
+shader microcode, EDRAM ownership, resolves and guest memory onto a native
+API. The presenter consumes the translated output separately. That pipeline
+gives this game opportunities to eliminate intermediate work without changing
+the scene or requiring faster hardware. [ReXGlue graphics architecture](https://docs.rexglue.com/devices/graphics/)
+
+### Decisions
+
+| ID | Decision |
+| --- | --- |
+| D1 | Track guest draw/update, command recording, GPU execution, distinct frames displayed, and audio independently. Report output, full internal, visible internal, guest dimensions, scale, and effective sample count. |
+| D2 | Establish an equivalent-output control before measuring optional quality trade-offs. Report internal scene pixels and output pixels separately. |
+| D3 | Keep audio as the song clock and preserve timing, input, scoring, visibility, and saves across all throughput work. A rate above 60 Hz is a separate delivery gate. |
+| D4 | Use real device budgets and measured peaks. Admit a profile only when the old frame, new frame, tentative resources, and resources retained by the GPU fit together. Report process commit/residency, GPU allocation/residency, and reserved VA separately. |
+| D5 | Start on D3D12 RTV and Vulkan FBO. Keep ROV/FSI as independently measured paths where supported. Share address, lifetime, and eligibility rules while giving each backend its own resource, barrier, and presentation implementation. |
+| D6 | Keep the current path as a parity oracle and rollback for each large candidate. Default only work that passes repeated paired measurements and the corresponding native coverage. Fold changes into the active patch owner where practical. |
+
+## 2. Source findings and optimization hypotheses
+
+| Checked-in path | Work visible in the implementation | Candidate |
+| --- | --- | --- |
+| `d3d12/render_target_cache.cpp:4784` and `vulkan/render_target_cache.cpp:5511` under `rexglue-sdk/src/gpu/xenos/` | Both direct-resolve helpers call `DumpRenderTargets` and the callers still dispatch the resolve copy. A resolved range can then be loaded as a host texture. | R3 fuses the dump and copy, then tests skipping guest-layout materialization for GPU-only consumers. |
+| `pipeline/render_target/cache.cpp:649` and backend render-target caches | Physical attachments use a height derived from the guest EDRAM tile span. Vulkan render passes regularly load and store attachments. Width, scale and physical sample count multiply cost. | R4 tracks actual accessed tiles and lifetime, then sizes, reuses and merges passes accordingly. |
+| `d3d12/texture_cache.cpp:1091`, `vulkan/texture_cache.cpp:2299` | D3D12 has reserved scaled buffers and physical tile heaps. Existing range-backed Vulkan storage can migrate overlapping ranges and retain old allocations until completion. | R2 measures touched versus committed or retained bytes, then limits backing and copies to the live working set. |
+| `shared_memory.cpp:327` and both backend shared-memory upload paths | Guest buffers are requested by ranges. Cache misses can stage and copy data. Conservative invalidation protects guest memory semantics. | R5 measures duplicate requests and copies, keeps immutable geometry resident and improves dirty-range tracking. |
+| `command_processor.cpp:326,783,1406` and both backend `IssueDraw` paths | Packet interpretation precedes draw-state derivation, primitive processing and backend recording. PPC manifest optimizations and shader preparation are already enabled. | R6 removes repeated draw setup. R8 profiles the remaining guest CPU cost. R11 bypasses the stack for classified title draws. |
+| Backend `IssueSwap` and presenter `DriverPaintAndPresent` | The backends prepare guest output and then paint through the presenter, with separate buffering and synchronization. | R7 tests removing eligible intermediate outputs and unnecessary wakeups or paints. |
+
+These code paths establish where work can occur. Their frequency, cost and
+benefit from a refactor require new measurements. Use the [active patch ledger](../../../patches/rexglue-sdk-v0.11/README.md)
+to reuse existing texture conversion, descriptor caching, upload hoisting,
+pipeline preparation, range-backed resolves and cache-lifetime work.
+
+Resolution magnifies the opportunity. A 1080p RGBA8 intermediate that is
+fully written and then read accounts for approximately 15.8 MiB of logical
+traffic per frame before any compression or cache reuse. Doubling both
+backend scale axes grows the logical resolve span by 4×. The physical
+working set depends on which ranges are used and how the backend backs them.
+Use measured bytes, lifetimes and GPU timing to rank an optimization.
+
+## 3. Implementation packages
+
+| ID | Work | Priority and scope | Dependency |
+| --- | --- | --- | --- |
+| R1 | Matched capture, timelines, and differential replay | First, all hosts | — |
+| R2 | Bound scaled resolve backing and resource retention | High if memory or copy pressure dominates, both backends | R1 resource lifetime measurements, coordinate with R3–R4 |
+| R3 | Eliminate EDRAM dump/resolve/reload and unnecessary readback | Highest shared GPU upside, both backends | R1 resolve trace and replay |
+| R4 | Pass and attachment lifetimes, transient memory and pass merging | High bandwidth and footprint upside, both backends | R1 lifetime trace, coordinate storage contract with R2–R3 |
+| R5 | Persistent vertex/index data, immutable uploads and precise GPU hazards | High shared bandwidth and command-thread upside | R1 upload trace, proceed independently from R3 |
+| R6 | Reduce command generation, shader work, and PSO disruption | High if CPU recording, draw overhead, or shader execution dominates | R1 shader and packet trace |
+| R7 | Presentation and frame pacing | High if the producer is blocked or scanout duplicates frames | R1 correlated frame timeline |
+| R8 | AOT PPC, guest hot loops, audio and loading | High on CPU-limited devices, shared with ARM64 specialization | R1 CPU and audio trace |
+| R9 | Optional work-reducing quality tiers | Secondary to equivalent-output savings, both backends | R1 attribution and R2–R8 cost reductions |
+| R10 | Separate simulation cost from render and display cadence | When repeated updates or timing dependencies limit scalability | R7 and measured headroom |
+| R11 | Title-native shared renderer prototype | Highest potential work removal, experiment alongside R3–R6 | R1 replay and title draw boundary |
+
+### R1. Instrument and reproduce the critical path
+
+- Extend `blitz.diagnostics.probe_frame_timing` and [matched performance collection](../../../scripts/diagnostics/matched_performance.py) with a common frame receipt. Link guest attempt, swap/frontbuffer generation, render extent, command-recording batch, submit ID, GPU timestamp spans, present ID, and display observation where available. Record wall, running and blocked time on guest main/render, GPU CP, audio and I/O/compile workers. Separate CPU PM4 decode/validation, driver encoding, GPU queue start/end and compositor latency. Cross-calibrate clocks, and account for timestamp wrap, disjoint/unavailable samples, duplicate content and callback loss.
+- Add bounded counters for packets, guest and executed draws, pipeline identity/misses, index conversion, texture loads/evictions/format expansion, uploads, exact cache hits, descriptors and barriers. Classify every pass break, ownership transfer, resolve and CPU readback dependency. Record attachment extent, format, sample count, touched rectangles, load/store intent, backing class, bytes requested/allocated/live/retiring, peak alignment overhead and fence age. Correlate shader keys with per-pass GPU cost. Aggregate in memory, preserve a bounded crash breadcrumb tail, flush off the frame path. Use asynchronous query readout after fences. Validate overhead with capture on/off and keep deep traces separate from timing runs.
+- Start on an available host with both backends. Use ETW/PresentMon or PIX for D3D12 timing, Vulkan timestamp queries and RenderDoc for Vulkan, and system CPU sampling when attributable to the built modules. Add platform-native tools where available, such as Metal System Trace or Perfetto. Mark unavailable counters. [Apple bandwidth profiling](https://developer.apple.com/documentation/xcode/measuring-the-gpus-use-of-memory-bandwidth) · [PIX timing captures](https://devblogs.microsoft.com/pix/timing-captures-new/)
+- Add a bounded PM4 recorder and replay at the SDK command-processor boundary. Preserve the required initial register and memory snapshots, packet order, synchronization and upload lifetimes. Feed both backends from the same fixture. Capture the title, song-select scroll, dense gameplay with power-ups and pause-to-Results around the measured costly ranges. Preserve representative retail and Ultimate frames, compare hashes at stable intermediate resources and use pixel diffs for approximate host format paths. A replay removes live sampling noise for GPU work. Use full gameplay runs for end-to-end results, including audio, timing and sustained load.
+- Use a fixed low and high internal resolution that the available host can render, with the same aspect, content, AA, cache state, cap and output extent. Compare different guest geometries and multipliers that produce the same final extent where valid. Bin costs by pixels, draws, copied bytes and waits. A flat CPU slope, a pixel-sensitive GPU slope, and an idle GPU behind a fence identify different priorities.
+
+**Exit gate.** Produce reproducible, time-aligned control captures for D3D12 RTV and Vulkan FBO, plus a deterministic replay or synthetic case for the first refactor. Use local development hardware and keep complete baseline telemetry. Additional hardware broadens qualification as it becomes available.
+
+### R2. Bound scaled-resolve backing and resource retention
+
+1. Record logical address span, touched ranges, physically allocated bytes,
+   alignment overhead, pending retirements and copy bytes by resource owner.
+   Exercise two resolutions, repeated menu/song/Results transitions, and
+   changes with several frames in flight. Isolate changes in source
+   dimensions from changes in backend capacity or presentation size.
+2. Reuse the existing range allocator and admission model as a reference.
+   Current Vulkan segmentation can allocate and copy an overlapping union,
+   retain former blocks until retirement, and track accesses across the
+   segment list (`vulkan/texture_cache.cpp:2299–2459`). Measure binding-scoped
+   barriers, stable non-migrating pages, suballocated slabs or smaller range
+   classes against union migration. Compare D3D12 reserved tile granularity,
+   reclamation and fence-safe placed or committed backing where supported.
+   Keep backend-specific resource implementations behind shared lifetime and
+   eligibility rules. Include R3 host-image promotion in the comparison
+   because it can eliminate the scaled backing entirely for eligible draws.
+3. Admit new allocations using live, reusable, retiring and tentative bytes.
+   Reclaim after fences and retain old mappings on failure. Apply budget
+   pressure to resources by measured working-set value and reuse cache
+   storage across compatible frames. Feed a failed admission to the
+   existing profile recovery path. Verify that limiting capacity saves
+   physical allocation or traffic at equal rendered dimensions.
+
+**Validation.** Replay boundary and overlapping ranges, stale descriptors,
+simultaneous readers, cross-page resolve writes and reads, budget refusal,
+retries and retirement ordering. Compare peak physical bytes and migration
+traffic at equivalent quality. Use process memory, GPU allocation and
+reserved virtual address space as distinct metrics.
+
+### R3. Eliminate EDRAM round trips and keep GPU data on the GPU
+
+**Current path.** The default-enabled `gpu.xenos.direct_host_resolve` reaches `TryResolveCopyDirectly` in `d3d12/render_target_cache.cpp:4784–4826` and `TryDirectResolve` in `vulkan/render_target_cache.cpp:5511–5553`. Both find dispatches, check pipelines and call `DumpRenderTargets`. The caller then dispatches resolve copy from the EDRAM buffer. The reported direct-success counter can describe that two-stage path. Resolved guest-layout bytes can subsequently be loaded into a host texture, including for scanout. CPU readback is an additional conditional path that can downscale, stage and on some paths wait for submission completion (`d3d12/command_processor.cpp:2859`, `vulkan/command_processor.cpp:4414`). Capture readback mode and actual CPU consumers before attributing waits.
+
+1. Classify the current scaffold separately from a fused dispatch. Record bytes and ownership rectangles, source/destination formats, guest/host sample count, alignment, downscale, CPU use and destination reuse. A/B the scaffold overhead and inventory dominant pairs by bandwidth and time, including main color, post effects and the final frontbuffer. Define eligibility using the shared resolve request and EDRAM owner rectangles.
+2. Build a fused source attachment → final guest-layout buffer compute shader for the highest-volume exact color case. Apply the existing sample selection, scale and outer-edge half-pixel policy in that dispatch. Emit both Vulkan and D3D12 helper shaders from a common specification and compare the destination bytes against the canonical two-stage path. Add support for more formats, split owners and MSAA only as measured coverage warrants it. Preserve depth/stencil reconstruction, aliasing, endian order, clipping, gamma, rounding, clears and weird pitch or format through the general route until qualified.
+3. Build a second variant that keeps compatible resolves in host images and publishes a versioned guest-range alias. Start with one full-color, GPU-only resolve consumed by a later texture fetch or swap. Let consumers use a compatible view or native resolve/blit directly. Track guest interval, generation, source host subresource, format/scale and ownership fence. Materialize canonical tiled bytes before a conflicting write, partial alias, CPU read, memexport consumer or unsupported sample interpretation. Keep multiple readers valid and retire the image only after its last use. This can remove the EDRAM dump, intermediate backing and texture decode/reload from high-volume paths.
+4. Replace blanket readback waits only where consumer tracking demonstrates an opportunity. Use asynchronous batches for eligible transfers, remember GPU authority by generation and block at real CPU dependencies. Capture any legacy/full/fast behavior differences, guest-visible results, screenshots and diagnostic capture. Preserve cross-queue ordering and CPU-visible memory semantics.
+
+**Validation.** Differential tests cover endian permutations, MSAA samples, edges, scissored/partial resolves, read-after-write, write-after-read, out-of-order fence completion, overlap, allocation refusal and 0104's UI fill behavior. Compare intermediate bytes and visible alpha, text, stars and power-up effects. For each fast path report eligible byte coverage, GPU time, bandwidth, and residual materializations. Promote based on end-to-end gain.
+
+### R4. Rebuild attachment lifetimes and merge render passes
+
+**Current path.** `pipeline/render_target/cache.cpp:649–667` calculates height against the EDRAM tile address span. Both `d3d12/render_target_cache.cpp:1462` and `vulkan/render_target_cache.cpp:1766` allocate from these dimensions. For a 960-pixel pitch, 1× MSAA, and 2× draw scale, the uncapped calculation can produce a 1920×5472 RGBA8 attachment, about 40.1 MiB before padding versus 7.9 MiB for 1920×1080. This is a computed example. Capture actual allocations by format and owner. Vulkan FBO regularly uses attachment LOAD/STORE and may represent guest 2× MSAA with physical 4× on a device lacking usable 2× support. Both can magnify traffic as the scene grows.
+
+1. Prototype an attachment lifetime tracker populated from ordered draws, owner transfers, resolves and clears. Keep logical tile extent separate from physical extent. Allocate tightly to verified tile rows or subresources and grow in bounded classes when later accesses exceed the current physical extent. Carry forward valid rows and alias generations through growth and retire the old generation after its last use. Use the full-height fallback for unknown reads, overscan, incompatible aliases or ambiguous ownership. Compare with a paged attachment design if growth copies dominate. Admit the peak before growing and distinguish retryable failure from permanent lack of format support.
+2. Add a pass planner that computes full overwrites, discarded regions, live depth/stencil, persistent aliases and dependencies. Merge compatible draw batches, hoist safe uploads, turn proven overwrites into native attachment clears, and drop stores for dead aspects. On Vulkan/MoltenVK prototype transient or memoryless attachments and hardware resolve for eligible lifetimes. Validate actual Metal encoder/load/store counts and bandwidth. On D3D12 benchmark native render passes and placed-resource reuse with explicit alias transitions. Check graphics API and driver feature support before choosing an implementation. Retain compressed color/depth paths where useful. Test untouched pixels outside a partial clear and later alias reads. [Khronos tile rendering guidance](https://github.com/KhronosGroup/Vulkan-Guide/blob/main/chapters/tile_based_rendering_best_practices.adoc) · [Apple tile rendering guidance](https://developer.apple.com/documentation/Metal/tailor-your-apps-for-apple-gpus-and-tile-based-deferred-rendering) · [D3D12 render passes](https://learn.microsoft.com/en-us/windows/win32/direct3d12/direct3d-12-render-passes)
+3. Replace coarse cache lifecycle rules with a budgeted working set where captures show churn. Track current resources, reusable completed resources, and resource generations still referenced by submissions. Warm mode changes using bounded arenas sized for actual use. Reclaim by fence and working-set cost. Use dedicated allocations for resources that require them. Delay aliasing and evacuation until hazards are proven. Record allocator padding, fragment size, eviction churn, work reissued after trim and worst transition peak. Start with exact render extents and reuse before introducing relocation.
+4. Decouple source, scene, interface and output geometry under a preflighted frame receipt. Preserve the title's 540p/720p guest layout assumptions. Extend compact authored targets to additional camera/Results routes only after proving visible content and pointer mapping. Compare matched dimensions at 1× and 2× where supported and use the smallest capacity for admitted profiles. Continue to account for first-frame and full-width return buffers, including a pause or Results entered while a prior frame is on the GPU.
+
+**Validation.** Replay adversarial ownership, partial clears, sample changes, simultaneous reads, failed growth and suspend/resize. Compare allocation and traffic reductions in ordinary gameplay and full-width transitions. Inspect the resulting Vulkan or D3D12 passes and Metal encoders to prove intended loads/stores were actually removed. Require bounded peaks under repeated changes and no increase in memory-induced stutter.
+
+### R5. Keep geometry resident and remove redundant guest-memory uploads
+
+- Profile `SharedMemory::RequestRanges` at `shared_memory.cpp:327`, Vulkan and D3D12 `UploadRanges`, primitive processing and vertex-fetch ranges. Record byte changes, repeated address requests, upload-pool stalls, explicit staging copies, GPU barriers, memexport fallback, vertex/endian conversion and immutable-buffer reuse. D3D12 currently stages to a pool, transitions the common buffer and emits `CopyBufferRegion`. Unresolved memexport can request the whole shared address range. Separate this from texture loads and index conversion. Re-evaluate the disabled-by-default Vulkan exact snapshot cache (0101) with a bounded budget and matched runs.
+- Add persistent native buffers for proven immutable mesh/index data and cache its decoded stream by covered pages, generation, layout, primitive type and endian interpretation. For dynamic data use aligned per-frame upload arenas and cache immutable snapshots across draws until a write. Coalesce intervals, avoid redundant scrub/copy of identical proven data and collect explicit dirty spans from the title's dynamic vertex writers. Profile a restricted coherent host-visible arena on UMA plus Vulkan discrete staging and D3D12 staging/GPU upload capability. Compare buffer bandwidth and BAR or UMA behavior before choosing each device path.
+- Audit page invalidation and writable spans including PPC stores, DMA, kernel bulk writes, files, aliases, CPU-visible resolve/memexport and writes made through raw host pointers. Only bypass frame-wide invalidation for ranges with proven producer coverage. Keep conservative invalidation for uncontrolled spans, and implement exact snapshot or generation checks on candidate bypasses. Protect immutable snapshots from subsequent guest writes and include the submit fence in each arena's reuse policy. A global relaxation of page validity is already known to be unsafe. Preserve SDK-wide behavior when a scope is Blitz-specific.
+- Batch Vulkan uploads under the existing 0070 rules and extend to transfer/state-aware segments with minimal barriers. On D3D12 coalesce early or small submissions only when measured; `d3d12/command_processor.cpp:2250` has a primary-ring-end submission and `:3388–3476` uses submission boundaries for UAV and alias order. Preserve those dependencies explicitly if submissions merge. Start on one queue; compare a transfer queue only if captures show useful overlap after ownership and synchronization costs.
+
+**Validation.** Replay self-modifying buffers, writes after draw submission, suspend/reload, GPU writeback and same-address reuse. Measure CPU memory traffic, GPU copies, render-pass interruptions, p99 frame time and power. Track every fast-path hit and its canonical fallback. A cache that eliminates bytes without improving a limiting resource remains diagnostic.
+
+### R6. Reduce per-draw CPU work, shader execution and PSO disruption
+
+1. Measure the shared PM4 worker in `xenos/command_processor.cpp:326,783,1406` and `IssueDraw` in each backend. Attribute normalized state calculation, register dirtiness, primitive conversion, shader/pipeline lookup, descriptors and deferred command replay. Use producer-known generations to cache stable packet/geometry recipes and normalized render state, with explicit invalidation for dynamic constants, targets and guest writes. Add instanced/multi-draw batches for compatible consecutive work, beginning with measured repeated notes, lanes, or menu glyphs. Confirm blending/depth order, per-draw constants, animation, stencil, predication and queries. GPU-independent preparation can run ahead on immutable snapshots. Keep guest packet side effects and resource hazards in original order.
+2. Audit the most expensive translated shader IDs in DXBC/host DXIL where available, SPIR-V and generated MSL. Look for repeated endian/format conversion, manual vertex fetch, register spills, dynamic indexing, branching and overdraw. Prototype native vertex inputs for stable layout families, static state specialization, dead instruction removal, or native compressed inputs from R5. Keep portable shader/pipeline keys stable until semantics change, then version translator and cache together. Validate NaN, signed-zero, LOD/gradients, alpha and blend edges. Allow approximate precision or effects only in a named, visually reviewed quality tier.
+3. Use existing `src/graphics/` preparation assets, shader-run watch IDs and `config/shader_vertex_layouts.json`. Warm only entry-critical recipes first, prefetch predicted song-specific and effect recipes during established load windows, and bound background work by CPU and resident memory. Keep portable recipes and driver caches separate. Preserve real pending-draw correctness and qualify console native cache interfaces independently after the prior blob failure. Measure compilation time, missing first effects, cache bytes and warmed gameplay independently.
+4. Measure texture conversion and expansion on the available backend. Preserve supported compressed formats, reduce format conversion passes and cache immutable derived assets where repeated conversions dominate. Compare native compressed variants on backends that otherwise expand frequently used textures. Check all mips, alpha, color space and custom asset invalidation. Report image error separately for lossy recompression and keep user assets usable on existing fallback paths.
+
+**Validation.** Keep first-use and representative full-song data, including Point Doubler, alpha-composited text and dense charts. Attribute reduction to encoding, GPU instructions or late pipeline work with A/B capture. Use offline differential replay for order, vertex data and shader parity. Qualify default RTV/FBO before extending optimizations to supported ROV/FSI.
+
+### R7. Simplify presentation and reduce pacing overhead
+
+Both `d3d12/command_processor.cpp:1877` and `vulkan/command_processor.cpp:2357` request a swap texture, apply guest color/gamma and optional processing, and publish a guest output for a separate presenter paint. The backend processors can keep three frames in flight. Vulkan drawable acquisition can block in `host/vulkan/vulkan_presenter.cpp:1209`. D3D12 CoreWindow has its own swapchain buffering. The first step is measuring producer stalls, queue delay, old-frame repeats and input-to-display latency independently.
+
+- Fuse final gamma/swizzle/output scaling into presenter sampling for eligible host-image sources from R3. Start without FXAA and offer separate parity experiments for its luma input. Preserve the guest/presenter ownership handoff, frame receipt, HDR/SDR and sRGB treatment where supported, border/crop alignment, dithering, UI overdraw order, and capture semantics. Keep lifecycle recovery for resize, focus, backgrounding and lost surface. Compare removed copy passes and measured Metal bandwidth.
+- Coalesce repeated paints without new guest output when there is no host UI invalidation or lifecycle work. Examine `rexglue-sdk/src/gpu/present_thread.cpp` alongside frontend wake/swap stats. Tune one/two/three outstanding work slots and swap buffering with frame latency, vblank margin and memory retention measured together. Apply latest-ready selection only to display of superseded completed frames. Keep guest execution, fences, audio, and interrupts in order. Benchmark MoltenVK command prefill and argument-buffer options using the pinned version, keeping existing asynchronous queue behavior and drawable lifetime fixes. [MoltenVK configuration](https://github.com/KhronosGroup/MoltenVK/blob/main/Docs/MoltenVK_Configuration_Parameters.md)
+- Attribute wakeups in the ReXGlue VSync/interrupt worker, idle PM4 worker and title FPS cap. The SDK's virtual vblank loop can wake around 1 kHz with synchronization off (`xenos_graphics_driver_base.cpp:168–197`), and the command worker polls periodically to service preparation (`command_processor.cpp:326–353`). Replace measured needless polling with work, readiness and shutdown signals. Use measured absolute deadlines where host pacing is needed. Preserve guest interrupt delivery, input latency and thread wake semantics. Compare 30/60 Hz capped idle and active power and queue use before expanding to high refresh.
+
+**Validation.** Correlate displayed frame IDs and GPU completion at fixed refresh and variable/120 Hz where available. Measure duplicated output, acquisition time, queue latency, process wakeups and temperature/power at a fixed quality. Validate screenshots, UI-only updates, display resize, rotation, suspend/resume, and scene-to-Results transitions with in-flight frames.
+
+### R8. Optimize compiled game code, audio, and asset delivery
+
+1. Profile optimized builds by guest PC or symbol with the available host sampler. Instrument the update, draw and sleep spans using the logical roles mapped by `src/diag/framerate_probe.cpp`. Inspect per-slice virtual calls for repeated scene traversal, static draw emission, layout, visibility checks and CPU vertex construction. Retain immutable scene and draw data across frames and refresh it when the corresponding game objects or materials change. Map these roles in retail and Ultimate by code and data signature. Share the title-side logic and validate its bindings in each variant.
+2. Start AOT work from current `rb_blitz_manifest.toml:24–29`, which already enables stack-store forwarding and localized non-argument and nonvolatile registers. Compare shipping diagnostics disabled/enabled, ThinLTO, then profile-guided optimization from representative warm menu and in-song workloads. Start with guest translation units and test against held-out songs. Track executed helper cost, code size, instruction-cache misses, build/link memory and startup independently. Test portable code generation and capability-gated kernels on x64 and ARM64. Expand into hot-region liveness for CR/CTR/XER, register and guest-stack scalars, profile-guided guarded direct calls from stable virtual targets, and typed/SSA native compilation of the hottest guest call clusters. Keep the existing generic dispatch for hooks, mutable bindings, callbacks or failed guards. Preserve PPC context at the runtime ABI, SEH, long jumps, overlays and interrupt boundaries, and preserve memory semantics for MMIO and writable aliases.
+3. Pilot ARM64 VMX fused add and negated subtract in `rexglue-sdk/include/rex/ppc/fpu.h:1241–1339` if profiling shows a material helper cost. The existing fused selection checks `__FMA__`, and the pinned SIMDe fmsub does not select the ARM fused instruction. Use explicit NEON fused operations with signed-zero, NaN, underflow, rounding and NJ=0 reference tests. Test optional x64 FMA behind hardware checks. Profile hot endian loads and memcpy-like loops separately and replace high-cost guest functions with equivalent host implementations only once their calling and memory contracts are known.
+4. Treat audio CPU, wake latency and starvation as first-class frame results. `src/hooks/audio_stream.cpp:29–94` expands selected ARK reads and can run up to four owner-thread catch-up polls with PPC context copies. ReXGlue APU uses 256-sample/48 kHz quanta in `rexglue-sdk/src/apu/audio_system.cpp`. Capture compressed-read, decrypt, decode, mix, PCM cursors, callback time and underruns. Prototype an optimized native Vorbis boundary and a bounded generation-scoped decode queue if representative songs show material guest audio cost. Preserve encryption, channel layout, stem gains, sample positions, seek, loop, pause and calibration. Compare SDL and UWP XAudio2 independently. Profile XMA active-context scanning for auxiliary audio before optimizing it. Audit Darwin runtime QoS (`base/threading_posix.cpp:930,991`) and background compile/asset budgets using measured deadline misses and return codes.
+5. Trace asset I/O for bundled ARK, DLC/STFS and imported native formats. Build a bounded prefetch graph for chart, textures, shaders and audio if read or decode bursts starve in-song work. Prepare content during known loading windows, cancel old attempt work promptly, and reuse existing demand-driven menu audio scheduling in `src/hooks/shell_music.cpp`. Scope the load cache to immutable identity and validate save/metadata changes and cancellation across profile or content switches.
+
+**Validation.** Check numeric equivalence of helpers and guest-visible state at hook returns, ABI edge cases and replayed input. Require no extra underruns under ordinary warmed load and no regression in input or audio timing, actual score/note judgements, song length or pause/resume. Report gains in the limiting thread and end-to-end performance. Compare hot CPU work both at low resolution and at the target profile to identify overlap with GPU bottlenecks.
+
+### R9. Reduce expensive visuals through optional quality tiers
+
+- Use pass and shader attribution to choose changes that remove real GPU
+  work. Compare 1× MSAA or FXAA, lower-resolution bloom and post-processing,
+  simpler materials, less anisotropic sampling, visibility culling, and
+  selective LOD. Preserve score-relevant notes, feedback, text and input.
+  Report each tier's intended visual changes and actual GPU cost.
+- Separate scene, interface and output resolutions. Keep text and score
+  information sharp while comparing a smaller scene and a spatial upscaler.
+  Test temporal reconstruction only if motion vectors, history validity and
+  transparency masks are feasible. Check fast movement and note ghosting.
+- Use fixed tiers to prove their cost and quality. If adaptive scaling is
+  worthwhile, drive it from observed GPU time and memory admission with
+  hysteresis, cooldown and bounded transition peaks. Report native and
+  reconstructed resolution distinctly. Measure energy and sustained load
+  where available.
+
+**Validation.** Reproduce equivalent-output savings first and report quality
+trade-offs independently. Compare each optional tier at equal output and
+gameplay state. Check effects, text, capture, and mode transitions.
+
+### R10. Decouple simulation, rendering and display cadence
+
+Use the [framerate expansion study](../todo/2026-10-25-framerate-expansion-plan.md) and live `src/diag/framerate_probe.cpp:310–355` cap and clock hooks. Differentiate title cap, virtual vblank, guest updates, GPU submissions, repeated presents and display refresh. Determine which camera, animation, effects and gameplay subsystems consume frame counts or per-poll smoothing. The 32-sample song-clock filter at `sub_82470248` uses a verified direct call site. Preserve audio-based time and derive any adjustment from measured sample windows and reference input. Avoid a global timestep or clock rewrite without an identified dependency.
+
+Compare high-rate native updates against a 60 Hz gameplay/update path with independently interpolated display state. For the latter, publish immutable previous/current state for transforms, camera and cosmetic motion. Keep note spawn, score writes, input events and song cursor authoritative at update time. Test latency and visual corrections at the display scheduler, including fast lane changes, pause, reverse transitions and seek. A 120 Hz interpolated tier reports both update and distinct rendered rates. After equivalent-output savings are established, qualify any higher-rate modes on capable hardware. Compare cost per displayed frame, total work per song and input-to-display latency. Count distinct frames in full-song gameplay.
+
+### R11. Prototype bypassing the Xenos translation layer
+
+Begin this prototype with the first comparable replay, alongside R3–R6. Measure the cost of producing, submitting and rendering the same scene through a shared semantic renderer, including the interop needed by the remaining legacy draws. Use that comparison to choose where to invest in a larger refactor.
+
+1. At the guest draw entry and the proven per-slice draw/scene calls, identify a common semantic rendering boundary for one expensive route. Candidates are the gameplay highway and notes or the primary opaque scene with static meshes. Capture resource descriptors, native layout, effect state and render ordering from both retail and Ultimate. Use a small shared frame description for objects/passes with immutable assets, explicit resources and dependencies, and per-frame constants. Validate the semantic boundary on both variants before choosing how much title code to bypass.
+2. First replay that scene offline on D3D12 and Vulkan with native vertex/index data, hardware depth/blend/resolve, no guest packet decoding for the captured group, fewer passes and explicit draw batches. Compare against the legacy path on the same hardware, frame extent, content and AA. Track CPU producer time as well as encoding, GPU time, bytes, retained memory and parity. A native scene path has to earn back the cost of any shared interop copy.
+3. Then integrate a single guest route behind a reversible switch. When the scene runs natively, prove all externally visible side effects, including textures later read by legacy draws, screenshots and results, and maintain resource ownership across both paths. Keep the guest renderer available for unsupported assets or unclassified routes. Expand to effects and UI only when capture coverage and measured savings justify it. Design data and shaders around shared responsibilities, with native backend implementations and platform features behind the same tested contract.
+4. Keep the frame description backend-independent. Where a translation layer shows significant overhead, compare its replay with a native API backend using the same data and pass lifetimes. Measure encoder count, CPU work, GPU work and bandwidth before expanding the implementation.
+
+**Expansion gate.** On a representative scene, show a clear end-to-end prospective gain beyond a narrow microbenchmark, with graph costs, ownership and parity demonstrated. As an initial investment threshold, look for at least 25% less CPU or GPU critical-path time or at least 25% lower resident render working set at equal quality, recurring across measured target scenes. Express the interop and long-tail cost explicitly. A stronger prototype can move ahead of incremental work if it removes the measured limiting cost and the staged rollout is feasible.
+
+## 4. Benchmark and acceptance
+
+1. Use a shipping-equivalent build on an available reference host. Build the
+   baseline and candidate with the same toolchain, content, patch stack and
+   optimization settings. Record the actual API, GPU, driver, output and
+   scene dimensions, AA, effects, refresh, cap and cache state. Fix the
+   input sequence and test the title, song-selection scroll, a full song, a
+   dense chart, a representative power-up, and pause/Results. Capture both
+   content variants where code paths differ. Compare startup separately with
+   cold and warm caches. For game/UI tests, build before offering the
+   manual-testing choice in `AGENTS.md`.
+2. Run at least three alternating baseline/candidate pairs. Use matched
+   frame receipts, compare the same intervals, and publish variability.
+   Profile both at a common fixed cadence to measure cost at equal work.
+   Run a separate uncapped comparison to show achievable throughput.
+   Synthetic fixtures prove mechanisms and correctness. Full-song runs
+   establish the end-to-end result.
+3. Measure CPU milliseconds per frame and CPU seconds per song, with guest
+   update/draw, renderer recording, driver, audio and worker costs visible.
+   Measure GPU execution milliseconds per rendered frame and per pass.
+   Report median and p95/p99 frame times, distinct frames presented, physical
+   allocation peaks, bytes copied, relevant memory-bandwidth counters,
+   render-pass count, and queue latency. Keep CPU and GPU times separate
+   because work overlaps. Report the bottleneck that changed and any cost
+   moved between stages.
+4. Target repeatable reductions of at least 20% in GPU execution time and
+   CPU frame work on representative workloads as an initial program goal.
+   Set final targets from the first baseline. Individual packages can pass
+   with a large improvement on one axis and no meaningful regression on the
+   other. At equal internal resolution and quality require unchanged song
+   clock, scoring, input, audio continuity and visual correctness. Accept
+   increased resolution or refresh as headroom demonstrated after the
+   equivalent-output comparison. Include correctly attributed regression
+   checks for cold start, profile transitions and sustained runs.
+5. Start with D3D12 RTV and Vulkan FBO on the same hardware if possible.
+   Qualify ROV/FSI separately where supported. Expand to the project's
+   desktop, console and mobile builds, including MoltenVK and relevant x64
+   and ARM64 configurations. Validate native feature fallbacks and device
+   lifecycle as hardware becomes available. Record coverage explicitly,
+   including paths built without a hardware run. A shared change can be
+   developed and measured before every platform is available.
+6. Keep each large candidate reversible and compare with the original path.
+   Run resource and command-order differential tests against recorded
+   buffers or frames as appropriate. For SDK changes document the owning
+   patch and backend scope, update patch lineage and replay the full active
+   stack from the pin.
+
+## 5. Delivery order
+
+| Milestone | Deliverable and decision |
+| --- | --- |
+| M1. Measure the cost of a frame | R1 local baselines and repeatable fixtures. Rank capture costs by GPU time, CPU time, memory traffic and peak allocation. |
+| M2. Remove shared GPU work | Prototype R3 fused resolves and R4 bounded attachments. Use R2 for verified backing and retention costs. Start the R11 native-scene replay against the same workload to measure the larger architectural option. |
+| M3. Reduce CPU and submission work | R5 immutable geometry and upload improvements, R6 common draw preparation and batching, and R8 measured guest hotspots. R7 removes presentation work or stalls when quantified. Promote whichever prototypes remove the most end-to-end work with equivalent output. |
+| M4. Demonstrate headroom | Repeat the matched full-song suite and add supported architectures and backends. Qualify more scene pixels, better cadence and optional quality tiers through R9–R10. |
+
+### Open questions for the first controls
+
+- What fraction of full-song frame time is GPU execution, host encoding, guest CPU, queue wait or presentation? How do these costs change with scene pixels and draw count?
+- Which resolve families account for most bytes and how often are they GPU-only? Can a few common cases justify host-image aliasing over fused guest-layout copies alone?
+- How many full-height attachments, physical MSAA samples, segment migrations and retained references dominate transition peaks? Which surfaces remain live across passes, and which state changes prevent merging?
+- Which game render boundaries expose enough semantics for a shared native path? What does it cost to match legacy effects, custom content, and variant-specific data outside the first scene?
+- Which high-rate costs come from repeated simulation, and which come from rendering or presentation?
+
+
+## 6. Implementation record
+
+### 2026-11-30 · Local control and first candidates
+
+- The Windows AMD64 release snapshot is under `out/performance/baseline-build/`.
+  The first D3D12 RTV route on the local GTX 970 reached song loading before
+  the 155-second diagnostic deadline. It shut down cleanly. The run in
+  `out/shader-run/runs/core-perf-baseline-d3d12/` does not qualify as a
+  steady-gameplay baseline. PresentMon reported an ETW permissions error.
+  Per-process CPU and Windows GPU-engine sampling continue through the revised
+  matched runner. GPU-engine active time measures work across the sampled
+  interval and has a different scope from per-frame GPU timing.
+- The Clang 20.1.8 IR PGO toolchain smoke at
+  `out/performance/pgo-toolchain/` generated, merged and consumed a profile
+  successfully. Guest-only instrumentation and profile use are controlled by
+  `RBBLITZ_GUEST_PROFILE_GENERATE` and `RBBLITZ_GUEST_PROFILE_USE`. Programme
+  comparisons require optimized, non-instrumented binaries.
+- SDK candidate 0107 batches vertex-fetch residency requests and deduplicates
+  shared-memory pages on both graphics backends. Candidate 0108 uses
+  capability-gated native fused vector arithmetic and retains the exact
+  guest fallback. The isolated Clang x64 helper comparison in
+  `out/performance/cpu-fma/` measured 127–130 ms in the software path and
+  45–47 ms in the native path. This compares helper throughput. The game
+  effect and ARM64 hardware validation remain pending.
+
+- R1 captured the `One Week` D3D12 RTV control at 1707×720 internal and
+  1× scale. Song seconds 15–30 include 468 recorded guest draws in
+  15.032 s, 10.512 process CPU seconds, 7.503 seconds on the process's 3D
+  engine, and 18.91% non-game system CPU activity. Earlier raw clock
+  rebase prevents comparing seconds 10–30. The bounded analyzer validates
+  the brackets and every point in the selected interval. The capture
+  and `performance-15-30.json` are in
+  `out/shader-run/runs/core-perf-d3d12-baseline-p1/`. GPU engine time is an
+  aggregate and guest draws do not establish distinct displayed frames.
+- R3 patch 0106 replaces the direct resolve scaffold with a sampled
+  single-owner RGBA8 dispatch that writes the tiled destination directly.
+  D3D12 and Vulkan both matched full destination-buffer bytes in a native
+  fixture covering 12 scale, endian, swizzle and edge cases. On the local
+  GTX 970, nine alternating D3D12 GPU timestamp pairs for the isolated
+  1280×720 resolve measured a median **51.67% reduction**, range
+  47.62–54.16%. Each batch ran 64 resolves with matched output. Legacy
+  GPU dump plus resolve took roughly 97–102 µs per resolve, fused took
+  47–51 µs. The full timed buffer and padding matched. See
+  `out/performance/0106-shaders/timed_d3d12.log` and the parity logs there.
+  Full-game coverage and GPU effect require the matched candidate runs.
+- R5 patch 0107 moved four warmed validity-lock acquisitions to one in
+  the isolated shared-memory fixture. A separate unsorted aliased input
+  reduced four upload entries to two unique pages. R6 patch 0109 retains
+  bindings after bit-identical bulk shader-constant writes. Its
+  comparator passed 127,575 x64 pattern checks and an ARM64 compile check.
+  The SDK command processor smoke and full-game CPU comparisons remain
+  independent gates.
+
+- Vulkan reproduced the timestamp comparison with the same fixture and
+  nine alternating pairs. The isolated 720p median reduction was **49.49%**,
+  range 47.80–53.31%, with all 3,768,320 output bytes equal. Both APIs also
+  passed eight per-sample MSAA cases, covering native 2×, emulated 2× on
+  physical 4×, and all four native 4× selections. See
+  `out/performance/0106-shaders/timed_vulkan.log` and
+  `parity_msaa_d3d12.log` / `parity_msaa_vulkan.log` in the same directory.
+- All four SDK candidates compiled into the Windows AMD64 instrumented
+  title. Its first launch exposed cached Xenos base objects from before
+  0109's settings layout change. The old base read `provider_` at 0x1D60
+  while the rebuilt D3D12 derived code assigned it at 0x1DE8. Rebuilding
+  the entire `rexgpu-xenos-base` target and relinking all providers passed.
+  The retained objects and rebuild log are under `out/performance/`.
+- Strict full patch-context replay passed through 0106. The isolated
+  81-patch replay covered all CPU-touched files. The official live audit
+  stops on unrelated existing `src/gpu/xenos/CMakeLists.txt` drift after
+  replay. The source checkout keeps that difference. The moved plan's
+  links and whitespace checks pass, with 13 pre-existing errors in the
+  repository documentation checker related to the separate Linux/macOS
+  release plan.
+
+- The rebuilt instrumented title completed 10 route checkpoints and shut
+  down cleanly after sampling `These Days`. Clang recorded 38,204 guest
+  functions and 223,282 counters. The merged profile is in
+  `out/performance/guest-training-gameplay/`. The held-out comparison uses
+  `One Week`. The active D3D12 route performed 23,803 fused resolves across
+  boot, menus and song. Its 10,550,332,416 resolved pixels correspond to
+  about 84.4 GB of avoided logical intermediate read/write traffic across
+  that run, before cache and compression effects.
+- R8 profile attribution exposed the guest ring-space loop at 0x8251E390.
+  Its watchdog at 0x82511D80 accounted for 3.64 billion instrumented block
+  counts across the training route, with original hardware backoff that
+  disappears in the recompile. These counts include startup. The opt-in
+  `blitz.performance.pace_gpu_ring_wait` hook preserves the original
+  watchdog, identifies its ring caller, and blocks briefly only on
+  repeated observations of the same cursor. Windows desktop uses a
+  per-thread high-resolution timer and a bounded wait call. A standalone
+  Windows backoff fixture passed progress, reset and saturation cases.
+  An isolated timer test observed about 0.54 ms median scheduling delay
+  for a requested 64 µs pause, so gameplay cadence is a release criterion.
+- R4 found that the title's AA mapping can disable the SDK's permission
+  to use native 2× attachments while the guest still requests its two
+  samples. Both backends then use physical 4× attachments. The local
+  probe verified all 15 D3D12 mode/format checks and the Vulkan attachment
+  and sampling capability masks for native 2×. The matched runner has an
+  explicit `--native-2x-msaa` trial flag. Backend fallbacks and the
+  underlying guest sample count remain in effect.
+- The first held-out D3D12 pair used the same `One Week` route, 1707×720
+  internal resolution, 1× scale and song seconds 15–30. The candidate
+  bundled SDK patches 0106–0109, guest PGO, ring wait pacing and permission
+  to use native 2× attachments. Both runs completed and shut down cleanly.
+
+  | Metric | Control | Candidate |
+  | --- | ---: | ---: |
+  | Game process CPU time | 10.512 s | 8.464 s |
+  | Game process CPU time per guest draw | 22.46 ms | 13.56 ms |
+  | Guest draws per second | 31.13 | 41.60 |
+  | p95 guest draw interval | 55.48 ms | 32.39 ms |
+  | p99 guest draw interval | 81.83 ms | 36.57 ms |
+  | 3D GPU engine active time per guest draw | 16.03 ms | 16.48 ms |
+  | Non-game system CPU activity | 18.91% | 3.92% |
+
+  GPU active time per draw was effectively flat despite eliminating an
+  intermediate pass in the resolve fixture. The CPU background load
+  differed enough to require a repeat before using this pair as a CPU or
+  cadence estimate. The candidate receipt is
+  `out/shader-run/runs/core-perf-d3d12-optimized-p1/performance.json`.
+- A second D3D12 control reported 18.40 CPU ms/draw and 34.10 draws/s
+  over the same 15–30 s window. The second candidate completed the route
+  but its raw song clock rewound multiple times inside the interval. The
+  collector rejected the pair for timing qualification. Over the narrower
+  25–30 s fallback, the second candidate drew more slowly than the second
+  control (24.79 versus 34.88 draws/s) and non-game system CPU activity
+  reached 30.11%. The first-pair cadence result is exploratory until it
+  reproduces. A comparison with the same title update cap on each build
+  is needed to qualify CPU and GPU work at a common draw rate.
+- The first Vulkan control reached gameplay and shut down cleanly. Its
+  raw-clock rebase at about 21 s prevented using the 15–30 s window.
+  The bundled Vulkan candidate with both trial switches reached content
+  discovery, then the route hit the 120 s main-menu checkpoint timeout
+  during shader preparation. Of 444 required recipes, 330 were ready
+  and 114 were cancelled at shutdown. The control prepared all 444.
+  The candidate had greater system CPU activity and a physical-sample
+  override that changes pipeline state. It yielded no gameplay metrics.
+- A second D3D12 route used the same 30 Hz guest cap on both builds.
+  The control had a raw-clock reversal near song second 28, so the
+  receipts use the shared monotonic 29–45 s interval. Both runs finished
+  cleanly. The candidate sustained 29.63 of the requested 30 draws/s.
+
+  | Metric | Control | Candidate |
+  | --- | ---: | ---: |
+  | Game process CPU time | 9.80 s | 6.19 s |
+  | Game process CPU time per guest draw | 23.45 ms | 13.07 ms |
+  | Guest draws per second | 25.96 | 29.63 |
+  | p95 guest draw interval | 61.04 ms | 34.81 ms |
+  | p99 guest draw interval | 114.14 ms | 43.50 ms |
+  | 3D GPU engine active time per guest draw | 17.09 ms | 17.09 ms |
+  | Non-game system CPU activity | 14.43% | 4.29% |
+
+  The CPU cost dropped 44.3% per guest draw and 36.8% over this song
+  interval. System activity differed again, and the control did not
+  sustain the 30 Hz cap. Treat these as field results, short of a
+  quiet-host equal-work comparison. The capture directories are
+  `core-perf-d3d12-baseline-fixed` and `core-perf-d3d12-optimized-fixed`.
+- R3 trace attribution found 10,950 RGBA8 resolves into six recurring
+  destinations. Four addresses account for 8,214 single-mip RGBA8 texture
+  reloads across 2,738 frame groups, or three reloads per group. Both GPU
+  backends currently detile these images into scratch buffers and then
+  copy into native textures. Writing compatible RGBA8 destinations
+  directly through a typed storage view would avoid the scratch write
+  and read, about 15.8 MiB per group for three full 1280×540 surfaces
+  before caches and compression. Patch 0110 adds an opt-in Vulkan route
+  with the same guest-memory authority and texture invalidation.
+- Both storage-image prototypes passed 16 full-image byte comparisons
+  each. Cases included all four endians, odd widths, padded pitches,
+  and 1×, 2× and 3×2 scaling. At 1280×540, Vulkan GPU timestamps moved
+  from about 211 to 88 µs at 1× and 828 to 345 µs at 2×. The reductions
+  were 58.08% and 57.77%. The D3D12 prototype increased GPU time by
+  36.08% at 1× and 34.10% at 2×. That backend did not enter patch 0110.
+  The fixture logs are `out/performance/direct-rgba8-load/parity_vulkan.log`
+  and `parity_d3d12.log`. Gameplay qualification requires counting actual
+  eligible reloads and observing the cost of sampling the writable images.
+- The title's ring-space wait uses a shader-event cursor. The same
+  allocation's primary command-processor read-pointer writeback lives at
+  offset 60, while the guest waits on offset zero. R8 patch 0111 publishes
+  the exact `EVENT_WRITE_SHD` release store. With both startup options
+  enabled, the title can wake on that write instead of the timer. The
+  watchdog still owns the retry decision, and CPU-only writes or unsupported
+  aliases use bounded rechecks. The Windows platform-event fixture passed
+  before-registration progress, byte order, exact-address wake, adjacent
+  address rejection, timeout and cleanup. A measured gameplay wake and
+  cadence comparison remain release gates.
+- The exact 83-patch stack replayed from the SDK pin in a clean tree.
+  The shared patches apply to both backends. The direct texture load
+  patch only changes the Vulkan settings, command processor, texture
+  cache and helper shaders. D3D12 and Vulkan timings above use the same
+  local PC GPU. Additional native architectures and backends remain untested.
+- The Windows AMD64 release build linked both current providers and
+  passed 12 focused CTest registrations. The Vulkan 1080p experiment used
+  that same executable and `One Week` route on each run. Both logged a
+  960×540 guest base with 2× draw scale, completed all checkpoints and
+  exported song seconds 25–45. Only the direct texture-load opt-in differed.
+
+  | Metric | Scratch and copy | Direct texture load |
+  | --- | ---: | ---: |
+  | Game process CPU time | 15.44 s | 16.57 s |
+  | Game process CPU time per guest draw | 20.61 ms | 21.35 ms |
+  | Guest draws per second | 37.44 | 38.78 |
+  | p95 guest draw interval | 31.03 ms | 31.05 ms |
+  | Busiest GPU engine active time per guest draw | 26.18 ms | 25.50 ms |
+  | Non-game system CPU activity | 8.65% | 11.34% |
+
+  The direct route counted 30,237 eligible dispatches and 62.70 billion
+  pixels across the full run, including menus. The timed gameplay interval
+  showed 2.6% lower GPU engine time per draw and 3.6% higher cadence, with
+  3.6% higher CPU time per draw. This single pair leaves the path opt-in.
+  Receipts are in `core-perf-vulkan-copy-1080` and
+  `core-perf-vulkan-direct-1080` under `out/shader-run/runs/`.
+- The event-driven D3D12 route logged a real shader-event wake in active
+  gameplay, completed all checkpoints and shut down cleanly. At the same
+  30 Hz cap and 29–45 s interval as the timer trial it measured 22.53 CPU
+  ms/draw, 26.55 draws/s, and a 47.81 ms p95 draw interval. The corresponding
+  timer results were 13.07 ms, 29.63 draws/s and 34.81 ms under lower system
+  activity. The event route proved the wake mechanism. This run does not
+  justify a default change. See `core-perf-d3d12-event-fixed`.
+- A third Vulkan 1080p run combined the direct path with permission to
+  use native 2× attachments. It completed all checkpoints with 855
+  recorded draws over song seconds 25–45. It reached 42.75 draws/s and
+  23.14 GPU-engine ms/draw, versus 37.44 draws/s and 26.18 ms/draw on
+  the copy-path control. Process CPU work was 13.25 ms/draw. Non-game
+  system CPU activity was lower at 2.78%. This is a bundled result with
+  a physical sample backing change. See `core-perf-vulkan-direct-native2-1080`.
+- The isolated timer trial at an exact 1280×720 internal extent held the
+  release image, settings, sample backing, song and 30 Hz cap constant.
+  Song seconds 25–45 recorded 598 polling draws and 597 timer draws.
+  The timer raised CPU time from 3.90 to 5.02 s, or 6.52 to 8.42 ms/draw.
+  Non-game system CPU was 3.73% and 4.44%. This demonstrates a cost at
+  steady capped cadence and leaves the timer startup option disabled by
+  default. Receipts are `core-perf-d3d12-polling-720` and
+  `core-perf-d3d12-timer-720`.
+- The reversed warm-cache Vulkan pair preserved a smaller GPU gain for
+  the combined direct-load and native 2× trial at 1920×1080. It moved
+  from 26.04 to 24.76 GPU-engine ms/draw and from 37.99 to 39.68 draws/s.
+  CPU time per draw rose from 16.08 to 17.67 ms. Non-game system CPU
+  activity was 7.56% and 7.98%. Each run seeded its own completed shader
+  and driver cache. The 4.9% per-draw GPU reduction and 4.4% throughput
+  gain show that the work reduction survives an order change. Vulkan
+  still needs a wider default qualification for quality, CPU and device
+  coverage. See `core-perf-vulkan-copy-1080-repeat` and
+  `core-perf-vulkan-native2-1080-repeat`.
+- The original Windows release and the current release also ran at an
+  exact 1280×720 internal extent with a 30 Hz cap and the same sample
+  backing. The current release used the trained guest PGO profile and
+  left the timer, event and native-2× trials off. Both sustained the cap
+  through song seconds 25–45 with clean route and capture receipts.
+
+  | Metric | Original release | Current release |
+  | --- | ---: | ---: |
+  | Recorded guest draws | 597 | 598 |
+  | Game process CPU time | 5.80 s | 3.90 s |
+  | Game process CPU time per guest draw | 9.71 ms | 6.52 ms |
+  | Guest draws per second | 29.85 | 29.90 |
+  | p95 guest draw interval | 35.01 ms | 34.29 ms |
+  | 3D GPU engine active time per guest draw | 14.40 ms | 14.68 ms |
+  | Non-game system CPU activity | 6.39% | 3.73% |
+
+  CPU time fell 32.8% at comparable work. The difference in system load
+  and the use of a tuned profile remain part of this result. The timer
+  trial's cost does not explain the gain. The GPU engine aggregate was
+  effectively flat at this cap. Receipts are `core-perf-d3d12-original-720`
+  and `core-perf-d3d12-polling-720`. The staged build was restored to the
+  current release after running the frozen control.
+
+The matched runs establish shared pass-level GPU savings and a lower
+CPU cost in this Windows release. The 20% whole-frame GPU goal remains
+open. GPU timestamps for complete in-game frames and distinct displayed
+frame receipts still need a supported capture session. The next shared GPU
+work is the R3 native-image alias prototype and R4 attachment lifetime
+planner. Use their measured residual copy, pass and memory costs to decide
+whether to advance the R11 title-native scene replay. Broader scene and
+architecture qualification are required before changing the trial defaults.

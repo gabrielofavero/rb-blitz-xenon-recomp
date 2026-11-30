@@ -269,3 +269,21 @@ coverage, not CPU/GPU timing gains. Windows AMD64 candidate validation does not
 establish native Linux, Apple or ARM64 behavior. Matched performance and the
 production adoption state remain recorded in the
 [migration plan](../plans/finished/2026-11-17-rexglue-v0.11-migration-plan.md).
+
+## Guest profile-guided optimization
+
+Clang's IR instrumentation can train the recompiled guest independently of
+the host runtime and renderer. Configure an existing generated-source build
+with `-DRBBLITZ_GUEST_PROFILE_GENERATE=ON`, then build `rb_blitz`. Set
+`LLVM_PROFILE_FILE` to an absolute path containing `%p`, such as
+`<checkout>/out/performance/training/%p.profraw`, before running representative
+menus and songs. Close each training run cleanly to write its profile.
+
+Merge the raw files with `llvm-profdata merge -o guest.profdata <profiles>`
+from the same LLVM installation. Reconfigure with
+`-DRBBLITZ_GUEST_PROFILE_GENERATE=OFF` and
+`-DRBBLITZ_GUEST_PROFILE_USE=<absolute-path-to-guest.profdata>`, then rebuild.
+Measure the resulting binary against the ordinary build using held-out songs
+and matched renderer settings. Clearing both options restores the ordinary
+compilation. Re-train after changes to generated guest code or the compiler.
+[Core game performance plan](../plans/in-progress/2026-11-29-cross-platform-performance-plan.md)

@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-11-29. **77 SDK patches** apply to exact
+Status: registered production stack, 2026-11-30. **83 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089**, **0090**, **0091**, **0092**, **0093**, **0094**, **0095**, **0096**, **0097**, **0098**, **0099**, **0100**, **0101**, **0102**, **0103**, **0104** and **0105**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0111**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -45,6 +45,38 @@ MoltenVK), independent of host architecture. Windows AMD64 compilation and
 full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
+
+### Shared rendering and guest CPU work (2026-11-30)
+
+- [0106](0106-fused-rgba8-host-resolves.patch) replaces the direct-resolve
+  scaffold with a single compute dispatch for a qualifying RGBA8 host
+  attachment and selected sample. The original dump/resolve route serves
+  mixed owners, depth, array destinations, other formats and sample
+  averaging. D3D12 RTV and Vulkan FBO, including MoltenVK, share eligibility,
+  coordinate rules and the existing 0104 half-pixel edge policy.
+- [0107](0107-batched-vertex-residency.patch) batches vertex-fetch range
+  requests on D3D12 and Vulkan. The shared mirror merges whole-page spans and
+  keeps single-range requests allocation-free. Existing write notification
+  and Vulkan upload snapshot and hoisting policies still apply.
+- [0108](0108-host-vector-fma.patch) uses native fused add and negated subtract
+  for eligible Clang x64 and NEON ARM64 builds. Host capability checks and
+  per-lane fallbacks preserve guest rounding, special values and NJ behavior.
+  The helper is shared independently of the graphics backend.
+- [0109](0109-unchanged-shader-constant-writes.patch) skips dirtying a current
+  shader binding when a pure bulk ALU, bool or loop write exactly repeats the
+  registers. Fetch and side-effecting register paths retain their write logic.
+  The comparison is shared by D3D12 and Vulkan and retains byte-order rules.
+- [0110](0110-direct-rgba8-texture-load.patch) writes eligible tiled single-mip
+  RGBA8 Vulkan reloads into a typed storage view of the destination image.
+  Normal texture residency, invalidation and hazards still drive the reload.
+  The startup opt-in keeps the buffer-and-copy path as the default.
+- [0111](0111-xenos-event-write-wait.patch) publishes successful Xenos shader
+  event stores to a bounded exact-address wait. The shared packet processor
+  retains guest byte order and releases waiters only after the store.
+  The title enables and consumes the observer as a startup opt-in.
+
+The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
+records measured validation and outstanding hardware coverage.
 
 ### Scaled resolve outer-edge half-pixel fill (2026-11-29)
 

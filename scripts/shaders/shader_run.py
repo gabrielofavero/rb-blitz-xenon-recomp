@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 import shader_cache_trace as trace
 
@@ -19,6 +21,8 @@ RUNS = ROOT / "out/shader-run/runs"
 BUILD = ROOT / "out/build/win-amd64-release"
 CATALOGUE = ROOT / "config/graphics_preparation.json"
 ROUTE = Path(__file__).with_name("shader_run_route.ps1")
+PERFORMANCE = ROUTE.parent.parent / "diagnostics" / "matched_performance.py"
+RENDER_PID = re.compile(r"crash_diagnostics: pid=(\d+) fatal native exceptions")
 SHUTDOWN = re.compile(r"Title (?:shutdown completed|terminated)")
 PREPARED = re.compile(r"graphics_loading: attempt \d+ released generation \d+ exactly once "
                       r"\((\d+) ms, (\d+) pipelines, ignored=false\)")
@@ -70,6 +74,19 @@ def command_line(args, run):
     }
     if variant:
         options["ultimate_payload_root"] = args.game / "ultimate"
+    if args.native_2x_msaa:
+        options["gpu.xenos.native_2x_msaa"] = "true"
+    if args.direct_rgba8_texture_load:
+        options["gpu.vulkan.direct_rgba8_texture_load"] = "true"
+    if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
+        options["blitz.performance.pace_gpu_ring_wait"] = "true"
+    if args.event_gpu_ring_wait:
+        options["blitz.performance.event_gpu_ring_wait"] = "true"
+    if args.guest_fps_limit is not None:
+        options["blitz.gpu.fps_limit"] = args.guest_fps_limit
+    if args.perf_window:
+        options["probe_framerate"] = "true"
+        options["blitz.diagnostics.probe_frame_timing"] = "true"
     return [str(args.build / "rb_blitz.exe"), *(f"--{key}={value}" for key, value in options.items())]
 
 
@@ -169,6 +186,20 @@ def checkpoint_records(run):
     return [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
 
 
+def rendering_pid(process, log, timeout):
+    """The persistent host owns the window. The guest child owns rendering."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and process.poll() is None:
+        try:
+            matches = RENDER_PID.findall(log.read_text(encoding="utf-8", errors="replace"))
+        except (FileNotFoundError, PermissionError):
+            matches = []
+        if matches:
+            return int(matches[0])
+        time.sleep(.25)
+    raise ValueError("game log did not identify the rendering process before the benchmark route")
+
+
 def run_game(args):
     if sys.platform != "win32":
         raise ValueError("the live route adapter requires Windows")
@@ -176,7 +207,7 @@ def run_game(args):
     if not run.resolve().is_relative_to(ROOT / "out"):
         raise ValueError("the run directory must stay under the development output root")
     for path in (args.game / "default.xex", args.build / "rb_blitz.exe", args.profile,
-                 args.user_data, args.dlc, ROUTE, args.catalogue):
+                 args.user_data, args.dlc, ROUTE, args.catalogue, args.presentmon):
         if path is not None and not path.exists():
             raise ValueError(f"missing input: {path}")
     if args.route != "retail" and not (args.game / "ultimate/gen/patch_xbox.hdr").is_file():
@@ -201,6 +232,16 @@ def run_game(args):
                "dlc": trace.inventory(args.dlc) if args.dlc else None,
                "powerup": args.route == "pilot" and not args.no_powerup,
                "venue_seconds": args.venue_seconds}
+    if args.native_2x_msaa:
+        fixture["native_2x_msaa_requested"] = True
+    if args.direct_rgba8_texture_load:
+        fixture["direct_rgba8_texture_load_requested"] = True
+    if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
+        fixture["gpu_ring_wait_pacing_requested"] = True
+    if args.event_gpu_ring_wait:
+        fixture["gpu_ring_event_wait_requested"] = True
+    if args.guest_fps_limit is not None:
+        fixture["guest_fps_limit"] = args.guest_fps_limit
     if args.profile:
         fixture["profile_sha256"] = trace.digest(args.profile)
         settings = profile_settings(args.profile)
@@ -209,6 +250,8 @@ def run_game(args):
     if args.user_data:
         fixture["initial_saves"] = {location.as_posix(): trace.inventory(args.user_data / location)
                                     for location in SAVE_LOCATIONS}
+    if args.perf_window:
+        fixture["perf_window"] = args.perf_window
     identity = {"binaries": binaries, "catalogue_sha256": catalogue_sha,
                 "renderer_requested": args.renderer, "content": content, "fixture": fixture}
     warm_cache = None
@@ -219,7 +262,7 @@ def run_game(args):
             # The sample length determines when observation stops. The saved
             # fixture and rendering inputs determine cache compatibility.
             return {**recorded, "fixture": {key: value for key, value in recorded["fixture"].items()
-                                            if key != "venue_seconds"}}
+                                            if key not in ("venue_seconds", "perf_window")}}
         if (cache_inputs(previous_record["identity"]) != cache_inputs(identity) or
                 previous_record["status"] != "complete"):
             raise ValueError("warm runs require a completed run with matching binaries and fixture")
@@ -254,6 +297,7 @@ def run_game(args):
     closed = False
     route_status = None
     failure = None
+    performance_capture = None
     print(run, flush=True)
     with (run / "process.log").open("wb") as output:
         try:
@@ -268,6 +312,8 @@ def run_game(args):
 
         def sample_memory():
             nonlocal peak
+            if args.perf_window:
+                return  # The matched sampler already records render-process memory.
             try:
                 import psutil
                 child = psutil.Process(process.pid)
@@ -288,6 +334,18 @@ def run_game(args):
         sampler = threading.Thread(target=sample_memory)
         sampler.start()
         try:
+            if args.perf_window:
+                pid = rendering_pid(process, run / "game.log", args.state_timeout)
+                manifest["rendering_pid"] = pid
+                write_json(run / "run.json", manifest)
+                command = [sys.executable, str(PERFORMANCE), "capture", "--pid", str(pid),
+                           "--gpu-engines", "--duration", str(args.timeout + 60),
+                           "--output", str(run / "performance-capture")]
+                if args.presentmon:
+                    command.extend(["--presentmon", str(args.presentmon)])
+                with (run / "performance-capture.log").open("wb") as perf_log:
+                    performance_capture = subprocess.Popen(command, stdout=perf_log,
+                                                          stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             adapter = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROUTE),
                        "-ProcessId", str(process.pid), "-LogPath", str(run / "game.log"),
                        "-OutDir", str(run), "-Route", args.route, "-SongName", args.song_name,
@@ -296,10 +354,12 @@ def run_game(args):
                 adapter.append("-NoPowerup")
             if args.venue_seconds:
                 adapter.extend(["-VenueSeconds", str(args.venue_seconds)])
+            if args.perf_window:
+                adapter.extend(["-PerformanceEndSeconds", str(math.ceil(args.perf_window[1]))])
             with (run / "route.log").open("wb") as route_log:
                 route_status = subprocess.run(adapter, timeout=args.timeout, env=env,
                                               stdout=route_log, stderr=subprocess.STDOUT).returncode
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             failure = str(error)
         finally:
             try:
@@ -310,6 +370,21 @@ def run_game(args):
             finally:
                 stop_memory.set()
                 sampler.join()
+    if performance_capture:
+        try:
+            manifest["performance_capture_exit"] = performance_capture.wait(timeout=35)
+        except subprocess.TimeoutExpired:
+            performance_capture.terminate()
+            manifest["performance_capture_exit"] = performance_capture.wait(timeout=5)
+        command = [sys.executable, str(PERFORMANCE), "song", "--capture", str(run / "performance-capture"),
+                   "--log", str(run / "game.log"), "--window", *(str(bound) for bound in args.perf_window),
+                   "--output", str(run / "performance.json")]
+        guest_frames = run / "user-data/Diagnostics/guest-frame-timing.csv"
+        if guest_frames.is_file():
+            command.extend(["--guest-frames", str(guest_frames)])
+        with (run / "performance-report.log").open("wb") as perf_log:
+            result = subprocess.run(command, stdout=perf_log, stderr=subprocess.STDOUT, check=False)
+        manifest["performance_report_exit"] = result.returncode
 
     log_path = run / "game.log"
     try:
@@ -441,9 +516,22 @@ def main(argv=None):
     parser.add_argument("--song-name", default="ONE WEEK")
     parser.add_argument("--song-row", type=int, default=2)
     parser.add_argument("--no-powerup", action="store_true", help="run pilot navigation without the effect")
+    parser.add_argument("--native-2x-msaa", action="store_true",
+                        help="allow native 2x host backing on a supported renderer")
+    parser.add_argument("--direct-rgba8-texture-load", action="store_true",
+                        help="write eligible Vulkan RGBA8 texture reloads directly into images")
+    parser.add_argument("--pace-gpu-ring-wait", action="store_true",
+                        help="enable pacing for the verified guest GPU ring wait")
+    parser.add_argument("--event-gpu-ring-wait", action="store_true",
+                        help="pace the guest GPU ring wait with its shader event wakeup")
+    parser.add_argument("--guest-fps-limit", type=int, choices=(30, 60),
+                        help="select the title's guest update cap for fixed-work comparisons")
     parser.add_argument("--sample-seconds", "--venue-seconds", dest="venue_seconds", type=int, default=0,
                         help="end an Ultimate route after sampling this many seconds of gameplay")
     parser.add_argument("--warm-from", help="name of a completed run with matching inputs")
+    parser.add_argument("--perf-window", type=float, nargs=2, metavar=("BEGIN", "END"),
+                        help="collect process and GPU counters over a guest song-clock interval")
+    parser.add_argument("--presentmon", type=Path, help="optional pinned PresentMon executable for --perf-window")
     parser.add_argument("--watch-key", action="append", default=[], metavar="HASH",
                         help="record submitted ready draws for a Vulkan recipe, repeatable")
     parser.add_argument("--driver-cache", choices=("uncontrolled", "cold", "warm"), default="uncontrolled")
@@ -454,11 +542,17 @@ def main(argv=None):
         parser.error("invalid song row or timeout; select a named song and a bounded checkpoint timeout")
     if not 0 <= args.venue_seconds <= 420 or (args.venue_seconds and args.route == "retail"):
         parser.error("--sample-seconds requires an Ultimate route and must be between 0 and 420")
+    if args.perf_window and (not 0 <= args.perf_window[0] < args.perf_window[1] <= 400 or args.venue_seconds):
+        parser.error("--perf-window requires increasing song-clock bounds up to 400 and replaces --sample-seconds")
+    if args.presentmon and not args.perf_window:
+        parser.error("--presentmon requires --perf-window")
+    if args.direct_rgba8_texture_load and not args.renderer.startswith("vulkan/"):
+        parser.error("--direct-rgba8-texture-load requires a Vulkan renderer")
     if (len(args.watch_key) > 128 or any(not re.fullmatch(r"[0-9a-fA-F]{16}", key) for key in args.watch_key)
             or (args.watch_key and not args.renderer.startswith("vulkan/"))):
         parser.error("--watch-key accepts up to 128 Vulkan portable hashes of 16 hexadecimal digits each")
     args.watch_key = list(dict.fromkeys(key.lower() for key in args.watch_key))
-    for field in ("build", "game", "user_data", "profile", "catalogue", "dlc"):
+    for field in ("build", "game", "user_data", "profile", "catalogue", "dlc", "presentmon"):
         path = getattr(args, field)
         if path is not None:
             setattr(args, field, path.resolve())

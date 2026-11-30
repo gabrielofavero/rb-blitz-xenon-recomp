@@ -1,0 +1,393 @@
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -329,49 +329,59 @@
+     return true;
+   }
+ 
+-  std::vector<std::pair<u32, u32>> merged_ranges;
+-  merged_ranges.reserve(count);
+-  for (size_t i = 0; i < count; ++i) {
+-    u32 start = ranges[i].first;
+-    u32 length = ranges[i].second;
++  const std::pair<u32, u32>* merged_ranges = ranges;
++  size_t merged_range_count = count;
++  if (count == 1) {
++    // Single-range requests need no allocation, sorting or page union.
++    const auto [start, length] = ranges[0];
+     if (!length) {
+-      continue;
+-    }
+-    if (start > kBufferSize || (kBufferSize - start) < length) {
++      return true;
++    }
++    if (start > kBufferSize || kBufferSize - start < length) {
+       return false;
+     }
+-    merged_ranges.emplace_back(start, length);
+-  }
+-  if (merged_ranges.empty()) {
+-    return true;
++  } else {
++    // The mirror/upload operates on whole system pages. Merge from the start
++    // at page granularity so disjoint byte ranges on one page upload it once.
++    const u32 page_mask = (u32(1) << page_size_log2_) - 1;
++    merged_request_ranges_.clear();
++    merged_request_ranges_.reserve(count);
++    for (size_t i = 0; i < count; ++i) {
++      const auto [start, length] = ranges[i];
++      if (!length) {
++        continue;
++      }
++      if (start > kBufferSize || kBufferSize - start < length) {
++        return false;
++      }
++      const u32 first_byte = start & ~page_mask;
++      const u32 end_byte = (start + length + page_mask) & ~page_mask;
++      merged_request_ranges_.emplace_back(first_byte, end_byte - first_byte);
++    }
++    if (merged_request_ranges_.empty()) {
++      return true;
++    }
++
++    std::sort(merged_request_ranges_.begin(), merged_request_ranges_.end());
++    size_t write = 0;
++    for (size_t i = 1; i < merged_request_ranges_.size(); ++i) {
++      auto& previous = merged_request_ranges_[write];
++      const auto& current = merged_request_ranges_[i];
++      const u32 previous_end = previous.first + previous.second;
++      if (current.first > previous_end) {
++        merged_request_ranges_[++write] = current;
++      } else {
++        previous.second = std::max(previous_end, current.first + current.second) - previous.first;
++      }
++    }
++    merged_ranges = merged_request_ranges_.data();
++    merged_range_count = write + 1;
+   }
+ 
+   REX_PROFILE_SCOPE("gpu");
+ 
+-  std::sort(
+-      merged_ranges.begin(), merged_ranges.end(),
+-      [](const std::pair<u32, u32>& a, const std::pair<u32, u32>& b) { return a.first < b.first; });
+-  size_t merged_write = 0;
+-  for (size_t i = 1; i < merged_ranges.size(); ++i) {
+-    std::pair<u32, u32>& range_previous = merged_ranges[merged_write];
+-    const std::pair<u32, u32>& range_current = merged_ranges[i];
+-    u64 previous_end =
+-        static_cast<u64>(range_previous.first) + static_cast<u64>(range_previous.second);
+-    u64 current_start = static_cast<u64>(range_current.first);
+-    if (current_start <= previous_end) {
+-      u64 current_end = current_start + static_cast<u64>(range_current.second);
+-      if (current_end > previous_end) {
+-        range_previous.second =
+-            static_cast<u32>(current_end - static_cast<u64>(range_previous.first));
+-      }
+-    } else {
+-      merged_ranges[++merged_write] = range_current;
+-    }
+-  }
+-  merged_ranges.resize(merged_write + 1);
+-
+-  for (const std::pair<u32, u32>& range : merged_ranges) {
+-    if (!AllocateHostGPUMemory(range.first, range.second)) {
++  for (size_t i = 0; i < merged_range_count; ++i) {
++    if (!AllocateHostGPUMemory(merged_ranges[i].first, merged_ranges[i].second)) {
+       return false;
+     }
+   }
+@@ -392,7 +402,8 @@
+   };
+   {
+     auto lock = AcquireLock();
+-    for (const std::pair<u32, u32>& range : merged_ranges) {
++    for (size_t range_index = 0; range_index < merged_range_count; ++range_index) {
++      const auto& range = merged_ranges[range_index];
+       u32 page_first = range.first >> page_size_log2_;
+       u32 page_last = (range.first + range.second - 1) >> page_size_log2_;
+       u32 block_first = page_first >> 6;
+@@ -438,7 +449,7 @@
+ 
+   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_count", static_cast<u32>(count));
+   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_merged_count",
+-                   static_cast<u32>(merged_ranges.size()));
++                   static_cast<u32>(merged_range_count));
+   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_upload_count",
+                    static_cast<u32>(upload_ranges_.size()));
+ 
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -173,6 +173,8 @@
+   ScopeGuard write_listener_;
+   bool write_listener_registered_ = false;
+ 
++  /** Scratch storage for sorted, page-aligned multi-range requests on the GPU worker. */
++  std::vector<std::pair<u32, u32>> merged_request_ranges_;
+   /** Ranges to upload, generated by RequestRanges. */
+   std::vector<std::pair<u32, u32>> upload_ranges_;
+ 
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -48,6 +48,7 @@
+ class XenosGraphicsDriverBase;
+ class XenosSettings;
+ class Shader;
++class SharedMemory;
+ 
+ enum class ReadbackResolveMode : u8 {
+   kDisabled,
+@@ -200,6 +201,9 @@
+    * @return Always true.
+    */
+   bool AcquireOcclusionQueryIndex(u32& host_index_out);
++
++  /** Prepares all changed vertex fetch ranges in one shared-memory request. */
++  bool RequestVertexBuffers(SharedMemory& shared_memory, const Shader& vertex_shader);
+ 
+   /** Marks every vertex fetch constant as needing a new upload. */
+   void InvalidateAllVertexBufferResidency();
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -12,6 +12,7 @@
+ #include <rex/diagnostics/compile_trace.h>
+ #include <bit>
+ #include <algorithm>
++#include <array>
+ #include <chrono>
+ #include <cinttypes>
+ #include <cmath>
+@@ -29,6 +30,8 @@
+ #include "gpu/xenos/physical_memory.h"
+ #include <rex/xenos/texture.h>
+ #include "gpu/xenos/sampler_info.h"
++#include "gpu/xenos/pipeline/shader/shader.h"
++#include "gpu/xenos/shared_memory.h"
+ #include <rex/xenos/fetch.h>
+ #include <rex/xenos/format.h>
+ #include <rex/xenos/packet.h>
+@@ -186,6 +189,61 @@
+     occlusion_query_cursor_ = 0;
+   }
+   host_index_out = occlusion_query_cursor_++;
++  return true;
++}
++
++bool CommandProcessor::RequestVertexBuffers(SharedMemory& shared_memory,
++                                            const Shader& vertex_shader) {
++  const auto& used = vertex_shader.GetConstantRegisterMap().vertex_fetch_bitmap;
++  const std::array<u32, 3> pending = {
++      used[0] & ~static_cast<u32>(vertex_buffers_in_sync_[0]),
++      used[1] & ~static_cast<u32>(vertex_buffers_in_sync_[0] >> 32),
++      used[2] & ~static_cast<u32>(vertex_buffers_in_sync_[1]),
++  };
++  if (!(pending[0] | pending[1] | pending[2])) {
++    return true;
++  }
++
++  // This storage is only needed when a fetch becomes dirty. The request covers
++  // a single draw; it never moves uploads across draws or guest memory writes.
++  std::array<std::pair<u32, u32>, kVertexFetchCount> ranges;
++  size_t range_count = 0;
++  for (u32 word = 0; word < pending.size(); ++word) {
++    u32 bits = pending[word];
++    u32 bit;
++    while (rex::bit_scan_forward(bits, &bit)) {
++      bits &= bits - 1;
++      const u32 index = word * 32 + bit;
++      const xenos::VertexFetch fetch = register_file_->GetVertexFetch(index);
++      switch (fetch.type) {
++        case xenos::FetchConstantType::kVertex:
++          break;
++        case xenos::FetchConstantType::kInvalidVertex:
++          if (GetXenosSettings().allow_invalid_fetch_constants.Get()) {
++            break;
++          }
++          REXGPU_WARN(
++              "Vertex fetch constant {} ({:08X} {:08X}) has \"invalid\" type! "
++              "This is incorrect behavior, but you can try bypassing this by "
++              "setting xenos.allow_invalid_fetch_constants=true.",
++              index, fetch.dword_0, fetch.dword_1);
++          return false;
++        default:
++          REXGPU_WARN("Vertex fetch constant {} ({:08X} {:08X}) is completely invalid!",
++                      index, fetch.dword_0, fetch.dword_1);
++          return false;
++      }
++      ranges[range_count++] = {fetch.address << 2, fetch.size << 2};
++    }
++  }
++
++  if (!shared_memory.RequestRanges(ranges.data(), range_count)) {
++    REXGPU_FAIL(false, "Failed to request {} vertex buffer range(s) in the shared memory",
++                range_count);
++  }
++
++  vertex_buffers_in_sync_[0] |= (static_cast<u64>(pending[1]) << 32) | pending[0];
++  vertex_buffers_in_sync_[1] |= pending[2];
+   return true;
+ }
+ 
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -2464,44 +2464,8 @@
+   }
+   // Must not call anything that can change the descriptor heap from now on.
+ 
+-  const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
+-  for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {
+-    u32 vfetch_bits_remaining = constant_map_vertex.vertex_fetch_bitmap[i];
+-    u32 j;
+-    while (rex::bit_scan_forward(vfetch_bits_remaining, &j)) {
+-      vfetch_bits_remaining &= ~(static_cast<u32>(1) << j);
+-      u32 vfetch_index = i * 32 + j;
+-      u64 vfetch_bit = static_cast<u64>(1) << (vfetch_index & 63);
+-      if (vertex_buffers_in_sync_[vfetch_index >> 6] & vfetch_bit) {
+-        continue;
+-      }
+-      xenos::VertexFetch vfetch_constant = regs.GetVertexFetch(vfetch_index);
+-      switch (vfetch_constant.type) {
+-        case xenos::FetchConstantType::kVertex:
+-          break;
+-        case xenos::FetchConstantType::kInvalidVertex:
+-          if (GetXenosSettings().allow_invalid_fetch_constants.Get()) {
+-            break;
+-          }
+-          REXGPU_WARN(
+-              "Vertex fetch constant {} ({:08X} {:08X}) has \"invalid\" type! "
+-              "This is incorrect behavior, but you can try bypassing this by "
+-              "setting xenos.allow_invalid_fetch_constants=true.",
+-              vfetch_index, vfetch_constant.dword_0, vfetch_constant.dword_1);
+-          return false;
+-        default:
+-          REXGPU_WARN("Vertex fetch constant {} ({:08X} {:08X}) is completely invalid!",
+-                      vfetch_index, vfetch_constant.dword_0, vfetch_constant.dword_1);
+-          return false;
+-      }
+-      if (!shared_memory_->RequestRange(vfetch_constant.address << 2, vfetch_constant.size << 2)) {
+-        REXGPU_FAIL(false,
+-                    "Failed to request vertex buffer at 0x{:08X} (size {}) in the "
+-                    "shared memory",
+-                    vfetch_constant.address << 2, vfetch_constant.size << 2);
+-      }
+-      vertex_buffers_in_sync_[vfetch_index >> 6] |= vfetch_bit;
+-    }
++  if (!RequestVertexBuffers(*shared_memory_, *vertex_shader)) {
++    return false;
+   }
+ 
+   memexport_ranges_.clear();
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -3984,44 +3984,8 @@
+     return draw_fail("update_bindings");
+   }
+ 
+-  const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
+-  for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {
+-    u32 vfetch_bits_remaining = constant_map_vertex.vertex_fetch_bitmap[i];
+-    u32 j;
+-    while (rex::bit_scan_forward(vfetch_bits_remaining, &j)) {
+-      vfetch_bits_remaining &= ~(static_cast<u32>(1) << j);
+-      u32 vfetch_index = i * 32 + j;
+-      u64 vfetch_bit = static_cast<u64>(1) << (vfetch_index & 63);
+-      if (vertex_buffers_in_sync_[vfetch_index >> 6] & vfetch_bit) {
+-        continue;
+-      }
+-      xenos::VertexFetch vfetch_constant = regs.GetVertexFetch(vfetch_index);
+-      switch (vfetch_constant.type) {
+-        case xenos::FetchConstantType::kVertex:
+-          break;
+-        case xenos::FetchConstantType::kInvalidVertex:
+-          if (GetXenosSettings().allow_invalid_fetch_constants.Get()) {
+-            break;
+-          }
+-          REXGPU_WARN(
+-              "Vertex fetch constant {} ({:08X} {:08X}) has \"invalid\" type! "
+-              "This is incorrect behavior, but you can try bypassing this by "
+-              "setting xenos.allow_invalid_fetch_constants=true.",
+-              vfetch_index, vfetch_constant.dword_0, vfetch_constant.dword_1);
+-          return false;
+-        default:
+-          REXGPU_WARN("Vertex fetch constant {} ({:08X} {:08X}) is completely invalid!",
+-                      vfetch_index, vfetch_constant.dword_0, vfetch_constant.dword_1);
+-          return false;
+-      }
+-      if (!shared_memory_->RequestRange(vfetch_constant.address << 2, vfetch_constant.size << 2)) {
+-        REXGPU_FAIL(false,
+-                    "Failed to request vertex buffer at 0x{:08X} (size {}) in the shared "
+-                    "memory",
+-                    vfetch_constant.address << 2, vfetch_constant.size << 2);
+-      }
+-      vertex_buffers_in_sync_[vfetch_index >> 6] |= vfetch_bit;
+-    }
++  if (!RequestVertexBuffers(*shared_memory_, *vertex_shader)) {
++    return false;
+   }
+ 
+   u32 memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
+@@ -4100,6 +4066,7 @@
+   const bool hoist_reads = !memexport_writes_possible &&
+       device_properties.driverID == VK_DRIVER_ID_MOLTENVK && GetVulkanSettings().shared_memory_upload_batching.Get();
+   deferred_command_buffer_.SetSharedMemoryReadOnlyPass(hoist_reads);
+   if (hoist_reads) {
++    const auto& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
+     for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {
+       u32 bits = constant_map_vertex.vertex_fetch_bitmap[i], bit;
+diff --git a/tests/unit/gpu/xenos_base_test.cpp b/tests/unit/gpu/xenos_base_test.cpp
+--- a/tests/unit/gpu/xenos_base_test.cpp
++++ b/tests/unit/gpu/xenos_base_test.cpp
+@@ -98,10 +98,13 @@
+   }
+ 
+   rex::u32 uploads = 0;
++  std::vector<std::pair<rex::u32, rex::u32>> last_upload;
++  rex::u32 page_size() const { return 1u << GetPageSizeLog2(); }
+ 
+  protected:
+   bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
+     ++uploads;
++    last_upload = ranges;
+     for (const auto& [start, count] : ranges) {
+       MarkRangeValid(start << GetPageSizeLog2(), count << GetPageSizeLog2(), false);
+     }
+@@ -171,6 +174,34 @@
+   title.listeners[0]->OnPhysicalWrite({kStart, kLength}, true);
+   REQUIRE(shared.RequestRange(kStart, kLength));
+   CHECK(shared.uploads == 2);
++}
++
++REX_TEST_CASE_METHOD(Fixture, "shared memory unions requested pages before upload", "[gpu][xenos]") {
++  FakeTitleContext title(rex::test::GetTestMemory());
++  TestSharedMemory shared(title);
++  const rex::u32 page = shared.page_size();
++  const std::pair<rex::u32, rex::u32> valid[] = {
++      {8 * page + 3, 20}, {4 * page + 31, 8}, {9 * page - 1, 2},
++      {4 * page + 1, 1}, {UINT32_MAX, 0}, {5 * page + 3, 1},
++  };
++  const std::pair<rex::u32, rex::u32> invalid[] = {
++      {4 * page, 2}, {rex::gpu::SharedMemory::kBufferSize - 1, 2},
++  };
++  CHECK_FALSE(shared.RequestRanges(invalid, std::size(invalid)));
++  CHECK_FALSE(shared.RequestRange(rex::gpu::SharedMemory::kBufferSize, 1));
++  CHECK(shared.RequestRange(UINT32_MAX, 0));
++  CHECK(shared.uploads == 0);
++  REQUIRE(shared.RequestRanges(valid, std::size(valid)));
++  CHECK(shared.uploads == 1);
++  CHECK(shared.last_upload == (std::vector<std::pair<rex::u32, rex::u32>>{{4, 2}, {8, 2}}));
++  REQUIRE(shared.RequestRange(4 * page + 1, 1));
++  REQUIRE(shared.RequestRanges(valid, std::size(valid)));
++  CHECK(shared.uploads == 1);
++
++  title.listeners[0]->OnPhysicalWrite({4 * page + 1, 1}, true);
++  REQUIRE(shared.RequestRanges(valid, std::size(valid)));
++  CHECK(shared.uploads == 2);
++  CHECK(shared.last_upload == (std::vector<std::pair<rex::u32, rex::u32>>{{4, 1}}));
+ }
+ 
+ namespace {

@@ -4,6 +4,8 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [core game performance plan](2026-11-29-cross-platform-performance-plan.md) tracks matched local CPU/GPU measurements and shared renderer and guest refactors.
+
 The [Xbox Dev Mode release plan](2026-11-25-xbox-dev-mode-release-plan.md) tracks the
 x64 UWP toolchain and platform probe, followed by the game runtime and release acceptance.
 

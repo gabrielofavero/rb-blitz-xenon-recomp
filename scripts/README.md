@@ -19,6 +19,38 @@ build configuration use these directories:
 | `shaders/` | Shader discovery, catalogue, cache, coverage, and the [Windows Shader Run workflow](../docs/engine/shader-cache.md#part-10--developer-shader-run). |
 | `xex/` | XEX header inspection and image decryption tools. |
 
+### Matched Windows gameplay benchmarks
+
+Use a fresh run name for each measurement and keep the built game, profile,
+internal resolution, song, quality, presentation settings and shader-cache
+state matched across runs. The Shader Run driver navigates the game with the
+diagnostic pad.
+
+```powershell
+python scripts/shaders/shader_run.py baseline-d3d12 --renderer d3d12/rtv --route venue --no-powerup --perf-window 15 30
+```
+
+The benchmark waits for the rendering child, samples process CPU and Windows
+GPU engines, and aligns the samples with the observed guest song clock. It
+uses guest-state checkpoints and verifies the selected song by name in the
+Ultimate loadout or retail Results. Each run retains its raw capture, route
+evidence and `performance.json` under `out/shader-run/runs/<run-name>/`.
+Repeat for Vulkan with `--renderer vulkan/fbo` and a distinct run name.
+For equal-work trials, `--guest-fps-limit 30` applies the title's update
+cap. Check the recorded guest draw counts to confirm both builds sustain
+the selected cadence. The song clock must advance through the chosen window.
+Use `--direct-rgba8-texture-load` to trial the Vulkan storage-image path
+and `--event-gpu-ring-wait` to trial event-driven guest ring pacing.
+Isolate the flags in separate runs when attributing a gain.
+
+Use `--presentmon <path>` with the pinned 2.3.1 x64 executable in an
+ETW-authorized shell for per-present GPU and display observations. The
+no-ETW counter records elapsed engine work for the selected process. Engines
+can overlap, and the aggregate does not supply individual GPU frame times.
+For a capture attached independently to a running game, use
+`matched_performance.py capture --pid <rendering-child> --gpu-engines` and
+`matched_performance.py song --window 15 30` with the capture and game log.
+
 For example, regenerate the Steam Deck pad diagrams with
 `python scripts/controllers/generate_steam_deck_pads.py`.
 Regenerate both Switch Pro generations with

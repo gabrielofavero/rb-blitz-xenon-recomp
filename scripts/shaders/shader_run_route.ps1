@@ -12,7 +12,8 @@ param(
     [ValidateSet('esc', 'b')][string]$BackKey = 'esc',
     [ValidateRange(1, 900)][int]$TimeoutSec = 120,
     [ValidateRange(1, 900)][int]$SongTimeoutSec = 420,
-    [ValidateRange(0, 420)][int]$VenueSeconds = 0
+    [ValidateRange(0, 420)][int]$VenueSeconds = 0,
+    [ValidateRange(0, 400)][int]$PerformanceEndSeconds = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -183,6 +184,14 @@ function Record([string]$Name, $Event, [string]$Image, [string]$ScreenText = '',
 
 function Confirm-Screen([string]$Name, [string]$Pattern, [string]$Needle = '', [int]$Seconds = $TimeoutSec) {
     $script:step = $Name
+    # Matched performance runs avoid screen capture/OCR at routine checkpoints.
+    # Check song identity and wait for the loading screen's actual begin prompt.
+    if ($PerformanceEndSeconds -and $Name -notin @('loadout', 'song_loading', 'results')) {
+        $event = Wait-Trace $Pattern $script:traceUs $Seconds -Current
+        $script:traceUs = [long]$event.Groups['time'].Value
+        Record $Name $event '' '' 'guest_state_only'
+        return
+    }
     $last = ''
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $afterUs = $script:traceUs
@@ -210,6 +219,28 @@ function Confirm-Screen([string]$Name, [string]$Pattern, [string]$Needle = '', [
     throw "Timed out at $Name waiting for $Pattern with text '$Needle'; last capture: $last"
 }
 
+function Confirm-PerformanceWindow {
+    $script:step = 'performance_window'
+    $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+    $end = 1000 * $PerformanceEndSeconds
+    do {
+        $log = Read-RunLog
+        $last = $log.LastIndexOf('framerate_probe:')
+        if ($last -ge 0) {
+            $probe = [regex]::Match($log.Substring($last), '^framerate_probe:[^\r\n]*?song_clock_samples=(?<count>\d+) song_clock_raw=(?<clock>\S+)')
+            $position = 0.0
+            if ($probe.Success -and [int]$probe.Groups['count'].Value -gt 0 -and
+                [double]::TryParse($probe.Groups['clock'].Value, [Globalization.NumberStyles]::Float,
+                    [Globalization.CultureInfo]::InvariantCulture, [ref]$position) -and $position -ge $end) {
+                Record $script:step $probe '' '' 'guest_state_only' -Sample
+                return
+            }
+        }
+        Start-Sleep -Seconds 1
+    } while ($stopwatch.Elapsed.TotalSeconds -lt $SongTimeoutSec)
+    throw "Song clock did not reach $PerformanceEndSeconds seconds"
+}
+
 $title = 'shader_trace: ui_context=splash_screen/splash_panel/start\.but/stable'
 $menu = 'shader_trace: ui_context=splash_screen/splash_panel/start\.lst/stable'
 $preparationScreen = 'shader_trace: ui_context=server_connect_screen/server_connect_panel/[^/]*/stable'
@@ -220,6 +251,8 @@ $load = 'shader_trace: ui_context=loading_screen/[^/]+/[^/]*/stable'
 $playing = 'shader_trace: phase=active_song '
 $paused = 'shader_trace: ui_context=game_screen/pause_panel/[^/]*/stable'
 $results = 'shader_trace: ui_context=(results_breakdown|career_results)_screen/[^/]+/[^/]*/stable'
+# OCR may join adjacent glyph groups in the game's condensed song-title font.
+$SongTitlePattern = ([regex]::Escape($SongName) -replace '\\ ', '\s*')
 
 try {
     Confirm-Screen 'title' $title 'TO START|PRESS START'
@@ -236,7 +269,7 @@ try {
     $post = Wait-Trace 'shader_trace: phase=post_a_loading ' $script:traceUs
     $script:traceUs = [long]$post.Groups['time'].Value
     $postImage = ''
-    if (Read-Trace $preparationScreen $script:traceUs -Current) {
+    if (-not $PerformanceEndSeconds -and (Read-Trace $preparationScreen $script:traceUs -Current)) {
         try {
             $capture = Capture $script:step
             if (Read-Trace $preparationScreen $script:traceUs -Current) { $postImage = $capture }
@@ -260,7 +293,7 @@ try {
     Drive @("key:$SelectKey")
 
     if ($Route -ne 'retail') {
-        Confirm-Screen 'loadout' $loadout ([regex]::Escape($SongName))
+        Confirm-Screen 'loadout' $loadout $SongTitlePattern
         if ($runPowerup) {
             Drive @("key:$SelectKey")
             $choices = 'shader_trace: ui_context=powerup_select_screen/powerup_select_panel/active_powerups\.lst/stable'
@@ -288,17 +321,22 @@ try {
     if ($runPowerup) {
         $script:step = 'powerup_activated'
         $effect = Wait-Trace 'shader_run: powerup activated attempt=\d+ effect=overdrive ' $script:traceUs 15
-        $image = Capture $script:step
-        Record $script:step $effect $image
+        if ($PerformanceEndSeconds) { Record $script:step $effect '' '' 'guest_state_only' }
+        else { Record $script:step $effect (Capture $script:step) }
         $script:traceUs = [long]$effect.Groups['time'].Value
     }
 
-    Drive @('key:pause')
-    Confirm-Screen 'pause' $paused
-    Drive @('key:pause')
-    Confirm-Screen 'resume' $playing
+    if (-not $PerformanceEndSeconds) {
+        Drive @('key:pause')
+        Confirm-Screen 'pause' $paused
+        Drive @('key:pause')
+        Confirm-Screen 'resume' $playing
+    }
 
-    if ($Route -ne 'retail' -and $VenueSeconds -gt 0) {
+    if ($PerformanceEndSeconds) {
+        Confirm-PerformanceWindow
+        if ($Route -eq 'retail') { Confirm-Screen 'results' $results ([regex]::Escape($SongName)) $SongTimeoutSec }
+    } elseif ($Route -ne 'retail' -and $VenueSeconds -gt 0) {
         Start-Sleep -Seconds $VenueSeconds
         $script:step = if ($Route -eq 'venue') { 'venue_sample' } else { 'gameplay_sample' }
         $event = Read-Trace $playing 0 -Current
@@ -307,7 +345,7 @@ try {
         if (-not (Read-Trace $playing 0 -Current)) { throw 'Gameplay ended during the capture' }
         Record $script:step $event $image -Sample
     } else {
-        Confirm-Screen 'results' $results ([regex]::Escape($SongName)) $SongTimeoutSec
+        Confirm-Screen 'results' $results $SongTitlePattern $SongTimeoutSec
     }
 } catch {
     $message = $_.Exception.Message

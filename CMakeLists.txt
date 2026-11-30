@@ -166,6 +166,7 @@ endif()
 set(RBBLITZ_SOURCES
     src/main.cpp
     src/hooks/audio_stream.cpp
+    src/hooks/gpu_ring_wait.cpp
     src/diag/probe.cpp
     src/diag/probe_overlay.cpp
     src/diag/probe_points.cpp
@@ -456,6 +457,32 @@ endif()
 
 rexglue_setup_target(rb_blitz)
 
+option(RBBLITZ_GUEST_PROFILE_GENERATE "Instrument recompiled guest code for Clang PGO" OFF)
+set(RBBLITZ_GUEST_PROFILE_USE "" CACHE FILEPATH "Merged Clang PGO profile for recompiled guest code")
+if(RBBLITZ_GUEST_PROFILE_GENERATE OR RBBLITZ_GUEST_PROFILE_USE)
+    if(RBBLITZ_GUEST_PROFILE_GENERATE AND RBBLITZ_GUEST_PROFILE_USE)
+        message(FATAL_ERROR "Select one guest profile mode for this build")
+    endif()
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$" OR
+       NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+        message(FATAL_ERROR "Guest PGO requires the Clang C++ driver")
+    endif()
+    if(NOT TARGET rb_blitz_recompiled)
+        message(FATAL_ERROR "Generate the guest sources before configuring guest PGO")
+    endif()
+    if(RBBLITZ_GUEST_PROFILE_GENERATE)
+        target_compile_options(rb_blitz_recompiled PRIVATE -fprofile-generate)
+        target_link_options(rb_blitz PRIVATE -fprofile-generate)
+    else()
+        get_filename_component(RBBLITZ_GUEST_PROFILE_PATH "${RBBLITZ_GUEST_PROFILE_USE}" ABSOLUTE)
+        if(NOT EXISTS "${RBBLITZ_GUEST_PROFILE_PATH}" OR IS_DIRECTORY "${RBBLITZ_GUEST_PROFILE_PATH}")
+            message(FATAL_ERROR "Guest PGO profile is not a file: ${RBBLITZ_GUEST_PROFILE_PATH}")
+        endif()
+        target_compile_options(rb_blitz_recompiled PRIVATE "-fprofile-use=${RBBLITZ_GUEST_PROFILE_PATH}")
+        set_property(SOURCE ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES} APPEND PROPERTY
+            OBJECT_DEPENDS "${RBBLITZ_GUEST_PROFILE_PATH}")
+    endif()
+endif()
 
 # The SDK tracks provider and SDL outputs as link dependencies, so a changed
 # runtime module relinks the host and restages the current files.

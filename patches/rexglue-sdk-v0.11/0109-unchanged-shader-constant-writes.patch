@@ -1,0 +1,197 @@
+diff --git a/src/gpu/xenos/shader_constant_write.h b/src/gpu/xenos/shader_constant_write.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/shader_constant_write.h
+@@ -0,0 +1,38 @@
++// Copyright (c) 2026 ReXGlue contributors.
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include <cmath>
++#include <cstddef>
++
++#include <rex/memory/endian.h>
++#include <rex/types.h>
++#include <simde/x86/ssse3.h>
++
++namespace rex::gpu {
++
++// Compare bitwise to the big endian packet words. Equal float values may have
++// different guest bits (for example, NaN payloads and signed zero).
++inline bool ShaderConstantRangeUnchanged(const u32* registers, const u32* packet, size_t count) {
++  const auto swap_dwords = simde_mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4,
++                                              11, 10, 9, 8, 15, 14, 13, 12);
++  size_t i = 0;
++  for (; count - i >= 4; i += 4) {
++    const auto next = simde_mm_shuffle_epi8(
++        simde_mm_loadu_si128(reinterpret_cast<const simde__m128i*>(packet + i)), swap_dwords);
++    const auto current =
++        simde_mm_loadu_si128(reinterpret_cast<const simde__m128i*>(registers + i));
++    if (simde_mm_movemask_epi8(simde_mm_cmpeq_epi32(next, current)) != 0xFFFF) {
++      return false;
++    }
++  }
++  for (; i < count; ++i) {
++    if (registers[i] != memory::load_and_swap<u32>(packet + i)) {
++      return false;
++    }
++  }
++  return true;
++}
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -93,6 +93,8 @@
+   REX_SETTING(bool, clear_memory_page_state, true,
+               "Refresh the page valid state from GPU written memory at frame end. Turning it off "
+               "lowers CPU cost but may break memory coherency");
++  REX_SETTING(bool, skip_unchanged_shader_constants, true,
++              "Keep uploaded shader constants after identical ALU, bool or loop writes", kRestart);
+   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
+   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
+               "When draw resolution scaling is active, sample from the center of each scaled block "
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -218,6 +218,7 @@
+    */
+   void InvalidateVertexBufferResidencyRange(u32 first_vfetch, u32 last_vfetch);
+ 
++  bool skip_unchanged_shader_constants_ = true;
+   u32 occlusion_query_cursor_ = 0;
+   u64 vertex_buffers_in_sync_[2] = {};
+ 
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -101,6 +101,7 @@
+ CommandProcessor::~CommandProcessor() = default;
+ 
+ bool CommandProcessor::Initialize() {
++  skip_unchanged_shader_constants_ = GetXenosSettings().skip_unchanged_shader_constants.Get();
+   for (u32 i = 0; i < 256; ++i) {
+     u32 value = i * 0x3FF / 0xFF;
+     xenos::reg::DC_LUT_30_COLOR& gamma_ramp_entry = gamma_ramp_256_entry_table_[i];
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -22,6 +22,7 @@
+ #include <rex/assert.h>
+ #include <rex/platform/perf.h>
+ #include "gpu/xenos/d3d12/command_processor.h"
++#include "gpu/xenos/shader_constant_write.h"
+ #include "gpu/xenos/d3d12/fence_sync.h"
+ #include "gpu/xenos/physical_memory.h"
+ #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
+@@ -1816,6 +1817,11 @@
+ 
+   if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
+       end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
++    if (skip_unchanged_shader_constants_ &&
++        (cbuffer_binding_float_vertex_.up_to_date || cbuffer_binding_float_pixel_.up_to_date) &&
++        ShaderConstantRangeUnchanged(register_file_->values + start_index, base, num_registers)) {
++      return;
++    }
+     memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+     if (frame_open_) {
+       u32 first_float_constant =
+@@ -1843,6 +1849,11 @@
+ 
+   if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
+       end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
++    if (skip_unchanged_shader_constants_ &&
++        cbuffer_binding_bool_loop_.up_to_date &&
++        ShaderConstantRangeUnchanged(register_file_->values + start_index, base, num_registers)) {
++      return;
++    }
+     memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+     cbuffer_binding_bool_loop_.up_to_date = false;
+     return;
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -40,6 +40,7 @@
+ #include <rex/title.h>
+ #include <rex/xenos/register.h>
+ #include "gpu/xenos/vulkan/command_processor.h"
++#include "gpu/xenos/shader_constant_write.h"
+ #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
+ #include "gpu/xenos/vulkan/descriptor_binding_state.h"
+ #include "gpu/xenos/physical_memory.h"
+@@ -2277,6 +2278,13 @@
+ 
+   if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
+       end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
++    if (skip_unchanged_shader_constants_ &&
++        (current_constant_buffers_up_to_date_ &
++         ((UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatVertex) |
++          (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel))) &&
++        ShaderConstantRangeUnchanged(register_file_->values + start_index, base, num_registers)) {
++      return;
++    }
+     memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+     if (frame_open_) {
+       u32 first_float_constant =
+@@ -2306,6 +2314,12 @@
+ 
+   if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
+       end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
++    if (skip_unchanged_shader_constants_ &&
++        (current_constant_buffers_up_to_date_ &
++         (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferBoolLoop)) &&
++        ShaderConstantRangeUnchanged(register_file_->values + start_index, base, num_registers)) {
++      return;
++    }
+     memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+     current_constant_buffers_up_to_date_ &=
+         ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferBoolLoop);
+diff --git a/tests/unit/gpu/xenos_base_test.cpp b/tests/unit/gpu/xenos_base_test.cpp
+--- a/tests/unit/gpu/xenos_base_test.cpp
++++ b/tests/unit/gpu/xenos_base_test.cpp
+@@ -11,6 +11,8 @@
+ #include "rex_test.h"
+ 
+ #include <algorithm>
++#include <array>
++#include <bit>
+ #include <atomic>
+ #include <chrono>
+ #include <thread>
+@@ -25,6 +27,7 @@
+ #include "fake_driver_context.h"
+ #include "fake_title_context.h"
+ #include "gpu/xenos/null/null_xenos_graphics_driver.h"
++#include "gpu/xenos/shader_constant_write.h"
+ #include "gpu/xenos/shared_memory.h"
+ #include "test_memory.h"
+ 
+@@ -316,3 +319,26 @@
+   driver.DetachTitle();
+   driver.Shutdown();
+ }
++
++REX_TEST_CASE("shader constant comparison preserves changed packet bits", "[gpu][xenos]") {
++  using rex::u32;
++  using rex::gpu::ShaderConstantRangeUnchanged;
++  const std::array<u32, 9> registers{0x80000000u, 0x7FC00001u, 1u, 2u, 3u,
++                                     4u, 0xFFFFFFFFu, 32768u, 65535u};
++  std::array<u32, 9> packet;
++  std::ranges::transform(registers, packet.begin(), [](u32 word) { return std::byteswap(word); });
++  for (size_t offset = 0; offset < registers.size(); ++offset) {
++    const size_t count = registers.size() - offset;
++    CHECK(ShaderConstantRangeUnchanged(registers.data() + offset, packet.data() + offset, count));
++  }
++  for (size_t i = 0; i < packet.size(); ++i) {
++    packet[i] ^= std::byteswap(1u);
++    CHECK_FALSE(ShaderConstantRangeUnchanged(registers.data(), packet.data(), packet.size()));
++    // An adjacent packet write outside this range cannot invalidate it.
++    CHECK(ShaderConstantRangeUnchanged(registers.data(), packet.data(), i));
++    packet[i] ^= std::byteswap(1u);
++  }
++  packet[0] = 0;
++  CHECK_FALSE(ShaderConstantRangeUnchanged(registers.data(), packet.data(), 1));
++  CHECK(ShaderConstantRangeUnchanged(nullptr, nullptr, 0));
++}

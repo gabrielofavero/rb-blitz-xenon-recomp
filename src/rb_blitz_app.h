@@ -35,6 +35,7 @@
 #include "diag/probe.h"
 #include "enhancements.h"
 #include "fs/path_policy.h"
+#include "hooks/gpu_ring_wait.h"
 #include "hooks/menu_filter.h"
 #include "hooks/dlc.h"
 #include "hooks/content_progress.h"
@@ -282,6 +283,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   rex::Result<void> OnSettingsLoaded(rex::SettingsRegistry& registry) override {
+    rb_blitz::gpu_ring_wait::ConfigureEventWaits();
     using namespace rb_blitz::settings;
     rb_blitz::input::last_device::SetMouseAsTouch(title::mouse_as_touch.Get());
     REX_TRY_VOID(ApplyLegacyLoggingInputs());
