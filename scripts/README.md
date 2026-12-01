@@ -88,6 +88,12 @@ checkpoints. The route interval includes the finish transition. A rejected
 raw song-clock interval is reported in `fixed_song_window` while the
 checkpoint-aligned route remains available.
 
+Vulkan `--gpu-timing` reports `draw_pass_exits` for builds that record the
+exit reasons. Divide each counter by the report's `samples` to get exits
+per frame. The counters classify ordinary draw passes by their begin site
+and count the operation that closed them. `draw_passes` is also available
+when analyzing older captures that record only starts and draw-entry breaks.
+
 Use `--presentmon <path>` with the pinned 2.3.1 x64 executable in an
 ETW-authorized shell for per-present GPU and display observations. The
 no-ETW counter records elapsed engine work for the selected process. Engines

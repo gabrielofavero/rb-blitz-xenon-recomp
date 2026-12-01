@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-11-30. **87 SDK patches** target exact
+Status: registered production stack, 2026-11-30. **92 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0119**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0120**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -117,6 +117,13 @@ No removed SDK API shim or second runtime is introduced.
   transfer draws. It adds logical skip coverage and sample/pass diagnostics.
   The Vulkan depth-to-stencil-bit fallback tests the sampled stencil aspect
   and discards fragments for clear bits.
+- [0120](0120-vulkan-draw-pass-exit-diagnostics.patch) attributes ordinary
+  draw-pass exits to uploads, draw-entry barriers, draw-target changes,
+  attachment work, texture work, submission close and other callers. It
+  attributes the operation that closed the pass and uses the existing 0116
+  timing opt-in and 0119 pass-start definition. The counter extension has
+  separate ownership because it spans multiple Vulkan subsystems and works
+  at every upload-cache budget and stencil setting.
 
 The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
 records measured validation and outstanding hardware coverage.

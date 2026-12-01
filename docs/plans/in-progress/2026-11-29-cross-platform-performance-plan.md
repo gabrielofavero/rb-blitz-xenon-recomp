@@ -7,13 +7,14 @@ M4 has full-song tooling and Xbox provider compile evidence.
 R5 has repeated Windows Vulkan gains at 720p, a 60 Hz host-display comparison,
 and a 1080p full-song pair with Point Doubler. The Windows 1080p60 budget
 gate selected 32 MiB as the local opt-in reference with stencil skip.
-Other device classes, default AA and exact displayed guest frame attribution
-remain open.
+Other device classes and exact displayed guest frame attribution remain open.
 R4 captured and replayed production stencil transfers on Windows Vulkan
 and D3D12. The replay exposed and corrected the Vulkan per-bit fallback.
-Vulkan full-song and 60 Hz timing with the correction needs a new baseline.
-Default-AA coverage and other native platforms remain open.
-R4/R5 has passed the local combined Vulkan 1080p measurement gate.
+One corrected 1080p60 full-song block used the Windows desktop AA defaults
+and confirmed 32 MiB as the local reference. It attributed the drop from
+505 to 54 ordinary passes per frame to fewer upload-driven exits. Repeats
+with varied content and AA backing and other native platforms remain open.
+The initial R4/R5 combined Vulkan 1080p gate predates the fallback correction.
 The cache and stencil skip together cut full-song median GPU time
 from 25.56 to 12.34 ms, with a 51.6–53.4% reduction across three matched
 song-window blocks. Both trials remain opt-in pending qualification.
@@ -392,15 +393,15 @@ Begin this prototype with the first comparable replay, alongside R3–R6. Measur
 1. **Qualify the Vulkan upload cache.** Use 32 MiB as the local 1080p60
    reference and retain 64 MiB for comparison. Repeat with default AA and
    representative content on shared-memory or constrained devices before
-   choosing release defaults. Count pass exits during shared-memory
-   uploads and use the page inventory to identify the first producer that
-   can stay resident under R5.
+   choosing release defaults. Use the draw-pass exit receipts to measure
+   shared-memory upload interruptions. Use a per-page consumer inventory
+   to identify the first producer that can stay resident under R5.
 2. **Remove 1080p attachment work.** Build on the captured production
-   stencil replay. Qualify the corrected Vulkan fallback and the stencil
-   skip with default AA, dense gameplay, power-up effects and native device
-   coverage. Use the remaining owner transitions to identify transfers and
-   pass breaks that can be removed. Include relevant R2 and R3 lifetime
-   overlaps.
+   stencil replay. Expand the corrected Vulkan fallback and stencil-skip
+   comparison to additional AA backing, dense gameplay, power-up effects
+   and native devices. Use the remaining owner transitions to identify
+   transfers and pass breaks that can be removed. Include relevant R2 and
+   R3 lifetime overlaps.
 3. **Find what limits the improved build.** Correlate the long host display
    gaps seen in the 1080p60 runs with guest frame production, recording and
    scheduler waits. Use low- and target-resolution captures to distinguish
@@ -1699,3 +1700,76 @@ remain open.
   `d3d12/captured-native.log`, `vulkan/native-legacy.log`,
   `vulkan/native-final.log` and `vulkan/spirv-final.log`. The native
   fixture directories contain the build scripts and replay recipes.
+
+### 2026-11-30 · R5 Vulkan draw-pass exit attribution
+
+- Patch 0120 adds a reason to the operation that ends an ordinary Vulkan
+  draw pass. It uses the existing timing opt-in and classifies passes by
+  their begin site. It reports shared-memory upload, draw-entry barrier,
+  draw-target change, attachment work, texture work, submission end and
+  other call sites separately. The upload reason counts the unhoisted
+  copy path only when it closes an active ordinary draw pass. Existing
+  pass reuse, barriers and uploads follow the same order.
+- The matched analyzer reports the exit counts and their sample count
+  independently of the existing pass-start totals. Its regression test
+  covers available zero counts and mixed captures with older receipts.
+  All 92 SDK patches replayed from the pin and the five Vulkan files
+  touched by 0120 matched the working SDK.
+
+### 2026-11-30 · R4/R5 corrected Windows Vulkan 1080p60 comparison
+
+- Four full-song arms used the same Windows AMD64 GTX 970 release, Ultimate
+  `One Week` venue fixture, 60 Hz guest cap and 960×540 frontbuffer at 2×
+  draw scale. The isolated profile left AA at the desktop default. Native
+  2× backing and the compositor AA pass were both off in all four receipts.
+  The shader stores matched byte for byte and the preparation recipe and
+  completion data matched across the two warm seeds. Driver cache state was
+  uncontrolled. Each run reached verified 500-point Results and shut down
+  cleanly. Audio telemetry showed zero process-lifetime starved frames.
+
+  | Cache / stencil skip | GPU p50 (ms) | GPU p95 (ms) | GPU frames within 16.67 ms | Host displays/s | Draw passes/frame | Upload exits/frame | Peak working set (MiB) |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 32 MiB / off | 17.05 | 17.68 | 18.85% | 55.04 | 53.86 | 27.87 | 3,173.52 |
+  | 32 MiB / on | 12.37 | 13.01 | 99.97% | 59.63 | 53.67 | 27.55 | 3,169.95 |
+  | 0 MiB / on | 22.72 | 25.87 | 0.33% | 43.54 | 505.44 | 479.44 | 3,164.51 |
+  | 64 MiB / on | 12.51 | 12.97 | 99.98% | 56.44 | 50.45 | 24.44 | 3,202.29 |
+
+- All 40,566 timed GPU frames linked to PM4 and had exactly one exit per
+  recorded ordinary pass start. At common stencil settings, the 32 MiB
+  cache removed 94.3% of upload-triggered exits, accounting for the drop
+  of about 452 pass starts per frame. Attachment exits held near 22 per
+  frame and texture exits near three. The captures measure command and
+  pass counts. Physical traffic and per-page producer attribution remain
+  open. At 32 MiB the stencil skip cut median attachment time from 6.54
+  to 2.02 ms and removed about 56 redraws per frame while ordinary pass
+  counts stayed similar.
+- In the 29–45 s window, GPU p95 was 17.45, 12.87, 23.42 and 12.74 ms
+  in table order. Both cache-enabled stencil-skip arms met the GPU budget
+  for every timed frame in this window. Song seconds 98–118 ran at
+  59.70 host displays/s and 13.22 ms GPU p95 with 32 MiB and skip on,
+  versus 41.59 displays/s and 26.20 ms p95 with cache off and skip on.
+  The 32 MiB stencil-off and 64 MiB arms failed the dense window's
+  song-clock continuity check. All four checkpoint-aligned routes passed.
+- The 64 MiB arm used another 32.34 MiB of peak working set and saved
+  3.11 upload exits/frame versus 32 MiB with skip on. GPU timing was close.
+  The strict PresentMon QPC join linked 0.12–0.48% of full-route rows to a
+  guest generation, so the observed display rates describe host displays.
+  System CPU load and delivered guest draw cadence varied across arms.
+  Keep 32 MiB as the local opt-in reference and retain both opt-in gates
+  for release.
+- The longest native frame gaps were 3.27 s at 32 MiB with skip off and
+  2.55 s at 64 MiB with skip on. Each overlapped multi-second guest draw,
+  GPU command and presenter spans. The host samples around the 32 MiB
+  gap reported 100% busy, while the 64 MiB gap occurred at 8–19% busy.
+  Reanalysis of the earlier 3.62 s gap found the same overlapping roles.
+  Establish the first blocking call with scheduling and wait data under
+  R7. Group upload pages by consumer under R5 before a residency trial.
+  A broader upload-hoisting trial also needs proof that translated vertex
+  fetches stay inside the ranges the current hazard tracking declares.
+- Evidence is under `out/performance/r45-vulkan-pass-exits/` in
+  `r45exits60-full.json`, `r45exits60-fixed.json`, the valid `*.dense.json`
+  reports and `frame-gaps.json`. The Windows AMD64 release build and all
+  16 focused CTest registrations passed. Records are in `build-final.log`,
+  `ctest-final.log` and `sdk-replay.log`. The production fallback and
+  instrumentation still need native coverage on the other Vulkan hosts
+  and Windows ARM64. This block used one song and no power-up effect.

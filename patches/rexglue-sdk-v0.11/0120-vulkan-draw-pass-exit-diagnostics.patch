@@ -1,0 +1,379 @@
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -611,6 +611,13 @@
+   u32 height = 0;
+   u32 draw_pass_starts = 0;
+   u32 draw_entry_barrier_breaks = 0;
++  // Track passes by their begin site so exits account for the existing draw-pass starts.
++  bool draw_pass_active = false;
++  std::array<u32, size_t(RenderPassEndReason::kCount)> draw_pass_ends{};
++
++  u32 DrawPassEnds(RenderPassEndReason reason) const {
++    return draw_pass_ends[size_t(reason)];
++  }
+   std::array<Batch, kBatchCount> batches{};
+   Batch* recording = nullptr;
+   std::array<u32, kScopeCount> dropped{};
+@@ -3409,16 +3416,17 @@
+   return true;
+ }
+ 
+-bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
++bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass,
++                                            RenderPassEndReason reason) {
+   REX_ASSERT(submission_open_);
+   SplitPendingBarrier();
+   if (pending_barriers_.empty()) {
+     if (force_end_render_pass) {
+-      EndRenderPass();
++      EndRenderPass(reason);
+     }
+     return false;
+   }
+-  EndRenderPass();
++  EndRenderPass(reason);
+   for (auto it = pending_barriers_.cbegin(); it != pending_barriers_.cend(); ++it) {
+     auto it_next = std::next(it);
+     bool is_last = it_next == pending_barriers_.cend();
+@@ -3448,7 +3456,7 @@
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer) {
+   const VkRect2D render_area{{0, 0}, framebuffer->host_extent};
+   const bool was_in_render_pass = in_render_pass_;
+-  const bool barriers_submitted = SubmitBarriers(false);
++  const bool barriers_submitted = SubmitBarriers(false, RenderPassEndReason::kDrawBarrier);
+   if (gpu_timing_ && was_in_render_pass && barriers_submitted) {
+     ++gpu_timing_->draw_entry_barrier_breaks;
+   }
+@@ -3469,14 +3477,7 @@
+     }
+   }
+ 
+-  if (in_render_pass_) {
+-    if (use_dynamic_rendering) {
+-      deferred_command_buffer_.CmdVkEndRendering();
+-    } else {
+-      deferred_command_buffer_.CmdVkEndRenderPass();
+-    }
+-    in_render_pass_ = false;
+-  }
++  EndRenderPass(RenderPassEndReason::kDrawTarget);
+ 
+   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
+   current_framebuffer_ = framebuffer;
+@@ -3519,13 +3520,14 @@
+   in_render_pass_ = true;
+   if (gpu_timing_) {
+     ++gpu_timing_->draw_pass_starts;
++    gpu_timing_->draw_pass_active = true;
+   }
+ }
+ 
+ bool VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
+     VkImageView transfer_dest_view, bool transfer_dest_is_depth, const VkRect2D& render_area) {
+-  SubmitBarriers(false);
++  SubmitBarriers(false, RenderPassEndReason::kAttachment);
+   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+   bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
+                                vulkan_device->GetProperties().dynamicRendering;
+@@ -3543,14 +3545,7 @@
+     }
+   }
+ 
+-  if (in_render_pass_) {
+-    if (use_dynamic_rendering) {
+-      deferred_command_buffer_.CmdVkEndRendering();
+-    } else {
+-      deferred_command_buffer_.CmdVkEndRenderPass();
+-    }
+-    in_render_pass_ = false;
+-  }
++  EndRenderPass(RenderPassEndReason::kAttachment);
+ 
+   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
+   current_framebuffer_ = framebuffer;
+@@ -3621,10 +3616,14 @@
+   return true;
+ }
+ 
+-void VulkanCommandProcessor::EndRenderPass() {
++void VulkanCommandProcessor::EndRenderPass(RenderPassEndReason reason) {
+   REX_ASSERT(submission_open_);
+   if (!in_render_pass_) {
+     return;
++  }
++  if (gpu_timing_ && gpu_timing_->draw_pass_active) {
++    ++gpu_timing_->draw_pass_ends[size_t(reason)];
++    gpu_timing_->draw_pass_active = false;
+   }
+   if (current_render_pass_ == VK_NULL_HANDLE) {
+     deferred_command_buffer_.CmdVkEndRendering();
+@@ -5425,6 +5424,7 @@
+       gpu_timing_->first_submission = GetCurrentSubmission();
+       gpu_timing_->draw_pass_starts = 0;
+       gpu_timing_->draw_entry_barrier_breaks = 0;
++      gpu_timing_->draw_pass_ends.fill(0);
+       gpu_timing_->BeginSubmission(frame_current_, deferred_command_buffer_);
+     }
+     texture_descriptor_cache_.Clear();
+@@ -5570,7 +5570,7 @@
+       active_occlusion_query_ = {};
+     }
+ 
+-    EndRenderPass();
++    EndRenderPass(RenderPassEndReason::kSubmission);
+ 
+     pipeline_cache_->EndSubmission();
+ 
+@@ -5728,13 +5728,23 @@
+     if (gpu_timing_) {
+       REXGPU_INFO("gpu_timing_frame: backend=vulkan frame={} first_submission={} last_submission={} "
+                   "host_us={} frontbuffer_addr={} width={} height={} scale_x={} scale_y={} swap={} "
+-                  "draw_pass_starts={} draw_entry_barrier_breaks={}",
++                  "draw_pass_starts={} draw_entry_barrier_breaks={} "
++                  "draw_pass_end_shared_upload={} draw_pass_end_draw_barrier={} "
++                  "draw_pass_end_draw_target={} draw_pass_end_attachment={} "
++                  "draw_pass_end_texture={} draw_pass_end_submission={} draw_pass_end_other={}",
+                   frame_current_, gpu_timing_->first_submission, GetCurrentSubmission() - 1,
+                   rex::diagnostics::compile_trace::Now(), gpu_timing_->frontbuffer,
+                   gpu_timing_->width, gpu_timing_->height,
+                   texture_cache_->GetDrawResolutionScaleX(),
+                   texture_cache_->GetDrawResolutionScaleY(), GetObservedSwapId(),
+-                  gpu_timing_->draw_pass_starts, gpu_timing_->draw_entry_barrier_breaks);
++                  gpu_timing_->draw_pass_starts, gpu_timing_->draw_entry_barrier_breaks,
++                  gpu_timing_->DrawPassEnds(RenderPassEndReason::kSharedUpload),
++                  gpu_timing_->DrawPassEnds(RenderPassEndReason::kDrawBarrier),
++                  gpu_timing_->DrawPassEnds(RenderPassEndReason::kDrawTarget),
++                  gpu_timing_->DrawPassEnds(RenderPassEndReason::kAttachment),
++                  gpu_timing_->DrawPassEnds(RenderPassEndReason::kTexture),
++                  gpu_timing_->DrawPassEnds(RenderPassEndReason::kSubmission),
++                  gpu_timing_->DrawPassEnds(RenderPassEndReason::kOther));
+     }
+     if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
+       shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -243,11 +243,23 @@
+                               u32 src_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
+                               u32 dst_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
+                               bool skip_if_equal = true);
++  enum class RenderPassEndReason {
++    kSharedUpload,
++    kDrawBarrier,
++    kDrawTarget,
++    kAttachment,
++    kTexture,
++    kSubmission,
++    kOther,
++    kCount,
++  };
+   /**
+    * @param force_end_render_pass Whether to end the render pass even without barriers.
++   * @param reason Operation that requires leaving the pass, for GPU timing diagnostics.
+    * @return True when barriers were submitted, which closes the render pass.
+    */
+-  bool SubmitBarriers(bool force_end_render_pass);
++  bool SubmitBarriers(bool force_end_render_pass,
++                      RenderPassEndReason reason = RenderPassEndReason::kOther);
+ 
+   /**
+    * Begins a render pass from the render target cache if not started yet. The submission must be
+@@ -262,7 +274,7 @@
+    * Ends the render pass. Needed before anything outside the render pass scope, including
+    * pipeline barriers that are not part of it. The submission must be open.
+    */
+-  void EndRenderPass();
++  void EndRenderPass(RenderPassEndReason reason = RenderPassEndReason::kOther);
+ 
+   VkDescriptorSetLayout GetSingleTransientDescriptorLayout(
+       SingleTransientDescriptorLayout transient_descriptor_layout) const {
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -1302,7 +1302,8 @@
+                   resolve_copy_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                   sizeof(copy_shader_constants), &copy_shader_constants);
+             }
+-            command_processor_.SubmitBarriers(true);
++            command_processor_.SubmitBarriers(
++                true, VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+             command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
+           }
+ 
+@@ -1362,7 +1363,8 @@
+           command_buffer.CmdVkPushConstants(resolve_fsi_clear_pipeline_layout_,
+                                             VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                             sizeof(depth_clear_constants), &depth_clear_constants);
+-          command_processor_.SubmitBarriers(true);
++          command_processor_.SubmitBarriers(
++              true, VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+           command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
+         }
+         if (clear_color) {
+@@ -1382,7 +1384,8 @@
+                 resolve_fsi_clear_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                 sizeof(color_clear_constants), &color_clear_constants);
+           }
+-          command_processor_.SubmitBarriers(true);
++          command_processor_.SubmitBarriers(
++              true, VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+           command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
+         }
+         MarkEDRAMBufferModified();
+@@ -2135,7 +2138,8 @@
+   region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+   region.extent = {src.GetKey().GetWidth() * GetDrawResolutionScaleX(),
+                    src.GetPhysicalHeight() * GetDrawResolutionScaleY(), 1};
+-  command_processor_.SubmitBarriers(true);
++  command_processor_.SubmitBarriers(
++      true, VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+   command_processor_.GetDeferredCommandBuffer().CmdVkCopyImage(
+       src.GetImage(), src_layout, dst.GetImage(), dst_layout, region);
+ }
+@@ -2143,7 +2147,7 @@
+ void VulkanRenderTargetCache::RetireRenderTarget(std::unique_ptr<RenderTarget> target) {
+   REX_ASSERT(target);
+   const auto image = static_cast<VulkanRenderTarget&>(*target).GetImage();
+-  command_processor_.EndRenderPass();
++  command_processor_.EndRenderPass(VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+   auto& retired = retired_render_targets_.emplace_back(
+       command_processor_.GetCurrentSubmission(), std::move(target), std::vector<VkFramebuffer>());
+   for (auto it = framebuffers_.begin(); it != framebuffers_.end();) {
+@@ -4510,7 +4514,8 @@
+             host_depth_store_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
+             static_cast<u32>(offsetof(HostDepthStoreConstants, rectangle)),
+             sizeof(host_depth_store_rectangle_constant), &host_depth_store_rectangle_constant);
+-        command_processor_.SubmitBarriers(true);
++        command_processor_.SubmitBarriers(
++            true, VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+         command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
+         if (work) {
+           auto& owner = work->owners[i];
+@@ -5790,7 +5795,8 @@
+                                    image ? 3 : 2, sets, 0, nullptr);
+   commands.CmdVkPushConstants(layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                               image ? sizeof(constants) : sizeof(constants.resolve), &constants);
+-  command_processor_.SubmitBarriers(true);
++  command_processor_.SubmitBarriers(
++      true, VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+   const u32* extent = constants.resolve.extent;
+   commands.CmdVkDispatch((extent[0] + 63) / 64, extent[1] / 4, 1);
+   ++direct_color_resolve_count_;
+@@ -5912,7 +5918,8 @@
+                                           sizeof(u32) * kDumpPushConstantOffsets,
+                                           sizeof(last_offsets), &last_offsets);
+       }
+-      command_processor_.SubmitBarriers(true);
++      command_processor_.SubmitBarriers(
++          true, VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+       command_buffer.CmdVkDispatch(
+           (GetDrawResolutionScaleX() *
+                (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(rt_key.Is64bpp())) *
+diff --git a/src/gpu/xenos/vulkan/shared_memory.cpp b/src/gpu/xenos/vulkan/shared_memory.cpp
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -354,7 +354,8 @@
+                        (pending_ranges.back().first + pending_ranges.back().second -
+                         pending_ranges.front().first)
+                            << GetPageSizeLog2()));
+-    command_processor_.SubmitBarriers(true);
++    command_processor_.SubmitBarriers(
++        true, VulkanCommandProcessor::RenderPassEndReason::kSharedUpload);
+   }
+   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+   u64 submission_current = command_processor_.GetCurrentSubmission();
+diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/texture_cache.cpp
+--- a/src/gpu/xenos/vulkan/texture_cache.cpp
++++ b/src/gpu/xenos/vulkan/texture_cache.cpp
+@@ -519,7 +519,8 @@
+           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+           false);
+     }
+-    command_processor_.SubmitBarriers(true);
++    command_processor_.SubmitBarriers(
++        true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+     DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+     VkClearColorValue null_image_clear_color = kInvalidTextureFetchFallbackColor;
+     for (VkImage image : null_images) {
+@@ -1285,7 +1286,8 @@
+   }
+   vulkan_device->GetFunctions().vkUpdateDescriptorSets(vulkan_device->GetDevice(), 2, writes, 0, nullptr);
+   gpu_memory.Use(VulkanSharedMemory::Usage::kRead);
+-  command_processor_.SubmitBarriers(true);
++  command_processor_.SubmitBarriers(
++      true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+   command_processor_.BindExternalComputePipeline(conversion_pipeline_);
+   auto& commands = command_processor_.GetDeferredCommandBuffer();
+   commands.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, load_pipeline_layout_,
+@@ -1461,7 +1463,8 @@
+                                    deferred_resolve_pipeline_layout_, 0, 2, sets, 0, nullptr);
+   commands.CmdVkPushConstants(deferred_resolve_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(constants), &constants);
+-  command_processor_.SubmitBarriers(true);
++  command_processor_.SubmitBarriers(
++      true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+   commands.CmdVkDispatch((resolve.width + 63) / 64, (resolve.height + 3) / 4, 1);
+   texture.SetResolveBackingPinned(false);
+   resolve = {};
+@@ -1585,7 +1588,8 @@
+                                    kLoadDescriptorSetCount, sets, 0, nullptr);
+   commands.CmdVkPushConstants(direct_rgba8_load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(constants), &constants);
+-  command_processor_.SubmitBarriers(true);
++  command_processor_.SubmitBarriers(
++      true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+   commands.CmdVkDispatch((constants.size_blocks[0] + 31) / 32,
+                          (constants.size_blocks[1] + 15) / 16, 1);
+   ++direct_rgba8_load_count_;
+@@ -1655,7 +1659,8 @@
+             source_stage, destination_stage, source_access, destination_access,
+             old_layout, new_layout);
+       }
+-      command_processor_.SubmitBarriers(true);
++      command_processor_.SubmitBarriers(
++          true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+       auto& commands = command_processor_.GetDeferredCommandBuffer();
+       VkBufferImageCopy* regions = commands.CmdVkCopyBufferToImageEmplace(
+           source, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+@@ -2051,7 +2056,8 @@
+                                           sizeof(load_constants.host_offset),
+                                           &load_constants.host_offset);
+       }
+-      command_processor_.SubmitBarriers(true);
++      command_processor_.SubmitBarriers(
++          true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+       command_buffer.CmdVkDispatch(group_count_x, group_count_y, load_constants.size_blocks[2]);
+       load_constants.guest_offset += level_array_layer_stride_bytes_scaled;
+       load_constants.host_offset += static_cast<u32>(level_host_layout.layer_size_bytes);
+@@ -2150,7 +2156,8 @@
+                                             sizeof(load_constants_float_convert.host_offset),
+                                             &load_constants_float_convert.host_offset);
+         }
+-        command_processor_.SubmitBarriers(true);
++        command_processor_.SubmitBarriers(
++            true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+         command_buffer.CmdVkDispatch(group_count_x, group_count_y,
+                                      load_constants_float_convert.size_blocks[2]);
+         load_constants_float_convert.guest_offset += level_array_layer_stride_bytes;
+@@ -2181,7 +2188,8 @@
+         texture_src_stage_mask, texture_dst_stage_mask, texture_src_access_mask,
+         texture_dst_access_mask, texture_old_layout, texture_new_layout);
+   }
+-  command_processor_.SubmitBarriers(true);
++  command_processor_.SubmitBarriers(
++      true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+   VkBufferImageCopy* copy_regions = command_buffer.CmdVkCopyBufferToImageEmplace(
+       scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+       level_last - level_first + 1);
+@@ -2812,7 +2820,8 @@
+                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                 VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                 VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
+-            command_processor_.SubmitBarriers(true);
++            command_processor_.SubmitBarriers(
++                true, VulkanCommandProcessor::RenderPassEndReason::kTexture);
+             VkBufferCopy region{source_offset, dest_offset, size};
+             command_processor_.GetDeferredCommandBuffer().CmdVkCopyBuffer(
+                 source->buffer, dest->buffer, 1, &region);

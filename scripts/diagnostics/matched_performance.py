@@ -35,6 +35,9 @@ ATTACHMENT_OWNER_FIELDS = ("base_tiles", "pitch_tiles", "format", "guest_samples
 ATTACHMENT_WORK_FIELDS = ("transfer_bytes", "clear_bytes", "depth_snapshot_bytes", "prefix_copy_bytes",
                           "transfer_draws", "stencil_draws", "pass_starts", "pass_pixels")
 DRAW_PASS_COUNTERS = ("draw_pass_starts", "draw_entry_barrier_breaks")
+DRAW_PASS_EXIT_COUNTERS = ("draw_pass_end_shared_upload", "draw_pass_end_draw_barrier",
+                           "draw_pass_end_draw_target", "draw_pass_end_attachment",
+                           "draw_pass_end_texture", "draw_pass_end_submission", "draw_pass_end_other")
 GPU_TIMING_PM4_COUNTERS = ("packets", "dwords", "draw_packets", "issued_draws", "copy_draws",
                            "indirect_packets", "wait_packets", "indices_bytes")
 THREAD_CPU_INTERVAL_SECONDS = 1
@@ -1110,7 +1113,7 @@ def analyze_gpu_timing_window(log, window, guest=None):
             receipt = dict(frame=frame, utc_us=utc_us, clock_source=clock_source,
                            first_submission=first, last_submission=last)
             for name in ("host_us", "swap", "frontbuffer_addr", "width", "height", "scale_x", "scale_y",
-                         *DRAW_PASS_COUNTERS):
+                         *DRAW_PASS_COUNTERS, *DRAW_PASS_EXIT_COUNTERS):
                 if name in fields:
                     receipt[name] = gpu_timing_uint(fields, name)
             frames[backend][frame] = receipt
@@ -1192,11 +1195,11 @@ def analyze_gpu_timing_window(log, window, guest=None):
         skew_us = maximum_clock_skew_us.get(backend)
         report["max_frame_marker_clock_skew_ms"] = skew_us / 1000 if skew_us is not None else None
         report["pm4_linked_frames"] = sum(receipt.get("swap") in pm4 for receipt in report["frame_receipts"])
-        draw_pass_frames = [receipt for receipt in report["frame_receipts"]
-                            if all(field in receipt for field in DRAW_PASS_COUNTERS)]
-        if draw_pass_frames:
-            report["draw_passes"] = dict(samples=len(draw_pass_frames), **{
-                field: sum(receipt[field] for receipt in draw_pass_frames) for field in DRAW_PASS_COUNTERS})
+        for name, fields in (("draw_passes", DRAW_PASS_COUNTERS), ("draw_pass_exits", DRAW_PASS_EXIT_COUNTERS)):
+            samples = [receipt for receipt in report["frame_receipts"] if all(field in receipt for field in fields)]
+            if samples:
+                report[name] = dict(samples=len(samples), **{
+                    field: sum(receipt[field] for receipt in samples) for field in fields})
         report["attachment_work"] = summarize_gpu_attachment_work(
             attachment_timings[backend], attachment_batches[backend], invalid_attachment_batches[backend])
     pm4_summary = None

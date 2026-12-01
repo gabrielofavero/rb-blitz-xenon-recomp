@@ -722,6 +722,13 @@ These captures establish upload reuse and successful gameplay, not a repeatable
 FPS improvement. The cache therefore remains opt-in rather than changing the
 production default. CPU localization remains enabled.
 
+The Windows GTX 970 full-song comparison at 1920×1080 and a 60 Hz guest
+cap measured 479.44 upload-triggered pass exits per frame with the cache
+off and 27.55 with 32 MiB. Median GPU time moved from 22.72 to 12.37 ms
+with stencil skip enabled in both runs. The 64 MiB arm had similar GPU
+timing and higher peak working set. See the corrected comparison and
+its qualification limits in the [core performance plan](../plans/in-progress/2026-11-29-cross-platform-performance-plan.md#2026-11-30--r4r5-corrected-windows-vulkan-1080p60-comparison).
+
 
 ## Compact interface rendering storage (2026-11-26)
 

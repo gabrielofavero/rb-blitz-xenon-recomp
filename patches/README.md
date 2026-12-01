@@ -14,9 +14,9 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **91 registered production SDK patches** for exact release commit
+contains the **92 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0119**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0120**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
@@ -75,6 +75,11 @@ tiles. It keeps the destination preclear and depth transfer on D3D12 RTV
 and Vulkan FBO. It also makes the Vulkan depth-to-stencil-bit fallback test
 the sampled stencil value for each bit. Patch 0116 owns the GPU timing
 infrastructure.
+[0120 Vulkan draw-pass exit diagnostics](rexglue-sdk-v0.11/0120-vulkan-draw-pass-exit-diagnostics.patch)
+identifies the operation that ended each ordinary Vulkan draw pass in the
+0116 GPU timing receipt. The attribution covers shared-memory uploads from
+the 0101 path and is independent of the 0119 stencil optimization. It applies
+to Vulkan dynamic rendering and legacy render passes on all supported hosts.
 
 The [0105 Xbox UWP runtime patch](rexglue-sdk-v0.11/0105-xbox-uwp-runtime.patch)
 owns the x64 WindowsStore target, CoreWindow and D3D12 presentation, the

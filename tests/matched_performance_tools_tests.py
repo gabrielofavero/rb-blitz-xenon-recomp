@@ -392,11 +392,38 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(backend["scopes_ms"]["present"]["samples"], 0)
         self.assertEqual(backend["pm4_linked_frames"], 1)
         self.assertEqual(backend["draw_passes"], dict(samples=1, draw_pass_starts=22, draw_entry_barrier_breaks=3))
+        self.assertNotIn("draw_pass_exits", backend)
         receipt, = backend["frame_receipts"]
         self.assertEqual((receipt["frame"], receipt["frontbuffer_addr"], receipt["scale_y"]), (10, 16384, 2))
         self.assertEqual(receipt["scope_sum_ms"], {"attachment": 1.5, "resolve": 2.0})
         self.assertEqual(report["pm4"]["totals"]["issued_draws"], 32)
         self.assertEqual(backend["attachment_work"]["status"], "unavailable")
+
+    def test_draw_pass_exit_counters_preserve_zeros_and_legacy_samples(self):
+        def frame(number, counters):
+            return (f"gpu_timing_frame: backend=vulkan frame={number} first_submission={number} "
+                    f"last_submission={number} host_us={3000 + number} {counters}\n")
+
+        complete = ("draw_pass_end_shared_upload=4 draw_pass_end_draw_barrier=1 "
+                    "draw_pass_end_draw_target=2 draw_pass_end_attachment=3 "
+                    "draw_pass_end_texture=0 draw_pass_end_submission=1 draw_pass_end_other=0")
+        zeros = " ".join(f"{word.split('=')[0]}=0" for word in complete.split())
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            log.write_text(
+                frame(1, "draw_pass_starts=5 draw_entry_barrier_breaks=0")
+                + frame(2, "draw_pass_starts=12 draw_entry_barrier_breaks=2 " + complete)
+                + frame(3, zeros)
+                + frame(4, "draw_pass_end_shared_upload=99"), encoding="utf-8")
+            report = perf.analyze_gpu_timing_window(log, {"utc_begin": 10.001, "utc_end": 10.002},
+                {"clock_anchor": {"unix_us": 10_000_000, "steady_us": 2000}})
+
+        backend = report["backends"]["vulkan"]
+        self.assertEqual(backend["draw_passes"], dict(samples=2, draw_pass_starts=17, draw_entry_barrier_breaks=2))
+        self.assertEqual(backend["draw_pass_exits"], dict(samples=2, draw_pass_end_shared_upload=4,
+            draw_pass_end_draw_barrier=1, draw_pass_end_draw_target=2, draw_pass_end_attachment=3,
+            draw_pass_end_texture=0, draw_pass_end_submission=1, draw_pass_end_other=0))
+        self.assertEqual(backend["frame_receipts"][2]["draw_pass_end_shared_upload"], 0)
 
     def test_snapshot_deltas_use_only_monotonic_samples_inside_the_window(self):
         stamp = datetime(2026, 11, 30, 12)
