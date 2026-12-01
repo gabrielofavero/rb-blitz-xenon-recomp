@@ -50,8 +50,8 @@ skipping per-bit draws after the destination stencil preclear. With GPU timing,
 the owner report records logical destination bytes covered by the skip.
 Isolate the flags in separate runs when attributing a gain.
 
-Use `--shared-memory-snapshot-mb 64` to trial Vulkan's exact guest upload
-snapshot cache. Pair it with `--shared-memory-snapshot-mb 0` at the same
+Use `--shared-memory-snapshot-mb 32` to trial the selected renderer's exact
+guest upload snapshot cache. Pair it with `--shared-memory-snapshot-mb 0` at the same
 profile and song window. The run receipt records the budget. For a warm
 comparison, seed both arms from the same completed run at the same cap.
 With `--gpu-timing`, the report includes snapshot page-counter deltas

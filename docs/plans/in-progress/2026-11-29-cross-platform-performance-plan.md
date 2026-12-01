@@ -8,6 +8,9 @@ R5 has repeated Windows Vulkan gains at 720p, a 60 Hz host-display comparison,
 and a 1080p full-song pair with Point Doubler. The Windows 1080p60 budget
 gate selected 32 MiB as the local opt-in reference with stencil skip.
 Other device classes and exact displayed guest frame attribution remain open.
+R5 also shares exact upload snapshots with D3D12. On the GTX 970, the
+32 MiB D3D12 RTV trial cut GPU median time by 35.8–42.2% across two
+matched 1080p30 windows and 44.5% in one 1080p60 full-song pair.
 R4 captured and replayed production stencil transfers on Windows Vulkan
 and D3D12. The replay exposed and corrected the Vulkan per-bit fallback.
 One corrected 1080p60 full-song block used the Windows desktop AA defaults
@@ -390,12 +393,13 @@ Begin this prototype with the first comparable replay, alongside R3–R6. Measur
 
 ### Next work in order of measured opportunity
 
-1. **Qualify the Vulkan upload cache.** Use 32 MiB as the local 1080p60
-   reference and retain 64 MiB for comparison. Repeat with default AA and
+1. **Qualify upload snapshots.** Use 32 MiB as a local reference and
+   retain 64 MiB for Vulkan comparison. Repeat with default AA and
    representative content on shared-memory or constrained devices before
-   choosing release defaults. Use the draw-pass exit receipts to measure
-   shared-memory upload interruptions. Use a per-page consumer inventory
-   to identify the first producer that can stay resident under R5.
+   choosing release defaults. Use Vulkan draw-pass exits and the page
+   counters on both backends to measure remaining upload work. Use a
+   per-page consumer inventory to identify the first producer that can
+   stay resident under R5.
 2. **Remove 1080p attachment work.** Build on the captured production
    stencil replay. Expand the corrected Vulkan fallback and stencil-skip
    comparison to additional AA backing, dense gameplay, power-up effects
@@ -1773,3 +1777,77 @@ remain open.
   `ctest-final.log` and `sdk-replay.log`. The production fallback and
   instrumentation still need native coverage on the other Vulkan hosts
   and Windows ARM64. This block used one song and no power-up effect.
+
+### 2026-11-30 · R5 D3D12 exact upload snapshots
+
+- Patch 0121 shares patch 0101's exact-byte cache and staging policy with
+  D3D12. A whole-page match avoids staging and copy recording. A miss
+  stages the exact private bytes used for later comparisons. Write watches
+  are armed before the comparison. GPU writes and cache invalidation
+  discard stale snapshots. A failed upload rolls back page validity and
+  retains the exact snapshots of any already recorded copies for retry.
+  An exception during command recording also clears snapshots because
+  some staged bytes may have no recorded copy.
+  Each backend retains its native buffer state, barriers and submissions.
+  The D3D12 budget accepts 0–128 MiB and defaults to 0.
+- The native GTX 970 fixture linked the release D3D12 and shared objects.
+  All four combinations of snapshot off/on and committed/tiled backing
+  passed native mirror readback. The unchanged three-page refresh recorded
+  12,288 → 0 copy bytes and a final-byte mutation 12,288 → 4,096 bytes.
+  Real GPU overwrite, CPU invalidation, cache clear, full invalidation,
+  staging immutability and retry after a partial upload passed.
+  The hardened fixture injected an exception after the first 4,096-byte
+  copy was recorded. The retry staged both pages and native readback
+  matched on committed and tiled resources.
+- Two alternating comparisons used the D3D12 RTV path on the GTX 970,
+  `One Week` Ultimate venue with stencil skip on, a 960×540 frontbuffer
+  at 2×, desktop AA disabled, and the same warm application shader seed.
+  The GPU and process results use song seconds 25–50 at a 30 Hz cap.
+  The upload deltas use the 10–20 s counter span inside each window.
+
+  | Pair, 0 → 32 MiB | GPU p50 (ms) | GPU p95 (ms) | Pages staged/swap | Process CPU (ms/draw) | Peak working set (MiB) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Control first | 18.43 → 10.64 | 19.54 → 11.20 | 3,028 → 93 | 7.56 → 8.03 | 1,244.79 → 1,261.71 |
+  | Candidate first | 17.43 → 11.19 | 18.39 → 12.20 | 2,747 → 98 | 10.98 → 10.74 | 1,243.30 → 1,267.86 |
+
+  All 2,991 timed GPU frames linked to PM4. Guest cadence held at
+  29.88–29.93 draws/s. The enabled runs issued 1.3–2.9% fewer draws per
+  swap. Staged pages fell 96.4–96.9% and every enabled frame fit the
+  16.67 ms GPU budget in these windows. The CPU change differed by pair
+  and system activity varied. The table establishes the improvement in
+  GPU time and logical staged payload for this workload.
+- A separate 60 Hz pair used a fresh common shader seed and ran the
+  same route through verified 500-point Results. Both arms had complete
+  native GPU and PM4 receipts. The table covers the entire route,
+  including the finish transition.
+
+  | Metric | 0 MiB | 32 MiB |
+  | --- | ---: | ---: |
+  | GPU p50 / p95 (ms) | 17.06 / 19.83 | 9.47 / 9.98 |
+  | GPU frames within 16.67 ms | 4,206 / 10,301 | 11,052 / 11,053 |
+  | Staged pages per sampled swap | 2,791.73 | 100.72 |
+  | PresentMon host displays/s | 55.63 | 59.26 |
+  | Host display duration p99 (ms) | 33.37 | 16.73 |
+  | Peak working set (MiB) | 1,310.20 | 1,314.79 |
+  | Peak private bytes (MiB) | 2,228.75 | 2,247.39 |
+
+  Song seconds 25–50 gave 56.87 → 59.40 host displays/s and
+  18.05 → 9.93 ms GPU p95. The enabled full-song run issued 1.8% more
+  draws per swap. Background CPU fell from 15.83% to 6.63%, and the
+  measured CPU difference includes the workload and host load changes.
+  PresentMon supplies host display observations. Exact guest-generation
+  attribution remains open. Keep the D3D12 cache opt-in for broader
+  content, sample backing, device and platform qualification. The matched
+  gameplay receipts precede the exception-only rollback hardening.
+- The Windows AMD64 Release build and 17 focused CTest registrations
+  passed. On the final build, the Windows Vulkan FBO smoke route at
+  32 MiB covered song seconds 25–50 with 748 timed frames linked to PM4.
+  Its sampled counters recorded 1,743,685 page reuses and 59,431 staged
+  pages. The Xbox UWP AMD64 D3D12 provider compiled in the Store shell.
+  Xbox gameplay, Windows ARM64, and native Vulkan on Linux, macOS and
+  iOS remain open. All 93 SDK patches replayed from the pin and the 11
+  touched SDK paths matched the working tree. Evidence is in
+  `out/performance/r5-d3d12-snapshots/`, including `r5d3d12-fixed.json`,
+  `r5d3d1260-full.json`, `r5d3d1260-cadence.json`, `native-upload-final.log`,
+  `build-final.log`, `xbox-provider-retry.log`, `vulkan-regression.log`,
+  `ctest.log` and `sdk-replay.log`.

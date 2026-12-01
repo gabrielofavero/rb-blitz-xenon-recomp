@@ -1,0 +1,650 @@
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -3670,6 +3670,9 @@
+           texture_cache_->GetDrawResolutionScaleX(), texture_cache_->GetDrawResolutionScaleY(),
+           GetObservedSwapId());
+     }
+-    if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
+-      shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
++    if (shared_memory_) {
++      shared_memory_->EndFrame();
++      if (GetXenosSettings().clear_memory_page_state.Get()) {
++        shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
++      }
+     }
+diff --git a/src/gpu/xenos/d3d12/shared_memory.cpp b/src/gpu/xenos/d3d12/shared_memory.cpp
+--- a/src/gpu/xenos/d3d12/shared_memory.cpp
++++ b/src/gpu/xenos/d3d12/shared_memory.cpp
+@@ -10,14 +10,12 @@
+  */
+ 
+ #include <rex/diagnostics/compile_trace.h>
+-#include <cstring>
+ #include <utility>
+ #include <vector>
+ 
+ #include <rex/assert.h>
+ #include "gpu/xenos/d3d12/command_processor.h"
+ #include "gpu/xenos/d3d12/shared_memory.h"
+-#include "gpu/xenos/physical_memory.h"
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
+ #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+@@ -135,6 +133,8 @@
+       provider, rex::RoundUpPow2(gpu::d3d12::D3D12UploadBufferPool::kDefaultPageSize,
+                                  static_cast<size_t>(1) << GetPageSizeLog2()));
+ 
++  InitializeUploadSnapshots(command_processor_.GetD3D12Settings().shared_memory_snapshot_cache_mb.Get(),
++                            true);
+   return true;
+ }
+ 
+@@ -170,6 +170,10 @@
+ void D3D12SharedMemory::BeginSubmission() {
+   // ExecuteCommandLists is a full UAV barrier.
+   buffer_uav_writes_commit_needed_ = false;
++}
++
++void D3D12SharedMemory::EndFrame() {
++  ReportUploadSnapshots("d3d12");
+ }
+ 
+ void D3D12SharedMemory::CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATES new_state) {
+@@ -326,15 +330,10 @@
+       if (upload_buffer_mapping == nullptr) {
+         REXGPU_FAIL(false, "Failed to get a shared memory upload buffer");
+       }
+-      MarkRangeValid(upload_range_start << GetPageSizeLog2(), static_cast<u32>(upload_buffer_size),
+-                     false);
+-      const u8* upload_source =
+-          GetPhysicalForRead(GetMemory(), upload_range_start << GetPageSizeLog2(),
+-                             static_cast<u32>(upload_buffer_size));
+-      if (!upload_source) {
++      if (!StageUpload(upload_range_start << GetPageSizeLog2(),
++                       static_cast<u32>(upload_buffer_size), upload_buffer_mapping)) {
+         return false;
+       }
+-      std::memcpy(upload_buffer_mapping, upload_source, upload_buffer_size);
+       command_list.D3DCopyBufferRegion(buffer_, upload_range_start << GetPageSizeLog2(),
+                                        upload_buffer, static_cast<UINT64>(upload_buffer_offset),
+                                        static_cast<UINT64>(upload_buffer_size));
+diff --git a/src/gpu/xenos/d3d12/shared_memory.h b/src/gpu/xenos/d3d12/shared_memory.h
+--- a/src/gpu/xenos/d3d12/shared_memory.h
++++ b/src/gpu/xenos/d3d12/shared_memory.h
+@@ -46,6 +46,7 @@
+ 
+   void CompletedSubmissionUpdated();
+   void BeginSubmission();
++  void EndFrame();
+ 
+   // RequestRange can leave the buffer in copy destination state, so it precedes UseFor*.
+ 
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_settings.h b/src/gpu/xenos/host/d3d12/d3d12_settings.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_settings.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_settings.h
+@@ -54,6 +54,9 @@
+   REX_SETTING(std::string, render_target_path, "", "Render target implementation path",
+               kStartupOnly);
+   REX_SETTING(bool, tiled_shared_memory, true, "Use tiled shared memory", kRestart);
++  REX_SETTING(i32, shared_memory_snapshot_cache_mb, 0,
++              "Budget for exact CPU snapshots that avoid unchanged guest-memory uploads",
++              Range{0, 128}, kRestart);
+   REX_SETTING(bool, allow_tearing, true, "Allow variable refresh rate and tearing");
+   REX_SETTING(bool, debug, false, "Enable Direct3D 12 and DXGI debug layer", kStartupOnly);
+   REX_SETTING(bool, break_on_error, false, "Break on Direct3D 12 validation errors");
+diff --git a/src/gpu/xenos/host/vulkan/shared_memory_snapshot_cache.h b/src/gpu/xenos/host/vulkan/shared_memory_snapshot_cache.h
+deleted file mode 100644
+--- a/src/gpu/xenos/host/vulkan/shared_memory_snapshot_cache.h
++++ /dev/null
+@@ -1,64 +0,0 @@
+-// SPDX-License-Identifier: BSD-3-Clause
+-#pragma once
+-#include <algorithm>
+-#include <cstddef>
+-#include <cstdint>
+-#include <cstring>
+-#include <memory>
+-#include <vector>
+-
+-namespace rex::gpu::vulkan {
+-// Exact CPU copies of data already recorded for upload. These never alias live
+-// guest pages or GPU-owned memory. GPU writes must invalidate their page entries.
+-class SharedMemorySnapshotCache {
+- public:
+-  SharedMemorySnapshotCache(uint32_t address_space_size, uint32_t page_size, size_t budget)
+-      : page_size_(page_size),
+-        page_to_slot_(address_space_size / page_size, kMissing),
+-        owners_(std::min(page_to_slot_.size(), budget / page_size), kMissing),
+-        valid_(owners_.size(), 0),
+-        bytes_(owners_.empty() ? nullptr :
+-            std::make_unique_for_overwrite<uint8_t[]>(owners_.size() * page_size)) {}
+-
+-  bool Matches(uint32_t page, const void* source) const {
+-    if (page >= page_to_slot_.size()) return false;
+-    const uint32_t slot = page_to_slot_[page];
+-    return slot != kMissing && valid_[slot] &&
+-           std::memcmp(bytes_.get() + size_t(slot) * page_size_, source, page_size_) == 0;
+-  }
+-  // Call only for bytes in an upload staging buffer that will be recorded before
+-  // the next lookup, including when an allocation fails after a partial upload.
+-  const uint8_t* RememberUpload(uint32_t page, const void* snapshot) {
+-    if (owners_.empty() || page >= page_to_slot_.size()) return static_cast<const uint8_t*>(snapshot);
+-    uint32_t slot = page_to_slot_[page];
+-    if (slot == kMissing) {
+-      slot = next_slot_++ % static_cast<uint32_t>(owners_.size());
+-      if (owners_[slot] != kMissing) page_to_slot_[owners_[slot]] = kMissing;
+-      owners_[slot] = page;
+-      page_to_slot_[page] = slot;
+-    }
+-    std::memcpy(bytes_.get() + size_t(slot) * page_size_, snapshot, page_size_);
+-    valid_[slot] = 1;
+-    return bytes_.get() + size_t(slot) * page_size_;
+-  }
+-  // Inclusive byte bounds, matching SharedMemory's global watch callback.
+-  void Invalidate(uint32_t first, uint32_t last) {
+-    if (first > last || size_t(first / page_size_) >= page_to_slot_.size()) return;
+-    const uint32_t end = static_cast<uint32_t>(std::min(
+-        size_t(last / page_size_), page_to_slot_.size() - 1));
+-    for (uint32_t page = first / page_size_; page <= end; ++page) {
+-      const uint32_t slot = page_to_slot_[page];
+-      if (slot != kMissing) valid_[slot] = 0;
+-    }
+-  }
+-  void Clear() { std::fill(valid_.begin(), valid_.end(), uint8_t(0)); }
+-  size_t capacity_bytes() const { return owners_.size() * page_size_; }
+-
+- private:
+-  static constexpr uint32_t kMissing = UINT32_MAX;
+-  uint32_t page_size_, next_slot_ = 0;
+-  std::vector<uint32_t> page_to_slot_, owners_;
+-  std::vector<uint8_t> valid_;
+-  std::unique_ptr<uint8_t[]> bytes_;
+-};
+-}  // namespace rex::gpu::vulkan
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -12,13 +12,17 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <memory>
++#include <new>
+ #include <utility>
+ 
+ #include <rex/assert.h>
+ #include <rex/bit.h>
++#include <rex/diagnostics/compile_trace.h>
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
++#include "gpu/xenos/physical_memory.h"
+ #include "gpu/xenos/shared_memory.h"
++#include "gpu/xenos/shared_memory_snapshot_cache.h"
+ #include <rex/math.h>
+ #include <rex/memory.h>
+ 
+@@ -40,6 +44,36 @@
+ 
+   write_listener_ = write_watch_.AddWriteListener(*this);
+   write_listener_registered_ = true;
++}
++
++void SharedMemory::InitializeUploadSnapshots(i32 budget_mib, bool report_uncached_uploads) {
++  if (budget_mib > 0) {
++    try {
++      snapshot_cache_ = std::make_unique<SharedMemorySnapshotCache>(
++          kBufferSize, u32(1) << page_size_log2_, size_t(budget_mib) << 20);
++    } catch (const std::bad_alloc&) {
++      REXGPU_WARN("Shared memory: snapshot budget unavailable; retaining normal uploads");
++    }
++  }
++  report_uploads_ = rex::diagnostics::compile_trace::Enabled() &&
++                    (snapshot_cache_ || report_uncached_uploads);
++  if (report_uploads_) {
++    upload_stats_time_us_ = rex::diagnostics::compile_trace::Now();
++  }
++}
++
++void SharedMemory::ReportUploadSnapshots(const char* backend) {
++  if (!report_uploads_) {
++    return;
++  }
++  const u64 now = rex::diagnostics::compile_trace::Now();
++  if (now - upload_stats_time_us_ >= 10'000'000) {
++    REXGPU_INFO("shared_memory_snapshots: backend={} reused_pages={} uploaded_pages={} "
++                "capacity_bytes={}",
++                backend, snapshot_hits_, uploaded_pages_,
++                snapshot_cache_ ? snapshot_cache_->capacity_bytes() : 0);
++    upload_stats_time_us_ = now;
++  }
+ }
+ 
+ void SharedMemory::InitializeSparseHostGPUMemory(u32 granularity_log2) {
+@@ -54,6 +88,11 @@
+ void SharedMemory::ShutdownCommon() {
+   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, false);
+   REX_ASSERT(global_watches_.empty());
++  snapshot_cache_.reset();
++  snapshot_upload_ranges_.clear();
++  snapshot_hits_ = 0;
++  uploaded_pages_ = 0;
++  report_uploads_ = false;
+   // No watches remain, so guest threads cannot reach the pools without the lock.
+   watch_node_first_free_ = nullptr;
+   watch_node_current_pool_allocated_ = 0;
+@@ -88,6 +127,9 @@
+ 
+ void SharedMemory::InvalidateAllPages() {
+   auto lock = AcquireLock();
++  if (snapshot_cache_) {
++    snapshot_cache_->Clear();
++  }
+ 
+   std::fill(system_page_flags_valid_.begin(), system_page_flags_valid_.end(), static_cast<u64>(0));
+   std::fill(system_page_flags_valid_and_gpu_written_.begin(),
+@@ -227,6 +269,10 @@
+   u32 bucket_first = address_first >> kWatchBucketSizeLog2;
+   u32 bucket_last = address_last >> kWatchBucketSizeLog2;
+ 
++  // CPU writes are compared on the next refresh. GPU writes replace the mirror.
++  if (invalidated_by_gpu && snapshot_cache_) {
++    snapshot_cache_->Invalidate(address_first, address_last);
++  }
+   for (const auto& global_watch : global_watches_) {
+     global_watch->callback(global_watch->callback_context, address_first, address_last,
+                            invalidated_by_gpu);
+@@ -337,6 +383,58 @@
+   }
+   range->next_free = watch_range_first_free_;
+   watch_range_first_free_ = range;
++}
++
++bool SharedMemory::FilterSnapshotHits() {
++  const u32 page_size = u32(1) << page_size_log2_;
++  snapshot_upload_ranges_.clear();
++  for (const auto& [first_page, page_count] : upload_ranges_) {
++    const u32 address = first_page << page_size_log2_;
++    const u32 length = page_count << page_size_log2_;
++    // Arm the guest write watch before reading any bytes.
++    MarkRangeValid(address, length, false);
++    const u8* source = GetPhysicalForRead(physical_memory_, address, length);
++    if (!source) {
++      return false;
++    }
++    for (u32 offset = 0; offset < page_count; ++offset) {
++      const u32 page = first_page + offset;
++      if (snapshot_cache_->Matches(page, source + size_t(offset) * page_size)) {
++        ++snapshot_hits_;
++        continue;
++      }
++      if (!snapshot_upload_ranges_.empty() &&
++          snapshot_upload_ranges_.back().first + snapshot_upload_ranges_.back().second == page) {
++        ++snapshot_upload_ranges_.back().second;
++      } else {
++        snapshot_upload_ranges_.emplace_back(page, 1);
++      }
++    }
++  }
++  return true;
++}
++
++bool SharedMemory::StageUpload(u32 address, u32 length, u8* mapping) {
++  const u8* source = GetPhysicalForRead(physical_memory_, address, length);
++  if (!source) {
++    return false;
++  }
++  if (snapshot_cache_) {
++    const u32 page_size = u32(1) << page_size_log2_;
++    for (u32 offset = 0; offset < length; offset += page_size) {
++      // Stage the private snapshot bytes, since the guest may write while copies are queued.
++      const u8* snapshot =
++          snapshot_cache_->RememberUpload((address + offset) >> page_size_log2_, source + offset);
++      std::memcpy(mapping + offset, snapshot, page_size);
++    }
++  } else {
++    MarkRangeValid(address, length, false);
++    std::memcpy(mapping, source, length);
++  }
++  if (report_uploads_) {
++    uploaded_pages_ += length >> page_size_log2_;
++  }
++  return true;
+ }
+ 
+ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count) {
+@@ -472,7 +570,29 @@
+     return true;
+   }
+ 
+-  return UploadRanges(upload_ranges_);
++  if (!snapshot_cache_) {
++    return UploadRanges(upload_ranges_);
++  }
++  const auto rollback = [this] {
++    auto lock = AcquireLock();
++    for (const auto& [page, page_count] : upload_ranges_) {
++      OnPhysicalWrite({page << page_size_log2_, page_count << page_size_log2_}, true);
++    }
++  };
++  try {
++    if (FilterSnapshotHits() &&
++        (snapshot_upload_ranges_.empty() || UploadRanges(snapshot_upload_ranges_))) {
++      return true;
++    }
++  } catch (...) {
++    // An interrupted recording may have staged bytes without recording their copy.
++    snapshot_cache_->Clear();
++    rollback();
++    throw;
++  }
++  // The normal failure path records any staged prefix before returning.
++  rollback();
++  return false;
+ }
+ 
+ bool SharedMemory::RequestRange(u32 start, u32 length) {
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -26,6 +26,8 @@
+ 
+ namespace rex::gpu {
+ 
++class SharedMemorySnapshotCache;
++
+ /**
+  * Manages memory for unconverted textures, resolve targets, vertex and index buffers that shaders
+  * access by guest physical address, tracked per system page.
+@@ -121,6 +123,11 @@
+   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
+   /** Implementations call it from their initialization. */
+   void InitializeCommon();
++  void InitializeUploadSnapshots(i32 budget_mib, bool report_uncached_uploads);
++  void ReportUploadSnapshots(const char* backend);
++
++  // The caller records a copy of these staged bytes in the current submission.
++  bool StageUpload(u32 address, u32 length, u8* mapping);
+   void InitializeSparseHostGPUMemory(u32 granularity_log2);
+   /** Runs last in implementation shutdown and in the destructor. */
+   void ShutdownCommon();
+@@ -182,6 +189,13 @@
+   std::vector<std::pair<u32, u32>> merged_request_ranges_;
+   /** Ranges to upload, generated by RequestRanges. */
+   std::vector<std::pair<u32, u32>> upload_ranges_;
++  std::unique_ptr<SharedMemorySnapshotCache> snapshot_cache_;
++  std::vector<std::pair<u32, u32>> snapshot_upload_ranges_;
++  u64 snapshot_hits_ = 0;
++  u64 uploaded_pages_ = 0;
++  u64 upload_stats_time_us_ = 0;
++  bool report_uploads_ = false;
++  bool FilterSnapshotHits();
+ 
+   // Members below are guarded by the memory watch lock.
+ 
+diff --git a/src/gpu/xenos/shared_memory_snapshot_cache.h b/src/gpu/xenos/shared_memory_snapshot_cache.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/shared_memory_snapshot_cache.h
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <memory>
++#include <vector>
++
++namespace rex::gpu {
++// Exact CPU copies of data already recorded for upload. These never alias live
++// guest pages or GPU-owned memory. GPU writes must invalidate their page entries.
++class SharedMemorySnapshotCache {
++ public:
++  SharedMemorySnapshotCache(uint32_t address_space_size, uint32_t page_size, size_t budget)
++      : page_size_(page_size),
++        page_to_slot_(address_space_size / page_size, kMissing),
++        owners_(std::min(page_to_slot_.size(), budget / page_size), kMissing),
++        valid_(owners_.size(), 0),
++        bytes_(owners_.empty() ? nullptr :
++            std::make_unique_for_overwrite<uint8_t[]>(owners_.size() * page_size)) {}
++
++  bool Matches(uint32_t page, const void* source) const {
++    if (page >= page_to_slot_.size()) return false;
++    const uint32_t slot = page_to_slot_[page];
++    return slot != kMissing && valid_[slot] &&
++           std::memcmp(bytes_.get() + size_t(slot) * page_size_, source, page_size_) == 0;
++  }
++  // Call only for bytes in an upload staging buffer that will be recorded before
++  // the next lookup, including when an allocation fails after a partial upload.
++  const uint8_t* RememberUpload(uint32_t page, const void* snapshot) {
++    if (owners_.empty() || page >= page_to_slot_.size()) return static_cast<const uint8_t*>(snapshot);
++    uint32_t slot = page_to_slot_[page];
++    if (slot == kMissing) {
++      slot = next_slot_++ % static_cast<uint32_t>(owners_.size());
++      if (owners_[slot] != kMissing) page_to_slot_[owners_[slot]] = kMissing;
++      owners_[slot] = page;
++      page_to_slot_[page] = slot;
++    }
++    std::memcpy(bytes_.get() + size_t(slot) * page_size_, snapshot, page_size_);
++    valid_[slot] = 1;
++    return bytes_.get() + size_t(slot) * page_size_;
++  }
++  // Inclusive byte bounds, matching SharedMemory's global watch callback.
++  void Invalidate(uint32_t first, uint32_t last) {
++    if (first > last || size_t(first / page_size_) >= page_to_slot_.size()) return;
++    const uint32_t end = static_cast<uint32_t>(std::min(
++        size_t(last / page_size_), page_to_slot_.size() - 1));
++    for (uint32_t page = first / page_size_; page <= end; ++page) {
++      const uint32_t slot = page_to_slot_[page];
++      if (slot != kMissing) valid_[slot] = 0;
++    }
++  }
++  void Clear() { std::fill(valid_.begin(), valid_.end(), uint8_t(0)); }
++  size_t capacity_bytes() const { return owners_.size() * page_size_; }
++
++ private:
++  static constexpr uint32_t kMissing = UINT32_MAX;
++  uint32_t page_size_, next_slot_ = 0;
++  std::vector<uint32_t> page_to_slot_, owners_;
++  std::vector<uint8_t> valid_;
++  std::unique_ptr<uint8_t[]> bytes_;
++};
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -939,7 +939,6 @@
+ 
+ void VulkanCommandProcessor::InvalidateGPUMemory() {
+   if (shared_memory_) {
+-    shared_memory_->ResetUploadSnapshots();
+     shared_memory_->InvalidateAllPages();
+   }
+ }
+diff --git a/src/gpu/xenos/vulkan/shared_memory.cpp b/src/gpu/xenos/vulkan/shared_memory.cpp
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -10,10 +10,7 @@
+  */
+ 
+ #include <algorithm>
+-#include <chrono>
+-#include <new>
+ #include <rex/diagnostics/compile_trace.h>
+-#include <cstring>
+ #include <utility>
+ #include <vector>
+ 
+@@ -167,32 +164,12 @@
+       rex::RoundUpPow2(gpu::vulkan::VulkanUploadBufferPool::kDefaultPageSize,
+                        static_cast<size_t>(1) << GetPageSizeLog2()));
+ 
+-  const i32 snapshot_mb = command_processor_.GetVulkanSettings().shared_memory_snapshot_cache_mb.Get();
+-  if (snapshot_mb > 0) {
+-    try {
+-      snapshot_cache_ = std::make_unique<SharedMemorySnapshotCache>(
+-          kBufferSize, u32(1) << GetPageSizeLog2(), size_t(snapshot_mb) << 20);
+-      snapshot_watch_ = RegisterGlobalWatch([](void* context, u32 first, u32 last, bool gpu) {
+-        // CPU writes are checked byte-for-byte at the next frame refresh. GPU
+-        // writes replace the mirror without replacing our CPU upload snapshot.
+-        if (gpu) static_cast<VulkanSharedMemory*>(context)->snapshot_cache_->Invalidate(first, last);
+-      }, this);
+-      snapshot_stats_time_ = std::chrono::steady_clock::now();
+-    } catch (const std::bad_alloc&) {
+-      snapshot_cache_.reset();
+-      REXGPU_WARN("Shared memory: snapshot budget unavailable; retaining normal uploads");
+-    }
+-  }
++  InitializeUploadSnapshots(command_processor_.GetVulkanSettings().shared_memory_snapshot_cache_mb.Get(),
++                            false);
+   return true;
+ }
+ 
+ void VulkanSharedMemory::Shutdown(bool from_destructor) {
+-  if (snapshot_watch_) {
+-    UnregisterGlobalWatch(snapshot_watch_);
+-    snapshot_watch_ = nullptr;
+-  }
+-  snapshot_cache_.reset();
+-  snapshot_upload_ranges_.clear();
+   upload_buffer_pool_.reset();
+ 
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+@@ -217,18 +194,7 @@
+ 
+ void VulkanSharedMemory::EndSubmission() {
+   upload_buffer_pool_->FlushWrites();
+-  if (snapshot_cache_ && rex::diagnostics::compile_trace::Enabled()) {
+-    const auto now = std::chrono::steady_clock::now();
+-    if (now - snapshot_stats_time_ >= std::chrono::seconds(10)) {
+-      REXGPU_INFO("shared_memory_snapshots: reused_pages={} uploaded_pages={} capacity_bytes={}",
+-                  snapshot_hits_, snapshot_uploads_, snapshot_cache_->capacity_bytes());
+-      snapshot_stats_time_ = now;
+-    }
+-  }
+-}
+-
+-void VulkanSharedMemory::ResetUploadSnapshots() {
+-  if (snapshot_cache_) snapshot_cache_->Clear();
++  ReportUploadSnapshots("vulkan");
+ }
+ 
+ void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
+@@ -301,45 +267,7 @@
+   if (upload_page_ranges.empty()) {
+     return true;
+   }
+-  const u32 page_shift = GetPageSizeLog2();
+-  const u32 page_size = u32(1) << page_shift;
+-  const std::vector<std::pair<u32, u32>>* ranges = &upload_page_ranges;
+-  bool rollback_validity = false;
+-  rex::ScopeGuard rollback([&] {
+-    if (!rollback_validity) return;
+-    auto lock = AcquireLock();
+-    for (const auto& range : upload_page_ranges)
+-      OnPhysicalWrite({range.first << page_shift, range.second << page_shift}, true);
+-  });
+-  if (snapshot_cache_) {
+-    rollback_validity = true;
+-    snapshot_upload_ranges_.clear();
+-    for (const auto& range : upload_page_ranges) {
+-      // Arm the write watch before comparing bytes, just as the regular upload
+-      // path arms it before copying. A later CPU write remains invalidated.
+-      MarkRangeValid(range.first << page_shift, range.second << page_shift, false);
+-      const u8* source = GetPhysicalForRead(GetMemory(), range.first << page_shift,
+-                                            range.second << page_shift);
+-      if (!source) return false;
+-      for (u32 offset = 0; offset < range.second; ++offset) {
+-        const u32 page = range.first + offset;
+-        if (snapshot_cache_->Matches(page, source + size_t(offset) * page_size)) {
+-          ++snapshot_hits_;
+-          continue;
+-        }
+-        if (!snapshot_upload_ranges_.empty() &&
+-            snapshot_upload_ranges_.back().first + snapshot_upload_ranges_.back().second == page)
+-          ++snapshot_upload_ranges_.back().second;
+-        else snapshot_upload_ranges_.emplace_back(page, 1);
+-      }
+-    }
+-    if (snapshot_upload_ranges_.empty()) {
+-      rollback_validity = false;
+-      return true;
+-    }
+-    ranges = &snapshot_upload_ranges_;
+-  }
+-  const auto& pending_ranges = *ranges;
++  const auto& pending_ranges = upload_page_ranges;
+   // The ranges are sorted, so front and back bound the barrier.
+   // Independent uploads can precede a deferred read-only pass; aliases stay ordered.
+   auto& commands = command_processor_.GetDeferredCommandBuffer();
+@@ -377,28 +305,10 @@
+         successful = false;
+         break;
+       }
+-      if (!snapshot_cache_)
+-        MarkRangeValid(upload_range_start << GetPageSizeLog2(), static_cast<u32>(upload_buffer_size),
+-                       false);
+-      const u8* upload_source =
+-          GetPhysicalForRead(GetMemory(), upload_range_start << GetPageSizeLog2(),
+-                             static_cast<u32>(upload_buffer_size));
+-      if (!upload_source) {
++      if (!StageUpload(upload_range_start << GetPageSizeLog2(),
++                       static_cast<u32>(upload_buffer_size), upload_buffer_mapping)) {
+         successful = false;
+         break;
+-      }
+-      if (snapshot_cache_) {
+-        const u32 pages = static_cast<u32>(upload_buffer_size >> page_shift);
+-        for (u32 page = 0; page < pages; ++page) {
+-          // Copy through the private snapshot so comparison bytes equal the
+-          // staged version. Do not read back write-combined upload mappings.
+-          const u8* snapshot = snapshot_cache_->RememberUpload(
+-              upload_range_start + page, upload_source + size_t(page) * page_size);
+-          std::memcpy(upload_buffer_mapping + size_t(page) * page_size, snapshot, page_size);
+-        }
+-        snapshot_uploads_ += pages;
+-      } else {
+-        std::memcpy(upload_buffer_mapping, upload_source, upload_buffer_size);
+       }
+       if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
+         REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
+@@ -435,7 +345,6 @@
+       }
+     upload_regions_.clear();
+   }
+-  rollback_validity = !successful;
+   return successful;
+ }
+ 
+diff --git a/src/gpu/xenos/vulkan/shared_memory.h b/src/gpu/xenos/vulkan/shared_memory.h
+--- a/src/gpu/xenos/vulkan/shared_memory.h
++++ b/src/gpu/xenos/vulkan/shared_memory.h
+@@ -12,8 +12,6 @@
+ #pragma once
+ 
+ #include <algorithm>
+-#include <chrono>
+-#include "gpu/xenos/host/vulkan/shared_memory_snapshot_cache.h"
+ #include <memory>
+ #include <utility>
+ #include <vector>
+@@ -38,7 +36,6 @@
+ 
+   void CompletedSubmissionUpdated();
+   void EndSubmission();
+-  void ResetUploadSnapshots();
+ 
+   enum class Usage : u8 {
+     /** Index buffer, vfetch, compute read, transfer source. */
+@@ -80,11 +77,6 @@
+ 
+   std::unique_ptr<gpu::vulkan::VulkanUploadBufferPool> upload_buffer_pool_;
+   std::vector<VkBufferCopy> upload_regions_;
+-  std::unique_ptr<SharedMemorySnapshotCache> snapshot_cache_;
+-  GlobalWatchHandle snapshot_watch_ = nullptr;
+-  std::vector<std::pair<u32, u32>> snapshot_upload_ranges_;
+-  u64 snapshot_hits_ = 0, snapshot_uploads_ = 0;
+-  std::chrono::steady_clock::time_point snapshot_stats_time_{};
+ };
+ 
+ }  // namespace rex::gpu::vulkan

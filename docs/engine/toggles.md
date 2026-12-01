@@ -69,12 +69,14 @@ active so native labels cannot silently describe a reduced backend scale.
 SDK patch 0097 owns admission; D3D12 keeps its existing path. See
 [render scale and recovery](../settings/graphics.md).
 
-`gpu.vulkan.shared_memory_snapshot_cache_mb` (SDK, restart-scoped) bounds private
-CPU copies of recorded uploads. Exact comparisons skip unchanged GPU copies
-while retaining frame refresh and write tracking. The default is 0 (disabled)
-on every platform; explicit budgets range from 0 to 128 MiB. GPU writes and explicit cache
-invalidation retire matching snapshots. SDK patch 0101 owns this Vulkan policy;
-D3D12 retains its existing upload path.
+`gpu.vulkan.shared_memory_snapshot_cache_mb` and
+`gpu.d3d12.shared_memory_snapshot_cache_mb` (SDK, restart-scoped) bound private
+CPU copies of recorded uploads for their respective backends. Exact
+comparisons skip unchanged GPU copies while retaining frame refresh and
+write tracking. Each budget defaults to 0 (disabled) and accepts 0 to
+128 MiB. GPU writes and explicit cache invalidation retire matching
+snapshots. SDK patch 0101 introduces the Vulkan trial and 0121 owns the
+shared policy and D3D12 integration.
 
 `gpu.vulkan.host_memory_backing` (SDK, default **true**, restart-scoped) imports
 aligned anonymous host pages for large buffers on Apple MoltenVK when supported.

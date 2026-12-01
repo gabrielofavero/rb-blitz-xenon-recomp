@@ -704,7 +704,8 @@ guest pages are substituted for the GPU mirror, and the CPU never reads a GPU
 mapping. Write watches are armed before comparison; partial failures invalidate
 prematurely marked ranges. Existing transfer barriers and hoisting checks remain
 authoritative. The setting `gpu.vulkan.shared_memory_snapshot_cache_mb` accepts
-0-128 MiB and defaults to **0 on all platforms**. D3D12 remains unchanged.
+0-128 MiB and defaults to **0 on all platforms**. Patch 0121 shares the
+snapshot policy with D3D12, which has its own restart-scoped budget.
 
 The independent queued-copy oracle passes 4,943 checks, including delayed uploads,
 overlapping GPU writes, snapshot eviction, final-byte changes and cache reset.

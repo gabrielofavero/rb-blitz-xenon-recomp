@@ -439,13 +439,39 @@ class PerformanceTests(unittest.TestCase):
             samples = row(0, 1, 1) + row(10, 1000, 100) + row(20, 9000, 200)
             log.write_text(samples + row(30, 15000, 300), encoding="utf-8")
             report = perf.analyze_gpu_timing_window(log, window)["upload_snapshots"]
-            self.assertEqual((report["status"], report["samples"]), ("sampled", 2))
+            self.assertEqual((report["status"], report["samples"], report["backend"]), ("sampled", 2, "vulkan"))
             self.assertEqual(report["delta"], {"reused_pages": 8000, "uploaded_pages": 100})
 
             log.write_text(samples + row(25, 2, 300), encoding="utf-8")
             report = perf.analyze_gpu_timing_window(log, window)["upload_snapshots"]
             self.assertEqual(report["status"], "invalid")
             self.assertNotIn("delta", report)
+
+    def test_tagged_upload_snapshot_controls_and_counter_validation(self):
+        stamp = datetime(2026, 11, 30, 12)
+        window = {"utc_begin": stamp.timestamp(), "utc_end": stamp.timestamp() + 30}
+
+        def row(second, backend, capacity, reused, uploaded):
+            when = (stamp + timedelta(seconds=second)).isoformat(sep=" ", timespec="milliseconds")
+            return (f"{when} shared_memory_snapshots: backend={backend} capacity_bytes={capacity} "
+                    f"reused_pages={reused} uploaded_pages={uploaded}\n")
+
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            control = row(10, "d3d12", 0, 0, 100)
+            log.write_text(control + row(20, "d3d12", 0, 0, 210), encoding="utf-8")
+            report = perf.analyze_gpu_timing_window(log, window)["upload_snapshots"]
+            self.assertEqual((report["status"], report["backend"], report["capacity_bytes"]),
+                             ("sampled", "d3d12", 0))
+            self.assertEqual(report["delta"], {"reused_pages": 0, "uploaded_pages": 110})
+
+            for changed in (row(20, "d3d12", 0, 0, 99), row(20, "d3d12", 0, 1, 210),
+                            row(20, "d3d12", 33554432, 0, 210), row(20, "vulkan", 0, 0, 210)):
+                with self.subTest(changed=changed):
+                    log.write_text(control + changed, encoding="utf-8")
+                    report = perf.analyze_gpu_timing_window(log, window)["upload_snapshots"]
+                    self.assertEqual(report["status"], "invalid")
+                    self.assertNotIn("delta", report)
 
     def test_attachment_work_joins_fenced_spans_without_double_counting_owner_time(self):
         frame = "gpu_timing_frame: backend=vulkan frame=10 first_submission=120 last_submission=120 host_us=3000"

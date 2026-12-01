@@ -95,7 +95,7 @@ def command_line(args, run):
     if args.skip_known_zero_stencil_transfers:
         options["gpu.xenos.skip_known_zero_stencil_transfers"] = "true"
     if args.shared_memory_snapshot_mb is not None:
-        options["gpu.vulkan.shared_memory_snapshot_cache_mb"] = args.shared_memory_snapshot_mb
+        options[f"gpu.{backend}.shared_memory_snapshot_cache_mb"] = args.shared_memory_snapshot_mb
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
         options["blitz.performance.pace_gpu_ring_wait"] = "true"
     if args.event_gpu_ring_wait:
@@ -617,7 +617,7 @@ def main(argv=None):
     parser.add_argument("--skip-known-zero-stencil-transfers", action="store_true",
                         help="skip stencil redraws for ownership transfers from proven zero stencil")
     parser.add_argument("--shared-memory-snapshot-mb", type=int, metavar="MIB",
-                        help="set the Vulkan exact upload snapshot budget from 0 to 128 MiB")
+                        help="set the renderer's exact upload snapshot budget from 0 to 128 MiB")
     parser.add_argument("--pace-gpu-ring-wait", action="store_true",
                         help="enable pacing for the verified guest GPU ring wait")
     parser.add_argument("--event-gpu-ring-wait", action="store_true",
@@ -680,9 +680,8 @@ def main(argv=None):
         parser.error("--bounded-transfer-render-area requires Vulkan FBO")
     if args.skip_known_zero_stencil_transfers and args.renderer not in ("d3d12/rtv", "vulkan/fbo"):
         parser.error("--skip-known-zero-stencil-transfers requires D3D12 RTV or Vulkan FBO")
-    if args.shared_memory_snapshot_mb is not None and (
-            not 0 <= args.shared_memory_snapshot_mb <= 128 or not args.renderer.startswith("vulkan/")):
-        parser.error("--shared-memory-snapshot-mb requires Vulkan and a budget from 0 to 128")
+    if args.shared_memory_snapshot_mb is not None and not 0 <= args.shared_memory_snapshot_mb <= 128:
+        parser.error("--shared-memory-snapshot-mb requires a budget from 0 to 128")
     if (len(args.watch_key) > 128 or any(not re.fullmatch(r"[0-9a-fA-F]{16}", key) for key in args.watch_key)
             or (args.watch_key and not args.renderer.startswith("vulkan/"))):
         parser.error("--watch-key accepts up to 128 Vulkan portable hashes of 16 hexadecimal digits each")

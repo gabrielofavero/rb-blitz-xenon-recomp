@@ -1028,16 +1028,19 @@ def summarize_upload_snapshots(samples, malformed):
     if len(samples) < 2:
         return report
     first, last = samples[0], samples[-1]
+    backend = first["backend"]
     capacity = first["capacity_bytes"]
     for previous, current in zip(samples, samples[1:]):
-        if (not capacity or current["capacity_bytes"] != capacity or
+        if (current["backend"] != backend or current["capacity_bytes"] != capacity or
+                (capacity == 0 and (previous["reused_pages"] or current["reused_pages"])) or
                 current["utc_us"] <= previous["utc_us"] or
                 any(current[field] < previous[field] for field in SNAPSHOT_PAGE_COUNTERS)):
-            return {**report, "status": "invalid", "reason": "snapshot time, capacity or counters changed unexpectedly"}
-    return dict(status="sampled", samples=len(samples), capacity_bytes=capacity,
+            return {**report, "status": "invalid",
+                    "reason": "snapshot backend, time, capacity or counters changed unexpectedly"}
+    return dict(status="sampled", samples=len(samples), backend=backend, capacity_bytes=capacity,
                 first_sample_utc_us=first["utc_us"], last_sample_utc_us=last["utc_us"],
                 delta={field: last[field] - first[field] for field in SNAPSHOT_PAGE_COUNTERS},
-                scope="Cumulative Vulkan snapshot counters between the first and last samples inside the window.")
+                scope="Cumulative snapshot counters between the first and last samples inside the window.")
 
 
 def analyze_gpu_timing_window(log, window, guest=None):
@@ -1084,7 +1087,10 @@ def analyze_gpu_timing_window(log, window, guest=None):
             utc_us, clock_source, clock_skew_us = gpu_timing_marker_us(prefix, fields, anchor)
             if tag == "shared_memory_snapshots":
                 if begin <= utc_us < end:
-                    snapshot_samples.append(dict(utc_us=utc_us, **{
+                    backend = fields.get("backend", "vulkan")  # Older Vulkan logs have no tag.
+                    if backend not in ("vulkan", "d3d12"):
+                        raise ValueError("unknown upload snapshot backend")
+                    snapshot_samples.append(dict(utc_us=utc_us, backend=backend, **{
                         field: gpu_timing_uint(fields, field)
                         for field in ("capacity_bytes", *SNAPSHOT_PAGE_COUNTERS)}))
                 continue

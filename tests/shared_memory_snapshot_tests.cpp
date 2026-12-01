@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
-#include "gpu/xenos/host/vulkan/shared_memory_snapshot_cache.h"
+#include "gpu/xenos/shared_memory_snapshot_cache.h"
 #include <array>
 #include <cstring>
 #include <random>
@@ -8,7 +8,7 @@
 
 int main() {
   using namespace rb_blitz::test;
-  using rex::gpu::vulkan::SharedMemorySnapshotCache;
+  using rex::gpu::SharedMemorySnapshotCache;
   constexpr uint32_t page_size = 16;
   using Page = std::array<uint8_t, page_size>;
   Page original{}, changed{}; changed[page_size-1] = 7;
