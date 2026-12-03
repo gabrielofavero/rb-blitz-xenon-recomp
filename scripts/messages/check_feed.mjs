@@ -13,6 +13,7 @@ const builtInIcons = new Set([
   'icon_tournament', 'icons_decrease_rank', 'icons_increase_rank',
   'icons_store_rec', 'icons_unplayed_songs',
 ]);
+const translatedLocales = ['fre', 'deu', 'ita', 'esl', 'ptb'];
 
 function option(args, name, fallback) {
   const index = args.indexOf(name);
@@ -65,6 +66,14 @@ function checkIcon(icon, assetsDir, problems, label) {
   problems.push(`${label}: icon ${icon}: custom images cannot be rendered by the current inbox row material binding`);
 }
 
+function checkMessageCopy(message, problems, label) {
+  if (!visibleLength(message.title, 64)) problems.push(`${label}: title must have 1..64 visible characters`);
+  if (message.notification !== undefined && !visibleLength(message.notification, 64)) {
+    problems.push(`${label}: notification must have 1..64 visible characters`);
+  }
+  if (!visibleLength(message.body, 1024, true)) problems.push(`${label}: body must have 1..1024 visible characters`);
+}
+
 function checkFeed(feed, assetsDir, problems) {
   if (feed === null || typeof feed !== 'object' || Array.isArray(feed)) {
     problems.push('feed: expected a JSON object'); return;
@@ -92,11 +101,29 @@ function checkFeed(feed, assetsDir, problems) {
     } else if (ids.has(message.id)) {
       problems.push(`${label}: duplicate id ${message.id}`);
     } else ids.add(message.id);
-    if (!visibleLength(message.title, 64)) problems.push(`${label}: title must have 1..64 visible characters`);
-    if (message.notification !== undefined && !visibleLength(message.notification, 64)) {
-      problems.push(`${label}: notification must have 1..64 visible characters`);
+    checkMessageCopy(message, problems, label);
+    if (message.translations !== undefined) {
+      const translations = message.translations;
+      if (translations === null || typeof translations !== 'object' || Array.isArray(translations)) {
+        problems.push(`${label}.translations: expected a locale object`);
+      } else {
+        for (const locale of translatedLocales) {
+          const copy = translations[locale];
+          const copyLabel = `${label}.translations.${locale}`;
+          if (copy === null || typeof copy !== 'object' || Array.isArray(copy)) {
+            problems.push(`${copyLabel}: expected translated copy`);
+          } else {
+            checkMessageCopy(copy, problems, copyLabel);
+            if ((copy.notification === undefined) !== (message.notification === undefined)) {
+              problems.push(`${copyLabel}: notification must match the English field set`);
+            }
+          }
+        }
+        if (Object.keys(translations).some(locale => !translatedLocales.includes(locale))) {
+          problems.push(`${label}.translations: unsupported locale`);
+        }
+      }
     }
-    if (!visibleLength(message.body, 1024, true)) problems.push(`${label}: body must have 1..1024 visible characters`);
     if (!validDate(message.published)) problems.push(`${label}: invalid published date`);
     else {
       if (message.published > previousDate) problems.push(`${label}: messages must be newest first`);

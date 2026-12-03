@@ -1,5 +1,7 @@
 package org.rbblitz.android;
 
+import static org.rbblitz.android.NativeSetup.setupText;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -59,6 +61,7 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
+        NativeSetup.setLocale(getResources().getConfiguration().getLocales().get(0).toLanguageTag());
         files = getFilesDir().toPath();
         game = files.resolve("game");
 
@@ -128,13 +131,13 @@ public final class SetupActivity extends Activity {
         progress.setVisibility(View.GONE);
         status.setText(message);
         if (baseReady) {
-            addAction("Play retail game", () -> prepare(NativeSetup.SKIP_ULTIMATE, null, false));
-            addAction("Choose Ultimate ZIP", () -> pick(PICK_ULTIMATE, false));
-            addAction("Choose Ultimate folder", () -> pick(PICK_ULTIMATE_FOLDER, true));
-            addAction("Download Ultimate", () -> prepare(NativeSetup.DOWNLOAD_ULTIMATE, null, false));
+            addAction(setupText("skip_ultimate"), () -> prepare(NativeSetup.SKIP_ULTIMATE, null, false));
+            addAction(setupText("choose_ultimate_zip"), () -> pick(PICK_ULTIMATE, false));
+            addAction(setupText("choose_ultimate_folder"), () -> pick(PICK_ULTIMATE_FOLDER, true));
+            addAction(setupText("download_ultimate"), () -> prepare(NativeSetup.DOWNLOAD_ULTIMATE, null, false));
         } else {
-            addAction("Choose retail game file", () -> pick(PICK_RETAIL, false));
-            addAction("Choose retail game folder", () -> pick(PICK_RETAIL_FOLDER, true));
+            addAction(setupText("choose_game_file"), () -> pick(PICK_RETAIL, false));
+            addAction(setupText("choose_game_folder"), () -> pick(PICK_RETAIL_FOLDER, true));
         }
     }
 
@@ -142,7 +145,7 @@ public final class SetupActivity extends Activity {
         actions.removeAllViews();
         progress.setVisibility(View.GONE);
         status.setText(message);
-        addAction("Retry", this::openSetup);
+        addAction(setupText("retry"), this::openSetup);
     }
 
     private void addDataShortcut() {
@@ -150,7 +153,7 @@ public final class SetupActivity extends Activity {
         if (shortcuts == null || shortcuts.getDynamicShortcuts().stream()
                 .anyMatch(entry -> entry.getId().equals("rb-blitz-local-data"))) return;
         var shortcut = new ShortcutInfo.Builder(this, "rb-blitz-local-data")
-            .setShortLabel("Manage local data")
+            .setShortLabel(setupText("manage_data"))
             .setIntent(new Intent(this, SetupActivity.class).setAction(MANAGE_DATA)).build();
         shortcuts.addDynamicShortcuts(List.of(shortcut));
     }
@@ -159,18 +162,18 @@ public final class SetupActivity extends Activity {
         actions.removeAllViews();
         progress.setVisibility(View.GONE);
         if (BlitzActivity.running || transferringData) {
-            status.setText("Close the game before managing its data.");
+            status.setText(setupText("close_before_managing"));
         } else {
-            status.setText(SetupFiles.isBlank(message) ? "Manage local data" : message);
-            addAction("Export saves and settings", () -> pickTransfer(EXPORT_SAVE));
-            addAction("Restore saves and settings", () -> new AlertDialog.Builder(this)
-                .setMessage("Restore the selected backup over your current saves and settings?")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Choose backup", (dialog, button) -> pickTransfer(IMPORT_SAVE))
+            status.setText(SetupFiles.isBlank(message) ? setupText("manage_data") : message);
+            addAction(setupText("export_saves"), () -> pickTransfer(EXPORT_SAVE));
+            addAction(setupText("restore_saves"), () -> new AlertDialog.Builder(this)
+                .setMessage(setupText("confirm_restore"))
+                .setNegativeButton(setupText("cancel"), null)
+                .setPositiveButton(setupText("choose_backup"), (dialog, button) -> pickTransfer(IMPORT_SAVE))
                 .show());
-            addAction("Export diagnostics", () -> pickTransfer(EXPORT_DIAGNOSTICS));
+            addAction(setupText("export_diagnostics"), () -> pickTransfer(EXPORT_DIAGNOSTICS));
         }
-        addAction("Close", this::finish);
+        addAction(setupText("close"), this::finish);
     }
 
     private void pickTransfer(int request) {
@@ -184,7 +187,7 @@ public final class SetupActivity extends Activity {
         try {
             startActivityForResult(intent, request);
         } catch (android.content.ActivityNotFoundException exception) {
-            showDataActions("No Android file picker is available.");
+            showDataActions(setupText("no_android_picker"));
         }
     }
 
@@ -197,20 +200,20 @@ public final class SetupActivity extends Activity {
         actions.removeAllViews();
         progress.setVisibility(View.VISIBLE);
         progress.setIndeterminate(true);
-        status.setText(request == IMPORT_SAVE ? "Restoring backup…" : "Writing export…");
+        status.setText(request == IMPORT_SAVE ? setupText("restoring_backup") : setupText("writing_export"));
         WORKER.execute(() -> {
             String status;
             try {
                 if (request == IMPORT_SAVE) {
                     LocalData.restore(getContentResolver(), selected, files);
-                    status = "Backup restored.";
+                    status = setupText("backup_restored");
                 } else {
                     LocalData.export(getContentResolver(), selected, files.resolve("user"),
                                      request == EXPORT_DIAGNOSTICS);
-                    status = "Export saved.";
+                    status = setupText("export_saved");
                 }
             } catch (Exception | LinkageError error) {
-                status = error.getMessage() == null ? "Cannot complete data transfer." : error.getMessage();
+                status = error.getMessage() == null ? setupText("transfer_failed") : error.getMessage();
             }
             String message = status;
             runOnUiThread(() -> {
@@ -221,7 +224,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void openSetup() {
-        runJob("Checking game setup…", false, job -> {
+        runJob(setupText("checking_setup"), false, job -> {
             SetupFiles.removeTree(files.resolve(".import-work"));
             Files.createDirectories(files.resolve("user/DLCs"));
             LocalData.recover(files);
@@ -249,7 +252,7 @@ public final class SetupActivity extends Activity {
         try {
             startActivityForResult(intent, request);
         } catch (android.content.ActivityNotFoundException exception) {
-            showChoices("No Android file picker is available.");
+            showChoices(setupText("no_android_picker"));
         }
     }
 
@@ -275,7 +278,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void prepare(int operation, Uri uri, boolean folder) {
-        runJob(uri == null ? "Preparing game…" : "Copying selected content…", true, job -> {
+        runJob(uri == null ? setupText("preparing_game") : setupText("copying_selection"), true, job -> {
             if (uri == null) return NativeSetup.prepare(game.toString(), null, operation, job);
             Path staging = files.resolve(".import-work");
             Files.createDirectory(staging);
@@ -299,14 +302,14 @@ public final class SetupActivity extends Activity {
 
     private void accept(String[] result) {
         if (result == null || result.length != 4) {
-            showBlocked("Cannot read the game setup status.");
+            showBlocked(setupText("cannot_read_setup"));
             return;
         }
         baseReady = !result[0].equals("empty");
         if (result[0].equals("ready")) {
             if (!SetupFiles.isBlank(result[3])) {
                 new AlertDialog.Builder(this).setMessage(result[3])
-                    .setPositiveButton("Continue", (dialog, button) -> {
+                    .setPositiveButton(setupText("continue"), (dialog, button) -> {
                         readyVersion = result[1];
                         startReadyGame();
                     }).setCancelable(false).show();
@@ -316,7 +319,7 @@ public final class SetupActivity extends Activity {
             }
             return;
         }
-        String guide = baseReady ? "Choose a game version." : "Select your retail Xbox 360 game files.";
+        String guide = baseReady ? setupText("choose_version") : setupText("choose_retail");
         if (SetupFiles.isBlank(result[2])) showChoices(guide);
         else showChoices(guide + '\n' + result[2]);
         if (pending != null) {
@@ -338,10 +341,10 @@ public final class SetupActivity extends Activity {
         progress.setVisibility(View.VISIBLE);
         progress.setIndeterminate(true);
         actions.removeAllViews();
-        if (cancelable) addAction("Cancel", () -> {
+        if (cancelable) addAction(setupText("cancel"), () -> {
             job.cancel();
             actions.removeAllViews();
-            status.setText("Canceling…");
+            status.setText(setupText("canceling"));
         });
         WORKER.execute(() -> {
             try {
@@ -350,7 +353,7 @@ public final class SetupActivity extends Activity {
             } catch (Exception | LinkageError exception) {
                 String detail = exception.getMessage();
                 String failure = detail == null || SetupFiles.isBlank(detail)
-                    ? "Cannot complete game setup." : detail;
+                    ? setupText("setup_failed") : detail;
                 complete(job, () -> {
                     if (cancelable) showChoices(failure);
                     else showBlocked(failure);
@@ -389,19 +392,19 @@ public final class SetupActivity extends Activity {
             HttpsURLConnection connection = null;
             try {
                 SetupFiles.checkCanceled(this::isCanceled);
-                onProgress(0, "Downloading Ultimate");
+                onProgress(0, setupText("downloading_ultimate"));
                 connection = HttpsTransfers.open(url, "RockBandBlitz-Android");
                 long length = connection.getContentLengthLong();
-                if (length >= 0 && length != expectedBytes) return "The Ultimate download size does not match.";
+                if (length >= 0 && length != expectedBytes) return setupText("ultimate_size_mismatch");
                 try (InputStream input = connection.getInputStream();
                      OutputStream file = Files.newOutputStream(Paths.get(output))) {
                     if (SetupFiles.copy(input, file, expectedBytes, this::isCanceled) != expectedBytes) {
-                        return "The Ultimate download is incomplete.";
+                        return setupText("ultimate_incomplete");
                     }
                 }
                 return null;
             } catch (IOException exception) {
-                return exception.getMessage() == null ? "Cannot download Ultimate." : exception.getMessage();
+                return exception.getMessage() == null ? setupText("ultimate_download_failed") : exception.getMessage();
             } finally {
                 if (connection != null) connection.disconnect();
             }

@@ -2,6 +2,7 @@
 #include "platform/ios_importer.h"
 #include "platform/ios_ultimate_download.h"
 #include "import_session.h"
+#include "localization/catalog.h"
 #include <atomic>
 #include <stdexcept>
 #import <UIKit/UIKit.h>
@@ -21,9 +22,12 @@ struct ImportState {
   std::unique_ptr<setup::ImportSession> session;
   std::function<void()> ready;
 };
-NSString* Text(const std::string& text) {
+NSString* Text(std::string_view text) {
   return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding]
-      ?: @"An unknown setup error occurred.";
+      ?: @"";
+}
+NSString* SetupText(std::string_view key) {
+  return Text(rb_blitz::localization::Text(key));
 }
 }
 
@@ -86,7 +90,7 @@ NSString* Text(const std::string& text) {
   self.heading.text = @"Rock Band Blitz";
   [stack addArrangedSubview:self.heading];
   self.detail = [self label:17];
-  self.detail.text = @"Checking your saved game import…";
+  self.detail.text = SetupText("recomp.setup.checking_setup");
   [stack addArrangedSubview:self.detail];
   self.status = [self label:15];
   self.status.textColor = UIColor.lightGrayColor;
@@ -100,7 +104,7 @@ NSString* Text(const std::string& text) {
   self.actions.axis = UILayoutConstraintAxisVertical;
   self.actions.spacing = 10;
   [stack addArrangedSubview:self.actions];
-  self.cancel = [self button:@"Cancel" action:@selector(cancelWork)];
+  self.cancel = [self button:SetupText("recomp.setup.cancel") action:@selector(cancelWork)];
   [stack addArrangedSubview:self.cancel];
 }
 - (UILabel*)label:(CGFloat)size {
@@ -128,17 +132,17 @@ NSString* Text(const std::string& text) {
   for (UIView* view in self.actions.arrangedSubviews) [view removeFromSuperview];
   self.actions.hidden = NO;
   if (self.baseReady) {
-    self.heading.text = @"Make it Ultimate?";
-    self.detail.text = @"Your game is ready. Rock Band Blitz Ultimate is an optional community mod. Import your own copy or download the supported release from GitHub.";
-    [self.actions addArrangedSubview:[self button:@"Play without Ultimate" action:@selector(skipUltimate)]];
-    [self.actions addArrangedSubview:[self button:@"Import Ultimate ZIP" action:@selector(pickUltimateFile)]];
-    [self.actions addArrangedSubview:[self button:@"Import Ultimate folder" action:@selector(pickUltimateFolder)]];
-    [self.actions addArrangedSubview:[self button:@"Download Ultimate from GitHub" action:@selector(downloadUltimate)]];
+    self.heading.text = SetupText("recomp.setup.ultimate_offer_title");
+    self.detail.text = SetupText("recomp.setup.ultimate_offer_detail");
+    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.skip_ultimate") action:@selector(skipUltimate)]];
+    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.choose_ultimate_zip") action:@selector(pickUltimateFile)]];
+    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.choose_ultimate_folder") action:@selector(pickUltimateFolder)]];
+    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.download_ultimate_github") action:@selector(downloadUltimate)]];
   } else {
-    self.heading.text = @"Welcome to Rock Band Blitz";
-    self.detail.text = @"Choose your Xbox 360 game package or extracted game folder in Files. Setup prepares it once, then starts the game. Keep your original file; future launches use the saved import.";
-    [self.actions addArrangedSubview:[self button:@"Choose game file" action:@selector(pickGameFile)]];
-    [self.actions addArrangedSubview:[self button:@"Choose extracted game folder" action:@selector(pickGameFolder)]];
+    self.heading.text = SetupText("recomp.setup.welcome");
+    self.detail.text = SetupText("recomp.setup.ios_import_detail");
+    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.choose_game_file") action:@selector(pickGameFile)]];
+    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.choose_game_folder") action:@selector(pickGameFolder)]];
   }
 }
 - (void)beginWork:(NSString*)detail {
@@ -171,12 +175,13 @@ NSString* Text(const std::string& text) {
   state->cancelled = true;
   [self.sourceCoordinator cancel];
   self.cancel.enabled = NO;
-  self.status.text = @"Canceling safely…";
+  self.status.text = SetupText("recomp.setup.canceling");
 }
 - (portable::ImportCallbacks)callbacks {
   auto shared = state;
   __weak RBBlitzImportController* weakSelf = self;
   portable::ImportCallbacks callbacks;
+  callbacks.translate = rb_blitz::localization::Text;
   callbacks.cancelled = [shared] { return shared->cancelled.load() || !shared->alive.load(); };
   callbacks.progress = [weakSelf, shared](int percent, std::string_view detail) {
     NSString* message = Text(std::string(detail));
@@ -190,7 +195,7 @@ NSString* Text(const std::string& text) {
   return callbacks;
 }
 - (void)checkExisting {
-  [self beginWork:@"Verifying saved game data…"];
+  [self beginWork:SetupText("recomp.setup.checking_import")];
   self.cancel.hidden = YES;
   auto shared = state;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -207,7 +212,7 @@ NSString* Text(const std::string& text) {
       if (ready) [self finishReady:@""];
       else {
         [self showChoices];
-        self.status.text = base ? @"Your base game import has been preserved." : @"No game data is included in this app.";
+        self.status.text = base ? SetupText("recomp.setup.base_preserved") : SetupText("recomp.setup.no_bundled_data");
         // Fresh installs have no marker; an existing damaged import has a
         // useful diagnostic. All errors remain recoverable through the picker.
         if (!error.empty() && std::filesystem::exists(shared->session->GameRoot()))
@@ -233,7 +238,7 @@ NSString* Text(const std::string& text) {
 - (void)pickUltimateFile { [self pick:YES folder:NO]; }
 - (void)pickUltimateFolder { [self pick:YES folder:YES]; }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
-  self.status.text = @"Selection canceled. Choose a file when you are ready.";
+  self.status.text = SetupText("recomp.setup.selection_canceled");
 }
 - (void)documentPicker:(UIDocumentPickerViewController*)controller didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
   if (!urls.count || self.busy) return;
@@ -246,7 +251,7 @@ NSString* Text(const std::string& text) {
   BOOL scoped = source ? [source startAccessingSecurityScopedResource] : NO;
   NSFileCoordinator* coordinator = source ? [[NSFileCoordinator alloc] initWithFilePresenter:nil] : nil;
   self.sourceCoordinator = coordinator;
-  [self beginWork:ultimate ? @"Preparing your game…" : @"Importing your game…"];
+  [self beginWork:ultimate ? SetupText("recomp.setup.preparing_game") : SetupText("recomp.setup.importing_game")];
   auto shared = state;
   const auto callbacks = [self callbacks];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -277,7 +282,7 @@ NSString* Text(const std::string& text) {
       }
       else {
         [self showChoices];
-        self.status.text = success ? @"Game imported and verified." : Text(error);
+        self.status.text = success ? SetupText("recomp.setup.import_verified") : Text(error);
       }
     });
   });
@@ -287,12 +292,12 @@ NSString* Text(const std::string& text) {
   self.actions.hidden = YES;
   self.cancel.hidden = YES;
   self.progress.progress = 1;
-  self.status.text = @"Your game is ready. Starting Rock Band Blitz…";
+  self.status.text = SetupText("recomp.setup.starting_game");
   g_ultimate = state->session->Choice() != setup::UltimateChoice::kSkip;
   if (warning.length) {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Ultimate version"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:SetupText("recomp.setup.ultimate_version")
         message:warning preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Continue" style:UIAlertActionStyleDefault
+    [alert addAction:[UIAlertAction actionWithTitle:SetupText("recomp.setup.continue") style:UIAlertActionStyleDefault
         handler:^(UIAlertAction*) { [self requestLaunch]; }]];
     [self presentViewController:alert animated:YES completion:nil];
   } else [self requestLaunch];

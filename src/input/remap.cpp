@@ -5,6 +5,9 @@
 // binding means; this file is only the device side of it.
 
 #include "settings/runtime_values.h"
+
+#include "localization/format.h"
+
 #include "input/remap.h"
 #include "ui/notifications.h"
 #include "ui/achievements_overlay.h"
@@ -377,7 +380,7 @@ void TickInputRecovery() {
   }
   if (announce) {
     ui::notifications::Post("input.recovery", ui::notifications::Level::kWarning,
-                            "No input is available", RecoveryNotice());
+                            std::string(localization::Text("recomp.input.recovery.title")), RecoveryNotice());
     REXLOG_WARN(
         "input recovery: no usable input - Keyboard and Mouse support are both off and no pad is "
         "connected; hold {} for {} ms to reopen the keyboard",
@@ -394,7 +397,7 @@ void TickInputRecovery() {
       g_recovery.confirmed_until = std::chrono::steady_clock::now() + kRecoveryConfirmFor;
     }
     ui::notifications::Post("input.recovery", ui::notifications::Level::kInfo,
-        "Keyboard support restored", "Keyboard Support is back on. Check Help & Options > Controls > Input Types for other switches.");
+        std::string(localization::Text("recomp.input.recovery.restored")), std::string(localization::Text("recomp.input.recovery.restored_body")));
     REXLOG_INFO(
         "input recovery: {} held for {} ms with no usable input; keyboard_support is on again "
         "(one switch saved through the Controls store; nothing else was changed)",
@@ -404,24 +407,19 @@ void TickInputRecovery() {
     REXLOG_WARN("input recovery: {} held, but the keyboard gate was not reopened: {}",
                 kRecoveryKeyLabel, why);
     ui::notifications::Post("input.recovery", ui::notifications::Level::kError,
-        "Could not restore keyboard support", "Connect a controller and check your input settings.");
+        std::string(localization::Text("recomp.input.recovery.failed")), std::string(localization::Text("recomp.input.recovery.failed_body")));
   }
 }
 
 std::string RecoveryNotice() {
   std::lock_guard lock(g_recovery.mutex);
   if (g_recovery.needed) {
-    std::string text = "No input is available: Keyboard and Mouse support are both off and no ";
-    text += "controller is connected. Hold ";
-    text += kRecoveryKeyLabel;
-    text += " for ";
-    text += std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kRecoveryHold).count());
-    text += " seconds to turn Keyboard Support back on.";
-    return text;
+    return localization::Format("recomp.input.recovery.hold",
+                       kRecoveryKeyLabel,
+                       std::chrono::duration_cast<std::chrono::seconds>(kRecoveryHold).count());
   }
   if (std::chrono::steady_clock::now() < g_recovery.confirmed_until) {
-    return "Keyboard Support is back on. Help & Options > Controls > Input Types has the other "
-           "switches.";
+    return std::string(localization::Text("recomp.input.recovery.restored_body"));
   }
   return {};
 }

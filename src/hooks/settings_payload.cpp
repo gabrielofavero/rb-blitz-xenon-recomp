@@ -18,6 +18,7 @@
 #include <rex/memory/mapped_ptr.h>
 
 #include "fs/payload_overlay.h"
+#include "localization/catalog.h"
 #include "hooks/menu_filter.h"
 #include "hooks/offline_powerups.h"
 #include "hooks/render_settings.h"
@@ -177,8 +178,9 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
   }
   if (locale_set.empty()) { error = "no installed UI locale"; return fail(); }
   std::map<std::string, std::string> menu_labels;
-  auto locale = std::find_if(locale_set.begin(), locale_set.end(),
-      [](const std::string& path) { return path.find("/eng/") != std::string::npos; });
+  const std::string active_locale(localization::ActiveLocale());
+  auto locale = locale_set.find("ui/locale/" + active_locale + "/gen/locale_keep.dtb");
+  if (locale == locale_set.end()) locale = locale_set.find("ui/locale/eng/gen/locale_keep.dtb");
   if (locale == locale_set.end()) locale = locale_set.begin();
   if (read(*locale, &bytes, &error)) {
     std::vector<ui::dtb::Node> roots;
@@ -186,13 +188,17 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
     if (ui::dtb::Parse(bytes.data(), bytes.size(), &roots, &header, &error))
       for (const auto& root : roots) CollectLocale(root, &menu_labels);
   }
-  menu_labels["splash_options"] = "HELP & OPTIONS";
   // The refresh entry has a switch of its own (owner request, 2026-10-15): with it off, the row
   // is hidden by menu_filter, so the locale does not repaint it either - the label and the row it
   // belongs to are decided by the same answer.
   const bool refresh_row_on =
       rb_blitz::settings::InspectRuntimeSetting("enhancements_refresh_music_library").active_value == "true";
-  menu_labels["splash_dlc"] = menu_options::kDlcRowRefreshLabel;
+  menu_labels["splash_dlc"] = localization::Text("recomp.library.refresh_songs");
+  if (ultimate::Provider().Active()) {
+    menu_labels[menu_options::kModSettingsKey] = localization::Text(
+        title::enhancements_rename_mod_settings.Get() ? "ultimate.settings.ultimate"
+                                                       : "ultimate.settings.mod");
+  }
   // The restored Download Content row (owner request, 2026-10-20). Its visibility setting is a
   // normal row (`interface.hide_download_content`, true means hidden), and the row that backs it is
   // offered because Refresh Songs now owns the retail `splash_dlc` row.
@@ -262,7 +268,8 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
         // it is inserted here, right after PLAY, both so the Hide Items mirror lists it where the
         // menu draws it and so the hide selection's own choices agree with the menu it mirrors.
         if (play_current_row && row.token == "splash_start") {
-          rows.push_back({ui::screen::kPlayCurrentRow, ui::screen::kPlayCurrentLabel});
+          rows.push_back({ui::screen::kPlayCurrentRow,
+                          std::string(localization::Text("recomp.menu.play_current_song"))});
         }
       }
       boot->SetMenuRows(std::move(rows));
@@ -367,18 +374,22 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
     configuration.choices["general.target"] = {{"common", "Rock Band Blitz"}};
     if (provider.payload_present)
       configuration.choices["general.target"].emplace_back("ultimate", "Ultimate");
-    configuration.choices["general.target"].emplace_back("demo", "Demo");
+    configuration.choices["general.target"].emplace_back(
+        "demo", std::string(localization::Text("recomp.menu.demo")));
     if (provider.Active() && boot->service()->store().document().values.contains(SettingId::kUnlockAll))
       configuration.boot_booleans["unlockall"] = boot->service()->EffectiveValue(SettingId::kUnlockAll).boolean;
     // Missing dependencies explain why a shortcut is absent this boot. Its visibility preference
     // remains editable, so the player can restore it before enabling the dependency and restarting.
     if (!menu_music_on) {
-      configuration.availability["general.play_current_song"] = "requires Background Music: Library";
+      configuration.availability["general.play_current_song"] =
+          localization::Text("recomp.settings.availability.background_library");
     } else if (!menu_music_pool) {
-      configuration.availability["general.play_current_song"] = "no playable library songs found";
+      configuration.availability["general.play_current_song"] =
+          localization::Text("recomp.settings.availability.no_playable_library_songs");
     }
     if (!rhythmverse_setting)
-      configuration.availability["interface.hidden_main_menu.rbbz_rhythmverse"] = "RhythmVerse Access is disabled";
+      configuration.availability["interface.hidden_main_menu.rbbz_rhythmverse"] =
+          localization::Text("recomp.settings.availability.rhythmverse_disabled");
     configuration.trial_mode = boot->service()->EffectiveValue(SettingId::kTarget).text == "demo";
     if (boot->sink()) {
       const auto& hidden = menu_filter::HiddenRows();
@@ -449,7 +460,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
                         ultimate::Provider().Active(), refresh_row_on, &build_notes, menu_filter::HiddenRows(),
                         skip_startup_logos, &refresh_routes, maybe_pump,
                         InterfacePortraitEnabled(), menu_filter::SkipOfflinePromptsEnabled(),
-                        GameplayPortraitEnabled()))
+                        GameplayPortraitEnabled(), title::enhancements_rename_mod_settings.Get()))
     return fail();
   if (!scoring.empty()) records[kScoring] = std::move(scoring);
   const auto* active_boot = boot::SettingsBoot::Current();

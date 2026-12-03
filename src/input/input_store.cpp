@@ -4,6 +4,8 @@
 
 #include "input/input_store.h"
 
+#include "localization/format.h"
+
 #include <algorithm>
 #include <iterator>
 #include <utility>
@@ -691,24 +693,15 @@ std::string InputStore::Describe(const std::string_view token) const {
   if (BindingTableOf(row.kind) == std::nullopt) {
     return {};
   }
-  const std::string label = profile::BindingRowLabel(row);
-  const std::vector<Source>* sources = EffectiveSources(row);
-  std::string text = label + ": ";
-  if (sources == nullptr || sources->empty()) {
-    text += "(no inputs)";
-  } else {
-    text += profile::BindingListText(*sources);
-  }
+  std::string text = profile::BindingRowText(row, EffectiveSources(row));
   text += ". ";
-  // The action page offers Add Key, Replace, and Reset.
   if (IsBound(row)) {
-    text += "Custom binding. Choose Add Key or Replace.";
+    text += localization::Text("recomp.input.bindings.custom");
   } else if (row.kind == InputRowKind::kControllerBinding) {
-    text += "Default binding from " +
-            profile::gameplay_remap::PresetLabel(ObservedControllerPreset()) +
-            ". Choose Add Key or Replace.";
+    text += localization::Format("recomp.input.bindings.preset",
+                                 profile::gameplay_remap::PresetLabel(ObservedControllerPreset()));
   } else {
-    text += "Default binding. Choose Add Key or Replace.";
+    text += localization::Text("recomp.input.bindings.default");
   }
   return text;
 }

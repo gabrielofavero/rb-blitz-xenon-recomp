@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ui/xbox_app_mode.h"
 
+#include "localization/catalog.h"
+
 #include <algorithm>
 #include <filesystem>
 
@@ -22,13 +24,6 @@ namespace rb_blitz::ui {
 namespace {
 
 constexpr std::uint64_t kAppBudgetCeiling = 2ull * 1024 * 1024 * 1024;
-constexpr char kHeading[] = "Xbox App Mode";
-constexpr char kMessage[] =
-    "Rock Band Blitz is running as an App and needs the Xbox Game memory budget.\n\n"
-    "Quit Rock Band Blitz from the Xbox guide. In Dev Home, highlight Rock Band Blitz, "
-    "press Menu, and open View details. "
-    "Set App type to Game, then launch Rock Band Blitz again.";
-
 class AppModeDialog final : public rex::ui::DialogBase {
  public:
   explicit AppModeDialog(const rex::ui::ToastStyle& theme) : theme_(theme) {}
@@ -49,8 +44,9 @@ class AppModeDialog final : public rex::ui::DialogBase {
     const float heading_size = 36 * scale;
     const float body_size = 25 * scale;
     ImGui::PushFont(theme_.font, body_size);
+    const auto message = localization::Text("recomp.xbox.app_mode.body");
     const float body_height = ImGui::GetFont()->CalcTextSizeA(
-        body_size, width, width - 2 * padding, kMessage).y;
+        body_size, width, width - 2 * padding, message.data(), message.data() + message.size()).y;
     const float height = heading_size + body_height + 3 * padding;
     const ImVec2 size(width, height);
     const ImVec2 position((io.DisplaySize.x - width) / 2, (io.DisplaySize.y - height) / 2);
@@ -69,10 +65,10 @@ class AppModeDialog final : public rex::ui::DialogBase {
     if (ImGui::BeginPopupModal(kPopup, nullptr, flags)) {
       DrawDialogBorder(*ImGui::GetWindowDrawList(), position, size, scale, theme_);
       ImGui::PushFont(theme_.heading_font, heading_size);
-      ImGui::TextUnformatted(kHeading);
+      ImGui::TextUnformatted(localization::Text("recomp.xbox.app_mode.title").data());
       ImGui::PopFont();
       ImGui::PushTextWrapPos(0);
-      ImGui::TextUnformatted(kMessage);
+      ImGui::TextUnformatted(message.data(), message.data() + message.size());
       ImGui::PopTextWrapPos();
       ImGui::EndPopup();
     }

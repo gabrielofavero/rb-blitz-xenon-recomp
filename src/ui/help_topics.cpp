@@ -18,6 +18,8 @@
 
 #include "ui/help_topics.h"
 
+#include "localization/catalog.h"
+
 #include <string>
 #include <vector>
 
@@ -59,25 +61,25 @@ std::string TextForSymbol(const std::string_view symbol) {
     return {};
   }
   if (symbol == "av_overscan") {
-    return "Fill the screen to its edges";
+    return std::string(localization::Text("recomp.help.overscan"));
   }
   if (symbol == "av_active_track_volume") {
-    return "Boost the active track volume";
+    return std::string(localization::Text("recomp.help.track_volume"));
   }
   if (symbol == "av_sound_volume") {
-    return "Adjust sound effects volume";
+    return std::string(localization::Text("recomp.help.effects_volume"));
   }
   if (symbol == "av_bass_boost") {
-    return "Add extra bass to the mix";
+    return std::string(localization::Text("recomp.help.bass_boost"));
   }
   if (symbol == "settings_menu_music") {
-    return "Choose music for the main menu";
+    return std::string(localization::Text("recomp.help.menu_music"));
   }
   if (symbol == "tutorialsong") {
-    return "Learn the basics of Rock Band Blitz";
+    return std::string(localization::Text("recomp.help.basic_tutorial"));
   }
   if (symbol == "tutorialsong3") {
-    return "Advanced techniques for higher scores";
+    return std::string(localization::Text("recomp.help.advanced_tutorial"));
   }
   return screen::HelpTextFor(symbol);
 }

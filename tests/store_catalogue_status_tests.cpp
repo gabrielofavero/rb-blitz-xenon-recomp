@@ -76,10 +76,10 @@ void TestLoading() {
   Reset();
   NoteStoreSurface(StoreSurface::kMenuPage);
   PublishCatalogueFetchState(CatalogueFetchState::kFetching, 0, 0);
-  CHECK_STR(CatalogueStatusText(), std::string(kCatalogueLoadingText) + "...");
+  CHECK_STR(CatalogueStatusText(), std::string("Loading the RhythmVerse catalogue") + "...");
   PublishCatalogueFetchState(CatalogueFetchState::kFetching, 2, 0);
   const std::string two_pages = CatalogueStatusText();
-  CHECK_TRUE(two_pages.find(kCatalogueLoadingText) == 0);
+  CHECK_TRUE(two_pages.find("Loading the RhythmVerse catalogue") == 0);
   CHECK_TRUE(two_pages.find("2 pages") != std::string::npos);
   // Offers already on screen: a loading line over them would be noise.
   PublishCatalogueFetchState(CatalogueFetchState::kFetching, 2, 24);
@@ -91,7 +91,7 @@ void TestEmpty() {
   Reset();
   NoteStoreSurface(StoreSurface::kMenuPage);
   PublishCatalogueFetchState(CatalogueFetchState::kReady, 4, 0);
-  CHECK_STR(CatalogueStatusText(), kCatalogueEmptyText);
+  CHECK_STR(CatalogueStatusText(), "RhythmVerse has no offers for this filter. Change Filters in Help & Options > Game > RhythmVerse.");
   // ...and a full list has nothing to explain.
   PublishCatalogueFetchState(CatalogueFetchState::kReady, 4, 24);
   CHECK_TRUE(CatalogueStatusText().empty());
@@ -128,7 +128,7 @@ void TestDisabled() {
   SetCatalogueFetchEnabled(false);
   NoteStoreSurface(StoreSurface::kFrontMenu);
   PublishCatalogueFetchState(CatalogueFetchState::kIdle, 0, 0);
-  CHECK_STR(CatalogueStatusText(), kCatalogueDisabledText);
+  CHECK_STR(CatalogueStatusText(), "Fetching the RhythmVerse catalogue is turned off.");
   SetCatalogueFetchEnabled(true);
   // Back on, idle catalogue, nothing on the list: there is nothing left to say.
   CHECK_TRUE(CatalogueStatusText().empty());
@@ -152,8 +152,8 @@ void TestWindow() {
 
 void TestStrings() {
   test::BeginCase("the sentences the module carries are the ones the store needs");
-  CHECK_TRUE(std::string(kCatalogueEmptyText).find("RhythmVerse") == 0);
-  CHECK_TRUE(std::string(kCatalogueDisabledText).find("RhythmVerse") != std::string::npos);
+  CHECK_TRUE(std::string("RhythmVerse has no offers for this filter. Change Filters in Help & Options > Game > RhythmVerse.").find("RhythmVerse") == 0);
+  CHECK_TRUE(std::string("Fetching the RhythmVerse catalogue is turned off.").find("RhythmVerse") != std::string::npos);
 }
 
 }  // namespace

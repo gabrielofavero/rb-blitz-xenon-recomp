@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ui/menu_music_player.h"
 
+#include "localization/catalog.h"
+
 #include <cfloat>
 #include <mutex>
 
@@ -233,8 +235,8 @@ class Player final : public rex::ui::DialogBase {
     ImFont* title_font = theme.heading_font ? theme.heading_font : font;
     if (theme.font) font = theme.font;
     auto* draw = ImGui::GetForegroundDrawList();
-    const std::string_view title = track.title.empty() ? "Menu music" : std::string_view(track.title);
-    const std::string_view artist = track.artist.empty() ? "Unknown artist" : std::string_view(track.artist);
+    const std::string_view title = track.title.empty() ? localization::Text("recomp.music.menu") : std::string_view(track.title);
+    const std::string_view artist = track.artist.empty() ? localization::Text("recomp.music.unknown_artist") : std::string_view(track.artist);
     const bool paused = snapshot.playback.state == shell_music::TransportState::kPaused;
     if (layout.compact) {
       DrawPortrait(draw, title_font, font, layout, enabled, paused, mouse,
@@ -317,10 +319,10 @@ class Player final : public rex::ui::DialogBase {
       const float art_size = layout.expanded_cover_size;
       const float art_top = layout.Header(expansion).bottom;
       const MenuBounds cover{center - art_size * .5f, art_top, center + art_size * .5f, art_top + art_size};
-      constexpr char kNowPlaying[] = "Now playing";
-      const float heading_width = heading->CalcTextSizeA(15 * s, FLT_MAX, 0, kNowPlaying).x;
+      const auto now_playing = localization::Text("recomp.music.now_playing");
+      const float heading_width = heading->CalcTextSizeA(15 * s, FLT_MAX, 0, now_playing.data(), now_playing.data() + now_playing.size()).x;
       Label(draw, heading, 15 * s, {center - heading_width * .5f, panel.top + 23 * s}, width,
-            Fade(kWhite, expanded_opacity), kNowPlaying);
+            Fade(kWhite, expanded_opacity), now_playing);
       draw->AddRectFilled({cover.left - 3 * s, cover.top + 3 * s},
                           {cover.right + 3 * s, cover.bottom + 7 * s},
                           Fade(IM_COL32(0, 0, 0, 80), expanded_opacity), 13 * s);
@@ -337,12 +339,12 @@ class Player final : public rex::ui::DialogBase {
                            mouse, expanded_opacity);
       const float queue_heading = cover.bottom + 167 * s;
       Label(draw, heading, 17 * s, {left, queue_heading}, width,
-            Fade(kWhite, expanded_opacity), "Up next");
+            Fade(kWhite, expanded_opacity), localization::Text("recomp.music.up_next"));
       const auto& queue = snapshot.playback.up_next;
       const float queue_top = queue_heading + 27 * s;
       if (queue.empty()) {
         Label(draw, font, 14 * s, {left, queue_top}, width,
-              Fade(kMuted, expanded_opacity), "No tracks queued");
+              Fade(kMuted, expanded_opacity), localization::Text("recomp.music.empty_queue"));
       } else {
         draw->AddRectFilled({left, queue_top},
                             {right, queue_top + queue.size() * 39 * s},
@@ -358,7 +360,7 @@ class Player final : public rex::ui::DialogBase {
           Label(draw, heading, 14 * s, {row_x, y + 4 * s}, row_width,
                 Fade(kWhite, expanded_opacity), queue[i].title);
           Label(draw, font, 12 * s, {row_x, y + 21 * s}, row_width,
-                Fade(kMuted, expanded_opacity), queue[i].artist.empty() ? "Unknown artist" : queue[i].artist);
+                Fade(kMuted, expanded_opacity), queue[i].artist.empty() ? localization::Text("recomp.music.unknown_artist") : std::string_view(queue[i].artist));
         }
       }
     } else {

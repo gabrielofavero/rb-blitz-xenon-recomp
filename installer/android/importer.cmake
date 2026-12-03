@@ -39,6 +39,7 @@ add_library(blitz_setup SHARED
 target_include_directories(blitz_setup PRIVATE "${_android_root}/installer/src"
     "${_android_root}/installer/ios" "${_android_root}/src" "${_android_config}")
 target_compile_features(blitz_setup PRIVATE cxx_std_20)
+target_link_libraries(blitz_setup PRIVATE rb_blitz_localization)
 set_target_properties(blitz_setup PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 if(TARGET rb_blitz)
     target_sources(rb_blitz PRIVATE "${_android_root}/src/platform/android_song_import.cpp")

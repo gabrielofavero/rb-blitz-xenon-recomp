@@ -70,6 +70,7 @@ struct XboxView : winrt::implements<XboxView, IFrameworkViewSource, IFrameworkVi
   void Run() {
     exit_code = rex::app::detail::RunGuarded([] {
       if (const auto limit = rb_blitz::ui::XboxAppModeMemoryLimit()) {
+        RbBlitzApp::InitializeEarlyLocale();
         return rb_blitz::ui::RunXboxAppModeDialog(*limit);
       }
       RbBlitzApp app;

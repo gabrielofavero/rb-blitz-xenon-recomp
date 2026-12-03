@@ -1,5 +1,7 @@
 package org.rbblitz.android;
 
+import static org.rbblitz.android.NativeSetup.setupText;
+
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
@@ -29,6 +31,7 @@ public final class SongImportActivity extends Activity {
     private boolean running;
 
     private native String publish(String work);
+    private native String gameLocale();
 
     @SuppressWarnings("unused") // Called before native publication.
     private boolean isCanceled() { return canceled.get(); }
@@ -37,7 +40,7 @@ public final class SongImportActivity extends Activity {
         if (running) {
             canceled.set(true);
             done.setEnabled(false);
-            status.setText("Canceling…");
+            status.setText(setupText("canceling"));
         } else {
             finish();
         }
@@ -46,6 +49,7 @@ public final class SongImportActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        NativeSetup.setLocale(gameLocale());
         LinearLayout frame = new LinearLayout(this);
         frame.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(24 * getResources().getDisplayMetrics().density);
@@ -56,13 +60,13 @@ public final class SongImportActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         status = new TextView(this);
-        status.setText("Import songs");
+        status.setText(setupText("import_songs"));
         status.setTextSize(20);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         frame.addView(status);
-        chooseFile = button(frame, "Choose song file", () -> pick(FILE));
-        chooseFolder = button(frame, "Choose song folder", () -> pick(FOLDER));
-        done = button(frame, "Back to My Songs", this::cancelOrClose);
+        chooseFile = button(frame, setupText("choose_song_file"), () -> pick(FILE));
+        chooseFolder = button(frame, setupText("choose_song_folder"), () -> pick(FOLDER));
+        done = button(frame, setupText("back_to_songs"), this::cancelOrClose);
         setContentView(frame);
     }
 
@@ -84,7 +88,7 @@ public final class SongImportActivity extends Activity {
         try {
             startActivityForResult(intent, request);
         } catch (android.content.ActivityNotFoundException exception) {
-            status.setText("No Android file picker is available.");
+            status.setText(setupText("no_android_picker"));
         }
     }
 
@@ -98,8 +102,8 @@ public final class SongImportActivity extends Activity {
         canceled.set(false);
         chooseFile.setEnabled(false);
         chooseFolder.setEnabled(false);
-        done.setText("Cancel");
-        status.setText("Copying and checking selected songs…");
+        done.setText(setupText("cancel"));
+        status.setText(setupText("copying_songs"));
         WORKER.execute(() -> {
             String message;
             try {
@@ -111,12 +115,12 @@ public final class SongImportActivity extends Activity {
                     SetupFiles.checkCanceled(canceled::get);
                     // The native validator publishes the whole completed source as one directory.
                     String failure = publish(work.toString());
-                    message = failure == null ? "Songs imported. Use Refresh Songs to see the updated library." : failure;
+                    message = failure == null ? setupText("songs_imported") : failure;
                 } finally {
                     SetupFiles.removeTree(work);
                 }
             } catch (Exception | LinkageError error) {
-                message = error.getMessage() == null ? "Cannot import the selected songs." : error.getMessage();
+                message = error.getMessage() == null ? setupText("song_import_failed") : error.getMessage();
             }
             String resultMessage = message;
             runOnUiThread(() -> {
@@ -126,7 +130,7 @@ public final class SongImportActivity extends Activity {
                 chooseFile.setEnabled(true);
                 chooseFolder.setEnabled(true);
                 done.setEnabled(true);
-                done.setText("Back to My Songs");
+                done.setText(setupText("back_to_songs"));
             });
         });
     }

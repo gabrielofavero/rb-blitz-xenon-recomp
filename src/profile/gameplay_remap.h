@@ -45,6 +45,8 @@
 #pragma once
 
 #include <cstddef>
+
+#include "localization/catalog.h"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -81,7 +83,8 @@ const std::vector<Action>& Actions();
 
 // The name the profile spells (`first_note`) and the label a person reads ("First Note").
 std::string_view ActionName(Action action);
-std::string_view ActionLabel(Action action);
+std::string_view ActionLabel(Action action,
+                             std::string_view locale = localization::ActiveLocale());
 std::optional<Action> ParseAction(std::string_view name);
 
 // Which of the two tables a binding belongs to. The section name is the profile's table header;
@@ -92,7 +95,8 @@ inline constexpr std::size_t kTableKindCount = 2;
 
 const std::vector<TableKind>& TableKinds();
 std::string_view TableKindSection(TableKind kind);
-std::string_view TableKindLabel(TableKind kind);
+std::string_view TableKindLabel(TableKind kind,
+                                std::string_view locale = localization::ActiveLocale());
 std::optional<TableKind> ParseTableKindSection(std::string_view section);
 
 // True when `kind` may appear in this table's rows: the controller table takes `pad:` sources,

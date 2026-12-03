@@ -443,20 +443,7 @@ bool ReorganizeAudioPage(std::vector<dtb::Node>* nodes, std::string* reason);
 // Rows that reuse a retail row symbol (`controls`, `calibration`, `audio_video_options`,
 // `tutorial`, `credits`) are *not* here: their labels come from the installed locale unchanged.
 // Both orientations use the same settings labels.
-std::vector<std::pair<std::string, std::string>> Labels();
-
-// Retail locale entries the merged surface **rewrites**, as (key, from, to). The retail AV page
-// draws its two checkboxes as `Overscan | ENABLED` / `Bass Boost | DISABLED` - a `|` separator and
-// all-caps state - while every boolean of the merged surface reads `<label>: On`. These four
-// entries are what that page draws, so rewriting them makes the retail rows match the rows beside
-// them. Applied to the payload's locale record (which has no byte budget), not through the
-// byte-neutral read-hook path, because all four sit in the file's first read block.
-struct LocaleOverride {
-  std::string key;
-  std::string from;
-  std::string to;
-};
-std::vector<LocaleOverride> LocaleOverrides();
+std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale = "eng");
 
 // Rewrites the label of the locale entry filed under `key` from `from` to `to`. A locale that
 // does not carry the entry, or carries a different label (a translated locale), is left alone -

@@ -50,6 +50,7 @@
 #include "hooks/ultimate.h"
 #include "loading/load_trace.h"
 #include "loading/crash_recovery.h"
+#include "localization/catalog.h"
 #include "messages/messages_service.h"
 #include "messages/messages_guest.h"
 #include "messages/messages_update.h"
@@ -99,8 +100,10 @@
 #if defined(RB_BLITZ_XBOX_UWP)
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.System.h>
+#include <winrt/Windows.System.UserProfile.h>
 #else
 #include <SDL3/SDL.h>
 #endif
@@ -123,6 +126,7 @@
 #endif
 #include <rex/ui/native_window_host.h>
 #include <rex/xam/achievement_manager.h>
+#include <rex/xam/language.h>
 #include "hooks/crypto.h"
 #include "settings/runtime_values.h"
 #include "settings/title_defaults.h"
@@ -132,7 +136,13 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
  public:
   RbBlitzApp() : TitleApp("rb_blitz", kPPCImageConfig) {}
 
+  static void InitializeEarlyLocale() {
+    const auto host_language = DetectEarlyLanguage();
+    rb_blitz::localization::SetActiveLocale(rb_blitz::localization::LocaleForLanguageId(host_language));
+  }
+
   int RunEntry(const rex::CLIArgList& args) {
+    InitializeEarlyLocale();
     startup_args_ = rb_blitz::platform::NormalizeBootstrapArguments(args);
 #if defined(RB_BLITZ_IOS_IMPORTER)
     {
@@ -306,6 +316,11 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   rex::Result<void> OnSettingsLoaded(rex::SettingsRegistry& registry) override {
     rb_blitz::gpu_ring_wait::ConfigureEventWaits();
     using namespace rb_blitz::settings;
+    const auto configured_language = ReadSdkSetting<rex::u32>("kernel.user_language");
+    if (configured_language != 0) {
+      rb_blitz::localization::SetActiveLocale(
+          rb_blitz::localization::LocaleForLanguageId(configured_language));
+    }
     rb_blitz::input::last_device::SetMouseAsTouch(title::mouse_as_touch.Get());
     REX_TRY_VOID(ApplyLegacyLoggingInputs());
     REX_TRY_VOID(ApplyLegacyGraphicsInputs());
@@ -341,7 +356,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(EnforceWritablePaths());
     if (settings_boot_ && !settings_boot_->BeforeGraphicsSetup(selected_backend_))
       return rex::Err(rex::ErrorCategory::kConfig,
-          "The render profile could not be protected or admitted safely. Relaunch to recover at 720p.");
+          std::string(rb_blitz::localization::Text("recomp.startup.render_profile_error")));
 #if defined(_WIN32) && \
     (defined(_M_X64) || defined(__x86_64__))
     const auto performance_backend = GetGraphics().GetDriverName();
@@ -480,6 +495,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    rb_blitz::localization::SetActiveLocale(
+        rb_blitz::localization::LocaleForLanguageId(static_cast<rex::u32>(title.GetUserLanguage())));
     rb_blitz::crypto::ResetGuestCryptoState();
     rb_blitz::input::InvalidateGameplayInput();
     rb_blitz::assets::ConfigureTextureOverrides(REX_INTERFACE(rex::gpu::ITextureOverrides));
@@ -781,6 +798,27 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   std::filesystem::path CacheRoot() { return REX_PATHS().cache_root.Get(); }
   struct StartupCancelled {};
   void PumpStartupWindow() { if (!RunFrame()) throw StartupCancelled{}; }
+  static rex::u32 DetectEarlyLanguage() {
+    std::vector<rex::ui::HostLocale> locales;
+#if defined(RB_BLITZ_XBOX_UWP)
+    for (const auto& value : winrt::Windows::System::UserProfile::GlobalizationPreferences::Languages()) {
+      const auto tag = winrt::to_string(value);
+      const auto split = tag.find('-');
+      locales.push_back({tag.substr(0, split),
+                         split == std::string::npos ? std::string{} : tag.substr(split + 1)});
+    }
+#else
+    int count = 0;
+    const std::unique_ptr<SDL_Locale*, decltype(&SDL_free)> preferred(
+        SDL_GetPreferredLocales(&count), SDL_free);
+    for (int i = 0; preferred && i < count; ++i) {
+      const auto& locale = *preferred.get()[i];
+      locales.push_back({locale.language ? locale.language : "", locale.country ? locale.country : ""});
+    }
+#endif
+    return static_cast<rex::u32>(rex::xam::GetLanguageForLocales(locales));
+  }
+
   void AttachDialog(std::unique_ptr<rex::ui::IDialog>& dialog,
                     std::vector<rex::ScopeGuard>& guards) {
     if (dialog) guards.push_back(GetUI().AddDialog(*dialog));

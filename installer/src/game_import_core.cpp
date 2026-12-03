@@ -384,7 +384,8 @@ bool Import(const GameSourcePlan& plan, const fs::path& root, const GameFingerpr
     ProgressAt(callbacks, percent, detail);
   };
   ProgressAt(callbacks, 0, plan.kind == GameSourceKind::kFolder
-                               ? "copying game data" : "unpacking the package");
+      ? callbacks.Text("recomp.setup.copying_game_data", "copying game data")
+      : callbacks.Text("recomp.setup.unpacking_package", "unpacking the package"));
   for (const auto& file : plan.files) {
     if (callbacks.cancelled && callbacks.cancelled()) {
       SetError(error, "import canceled");
@@ -434,12 +435,12 @@ bool Import(const GameSourcePlan& plan, const fs::path& root, const GameFingerpr
     }
     report_copy(file.path);
   }
-  ProgressAt(callbacks, 75, "checking imported files");
+  ProgressAt(callbacks, 75, callbacks.Text("recomp.setup.verifying_import", "checking imported files"));
   if (!VerifyTree(stage, print, roles, nullptr, error) ||
       !ContinueAt(callbacks, ImportPhase::kStaged, error)) {
     RemoveTree(stage, nullptr); return false;
   }
-  ProgressAt(callbacks, 95, "installing game data");
+  ProgressAt(callbacks, 95, callbacks.Text("recomp.setup.installing_data", "installing game data"));
   const bool had_old = Exists(root);
   if (had_old && !Rename(root, backup, error)) { RemoveTree(stage, nullptr); return false; }
   if (!ContinueAt(callbacks, ImportPhase::kOldMoved, error)) {
@@ -456,7 +457,7 @@ bool Import(const GameSourcePlan& plan, const fs::path& root, const GameFingerpr
     return false;
   }
   if (had_old && !RemoveTree(backup, error)) return false;
-  ProgressAt(callbacks, 100, "installed");
+  ProgressAt(callbacks, 100, callbacks.Text("recomp.setup.installed", "installed"));
   return true;
 }
 }  // namespace portable

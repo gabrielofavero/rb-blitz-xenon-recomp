@@ -124,6 +124,15 @@ std::vector<SchemaRow> BuildTable() {
     rows.push_back(Row(std::move(d), {"general", "startup"}, "launch", "Startup",
                        "Normal: Show startup logos and 'Press A to Start'. Fast: Skip both and continue automatically to the main menu."));
   }
+  {
+    Descriptor d = Make(SettingId::kLanguage, Category::kGeneral, Provider::kNative,
+                        WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("auto"));
+    d.choices = Choices({{"auto", "Auto"}, {"eng", "English"}, {"fre", "Français"},
+                         {"deu", "Deutsch"}, {"ita", "Italiano"}, {"esl", "Español"},
+                         {"ptb", "Português"}});
+    rows.push_back(Row(std::move(d), {"general", "language"}, "launch", "Language",
+                       "Choose a language or follow the system. Applies after restart."));
+  }
   // The main menu's refresh entry (owner request, 2026-10-15): the row `splash_dlc` carries
   // TapNativeDiscovery, so it is a feature toggle of its own - a player who does not
   // want the entry can remove it in Main Menu / Extra Items. It is a
@@ -590,6 +599,7 @@ constexpr StrategyEntry kStrategies[] = {
     // General
     {SettingId::kTarget, ApplicationStrategy::kRestart, ""},
     {SettingId::kStartup, ApplicationStrategy::kRestart, ""},
+    {SettingId::kLanguage, ApplicationStrategy::kRestart, ""},
     {SettingId::kRefreshMusicLibrary, ApplicationStrategy::kRestart, ""},
     {SettingId::kDlcScanThreads, ApplicationStrategy::kRestart, ""},
     {SettingId::kLoadGuard, ApplicationStrategy::kHot,

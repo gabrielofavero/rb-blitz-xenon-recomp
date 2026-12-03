@@ -4,6 +4,9 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [translation plan](2026-11-29-translation-plan.md) tracks six source catalogs,
+native guest locale records, the Startup language selector, and outstanding acceptance checks.
+
 The [Android release plan](2026-11-29-android-release-plan.md) tracks native bring-up, first-launch
 setup, emulator checks, physical-device acceptance, and the public ARM64 APK.
 

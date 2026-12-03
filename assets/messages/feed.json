@@ -5,11 +5,38 @@
   "messages": [
     {
       "id": "2026-11-06-welcome",
-      "notification": "Welcome",
+      "published": "2026-11-06",
+      "icon": "icon_more_stars",
       "title": "Welcome to version 0.1.0 :)",
       "body": "This is the very first version of the Rock Band Blitz decompilation project. Play as much as you can, enjoy and please let me know on the GitHub issue section any bugs. We are on pre-release, so many of those pesty bugs are around... Help me kill them all!",
-      "published": "2026-11-06",
-      "icon": "icon_more_stars"
+      "notification": "Welcome",
+      "translations": {
+        "fre": {
+          "title": "Bienvenue dans la version 0.1.0 :)",
+          "body": "Voici la toute première version du projet de décompilation de Rock Band Blitz. Jouez autant que vous le souhaitez, amusez-vous et signalez les bugs dans la rubrique Issues de GitHub. Comme il s’agit d’une préversion, il en reste encore beaucoup… Aidez-moi à tous les éliminer !",
+          "notification": "Bienvenue"
+        },
+        "deu": {
+          "title": "Willkommen bei Version 0.1.0 :)",
+          "body": "Dies ist die allererste Version des Dekompilierungsprojekts für Rock Band Blitz. Spiel so viel du möchtest, hab Spaß und melde Fehler unter Issues auf GitHub. Diese Vorabversion hat bestimmt noch einige lästige Fehler … Hilf mir, sie alle zu beseitigen!",
+          "notification": "Willkommen"
+        },
+        "ita": {
+          "title": "Benvenuto nella versione 0.1.0 :)",
+          "body": "Questa è la primissima versione del progetto di decompilazione di Rock Band Blitz. Gioca quanto vuoi, divertiti e segnala eventuali problemi nella sezione Issues di GitHub. È una versione preliminare e ci sono ancora molti bug… Aiutami a eliminarli tutti!",
+          "notification": "Benvenuto"
+        },
+        "esl": {
+          "title": "Te damos la bienvenida a la versión 0.1.0 :)",
+          "body": "Esta es la primera versión del proyecto de descompilación de Rock Band Blitz. Juega todo lo que quieras, diviértete y avísame de los fallos en la sección Issues de GitHub. Esta es una versión preliminar y quedan muchos errores por ahí… ¡Ayúdame a acabar con todos!",
+          "notification": "Bienvenido"
+        },
+        "ptb": {
+          "title": "Boas-vindas à versão 0.1.0 :)",
+          "body": "Esta é a primeira versão do projeto de descompilação de Rock Band Blitz. Jogue à vontade, divirta-se e avise sobre os erros na seção Issues do GitHub. Como é uma versão de pré-lançamento, ainda há muitos bugs por aí… Ajude-me a acabar com todos eles!",
+          "notification": "Boas-vindas"
+        }
+      }
     }
   ]
 }

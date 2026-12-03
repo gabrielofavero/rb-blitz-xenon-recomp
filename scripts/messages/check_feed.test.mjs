@@ -35,6 +35,18 @@ test('shipped feed matches the pinned build', () => {
   fixture(({ check }) => assert.equal(check().status, 0));
 });
 
+test('shipped translations require complete locale fields and legacy messages still parse', () => {
+  fixture(({ feed, check }) => {
+    const message = feed.messages[0];
+    delete message.translations.fre;
+    const incomplete = check();
+    assert.equal(incomplete.status, 1);
+    assert.match(incomplete.stderr, /translations\.fre: expected translated copy/);
+    delete message.translations;
+    assert.equal(check().status, 0);
+  });
+});
+
 test('local icon checks size and name, then refuses an undrawable image', () => {
   fixture(({ feed, check, directory }) => {
     feed.messages[0].icon = 'Mascot.PNG';

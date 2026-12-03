@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "loading/crash_recovery.h"
+
+#include "localization/catalog.h"
 #include "loading/crash_dialog_state.h"
 #include "loading/load_policy.h"
 #include "library/song_management.h"
@@ -102,7 +104,7 @@ void ApplyFailedSongRecovery(const std::filesystem::path& user_root) {
     REXLOG_WARN("load_recovery: could not hide failed song: {}", error);
     return;
   }
-  recovered_song_title = song->title.empty() ? "The failed song" : song->title;
+  recovered_song_title = song->title.empty() ? std::string(localization::Text("recomp.recovery.untitled_song")) : song->title;
   presentation.failed_song_hidden = true;
   presentation.hidden_song_search = settings::SongManagementSearchIncludesHidden();
   REXLOG_INFO("load_recovery: persisted hide for the failed song");

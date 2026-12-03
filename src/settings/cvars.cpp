@@ -113,6 +113,8 @@ std::string_view CvarForSetting(SettingId id) {
       return "auto_hide_failed_songs";
     case SettingId::kStartup:
       return "startup_mode";
+    case SettingId::kLanguage:
+      return "kernel.user_language";
     case SettingId::kHideOfflinePrompts:
       return "enhancements_skip_offline_dialog";
     case SettingId::kHideMainMenu:

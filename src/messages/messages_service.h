@@ -42,6 +42,7 @@ class FeedService {
   void Report(const std::string& line) const;
   mutable std::mutex mutex_;
   std::filesystem::path cache_path_;
+  std::filesystem::path bundle_path_;
   std::string game_version_;
   Log log_;
   std::shared_ptr<const MessageFeed> snapshot_;

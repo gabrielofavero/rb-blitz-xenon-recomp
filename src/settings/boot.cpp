@@ -67,6 +67,7 @@
 #include "hooks/render_settings.h"
 #include "hooks/ultimate.h"
 #include "library/song_management.h"
+#include "localization/catalog.h"
 #include "profile/profile.h"
 #include "profile/profile_apply.h"
 #include "profile/profile_path.h"
@@ -1054,6 +1055,11 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   }
 #endif
 
+  // Language also defaults to Auto if no writable profile is available.
+  const auto language = service_ ? service_->EffectiveValue(SettingId::kLanguage).text : "auto";
+  ApplyCvars({{"kernel.user_language", std::to_string(localization::LanguageId(language))}},
+             SettingId::kLanguage, /*defer_unregistered=*/false);
+
   // --- the rows, at the config rank ---------------------------------------------------------
   if (service_) {
     const Value target_value = service_->EffectiveValue(SettingId::kTarget);
@@ -1901,8 +1907,10 @@ void SettingsBoot::FinishInit() {
       const auto source = InspectRuntimeSetting(name).staged_source;
       if (source == rex::SettingLayer::kDefault) continue;
       const auto actual = InspectRuntimeSetting(name).active_value;
-      const bool ours = !HigherRank(source) && std::any_of(applied_.begin(), applied_.end(),
-          [&](const Applied& row) { return row.cvar == name && row.expected == actual; });
+      const bool ours = id == SettingId::kLanguage
+          ? source == rex::SettingLayer::kTitle
+          : !HigherRank(source) && std::any_of(applied_.begin(), applied_.end(),
+              [&](const Applied& row) { return row.cvar == name && row.expected == actual; });
       if (!ours) {
         const auto candidate = OverrideSourceFor(source);
         if (!overrides_.contains(id) || SourceRank(candidate) > SourceRank(overrides_[id]))
@@ -1912,7 +1920,10 @@ void SettingsBoot::FinishInit() {
     if (!overrides_.contains(id) || names.empty()) continue;
     Value value = service_->EffectiveValue(id);
     const auto flag = [](const char* name) { return InspectRuntimeSetting(name).active_value; };
-    if (id == SettingId::kTarget) {
+    if (id == SettingId::kLanguage) {
+      const auto configured = ReadSdkSetting<rex::u32>("kernel.user_language");
+      value.text = configured == 0 ? "auto" : localization::LocaleForLanguageId(configured);
+    } else if (id == SettingId::kTarget) {
       value.text = flag("ultimate_mode") == "1" ? "ultimate" :
           flag("license_mask") == "0" ? "demo" : "common";
     } else if (id == SettingId::kResolution || id == SettingId::kRenderScale) {

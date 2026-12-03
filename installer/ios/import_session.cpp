@@ -114,7 +114,7 @@ bool CaptureUltimate(const fs::path& root, std::vector<Snapshot>* files,
   for (fs::recursive_directory_iterator it(root, code), end;
        !code && it != end; it.increment(code)) {
     if (callbacks.cancelled && callbacks.cancelled()) {
-      SetError(error, "Game setup canceled"); return false;
+      SetError(error, std::string(callbacks.Text("recomp.setup.game_setup_canceled", "Game setup canceled"))); return false;
     }
     const auto status = it->symlink_status(code);
     if (code) break;
@@ -229,7 +229,7 @@ bool ImportSession::ImportSource(const fs::path& source, const ImportCallbacks& 
   GameSourcePlan plan;
   if (error) error->clear();
   if (callbacks.cancelled && callbacks.cancelled()) {
-    SetError(error, "Game setup canceled"); return false;
+    SetError(error, std::string(callbacks.Text("recomp.setup.game_setup_canceled", "Game setup canceled"))); return false;
   }
   if (!ProbePickedSource([&] { return source; }, config_.game, kGameRoles, {}, &plan, error) ||
       !Import(plan, game_root_, config_.game, kGameRoles, {}, WithPhaseCancellation(callbacks), error)) return false;
@@ -244,7 +244,7 @@ bool ImportSession::Finish(UltimateChoice choice, const fs::path& local_source,
   if (warning) warning->clear();
   if (error) error->clear();
   if (callbacks.cancelled && callbacks.cancelled()) {
-    SetError(error, "Game setup canceled"); return false;
+    SetError(error, std::string(callbacks.Text("recomp.setup.game_setup_canceled", "Game setup canceled"))); return false;
   }
   if (choice != UltimateChoice::kSkip && choice != UltimateChoice::kLocal &&
       choice != UltimateChoice::kDownload) {
@@ -270,7 +270,7 @@ bool ImportSession::Finish(UltimateChoice choice, const fs::path& local_source,
         !VerifySnapshot(game_root_ / "ultimate", files, config_.ultimate.fingerprint, error)) return false;
   }
   if (callbacks.cancelled && callbacks.cancelled()) {
-    SetError(error, "Game setup canceled"); return false;
+    SetError(error, std::string(callbacks.Text("recomp.setup.game_setup_canceled", "Game setup canceled"))); return false;
   }
   if (!WriteMarker(game_root_, config_, choice, files, error)) return false;
   choice_ = choice;

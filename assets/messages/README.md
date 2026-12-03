@@ -6,8 +6,13 @@ publishes only the JSON at
 `https://gabrielofavero.github.io/rb-blitz-xenon-recomp/feed.json` after the
 matching setup release exists. No icon image is hosted in the feed.
 
-Edit the JSON and run `node scripts/messages/check_feed.mjs` from the repository
-root. The file must contain at least one message, be newest first, and use the
+Edit message metadata in `catalog.json` and the text for its key in all six
+catalogs in `assets/translations/`. Run `python -B scripts/messages/generate_feed.py`
+and `node scripts/messages/check_feed.mjs` from the repository root. Commit the
+generated `feed.json` with the catalog changes. English remains in the original
+feed fields for clients that use schema version 1. The optional `translations`
+object supplies the other five locales for updated clients.
+The file must contain at least one message, be newest first, and use the
 schema and icon names in
 [`docs/plans/finished/2026-10-23-messages-and-update-feed-plan.md`](../../docs/plans/finished/2026-10-23-messages-and-update-feed-plan.md).
 The optional `notification` field is the short label beside the icon in the

@@ -7,6 +7,7 @@
 
 #include "fs/local_save.h"
 #include "import_session.h"
+#include "localization/catalog.h"
 
 namespace {
 namespace setup = rb_blitz::installer::ios;
@@ -48,6 +49,25 @@ jobjectArray Result(JNIEnv* env, const setup::ImportSession* session,
   return result;
 }
 }  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_rbblitz_android_NativeSetup_setLocale(JNIEnv* env, jclass, jstring language_tag) {
+  namespace localization = rb_blitz::localization;
+  const auto tag = String(env, language_tag);
+  const auto locale = localization::LocaleForHostTag(tag);
+  localization::SetActiveLocale(locale.empty() ? localization::NormalizeLocale(tag) : locale);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_org_rbblitz_android_NativeSetup_translation(JNIEnv* env, jclass, jstring key) {
+  const auto text = rb_blitz::localization::Text(String(env, key));
+  const auto length = static_cast<jsize>(text.size());
+  jbyteArray result = env->NewByteArray(length);
+  if (result) {
+    env->SetByteArrayRegion(result, 0, length, reinterpret_cast<const jbyte*>(text.data()));
+  }
+  return result;
+}
 
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_org_rbblitz_android_NativeSetup_open(JNIEnv* env, jclass, jstring destination) {
@@ -100,6 +120,7 @@ Java_org_rbblitz_android_NativeSetup_prepare(JNIEnv* env, jclass, jstring destin
       return false;
     };
     portable::ImportCallbacks callbacks;
+    callbacks.translate = rb_blitz::localization::Text;
     callbacks.cancelled = [&] {
       return env->ExceptionCheck() || env->CallBooleanMethod(worker, canceled);
     };

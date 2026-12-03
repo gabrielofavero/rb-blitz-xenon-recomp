@@ -1,11 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "messages/messages_service.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "messages/messages_cache.h"
 
 namespace rb_blitz::messages {
+namespace {
+
+void RestoreBundledTranslations(MessageFeed& feed, const std::filesystem::path& bundle) {
+  MessageFeed bundled;
+  if (!Load(bundle, &bundled, nullptr)) return;
+  for (auto& message : feed.messages) {
+    const auto copy = std::ranges::find_if(bundled.messages, [&](const Message& candidate) {
+      return candidate.id == message.id && candidate.title == message.title &&
+             candidate.body == message.body && candidate.notification == message.notification;
+    });
+    if (copy != bundled.messages.end()) {
+      message.translations.insert(copy->translations.begin(), copy->translations.end());
+    }
+  }
+}
+
+}  // namespace
+
 FeedService::~FeedService() { if (worker_.joinable()) worker_.join(); }
 
 void FeedService::Report(const std::string& line) const { if (log_) log_("messages: " + line); }
@@ -14,16 +33,18 @@ void FeedService::Init(const std::filesystem::path& user_data_root,
                        const std::filesystem::path& executable_dir,
                        std::string game_version, Log log) {
   cache_path_ = user_data_root / "messages" / "feed.json";
+  bundle_path_ = executable_dir / "assets" / "messages" / "feed.json";
   game_version_ = std::move(game_version);
   log_ = std::move(log);
   MessageFeed feed;
   std::string error;
   if (Load(cache_path_, &feed, &error)) {
     source_ = "cached";
+    // Older schema-1 caches may contain the same message without its translated copy.
+    RestoreBundledTranslations(feed, bundle_path_);
   } else {
     Report("cached feed invalid (" + error + ")");
-    const auto bundle = executable_dir / "assets" / "messages" / "feed.json";
-    if (Load(bundle, &feed, &error)) source_ = "bundled";
+    if (Load(bundle_path_, &feed, &error)) source_ = "bundled";
     else Report("bundled feed invalid (" + error + ")");
   }
   if (source_ == "none") {
@@ -62,6 +83,7 @@ bool FeedService::Start(std::string url, Fetch fetch) {
       Report("fetch failed (" + error + "); keeping " + source + " feed");
       return;
     }
+    RestoreBundledTranslations(feed, bundle_path_);
     auto published = std::make_shared<MessageFeed>(std::move(feed));
     {
       std::lock_guard lock(mutex_);

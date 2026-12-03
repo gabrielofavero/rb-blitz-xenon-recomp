@@ -42,6 +42,7 @@
 #include "input/effective_input.h"
 
 #include "hooks/settings_bridge.h"
+#include "localization/catalog.h"
 #include "profile/gameplay_remap.h"
 #include "profile/input_rows.h"
 #include "profile/remap.h"
@@ -2273,33 +2274,29 @@ void TestProviderRowRemoval() {
   CHECK_FALSE(RemoveRow(&nodes, "no_such_row", &reason));
 }
 
-void TestLocaleOverrides() {
-  BeginCase("retail's AV-page strings are restyled, and a translated locale is left alone");
-
-  const std::vector<LocaleOverride> overrides = LocaleOverrides();
-  CHECK_EQ(overrides.size(), 4u);
-
-  std::vector<dtb::Node> nodes = {Arr({Sym("av_overscan"), Str("Overscan | %s")}),
-                                  Arr({Sym("enabled_token"), Str("ENABLED")}),
+void TestLocaleFormatReplacement() {
+  BeginCase("a guarded locale format update preserves unrelated entries");
+  constexpr char key[] = "inline_help_fmt";
+  constexpr char original[] = "<alt>%s</alt> %s";
+  constexpr char replacement[] = "<alt1>%s</alt1> %s";
+  std::vector<dtb::Node> nodes = {Arr({Sym(key), Str(original)}),
                                   Arr({Sym("other"), Str("Keep")})};
   std::string why;
-  for (const LocaleOverride& entry : overrides) {
-    CHECK_TRUE(ReplaceLocaleEntry(&nodes, entry.key, entry.from, entry.to, &why));
-  }
-  CHECK_TRUE(nodes[0].kids[1].text == "Overscan: %s");
-  CHECK_TRUE(nodes[1].kids[1].text == "On");
-  CHECK_TRUE(nodes[2].kids[1].text == "Keep");
+  CHECK_TRUE(ReplaceLocaleEntry(&nodes, key, original, replacement, &why));
+  CHECK_TRUE(why.empty());
+  CHECK_TRUE(nodes[0].kids[1].text == replacement);
+  CHECK_TRUE(nodes[1].kids[1].text == "Keep");
 
-  // Idempotent, and a key the locale does not carry is a skip.
-  CHECK_TRUE(ReplaceLocaleEntry(&nodes, "av_overscan", "Overscan | %s", "Overscan: %s", &why));
-  CHECK_TRUE(nodes[0].kids[1].text == "Overscan: %s");
-  CHECK_TRUE(ReplaceLocaleEntry(&nodes, "av_bass_boost", "Bass Boost | %s", "Bass Boost: %s", &why));
-  CHECK_EQ(nodes.size(), 3u);
+  CHECK_TRUE(ReplaceLocaleEntry(&nodes, key, original, replacement, &why));
+  CHECK_TRUE(why.empty());
+  CHECK_TRUE(ReplaceLocaleEntry(&nodes, "missing", original, replacement, &why));
+  CHECK_TRUE(!why.empty());
+  CHECK_EQ(nodes.size(), 2u);
 
-  // A locale that carries a *different* label for the key (a translation) is untouched.
-  std::vector<dtb::Node> translated = {Arr({Sym("av_overscan"), Str("Translated")})};
-  CHECK_TRUE(ReplaceLocaleEntry(&translated, "av_overscan", "Overscan | %s", "Overscan: %s", &why));
-  CHECK_TRUE(translated[0].kids[1].text == "Translated");
+  std::vector<dtb::Node> translated = {Arr({Sym(key), Str("%s - %s")})};
+  CHECK_TRUE(ReplaceLocaleEntry(&translated, key, original, replacement, &why));
+  CHECK_TRUE(!why.empty());
+  CHECK_TRUE(translated[0].kids[1].text == "%s - %s");
 }
 
 // The save-error page has to say what failed. Boots measured on an installed copy (2026-10-14) put
@@ -2875,10 +2872,6 @@ int EmitLocale(const char* in_path, const char* out_path) {
     return 1;
   }
   size_t added = 0;
-  for (const LocaleOverride& entry : LocaleOverrides()) {
-    std::string why;
-    ReplaceLocaleEntry(&nodes, entry.key, entry.from, entry.to, &why);
-  }
   for (const auto& label : Labels()) {
     std::string why;
     if (AddLocaleEntry(&nodes, label.first, label.second, &why)) {
@@ -3643,7 +3636,7 @@ void TestUnlockPowerupsSurface() {
 }
 
 void TestLaunchSurface() {
-  BeginCase("Startup groups Game Version, Fast Boot, loading threads, and timeout in both contexts");
+  BeginCase("Startup includes a language selector in both contexts");
   ConfigureMenu({});
   const auto roots = DefinitionRoots();
   for (bool pause : {false, true}) {
@@ -3654,7 +3647,8 @@ void TestLaunchSurface() {
     CHECK_TRUE(std::find(general.begin(), general.end(), "settings_target") == general.end());
     CHECK_TRUE(std::find(general.begin(), general.end(), "settings_load_guard") == general.end());
     CHECK_TRUE(PanelRowSymbols(panel("settings_launch_panel")) ==
-               std::vector<std::string>({"settings_target", "settings_startup", "settings_dlc_threads", "settings_load_guard"}));
+               std::vector<std::string>({"settings_target", "settings_language", "settings_startup",
+                                         "settings_dlc_threads", "settings_load_guard"}));
     for (const auto& root : roots) {
       ScreenFacts facts;
       if (!ReadScreenFacts(root, &facts)) continue;
@@ -3674,6 +3668,31 @@ void TestLaunchSurface() {
     return entry.second == "Game Version";
   }));
   CHECK_TRUE(HelpTextFor("settings_startup").find("button press") != std::string::npos);
+  const auto active = rb_blitz::localization::ActiveLocale();
+  for (const auto locale : rb_blitz::localization::kLocales) {
+    rb_blitz::localization::SetActiveLocale(locale);
+    const auto localized = Labels(locale);
+    int choices = 0;
+    for (const auto& [symbol, label] : localized) {
+      if (!symbol.starts_with("settings_language_")) continue;
+      ++choices;
+      CHECK_TRUE(!label.empty());
+      CHECK_TRUE(label.size() <= 28);
+    }
+    CHECK_EQ(choices, 7);
+    const auto caption = HelpTextFor("settings_language");
+    CHECK_TRUE(!caption.empty());
+    CHECK_TRUE(caption.size() <= kMaxHelpTextChars);
+    CHECK_TRUE(caption.find('\n') == std::string::npos);
+    CHECK_TRUE(rb_blitz::localization::LocaleForLanguageId(
+                   rb_blitz::localization::LanguageId(locale)) == locale);
+  }
+  rb_blitz::localization::SetActiveLocale(active);
+  CHECK_EQ(rb_blitz::localization::LanguageId("auto"), 0u);
+  CHECK_TRUE(rb_blitz::localization::NormalizeLocale("mex") == "esl");
+  CHECK_TRUE(rb_blitz::localization::LocaleForLanguageId(2) == "eng");
+  CHECK_TRUE(rb_blitz::localization::LocaleForHostTag("pt-BR") == "ptb");
+  CHECK_TRUE(rb_blitz::localization::LocaleForHostTag("ja-JP").empty());
 }
 
 void TestLoadGuardSurface() {
@@ -5421,7 +5440,7 @@ int main(int argc, char** argv) {
   TestLiveBindingText();
   TestInterfaceMappingTreeAfterP3();
   TestGameplayMappingTreeAfterP4();
-  TestLocaleOverrides();
+  TestLocaleFormatReplacement();
   TestLabels();
   TestSettingsLocaleLabels();
   TestHelpTextLimits();

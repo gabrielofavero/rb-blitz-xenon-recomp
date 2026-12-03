@@ -462,6 +462,16 @@ else()
     add_executable(rb_blitz ${RBBLITZ_SOURCES})
 endif()
 
+include(cmake/TranslationCatalog.cmake)
+target_link_libraries(rb_blitz PRIVATE rb_blitz_localization)
+add_custom_target(rb_blitz_translation_policy
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/scripts/assets/translation_catalog.py"
+        --catalog-dir "${CMAKE_CURRENT_SOURCE_DIR}/assets/translations"
+        --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/scripts/messages/generate_feed.py" --check
+    COMMENT "Checking catalog references and bundled messages"
+    VERBATIM)
+add_dependencies(rb_blitz rb_blitz_translation_policy)
 target_include_directories(rb_blitz SYSTEM PRIVATE "${REXSDK_DIR}/thirdparty/tomlplusplus/include")
 
 # Application dialogs consume ImGui headers through the SDK's public UI contract.
@@ -542,6 +552,7 @@ if(WIN32 AND NOT RBBLITZ_XBOX_UWP)
         src/platform/song_load_monitor.cpp src/platform/game_restart.cpp)
     target_include_directories(rb_blitz_load_monitor PRIVATE src)
     target_link_libraries(rb_blitz_load_monitor PRIVATE shell32)
+    target_link_libraries(rb_blitz_load_monitor PRIVATE rb_blitz_localization)
     add_dependencies(rb_blitz rb_blitz_load_monitor)
     add_executable(rb_blitz_function_registration_probe tools/function_registration_probe.cpp)
     target_link_libraries(rb_blitz_function_registration_probe PRIVATE rex::sdk)
@@ -640,7 +651,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT RBBLITZ_IOS))
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(rb_blitz_linux_launcher installer/linux/importer_main.cpp)
-    target_link_libraries(rb_blitz_linux_launcher PRIVATE rb_blitz_game_import_core)
+    target_link_libraries(rb_blitz_linux_launcher PRIVATE rb_blitz_game_import_core rb_blitz_localization)
     set_target_properties(rb_blitz PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
 elseif(APPLE AND NOT RBBLITZ_IOS)
     include(installer/portable/ultimate.cmake)
@@ -648,7 +659,7 @@ elseif(APPLE AND NOT RBBLITZ_IOS)
     add_executable(rb_blitz_macos_launcher installer/macos/importer_main.mm)
     set_target_properties(rb_blitz_macos_launcher PROPERTIES
         OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
-    target_link_libraries(rb_blitz_macos_launcher PRIVATE rb_blitz_ultimate_import_core rb_blitz_macos_setup "-framework Cocoa")
+    target_link_libraries(rb_blitz_macos_launcher PRIVATE rb_blitz_ultimate_import_core rb_blitz_macos_setup rb_blitz_localization "-framework Cocoa")
     set_target_properties(rb_blitz PROPERTIES
         BUILD_RPATH "@executable_path;@loader_path"
         INSTALL_RPATH "@executable_path;@loader_path")
@@ -2326,6 +2337,8 @@ if(BUILD_TESTING)
         if(NOT RBBLITZ_TEST_TARGET MATCHES "^rb_blitz_.*_tests$")
             continue()
         endif()
+        # Test fixtures compile production sources and their inline display helpers.
+        target_link_libraries(${RBBLITZ_TEST_TARGET} PRIVATE "$<LINK_ONLY:rb_blitz_localization>")
         target_include_directories(${RBBLITZ_TEST_TARGET} PRIVATE "${REXSDK_DIR}/src")
         get_target_property(RBBLITZ_TEST_LINKS ${RBBLITZ_TEST_TARGET} LINK_LIBRARIES)
         get_target_property(RBBLITZ_TEST_RUNTIME ${RBBLITZ_TEST_TARGET} REXGLUE_RUNTIME_FILES)

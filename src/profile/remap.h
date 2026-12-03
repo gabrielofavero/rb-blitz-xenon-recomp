@@ -40,6 +40,8 @@
 #pragma once
 
 #include <cstddef>
+
+#include "localization/catalog.h"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -85,7 +87,7 @@ std::string_view TargetName(Target target);
 std::optional<Target> ParseTarget(std::string_view name);
 
 // The name a person reads on their pad: "A", "Left bumper", "D-pad up".
-std::string_view TargetLabel(Target target);
+std::string_view TargetLabel(Target target, std::string_view locale = localization::ActiveLocale());
 
 // The four directions of each analog stick, as a `pad:` *source* name. They are deliberately not
 // targets: a stick direction is a person's thumb travel rather than one of the 16 controls the

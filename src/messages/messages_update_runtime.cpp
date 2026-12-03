@@ -20,6 +20,8 @@ extern char** environ;
 #include <thread>
 #include <utility>
 
+#include "localization/catalog.h"
+#include "localization/format.h"
 #include "settings/runtime_settings.h"
 #include <rex/logging/log_category.h>
 
@@ -126,7 +128,8 @@ void InstallUpdateAction(UpdateAction::Close close) {
         if (!queued) {
           REXLOG_ERROR("messages: browser opened but game close was not queued");
           ui::notifications::Post("messages.update.close", ui::notifications::Level::kError,
-              "Game could not close for update", "The releases page opened. Close the game before installing the update.");
+              std::string(localization::Text("recomp.messages.update_close_title")),
+              std::string(localization::Text("recomp.messages.update_close_body")));
         }
         return queued;
       },
@@ -149,8 +152,7 @@ std::string UpdateMessage() {
   if (!HasInstallerUpdate()) return {};
   const auto feed = Snapshot();
   if (!feed) return {};
-  return "UPDATE GAME\nVersion " + feed->latest_version +
-         " is available. Open the releases page to download the new setup? The game will close.";
+  return localization::Format("recomp.messages.update_offer", feed->latest_version);
 }
 
 bool HandleUpdateWrite(std::string_view path) {

@@ -5,6 +5,8 @@
 
 #include "profile/gameplay_remap.h"
 
+#include "localization/format.h"
+
 #include <algorithm>
 #include <array>
 
@@ -20,12 +22,12 @@ struct ActionInfo {
 };
 
 constexpr std::array<ActionInfo, kActionCount> kActionInfo{{
-    {Action::kFirstNote, "first_note", "First Note"},
-    {Action::kSecondNote, "second_note", "Second Note"},
-    {Action::kMoveLaneRight, "move_lane_right", "Move Right"},
-    {Action::kMoveLaneLeft, "move_lane_left", "Move Left"},
-    {Action::kPowerup, "powerup", "Power-up"},
-    {Action::kPause, "pause", "Pause"},
+    {Action::kFirstNote, "first_note", "recomp.input.action.first_note"},
+    {Action::kSecondNote, "second_note", "recomp.input.action.second_note"},
+    {Action::kMoveLaneRight, "move_lane_right", "recomp.input.action.move_lane_right"},
+    {Action::kMoveLaneLeft, "move_lane_left", "recomp.input.action.move_lane_left"},
+    {Action::kPowerup, "powerup", "recomp.input.action.powerup"},
+    {Action::kPause, "pause", "recomp.input.action.pause"},
 }};
 
 struct TableInfo {
@@ -35,10 +37,10 @@ struct TableInfo {
 };
 
 constexpr std::array<TableInfo, kTableKindCount> kTableInfo{{
-    {TableKind::kController, "gameplay_remap_controller", "Controller"},
+    {TableKind::kController, "gameplay_remap_controller", "recomp.input.action.controller"},
     // The settings surface's own spelling (P4 of the interface/gameplay restructure plan, D6);
     // the section name above is the profile's and does not move.
-    {TableKind::kKeyboardMouse, "gameplay_remap_keyboard_mouse", "Mouse & Keyboard"},
+    {TableKind::kKeyboardMouse, "gameplay_remap_keyboard_mouse", "recomp.input.action.keyboard_mouse"},
 }};
 
 static_assert(kActionInfo.size() == kActionCount,
@@ -215,9 +217,9 @@ std::string_view ActionName(Action action) {
   return info == nullptr ? std::string_view{} : std::string_view(info->name);
 }
 
-std::string_view ActionLabel(Action action) {
+std::string_view ActionLabel(Action action, std::string_view locale) {
   const ActionInfo* info = InfoFor(action);
-  return info == nullptr ? std::string_view{} : std::string_view(info->label);
+  return info == nullptr ? std::string_view{} : localization::Text(locale, info->label);
 }
 
 std::optional<Action> ParseAction(std::string_view name) {
@@ -246,9 +248,9 @@ std::string_view TableKindSection(TableKind kind) {
   return info == nullptr ? std::string_view{} : std::string_view(info->section);
 }
 
-std::string_view TableKindLabel(TableKind kind) {
+std::string_view TableKindLabel(TableKind kind, std::string_view locale) {
   const TableInfo* info = InfoFor(kind);
-  return info == nullptr ? std::string_view{} : std::string_view(info->label);
+  return info == nullptr ? std::string_view{} : localization::Text(locale, info->label);
 }
 
 std::optional<TableKind> ParseTableKindSection(std::string_view section) {
@@ -288,7 +290,7 @@ const std::vector<remap::Source>* PresetSources(const int preset, const Action a
 std::string PresetLabel(const int preset) {
   const int clamped =
       preset >= 0 && preset < kControllerPresetCount ? preset : 0;
-  return "Preset " + std::to_string(clamped + 1);
+  return localization::Format("recomp.input.binding.preset", clamped + 1);
 }
 
 Table Table::FromRows(TableKind kind, const std::vector<ProfileSetting>& rows) {

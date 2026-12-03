@@ -2128,8 +2128,8 @@ static void TestWizardScript() {
   CHECK_FALSE(script.find("QueryPreviousInstall(HKLM, dir, version)") != std::string::npos);
   // Neither box is optional any more, and both open on the folder under the user's
   // Documents rather than on nothing at all (2026-10-14).
-  CHECK_CONTAINS(script, "DlcPromptLabel.Caption := 'DLC folder:';");
-  CHECK_CONTAINS(script, "SavePromptLabel.Caption := 'Saved games:';");
+  CHECK_CONTAINS(script, "DlcPromptLabel.Caption := CustomMessage('dlc_folder');");
+  CHECK_CONTAINS(script, "SavePromptLabel.Caption := CustomMessage('save_folder');");
   CHECK_CONTAINS(script, "DlcDirLeaf = 'Downloaded Content'");
   // Fresh installs and an empty path-file value must use the same save root;
   // adding a Saved Games leaf here split saves, achievements and caches.

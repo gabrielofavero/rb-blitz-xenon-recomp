@@ -44,6 +44,11 @@ python .github/skills/documentation/scripts/check_docs.py
 
 ## UI: guest-rendered, never host-drawn (owner directive, 2026-10-22; overlay authorization 2026-10-24)
 
+- Use retail locale tokens where the original text still fits. Add project-authored display text to
+  all six [translation catalogs](../assets/translations/README.md) and pass stable keys with typed
+  arguments at display sites. Keep guest symbols, settings values, and technical logs independent
+  of translated wording.
+
 - **Drawing directly on the guest's own UI is always authorized.** Authored DTA (the settings
   surface, screens, lists), the title's own widgets and labels, or a texture/record we serve — that
   is the default route, it reads as part of the game, and it needs no permission.

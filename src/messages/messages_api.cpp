@@ -54,7 +54,7 @@ bool Date(std::string_view text) {
 }
 
 bool Visible(std::string_view text, std::size_t max, bool multiline) {
-  if (text.empty()) return false;
+  if (text.find_first_not_of(" \n") == std::string_view::npos) return false;
   std::size_t characters = 0;
   for (unsigned char c : text) {
     if (c < 0x20 && !(multiline && c == '\n')) return false;
@@ -77,6 +77,29 @@ bool Icon(std::string_view text) {
                                  std::regex::icase);
   const std::string value(text);
   return IsBuiltInIcon(text) || std::regex_match(value, custom);
+}
+
+void ReadTranslations(const Json& translations, Message& message,
+                      std::vector<std::string>& warnings) {
+  if (!translations.is_object()) {
+    warnings.push_back("translations " + message.id + ": expected an object");
+    return;
+  }
+  for (const auto locale : {"fre", "deu", "ita", "esl", "ptb"}) {
+    const auto copy = translations.find(locale);
+    if (copy == translations.end()) continue;
+    MessageTranslation translation;
+    if (copy->is_object() && Field(*copy, "title", &translation.title) &&
+        Visible(translation.title, 64, false) && Field(*copy, "body", &translation.body) &&
+        Visible(translation.body, kMaxMessageBodyCharacters, true) &&
+        (!copy->contains("notification") ||
+         (Field(*copy, "notification", &translation.notification) &&
+          Visible(translation.notification, 64, false)))) {
+      message.translations.emplace(locale, std::move(translation));
+    } else {
+      warnings.push_back("translations " + message.id + "/" + locale + ": invalid copy");
+    }
+  }
 }
 }  // namespace
 
@@ -140,11 +163,25 @@ bool ParseFeed(std::string_view body, MessageFeed* feed, std::string* error) {
         parsed.warnings.push_back("notification " + message.id + ": invalid; using title");
       }
     }
+    if (const auto translations = row.find("translations"); translations != row.end()) {
+      ReadTranslations(*translations, message, parsed.warnings);
+    }
     parsed.messages.push_back(std::move(message));
   }
   *feed = std::move(parsed);
   if (error) error->clear();
   return true;
+}
+
+Message LocalizeMessage(const Message& message, std::string_view locale) {
+  const auto translation = message.translations.find(locale);
+  if (translation == message.translations.end()) {
+    return {message.id, message.title, message.body, message.published, message.icon,
+            message.notification, {}};
+  }
+  const auto& copy = translation->second;
+  return {message.id, copy.title, copy.body, message.published, message.icon,
+          copy.notification, {}};
 }
 
 VersionStatus CompareVersions(std::string_view current, std::string_view latest) {

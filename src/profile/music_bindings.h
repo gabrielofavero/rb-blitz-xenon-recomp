@@ -2,6 +2,8 @@
 #pragma once
 
 #include <algorithm>
+
+#include "localization/catalog.h"
 #include <array>
 #include "profile/remap.h"
 
@@ -11,10 +13,11 @@ inline std::optional<size_t> ActionIndex(std::string_view name) {
   for (size_t i = 0; i < kActions.size(); ++i) if (name == kActions[i]) return i;
   return {};
 }
-inline std::string Label(std::string_view name) {
-  if (name == "next") return "Next Track";
-  if (name == "previous") return "Previous Track";
-  return "Play/Pause";
+inline std::string Label(std::string_view name,
+                         std::string_view locale = localization::ActiveLocale()) {
+  if (name == "next") return std::string(localization::Text(locale, "recomp.input.music.next"));
+  if (name == "previous") return std::string(localization::Text(locale, "recomp.input.music.previous"));
+  return std::string(localization::Text(locale, "recomp.input.music.play_pause"));
 }
 // An independent action table. No entry is interpreted as a guest pad target.
 // Unknown rows/values survive the profile's surgical writer unchanged.

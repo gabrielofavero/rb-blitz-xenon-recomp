@@ -47,18 +47,6 @@ enum class StoreSurface { kFrontMenu, kMenuPage };
 // module stays SDK-free.
 enum class CatalogueFetchState { kIdle, kFetching, kReady, kFailed };
 
-// The empty state: the catalogue answered, and nothing survived the filter. The sentence names
-// where the filter lives, because that is the only thing the player can change.
-inline constexpr char kCatalogueEmptyText[] =
-    "RhythmVerse has no offers for this filter. Change Filters in Help & Options > Game > RhythmVerse.";
-
-// The diagnostics state (`--store_catalogue_off`): the store is honest about why it is empty.
-inline constexpr char kCatalogueDisabledText[] =
-    "Fetching the RhythmVerse catalogue is turned off.";
-
-// The prefix of the loading sentence; the page count is appended while a multi-page fetch runs.
-inline constexpr char kCatalogueLoadingText[] = "Loading the RhythmVerse catalogue";
-
 // How long after a surface was served the strip may speak at all. Held by the module, not by the
 // caller.
 inline constexpr auto kCatalogueSurfaceWindow = std::chrono::milliseconds(20000);

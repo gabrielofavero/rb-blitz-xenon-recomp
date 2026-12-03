@@ -219,7 +219,11 @@ Build the game and installer from this workspace with `.\dev.ps1 build-installer
 
 The version is `[installer] version` in `installer\config\pins.toml`. It is also the game's compiled version, the setup file name, the wizard version and the installed payload version. The installer snapshots the current release build and checks the snapshot against the build tree before embedding it. It does not look up Git commits or download a different game build.
 
-Windows, CMake 3.25+, Ninja, a C++20 toolchain, Node.js and Inno Setup 6 are required. Run `ctest --preset installer-release --output-on-failure` from `installer\` for the helper tests. `-SkipArt`, `-SkipTests`, `-RefreshPayload`, `-SkipSetup` and `-IsccPath` remain available on `installer\build.ps1`.
+Windows, CMake 3.25+, Ninja, a C++20 toolchain, Python 3.11+, Node.js and Inno Setup 6 are required. Run `ctest --preset installer-release --output-on-failure` from `installer\` for the helper tests. `-SkipArt`, `-SkipTests`, `-RefreshPayload`, `-SkipSetup` and `-IsccPath` remain available on `installer\build.ps1`.
+
+Setup chooses the Windows UI language from the six supported locales. Its
+custom strings come from `assets/translations/`. `build.ps1` writes the
+localized Inno include into `out/generated/` before invoking ISCC.
 
 The portable importer can be built separately on any target host from the
 repository root:

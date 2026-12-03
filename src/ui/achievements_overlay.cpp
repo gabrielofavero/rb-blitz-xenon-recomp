@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ui/achievements_overlay.h"
+
+#include "localization/catalog.h"
+
+#include <cstdio>
 #include "ui/achievement_navigation.h"
 #include "ui/achievement_layout.h"
 #include "ui/achievement_scroll.h"
@@ -166,7 +170,7 @@ class Browser final : public rex::ui::DialogBase {
       }
 
       ImGui::PushFont(theme.heading_font, 34 * scale);
-      ImGui::TextUnformatted("ACHIEVEMENTS");
+      ImGui::TextUnformatted(localization::Text("recomp.achievements.title").data());
       ImGui::PopFont();
       ImGui::PushFont(theme.font, 18 * scale);
       int unlocked_count = 0, earned_score = 0, total_score = 0;
@@ -177,7 +181,7 @@ class Browser final : public rex::ui::DialogBase {
           earned_score += entry.gamerscore;
         }
       }
-      ImGui::TextWrapped("%d / %d unlocked  |  %d / %d G", unlocked_count,
+      ImGui::TextWrapped(localization::Text("recomp.achievements.summary").data(), unlocked_count,
                   static_cast<int>(entries_.size()), earned_score, total_score);
       ImGui::PushStyleColor(ImGuiCol_PlotHistogram, theme.border);
       ImGui::ProgressBar(entries_.empty() ? 0 : float(unlocked_count) / entries_.size(),
@@ -239,7 +243,7 @@ class Browser final : public rex::ui::DialogBase {
         const bool touch_pointer = touch_owns_view || io.MouseSource == ImGuiMouseSource_TouchScreen ||
             settings::title::mouse_as_touch.Get();
 #endif
-        if (entries_.empty()) ImGui::TextUnformatted("No achievements are available for this title.");
+        if (entries_.empty()) ImGui::TextUnformatted(localization::Text("recomp.achievements.empty").data());
         const float gap = 12 * scale;
         const float card_width = (ImGui::GetContentRegionAvail().x - gap * (layout.columns - 1)) /
                                  layout.columns;
@@ -301,11 +305,13 @@ class Browser final : public rex::ui::DialogBase {
             cards->AddText(heading, 22 * scale, ImVec2(text_x, image.y),
                           ImGui::GetColorU32(rex::ui::ToImVec4(theme.text)), entry.label.c_str(), nullptr, text_width);
             const float status_y = image.y + title_height + 5 * scale;
-            const std::string status = std::to_string(entry.gamerscore) + " G  |  " +
-                                       (unlocked ? "Unlocked" : "Locked");
+            char status[96];
+            std::snprintf(status, sizeof(status),
+                          (unlocked ? localization::Text("recomp.achievements.unlocked") : localization::Text("recomp.achievements.locked")).data(),
+                          entry.gamerscore);
             cards->AddText(body, 18 * scale, ImVec2(text_x, status_y),
                           ImGui::GetColorU32(unlocked ? ImVec4(.45f, .45f, .45f, 1) : theme.muted_text),
-                          status.c_str());
+                          status);
             cards->AddText(body, 18 * scale, ImVec2(text_x, status_y + 25 * scale),
                           ImGui::GetColorU32(theme.muted_text), description(entry).c_str(),
                           nullptr, text_width);
@@ -318,16 +324,16 @@ class Browser final : public rex::ui::DialogBase {
       ImGui::EndChild();
       ImGui::AlignTextToFramePadding();
 #if defined(RB_BLITZ_XBOX_UWP)
-      ImGui::TextUnformatted("D-pad / left stick: browse");
+      ImGui::TextUnformatted(localization::Text("recomp.achievements.hint_controller").data());
 #else
       ImGui::TextUnformatted(layout.portrait || io.MouseSource == ImGuiMouseSource_TouchScreen ||
-          settings::title::mouse_as_touch.Get() ? "Drag or flick to scroll" :
-          "D-pad / left stick / arrows: browse    |    Mouse wheel: scroll");
+          settings::title::mouse_as_touch.Get() ? localization::Text("recomp.achievements.hint_touch").data() :
+          localization::Text("recomp.achievements.hint_desktop").data());
 #endif
       ImGui::SameLine();
       const float button_width = 140 * scale;
       ImGui::SetCursorPosX(size.x - pad - button_width);
-      if (ImGui::Button(layout.portrait ? "Back" : "B / Esc: Back",
+      if (ImGui::Button(layout.portrait ? localization::Text("recomp.achievements.back").data() : localization::Text("recomp.achievements.back_hint").data(),
                         ImVec2(button_width, button_height))) dismiss = true;
       ImGui::PopFont();
       if (dismiss) {

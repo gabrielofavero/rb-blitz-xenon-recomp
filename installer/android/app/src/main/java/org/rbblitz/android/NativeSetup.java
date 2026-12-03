@@ -1,5 +1,7 @@
 package org.rbblitz.android;
 
+import java.nio.charset.StandardCharsets;
+
 final class NativeSetup {
     static {
         System.loadLibrary("blitz_setup");
@@ -12,6 +14,12 @@ final class NativeSetup {
 
     private NativeSetup() {}
 
+    static String setupText(String key) {
+        return new String(translation("recomp.setup." + key), StandardCharsets.UTF_8);
+    }
+
+    static native void setLocale(String languageTag);
+    private static native byte[] translation(String key);
     static native String[] open(String destination);
     static native boolean validateSave(String path);
     static native String[] prepare(String destination, String source, int operation,

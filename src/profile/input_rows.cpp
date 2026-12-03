@@ -4,6 +4,8 @@
 
 #include "profile/input_rows.h"
 
+#include "localization/catalog.h"
+
 #include <map>
 #include "profile/music_bindings.h"
 
@@ -48,42 +50,44 @@ std::string PadDisplayName(std::string_view name) {
       {"start", "Start"},
       {"left_thumb", "L3"},
       {"right_thumb", "R3"},
-      {"dpad_up", "D-pad Up"},
-      {"dpad_down", "D-pad Down"},
-      {"dpad_left", "D-pad Left"},
-      {"dpad_right", "D-pad Right"},
-      {"lstick_up", "L-Stick Up"},
-      {"lstick_down", "L-Stick Down"},
-      {"lstick_left", "L-Stick Left"},
-      {"lstick_right", "L-Stick Right"},
-      {"rstick_up", "R-Stick Up"},
-      {"rstick_down", "R-Stick Down"},
-      {"rstick_left", "R-Stick Left"},
-      {"rstick_right", "R-Stick Right"},
+      {"dpad_up", "recomp.input.pad.dpad_up"},
+      {"dpad_down", "recomp.input.pad.dpad_down"},
+      {"dpad_left", "recomp.input.pad.dpad_left"},
+      {"dpad_right", "recomp.input.pad.dpad_right"},
+      {"lstick_up", "recomp.input.pad.lstick_up"},
+      {"lstick_down", "recomp.input.pad.lstick_down"},
+      {"lstick_left", "recomp.input.pad.lstick_left"},
+      {"lstick_right", "recomp.input.pad.lstick_right"},
+      {"rstick_up", "recomp.input.pad.rstick_up"},
+      {"rstick_down", "recomp.input.pad.rstick_down"},
+      {"rstick_left", "recomp.input.pad.rstick_left"},
+      {"rstick_right", "recomp.input.pad.rstick_right"},
   };
   const auto found = kNames.find(name);
-  return found == kNames.end() ? std::string(name) : std::string(found->second);
+  if (found == kNames.end()) return std::string(name);
+  const auto label = found->second;
+  return std::string(label.starts_with("recomp.") ? localization::Text(label) : label);
 }
 
 // The keys a row shows with their own word: SDL's scancode names are already readable ("F1",
 // "Semicolon"), but the names that collide with a direction or a menu action read better spelled
 // out ("Right" -> "Arrow Right", "Return" -> "Enter").
 std::string KeyDisplayName(std::string_view name) {
-  static const std::map<std::string, std::string> kNames = {
-      {"return", "Enter"},      {"enter", "Enter"},       {"escape", "Escape"},
-      {"backspace", "Backspace"}, {"space", "Space"},     {"tab", "Tab"},
-      {"delete", "Delete"},     {"insert", "Insert"},     {"home", "Home"},
-      {"end", "End"},           {"pageup", "Page Up"},    {"pagedown", "Page Down"},
-      {"up", "Arrow Up"},       {"down", "Arrow Down"},   {"left", "Arrow Left"},
-      {"right", "Arrow Right"}, {"left shift", "L Shift"}, {"right shift", "R Shift"},
-      {"left ctrl", "L Ctrl"},  {"right ctrl", "R Ctrl"}, {"left alt", "L Alt"},
-      {"right alt", "R Alt"},
-      {"mediatracknext", "Media Next"}, {"mediatrackprevious", "Media Prev"},
-      {"mediaplaypause", "Media Play"},
+  static const std::map<std::string_view, std::string_view, std::less<>> kNames = {
+      {"return", "recomp.input.key.return"},      {"enter", "recomp.input.key.return"},       {"escape", "recomp.input.key.escape"},
+      {"backspace", "recomp.input.key.backspace"}, {"space", "recomp.input.key.space"},     {"tab", "recomp.input.key.tab"},
+      {"delete", "recomp.input.key.delete"},     {"insert", "recomp.input.key.insert"},     {"home", "recomp.input.key.home"},
+      {"end", "recomp.input.key.end"},           {"pageup", "recomp.input.key.pageup"},    {"pagedown", "recomp.input.key.pagedown"},
+      {"up", "recomp.input.key.up"},       {"down", "recomp.input.key.down"},   {"left", "recomp.input.key.left"},
+      {"right", "recomp.input.key.right"}, {"left shift", "recomp.input.key.left_shift"}, {"right shift", "recomp.input.key.right_shift"},
+      {"left ctrl", "recomp.input.key.left_ctrl"},  {"right ctrl", "recomp.input.key.right_ctrl"}, {"left alt", "recomp.input.key.left_alt"},
+      {"right alt", "recomp.input.key.right_alt"},
+      {"mediatracknext", "recomp.input.key.mediatracknext"}, {"mediatrackprevious", "recomp.input.key.mediatrackprevious"},
+      {"mediaplaypause", "recomp.input.key.mediaplaypause"},
   };
   const std::string lower = LowerAscii(name);
   if (const auto found = kNames.find(lower); found != kNames.end()) {
-    return found->second;
+    return std::string(localization::Text(found->second));
   }
   // A letter or digit key: one upper-case character reads better in a row.
   if (name.size() == 1 && name[0] >= 'a' && name[0] <= 'z') {
@@ -93,13 +97,13 @@ std::string KeyDisplayName(std::string_view name) {
 }
 
 std::string MouseDisplayName(std::string_view name) {
-  if (name == "left") return "Left Click";
-  if (name == "right") return "Right Click";
-  if (name == "middle") return "Middle Click";
-  if (name == "x1") return "Mouse 4";
-  if (name == "x2") return "Mouse 5";
-  if (name == remap::kMouseWheelUp) return "Scroll Up";
-  if (name == remap::kMouseWheelDown) return "Scroll Down";
+  if (name == "left") return std::string(localization::Text("recomp.input.mouse.left"));
+  if (name == "right") return std::string(localization::Text("recomp.input.mouse.right"));
+  if (name == "middle") return std::string(localization::Text("recomp.input.mouse.middle"));
+  if (name == "x1") return std::string(localization::Text("recomp.input.mouse.x1"));
+  if (name == "x2") return std::string(localization::Text("recomp.input.mouse.x2"));
+  if (name == remap::kMouseWheelUp) return std::string(localization::Text("recomp.input.mouse.wheel_up"));
+  if (name == remap::kMouseWheelDown) return std::string(localization::Text("recomp.input.mouse.wheel_down"));
   return std::string(name);
 }
 
@@ -250,33 +254,34 @@ InputRowToken ParseInputRowSymbol(const std::string_view symbol) {
   return {};
 }
 
-std::string InterfaceTargetLabel(const remap::Target target) {
+std::string InterfaceTargetLabel(const remap::Target target, std::string_view locale) {
   // D1's vocabulary. The music-library names say what the song list does with the button
   // rather than naming the pad's button, and the two face buttons read as the menu actions they
   // perform - `Confirm`/`Go Back` is also what keeps a player from confusing B with Back/Select.
   switch (target) {
-    case remap::Target::kA: return "Confirm";
-    case remap::Target::kB: return "Go Back";
-    case remap::Target::kX: return "Manage Songs";
-    case remap::Target::kY: return "Shortcuts";
-    case remap::Target::kBack: return "Sort";
-    case remap::Target::kStart: return "Search";
-    case remap::Target::kLeftTrigger: return "Previous Header";
-    case remap::Target::kRightTrigger: return "Next Header";
-    case remap::Target::kDpadUp: return "Up";
-    case remap::Target::kDpadDown: return "Down";
-    case remap::Target::kDpadLeft: return "Left";
-    case remap::Target::kDpadRight: return "Right";
+    case remap::Target::kA: return std::string(localization::Text(locale, "recomp.input.interface.confirm"));
+    case remap::Target::kB: return std::string(localization::Text(locale, "recomp.input.interface.back"));
+    case remap::Target::kX: return std::string(localization::Text(locale, "recomp.input.interface.manage"));
+    case remap::Target::kY: return std::string(localization::Text(locale, "recomp.input.interface.shortcuts"));
+    case remap::Target::kBack: return std::string(localization::Text(locale, "recomp.input.interface.sort"));
+    case remap::Target::kStart: return std::string(localization::Text(locale, "recomp.input.interface.search"));
+    case remap::Target::kLeftTrigger: return std::string(localization::Text(locale, "recomp.input.interface.previous_header"));
+    case remap::Target::kRightTrigger: return std::string(localization::Text(locale, "recomp.input.interface.next_header"));
+    case remap::Target::kDpadUp: return std::string(localization::Text(locale, "recomp.input.interface.up"));
+    case remap::Target::kDpadDown: return std::string(localization::Text(locale, "recomp.input.interface.down"));
+    case remap::Target::kDpadLeft: return std::string(localization::Text(locale, "recomp.input.interface.left"));
+    case remap::Target::kDpadRight: return std::string(localization::Text(locale, "recomp.input.interface.right"));
     case remap::Target::kLeftShoulder:
     case remap::Target::kRightShoulder:
     case remap::Target::kLeftThumb:
     case remap::Target::kRightThumb:
       break;
   }
-  return std::string(remap::TargetLabel(target));
+  return std::string(remap::TargetLabel(target, locale));
 }
 
-std::string BindingRowLabel(const InputRowToken& token) {  switch (token.kind) {
+std::string BindingRowLabel(const InputRowToken& token) {
+  switch (token.kind) {
     case InputRowKind::kMusicBinding: return music::Label(token.name);
     case InputRowKind::kGeneralBinding: {
       const auto target = remap::ParseTarget(token.name);
@@ -322,7 +327,8 @@ std::string BindingRowText(const InputRowToken& token,
   }
   std::string text = label + ": ";
   if (sources == nullptr || sources->empty()) {
-    return text + "(no inputs)";
+    text += localization::Text("recomp.input.bindings.none");
+    return text;
   }
   return text + BindingListText(*sources);
 }

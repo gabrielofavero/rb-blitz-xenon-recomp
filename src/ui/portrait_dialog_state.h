@@ -7,6 +7,8 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "localization/catalog.h"
+
 namespace rb_blitz::ui::portrait_dialog {
 
 inline std::string PlainText(std::string_view text) {
@@ -88,7 +90,7 @@ class State {
       result.caption = found->second.caption;
     }
     result.active = open_ && eligible_ && screen_ && panel_ && directory_ && !result.body.empty();
-    if (result.caption.empty()) result.caption = "Continue";
+    if (result.caption.empty()) result.caption = localization::Text("recomp.loading.continue");
     return result;
   }
   bool Confirm(uint64_t generation) {

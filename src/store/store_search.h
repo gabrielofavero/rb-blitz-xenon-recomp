@@ -291,21 +291,4 @@ void SetSubmitSink(SubmitSink sink);
 // plus the instrument filter. Exposed so P3's record writer and the tests apply the same functions.
 std::vector<SearchOffer> ShapeOffers(const ListingPage& page, const InstrumentFilter& filter);
 
-// --- The strings ------------------------------------------------------------------------------
-
-// The plan's wording, shared with the key pages' captions and pinned by the tests.
-inline constexpr char kSearchGuidance[] =
-    "Search by artist or song title, one at a time.";
-inline constexpr char kSearchTooShort[] =
-    "Type at least 3 characters. Search by artist or song title, one at a time.";
-inline constexpr char kSearchRetryHint[] =
-    "Try just the artist name or just the song title.";
-inline constexpr char kSearchDisabled[] =
-    "RhythmVerse is switched off. Enable RhythmVerse Access in Help & Options > Game > Library & Store.";
-// The route from an answer to the browser: the keyboard closes onto the same store menu, so the
-// Search row the player just used asks for the page the answer fills.
-inline constexpr char kSearchListHint[] = "Press Search to list them.";
-// The single-match spelling of the same sentence (`CountNoun` picks the branch).
-inline constexpr char kSearchListHintOne[] = "Press Search to list it.";
-
 }  // namespace rb_blitz::store

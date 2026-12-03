@@ -1,5 +1,14 @@
 # In-game settings — status, evidence and remaining work
 
+## Startup language (2026-12-03)
+
+Help & Options → Game → Startup offers Auto and the six title languages.
+The profile stores `general.language`. Auto sends `0` to the SDK and explicit
+choices send their XLanguage IDs. An advanced SDK setting can take precedence
+and makes the row read-only. Switching uses the saved-change restart flow.
+The [translation plan](../plans/in-progress/2026-11-29-translation-plan.md)
+records the guest locale lifetime and the remaining game acceptance.
+
 ## Landscape song management (2026-11-29)
 
 Music Library & Store now has six entries under Game → Menus & Prompts.
@@ -1438,8 +1447,9 @@ prompt, because the updater is administrative too. The narrowing of the legacy-p
 45. **Trial disposition** — prior work reports Trial crashing before menu entry; it must be
     reproduced, recorded, and either repaired or kept unavailable, never silently shipped.
     *`plan.md` §3.1, §13; `contracts.md` §12*.
-46. **Locales** — the existing transforms are English-specific; project-owned keys need English
-    fallbacks and the supported locales need a run with no missing-token crash. *`plan.md` §13*.
+46. **Locales** — native records and the Startup selector now use the six catalogs.
+    The remaining copy inventory and missing-token game checks are in the
+    [translation plan](../plans/in-progress/2026-11-29-translation-plan.md).
 47. **Three placement decisions to confirm** (each has a documented default): the **Renderer** row
     (omit from the tree, or keep in Video as `restart`), **Overscan** (moved into Video; record the
     deviation if the retail page cannot lose it cleanly), and the **achievements action's** placement

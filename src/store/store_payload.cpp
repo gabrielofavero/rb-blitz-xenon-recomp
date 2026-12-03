@@ -451,8 +451,8 @@ bool AddSearchKeyboard(std::vector<ui::dtb::Node>* store_ui_roots, std::string* 
   const Node keyboard = Node::Command(
       {Node::Symbol("virtual_keyboard"), Node::Symbol("show_keyboard"), Node::Var("user"),
        Node::Int(kMaxSearchChars),
-       Node::Command({Node::Symbol("localize"), Node::Symbol("search_for_song")}),
-       Node::Command({Node::Symbol("localize"), Node::Symbol("search_for_song_desc")}),
+       Node::Command({Node::Symbol("localize"), Node::Symbol(kSearchKeyboardTitleToken)}),
+       Node::Command({Node::Symbol("localize"), Node::Symbol(kSearchKeyboardDescToken)}),
        Node::String(""), Node::Var("this")});
   const Node bind_participating_user = Node::Array(
       {Node::Var("user"),
@@ -703,8 +703,8 @@ Node CreditText(std::string_view label, Node value) {
   return Node::Command({Node::Symbol(label), Node::Symbol(kDisplayTextMethod), std::move(value)});
 }
 
-Node CreditSprintf(std::string_view format, std::initializer_list<Node> arguments) {
-  Node command = Node::Command({Node::Symbol("sprintf"), Node::String(std::string(format))});
+Node CreditSprintf(std::string_view format_token, std::initializer_list<Node> arguments) {
+  Node command = Node::Command({Node::Symbol("sprintf"), Node::Command({Node::Symbol("localize"), Node::Symbol(format_token)})});
   for (const Node& argument : arguments) {
     command.kids.push_back(argument);
   }
@@ -831,11 +831,11 @@ bool ShowOfferCredits(std::vector<ui::dtb::Node>* store_info_roots, std::string*
                                           CreditData("audio_type")));
   // Charted by <name>, or no line at all when the catalogue names nobody.
   statements.push_back(OptionalCreditRow("rating_description.lbl", CreditData("charter"),
-      CreditSprintf("Charted by %s", {CreditData("charter")})));
+      CreditSprintf("rbbz_credit_charter", {CreditData("charter")})));
   statements.push_back(OptionalCreditRow("cost.lbl", CreditData("rbbz_release_date"),
-      CreditSprintf("Released at %s", {CreditData("rbbz_release_date")})));
+      CreditSprintf("rbbz_credit_release", {CreditData("rbbz_release_date")})));
   statements.push_back(OptionalCreditRow("cost_ps3.lbl", CreditData("downloads"),
-      CreditSprintf("%i Downloads", {CreditData("downloads")})));
+      CreditSprintf("rbbz_credit_downloads", {CreditData("downloads")})));
   // Restore the retail lower-right action area, independent of missing credits.
   // list_store_songpage's list.lbl is offset (-339.246, 0, -90.392)
   // from this origin; the scene authors buttons.lst at (248.246, 0, 6.585).
@@ -1251,7 +1251,8 @@ Node DownloadRequest(std::string_view command) {
       {Node::Symbol("do"), std::move(bind_job), std::move(bind_path), std::move(open_popup),
        Node::Command({Node::Symbol("write_file"), Node::Var("path"), Node::Int(0)})});
   Node no_job = Node::Command(
-      {Node::Symbol("notify"), Node::String("This offer carries no download job")});
+      {Node::Symbol("notify"), Node::Command({Node::Symbol("localize"),
+                                                       Node::Symbol("rbbz_download_no_job")})});
   return Node::Command(
       {Node::Symbol("do"), std::move(bind_offer),
        Node::Command({Node::Symbol("if_else"),
@@ -1492,8 +1493,8 @@ bool AddDownloadPopup(std::vector<ui::dtb::Node>* store_info_roots, std::string*
   // `failed`/`cancelled` get the generic sentence - the live-status and reason-token states were
   // withdrawn with the rest of the old follow-ups (plan §9/P9-6).
   const Node installed_text =
-      cmd({sym("error.lbl"), sym("set_display_text_string"),
-           cmd({sym("sprintf"), Node::String("Downloaded '%s'."), CurrentNameRead()})});
+      cmd({sym("error.lbl"), sym("set_token_fmt"),
+           sym("rbbz_download_success_named"), CurrentNameRead()});
   const Node installed_body =
       cmd({sym("do"), cmd({sym("set"), terminal, sym("TRUE")}),
            cmd({sym("set"), installed, sym("TRUE")}), BindCurrentOffer(), refresh_prompt,
@@ -1617,7 +1618,7 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why, b
   };
   const auto query = [&](const char* path) { return FileExistsCommand(path); };
   const auto text = [&](const char* widget, const char* value) {
-    return cmd({sym(widget), sym("set_display_text_string"), Node::String(value)});
+    return cmd({sym(widget), sym("set_token_fmt"), sym(value)});
   };
   const auto call = [&](const char* method) { return cmd({sym(popup_name), sym(method)}); };
   const auto prop = [&](const char* name) { return Node::Property({sym(name)}); };
@@ -1707,23 +1708,23 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why, b
   const Node dismiss = WriteCommand("rbbz-store/library/dismiss-warning");
   const Node show_delete = member("show_delete", {
       cmd({sym("set"), mode, Node::Int(1)}),
-      text("error.lbl", "Delete the installed package(s) for this song? Other songs in those packages will also be deleted."),
-      text("continue.lbl", "<alt1>A</alt1> Delete   <alt1>B</alt1> Cancel"), show});
+      text("error.lbl", "rbbz_store_delete_prompt"),
+      text("continue.lbl", "rbbz_store_delete_actions"), show});
   const Node show_refresh = member("show_refresh", {
       cmd({sym("set"), mode, Node::Int(4)}),
-      text("error.lbl", "Songs were deleted. Use Refresh Songs before playing. Skipping discovery could cause crashes."),
-      text("continue.lbl", "<alt1>A</alt1> Refresh   <alt1>B</alt1> Ignore"), show});
+      text("error.lbl", "rbbz_store_refresh_prompt"),
+      text("continue.lbl", "rbbz_store_refresh_actions"), show});
   const Node delete_write = cmd({sym("do"), BindCurrentOffer(), IfCurrentOffer(
       cmd({sym("if"), HasCurrentJob(), cmd({sym("write_file"),
           cmd({sym("sprintf"), Node::String("rbbz-store/download/delete/%s"), CurrentJobRead()}),
           Node::Int(0)})}))});
   const Node confirm_delete = member("confirm_delete", {
       cmd({sym("set"), mode, Node::Int(2)}),
-      text("error.lbl", "Deleting installed package(s)..."), text("continue.lbl", "Please wait"),
+      text("error.lbl", "rbbz_store_delete_active"), text("continue.lbl", "rbbz_store_delete_wait"),
       delete_write});
   const Node failed = cmd({sym("do"), cmd({sym("set"), mode, Node::Int(3)}),
-      text("error.lbl", "Package deletion is unavailable on this screen. Use Manage in landscape."),
-      text("continue.lbl", "<alt1>B</alt1> Close")});
+      text("error.lbl", "rbbz_store_delete_unavailable"),
+      text("continue.lbl", kDownloadCloseToken)});
   const Node delete_state = cmd({sym("if"), HasCurrentJob(),
       cmd({sym("if"), JobStateQuery("deleted"), close}),
       cmd({sym("if"), JobStateQuery("failed"), failed})});

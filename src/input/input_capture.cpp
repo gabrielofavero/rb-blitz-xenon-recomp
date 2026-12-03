@@ -4,6 +4,8 @@
 
 #include "input/input_capture.h"
 
+#include "localization/format.h"
+
 #include <chrono>
 #include <mutex>
 #include <utility>
@@ -140,14 +142,14 @@ bool Allowed(const std::vector<SourceKind>& allowed, const SourceKind kind) {
   return false;
 }
 
-const char* KindName(const SourceKind kind) {
+std::string KindName(const SourceKind kind) {
   switch (kind) {
-    case SourceKind::kPad: return "a pad control";
-    case SourceKind::kSdl: return "an extra controller button";
-    case SourceKind::kKey: return "a keyboard key";
-    case SourceKind::kMouse: return "a mouse button";
+    case SourceKind::kPad: return std::string(localization::Text("recomp.input.capture.pad"));
+    case SourceKind::kSdl: return std::string(localization::Text("recomp.input.capture.extra_pad"));
+    case SourceKind::kKey: return std::string(localization::Text("recomp.input.capture.key"));
+    case SourceKind::kMouse: return std::string(localization::Text("recomp.input.capture.mouse"));
   }
-  return "an input";
+  return std::string(localization::Text("recomp.input.capture.unknown"));
 }
 
 // The seconds still on the countdown, rounded up so the dialog reads 3, 2, 1 and then leaves.
@@ -247,10 +249,10 @@ Tick Observe(const Observation& observation) {
   if (accepted == nullptr) {
     // Feedback, not a binding - and deliberately not a pause: D11 keeps the count running, so the
     // dialog still closes itself on time and the player is never stuck on this page.
-    const std::string message = std::string("That is ") + KindName(presses.front().kind) + "; this row takes " +
-                      AllowedKindText(session.target.allowed) + ".";
+    const auto message = localization::Format("recomp.input.capture.wrong_kind",
+        KindName(presses.front().kind), AllowedKindText(session.target.allowed));
     ui::notifications::Post("input.capture.source", ui::notifications::Level::kWarning,
-                            "Input type not accepted", message);
+                            std::string(localization::Text("recomp.input.capture.refused")), message);
     return tick;
   }
   // D11: a valid press is the answer. The binding decision does not wait for a release - which is
@@ -267,17 +269,17 @@ std::string StatusText() {
     return {};
   }
   if (session.waiting_neutral) {
-    return "Listening: release the input you used to open this page.";
+    return std::string(localization::Text("recomp.input.capture.release"));
   }
   // The countdown belongs to the listening surface; refusals use notifications.
-  const std::string countdown = "Closing in " + std::to_string(SecondsLeft(session)) + ".";
-  return "Listening for " + AllowedKindText(session.target.allowed) + ". " + countdown;
+  return localization::Format("recomp.input.capture.countdown",
+                     AllowedKindText(session.target.allowed), SecondsLeft(session));
 }
 
 void PostStatusMessage(std::string message) {
   // CompleteCapture has already disarmed the session. A caption would be invisible here.
   ui::notifications::Post("input.capture.save", ui::notifications::Level::kError,
-                          "Could not save binding", std::move(message));
+                          std::string(localization::Text("recomp.input.capture.save_failed")), std::move(message));
 }
 
 std::string AllowedKindText(const std::vector<SourceKind>& allowed) {
@@ -288,12 +290,12 @@ std::string AllowedKindText(const std::vector<SourceKind>& allowed) {
     mouse = mouse || kind == SourceKind::kMouse;
   }
   if (pad && !key && !mouse) {
-    return "a pad control";
+    return std::string(localization::Text("recomp.input.capture.pad"));
   }
   if (!pad && (key || mouse)) {
-    return mouse ? "a keyboard key or mouse button" : "a keyboard key";
+    return mouse ? std::string(localization::Text("recomp.input.capture.key_or_mouse")) : std::string(localization::Text("recomp.input.capture.key"));
   }
-  return "a pad control, keyboard key, or mouse button";
+  return std::string(localization::Text("recomp.input.capture.any"));
 }
 
 }  // namespace rb_blitz::input::capture

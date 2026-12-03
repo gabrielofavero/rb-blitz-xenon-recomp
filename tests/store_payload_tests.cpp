@@ -1216,9 +1216,9 @@ bool IsShowKeyboard(const Node& node) {
   const Node& initial = node.kids[6];
   const Node& receiver = node.kids[7];
   return title.tag == rb_blitz::ui::dtb::kCommand && title.kids.size() == 2 &&
-         title.kids[0].text == "localize" && title.kids[1].text == "search_for_song" &&
+         title.kids[0].text == "localize" && title.kids[1].text == rb_blitz::store::kSearchKeyboardTitleToken &&
          desc.tag == rb_blitz::ui::dtb::kCommand && desc.kids.size() == 2 &&
-         desc.kids[0].text == "localize" && desc.kids[1].text == "search_for_song_desc" &&
+         desc.kids[0].text == "localize" && desc.kids[1].text == rb_blitz::store::kSearchKeyboardDescToken &&
          initial.tag == rb_blitz::ui::dtb::kString && initial.text.empty() &&
          receiver.tag == rb_blitz::ui::dtb::kVar && receiver.text == "this";
 }
@@ -2268,7 +2268,7 @@ void TestLibraryManagement() {
     if (node.text == "rbbz-store/owned/%s") live_ownership = true;
     if (node.text == "rbbz-store/library/ready") checking = true;
     if (node.text == "rbbz-store/download/delete/%s") delete_request = true;
-    if (node.text.find("could cause crashes") != std::string::npos) warning = true;
+    if (node.text == "rbbz_store_refresh_prompt") warning = true;
     if (node.text == "original_back") original_back = true;
     if (node.text == "rbbz-store/library/refresh") refresh_host = true;
     if (node.text == "store_checking_library") checking_row = true;
@@ -2369,11 +2369,10 @@ void TestDownloadPopup() {
   CHECK_TRUE(has(rb_blitz::store::kDownloadCloseToken));
   CHECK_TRUE(has(rb_blitz::store::kDownloadRefreshToken));
   CHECK_TRUE(has(rb_blitz::store::kDownloadFailedToken));
-  // The installed line is composed from the offer with the writer the credit block already draws
-  // with, and both the job and the song's name are the offer's own keys behind its `has_data` guard
-  // (and behind the object-truthiness test, so a property read that answered nothing is not walked).
-  CHECK_TRUE(has("Downloaded '%s'."));
-  CHECK_TRUE(has("set_display_text_string"));
+  // The installed line formats its locale token with the offer's song name. The job and name
+  // still use the offer's own keys behind the object and has_data guards.
+  CHECK_TRUE(has("rbbz_download_success_named"));
+  CHECK_TRUE(has("set_token_fmt"));
   CHECK_TRUE(has("cur_offer"));
   CHECK_TRUE(has("has_data"));
   CHECK_TRUE(has("job"));
@@ -3182,15 +3181,19 @@ bool HasCreditDataRead(const Node& node, std::string_view key) {
   return false;
 }
 
-// The format string of a `sprintf` anywhere in the subtree, or empty.
-std::string FindSprintfFormat(const Node& node) {
+// The first native locale token used as a sprintf format in this subtree.
+std::string FindSprintfToken(const Node& node, std::string_view expected = {}) {
   if (node.tag == rb_blitz::ui::dtb::kCommand && node.kids.size() >= 2 &&
-      node.kids[0].tag == rb_blitz::ui::dtb::kSymbol && node.kids[0].text == "sprintf" &&
-      node.kids[1].tag == rb_blitz::ui::dtb::kString) {
-    return node.kids[1].text;
+      node.kids[0].tag == rb_blitz::ui::dtb::kSymbol && node.kids[0].text == "sprintf") {
+    const auto& format = node.kids[1];
+    if (format.tag == rb_blitz::ui::dtb::kCommand && format.kids.size() == 2 &&
+        format.kids[0].text == "localize" && format.kids[1].tag == rb_blitz::ui::dtb::kSymbol &&
+        (expected.empty() || format.kids[1].text == expected)) {
+      return format.kids[1].text;
+    }
   }
   for (const Node& kid : node.kids) {
-    std::string found = FindSprintfFormat(kid);
+    std::string found = FindSprintfToken(kid, expected);
     if (!found.empty()) return found;
   }
   return {};
@@ -3282,26 +3285,16 @@ void TestOfferCredits() {
   CHECK_TRUE(FindDisplayText(*panel, "cost_ps3.lbl") != nullptr);
   const Node* release = FindDisplayText(*panel, "cost.lbl");
   CHECK_TRUE(release != nullptr);
-  if (release) CHECK_STR_EQ(FindSprintfFormat(*release), "Released at %s");
+  if (release) CHECK_STR_EQ(FindSprintfToken(*release), "rbbz_credit_release");
 
   // Charted by <name>, Released at <date>, and <N> Downloads - separate lines, with the
   // record's own keys inside the format calls.
-  CHECK_STR_EQ(FindSprintfFormat(*panel), "Charted by %s");
+  CHECK_STR_EQ(FindSprintfToken(*panel), "rbbz_credit_charter");
   CHECK_TRUE(HasCreditDataRead(*panel, "charter"));
   CHECK_TRUE(HasCreditDataRead(*panel, "rbbz_release_date"));
   CHECK_FALSE(HasCreditDataRead(*panel, "release_date"));
   CHECK_TRUE(HasCreditDataRead(*panel, "downloads"));
-  bool downloads_format = false;
-  const auto scan_formats = [&](const Node& node, const auto& self) -> void {
-    if (node.tag == rb_blitz::ui::dtb::kCommand && node.kids.size() >= 2 &&
-        node.kids[0].text == "sprintf" && node.kids[1].tag == rb_blitz::ui::dtb::kString &&
-        node.kids[1].text.find("Downloads") != std::string::npos) {
-      downloads_format = true;
-    }
-    for (const Node& kid : node.kids) self(kid, self);
-  };
-  scan_formats(*panel, scan_formats);
-  CHECK_TRUE(downloads_format);
+  CHECK_STR_EQ(FindSprintfToken(*panel, "rbbz_credit_downloads"), "rbbz_credit_downloads");
 
   // Idempotent: a second pass adds nothing.
   why.clear();

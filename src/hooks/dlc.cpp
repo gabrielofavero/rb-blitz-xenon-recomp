@@ -62,6 +62,8 @@
 // needs a runtime.
 
 #include "hooks/dlc.h"
+
+#include "localization/catalog.h"
 #include "ui/notifications.h"
 
 #include <algorithm>
@@ -795,7 +797,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
         std::error_code ec;
         if (mount.source == path || std::filesystem::equivalent(mount.source, path, ec)) {
           shell_music::FinishPackageDeletion(path, false);
-          return std::string("This package is open in the game. Close its preview and try again.");
+          return std::string(localization::Text("recomp.library.manage.package_open"));
         }
       }
       return std::string{};
@@ -985,7 +987,7 @@ bool PublishInitialScanIfReady() {
   if (!g_boot_scan) {
     REXLOG_ERROR("dlc: initial scan job was lost; continuing native discovery without flat DLC");
     ui::notifications::Post("dlc.discovery", ui::notifications::Level::kError,
-        "Downloaded songs could not be loaded", "Library discovery failed. Use Refresh Songs to try again.");
+        std::string(localization::Text("recomp.library.discovery.title")), std::string(localization::Text("recomp.library.discovery.failed")));
     g_initial_scan_pending = false;
     return true;
   }
@@ -1018,7 +1020,7 @@ bool PublishInitialScanIfReady() {
     }
     REXLOG_ERROR("dlc: initial scan failed twice ({}); continuing without flat DLC", error.what());
     ui::notifications::Post("dlc.discovery", ui::notifications::Level::kError,
-        "Downloaded songs could not be loaded", "Library discovery failed. Use Refresh Songs to try again.");
+        std::string(localization::Text("recomp.library.discovery.title")), std::string(localization::Text("recomp.library.discovery.failed")));
     g_boot_scan.reset();
     g_initial_scan_pending = false;
     return true;
@@ -1040,7 +1042,7 @@ bool PublishInitialScanIfReady() {
   }
   if (!published) {
     ui::notifications::Post("dlc.discovery", ui::notifications::Level::kError,
-        "Downloaded songs could not be loaded", "The song library is unavailable. Use Refresh Songs to try again.");
+        std::string(localization::Text("recomp.library.discovery.title")), std::string(localization::Text("recomp.library.discovery.unavailable")));
     g_boot_scan.reset();
     g_initial_scan_pending = false;
     return true;
@@ -1104,7 +1106,7 @@ void PublishPendingRefresh() {
   if (!PublishSources(content_manager, std::move(items))) {
     g_refresh_publishing.store(false);
     ui::notifications::Post("dlc.discovery", ui::notifications::Level::kError,
-        "Downloaded songs could not be refreshed", "The existing song library is still available. Try Refresh Songs again.");
+        std::string(localization::Text("recomp.library.refresh.title")), std::string(localization::Text("recomp.library.refresh.retry")));
     return;
   }
   // A published list is the one place every content change passes through -

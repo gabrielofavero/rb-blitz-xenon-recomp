@@ -14,16 +14,32 @@
 #include <unistd.h>
 
 #include "game_import_core.h"
+#include "localization/catalog.h"
+#include "localization/format.h"
 
 namespace fs = std::filesystem;
 namespace portable = rb_blitz::installer::portable;
 namespace fingerprint = rb_blitz::fingerprint;
+namespace localization = rb_blitz::localization;
 
 namespace {
 
 constexpr const char* kTitle = "Rock Band Blitz";
 const std::vector<std::string> kRoles{"entrypoint", "archive-header", "archive-data"};
 const std::vector<std::string> kOptional{"ArcadeInfo.xml", "charnames.zbm", "nxeart"};
+
+std::string SetupText(std::string_view key) {
+  return std::string(localization::Text(key));
+}
+
+void SetSetupLocale() {
+  for (const char* variable : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+    if (const char* value = std::getenv(variable); value && *value) {
+      localization::SetActiveLocale(localization::LocaleForHostTag(value));
+      return;
+    }
+  }
+}
 
 struct Dialog {
   pid_t pid = -1;
@@ -116,22 +132,23 @@ bool WriteProgress(int fd, int percent, std::string_view detail) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  SetSetupLocale();
   // A closed progress window makes write return EPIPE, so import can cancel safely.
   std::signal(SIGPIPE, SIG_IGN);
   const fs::path bin = ExecutableDir();
   const fs::path game = GameDestination();
   if (bin.empty() || game.empty()) {
-    Show("--error", "Cannot find the application or your home data directory.");
+    Show("--error", SetupText("recomp.setup.cannot_locate_data"));
     return 1;
   }
   fingerprint::GameFingerprint expected;
   std::string error;
   if (!fingerprint::LoadGameFingerprint(bin / "game-fingerprints.toml", &expected, &error)) {
-    Show("--error", "The installed game fingerprint record is missing or invalid: " + error);
+    Show("--error", localization::Format("recomp.setup.invalid_fingerprint", error));
     return 1;
   }
   if (!portable::RecoverImport(game, expected, kRoles, &error)) {
-    Show("--error", "Cannot recover the previous import: " + error);
+    Show("--error", localization::Format("recomp.setup.cannot_recover_import", error));
     return 1;
   }
   const bool repair = argc > 1 && std::string_view(argv[1]) == "--repair";
@@ -143,23 +160,25 @@ int main(int argc, char** argv) {
     std::vector<char*> game_argv{const_cast<char*>(executable.c_str()),
                                  const_cast<char*>(game_arg.c_str()), nullptr};
     execv(executable.c_str(), game_argv.data());
-    Show("--error", "Cannot start the game: " + std::string(std::strerror(errno)));
+    Show("--error", localization::Format("recomp.setup.cannot_start_game", std::strerror(errno)));
     return 1;
   };
   if (!valid || repair) {
     if (valid) {
-      if (Show("--question", "Choose a supported Rock Band Blitz source to replace the current import. Cancel keeps the current game data.") != 0)
+      if (Show("--question", SetupText("recomp.setup.replace_import")) != 0)
         return launch();
     } else {
-      if (Show("--question", "Select your own supported Rock Band Blitz package or extracted folder. The game data will be stored in your user account.") != 0)
+      if (Show("--question", SetupText("recomp.setup.source_picker_detail")) != 0)
         return 0;
     }
-    const auto [choice_status, choice] = Ask({"--list", "--title", kTitle, "--text", "Choose the source type",
-                                               "--column", "Source", "Package file", "Extracted folder"});
+    const auto [choice_status, choice] = Ask({"--list", "--title", kTitle, "--text",
+        SetupText("recomp.setup.source_picker_title"), "--hide-column", "1", "--print-column", "1",
+        "--column", "id", "--column", SetupText("recomp.setup.source"),
+        "package", SetupText("recomp.setup.package_file"), "folder", SetupText("recomp.setup.extracted_folder")});
     if (choice_status != 0) return valid ? launch() : 0;
-    const bool folder = choice == "Extracted folder";
-    if (!folder && choice != "Package file") return 1;
-    std::vector<std::string> picker{"--file-selection", "--title", "Select Rock Band Blitz source"};
+    const bool folder = choice == "folder";
+    if (!folder && choice != "package") return 1;
+    std::vector<std::string> picker{"--file-selection", "--title", SetupText("recomp.setup.source_picker_title")};
     if (folder) picker.push_back("--directory");
     const auto [pick_status, selected] = Ask(picker);
     if (pick_status != 0 || selected.empty()) return valid ? launch() : 0;
@@ -169,15 +188,15 @@ int main(int argc, char** argv) {
         ? portable::ProbeFolder(selected, expected, kRoles, kOptional, &source, &error)
         : portable::ProbePackage(selected, expected, kRoles, kOptional, &source, &error);
     if (!probed) { Show("--error", error); return valid ? launch() : 1; }
-    const std::string preview = "Source: " + source.description + "\nVersion: " + expected.xex_version +
-        "\nRequired space: at least " + SizeLabel(source.PresentBytes()) +
-        "\nDestination: " + game.string() + "\n\nImport now?";
+    const std::string preview = localization::Format("recomp.setup.import_preview",
+        source.location.string(), expected.xex_version, SizeLabel(source.PresentBytes()), game.string());
     if (Show("--question", preview) != 0) return valid ? launch() : 0;
-    Dialog progress = StartDialog({"--progress", "--title", kTitle, "--text", "Importing game data",
+    Dialog progress = StartDialog({"--progress", "--title", kTitle, "--text", SetupText("recomp.setup.importing_game"),
                                    "--percentage", "0", "--auto-close"}, false, true);
-    if (progress.pid < 0) { Show("--error", "Cannot start the import progress window."); return 1; }
+    if (progress.pid < 0) { Show("--error", SetupText("recomp.setup.import_progress_failed")); return 1; }
     bool canceled = false;
     portable::ImportCallbacks callbacks;
+    callbacks.translate = localization::Text;
     callbacks.progress = [&](int percent, std::string_view detail) {
       if (!WriteProgress(progress.fd, percent, detail)) canceled = true;
     };
@@ -187,7 +206,7 @@ int main(int argc, char** argv) {
     if (!imported) kill(progress.pid, SIGTERM);
     FinishDialog(&progress);
     if (!imported) {
-      Show("--error", "Game import failed: " + error);
+      Show("--error", localization::Format("recomp.setup.import_failed", error));
       return valid && portable::VerifyTree(game, expected, kRoles, nullptr, nullptr)
           ? launch() : 1;
     }

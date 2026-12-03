@@ -15,6 +15,8 @@
 
 #include <deque>
 #include <format>
+
+#include "localization/format.h"
 #include "hooks/shell_music.h"
 
 #include "hooks/menu_music_pool.h"
@@ -1113,7 +1115,7 @@ void PublishNavigator(uint8_t* base, uint32_t music) {
       if (update.track.title.empty()) update.track.title = update.track.key;
     } else if (g_title_index >= 0) {
       update.track = {MusicSource::kTitle, size_t(g_title_index), kTitleTracks[g_title_index],
-                     std::format("Menu Track {}", g_title_index + 1), "Unknown artist", {}};
+                     rb_blitz::localization::Format("recomp.music.menu_track", g_title_index + 1), std::string(rb_blitz::localization::Text("recomp.music.unknown_artist")), {}};
     }
     if (update.track.source != MusicSource::kNone) {
       auto position = g_session.NextPosition();
@@ -1121,7 +1123,7 @@ void PublishNavigator(uint8_t* base, uint32_t music) {
         const auto id = g_session.SongAt(position);
         const auto& song = g_session.Sources()[id];
         update.up_next.push_back({
-            !g_enabled ? std::format("Menu Track {}", id + 1)
+            !g_enabled ? rb_blitz::localization::Format("recomp.music.menu_track", id + 1)
                        : song.title.empty() ? PoolSongKey(song) : song.title,
             song.artist});
         position = g_session.FindUsablePosition(position + 1);
@@ -1658,12 +1660,12 @@ std::string PreparePackageDeletion(const std::filesystem::path& path) {
   std::lock_guard lock(g_mutex);
   const auto packages = MenuPackageIndices(path);
   if (PackageHasMenuSelection(packages))
-    return "This package is playing in the main menu. Stop the song or choose another track and retry.";
+    return std::string(rb_blitz::localization::Text("recomp.library.manage.package_playing"));
   std::lock_guard prepare_lock(g_package_prepare_mutex);
-  if (g_preparing_paths.contains(path)) return "This package is being read. Try deleting it again.";
+  if (g_preparing_paths.contains(path)) return std::string(rb_blitz::localization::Text("recomp.library.manage.package_reading"));
   for (const auto package : packages) {
     if (!g_cache.RetirePackage(package, UnmountPackageLocked))
-      return "This package still has open audio or artwork. Close its preview and try again.";
+      return std::string(rb_blitz::localization::Text("recomp.library.manage.package_preview"));
   }
   g_deleting_paths.insert(path);
   return {};

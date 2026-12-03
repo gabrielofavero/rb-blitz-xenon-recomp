@@ -6,6 +6,8 @@
 
 #include "store/store_catalogue_status.h"
 
+#include "localization/format.h"
+
 #include <cstddef>
 #include <mutex>
 #include <string>
@@ -42,19 +44,16 @@ std::string Shortened(std::string reason) {
 
 std::string OfflineText(const std::string& reason) {
   if (reason.empty()) {
-    return "RhythmVerse could not be reached. Press Back and open Recently Added again.";
+    return std::string(localization::Text("recomp.store.catalogue.offline"));
   }
-  return "RhythmVerse could not be reached: " + Shortened(reason) +
-         ". Press Back and open Recently Added again.";
+  return localization::Format("recomp.store.catalogue.offline_reason", Shortened(reason));
 }
 
 std::string LoadingText(int pages) {
-  std::string text(kCatalogueLoadingText);
-  text += "...";
   if (pages > 1) {
-    text += " (" + std::to_string(pages) + " pages)";
+    return localization::Format("recomp.store.catalogue.loading_pages", pages);
   }
-  return text;
+  return std::string(localization::Text("recomp.store.catalogue.loading"));
 }
 
 // Called at state changes, never per rendered frame. Preserve the existing surface gate:
@@ -69,22 +68,22 @@ void NotifyLocked() {
   std::string description;
   if (!g_fetch_enabled) {
     state = "disabled";
-    title = "RhythmVerse is disabled";
-    description = kCatalogueDisabledText;
+    title = localization::Text("recomp.store.disabled.title");
+    description = std::string(localization::Text("recomp.store.catalogue.disabled"));
   } else if (g_state == CatalogueFetchState::kFailed || g_incomplete) {
     state = "failed";
     level = g_offers ? Level::kWarning : Level::kError;
-    title = g_offers ? "RhythmVerse catalogue incomplete" : "RhythmVerse connection failed";
-    description = g_offers ? "Some songs could not be loaded. Reopen Recently Added to try again."
-        : "Could not load the catalogue. Check your connection and reopen Recently Added.";
+    title = g_offers ? localization::Text("recomp.store.catalogue.incomplete") : localization::Text("recomp.store.catalogue.failed");
+    description = g_offers ? localization::Text("recomp.store.catalogue.incomplete_body")
+        : localization::Text("recomp.store.catalogue.failed_body");
   } else if (g_state == CatalogueFetchState::kReady && g_offers == 0) {
     state = "empty";
-    title = "No RhythmVerse songs found";
-    description = kCatalogueEmptyText;
+    title = localization::Text("recomp.store.catalogue.empty_title");
+    description = std::string(localization::Text("recomp.store.catalogue.empty"));
   } else if (g_state == CatalogueFetchState::kFetching && g_offers == 0) {
     state = "loading";
     title = "RhythmVerse";
-    description = "Loading the song catalogue...";
+    description = localization::Text("recomp.store.catalogue.loading_body");
   }
   if (state == g_notice) return;
   g_notice = state;
@@ -138,14 +137,14 @@ std::string CatalogueStatusText() {
     return {};
   }
   if (!g_fetch_enabled) {
-    return kCatalogueDisabledText;
+    return std::string(localization::Text("recomp.store.catalogue.disabled"));
   }
   switch (g_state) {
     case CatalogueFetchState::kFailed:
       return OfflineText(g_reason);
     case CatalogueFetchState::kReady:
       if (g_offers == 0) {
-        return kCatalogueEmptyText;
+        return std::string(localization::Text("recomp.store.catalogue.empty"));
       }
       break;  // a full list says nothing (the credit line was removed, 2026-10-23)
     case CatalogueFetchState::kFetching:

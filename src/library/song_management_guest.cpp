@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "library/song_management_guest.h"
 
+#include "localization/format.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -85,7 +87,7 @@ std::string SafeText(std::string_view input, size_t limit = 160) {
 }
 
 std::string SongTitle(const Song& song) {
-  return song.title.empty() ? "Unknown song" : SafeText(song.title, 90);
+  return song.title.empty() ? std::string(localization::Text("recomp.library.manage.unknown_song")) : SafeText(song.title, 90);
 }
 
 std::string PackageFilename(const Package& package) {
@@ -100,10 +102,10 @@ bool CanDelete(const Package& package) {
 }
 
 std::string SourceText(const SongSource& source) {
-  if (source.song.identity.empty()) return "Source unavailable";
-  if (!source.package) return "Built-in Song";
-  if (source.package->songs.size() == 1) return "DLC Single";
-  return "DLC Package: " + SafeText(source.package->name, 72);
+  if (source.song.identity.empty()) return std::string(localization::Text("recomp.library.manage.unavailable"));
+  if (!source.package) return std::string(localization::Text("recomp.library.manage.builtin"));
+  if (source.package->songs.size() == 1) return std::string(localization::Text("recomp.library.manage.single"));
+  return localization::Format("recomp.library.manage.package_name", SafeText(source.package->name, 72));
 }
 
 std::string DateText(const Package& package) {
@@ -111,28 +113,30 @@ std::string DateText(const Package& package) {
   if (!dates || !dates->first_seen) return {};
   const auto formatted = FormatDate(dates->installed ? dates->installed : dates->first_seen);
   if (formatted.empty()) return {};
-  return (dates->installed ? "Installed " : "First Seen ") + formatted;
+  return dates->installed
+      ? localization::Format("recomp.library.manage.installed", formatted)
+      : localization::Format("recomp.library.manage.first_seen", formatted);
 }
 
 std::vector<Row> Rows(const View& view) {
   const auto delete_label = [](const SongSource& source) {
-    return source.package && source.package->songs.size() > 1 ? "Delete Package" : "Delete Song";
+    return source.package && source.package->songs.size() > 1 ? std::string(localization::Text("recomp.library.manage.delete_package")) : std::string(localization::Text("recomp.library.manage.delete_song"));
   };
   switch (view.page) {
     case Page::kSong: {
       const auto& source = view.sources.front();
       std::vector<Row> rows;
       if (source.package && source.package->songs.size() > 1)
-        rows.push_back({"See Package", Action::kPackage});
+        rows.push_back({std::string(localization::Text("recomp.library.manage.see_package")), Action::kPackage});
       if (IsHidden(source.song.identity))
-        rows.push_back({"Unhide Song", Action::kUnhide});
+        rows.push_back({std::string(localization::Text("recomp.library.manage.unhide")), Action::kUnhide});
       else
-        rows.push_back({"Hide Song", Action::kHide, source.song.identity.empty()});
+        rows.push_back({std::string(localization::Text("recomp.library.manage.hide")), Action::kHide, source.song.identity.empty()});
       rows.push_back({delete_label(source), Action::kDelete, !source.package || !CanDelete(*source.package)});
 #if defined(RB_BLITZ_ANDROID)
-      rows.push_back({"Import Songs", Action::kImport});
+      rows.push_back({std::string(localization::Text("recomp.library.manage.import")), Action::kImport});
 #endif
-      rows.push_back({"Cancel", Action::kCancel});
+      rows.push_back({std::string(localization::Text("recomp.store.cancel")), Action::kCancel});
       return rows;
     }
     case Page::kSources: {
@@ -141,70 +145,68 @@ std::vector<Row> Rows(const View& view) {
         rows.push_back({source.package ? SafeText(source.package->name) + " (" +
                            PackageFilename(*source.package) + ")" : SourceText(source),
                         Action::kChoose});
-      rows.push_back({"Cancel", Action::kCancel});
+      rows.push_back({std::string(localization::Text("recomp.store.cancel")), Action::kCancel});
       return rows;
     }
     case Page::kPackage: {
       std::vector<Row> rows;
       for (const auto& song : view.sources.front().package->songs)
-        rows.push_back({SongTitle(song) + (IsHidden(song.identity) ? " [Hidden]" : ""), Action::kMember});
+        rows.push_back({IsHidden(song.identity)
+            ? localization::Format("recomp.library.manage.hidden_song", SongTitle(song))
+            : SongTitle(song), Action::kMember});
       return rows;
     }
-    case Page::kHide: return {{"Hide Song", Action::kHide}, {"Cancel", Action::kCancel}};
-    case Page::kUnhide: return {{"Unhide Song", Action::kUnhide}, {"Cancel", Action::kCancel}};
-    case Page::kDelete: return {{delete_label(view.sources.front()), Action::kDelete}, {"Cancel", Action::kCancel}};
+    case Page::kHide: return {{std::string(localization::Text("recomp.library.manage.hide")), Action::kHide}, {std::string(localization::Text("recomp.store.cancel")), Action::kCancel}};
+    case Page::kUnhide: return {{std::string(localization::Text("recomp.library.manage.unhide")), Action::kUnhide}, {std::string(localization::Text("recomp.store.cancel")), Action::kCancel}};
+    case Page::kDelete: return {{delete_label(view.sources.front()), Action::kDelete}, {std::string(localization::Text("recomp.store.cancel")), Action::kCancel}};
     case Page::kDeleting: return {};
-    case Page::kRefresh: return {{"Refresh", Action::kRefresh}};
-    case Page::kError: return {{"Back", Action::kCancel}};
+    case Page::kRefresh: return {{std::string(localization::Text("recomp.store.refresh")), Action::kRefresh}};
+    case Page::kError: return {{std::string(localization::Text("recomp.achievements.back")), Action::kCancel}};
   }
   return {};
 }
 
 std::vector<std::string> Text(const View& view) {
   if (view.page == Page::kSources)
-    return {"Choose a source", "Select the installed source you want to manage."};
+    return {std::string(localization::Text("recomp.library.manage.choose_title")), std::string(localization::Text("recomp.library.manage.choose_body"))};
   if (view.page == Page::kPackage)
-    return {SafeText(view.sources.front().package->name), "Songs in this package"};
+    return {SafeText(view.sources.front().package->name), std::string(localization::Text("recomp.library.manage.contents"))};
   if (view.page == Page::kDeleting)
-    return {"Deleting DLC", "Please wait while the installed package is removed."};
+    return {std::string(localization::Text("recomp.library.manage.deleting_title")), std::string(localization::Text("recomp.library.manage.deleting_body"))};
   if (view.page == Page::kRefresh)
-    return {"Refresh song library", view.message};
+    return {std::string(localization::Text("recomp.library.manage.refresh_title")), view.message};
   if (view.page == Page::kError)
-    return {"Song management", view.message};
+    return {std::string(localization::Text("recomp.library.manage.title")), view.message};
   const auto& source = view.sources.front();
   const auto title = SongTitle(source.song);
   if (view.page == Page::kHide) {
-    return {"Hide song?", "Hide " + title + " from your library? " +
-        (settings::SongManagementSearchIncludesHidden()
-            ? "Find and unhide it in Ultimate Search, "
-            : "Turn on Hidden Songs in Search to find and unhide it in Ultimate, ") +
-        "or use Unhide All Songs in Hidden Songs settings."};
+    return {std::string(localization::Text("recomp.library.manage.hide_title")), settings::SongManagementSearchIncludesHidden()
+        ? localization::Format("recomp.library.manage.hide_confirm", title)
+        : localization::Format("recomp.library.manage.hide_confirm_enable", title)};
   }
   if (view.page == Page::kUnhide)
-    return {"Unhide song?", "Restore " + title + " to your library?"};
+    return {std::string(localization::Text("recomp.library.manage.unhide_title")), localization::Format("recomp.library.manage.restore_confirm", title)};
   if (view.page == Page::kDelete) {
     const auto& pack = *source.package;
     if (pack.extracted || !pack.original_folder.empty())
-      return {pack.songs.size() == 1 ? "Delete song folder?" : "Delete package folder?",
-          "Delete the folder " + PackageFilename(pack) +
-          " from this device? Every song and file in the folder will be removed."};
+      return {pack.songs.size() == 1 ? std::string(localization::Text("recomp.library.manage.delete_song_folder")) : std::string(localization::Text("recomp.library.manage.delete_package_folder")),
+          localization::Format("recomp.library.manage.delete_folder_confirm", PackageFilename(pack))};
     if (pack.songs.size() == 1)
-      return {"Delete song?", "Delete " + title + " from this device? Its installed DLC package will be removed."};
-    return {"Delete package?", "Delete " + SafeText(pack.name, 75) + "? All " +
-        std::to_string(pack.songs.size()) + " songs in this package will be deleted from this device, including " +
-        title + " and any hidden songs."};
+      return {std::string(localization::Text("recomp.library.manage.delete_song_title")), localization::Format("recomp.library.manage.delete_song_confirm", title)};
+    return {std::string(localization::Text("recomp.library.manage.delete_package_title")), localization::Format("recomp.library.manage.delete_package_confirm",
+        SafeText(pack.name, 75), pack.songs.size(), title)};
   }
-  auto artist = source.song.artist.empty() ? "Unknown artist" : SafeText(source.song.artist);
+  auto artist = source.song.artist.empty() ? std::string(localization::Text("recomp.music.unknown_artist")) : SafeText(source.song.artist);
   auto body = SourceText(source);
   if (source.package) {
     const auto date = DateText(*source.package);
     if (!date.empty()) body += "\n" + date;
     if (!CanDelete(*source.package))
-      body += "\nThis source cannot be deleted in game.";
+      body += std::string(localization::Text("recomp.library.manage.cannot_delete"));
   } else if (!source.song.identity.empty()) {
-    body += "\nBuilt-in songs cannot be deleted. You can hide them.";
+    body += std::string(localization::Text("recomp.library.manage.builtin_hint"));
   }
-  if (IsHidden(source.song.identity)) body += "\nHidden";
+  if (IsHidden(source.song.identity)) body += std::string(localization::Text("recomp.library.manage.hidden"));
   return {title, artist + "\n" + body, std::move(body)};
 }
 
@@ -218,7 +220,7 @@ void Open(std::vector<SongSource> sources, std::string empty_message) {
   if (!g_stack.empty() || store::PackageDeletionInProgress()) return;
   g_changed = false;
   if (store::PendingDeletionRefresh())
-    Push(Page::kRefresh, {}, 0, "Refresh your song library to update the list after deletion.");
+    Push(Page::kRefresh, {}, 0, std::string(localization::Text("recomp.library.manage.refresh_after_deletion")));
   else if (sources.empty()) Push(Page::kError, {}, 0, std::move(empty_message));
   else {
     const auto page = sources.size() == 1 ? Page::kSong : Page::kSources;
@@ -257,7 +259,7 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
 #if defined(RB_BLITZ_ANDROID)
     case Action::kImport:
       if (!platform::OpenAndroidSongImporter())
-        Push(Page::kError, {}, 0, "Could not open the Android song picker.");
+        Push(Page::kError, {}, 0, std::string(localization::Text("recomp.library.manage.import_refused")));
       break;
 #endif
     case Action::kPackage:
@@ -285,7 +287,7 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
       const bool saved = SourceStillCurrent(source) &&
           (hide ? Hide(identity, HideReason::kManual) : Unhide(identity));
       if (!saved) {
-        view = {Page::kError, {}, 0, "The song changed or its visibility could not be saved."};
+        view = {Page::kError, {}, 0, std::string(localization::Text("recomp.library.manage.visibility_refused"))};
         break;
       }
       g_changed = true;
@@ -305,9 +307,9 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
         dlc::ReleasePackageForDeletion(ctx, base, pack.path);
         g_delete_job = store::QueuePackageDelete(std::move(request));
         if (g_delete_job) view = {Page::kDeleting, {}, 0, {}};
-        else view = {Page::kError, {}, 0, "Could not start the package deletion. Try again."};
+        else view = {Page::kError, {}, 0, std::string(localization::Text("recomp.library.manage.delete_refused"))};
       } else {
-        view = {Page::kError, {}, 0, "The package changed. Reopen Manage to review its current contents."};
+        view = {Page::kError, {}, 0, std::string(localization::Text("recomp.library.manage.package_changed"))};
       }
       break;
     default: break;
@@ -323,9 +325,9 @@ bool PollDelete() {
   if (g_stack.empty()) return false;
   const bool success = status && status->state == store::JobState::kDeleted;
   const bool refresh = store::PendingDeletionRefresh() != 0;
-  std::string message = success ? "The DLC package was deleted." :
-      status && !status->detail.empty() ? SafeText(status->detail, 200) : "The package could not be deleted.";
-  if (refresh) message += " Refresh your song library to update the list.";
+  std::string message = success ? std::string(localization::Text("recomp.library.manage.deleted")) :
+      status && !status->detail.empty() ? SafeText(status->detail, 200) : std::string(localization::Text("recomp.library.manage.delete_failed"));
+  if (refresh) message += std::string(localization::Text("recomp.library.manage.refresh_hint"));
   g_stack.back() = {refresh ? Page::kRefresh : Page::kError, {}, 0, std::move(message)};
   return true;
 }
@@ -498,7 +500,7 @@ bool Write(PPCContext& ctx, uint8_t* base, std::string_view path) {
   } else if (path.starts_with("offer/")) {
     const auto offer = store::FindRegisteredOffer(path.substr(6));
     if (offer)
-      Open(ResolveOffer(offer->artist, offer->song), "The installed source for this offer is unavailable.");
+      Open(ResolveOffer(offer->artist, offer->song), std::string(localization::Text("recomp.library.manage.offer_unavailable")));
   } else if (path.starts_with("song/")) {
     path.remove_prefix(5);
     const auto sep = path.find('/');
@@ -511,7 +513,7 @@ bool Write(PPCContext& ctx, uint8_t* base, std::string_view path) {
       auto sources = ResolveSong(key, *id, on_disc);
       if (!on_disc && sources.size() > 1)
         sources = ResolveSong(key, *id, false, NativeContentName(ctx, base, *id));
-      Open(std::move(sources), "This song's source could not be resolved.");
+      Open(std::move(sources), std::string(localization::Text("recomp.library.manage.source_unknown")));
     }
   }
   return true;

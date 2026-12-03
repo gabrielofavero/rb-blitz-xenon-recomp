@@ -160,8 +160,9 @@ if (-not (Test-Path -LiteralPath $SourceDir)) {
 if (-not $Version) { $Version = Get-PinsVersion (Join-Path $installerDir 'config\pins.toml') }
 if (-not $Version) { $Version = 'unknown' }
 
-# The feed is authored source, not a build-tree byproduct. Refuse an invalid or
-# stale one before taking a snapshot, including when a caller supplies -Version.
+# The checked-in feed must match its catalog source before taking a snapshot.
+& python -B (Join-Path $repoRoot 'scripts/messages/generate_feed.py') --check
+if ($LASTEXITCODE -ne 0) { throw 'assets/messages/feed.json failed regeneration check.' }
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     throw 'Node.js is required to validate assets/messages/feed.json before packaging.'
 }

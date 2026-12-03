@@ -26,6 +26,12 @@ struct ImportCallbacks {
   // Polled during large file copies so a closed progress dialog can stop work
   // before the transaction reaches its next phase boundary.
   std::function<bool()> cancelled;
+  // Native setup supplies catalog lookup. CLI callers keep their diagnostic copy.
+  std::string_view (*translate)(std::string_view key) = nullptr;
+
+  std::string_view Text(std::string_view key, std::string_view english) const {
+    return translate ? translate(key) : english;
+  }
 };
 
 bool ProbeFolder(const std::filesystem::path& folder,

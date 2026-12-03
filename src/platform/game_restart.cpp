@@ -13,6 +13,8 @@
 // checks on; part 3 has Windows and POSIX implementations.
 
 #include "platform/game_restart.h"
+
+#include "localization/catalog.h"
 #include "platform/song_load_monitor.h"
 
 #include <array>
@@ -797,7 +799,7 @@ RestartOutcome RestartCoordinator::Request(uint64_t saved_revision, uint64_t cur
     outcome.phase = RestartPhase::kFailed;
     phase_ = RestartPhase::kFailed;
 #if defined(RB_BLITZ_XBOX_UWP)
-    error_ = "Close and relaunch the game from Xbox Dev Home to apply saved settings.";
+    error_ = localization::Text("recomp.restart.xbox_manual");
 #else
     error_ = "this build has no way to start a process";
 #endif

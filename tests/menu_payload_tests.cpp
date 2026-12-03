@@ -17,6 +17,7 @@
 #include "windows_test_crash.h"
 
 #include "settings/menu_payload.h"
+#include "localization/catalog.h"
 #include "hooks/offline_powerups.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
@@ -1213,11 +1214,87 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     portrait.portrait_aspect = 9.f / 16;
     screen::ConfigureMenu(portrait);
     MenuRecords portrait_records;
-    if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"}, &portrait_records,
+    std::vector<std::string> locale_paths;
+    for (const auto locale : rb_blitz::localization::kLocales)
+      locale_paths.push_back("ui/locale/" + std::string(locale) + "/gen/locale_keep.dtb");
+    if (!settings::BuildMenuRecords(read, locale_paths, &portrait_records,
                                     &why, provider, false, nullptr, {}, false, nullptr, {}, true)) {
       std::printf("portrait records refused: %s\n", why.c_str());
       return 1;
     }
+    const auto count = [](const auto& roots, std::string_view token, std::string_view text) {
+      return std::ranges::count_if(roots, [&](const Node& node) {
+        return node.tag == dtb::kArray && node.kids.size() == 2 &&
+               node.kids[0].tag == dtb::kSymbol && node.kids[0].text == token &&
+               node.kids[1].tag == dtb::kString && (text.empty() || node.kids[1].text == text);
+      });
+    };
+    const char* shared_locale_path = "ulti/locale/gen/locale_mod.dtb";
+    const char* shared_sources_path = "ulti/locale/gen/locale_sources.dtb";
+    CHECK_EQ(portrait_records.contains(shared_locale_path), provider);
+    CHECK_EQ(portrait_records.contains(shared_sources_path), provider);
+    if (provider) {
+      const auto shared_locale = parse(portrait_records, shared_locale_path);
+      const auto shared_sources = parse(portrait_records, shared_sources_path);
+      CHECK_TRUE(!shared_locale.empty() && shared_locale.front().text == "locale_sources.dta");
+      CHECK_EQ(count(shared_locale, "mod_settings", {}), 0);
+      CHECK_EQ(count(shared_locale, "os_online_acc", {}), 0);
+      CHECK_EQ(count(shared_locale, "os_force_skybox", {}), 0);
+      CHECK_EQ(count(shared_locale, "star5", "55555"), 1);
+      CHECK_EQ(count(shared_sources, "ugc", {}), 0);
+      CHECK_EQ(count(shared_sources, "gh1", "Guitar Hero"), 1);
+    }
+    for (size_t i = 0; i < locale_paths.size(); ++i) {
+      const auto locale = rb_blitz::localization::kLocales[i];
+      const auto text = [&](const char* key) { return rb_blitz::localization::Text(locale, key); };
+      const auto localized = parse(portrait_records, locale_paths[i].c_str());
+      CHECK_EQ(count(localized, "pause_quick_restart", text("recomp.menu.quick_restart")), 1);
+      CHECK_EQ(count(localized, "splash_dlc", text("recomp.library.refresh_songs")), 1);
+      CHECK_EQ(count(localized, "rbbz_download_progress",
+                     text("recomp.store.download_progress")), 1);
+      CHECK_EQ(count(localized, "rbbz_store_search_description",
+                     text("recomp.search.keyboard_description")), 1);
+      CHECK_EQ(count(localized, "search_for_song_desc",
+                     text(provider ? "ultimate.search.description"
+                                   : "recomp.search.keyboard_description")), 1);
+      CHECK_EQ(count(localized, "rbbz_av_enabled", text("recomp.audio.enabled")), 1);
+      CHECK_EQ(count(localized, "rbbz_av_disabled", text("recomp.audio.disabled")), 1);
+      CHECK_EQ(count(localized, "mod_settings", text("ultimate.settings.ultimate")), provider ? 1 : 0);
+      CHECK_EQ(count(localized, "os_force_skybox", {}), provider ? 1 : 0);
+      CHECK_EQ(count(localized, "os_online_acc", {}), provider ? 2 : 0);
+      CHECK_EQ(count(localized, "os_online_acc", text("ultimate.settings.online_achievements")),
+               provider ? 1 : 0);
+      CHECK_EQ(count(localized, "os_speedmod", text("ultimate.settings.game_speed")), provider ? 1 : 0);
+      CHECK_EQ(count(localized, "ugc", {}), 1);
+      if (provider)
+        CHECK_EQ(count(localized, "ugc", text("ultimate.source.ugc")), 1);
+
+      std::vector<uint8_t> retail_bytes;
+      std::vector<Node> retail_locale;
+      dtb::RootHeader locale_header;
+      CHECK_TRUE(ReadInstalledRecord(game, retail, locale_paths[i], &retail_bytes));
+      CHECK_TRUE(dtb::Parse(retail_bytes.data(), retail_bytes.size(), &retail_locale,
+                            &locale_header, &why));
+      for (const auto& node : retail_locale) {
+        if (node.tag != dtb::kArray || node.kids.size() != 2) continue;
+        const auto& token = node.kids[0].text;
+        if (token == "splash_options" || token == "av_bass_boost" ||
+            token == "enabled_token" || token == "disabled_token")
+          CHECK_EQ(count(localized, token, node.kids[1].text), 1);
+        if (token == "av_bass_boost") {
+          const auto label = node.kids[1].text.substr(0, node.kids[1].text.find(" | %s")) +
+                             (locale == "fre" ? " : %s" : ": %s");
+          CHECK_EQ(count(localized, "rbbz_av_bass_boost", label), 1);
+        }
+      }
+    }
+    const auto audio = parse(portrait_records, "ui/av_options/gen/av_options.dtb");
+    const auto* audio_rows = Method(audio, "av_options_panel", "enter_audio_video");
+    const auto* audio_selection = Method(audio, "av_options_panel", "SELECT_MSG");
+    CHECK_TRUE(audio_rows && Has(*audio_rows, "rbbz_av_bass_boost") &&
+               Has(*audio_rows, "rbbz_av_enabled") && Has(*audio_rows, "rbbz_av_disabled"));
+    CHECK_TRUE(audio_selection && Has(*audio_selection, "rbbz_av_bass_boost") &&
+               Has(*audio_selection, "set_bass_boost_enabled"));
     const auto portrait_song = parse(portrait_records, "ui/song_select/gen/song_select.dtb");
     const auto* loaded = Method(portrait_song, "song_select_panel", "finish_load");
     const auto* selected = Method(portrait_song, "song_select_panel", "SELECT_MSG");
@@ -5319,14 +5396,13 @@ int main(int argc, char** argv) {
     CheckStrEq(locale[0].kids[1].text, options::kDlcRowLabel);
     CHECK_TRUE(rb_blitz::settings::SetRefreshRowLabel(&locale, true));
     CheckStrEq(locale[0].kids[1].text, options::kDlcRowRefreshLabel);
-    // A translation of the shipped label, or a locale that never carried it, is left
-    // alone: the replacement needs the exact text (the same scope the in-flight
-    // menu_filter relabel has always had). ReplaceLocaleEntry reports done either way -
-    // "left as it ships" is the outcome, not a refusal.
     std::vector<Node> translated{Node::Array(
         {Node::Symbol(options::kDlcRowKey), Node::String("Inhalt herunterladen")})};
-    CHECK_TRUE(rb_blitz::settings::SetRefreshRowLabel(&translated, true));
-    CheckStrEq(translated[0].kids[1].text, "Inhalt herunterladen");
+    CHECK_TRUE(rb_blitz::settings::SetRefreshRowLabel(&translated, true, "deu"));
+    CheckStrEq(translated[0].kids[1].text, "Songs aktualisieren");
+    translated.push_back(translated.front());
+    CHECK_FALSE(rb_blitz::settings::SetRefreshRowLabel(&translated, true, "fre"));
+    CheckStrEq(translated[0].kids[1].text, "Songs aktualisieren");
   }
   BeginCase("the payload's own splash copy carries the refresh action when R7 owns the row");
   {

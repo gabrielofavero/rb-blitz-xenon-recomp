@@ -52,6 +52,12 @@ void Parser() {
   CHECK_TRUE(feed.messages[0].notification == "Welcome");
   CHECK_TRUE(feed.messages[1].notification.empty());
   CHECK_TRUE(feed.messages[1].title == "Full title");
+  CHECK_TRUE(ParseFeed(R"({"schema_version":1,"messages":[{"id":"translated","title":"Hello","body":"Welcome","published":"2026-11-06","translations":{"fre":{"title":"Bonjour","body":"Bienvenue"},"deu":{"title":"","body":"Willkommen"}}}]})", &feed, &error));
+  CHECK_EQ(feed.messages.size(), 1);
+  CHECK_TRUE(LocalizeMessage(feed.messages[0], "fre").title == "Bonjour");
+  CHECK_TRUE(LocalizeMessage(feed.messages[0], "fre").body == "Bienvenue");
+  CHECK_TRUE(LocalizeMessage(feed.messages[0], "deu").title == "Hello");
+  CHECK_TRUE(LocalizeMessage(feed.messages[0], "jpn").body == "Welcome");
   CHECK_EQ(static_cast<int>(CompareVersions("0.9.0", "0.10.0")),
            static_cast<int>(VersionStatus::kUpdateAvailable));
   CHECK_EQ(static_cast<int>(CompareVersions("1.0.0", "0.10.0")),
@@ -135,6 +141,22 @@ void OfflineAndNetwork(const fs::path& scratch) {
     CHECK_TRUE(Load(user / "messages/feed.json", &reloaded, &error));
     CHECK_EQ(reloaded.messages.size(), 1);
   }
+
+  test::BeginCase("legacy cache and remote feeds use bundled translations for matching copy");
+  const auto translated = R"({"schema_version":1,"latest_version":"0.10.0","generated_at":"2026-11-06T18:00:00Z","messages":[{"id":"welcome","title":"Welcome","body":"Hello\nthere","published":"2026-11-06","icon":"icon_misc","translations":{"fre":{"title":"Bonjour","body":"Bienvenue"}}}]})";
+  Write(exe / "assets/messages/feed.json", translated);
+  {
+    FeedService service;
+    service.Init(user, exe, "0.9.0", log);
+    CHECK_TRUE(service.SourceToken() == "cached");
+    CHECK_TRUE(LocalizeMessage(service.Snapshot()->messages[0], "fre").title == "Bonjour");
+    CHECK_TRUE(service.Start(std::string(kFeedUrl), [](const std::string&) {
+      return FetchAnswer{200, kBody, {}};
+    }));
+    service.WaitForTests();
+    CHECK_TRUE(service.SourceToken() == "fetched");
+    CHECK_TRUE(LocalizeMessage(service.Snapshot()->messages[0], "fre").title == "Bonjour");
+  }
 }
 
 void BundledBuildAndNoSource(const fs::path& build_dir, const fs::path& scratch) {
@@ -145,6 +167,7 @@ void BundledBuildAndNoSource(const fs::path& build_dir, const fs::path& scratch)
   CHECK_TRUE(!bundled.messages.empty());
   CHECK_TRUE(bundled.latest_version == "0.1.0");
   CHECK_TRUE(bundled.messages[0].notification == "Welcome");
+  CHECK_TRUE(LocalizeMessage(bundled.messages[0], "ptb").notification == "Boas-vindas");
 
   test::BeginCase("without cache or bundle, a failed fetch leaves no snapshot");
   FeedService service;

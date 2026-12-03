@@ -19,7 +19,7 @@ const std::vector<std::string> kRoles{"ultimate-archive-header", "ultimate-archi
 
 bool Cancelled(const ImportCallbacks& callbacks, std::string* error) {
   if (callbacks.cancelled && callbacks.cancelled()) {
-    SetError(error, "Ultimate installation canceled");
+    SetError(error, std::string(callbacks.Text("recomp.setup.ultimate_setup_canceled", "Ultimate installation canceled")));
     return true;
   }
   return false;
@@ -35,7 +35,7 @@ bool Download(const fs::path& file, const PinsUltimate& pins, const ImportCallba
   static CURLcode init_result;
   std::call_once(initialized, [] { init_result = curl_global_init(CURL_GLOBAL_DEFAULT); });
   if (init_result != CURLE_OK || !pins.url.starts_with("https://") || pins.size == 0 || pins.sha256.size() != 64) {
-    SetError(error, "The Ultimate download configuration is invalid"); return false;
+    SetError(error, std::string(callbacks.Text("recomp.setup.ultimate_invalid_config", "The Ultimate download configuration is invalid"))); return false;
   }
   CURL* curl = curl_easy_init();
   if (!curl) { SetError(error, "Cannot initialize the Ultimate download"); return false; }
@@ -45,7 +45,7 @@ bool Download(const fs::path& file, const PinsUltimate& pins, const ImportCallba
     const ImportCallbacks& callbacks;
     std::uint64_t received = 0, limit;
   } state{std::ofstream(file, std::ios::binary | std::ios::trunc), callbacks, 0, pins.size};
-  if (!state.stream) { SetError(error, "Cannot create the Ultimate download file"); return false; }
+  if (!state.stream) { SetError(error, std::string(callbacks.Text("recomp.setup.ultimate_cannot_create", "Cannot create the Ultimate download file"))); return false; }
   curl_easy_setopt(curl, CURLOPT_URL, pins.url.c_str());
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
   curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
@@ -67,7 +67,8 @@ bool Download(const fs::path& file, const PinsUltimate& pins, const ImportCallba
     if (!state.stream) return 0;
     state.received += length;
     if (state.callbacks.progress) state.callbacks.progress(
-        static_cast<int>(40 * state.received / state.limit), "Downloading Ultimate");
+        static_cast<int>(40 * state.received / state.limit),
+        state.callbacks.Text("recomp.setup.downloading_ultimate", "Downloading Ultimate"));
     return length;
   });
   curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
@@ -150,7 +151,7 @@ bool InstallUltimate(const std::filesystem::path& source, const std::filesystem:
         SetError(error, "The Ultimate archive exceeds the extraction size limit"); return false;
       }
       extracted_bytes += entry.uncompressed_size;
-      if (callbacks.progress) callbacks.progress(50, "Extracting Ultimate");
+      if (callbacks.progress) callbacks.progress(50, callbacks.Text("recomp.setup.extracting_ultimate", "Extracting Ultimate"));
       if (!archive.ExtractToFile(entry, tree / name, error)) return false;
     }
   }
@@ -187,7 +188,8 @@ bool InstallUltimate(const std::filesystem::path& source, const std::filesystem:
   if (!ProbeFolder(plan.location, selected, kRoles, optional, &plan, error)) return false;
   ImportCallbacks mapped = callbacks;
   mapped.progress = [&](int percent, std::string_view) {
-    if (callbacks.progress) callbacks.progress(60 + 40 * percent / 100, "Installing Ultimate");
+    if (callbacks.progress) callbacks.progress(60 + 40 * percent / 100,
+        callbacks.Text("recomp.setup.installing_ultimate", "Installing Ultimate"));
   };
   return Import(plan, game / "ultimate", selected, kRoles, optional, mapped, error);
 }

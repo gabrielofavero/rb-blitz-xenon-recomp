@@ -7,6 +7,8 @@
 // With local_save=false every hook calls only its original implementation.
 
 #include "hooks/local_save.h"
+
+#include "localization/catalog.h"
 #include "fs/local_save.h"
 #include "ui/notifications.h"
 
@@ -113,7 +115,7 @@ bool Restore(PPCContext& ctx, uint8_t* base, const char* when) {
     REXLOG_ERROR("local_save: cannot allocate a stream to restore {} ({})",
                  save_path.string(), when);
     ui::notifications::Post("progress.restore", ui::notifications::Level::kError,
-        "Progress could not be restored", "Your previous save is still on disk. Restart the game to try again.");
+        std::string(rb_blitz::localization::Text("recomp.progress.restore.title")), std::string(rb_blitz::localization::Text("recomp.progress.restore.retry")));
     return false;
   }
   stream.Construct(last_saved);
@@ -121,7 +123,7 @@ bool Restore(PPCContext& ctx, uint8_t* base, const char* when) {
     REXLOG_ERROR("local_save: cannot allocate a buffer to restore {} ({})",
                  save_path.string(), when);
     ui::notifications::Post("progress.restore", ui::notifications::Level::kError,
-        "Progress could not be restored", "Your previous save is still on disk. Restart the game to try again.");
+        std::string(rb_blitz::localization::Text("recomp.progress.restore.title")), std::string(rb_blitz::localization::Text("recomp.progress.restore.retry")));
     return false;
   }
   const auto object = Load32(base, kSaveData);
@@ -142,7 +144,7 @@ void Checkpoint(PPCContext& ctx, uint8_t* base) {
   GuestStream stream(ctx, base, false);
   if (!stream.address) {
     ui::notifications::Post("progress.save", ui::notifications::Level::kError,
-        "Progress could not be saved", "Not enough memory to save progress. Your previous save was kept.");
+        std::string(rb_blitz::localization::Text("recomp.progress.save.title")), std::string(rb_blitz::localization::Text("recomp.progress.save.memory")));
     retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     return;
   }
@@ -155,7 +157,7 @@ void Checkpoint(PPCContext& ctx, uint8_t* base) {
   if (!begin || end < begin || end - begin > kMaxPayload) {
     REXLOG_ERROR("local_save: guest serializer returned an invalid buffer");
     ui::notifications::Post("progress.save", ui::notifications::Level::kError,
-        "Progress could not be saved", "Your previous save was kept. New progress has not been saved.");
+        std::string(rb_blitz::localization::Text("recomp.progress.save.title")), std::string(rb_blitz::localization::Text("recomp.progress.save.previous")));
     retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     return;
   }
@@ -168,7 +170,7 @@ void Checkpoint(PPCContext& ctx, uint8_t* base) {
                   "progress; keeping that file and not overwriting it",
                   save_path.string());
       ui::notifications::Post("progress.save", ui::notifications::Level::kWarning,
-          "Previous progress preserved", "The game returned empty progress. Your previous save was kept.");
+          std::string(rb_blitz::localization::Text("recomp.progress.empty.title")), std::string(rb_blitz::localization::Text("recomp.progress.empty.body")));
       dirty = false;
       return;
     }
@@ -177,7 +179,7 @@ void Checkpoint(PPCContext& ctx, uint8_t* base) {
       REXLOG_ERROR("local_save: could not save {}: {}; retaining previous save",
                    save_path.string(), error);
       ui::notifications::Post("progress.save", ui::notifications::Level::kError,
-          "Progress could not be saved", "Check free space and write permissions. Your previous save was kept.");
+          std::string(rb_blitz::localization::Text("recomp.progress.save.title")), std::string(rb_blitz::localization::Text("recomp.progress.save.storage")));
       retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);
       return;
     }
@@ -227,7 +229,7 @@ extern "C" REX_FUNC(sub_821CA620) {
     REXLOG_ERROR("local_save: cannot read or validate {}; preserving it, local progress writes "
                  "disabled for this session", save_path.string());
     rb_blitz::ui::notifications::Post("progress.invalid", rb_blitz::ui::notifications::Level::kError,
-        "Local save could not be loaded", "The file was preserved. Progress will not be saved during this session.");
+        std::string(rb_blitz::localization::Text("recomp.progress.invalid.title")), std::string(rb_blitz::localization::Text("recomp.progress.invalid.body")));
   } else if (result == LoadResult::Loaded) {
     last_saved = std::move(bytes);
     Restore(ctx, base, "at initialization");

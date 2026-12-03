@@ -56,7 +56,6 @@ namespace {
 struct Settings {
   bool hide_rows = true;
   std::vector<std::string> rows;
-  bool rename_settings_row = false;
   bool skip_offline_prompts = false;
   bool tap_refresh_row = false;
   // The refresh entry's own switch (`general.refresh_music_library`): with it off, the row that
@@ -65,7 +64,7 @@ struct Settings {
   bool relabel_refresh_row = false;
 
   bool Any() const {
-    return hide_rows || rename_settings_row || skip_offline_prompts || tap_refresh_row ||
+    return hide_rows || skip_offline_prompts || tap_refresh_row ||
            relabel_refresh_row;
   }
 };
@@ -335,23 +334,6 @@ bool PatchFile(uint8_t* base, uint8_t* file, size_t available,
     }
   }
 
-  if (g_settings.rename_settings_row) {
-    // The Ultimate mod's own settings row: a run without the payload never reads
-    // this file, so there is nothing to leave alone.
-    const rb_blitz::menu_options::Renamed renamed = rb_blitz::menu_options::RenameLabel(
-        file, available, rb_blitz::menu_options::kModSettingsKey,
-        rb_blitz::menu_options::kModSettingsLabel, rb_blitz::menu_options::kUltimateSettingsLabel);
-    if (renamed.applied) {
-      REXLOG_INFO("menu_filter: relabelled \"{}\" to \"{}\" ({} bytes taken from an unused macro "
-                  "name)",
-                  renamed.from, renamed.to, renamed.borrowed);
-      defer(renamed.file_size, renamed.digest_before, renamed.digest_after);
-      patched = true;
-    } else {
-      LogRejectionOnce("rename label", renamed.reason);
-    }
-  }
-
   if (g_settings.skip_offline_prompts) {
     // The panel a start goes through: without Rock Central its connect process
     // fails, and the title asks the player twice before it shows the menu.
@@ -582,7 +564,6 @@ void RetargetRecord(uint8_t* base, const uint8_t before[20], const uint8_t after
 void Configure(bool settings_restart_boot) {
   g_boot_read_timing_start = ReadClock::now();
   g_settings.hide_rows = rb_blitz::settings::title::enhancements_hide_menu_options.Get();
-  g_settings.rename_settings_row = rb_blitz::settings::title::enhancements_rename_mod_settings.Get();
   g_settings.skip_offline_prompts = settings_restart_boot || rb_blitz::settings::title::startup_mode.Get() == "fast" ||
                                     rb_blitz::settings::title::enhancements_skip_offline_dialog.Get();
   g_settings.tap_refresh_row = true;
@@ -639,12 +620,6 @@ void Configure(bool settings_restart_boot) {
     // until the merged menu grows its own action (P10's follow-up, plan Â§3.5).
     REXLOG_WARN("menu_filter: the downloadable-content row was hidden by an explicit selection; "
                 "the DLC library refresh has no main-menu row in this run");
-  }
-  if (g_settings.rename_settings_row) {
-    REXLOG_INFO("menu_filter: relabelling the mod's \"{}\" row to \"{}\" (R10)",
-                menu_options::kModSettingsLabel, menu_options::kUltimateSettingsLabel);
-  } else {
-    REXLOG_INFO("menu_filter: R10 off; the mod's own label is drawn as it ships");
   }
   if (g_settings.skip_offline_prompts) {
     REXLOG_INFO("menu_filter: answering the offline-mode prompts for the player (R3); a start "

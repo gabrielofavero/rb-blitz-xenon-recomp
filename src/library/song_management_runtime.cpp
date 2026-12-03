@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "library/song_management_runtime.h"
 
+#include "localization/catalog.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -96,7 +98,7 @@ std::optional<Package> ReadPackage(const std::filesystem::path& path) {
   }
   const auto first = package.name.find_first_not_of(' ');
   if (first == std::string::npos) {
-    package.name = "Unnamed Package";
+    package.name = localization::Text("recomp.library.manage.package_unnamed");
   } else {
     package.name = package.name.substr(first, package.name.find_last_not_of(' ') - first + 1);
   }

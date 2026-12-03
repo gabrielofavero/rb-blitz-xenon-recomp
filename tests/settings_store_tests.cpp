@@ -398,6 +398,18 @@ void TestStoreFacade() {
   const DocumentLoad reloaded = LoadSettingsDocument(paths.settings_file);
   CHECK_EQ(reloaded.document.values.at(SettingId::kDlcScanThreads).integer, 6);
   CHECK_TRUE(reloaded.document.values.at(SettingId::kDlcMenuSongs).boolean == false);
+
+  BeginCase("store: language preference uses stable locale tokens across loads");
+  Store language_store(paths);
+  language_store.Load();
+  CHECK_TRUE(!language_store.document().values.contains(SettingId::kLanguage));
+  for (const char* token : {"ptb", "auto"}) {
+    language_store.MarkChanged(SettingId::kLanguage, EnumV(token), Origin::kManual);
+    CHECK_EQ(static_cast<int>(language_store.Save().status), static_cast<int>(CommitStatus::kSaved));
+    Store next_launch(paths);
+    next_launch.Load();
+    CHECK_TRUE(next_launch.document().values.at(SettingId::kLanguage).text == token);
+  }
 }
 
 void TestResolutionPreferenceMigration() {

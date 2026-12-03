@@ -12,6 +12,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/memory.h>
 
+#include "localization/catalog.h"
 #include "messages/messages_guest_model.h"
 #include "messages/messages_icons.h"
 #include "messages/messages_service.h"
@@ -25,6 +26,8 @@ REX_EXTERN(sub_82402DE8);         // ObjectDir::Find
 REX_EXTERN(sub_824EC398);         // checked RndMat cast
 REX_EXTERN(sub_82459130);         // String(char*) constructor; retail uses this for inbox text
 REX_EXTERN(sub_824591D0);         // String copy constructor
+REX_EXTERN(sub_8245C878);         // Symbol constructor
+REX_EXTERN(sub_82462FA0);         // Localize(Symbol, found, Locale*)
 REX_EXTERN(sub_82747578);         // InboxMessage constructor
 REX_EXTERN(sub_824AF4E0);         // frees one provider entry, as retail build_list does
 REX_EXTERN(sub_823A0158);         // clears the provider's vector
@@ -57,6 +60,25 @@ std::uint32_t Allocate(PPCContext& caller, std::uint8_t* base, std::size_t size)
   call.r3.u64 = size;
   __imp__sub_823E0C00(call, base);
   return call.r3.u32;
+}
+
+std::string RetailText(PPCContext& caller, std::uint8_t* base, std::string_view token) {
+  PPCContext call = caller;
+  rex::ppc::OpenCallFrame(call, base, 256);
+  const auto chars = call.r1.u32 + 128;
+  const auto slot = chars + 48;
+  auto* name = rex::memory::GuestPtr<char*>(base, chars);
+  std::memcpy(name, token.data(), token.size());
+  name[token.size()] = 0;
+  rex::ppc::Call<void>(call, base, sub_8245C878, slot, chars);
+  constexpr std::uint32_t locale = 0x8298D810;
+  const auto text = rex::ppc::Call<std::uint32_t>(call, base, sub_82462FA0,
+      Read32(base, slot), std::uint32_t(0), locale);
+  if (!text) return {};
+  const auto* translated = rex::memory::GuestPtr<const char*>(base, text);
+  const auto length = strnlen(translated, 4096);
+  return length < 4096 && std::string_view(translated, length) != token
+      ? std::string(translated, length) : std::string{};
 }
 
 void CaptureMaterials(PPCContext& caller, std::uint8_t* base, std::uint32_t provider) {
@@ -153,9 +175,14 @@ void ReplaceList(PPCContext& ctx, std::uint8_t* base, std::uint32_t provider,
                  const MessageFeed& feed) {
   // A valid empty feed still owns the screen's data. Synthesize the same plain-text row retail
   // builds for an empty manager; otherwise a stale retail manager could show unrelated messages.
-  const Message empty_message{"messages-empty", "No messages",
-                              "Sorry, you don't have any messages at this time.", ""};
   const bool empty = feed.messages.empty();
+  Message empty_message;
+  if (empty) {
+    empty_message.id = "messages-empty";
+    empty_message.title = RetailText(ctx, base, "default_inbox_subject");
+    empty_message.body = RetailText(ctx, base, "default_inbox_message");
+    if (empty_message.title.empty() || empty_message.body.empty()) return;
+  }
   const auto begin = Read32(base, provider + 52);
   const auto end = Read32(base, provider + 56);
   if (!begin || end < begin || (end - begin) % 4 != 0 || end - begin > 4096) {
@@ -176,7 +203,8 @@ void ReplaceList(PPCContext& ctx, std::uint8_t* base, std::uint32_t provider,
   std::vector<std::uint32_t> entries;
   entries.reserve(empty ? 1 : feed.messages.size());
   for (std::size_t index = 0; index < (empty ? 1 : feed.messages.size()); ++index) {
-    const auto& message = empty ? empty_message : feed.messages[index];
+    const auto message = empty ? empty_message :
+        LocalizeMessage(feed.messages[index], localization::ActiveLocale());
     const auto object = MakeMessage(ctx, base, message);
     const auto entry = object ? Allocate(ctx, base, 16) : 0;
     if (!entry) {

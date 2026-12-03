@@ -11,12 +11,15 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <mach-o/dyld.h>
 #include <unistd.h>
 
 #include "game_import_core.h"
+#include "localization/catalog.h"
+#include "localization/format.h"
 #include "ultimate_import_core.h"
 #include "platform/bundle_resources.h"
 #include "settings/paths.h"
@@ -26,6 +29,7 @@
 namespace fs = std::filesystem;
 namespace portable = rb_blitz::installer::portable;
 namespace fingerprint = rb_blitz::fingerprint;
+namespace localization = rb_blitz::localization;
 
 @interface RBImportProgress : NSObject <NSWindowDelegate> {
  @public
@@ -53,7 +57,22 @@ const std::vector<std::string> kOptional{"ArcadeInfo.xml", "charnames.zbm", "nxe
 
 NSString* Text(const std::string& value) {
   NSString* result = [NSString stringWithUTF8String:value.c_str()];
-  return result ? result : @"The text could not be displayed.";
+  if (result) return result;
+  return [NSString stringWithUTF8String:
+      std::string(localization::Text("recomp.setup.text_unavailable")).c_str()];
+}
+
+template <class... Args>
+std::string SetupCopy(std::string_view key, Args&&... args) {
+  if constexpr (sizeof...(args) == 0) {
+    return std::string(localization::Text(key));
+  } else {
+    return localization::Format(key, std::forward<Args>(args)...);
+  }
+}
+
+NSString* SetupText(std::string_view key) {
+  return Text(SetupCopy(key));
 }
 
 void Alert(NSAlertStyle style, const std::string& message) {
@@ -68,19 +87,19 @@ bool Confirm(const std::string& message) {
   NSAlert* alert = [[NSAlert alloc] init];
   [alert setMessageText:@"Rock Band Blitz"];
   [alert setInformativeText:Text(message)];
-  [alert addButtonWithTitle:@"Continue"];
-  [alert addButtonWithTitle:@"Cancel"];
+  [alert addButtonWithTitle:SetupText("recomp.setup.continue")];
+  [alert addButtonWithTitle:SetupText("recomp.setup.cancel")];
   return [alert runModal] == NSAlertFirstButtonReturn;
 }
 
 enum class SourceType { kCanceled, kPackage, kFolder };
 SourceType ChooseSourceType() {
   NSAlert* alert = [[NSAlert alloc] init];
-  [alert setMessageText:@"Choose your Xbox 360 game source"];
-  [alert setInformativeText:@"Select your own supported Xbox 360 Rock Band Blitz package or extracted folder. Game assets are not included in this installer."];
-  [alert addButtonWithTitle:@"Package file"];
-  [alert addButtonWithTitle:@"Extracted folder"];
-  [alert addButtonWithTitle:@"Cancel"];
+  [alert setMessageText:SetupText("recomp.setup.source_picker_title")];
+  [alert setInformativeText:SetupText("recomp.setup.source_picker_detail")];
+  [alert addButtonWithTitle:SetupText("recomp.setup.package_file")];
+  [alert addButtonWithTitle:SetupText("recomp.setup.extracted_folder")];
+  [alert addButtonWithTitle:SetupText("recomp.setup.cancel")];
   switch ([alert runModal]) {
     case NSAlertFirstButtonReturn: return SourceType::kPackage;
     case NSAlertSecondButtonReturn: return SourceType::kFolder;
@@ -93,7 +112,7 @@ fs::path PickSource(SourceType type) {
   [picker setAllowsMultipleSelection:NO];
   [picker setCanChooseFiles:type == SourceType::kPackage];
   [picker setCanChooseDirectories:type == SourceType::kFolder];
-  [picker setPrompt:@"Select"];
+  [picker setPrompt:SetupText("recomp.setup.select")];
   if ([picker runModal] != NSModalResponseOK) return {};
   const char* path = [[[[picker URLs] firstObject] path] fileSystemRepresentation];
   return path ? fs::path(path) : fs::path{};
@@ -130,7 +149,7 @@ bool WorkWithProgress(NSString* title,
   [window setTitle:title];
   [window center];
 
-  NSTextField* detail = [NSTextField labelWithString:@"Preparing game data…"];
+  NSTextField* detail = [NSTextField labelWithString:SetupText("recomp.setup.preparing_data")];
   [detail setFrame:NSMakeRect(22, 94, 415, 24)];
   [[window contentView] addSubview:detail];
   NSProgressIndicator* progress = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(22, 61, 415, 18)];
@@ -139,7 +158,7 @@ bool WorkWithProgress(NSString* title,
   [progress setMaxValue:100];
   [[window contentView] addSubview:progress];
   NSButton* cancel = [[NSButton alloc] initWithFrame:NSMakeRect(340, 17, 95, 30)];
-  [cancel setTitle:@"Cancel"];
+  [cancel setTitle:SetupText("recomp.setup.cancel")];
   [cancel setBezelStyle:NSBezelStyleRounded];
   [[window contentView] addSubview:cancel];
 
@@ -147,7 +166,7 @@ bool WorkWithProgress(NSString* title,
   std::atomic<bool> done{false};
   std::atomic<int> percent{0};
   std::mutex detail_mutex;
-  std::string detail_text = "Preparing game data";
+  std::string detail_text = SetupCopy("recomp.setup.preparing_data");
   RBImportProgress* handler = [[RBImportProgress alloc] init];
   handler->cancelled = &cancelled;
   [cancel setTarget:handler];
@@ -158,6 +177,7 @@ bool WorkWithProgress(NSString* title,
 
   bool imported = false;
   portable::ImportCallbacks callbacks;
+  callbacks.translate = localization::Text;
   callbacks.progress = [&](int value, std::string_view text) {
     percent.store(value);
     std::lock_guard lock(detail_mutex);
@@ -192,7 +212,7 @@ bool ImportWithProgress(const rb_blitz::installer::GameSourcePlan& source,
                         const fs::path& destination,
                         const fingerprint::GameFingerprint& expected,
                         std::string* error) {
-  return WorkWithProgress(@"Importing Rock Band Blitz", [&](const auto& callbacks, auto* why) {
+  return WorkWithProgress(SetupText("recomp.setup.importing_game"), [&](const auto& callbacks, auto* why) {
     return portable::Import(source, destination, expected, kRoles, kOptional, callbacks, why);
   }, error);
 }
@@ -204,12 +224,12 @@ bool OfferUltimate(const fs::path& bin, const fs::path& game, bool force) {
   std::string choice_text, error;
   bool choice_exists = false;
   if (!rb_blitz::settings::ReadFileText(choice, &choice_text, &choice_exists)) {
-    Alert(NSAlertStyleCritical, "Cannot read the Ultimate setup choice.");
+    Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.read_ultimate_choice"));
     return false;
   }
   const auto record = [&](const std::string& value) {
     if (rb_blitz::settings::WriteFileAtomic(choice, value, &error)) return true;
-    Alert(NSAlertStyleCritical, "Cannot save the Ultimate setup choice: " + error);
+    Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.save_ultimate_choice", error));
     return false;
   };
   const auto select_installed = [&] {
@@ -219,7 +239,7 @@ bool OfferUltimate(const fs::path& bin, const fs::path& game, bool force) {
     const auto inputs = rb_blitz::profile::ProfilePathInputsFromEnvironment(bin);
     if (!rb_blitz::installer::macos::SelectUltimate(
             rb_blitz::settings::ResolveSettingsFile(inputs), &error)) {
-      Alert(NSAlertStyleCritical, "Cannot select Ultimate for the next launch: " + error);
+      Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.select_ultimate_next_launch", error));
       return false;
     }
     return record("installed\n");
@@ -232,18 +252,18 @@ bool OfferUltimate(const fs::path& bin, const fs::path& game, bool force) {
     bool legacy_exists = false;
     if (!rb_blitz::settings::ReadFileText(game.parent_path() / "ultimate-choice-v1",
                                         &legacy_choice, &legacy_exists)) {
-      Alert(NSAlertStyleCritical, "Cannot read the previous Ultimate setup choice.");
+      Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.read_previous_ultimate_choice"));
       return false;
     }
     if (legacy_choice == "skipped\n") return record("skipped\n");
   }
   const auto config = portable::EmbeddedUltimateConfig();
   NSAlert* offer = [[NSAlert alloc] init];
-  [offer setMessageText:@"Install Rock Band Blitz Ultimate?"];
-  [offer setInformativeText:@"Ultimate is an optional fan mod. Download it from its official release, or choose a ZIP or extracted folder you already have."];
-  [offer addButtonWithTitle:Text("Download " + config.pins.version)];
-  [offer addButtonWithTitle:@"Choose ZIP or folder"];
-  [offer addButtonWithTitle:@"Skip Ultimate"];
+  [offer setMessageText:SetupText("recomp.setup.install_ultimate_offer")];
+  [offer setInformativeText:SetupText("recomp.setup.install_ultimate_detail")];
+  [offer addButtonWithTitle:Text(SetupCopy("recomp.setup.download_version", config.pins.version))];
+  [offer addButtonWithTitle:SetupText("recomp.setup.pick_ultimate")];
+  [offer addButtonWithTitle:SetupText("recomp.setup.windows.ultimate_skip")];
   const auto answer = [offer runModal];
   if (answer == NSAlertThirdButtonReturn) {
     return record("skipped\n");
@@ -255,18 +275,18 @@ bool OfferUltimate(const fs::path& bin, const fs::path& game, bool force) {
     [picker setCanChooseFiles:YES];
     [picker setCanChooseDirectories:YES];
     [picker setAllowsMultipleSelection:NO];
-    [picker setMessage:@"Select an Ultimate ZIP archive or extracted Xbox folder."];
+    [picker setMessage:SetupText("recomp.setup.pick_ultimate_detail")];
     if ([picker runModal] != NSModalResponseOK) return false;
     const char* selected = [[[picker URL] path] fileSystemRepresentation];
     if (!selected) return false;
     source = selected;
   }
   std::string warning;
-  const bool installed = WorkWithProgress(@"Installing Rock Band Blitz Ultimate", [&](const auto& callbacks, auto* why) {
+  const bool installed = WorkWithProgress(SetupText("recomp.setup.installing_ultimate"), [&](const auto& callbacks, auto* why) {
     return portable::InstallUltimate(source, game, config, callbacks, &warning, why);
   }, &error);
   if (!installed) {
-    Alert(NSAlertStyleWarning, "Ultimate setup did not finish. Run setup again to retry, or choose Skip Ultimate.\n\n" + error);
+    Alert(NSAlertStyleWarning, SetupCopy("recomp.setup.ultimate_install_failed", error));
     return false;
   }
   if (!select_installed()) return false;
@@ -280,7 +300,7 @@ int LaunchGame(const fs::path& bin, const fs::path& game) {
   char* arguments[] = {const_cast<char*>(executable.c_str()),
                        const_cast<char*>(root_arg.c_str()), nullptr};
   execv(executable.c_str(), arguments);
-  Alert(NSAlertStyleCritical, "Cannot start the game: " + std::string(std::strerror(errno)));
+  Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.cannot_start_game", std::strerror(errno)));
   return 1;
 }
 
@@ -290,23 +310,26 @@ int main(int argc, char** argv) {
   @autoreleasepool {
     // Installer must drop its privileges before invoking any user-data or UI code.
     if (geteuid() == 0) return 1;
+    if (const char* tag = NSLocale.preferredLanguages.firstObject.UTF8String) {
+      localization::SetActiveLocale(localization::LocaleForHostTag(tag));
+    }
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp activateIgnoringOtherApps:YES];
     const fs::path bin = ExecutableDir();
     const fs::path game = GameDestination();
     if (bin.empty() || game.empty()) {
-      Alert(NSAlertStyleCritical, "Cannot find the application or your home data directory.");
+      Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.cannot_locate_data"));
       return 1;
     }
     fingerprint::GameFingerprint expected;
     std::string error;
     if (!fingerprint::LoadGameFingerprint(rb_blitz::platform::BundleResources(bin) / "game-fingerprints.toml", &expected, &error)) {
-      Alert(NSAlertStyleCritical, "The installed game fingerprint record is invalid: " + error);
+      Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.invalid_fingerprint", error));
       return 1;
     }
     if (!portable::RecoverImport(game, expected, kRoles, &error)) {
-      Alert(NSAlertStyleCritical, "Cannot recover the previous import: " + error);
+      Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.cannot_recover_import", error));
       return 1;
     }
     bool repair = false, ultimate = false, setup_only = false;
@@ -323,7 +346,7 @@ int main(int argc, char** argv) {
     error.clear();
     const bool valid = portable::VerifyTree(game, expected, kRoles, nullptr, &error);
     if (!valid || repair) {
-      if (valid && !Confirm("Choose a supported source to replace the current import. Cancel keeps the current game data."))
+      if (valid && !Confirm(SetupCopy("recomp.setup.replace_import")))
         return setup_only ? 1 : finish();
       const SourceType type = ChooseSourceType();
       if (type == SourceType::kCanceled) return canceled();
@@ -338,14 +361,12 @@ int main(int argc, char** argv) {
         Alert(NSAlertStyleCritical, error);
         return 1;
       }
-      const std::string preview = "Source: " + source.description +
-          "\nExpected game version: " + expected.xex_version +
-          "\nRequired space: at least " + SizeLabel(source.PresentBytes()) +
-          "\nDestination: " + game.string() + "\n\nImport now?";
+      const std::string preview = SetupCopy("recomp.setup.import_preview", source.location.string(),
+          expected.xex_version, SizeLabel(source.PresentBytes()), game.string());
       if (!Confirm(preview)) return canceled();
       error.clear();
       if (!ImportWithProgress(source, game, expected, &error)) {
-        Alert(NSAlertStyleCritical, "Game import failed: " + error);
+        Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.import_failed", error));
         return 1;
       }
     }

@@ -13,26 +13,25 @@ namespace rb_blitz::settings::dependencies {
 
 struct Feature {
   const char* token;
-  const char* label;
   bool enabled_value = true;
 };
 // A visibility preference whose stored value means hidden has an inverted enabled value.
 inline constexpr Feature kFeatures[] = {
-    {"general.dlc_menu_songs", "Music Source: Library"},
-    {"interface.music_player", "Music Player"},
-    {"general.play_current_song", "Play Current Song"},
-    {"interface.background_music_navigation", "Menu Music Navigation"},
-    {"general.refresh_music_library", "Refresh Songs"},
-    {"general.rhythmverse", "RhythmVerse Access"},
-    {"interface.hidden_main_menu.rbbz_rhythmverse", "RhythmVerse shortcut", false},
-    {"interface.hide_hud", "All HUD Elements", false},
-    {"interface.goldprogress", "Gold Star Progress"},
-    {"interface.progressbar", "Song Progress Bar"},
-    {"interface.show_timer", "Timer"},
-    {"interface.show_pb", "Personal Best"},
-    {"interface.show_steak", "Note Streak"},
-    {"interface.input_viewer", "Input Viewer"},
-    {"interface.show_run_comparison", "Run Comparison"},
+    {"general.dlc_menu_songs"},
+    {"interface.music_player"},
+    {"general.play_current_song"},
+    {"interface.background_music_navigation"},
+    {"general.refresh_music_library"},
+    {"general.rhythmverse"},
+    {"interface.hidden_main_menu.rbbz_rhythmverse", false},
+    {"interface.hide_hud", false},
+    {"interface.goldprogress"},
+    {"interface.progressbar"},
+    {"interface.show_timer"},
+    {"interface.show_pb"},
+    {"interface.show_steak"},
+    {"interface.input_viewer"},
+    {"interface.show_run_comparison"},
 };
 struct Link { size_t child, parent; };
 inline constexpr Link kLinks[] = {
@@ -88,33 +87,15 @@ inline Plan Prepare(std::string_view token, bool value,
   return plan;
 }
 
-struct Prompt { std::string key, text; };
+struct Prompt { std::string key, catalog_key; };
 inline std::vector<Prompt> Prompts() {
   std::vector<Prompt> out;
   for (size_t i = 0; i < std::size(kFeatures); ++i) {
-    std::string parents, children;
-    for (const auto& link : kLinks) {
-      if (link.child == i) {
-        if (!parents.empty()) parents += ", ";
-        parents += kFeatures[link.parent].label;
-      }
-      if (link.parent == i) {
-        if (!children.empty()) children += ", ";
-        children += kFeatures[link.child].label;
-      }
-    }
-    if (!parents.empty())
-      out.push_back({PromptKey(i, true), std::string(kFeatures[i].label) +
-          " is linked to " + parents + ". Turn it on as well?"});
-    if (!children.empty()) {
-      std::string text = std::string("Turning off ") + kFeatures[i].label +
-          " will also turn off " + children + ". Continue? Enable them separately later.";
-      if (i == 0)
-        text = "Use Default background music? This also disables Music Player, Play Current Song and Menu Music Navigation. Enable them separately later.";
-      if (i == 7)
-        text = "Hide all HUD elements? Individual settings stay off when you show the HUD again.";
-      out.push_back({PromptKey(i, false), std::move(text)});
-    }
+    const std::string key = std::string("recomp.settings.linked.") + kFeatures[i].token;
+    if (std::ranges::any_of(kLinks, [i](const Link& link) { return link.child == i; }))
+      out.push_back({PromptKey(i, true), key + ".enable"});
+    if (std::ranges::any_of(kLinks, [i](const Link& link) { return link.parent == i; }))
+      out.push_back({PromptKey(i, false), key + ".disable"});
   }
   return out;
 }

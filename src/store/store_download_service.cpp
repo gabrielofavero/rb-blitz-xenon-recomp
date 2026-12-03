@@ -5,6 +5,8 @@
 
 #include "store/store_download_service.h"
 
+#include "localization/catalog.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -369,7 +371,7 @@ void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
   const auto& path = request.original_folder.empty() ? request.path : request.original_folder;
   const auto status = VerifiedDeletionPath(path, config, request.original_snapshot.get());
   if (!status || !config.verify_package || !config.verify_package(request)) {
-    SetFailed(token, DownloadError::kStorage, "The selected DLC package changed or could not be verified");
+    SetFailed(token, DownloadError::kStorage, std::string(localization::Text("recomp.library.manage.package_unverified")));
     return;
   }
   if (config.prepare_delete) {
@@ -401,9 +403,9 @@ void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
   }
   if (config.finish_delete) config.finish_delete(request.path, changed);
   if (ec || removed == 0) {
-    const char* reason = !ec ? "The package was already missing."
-        : changed ? "Some package files may have been removed."
-                  : "The package could not be removed. Check that it is writable and try again.";
+    const auto reason = !ec ? std::string(localization::Text("recomp.library.manage.package_missing"))
+        : changed ? std::string(localization::Text("recomp.library.manage.package_partial"))
+                  : std::string(localization::Text("recomp.library.manage.package_read_only"));
     SetFailed(token, DownloadError::kStorage, reason);
     if (ec) LogLine("store_download: package removal error: " + ec.message(), true);
     return;
@@ -766,7 +768,7 @@ bool HandleDownloadWrite(const std::string_view path) {
     case JobCommandKind::kDelete: {
       if (FindRegisteredOffer(command->token)) {
         SetFailed(command->token, DownloadError::kStorage,
-                  "Use landscape Manage to choose an exact DLC package");
+                  std::string(localization::Text("recomp.library.manage.landscape")));
       } else {
         LogLine("store_download: refusing an offer-only deletion", true);
       }

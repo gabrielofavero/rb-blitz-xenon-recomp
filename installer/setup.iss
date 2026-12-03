@@ -149,6 +149,8 @@ WizardStyle=modern
 DisableWelcomePage=no
 #endif
 ShowLanguageDialog=no
+LanguageDetectionMethod=uilanguage
+UsePreviousLanguage=no
 SetupLogging=yes
 SetupIconFile={#ProjectDirPath}assets\icon\blitz.ico
 ; Add/Remove Programs names the program, not the build: this is the one place the
@@ -178,13 +180,13 @@ WizardSmallImageFile={#ProjectDirPath}assets\icon\blitz.png
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
-[Messages]
-WelcomeLabel1=Welcome to the {#AppName} setup
-WelcomeLabel2=This is a PC decompilation project of the Xbox 360 version of Rock Band Blitz.%n%nIt installs a PC-enhanced build of the game and takes the data from your own Xbox 360 copy. You will need to provide either the XBLA package or a folder containing the extracted files. Keep in mind this is a fan-made project, not official in any way.
-WizardSelectTasks=Shortcuts
-SelectTasksDesc=Choose which shortcuts to create.
-SelectTasksLabel2=Select the shortcuts you would like Setup to create, then click Next.
+#include GeneratedDirPath + "localized_messages.iss"
 
 [Tasks]
 ; Every shortcut is a task, so this page is the one place that decides what is
@@ -204,7 +206,7 @@ SelectTasksLabel2=Select the shortcuts you would like Setup to create, then clic
 ; already has whatever the user asked for, and re-creating a shortcut the user has
 ; since deleted is not an update's job.
 #ifndef UpdaterMode
-Name: "startmenu"; Description: "Create a &Start menu shortcut"; Flags: unchecked
+Name: "startmenu"; Description: "{cm:start_menu_shortcut}"; Flags: unchecked
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 #endif
 
@@ -692,8 +694,8 @@ begin  left := WizardForm.FinishedLabel.Left;
   step := ScaleY(21);
   top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(8);
 
-  EndGameRadio.Caption := 'Launch {#AppShortName}';
-  EndNothingRadio.Caption := 'Do nothing';
+  EndGameRadio.Caption := CustomMessage('launch');
+  EndNothingRadio.Caption := CustomMessage('do_nothing');
 
   EndGameRadio.Left := left;
   EndGameRadio.Top := top;
@@ -888,9 +890,7 @@ begin
 
   if UpdateManifestUrl = '' then
   begin
-    SuppressibleMsgBox('This updater was built without an update channel, so it cannot find ' +
-                       'out what to install.' + kCrLf + kCrLf +
-                       'Download the newest setup from the release page instead.',
+    SuppressibleMsgBox(CustomMessage('updater_missing_channel'),
                        mbError, MB_OK, IDOK);
     Exit;
   end;
@@ -900,8 +900,7 @@ begin
                        ' --dest ' + QuoteArg(gUpdateManifestFile)) then
   begin
     reason := HelperError(gProbeSummaryFile);
-    SuppressibleMsgBox('The newest release could not be checked:' + kCrLf + kCrLf + reason + kCrLf + kCrLf +
-                       'Check the internet connection and try the update again.',
+    SuppressibleMsgBox(FmtMessage(CustomMessage('updater_check_failed'), [reason]),
                        mbError, MB_OK, IDOK);
     Exit;
   end;
@@ -909,9 +908,7 @@ begin
   gUpdateVersion := Trim(SummaryText(gProbeSummaryFile, 'version', ''));
   if gUpdateVersion = '' then
   begin
-    SuppressibleMsgBox('The release manifest does not say which version it is, so nothing was ' +
-                       'installed.' + kCrLf + kCrLf +
-                       'Download the newest setup from the release page instead.',
+    SuppressibleMsgBox(CustomMessage('updater_missing_version'),
                        mbError, MB_OK, IDOK);
     Exit;
   end;
@@ -976,7 +973,7 @@ begin
   if second = '' then
     second := gStageSubtitle;
   if gStageCancelled then
-    second := 'Cancelling... waiting for the current operation to stop safely.';
+    second := CustomMessage('cancelling_progress');
   StagePage.SetText(headline, second);
   PumpStagePaint;
 end;
@@ -1023,14 +1020,13 @@ procedure StageCancelClick(Sender: TObject);
 begin
   if gStageCancelled then
     Exit;
-  if SuppressibleMsgBox('Cancel installation?' + kCrLf + kCrLf +
-                        'Files already installed will remain. You can run Setup again to finish.',
+  if SuppressibleMsgBox(CustomMessage('cancel_prompt'),
                         mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then
     Exit;
   // Let the helper unwind its staging transaction; never kill it during a swap.
   if not SaveStringToFile(gProgressFile + '.cancel', 'cancel', False) then
   begin
-    SuppressibleMsgBox('Could not request cancellation. Please try again.',
+    SuppressibleMsgBox(CustomMessage('cancel_failed'),
                        mbError, MB_OK, IDOK);
     Exit;
   end;
@@ -1346,9 +1342,9 @@ begin
   MethodPathEdit.Visible := method <> MethodInstalled;
   MethodBrowseButton.Visible := method <> MethodInstalled;
   if method = MethodFolder then
-    MethodPromptLabel.Caption := 'Extracted game folder:'
+    MethodPromptLabel.Caption := CustomMessage('game_folder_prompt')
   else
-    MethodPromptLabel.Caption := 'Xbox 360 package:';
+    MethodPromptLabel.Caption := CustomMessage('game_package_prompt');
 end;
 
 procedure UpdateUltimatePicker;
@@ -1360,9 +1356,9 @@ begin
   UltimatePathEdit.Visible := (choice = UltimateZip) or (choice = UltimateFolder);
   UltimateBrowseButton.Visible := (choice = UltimateZip) or (choice = UltimateFolder);
   if choice = UltimateFolder then
-    UltimatePromptLabel.Caption := 'Ultimate folder:'
+    UltimatePromptLabel.Caption := CustomMessage('ultimate_folder_prompt')
   else
-    UltimatePromptLabel.Caption := 'Ultimate zip file:';
+    UltimatePromptLabel.Caption := CustomMessage('ultimate_zip_prompt');
 
   // "Do not install the mod" leaves the band the picker would have used, and what
   // goes in it is what to do instead: the mod installs by dropping its files into
@@ -1371,10 +1367,9 @@ begin
   // 2026-10-14).
   UltimateNoteLabel.Visible := (choice = UltimateNothing) or (choice = UltimateInstalled);
   if choice = UltimateInstalled then
-    UltimateNoteLabel.Caption := 'The installed mod will be kept without downloading or copying it again.'
+    UltimateNoteLabel.Caption := CustomMessage('ultimate_kept')
   else if choice = UltimateNothing then
-    UltimateNoteLabel.Caption := 'You can add the mod later: run this installer again, or copy ' +
-      'the release''s Xbox folder into game\ultimate in the install folder.';
+    UltimateNoteLabel.Caption := CustomMessage('ultimate_later');
 end;
 
 procedure MethodChoiceChanged(Sender: TObject);
@@ -1446,10 +1441,10 @@ begin
   path := Trim(MethodPathEdit.Text);
   if MethodPage.SelectedValueIndex = MethodFolder then
   begin
-    if BrowseForFolder('Choose the folder that holds the extracted game files.', path, False) then
+    if BrowseForFolder(CustomMessage('choose_extracted_folder'), path, False) then
       MethodPathEdit.Text := path;
   end
-  else if GetOpenFileName('Choose the Xbox 360 package.', path, '', 'All files|*.*', '') then
+  else if GetOpenFileName(CustomMessage('choose_xbox_package'), path, '', CustomMessage('all_files') + '|*.*', '') then
     MethodPathEdit.Text := path;
 end;
 
@@ -1460,11 +1455,11 @@ begin
   path := Trim(UltimatePathEdit.Text);
   if UltimatePage.SelectedValueIndex = UltimateFolder then
   begin
-    if BrowseForFolder('Choose the folder that holds the Ultimate release.', path, False) then
+    if BrowseForFolder(CustomMessage('choose_ultimate_release'), path, False) then
       UltimatePathEdit.Text := path;
   end
-  else if GetOpenFileName('Choose the Rock Band Blitz Ultimate zip file.', path, '',
-                          'Zip archives|*.zip|All files|*.*', '.zip') then
+  else if GetOpenFileName(CustomMessage('choose_ultimate_file'), path, '',
+                          CustomMessage('zip_archives') + '|*.zip|' + CustomMessage('all_files') + '|*.*', '.zip') then
     UltimatePathEdit.Text := path;
 end;
 
@@ -1676,7 +1671,7 @@ begin
   if gLocationsUi and (not WizardSilent) and (not gUpdater) and
      ((ChosenDlcDir = '') or (ChosenSaveDir = '')) then
   begin
-    Result := 'both boxes have to name a folder, and one of them is empty';
+    Result := CustomMessage('folder_missing');
     Exit;
   end;
 
@@ -1910,7 +1905,7 @@ begin
   begin
     if not UltimatePresent then
     begin
-      Result := 'The install folder holds no complete Ultimate mod to reuse. Choose another mod source.';
+      Result := CustomMessage('no_installed_ultimate');
       Exit;
     end;
     gUltimateMode := 'installed';
@@ -1923,7 +1918,7 @@ begin
   begin
     if '{#UltimateUrl}' = '' then
     begin
-      Result := 'This build of the installer has no Rock Band Blitz Ultimate download pinned.';
+      Result := CustomMessage('ultimate_no_download');
       Exit;
     end;
     gUltimateMode := 'pin';
@@ -1932,12 +1927,12 @@ begin
   begin
     if gUltimateArchive = '' then
     begin
-      Result := 'No zip file was given for Rock Band Blitz Ultimate.';
+      Result := CustomMessage('ultimate_choose_zip');
       Exit;
     end;
     if not FileExists(gUltimateArchive) then
     begin
-      Result := gUltimateArchive + ' does not exist.';
+      Result := FmtMessage(CustomMessage('selected_path_missing'), [gUltimateArchive]);
       Exit;
     end;
     gUltimateMode := 'zip';
@@ -1946,12 +1941,12 @@ begin
   begin
     if gUltimateFolder = '' then
     begin
-      Result := 'No folder was given for Rock Band Blitz Ultimate.';
+      Result := CustomMessage('ultimate_choose_folder');
       Exit;
     end;
     if not DirExists(gUltimateFolder) then
     begin
-      Result := gUltimateFolder + ' does not exist.';
+      Result := FmtMessage(CustomMessage('selected_path_missing'), [gUltimateFolder]);
       Exit;
     end;
     gUltimateMode := 'folder';
@@ -2087,20 +2082,13 @@ begin
 
   comparison := CompareVersions(version, '{#AppVersion}');
   if version = '' then
-    question := 'Rock Band Blitz is already installed in:' + kCrLf + kCrLf + dir + kCrLf + kCrLf +
-                'Continue and install it again?'
+    question := FmtMessage(CustomMessage('reinstall_unknown'), [dir])
   else if comparison = 0 then
-    question := 'Rock Band Blitz ' + version + ' is already installed in:' + kCrLf + kCrLf + dir +
-                kCrLf + kCrLf +
-                'Install it again, replacing the game files? Your game data and settings are kept.'
+    question := FmtMessage(CustomMessage('reinstall'), [version, dir])
   else if comparison < 0 then
-    question := 'Rock Band Blitz ' + version + ' is installed in:' + kCrLf + kCrLf + dir + kCrLf + kCrLf +
-                'This will update it to {#AppVersion}. Saves made with the older version may not ' +
-                'load afterwards.' + kCrLf + kCrLf + 'Continue?'
+    question := FmtMessage(CustomMessage('update'), [version, dir, '{#AppVersion}'])
   else
-    question := 'Rock Band Blitz ' + version + ' is installed in:' + kCrLf + kCrLf + dir + kCrLf + kCrLf +
-                'This installer is older ({#AppVersion}) and will downgrade it. Saves made with ' +
-                'the newer version may not load afterwards.' + kCrLf + kCrLf + 'Continue?';
+    question := FmtMessage(CustomMessage('downgrade'), [version, dir, '{#AppVersion}']);
 
   Result := MsgBox(question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
@@ -2173,9 +2161,7 @@ begin
   // default folder as if it were a fresh install.
   if not PreviousInstall(targetDir, installedVersion) then
   begin
-    SuppressibleMsgBox('This updater updates an installation that is already on this machine, ' +
-                       'and there is none.' + kCrLf + kCrLf +
-                       'Run the setup executable once to install Rock Band Blitz first.',
+    SuppressibleMsgBox(CustomMessage('updater_requires_install'),
                        mbError, MB_OK, IDOK);
     Result := False;
     Exit;
@@ -2200,13 +2186,13 @@ begin
   gAppDir := '';
 
   MethodPage := CreateInputOptionPage(wpSelectDir,
-    'Xbox 360 Game Files',
-    'Rock Band Blitz needs the files from your own Xbox 360 copy. Choose the way you want to provide them, then give the location on this page.',
+    CustomMessage('game_files'),
+    CustomMessage('choose_source'),
     '',
     True, False);
-  MethodPage.Add('Use the Xbox 360 package (GOD/STFS file)');
-  MethodPage.Add('Use an extracted game folder');
-  MethodPage.Add('Use the game data already in the install folder');
+  MethodPage.Add(CustomMessage('use_package'));
+  MethodPage.Add(CustomMessage('use_extracted'));
+  MethodPage.Add(CustomMessage('use_installed'));
   MethodPage.SelectedValueIndex := MethodPackage;
   gMethodLastChoice := MethodPackage;
   gMethodPackagePath := '';
@@ -2214,14 +2200,14 @@ begin
 
   UltimatePage := CreateInputOptionPage(MethodPage.ID,
     'Rock Band Blitz Ultimate',
-    'It''s strongly recommended to use this community mod by ultimate-mods-rb. It restores features from online mode and adds many customization options.',
-    'Choose if you want to install it, and how.',
+    CustomMessage('ultimate_intro'),
+    CustomMessage('ultimate_method'),
     True, False);
-  UltimatePage.Add('Download Rock Band Blitz Ultimate {#UltimateVersion} from GitHub');
-  UltimatePage.Add('Install from a zip file');
-  UltimatePage.Add('Install from a folder');
-  UltimatePage.Add('Use the Ultimate mod already in the install folder');
-  UltimatePage.Add('Do not install the mod');
+  UltimatePage.Add(FmtMessage(CustomMessage('ultimate_download'), ['{#UltimateVersion}']));
+  UltimatePage.Add(CustomMessage('ultimate_zip'));
+  UltimatePage.Add(CustomMessage('ultimate_folder'));
+  UltimatePage.Add(CustomMessage('ultimate_installed'));
+  UltimatePage.Add(CustomMessage('ultimate_skip'));
   // The download is the answer this page is here to offer, so it is the one the
   // page opens on - unless this build pinned no release to download, in which case
   // the item is disabled and the choice falls back to not installing the mod.
@@ -2240,7 +2226,7 @@ begin
   MethodPathEdit := TNewEdit.Create(WizardForm);
   MethodPathEdit.OnChange := @MethodChoiceChanged;
   MethodBrowseButton := TNewButton.Create(WizardForm);
-  MethodBrowseButton.Caption := 'Browse...';
+  MethodBrowseButton.Caption := CustomMessage('browse');
   MethodBrowseButton.OnClick := @MethodBrowseClick;
   PlacePicker(MethodPage, MethodPromptLabel, MethodPathEdit, MethodBrowseButton, nil);
 
@@ -2248,7 +2234,7 @@ begin
   UltimatePathEdit := TNewEdit.Create(WizardForm);
   UltimatePathEdit.OnChange := @UltimateChoiceChanged;
   UltimateBrowseButton := TNewButton.Create(WizardForm);
-  UltimateBrowseButton.Caption := 'Browse...';
+  UltimateBrowseButton.Caption := CustomMessage('browse');
   UltimateBrowseButton.OnClick := @UltimateBrowseClick;
   UltimateNoteLabel := TNewStaticText.Create(WizardForm);
   // Hidden until UpdateUltimatePicker says the answer is "do not install it": a
@@ -2268,36 +2254,35 @@ begin
   // stored in paths.toml inside it - and Inno Setup's page keeps its own row first.
   DlcPromptLabel := TNewStaticText.Create(WizardForm);
   DlcPromptLabel.Parent := WizardForm.DirEdit.Parent;
-  DlcPromptLabel.Caption := 'DLC folder:';
+  DlcPromptLabel.Caption := CustomMessage('dlc_folder');
   DlcPathEdit := TNewEdit.Create(WizardForm);
   DlcPathEdit.Parent := WizardForm.DirEdit.Parent;
   DlcPathEdit.OnChange := @LocationFieldChanged;
   DlcBrowseButton := TNewButton.Create(WizardForm);
   DlcBrowseButton.Parent := WizardForm.DirEdit.Parent;
-  DlcBrowseButton.Caption := 'Browse...';
+  DlcBrowseButton.Caption := CustomMessage('browse');
   DlcBrowseButton.OnClick := @DlcBrowseClick;
 
   SavePromptLabel := TNewStaticText.Create(WizardForm);
   SavePromptLabel.Parent := WizardForm.DirEdit.Parent;
-  SavePromptLabel.Caption := 'Saved games:';
+  SavePromptLabel.Caption := CustomMessage('save_folder');
   SavePathEdit := TNewEdit.Create(WizardForm);
   SavePathEdit.Parent := WizardForm.DirEdit.Parent;
   SavePathEdit.OnChange := @LocationFieldChanged;
   SaveBrowseButton := TNewButton.Create(WizardForm);
   SaveBrowseButton.Parent := WizardForm.DirEdit.Parent;
-  SaveBrowseButton.Caption := 'Browse...';
+  SaveBrowseButton.Caption := CustomMessage('browse');
   SaveBrowseButton.OnClick := @SaveBrowseClick;
 
   LocationHintLabel := TNewStaticText.Create(WizardForm);
   LocationHintLabel.Parent := WizardForm.DirEdit.Parent;
   LocationHintLabel.AutoSize := False;
   LocationHintLabel.WordWrap := True;
-  LocationHintLabel.Caption := 'If you play other music games, you can share the same DLC folder. ' +
-    'Only Xbox 360 CON / LIVE packages are supported at the moment.';
+  LocationHintLabel.Caption := CustomMessage('location_hint');
   gLocationsUi := True;
 
-  StagePage := CreateOutputProgressPage('Installing',
-    'The installer is building your game folder. This takes a few minutes for the game data.');
+  StagePage := CreateOutputProgressPage(CustomMessage('installing'),
+    CustomMessage('installing_detail'));
   // Inno hides the wizard's navigation buttons on a custom progress page.
   // Keep the replacement in the same bottom-right footer slot as Cancel.
   StageCancelButton := TNewButton.Create(WizardForm);
@@ -2393,9 +2378,7 @@ begin
     problem := CheckLocations(False);
     if problem <> '' then
     begin
-      SuppressibleMsgBox('The DLC folder or the save folder cannot be used:' + kCrLf + kCrLf +
-                         problem + kCrLf + kCrLf +
-                         'Pick a folder for each one; neither box can be left empty.',
+      SuppressibleMsgBox(FmtMessage(CustomMessage('location_invalid'), [problem]),
                          mbError, MB_OK, IDOK);
       Result := False;
     end;
@@ -2413,10 +2396,10 @@ begin
     if Trim(MethodPathEdit.Text) = '' then
     begin
       if MethodPage.SelectedValueIndex = MethodFolder then
-        SuppressibleMsgBox('Choose the folder that holds the extracted game files.',
+        SuppressibleMsgBox(CustomMessage('choose_extracted_folder'),
                            mbError, MB_OK, IDOK)
       else
-        SuppressibleMsgBox('Choose the Xbox 360 package file.', mbError, MB_OK, IDOK);
+        SuppressibleMsgBox(CustomMessage('choose_xbox_package'), mbError, MB_OK, IDOK);
       Result := False;
       Exit;
     end;
@@ -2425,8 +2408,7 @@ begin
       ProbeGameFolder(Trim(MethodPathEdit.Text));
       if gFailureText <> '' then
       begin
-        SuppressibleMsgBox('That folder cannot be used:' + kCrLf + kCrLf + gFailureText + kCrLf + kCrLf +
-                           'Pick the folder that holds default.xex and the gen folder, or a folder above it.',
+        SuppressibleMsgBox(FmtMessage(CustomMessage('source_folder_invalid'), [gFailureText]),
                            mbError, MB_OK, IDOK);
         MethodPromptLabel.Caption := '';
         Result := False;
@@ -2438,15 +2420,14 @@ begin
       ProbeGamePackage(Trim(MethodPathEdit.Text));
       if gFailureText <> '' then
       begin
-        SuppressibleMsgBox('That file cannot be used:' + kCrLf + kCrLf + gFailureText + kCrLf + kCrLf +
-                           'Check that it is the package holding Rock Band Blitz.',
+        SuppressibleMsgBox(FmtMessage(CustomMessage('source_file_invalid'), [gFailureText]),
                            mbError, MB_OK, IDOK);
         MethodPromptLabel.Caption := '';
         Result := False;
         Exit;
       end;
     end;
-    MethodPromptLabel.Caption := 'Ready: ' + gGameSourceDescription;
+    MethodPromptLabel.Caption := FmtMessage(CustomMessage('source_ready'), [gGameSourceDescription]);
     MethodPromptLabel.Update;
     Exit;
   end;
@@ -2459,9 +2440,7 @@ begin
     begin
       if not ProbeUltimateArchive(Trim(UltimatePathEdit.Text)) then
       begin
-        answer := SuppressibleMsgBox('That zip does not look like the Rock Band Blitz Ultimate release:' +
-                                     kCrLf + kCrLf + gFailureText + kCrLf + kCrLf +
-                                     'Install it anyway? The installer will refuse it if its files are wrong.',
+        answer := SuppressibleMsgBox(FmtMessage(CustomMessage('ultimate_archive_warning'), [gFailureText]),
                                      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO);
         if answer <> IDYES then
         begin
@@ -2469,19 +2448,18 @@ begin
           Result := False;
           Exit;
         end;
-        UltimatePromptLabel.Caption := 'Not verified: the archive does not look like the Ultimate release.';
+        UltimatePromptLabel.Caption := CustomMessage('ultimate_unverified_archive');
       end
       else
-        UltimatePromptLabel.Caption := 'Looks right: ' + Trim(SummaryText(gProbeSummaryFile, 'description', 'the archive'));
+        UltimatePromptLabel.Caption := FmtMessage(CustomMessage('ultimate_verified'), [
+            Trim(SummaryText(gProbeSummaryFile, 'description', CustomMessage('ultimate_archive')))]);
       UltimatePromptLabel.Update;
     end
     else if UltimatePage.SelectedValueIndex = UltimateFolder then
     begin
       if not LooksLikeUltimateTree(Trim(UltimatePathEdit.Text)) then
       begin
-        answer := SuppressibleMsgBox('That folder does not look like the Rock Band Blitz Ultimate release:' +
-                                     kCrLf + kCrLf + 'it holds no ' + UltimateHeaderRel + '.' + kCrLf + kCrLf +
-                                     'Install it anyway? The installer will refuse it if its files are wrong.',
+        answer := SuppressibleMsgBox(FmtMessage(CustomMessage('ultimate_folder_warning'), [UltimateHeaderRel]),
                                      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO);
         if answer <> IDYES then
         begin
@@ -2489,10 +2467,10 @@ begin
           Result := False;
           Exit;
         end;
-        UltimatePromptLabel.Caption := 'Not verified: no ' + UltimateHeaderRel + ' found.';
+        UltimatePromptLabel.Caption := FmtMessage(CustomMessage('ultimate_unverified_folder'), [UltimateHeaderRel]);
       end
       else
-        UltimatePromptLabel.Caption := 'Looks right: ' + UltimateHeaderRel + ' is there.';
+        UltimatePromptLabel.Caption := FmtMessage(CustomMessage('ultimate_verified'), [UltimateHeaderRel]);
       UltimatePromptLabel.Update;
     end;
     Exit;
@@ -2529,8 +2507,7 @@ begin
   begin
     if not GameDataPresent then
     begin
-      Result := gAppDir + ' holds no game data yet, so there is nothing to keep. Choose the package or a ' +
-                'game folder instead.';
+      Result := FmtMessage(CustomMessage('no_installed_source'), [gAppDir]);
       Exit;
     end;
     gGameSourceDescription := 'the game data already installed in ' + GameDataDirectory;
@@ -2546,7 +2523,7 @@ begin
     ProbeGameFolder(ChosenGameFolder);
     if gFailureText <> '' then
     begin
-      Result := 'That game folder cannot be used: ' + gFailureText;
+      Result := FmtMessage(CustomMessage('source_folder_invalid'), [gFailureText]);
       Exit;
     end;
   end
@@ -2560,7 +2537,7 @@ begin
     ProbeGamePackage(ChosenGamePackage);
     if gFailureText <> '' then
     begin
-      Result := 'That package cannot be used: ' + gFailureText;
+      Result := FmtMessage(CustomMessage('source_file_invalid'), [gFailureText]);
       Exit;
     end;
   end;
@@ -2572,7 +2549,7 @@ begin
     problem := CheckLocations(False);
     if problem <> '' then
     begin
-      Result := 'The DLC folder or the save folder cannot be used: ' + problem;
+      Result := FmtMessage(CustomMessage('location_invalid'), [problem]);
       Exit;
     end;
   end;
@@ -2595,8 +2572,7 @@ begin
   if not RunQuietProbe('check-space --dest ' + QuoteArg(gAppDir) + ' --required-bytes ' +
                        Int64ToStr(needed)) then
   begin
-    Result := 'Not enough room for this install: ' + HelperError(gProbeSummaryFile) +
-              '. Go back and choose another destination folder, or free up some space.';
+    Result := FmtMessage(CustomMessage('install_space'), [HelperError(gProbeSummaryFile)]);
     Exit;
   end;
 
@@ -2646,16 +2622,13 @@ begin
             ' --sha256 ' + QuoteArg(gUpdatePayloadSha256) +
             ' --size ' + Int64ToStr(gUpdatePayloadSize) +
             ' --version ' + QuoteArg(gUpdatePayloadVersion);
-    if not RunStage('Installing the new build',
-                    'Downloading the recompiled build this release ships and checking it...',
+    if not RunStage(CustomMessage('updater_install'),
+                    CustomMessage('updater_download_progress'),
                     args, PayloadStart, PayloadEnd) then
     begin
       gFailed := True;
       EndStages;
-      SuppressibleMsgBox('The new build could not be installed:' + kCrLf + kCrLf + gFailureText +
-                         kCrLf + kCrLf +
-                         'Nothing was changed. Check your internet connection and run the ' +
-                         'updater again.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox(FmtMessage(CustomMessage('updater_install_failed'), [gFailureText]), mbError, MB_OK, IDOK);
       Exit;
     end;
     NoteSource(gStageSummaryFile, 'source', 'version', gPayloadSource, gPayloadVersion);
@@ -2663,30 +2636,26 @@ begin
   else if gPayloadDownload then
   begin
     args := 'install-payload --dest ' + QuoteArg(gAppDir) + ' --from-pinned';
-    if not RunStage('Downloading the recompiled build',
-                    'Fetching the build pinned by this installer and checking it...', args,
+    if not RunStage(CustomMessage('payload_download'),
+                    CustomMessage('payload_download_progress'), args,
                     PayloadStart, PayloadEnd) then
     begin
       gFailed := True;
       EndStages;
-      SuppressibleMsgBox('The recompiled build could not be installed:' + kCrLf + kCrLf + gFailureText +
-                         kCrLf + kCrLf + 'Nothing else was installed. Check your internet connection and ' +
-                         'run the installer again.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox(FmtMessage(CustomMessage('payload_download_failed'), [gFailureText]), mbError, MB_OK, IDOK);
       Exit;
     end;
     NoteSource(gStageSummaryFile, 'source', 'version', gPayloadSource, gPayloadVersion);
   end
   else
   begin
-    if not RunStage('Checking the recompiled build',
-                    'Verifying the files the installer placed, one hash at a time...',
+    if not RunStage(CustomMessage('checking_build'),
+                    CustomMessage('checking_build_detail'),
                     'verify-payload --dest ' + QuoteArg(gAppDir), PayloadStart, PayloadEnd) then
     begin
       gFailed := True;
       EndStages;
-      SuppressibleMsgBox('The recompiled build does not match what this installer should have placed:' +
-                         kCrLf + kCrLf + gFailureText + kCrLf + kCrLf +
-                         'Nothing else was installed. Run the installer again.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox(FmtMessage(CustomMessage('checking_build_failed'), [gFailureText]), mbError, MB_OK, IDOK);
       Exit;
     end;
     NoteSource(gStageSummaryFile, 'source', 'version', gPayloadSource, gPayloadVersion);
@@ -2703,15 +2672,13 @@ begin
       args := 'import-game --dest ' + QuoteArg(gAppDir) + ' --folder ' + QuoteArg(ChosenGameFolder)
     else
       args := 'import-game --dest ' + QuoteArg(gAppDir) + ' --package ' + QuoteArg(ChosenGamePackage);
-    if not RunStage('Importing the game data',
-                    'Copying your game files into the install folder and checking them...', args,
+    if not RunStage(CustomMessage('import_game'),
+                    CustomMessage('import_game_detail'), args,
                     GameStart, GameEnd) then
     begin
       gFailed := True;
       EndStages;
-      SuppressibleMsgBox('The game data could not be imported:' + kCrLf + kCrLf + gFailureText +
-                         kCrLf + kCrLf + 'The recompiled build is in place, but the game cannot run ' +
-                         'without the data. Run the installer again with a working source.',
+      SuppressibleMsgBox(FmtMessage(CustomMessage('import_game_failed'), [gFailureText]),
                          mbError, MB_OK, IDOK);
       Exit;
     end;
@@ -2722,8 +2689,8 @@ begin
   if gUltimateActive then
   begin
     args := 'install-ultimate --dest ' + QuoteArg(gAppDir) + UltimateSourceArgs;
-    if RunStage('Installing Rock Band Blitz Ultimate',
-                'Adding the mod''s songs and modes to the game folder...', args, UltimateStart,
+    if RunStage(CustomMessage('install_ultimate'),
+                CustomMessage('install_ultimate_detail'), args, UltimateStart,
                 UltimateEnd) then
     begin
       NoteSource(gStageSummaryFile, 'source', 'version', gUltimateSourceDescription, gUltimateVersion);
@@ -2732,9 +2699,7 @@ begin
     end
     else
     begin
-      SuppressibleMsgBox('Rock Band Blitz Ultimate could not be installed:' + kCrLf + kCrLf +
-                         gFailureText + kCrLf + kCrLf +
-                         'The game itself was installed and can be played without the mod.',
+      SuppressibleMsgBox(FmtMessage(CustomMessage('install_ultimate_failed'), [gFailureText]),
                          mbError, MB_OK, IDOK);
       gUltimateActive := False;
     end;
@@ -2774,12 +2739,11 @@ begin
     args := args + ' --dlc-dir ' + QuoteArg(ChosenDlcDir) +
             ' --save-dir ' + QuoteArg(ChosenSaveDir);
 
-  if not RunStage('Finishing up', 'Writing the install manifest and the report...', args,
+  if not RunStage(CustomMessage('finalizing'), CustomMessage('finalizing_detail'), args,
                   FinalizeStart, FinalizeEnd) then
   begin
     problem := gFailureText;
-    SuppressibleMsgBox('The install manifest could not be written:' + kCrLf + kCrLf + problem +
-                       kCrLf + kCrLf + 'The game itself is installed; see ' + gLogFile + '.',
+    SuppressibleMsgBox(FmtMessage(CustomMessage('finalizing_failed'), [problem, gLogFile]),
                        mbError, MB_OK, IDOK);
   end;
 
@@ -2793,12 +2757,11 @@ begin
     args := 'write-paths --dest ' + QuoteArg(gAppDir) +
             ' --dlc-dir ' + QuoteArg(ChosenDlcDir) +
             ' --save-dir ' + QuoteArg(ChosenSaveDir);
-    if not RunStage('Saving your folders',
-                    'Writing paths.toml, the file the game reads both locations from...', args,
+    if not RunStage(CustomMessage('saving_folders'),
+                    CustomMessage('saving_folders_detail'), args,
                     PathsStart, PathsEnd) then
-      SuppressibleMsgBox('Your folder choices could not be saved:' + kCrLf + kCrLf + gFailureText +
-                         kCrLf + kCrLf + 'The game is installed, but it will use its own folders ' +
-                         'until this is fixed. See ' + gLogFile + '.', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox(FmtMessage(CustomMessage('saving_folders_failed'), [gFailureText, gLogFile]),
+                         mbError, MB_OK, IDOK);
   end;
 
   EndStages;
@@ -2835,7 +2798,7 @@ begin
   if UninstallSilent then
     keepData := True
   else
-    keepData := SuppressibleMsgBox('Delete the imported Rock Band Blitz game data as well?',
+    keepData := SuppressibleMsgBox(CustomMessage('delete_import'),
                                    mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDNO;
   if keepData then
     args := args + ' --keep-game-data';
@@ -2857,7 +2820,7 @@ end;
 function UpdateReadyMemo(const Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
                          MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 var
-  lines: String;
+  lines, payload, dlc, saves: String;
   method: Integer;
   ignored: String;
 begin
@@ -2873,49 +2836,48 @@ begin
   ignored := ResolveUltimateChoice;
   method := ChosenGameMethod;
   if method = MethodInstalled then
-    lines := lines + Space + 'Game data: keep what is already installed' + NewLine
+    lines := lines + Space + CustomMessage('ready_game_keep') + NewLine
   else if method = MethodFolder then
-    lines := lines + Space + 'Game data: ' + ChosenGameFolder + NewLine
+    lines := lines + Space + FmtMessage(CustomMessage('ready_game_source'), [ChosenGameFolder]) + NewLine
   else
-    lines := lines + Space + 'Game data: ' + ChosenGamePackage + NewLine;
+    lines := lines + Space + FmtMessage(CustomMessage('ready_game_source'), [ChosenGamePackage]) + NewLine;
 
   if gUltimateMode = 'installed' then
-    lines := lines + Space + 'Rock Band Blitz Ultimate: keep what is already installed' + NewLine
+    lines := lines + Space + CustomMessage('ready_ultimate_keep') + NewLine
   else if gUltimateActive then
   begin
     if gUltimateMode = 'pin' then
-      lines := lines + Space + 'Rock Band Blitz Ultimate ' + '{#UltimateVersion}' +
-               ': download from the mod''s release page' + NewLine
+      lines := lines + Space + FmtMessage(CustomMessage('ready_ultimate_download'), ['{#UltimateVersion}']) + NewLine
     else if gUltimateMode = 'zip' then
-      lines := lines + Space + 'Rock Band Blitz Ultimate: ' + gUltimateArchive + NewLine
+      lines := lines + Space + FmtMessage(CustomMessage('ready_ultimate_source'), [gUltimateArchive]) + NewLine
     else
-      lines := lines + Space + 'Rock Band Blitz Ultimate: ' + gUltimateFolder + NewLine;
+      lines := lines + Space + FmtMessage(CustomMessage('ready_ultimate_source'), [gUltimateFolder]) + NewLine;
   end
   else
-    lines := lines + Space + 'Rock Band Blitz Ultimate: not installed' + NewLine;
+    lines := lines + Space + CustomMessage('ready_ultimate_skip') + NewLine;
 
   if gPayloadDownload then
-    lines := lines + Space + 'Recompiled build: downloaded from the pinned release'
+    payload := CustomMessage('ready_payload_download')
   else
-    lines := lines + Space + 'Recompiled build: included in this installer';
+    payload := CustomMessage('ready_payload_bundled');
   // Recorded, not verified: the commit the recompiled build was built from.
   if '{#PayloadCommit}' <> '' then
-    lines := lines + ' (commit ' + Copy('{#PayloadCommit}', 1, 12) + ')';
+    payload := FmtMessage(CustomMessage('ready_commit'), [payload, Copy('{#PayloadCommit}', 1, 12)]);
 
-  lines := lines + NewLine;
+  lines := lines + Space + payload + NewLine;
   // The two locations the folder page asked for, so the last look before anything is
   // written names them (§9.2). "The game's own folder" is what an empty answer means,
   // and an update - which was asked nothing - says nothing.
   if PathsAnswered then
   begin
-    if ChosenDlcDir = '' then
-      lines := lines + Space + 'DLC: the game''s own folder' + NewLine
-    else
-      lines := lines + Space + 'DLC: ' + ChosenDlcDir + NewLine;
-    if ChosenSaveDir = '' then
-      lines := lines + Space + 'Saved games: the game''s own folder' + NewLine
-    else
-      lines := lines + Space + 'Saved games: ' + ChosenSaveDir + NewLine;
+    dlc := ChosenDlcDir;
+    saves := ChosenSaveDir;
+    if dlc = '' then
+      dlc := CustomMessage('ready_default_folder');
+    if saves = '' then
+      saves := CustomMessage('ready_default_folder');
+    lines := lines + Space + FmtMessage(CustomMessage('ready_dlc'), [dlc]) + NewLine;
+    lines := lines + Space + FmtMessage(CustomMessage('ready_saves'), [saves]) + NewLine;
   end;
 
   // Inno Setup's own Memo* strings carry no line break of their own at either
@@ -2977,11 +2939,8 @@ begin
     Exit;
   if gStageCancelled then
   begin
-    WizardForm.FinishedHeadingLabel.Caption := 'Installation cancelled';
-    WizardForm.FinishedLabel.Caption :=
-      'Setup stopped before completing all installation steps. ' +
-      'Files already installed remain in the destination folder. ' +
-      'Run Setup again to finish installing.';
+    WizardForm.FinishedHeadingLabel.Caption := CustomMessage('cancelled_heading');
+    WizardForm.FinishedLabel.Caption := CustomMessage('cancelled_detail');
   end;
   if gUpdater or gFailed or WizardSilent then
   begin

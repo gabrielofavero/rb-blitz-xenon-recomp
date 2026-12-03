@@ -1,6 +1,6 @@
 # Ultimate and recomp translation plan
 
-**Status** — To do, 2026-11-29. The Xbox 360 archive and current localization paths were inspected. Catalog integration, translations, and in-game acceptance are pending.
+**Status** — In progress, 2026-12-03. Six catalogs, the native payload paths, runtime text and setup integration, and the Startup selector are implemented for the surfaces listed below. Full coverage and in-game acceptance remain open.
 
 ## Scope
 
@@ -33,6 +33,60 @@ Default to Auto and launch directly in the system language from the first boot. 
 4. **Localize the recomp.** Migrate existing six-language branches and English-only additions, then remove their inline copies. Start with settings, search, library and store, then cover HUD, loading, tutorials, recovery, and setup. Use catalog text for all project-authored message content, including bundled and published messages, and carry locale or message keys through that path. Reuse retail tokens for existing terms when the wording and context match. Keep the six-row settings limit, the 28-character option-name limit including the displayed value, and the 96-ASCII-character caption limit including any apply or restart suffix. Measure wrapping with the actual font at Normal, Big, and Biggest sizes.
 5. **Apply the automatic default and add the settings selector.** Set the game profile default to Auto and map it to `kernel.user_language = 0` before guest startup. Resolve that same preference for first-launch setup and direct launch with installed assets. Honor an existing explicit language configuration. Wire the in-game selector through profile storage and the restart flow, using the same locale and cache rules on every boot. Verify the selector and its captions fit the settings layout in every language. [Profile boot](../../../src/settings/boot.cpp) · [iOS first-launch setup](../../../installer/ios/README.md)
 6. **Review and ship.** Review French, German, Italian, Spanish, and Brazilian Portuguese in context, using the matching retail terminology as a glossary. Check capitalization, input vocabulary, conditional labels, and long and accented text in each renderer. Include all six catalogs in packaging checks and add the locale and key requirements to contributor instructions. Require catalog keys or retail tokens at localized display entry points. Add a targeted check for new presentation literals at those call sites and run catalog validation as part of the normal build.
+
+## Implementation evidence (2026-12-03)
+
+| Step | Evidence and remaining work |
+| --- | --- |
+| 1. Inventory | Listed the retail and Ultimate archives and decoded the six retail locale records, both system and sync records, Ultimate's mod and source records, and its credits. The decoded guest inventory in `out/_swap/translation/guest-locale-inventory.json` distinguishes localized definitions from proper names and technical values. It records 66 localized Ultimate mod definition occurrences and 40 localized source labels. The 12 standalone Ultimate textures and startup scene contain wordmarks or artwork. The three modified gem scenes have no decoded label objects. The generic Milo reader could not decode the full tail of one 2012 skybox scene. The remaining settings and setup literals still need a complete inventory. |
+| 2. Catalog path | [Six UTF-8 TOML files](../../../assets/translations/README.md) compile to one static table for native targets. Python's TOML parser validates the inputs at build time. Missing or extra keys, duplicate keys, blank values, incompatible guest printf or host format fields, and markup mismatches fail validation. The build also checks literal catalog references and a bounded set of previously migrated ImGui display calls. Unknown runtime keys are diagnosed and English fallback is available. |
+| 3. Ultimate | The installed mod and source records retain their shared path and include relationship. Their localized definitions are served through the corresponding native locale records. The writer preserves the platform-conditional tokens and verifies the shape of retail overlaps before changing them. The shared credits record uses the effective title language. Replacements are regenerated under the process's payload directory, so a new process picks up catalog changes or a locale change without reusing a previous generated record. The original archives remain the sources for all reads. |
+| 4. Recomp | Migrated native loading and recovery copy, library and RhythmVerse search and management, input and menu music, settings labels and captions, achievements, inbox messages, startup errors, and setup and update prompts. The feed carries the six locale variants with English available to existing readers. Windows Setup generates Inno messages from the same TOML inputs. The remaining copy audit includes dynamically generated settings text and helper-generated setup messages. In-context terminology review is pending. |
+| 5. Startup | The profile stores Auto or a stable locale ID. `kernel.user_language` defaults to 0 for Blitz launches, and a higher-priority setting can control the effective value. Before payload generation, the host reads the SDK's title language. The guest retains its `mex` → `esl` mapping and English default for unsupported locales. The Startup selector uses the existing save and restart route. Segoe UI measurement checked the six Language captions at Normal, Big, and Biggest across 1280×720, 1920×1080, 720×1280, and 360×640. All 72 checks fit the strip with at most two lines. The measurements are in `out/_swap/translation/language-caption-font.json`. |
+| 6. Review and delivery | The source validator passed negative checks for missing, duplicate, and blank entries, argument type and order, and guest markup. The feed generator and eight feed validation tests passed. Windows installer tests passed 438 checks, and Inno Setup compiled with output disabled. Android Java compiled against API 36 and `cmake --build --preset android-arm64-release --target blitz_setup` linked the setup library. Linux launcher syntax passed using a POSIX-target compiler. Native Linux and Apple builds, package installation, and game UI across targets, locales, input modes, and orientations remain unverified. |
+
+The generated guest routine at `0x82362520` consults the language settings and
+can rebuild the locale table through `0x82462CC0` and `0x82463360`. The SDK
+setting is launch-scoped. Existing guest labels and literal-bearing records
+such as credits have separate lifetimes. No in-place route was established
+that refreshes those assets and the host together, so D7 retains restart.
+
+Baseline SHA-256:
+
+| Archive | Header | Data |
+| --- | --- | --- |
+| Retail | `a12777e8df91215d53a8e3e917693df9e153381d695491786124b98c244756ed` | `eac4d2c2bb71d0142a9a604dfe4f3773d95d4512763009b3d748b002291bc620` |
+| Ultimate | `87b3042690cab7c76ab0538585d097dc0547d5a6dba6b3f85ed66f8f55d1b825` | `736f6f7ec916ed17306ee9a5bc6c01d0a5f261f9dbe5b18ea83282203fd74dd2` |
+
+The isolated Windows build of the current menu payload passed 5,447 unit
+checks and 471 installed-archive checks through the Windows test runner.
+The archive checks decoded all six generated locales for both retail and
+Ultimate. The four hashes matched the baseline afterward. Logs are in
+`out/_swap/translation/fixture-build/{unit-final,archives-final}.log`.
+
+The six catalogs contain 1,138 keys each. The Windows AMD64 Release preset
+built successfully. The game executable contains all six Language captions
+and the final updater strings. Twenty-one of 22 selected CTest cases passed,
+including settings persistence, store and menu payloads, both payload overlay
+cases, messages, and the retail and Ultimate archive matrix. The unchanged
+`offline_powerup_records` case failed on the retail `song_select.dtb` shape
+in the batch and in isolation. The same failure was recorded by the
+[Android release validation](../finished/2026-11-29-android-release-plan.md)
+in `out/android/windows-regression-portrait-tests.log`. The current build
+and CTest logs are `out/_swap/translation/windows-build-final.log` and
+`out/_swap/translation/windows-focused-ctest.log`. Xbox UWP startup and App
+Mode sources passed syntax checks. A UWP package and live Xbox UI remain
+unverified.
+
+A Windows test against the SDK locale mapper resolved simulated preferences
+for all six languages, including `es-MX` as Spanish and `pt-BR` as Brazilian
+Portuguese, and resolved `ja-JP` and `ar-EG` to English for Blitz.
+See `out/_swap/translation/system-language.log`. A first boot under an actual
+non-English system preference is still a game acceptance check.
+
+The documentation checker still reports 14 stale references to the existing
+Android and Linux plan moves. No reported link errors point to the translation
+plan or catalogs.
 
 ## Verification
 

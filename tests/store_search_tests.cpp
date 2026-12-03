@@ -312,7 +312,7 @@ void TestSubmitAndAccept() {
 
   SearchOpen();
   CHECK_ENUM(SearchCurrent().state, SearchState::kEditing);
-  CHECK_STR(SearchStatusText(), kSearchGuidance);
+  CHECK_STR(SearchStatusText(), "Search by artist or song title, one at a time.");
 
   CHECK_TRUE(SearchSetText("halsey"));
   CHECK_STR(SearchStatusText(), "Search: halsey");
@@ -395,11 +395,11 @@ void TestStaleAnswers() {
     PublishSettings(off);
     CHECK_FALSE(SearchAccept(submit.generation, Page({})));
     CHECK_ENUM(SearchCurrent().state, SearchState::kDisabled);
-    CHECK_STR(SearchStatusText(), kSearchDisabled);
+    CHECK_STR(SearchStatusText(), "RhythmVerse is switched off. Enable RhythmVerse Access in Help & Options > Game > Library & Store.");
     // ...and no new request is built while it is off.
     const SearchSubmit refused = SearchSubmitQuery();
     CHECK_FALSE(refused.started);
-    CHECK_STR(refused.why, kSearchDisabled);
+    CHECK_STR(refused.why, "RhythmVerse is switched off. Enable RhythmVerse Access in Help & Options > Game > Library & Store.");
   }
   SearchCancel();
 }
@@ -408,8 +408,8 @@ void TestMessages() {
   test::BeginCase("the two authored sentences, the no-match hint and a failure reason");
   ResetSession(true);
   SearchOpen();
-  CHECK_STR(SearchStatusText(), kSearchGuidance);
-  CHECK_TRUE(std::string(kSearchGuidance).find("one at a time") != std::string::npos);
+  CHECK_STR(SearchStatusText(), "Search by artist or song title, one at a time.");
+  CHECK_TRUE(std::string("Search by artist or song title, one at a time.").find("one at a time") != std::string::npos);
 
   CHECK_TRUE(SearchSetText("lorn"));
   const SearchSubmit submit = SearchSubmitQuery();
@@ -417,7 +417,7 @@ void TestMessages() {
   CHECK_TRUE(SearchAccept(submit.generation, Page({})));
   CHECK_ENUM(SearchCurrent().state, SearchState::kNoResults);
   CHECK_TRUE(SearchStatusText().find("No matches for \"lorn\"") != std::string::npos);
-  CHECK_TRUE(SearchStatusText().find(kSearchRetryHint) != std::string::npos);
+  CHECK_TRUE(SearchStatusText().find("Try just the artist name or just the song title.") != std::string::npos);
 
   // A failure names its own reason, so "no matches" can never be mistaken for a network fault.
   const SearchSubmit again = SearchSubmitQuery();
@@ -463,7 +463,7 @@ void TestNoMatchesBody() {
   CHECK_TRUE(SearchAccept(submit.generation, *ParseListing(body, &error)));
   CHECK_ENUM(SearchCurrent().state, SearchState::kNoResults);
   CHECK_TRUE(SearchStatusText().find("No matches for \"zzzq\"") != std::string::npos);
-  CHECK_TRUE(SearchStatusText().find(kSearchRetryHint) != std::string::npos);
+  CHECK_TRUE(SearchStatusText().find("Try just the artist name or just the song title.") != std::string::npos);
   SearchCancel();
 }
 
@@ -654,7 +654,7 @@ void TestAnswerPresentation() {
   CHECK_TRUE(answer);
   CHECK_EQ(SearchOffers().size(), 1u);
   CHECK_TRUE(SearchStatusText().find("1 match") != std::string::npos);
-  CHECK_TRUE(SearchStatusText().find(kSearchListHintOne) != std::string::npos);
+  CHECK_TRUE(SearchStatusText().find("Press Search to list it.") != std::string::npos);
 
   // `leave` (the store menu's exit, so leaving the store ends it) closes the surface: the strip
   // goes - it must not follow the player out of the store - while the field, the answer **and**
@@ -694,7 +694,7 @@ void TestAnswerPresentation() {
   CHECK_TRUE(empty.started);
   CHECK_TRUE(SearchAccept(empty.generation, Page({})));
   CHECK_TRUE(SearchAnswerPending());
-  CHECK_TRUE(SearchStatusText().find(kSearchRetryHint) != std::string::npos);
+  CHECK_TRUE(SearchStatusText().find("Try just the artist name or just the song title.") != std::string::npos);
   SearchMarkShown();
   const SearchSubmit failed = SearchSubmitQuery();
   CHECK_TRUE(failed.started);

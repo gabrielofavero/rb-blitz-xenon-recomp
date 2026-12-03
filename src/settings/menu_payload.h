@@ -35,7 +35,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                       const std::function<void()>& pump_startup_window = {},
                       bool portrait_interface = false,
                       bool skip_offline_prompts = false,
-                      std::optional<bool> portrait_gameplay = std::nullopt);
+                      std::optional<bool> portrait_gameplay = std::nullopt,
+                      bool rename_ultimate_settings = true);
 // Add the retail routes together after other menu/layout edits have been built.
 // Inactive or refused requests leave the already-built records intact.
 bool InstallOfflinePowerupRoutes(const RecordReader& read, bool requested, MenuRecords* records,
@@ -93,7 +94,9 @@ bool AddIOSAutoPause(std::vector<ui::dtb::Node>* roots, std::string* why);
 // locale record here rather than left to the in-flight menu_filter relabel, which cannot reach a
 // record spanning more than two archive reads (measured 2026-10-15: with a provider installed the
 // 87 KB English locale sits across three read blocks and the relabel was silently refused).
-bool SetRefreshRowLabel(std::vector<ui::dtb::Node>* roots, bool refresh_row_active);// The recompilation project's credit line, inserted into the credits DTA the title loads. The
+bool SetRefreshRowLabel(std::vector<ui::dtb::Node>* roots, bool refresh_row_active,
+                        std::string_view locale = "eng");
+// The recompilation project's credit line, inserted into the credits DTA the title loads. The
 // DTA is the list the credits screen renders (`credits_file` in `config/gen/sync_keep.dtb`
 // points at it): the retail file carries the official sections starting with "Core Development
 // Team", and the Ultimate payload's own copy starts with its "Rock Band Blitz Ultimate 2.0
@@ -111,7 +114,9 @@ bool SetRefreshRowLabel(std::vector<ui::dtb::Node>* roots, bool refresh_row_acti
 //
 // A file whose first non-empty section is not one of those two headings is left alone (false):
 // a mod release may change what its credits say, and that must not turn into a boot failure.
-bool AddRecompilationCredits(std::vector<ui::dtb::Node>* roots, bool ultimate, std::string* why);// The same row's *action*, built into the payload's own copy of the splash record
+bool AddRecompilationCredits(std::vector<ui::dtb::Node>* roots, bool ultimate, std::string* why,
+                             std::string_view locale = "eng");
+// The same row's *action*, built into the payload's own copy of the splash record
 // (`ui/splash/gen/splash.dtb`; the in-flight twin is menu_filter's `TapNativeDiscovery`). Two sibling
 // statements - the title's connect/discovery screen, then the `file_exists` the host answers by
 // re-scanning - with no byte budget: the payload's record may grow, so both always fit and nothing

@@ -6,6 +6,7 @@
 // state; this file is the table of the surface plus the generator that turns it into compiled DTA.
 
 #include "ui/settings_screen.h"
+#include "localization/catalog.h"
 
 #include <algorithm>
 #include <array>
@@ -367,6 +368,7 @@ struct Row {
   // package while the player browses the list.
   bool mark_selected = false;
   std::vector<Choice> choices;
+  std::string display_state;
 };
 
 struct PanelSpec {
@@ -516,7 +518,7 @@ Row ActionRow(const char* symbol, const char* setting, const char* label, const 
   return row;
 }
 
-Row InfoRow(const char* symbol, const char* label, const char* description) {
+Row InfoRow(const char* symbol, std::string_view label, std::string_view description) {
   Row row;
   row.symbol = symbol;
   row.kind = Kind::kInfo;
@@ -555,15 +557,15 @@ Row BindingSubmenuRow(const char* symbol, const char* setting, const char* scree
 // A read-only state pair whose `_on` press writes `path` and commits: Reset on a binding row,
 // Reset All on a table. The `_off` press is deliberately inert, which is what the plan's
 // "disabled when no custom row exists" means on this surface.
-Row StateActionRow(const char* symbol, const char* setting, const char* path, const char* label,
-                   const char* off_label, const char* description) {
+Row StateActionRow(const char* symbol, const char* setting, const char* path, std::string_view label,
+                   std::string_view off_label, std::string_view description) {
   Row row;
   row.symbol = symbol;
   row.kind = Kind::kStateAction;
   row.setting = setting;
   row.path = path;
   row.label = label;
-  row.off_label = off_label != nullptr ? off_label : label;
+  row.off_label = off_label.empty() ? label : off_label;
   row.description = description;
   return row;
 }
@@ -571,8 +573,8 @@ Row StateActionRow(const char* symbol, const char* setting, const char* path, co
 // D9's plain action: one symbol, a `path` write on press, a commit - no query and no state
 // spelling, so the row reads its label whatever the table holds. Used by `Reset All`; the
 // per-row `Reset` keeps the read-only pair (`Reset: Default`), which is P3's deliberate split.
-Row PathActionRow(const char* symbol, const char* path, const char* label,
-                  const char* description) {
+Row PathActionRow(const char* symbol, const char* path, std::string_view label,
+                  std::string_view description) {
   Row row;
   row.symbol = symbol;
   row.kind = Kind::kPathAction;
@@ -589,8 +591,8 @@ Row PathActionRow(const char* symbol, const char* path, const char* label,
 // The Assign row: arm the capture for `path` (a `capture/<token>/-` write) and enter the shared
 // listening dialog. The dialog sets its own back target when entered, so every binding row can
 // share one screen.
-Row CaptureRow(const char* symbol, const char* path, const char* screen, const char* label,
-               const char* description) {
+Row CaptureRow(const char* symbol, const char* path, const char* screen, std::string_view label,
+               std::string_view description) {
   Row row;
   row.symbol = symbol;
   row.kind = Kind::kCapture;
@@ -617,76 +619,6 @@ std::string UpperAscii(std::string text) {
     }
   }
   return text;
-}
-
-// The title each page draws in the scene's `header.lbl`. Retail's own pages (How to Play,
-// Calibration, Credits, Audio) keep their own titles; every page of ours names itself here, so a
-// player who enters a submenu sees where they are instead of the root's title.
-void ApplyDefaultTitle(PanelSpec* panel) {
-  static const std::map<std::string, std::string> kTitles{
-      {"settings_panel", "HELP & OPTIONS"},
-      {"settings_controls_panel", "CONTROLS"},
-      {"settings_touch_panel", "TOUCH"},
-      {"settings_controller_layout_panel", "CONTROLLER LAYOUT"},
-      {"settings_layout_xbox_panel", "XBOX"},
-      {"settings_layout_playstation_panel", "PLAYSTATION"},
-      {"settings_layout_nintendo_panel", "NINTENDO SWITCH"},
-      {"settings_layout_others_panel", "OTHERS"},
-      {"settings_input_types_panel", "INPUT TYPES"},
-      {"settings_interface_mapping_panel", "MENU BINDINGS"},
-      {"settings_interface_music_play_panel", "BACKGROUND MUSIC PLAY"},
-      {"settings_interface_navigation_panel", "NAVIGATION"},
-      {"settings_interface_music_library_panel", "MUSIC LIBRARY OPTIONS"},
-      {"settings_gameplay_mapping_panel", "GAMEPLAY BINDINGS"},
-      {"settings_gameplay_controller_panel", "CONTROLLER"},
-      {"settings_gameplay_keyboard_mouse_panel", "MOUSE & KEYBOARD"},
-      {"settings_controller_actions_panel", "CUSTOM MAPPING"},
-      // P4's three action groups, shared by both tables (D7).
-      {"settings_controller_notes_panel", "NOTES"},
-      {"settings_controller_move_lane_panel", "MOVE LANE"},
-      {"settings_controller_pause_powerup_panel", "PAUSE & POWER-UP"},
-      {"settings_keyboard_mouse_notes_panel", "NOTES"},
-      {"settings_keyboard_mouse_move_lane_panel", "MOVE LANE"},
-      {"settings_keyboard_mouse_pause_powerup_panel", "PAUSE & POWER-UP"},
-      {"settings_listen_panel", "ASSIGN INPUT"},
-      {"settings_general_panel", "GAME"},
-      {"settings_launch_panel", "STARTUP"},
-      {"settings_target_panel", "GAME VERSION"},
-      {"settings_rhythmverse_panel", "LIBRARY & STORE"},
-      {"settings_hidden_songs_panel", "HIDDEN SONGS"},
-      {"settings_music_library_store_panel", "MUSIC LIBRARY & STORE"},
-      {"settings_rhythmverse_filter_panel", "RHYTHMVERSE FILTERS"},
-      {"settings_achievements_panel", "ACHIEVEMENTS & UNLOCKS"},
-      {"settings_interface_panel", "MENUS & PROMPTS"},
-      {"settings_labels_panel", "SETTINGS LABELS"},
-      {"settings_main_menu_panel", "MAIN MENU"},
-      {"settings_pause_menu_panel", "PAUSE MENU"},
-      {"settings_hud_panel", "HUD"},
-      {"settings_hud_score_panel", "SCORE GOALS"},
-      {"settings_hud_song_panel", "SONG PROGRESS"},
-      {"settings_hud_feedback_panel", "PLAYER FEEDBACK"},
-      {"settings_av_panel", "AUDIO / VIDEO"},
-      {"settings_video_panel", "VIDEO"},
-      {"settings_restore_defaults_panel", "RESTORE SETTINGS"},
-      {"settings_menu_music_panel", "BACKGROUND MUSIC"},
-      {"settings_display_panel", "DISPLAY"},
-      {"settings_resolution_panel", "RESOLUTION"},
-      {"settings_scale_panel", "RENDER SCALE"},
-      {"settings_graphics_panel", "GRAPHICS"},
-      {"settings_framerate_panel", "FRAMERATE"},
-      {"settings_aa_panel", "ANTI-ALIASING"},
-      {"settings_gameplay_panel", "GAMEPLAY"},
-      {"settings_tracks_panel", "TRACKS & GEMS"},
-      {"settings_note_precision_panel", "NOTE PRECISION"},
-      {"settings_plots_panel", "SCENERY"},
-  };
-  if (panel == nullptr || !panel->title.empty()) {
-    return;
-  }
-  const auto found = kTitles.find(panel->name);
-  if (found != kTitles.end()) {
-    panel->title = found->second;
-  }
 }
 
 // The panels a main-menu screen carries besides the settings panel, and the ones an in-song screen
@@ -723,17 +655,19 @@ size_t LayoutGroupFor(std::string_view token) {
 // P3's Interface Mapping rows. `profile::InterfaceTargetLabel` is the one spelling the list row,
 // the overlay's replacement line and the help caption all read, and the token behind the row is
 // still the `[remap]` target it always was (`input.general.a`).
-Row InterfaceBindingRow(profile::remap::Target target, const char* description) {
+Row InterfaceBindingRow(profile::remap::Target target, const char* description,
+                        std::string_view locale) {
   const std::string token = profile::GeneralBindingToken(target);
   const std::string symbol = profile::InputRowSymbol(token);
   const std::string screen = symbol + "_screen";
   return BindingSubmenuRow(symbol.c_str(), token.c_str(), screen.c_str(),
-                           std::string(profile::InterfaceTargetLabel(target)).c_str(), description);
+                           std::string(profile::InterfaceTargetLabel(target, locale)).c_str(), description);
 }
 
 // One visible Interface row's Assign/Reset page. `back` is the page that *lists* the row, so a
 // child of Navigation returns to Navigation rather than to the top of the tree.
-PanelSpec InterfaceActionPage(profile::remap::Target target, const std::string& back) {
+PanelSpec InterfaceActionPage(profile::remap::Target target, const std::string& back,
+                             std::string_view locale) {
   const std::string token = profile::GeneralBindingToken(target);
   const std::string symbol = profile::InputRowSymbol(token);
   const std::string assign = symbol + "_add";
@@ -742,17 +676,20 @@ PanelSpec InterfaceActionPage(profile::remap::Target target, const std::string& 
   PanelSpec page{symbol + "_panel", symbol + "_screen", back, MenuPanels(),
                  {
                      CaptureRow(assign.c_str(), Path("capture", token, "-").c_str(),
-                                "settings_listen_screen", "Add Key",
-                                "Press a key or button to add it"),
+                                "settings_listen_screen",
+                                localization::Text(locale, "recomp.settings.label.capture_add"),
+                                localization::Text(locale, "recomp.settings.caption.capture_add")),
                      CaptureRow(replace.c_str(), Path("capture", token, "b:1").c_str(),
-                                "settings_listen_screen", "Replace",
-                                "Press a key or button to replace all inputs"),
+                                "settings_listen_screen",
+                                localization::Text(locale, "recomp.settings.label.capture_replace"),
+                                localization::Text(locale, "recomp.settings.caption.capture_replace")),
                      StateActionRow(reset.c_str(), token.c_str(),
-                                    Path("bind-reset", token, "-").c_str(), "Reset",
-                                    "Reset: Default",
-                                    "Restore all keys to the default inputs"),
+                                    Path("bind-reset", token, "-").c_str(),
+                                    localization::Text(locale, "recomp.settings.label.capture_reset"),
+                                    localization::Text(locale, "recomp.settings.label.capture_default"),
+                                    localization::Text(locale, "recomp.settings.caption.capture_reset")),
                  }};
-  page.title = profile::InterfaceTargetLabel(target);
+  page.title = profile::InterfaceTargetLabel(target, locale);
   return page;
 }
 
@@ -766,7 +703,7 @@ PanelSpec InterfaceActionPage(profile::remap::Target target, const std::string& 
 //     and P10 owns that seam;
 //   * a provider row's destination screen is reached through the bridge today and through the
 //     installed Ultimate objects after P6.
-std::vector<PanelSpec> AllPanels() {
+std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveLocale()) {
   std::vector<PanelSpec> out;
 
   // Our own labels are spelled the way the retail rows beside them are spelled ("Controls",
@@ -835,7 +772,7 @@ std::vector<PanelSpec> AllPanels() {
     if (layout_rows[i].empty())
       layout_rows[i].push_back(InfoRow((std::string("settings_layout_empty_") +
                                       group.key).c_str(),
-                                     "No layouts installed", ""));
+                                     localization::Text(locale, "recomp.settings.label.layout_empty"), ""));
     out.push_back(PanelSpec{symbol + "_panel",
                             screen, "settings_controller_layout_screen", MenuPanels(),
                             std::move(layout_rows[i])});
@@ -853,9 +790,9 @@ std::vector<PanelSpec> AllPanels() {
                                            "settings_interface_navigation_screen", "Navigation",
                                            "Up, down, left, and right"),
                                 InterfaceBindingRow(profile::remap::Target::kA,
-                                                    ""),
+                                                    "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kB,
-                                                    ""),
+                                                    "", locale),
                                 SubmenuRow("settings_interface_music_library",
                                            "settings_interface_music_library_screen",
                                            "Music Library Options",
@@ -889,14 +826,20 @@ std::vector<PanelSpec> AllPanels() {
       PanelSpec page{symbol + "_panel", symbol + "_screen",
                      "settings_interface_music_play_screen", MenuPanels(), {
           CaptureRow((symbol + "_add").c_str(), Path("capture", token, "-").c_str(),
-                     "settings_listen_screen", "Add Key", "Press a key or button to add it"),
+                     "settings_listen_screen",
+                     localization::Text(locale, "recomp.settings.label.capture_add"),
+                     localization::Text(locale, "recomp.settings.caption.capture_add")),
           CaptureRow((symbol + "_replace").c_str(), Path("capture", token, "b:1").c_str(),
-                     "settings_listen_screen", "Replace", "Press a key or button to replace all inputs"),
+                     "settings_listen_screen",
+                     localization::Text(locale, "recomp.settings.label.capture_replace"),
+                     localization::Text(locale, "recomp.settings.caption.capture_replace")),
           StateActionRow((symbol + "_reset").c_str(), token.c_str(),
-                         Path("bind-reset", token, "-").c_str(), "Reset", "Reset: Default",
-                         "Restore all keys to the default inputs"),
+                         Path("bind-reset", token, "-").c_str(),
+                         localization::Text(locale, "recomp.settings.label.capture_reset"),
+                         localization::Text(locale, "recomp.settings.label.capture_default"),
+                         localization::Text(locale, "recomp.settings.caption.capture_reset")),
       }};
-      page.title = profile::music::Label(action);
+      page.title = profile::music::Label(action, locale);
       out.push_back(std::move(page));
     }
     out.push_back(PanelSpec{"settings_interface_navigation_panel",
@@ -904,30 +847,30 @@ std::vector<PanelSpec> AllPanels() {
                             "settings_interface_mapping_screen", MenuPanels(),
                             {
                                 InterfaceBindingRow(profile::remap::Target::kDpadUp,
-                                                    ""),
+                                                    "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kDpadDown,
-                                                    ""),
+                                                    "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kDpadLeft,
-                                                    ""),
+                                                    "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kDpadRight,
-                                                    ""),
+                                                    "", locale),
                             }});
     out.push_back(PanelSpec{"settings_interface_music_library_panel",
                             "settings_interface_music_library_screen",
                             "settings_interface_mapping_screen", MenuPanels(),
                             {
                                 InterfaceBindingRow(profile::remap::Target::kStart,
-                                                    "Search in retail landscape and Ultimate"),
+                                                    "Search in retail landscape and Ultimate", locale),
                                 InterfaceBindingRow(profile::remap::Target::kY,
-                                                    ""),
+                                                    "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kX,
-                                                    "Open Manage Songs in landscape"),
+                                                    "Open Manage Songs in landscape", locale),
                                 InterfaceBindingRow(profile::remap::Target::kBack,
-                                                    ""),
+                                                    "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kLeftTrigger,
-                                                    ""),
+                                                    "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kRightTrigger,
-                                                    ""),
+                                                    "", locale),
                             }});
     // One Assign/Reset page per visible row, in the page's own reading order. The back target is
     // the page that lists the row, so a child of Navigation returns to Navigation.
@@ -935,11 +878,11 @@ std::vector<PanelSpec> AllPanels() {
                                                 profile::remap::Target::kDpadDown,
                                                 profile::remap::Target::kDpadLeft,
                                                 profile::remap::Target::kDpadRight}) {
-      out.push_back(InterfaceActionPage(target, "settings_interface_navigation_screen"));
+      out.push_back(InterfaceActionPage(target, "settings_interface_navigation_screen", locale));
     }
     for (const profile::remap::Target target :
          {profile::remap::Target::kA, profile::remap::Target::kB}) {
-      out.push_back(InterfaceActionPage(target, "settings_interface_mapping_screen"));
+      out.push_back(InterfaceActionPage(target, "settings_interface_mapping_screen", locale));
     }
     for (const profile::remap::Target target : {profile::remap::Target::kStart,
                                                 profile::remap::Target::kY,
@@ -947,7 +890,7 @@ std::vector<PanelSpec> AllPanels() {
                                                 profile::remap::Target::kBack,
                                                 profile::remap::Target::kLeftTrigger,
                                                 profile::remap::Target::kRightTrigger}) {
-      out.push_back(InterfaceActionPage(target, "settings_interface_music_library_screen"));
+      out.push_back(InterfaceActionPage(target, "settings_interface_music_library_screen", locale));
     }
   }
 
@@ -1003,7 +946,7 @@ std::vector<PanelSpec> AllPanels() {
           const std::string symbol = profile::InputRowSymbol(token);
           action_rows.push_back(
               BindingSubmenuRow(symbol.c_str(), token.c_str(), (symbol + "_screen").c_str(),
-                                std::string(profile::gameplay_remap::ActionLabel(action)).c_str(),
+                                std::string(profile::gameplay_remap::ActionLabel(action, locale)).c_str(),
                                 ""));
         }
         out.push_back(PanelSpec{group_symbol + "_panel", group_symbol + "_screen", groups_screen,
@@ -1018,17 +961,20 @@ std::vector<PanelSpec> AllPanels() {
                          MenuPanels(),
                          {
                              CaptureRow(assign.c_str(), Path("capture", token, "-").c_str(),
-                                        "settings_listen_screen", "Add Key",
-                                        "Add a key, mouse, or pad input"),
+                                        "settings_listen_screen",
+                                        localization::Text(locale, "recomp.settings.label.capture_add"),
+                                        localization::Text(locale, "recomp.settings.caption.capture_add_play")),
                              CaptureRow(replace.c_str(), Path("capture", token, "b:1").c_str(),
-                                        "settings_listen_screen", "Replace",
-                                        "Press a key or button to replace all inputs"),
+                                        "settings_listen_screen",
+                                        localization::Text(locale, "recomp.settings.label.capture_replace"),
+                                        localization::Text(locale, "recomp.settings.caption.capture_replace")),
                              PathActionRow(reset.c_str(), Path("bind-reset", token, "-").c_str(),
-                                           "Reset", "Reset keys and pad preset"),
+                                           localization::Text(locale, "recomp.settings.label.capture_reset"),
+                                           localization::Text(locale, "recomp.settings.caption.capture_reset_play")),
                          }};
           page.rows.back().secondary_path = Path("bind-reset", profile::GameplayBindingToken(
               profile::gameplay_remap::TableKind::kController, action), "-");
-          page.title = std::string(profile::gameplay_remap::ActionLabel(action));
+          page.title = std::string(profile::gameplay_remap::ActionLabel(action, locale));
           out.push_back(std::move(page));
         }
       }
@@ -1075,6 +1021,9 @@ std::vector<PanelSpec> AllPanels() {
 
   out.push_back(PanelSpec{"settings_launch_panel", "settings_launch_screen", "settings_general_screen", MenuPanels(), {
       SubmenuRow("settings_target", "settings_target_screen", "Game Version", ""),
+      SelectRow("settings_language", "general.language", "Language", "",
+                Choices({"auto", "Auto", "eng", "English", "fre", "Français", "deu", "Deutsch",
+                         "ita", "Italiano", "esl", "Español", "ptb", "Português"})),
       SelectRow("settings_startup", "general.startup", "Fast Boot", "Skip splash screens and the button press at startup", Choices({"normal", "Off", "fast", "On"})),
       SelectRow("settings_dlc_threads", "general.dlc_scan_threads", "DLC Loading Threads", "Use more threads for faster DLC scans", Choices({"1", "1", "2", "2", "4", "4", "8", "8"}), false, "i:"),
       SelectRow("settings_load_guard", "general.load_guard", "Song Load Timeout", "Prevent bad DLC from soft-locking the game during song loads", Choices({"off", "Off", "30s", "30s", "60s", "60s"}))
@@ -1567,7 +1516,7 @@ std::vector<PanelSpec> AllPanels() {
         row.off_label = "Music Source: Default";
       }
     }
-    std::erase_if(panel.rows, [](Row& row) {
+    std::erase_if(panel.rows, [locale](Row& row) {
 #if defined(RB_BLITZ_IOS)
       // Overscan belongs to the retail guest, so it has no native schema descriptor to hide.
       if (row.setting == "guest.overscan") return true;
@@ -1579,15 +1528,19 @@ std::vector<PanelSpec> AllPanels() {
           g_configuration.hidden.contains("graphics.interface_render_scale")) return true;
       if (const auto available = g_configuration.availability.find(row.setting);
           available != g_configuration.availability.end()) {
-        row.description = "Unavailable: " + available->second;
+        row.description = std::string(localization::Text(locale, "recomp.settings.state.unavailable")) +
+                          std::string(localization::Text(locale, "recomp.settings.value_separator")) +
+                          available->second;
       }
       if (row.setting == "interface.hidden_main_menu.splash_upgrade" && !g_configuration.trial_mode) {
         row.kind = Kind::kInfo;
-        row.label = "Unlock Full Game: Unavailable";
+        row.label = "Unlock Full Game";
+        row.display_state = "unavailable";
       }
       if (row.setting == "interface.hide_download_content" && g_configuration.trial_mode) {
         row.kind = Kind::kInfo;
-        row.label = "Download Content: Unavailable";
+        row.label = "Download Content";
+        row.display_state = "unavailable";
       }
       if (row.setting == "general.rhythmverse") {
         row.on_label = "RhythmVerse Access: Enabled";
@@ -1604,7 +1557,7 @@ std::vector<PanelSpec> AllPanels() {
           for (const auto& [token, label] : choices->second) row.choices.push_back({token, label});
           if (row.choices.empty()) {
             row.kind = Kind::kInfo;
-            row.label += ": Unavailable";
+            row.display_state = "unavailable";
           } else if (row.setting == kRendererRowSetting && row.choices.size() < 2) {
             // Owner decision, 2026-10-14: the Renderer row is drawn only when there is a backend to
             // choose between. One entry means a plugin built with a single backend or a machine
@@ -1623,7 +1576,11 @@ std::vector<PanelSpec> AllPanels() {
       const auto disabled = g_configuration.disabled.find(row.setting);
       if (disabled != g_configuration.disabled.end()) {
         row.kind = Kind::kInfo;
-        row.label += ": " + disabled->second;
+        if (disabled->second == "External") {
+          row.display_state = "external";
+        } else {
+          row.label += ": " + disabled->second;
+        }
       }
       return false;
     });
@@ -1647,10 +1604,10 @@ std::vector<PanelSpec> AllPanels() {
   // Background Music Play is always discoverable. The navigation switch gates
   // runtime commands (P2), not the row/page or its in-song twin.
   for (PanelSpec& panel : out) {
-    ApplyDefaultTitle(&panel);
-    if (!panel.title.empty()) {
-      panel.title_key = "settings_title_" + SymbolToken(panel.name);
-    }
+    const std::string key = "settings_title_" + SymbolToken(panel.name);
+    if (panel.title.empty())
+      panel.title = localization::Find(locale, "recomp.settings.guest." + key);
+    if (!panel.title.empty()) panel.title_key = key;
   }
   // Installed layout catalogs can grow beyond one page. Reserve the sixth row for
   // navigation so even user-provided catalogs respect the six-entry limit.
@@ -2988,10 +2945,10 @@ std::string HelpTextFor(std::string_view symbol) {
   std::string_view timing;
   if (next_song) {
     symbol.remove_suffix(kNextSongSuffix.size());
-    timing = "Applies on the next song you play";
+    timing = localization::Text("recomp.settings.timing.next_song");
   } else if (symbol == "settings_hud_pb_next_selection") {
     symbol = "settings_hud_pb";
-    timing = "Applies on the next song pick";
+    timing = localization::Text("recomp.settings.timing.next_selection");
   } else if (symbol == "pause_controls") {
     symbol = "controls";
   } else if (symbol == "pause_tutorial") {
@@ -3006,9 +2963,18 @@ std::string HelpTextFor(std::string_view symbol) {
         const auto* binding = settings::ultimate_adapter::BindingForToken(row.setting);
         if (!binding || !settings::ultimate_runtime::IsSongEntryBinding(*binding)) return {};
       }
-      if (timing.empty()) return row.description;
-      if (row.description.empty()) return std::string(timing);
-      return row.description + " - " + std::string(timing);
+      const auto key = row.setting == "general.language" &&
+                               g_configuration.disabled.contains(row.setting)
+                           ? "recomp.settings.caption.language_override"
+                           : "recomp.settings.caption." + row.symbol;
+      const auto translated = g_configuration.availability.contains(row.setting)
+                                  ? std::string_view{}
+                                  : localization::Find(localization::ActiveLocale(), key);
+      const std::string_view description = translated.empty() ? std::string_view(row.description)
+                                                               : translated;
+      if (timing.empty()) return std::string(description);
+      if (description.empty()) return std::string(timing);
+      return std::string(description) + " - " + std::string(timing);
     }
   }
   return {};
@@ -4080,20 +4046,6 @@ bool AddLocaleEntry(std::vector<dtb::Node>* nodes, const std::string_view key,
   return true;
 }
 
-// The retail entries the merged surface rewrites. All four are drawn by retail's own AV page
-// (`ui/av_options/gen/av_options.dtb`): its two checkboxes are `[av_overscan {if_else overscan
-// enabled_token disabled_token}]` and the locale formats them as `Overscan | ENABLED` /
-// `Bass Boost | DISABLED`. The merged surface's own booleans read `<label>: On`, so both halves of
-// each string change - the format's `|` becomes `:`, and the state word loses its capitals.
-std::vector<LocaleOverride> LocaleOverrides() {
-  return {
-      {"av_overscan", "Overscan | %s", "Overscan: %s"},
-      {"av_bass_boost", "Bass Boost | %s", "Bass Boost: %s"},
-      {"enabled_token", "ENABLED", "On"},
-      {"disabled_token", "DISABLED", "Off"},
-  };
-}
-
 bool ReplaceLocaleEntry(std::vector<dtb::Node>* nodes, const std::string_view key,
                         const std::string_view from, const std::string_view to,
                         std::string* reason) {
@@ -4133,7 +4085,7 @@ bool ReplaceLocaleEntry(std::vector<dtb::Node>* nodes, const std::string_view ke
 
 // Every locale entry the surface adds, again derived from the table. A row with an empty label is a
 // retail row symbol whose text the installed locale already carries, so nothing is added for it.
-std::vector<std::pair<std::string, std::string>> Labels() {
+std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale) {
   std::vector<std::pair<std::string, std::string>> out;
 
   out.emplace_back("settings_menu_music", "Background Music");
@@ -4141,7 +4093,8 @@ std::vector<std::pair<std::string, std::string>> Labels() {
   out.emplace_back("settings_controller_capture_warning_message",
                    "Custom controller binds turn off presets. Set each controller action yourself. Continue?");
   for (const auto& prompt : settings::dependencies::Prompts())
-    out.emplace_back("settings_linked_" + SymbolToken(prompt.key), prompt.text);
+    out.emplace_back("settings_linked_" + SymbolToken(prompt.key),
+                     localization::Text(locale, prompt.catalog_key));
   out.emplace_back("settings_restart_message", "Settings saved. Restart the game to apply these changes.");
   if (!g_configuration.manual_restart) {
     out.emplace_back("settings_restart_error", "The game could not restart. Close this message and start the game again to apply your saved changes.");
@@ -4175,37 +4128,55 @@ std::vector<std::pair<std::string, std::string>> Labels() {
     }
     out.emplace_back(key, text);
   };
-  for (const PanelSpec& panel : AllPanels()) {
+  const auto translate = [locale](std::string_view family, std::string_view symbol,
+                                  const std::string& original) {
+    const auto translated = localization::Find(locale,
+        "recomp.settings." + std::string(family) + "." + std::string(symbol));
+    return translated.empty() ? original : std::string(translated);
+  };
+  const std::string separator(localization::Text(locale, "recomp.settings.value_separator"));
+  for (const PanelSpec& panel : AllPanels(locale)) {
     for (const Row& row : panel.rows) {
       if (row.label.empty()) {
         continue;
       }
+      const bool scale_on_display = g_configuration.render_scales_in_display &&
+                                    (row.symbol == kInterfaceScale || row.symbol == kGameplayScale);
+      const std::string label = translate("label", scale_on_display ? row.symbol + "_inline"
+                                                                    : row.symbol, row.label);
       if (row.kind == Kind::kBool || row.kind == Kind::kBoolSubmenu) {
         // "On"/"Off", not the main menu's capitals: every state suffix of this surface reads the
         // way its row label does (owner decision, 2026-10-13). A visibility row overrides both
         // halves with "Hidden"/"Visible".
-        add(row.symbol + "_on", row.on_label.empty() ? row.label + ": On" : row.on_label);
-        add(row.symbol + "_off", row.off_label.empty() ? row.label + ": Off" : row.off_label);
+        add(row.symbol + "_on", row.on_label.empty()
+            ? label + separator + std::string(localization::Text(locale, "recomp.settings.state.on"))
+            : row.on_label);
+        add(row.symbol + "_off", row.off_label.empty()
+            ? label + separator + std::string(localization::Text(locale, "recomp.settings.state.off"))
+            : row.off_label);
       } else if (row.kind == Kind::kBindingSubmenu) {
         // Live binding rows are interned page-entry text, with no boot-time locale pair.
         continue;
       } else if (row.kind == Kind::kStateAction) {
-        add(row.symbol + "_on", row.label);
-        add(row.symbol + "_off", row.off_label.empty() ? row.label : row.off_label);
+        add(row.symbol + "_on", label);
+        add(row.symbol + "_off", row.off_label.empty() ? label : row.off_label);
       } else if (row.kind == Kind::kSelect) {
         if (row.setting == "graphics.interface_render_scale" ||
             row.setting == "graphics.gameplay_render_scale") {
-          add(row.symbol, row.label);
-          add(row.symbol + "_pending", row.label + ": Pending");
+          add(row.symbol, label);
+          add(row.symbol + "_pending",
+              label + separator + std::string(localization::Text(locale, "recomp.settings.state.pending")));
         }
         for (const Choice& choice : row.choices) {
-          add(row.symbol + "_" + SymbolToken(choice.token), row.label + ": " + choice.label);
+          const auto symbol = row.symbol + "_" + SymbolToken(choice.token);
+          add(symbol, label + separator + translate("choice", symbol, choice.label));
         }
       } else if (row.mark_selected) {
-        add(row.symbol + "_selected", "* " + row.label);
-        add(row.symbol, row.label);
+        add(row.symbol + "_selected", "* " + label);
+        add(row.symbol, label);
       } else {
-        add(row.symbol, row.label);
+        add(row.symbol, row.display_state.empty() ? label : label + separator +
+            std::string(localization::Text(locale, "recomp.settings.state." + row.display_state)));
       }
     }
   }
@@ -4214,9 +4185,9 @@ std::vector<std::pair<std::string, std::string>> Labels() {
   add("settings_title_audio", "AUDIO");
   // Every page title, derived from the same table: the key is stable per page name and the in-song
   // twin shares it, because both contexts draw the same words.
-  for (const PanelSpec& panel : AllPanels()) {
+  for (const PanelSpec& panel : AllPanels(locale)) {
     if (!panel.title_key.empty()) {
-      add(panel.title_key, UpperAscii(panel.title));
+      add(panel.title_key, locale == "eng" ? UpperAscii(panel.title) : panel.title);
     }
   }
   // The Play Current Song entry is not a row of this surface, so its label is not derived from the
@@ -4225,7 +4196,7 @@ std::vector<std::pair<std::string, std::string>> Labels() {
   // so its label must already be in the locale before the first live reveal.
   if ((g_configuration.play_current_song || g_configuration.menu_refresh_trial) &&
       !g_configuration.menu_music_songs.empty()) {
-    add(kPlayCurrentRow, kPlayCurrentLabel);
+    add(kPlayCurrentRow, std::string(localization::Text(locale, "recomp.menu.play_current_song")));
   }
   // The restored Download Content entry (owner request, 2026-10-20) is the same kind of key: added
   // whenever the boot builds the row, including the initially hidden menu-return inventory.
@@ -4236,6 +4207,12 @@ std::vector<std::pair<std::string, std::string>> Labels() {
   // row carries its string.
   if (g_configuration.rhythmverse_row) {
     add(kRhythmVerseRow, kRhythmVerseLabel);
+  }
+  for (auto& [symbol, label] : out) {
+    if (const auto translated = localization::Find(locale, "recomp.settings.guest." + symbol);
+        !translated.empty()) {
+      label = translated;
+    }
   }
   return out;
 }

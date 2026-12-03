@@ -30,6 +30,8 @@
 #pragma once
 
 #include <cstdint>
+
+#include "localization/catalog.h"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -109,7 +111,8 @@ std::string BindingRowLabel(const InputRowToken& token);
 // The binding token is unchanged either way (`input.general.a`), so a profile written before the
 // page was rebuilt binds the same control. `BindingRowLabel` answers from here, which is what
 // keeps the drawn row, the overlay's replacement line and the help caption spelling the same name.
-std::string InterfaceTargetLabel(remap::Target target);
+std::string InterfaceTargetLabel(remap::Target target,
+                                 std::string_view locale = localization::ActiveLocale());
 
 // ------------------------------------------------------------------------------------------------
 // The display spelling (P1 of the interface/gameplay mapping restructure plan, 2026-10-19)

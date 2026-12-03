@@ -1,5 +1,7 @@
 package org.rbblitz.android;
 
+import static org.rbblitz.android.NativeSetup.setupText;
+
 import android.content.ContentResolver;
 import android.content.res.AssetManager;
 import android.database.Cursor;
@@ -46,7 +48,7 @@ final class SetupFiles {
     }
 
     static void checkCanceled(BooleanSupplier canceled) throws IOException {
-        if (canceled.getAsBoolean()) throw new IOException("Game setup canceled.");
+        if (canceled.getAsBoolean()) throw new IOException(setupText("game_setup_canceled"));
     }
 
     static long copy(InputStream input, OutputStream output, long limit,
@@ -57,7 +59,7 @@ final class SetupFiles {
             checkCanceled(canceled);
             int length = input.read(buffer);
             if (length < 0) return copied;
-            if (length > limit - copied) throw new IOException("The selected content is too large.");
+            if (length > limit - copied) throw new IOException(setupText("source_too_large"));
             output.write(buffer, 0, length);
             copied += length;
         }
@@ -66,11 +68,11 @@ final class SetupFiles {
     static Path stageSelection(ContentResolver resolver, Uri uri, Path work, boolean isTree,
                                boolean retail, BooleanSupplier canceled) throws IOException {
         if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
-            throw new IOException("Select the source in the Android file picker.");
+            throw new IOException(setupText("choose_in_system_picker"));
         }
         long available = new StatFs(work.toString()).getAvailableBytes();
         long reserve = (retail ? 400 : 80) * MIB;
-        if (available <= reserve) throw new IOException("There is not enough free space to import this content.");
+        if (available <= reserve) throw new IOException(setupText("not_enough_import_space"));
         Stage stage = new Stage(resolver, Math.min(MAX_IMPORT, available - reserve), canceled);
         if (isTree) {
             Path destination = Files.createDirectory(work.resolve("folder"));
@@ -85,16 +87,16 @@ final class SetupFiles {
     static void stageSong(ContentResolver resolver, Uri uri, Path work, boolean folder,
                           BooleanSupplier canceled) throws IOException {
         if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
-            throw new IOException("Select the source in the Android file picker.");
+            throw new IOException(setupText("choose_in_system_picker"));
         }
         long available = new StatFs(work.toString()).getAvailableBytes();
         long remaining = Math.min(MAX_IMPORT, available - 80 * MIB);
-        if (remaining <= 0) throw new IOException("There is not enough free space to import songs.");
+        if (remaining <= 0) throw new IOException(setupText("not_enough_import_space"));
         Stage stage = new Stage(resolver, remaining, canceled);
         String treeId = folder ? DocumentsContract.getTreeDocumentId(uri) : null;
         Uri document = folder ? DocumentsContract.buildDocumentUriUsingTree(uri, treeId) : uri;
         try (Cursor cursor = resolver.query(document, DOCUMENT_COLUMNS, null, null, null)) {
-            if (cursor == null || !cursor.moveToFirst()) throw new IOException("Cannot read the selection.");
+            if (cursor == null || !cursor.moveToFirst()) throw new IOException(setupText("cannot_read_selection"));
             Path destination = work.resolve(validName(cursor.getString(1)));
             if (folder) stage.tree(uri, treeId, Files.createDirectory(destination), 0);
             else stage.file(uri, destination, cursor.isNull(3) ? -1 : cursor.getLong(3));
@@ -114,16 +116,16 @@ final class SetupFiles {
         }
 
         void tree(Uri root, String parent, Path destination, int depth) throws IOException {
-            if (depth > MAX_DEPTH) throw new IOException("The selected folder is nested too deeply.");
+            if (depth > MAX_DEPTH) throw new IOException(setupText("source_too_deep"));
             Uri list = DocumentsContract.buildChildDocumentsUriUsingTree(root, parent);
             try (Cursor cursor = resolver.query(list, DOCUMENT_COLUMNS, null, null, null)) {
-                if (cursor == null) throw new IOException("Cannot read the selected folder.");
+                if (cursor == null) throw new IOException(setupText("cannot_read_folder"));
                 while (cursor.moveToNext()) {
                     checkCanceled(canceled);
-                    if (++entries > MAX_ENTRIES) throw new IOException("The selected folder has too many entries.");
+                    if (++entries > MAX_ENTRIES) throw new IOException(setupText("source_too_many_entries"));
                     String id = cursor.getString(0);
                     Path child = destination.resolve(validName(cursor.getString(1)));
-                    if (Files.exists(child)) throw new IOException("The selected folder has duplicate entries.");
+                    if (Files.exists(child)) throw new IOException(setupText("source_duplicate_entries"));
                     if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(2))) {
                         tree(root, id, Files.createDirectory(child), depth + 1);
                     } else {
@@ -135,9 +137,9 @@ final class SetupFiles {
         }
 
         void file(Uri uri, Path destination, long size) throws IOException {
-            if (size > remaining) throw new IOException("There is not enough free space to copy the selected source.");
+            if (size > remaining) throw new IOException(setupText("not_enough_import_space"));
             try (InputStream input = resolver.openInputStream(uri)) {
-                if (input == null) throw new IOException("The file provider did not open the selected source.");
+                if (input == null) throw new IOException(setupText("source_not_opened"));
                 try (OutputStream output = Files.newOutputStream(destination)) {
                     remaining -= copy(input, output, remaining, canceled);
                 }
@@ -148,7 +150,7 @@ final class SetupFiles {
     private static String validName(String name) throws IOException {
         if (name == null || isBlank(name) || name.equals(".") || name.equals("..") ||
                 name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) {
-            throw new IOException("The selected folder contains an invalid filename.");
+            throw new IOException(setupText("invalid_filename"));
         }
         return name;
     }
@@ -189,7 +191,7 @@ final class SetupFiles {
     private static void copyAssets(AssetManager assets, String source, Path destination,
                                    BooleanSupplier canceled) throws IOException {
         String[] children = assets.list(source);
-        if (children == null || children.length == 0) throw new IOException("A required app resource folder is empty.");
+        if (children == null || children.length == 0) throw new IOException(setupText("resource_missing"));
         for (String child : children) {
             String name = source + '/' + validName(child);
             Path output = destination.resolve(child);

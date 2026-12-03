@@ -40,6 +40,9 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Check catalog generation
+        run: python3 -B scripts/messages/generate_feed.py --check
+
       - name: Validate against the latest published setup release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

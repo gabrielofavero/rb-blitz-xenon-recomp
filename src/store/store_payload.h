@@ -123,9 +123,9 @@ inline constexpr char kSearchKeyboardResultMethod[] = "virtual_keyboard_result_m
 // The keyboard's own title and description tokens (P9-11). The Ultimate payload's song search
 // passes `search_for_song` / `search_for_song_desc`, but retail's locale carries neither, so both
 // are added by `menu_payload.cpp` while the store is on.
-inline constexpr char kSearchKeyboardTitleToken[] = "search_for_song";
+inline constexpr char kSearchKeyboardTitleToken[] = "rbbz_store_search_title";
 inline constexpr char kSearchKeyboardTitleText[] = "SEARCH";
-inline constexpr char kSearchKeyboardDescToken[] = "search_for_song_desc";
+inline constexpr char kSearchKeyboardDescToken[] = "rbbz_store_search_description";
 inline constexpr char kSearchKeyboardDescText[] =
     "Search by artist or song title, one at a time.";
 // The store page the Search row asks for, as the front menu names it: `MenuProviderPath(locale,

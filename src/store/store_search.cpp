@@ -6,6 +6,8 @@
 
 #include "store/store_search.h"
 
+#include "localization/format.h"
+
 #include <chrono>
 #include <iterator>
 #include <mutex>
@@ -177,10 +179,15 @@ bool IsDuplicatePress(const StoreOp op, const std::string_view token) {
   return same;
 }
 
-std::string Quote(const std::string& text) { return "\"" + text + "\""; }
+std::string ResultsTextLocked() {
+  if (g_offers.size() == 1) {
+    return localization::Format("recomp.store.search.one_match", g_offers.size(), g_text.text());
+  }
+  return localization::Format("recomp.store.search.matches", g_offers.size(), g_text.text());
+}
 
-std::string CountNoun(const std::size_t count) {
-  return std::to_string(count) + (count == 1 ? " match for " : " matches for ");
+std::string NoMatchesTextLocked() {
+  return localization::Format("recomp.store.search.no_matches", g_text.text());
 }
 
 // Any edit of the field makes an in-flight answer stale: it was computed for the previous query.
@@ -204,30 +211,27 @@ std::string StatusTextLocked() {
     case SearchState::kIdle:
       return {};
     case SearchState::kEditing:
-      return g_text.text().empty() ? std::string(kSearchGuidance)
-                                   : "Search: " + g_text.text();
+      return g_text.text().empty() ? std::string(localization::Text("recomp.store.search.guidance"))
+                                   : localization::Format("recomp.store.search.field", g_text.text());
     case SearchState::kTooShort:
-      return kSearchTooShort;
-    case SearchState::kSearching: {
-      std::string text = "Searching for " + Quote(g_text.text()) + "...";
-      // P7's chunking: a multi-page answer says how far it has got, so a slow catalogue reads as
-      // progress rather than a hang.
+      return std::string(localization::Text("recomp.store.search.short"));
+    case SearchState::kSearching:
       if (g_pending.active && g_pending.pages_done > 0) {
-        text += " (" + std::to_string(g_pending.pages_done) +
-                (g_pending.pages_done == 1 ? " page)" : " pages)");
+        if (g_pending.pages_done == 1) {
+          return localization::Format("recomp.store.search.in_progress_one", g_text.text(), g_pending.pages_done);
+        }
+        return localization::Format("recomp.store.search.in_progress_many", g_text.text(), g_pending.pages_done);
       }
-      return text;
-    }
+      return localization::Format("recomp.store.search.in_progress", g_text.text());
     case SearchState::kResults:
-      return CountNoun(g_offers.size()) + Quote(g_text.text()) + ". " +
-             (g_offers.size() == 1 ? kSearchListHintOne : kSearchListHint);
+      return ResultsTextLocked();
     case SearchState::kNoResults:
-      return "No matches for " + Quote(g_text.text()) + ". " + kSearchRetryHint;
+      return NoMatchesTextLocked();
     case SearchState::kFailed:
-      return g_failure.empty() ? std::string("The search failed. Try again.")
-                               : "The search failed: " + g_failure + ". Try again.";
+      return g_failure.empty() ? std::string(localization::Text("recomp.store.search.failed"))
+                               : localization::Format("recomp.store.search.failure_detail", g_failure);
     case SearchState::kDisabled:
-      return kSearchDisabled;
+      return std::string(localization::Text("recomp.store.search.disabled"));
   }
   return {};
 }
@@ -240,27 +244,26 @@ void NotifyOutcomeLocked() {
   switch (g_state) {
     case SearchState::kTooShort:
       level = Level::kWarning;
-      title = "Search needs more text";
-      text = kSearchTooShort;
+      title = std::string(localization::Text("recomp.store.search.title_too_short"));
+      text = std::string(localization::Text("recomp.store.search.short"));
       break;
     case SearchState::kDisabled:
       level = Level::kWarning;
-      title = "RhythmVerse is disabled";
-      text = kSearchDisabled;
+      title = std::string(localization::Text("recomp.store.disabled.title"));
+      text = std::string(localization::Text("recomp.store.search.disabled"));
       break;
     case SearchState::kFailed:
       level = Level::kError;
-      title = "RhythmVerse search failed";
-      text = "Could not complete the search. Check your connection and try again.";
+      title = std::string(localization::Text("recomp.store.search.title_failed"));
+      text = std::string(localization::Text("recomp.store.search.connection"));
       break;
     case SearchState::kNoResults:
-      title = "No search results";
-      text = "No matches for " + Quote(g_text.text()) + ". " + kSearchRetryHint;
+      title = std::string(localization::Text("recomp.store.search.empty"));
+      text = NoMatchesTextLocked();
       break;
     case SearchState::kResults:
-      title = "RhythmVerse search";
-      text = CountNoun(g_offers.size()) + Quote(g_text.text()) + ". " +
-             (g_offers.size() == 1 ? kSearchListHintOne : kSearchListHint);
+      title = std::string(localization::Text("recomp.store.search.title"));
+      text = ResultsTextLocked();
       break;
     default: return;  // Editing stays beside the field; progress has a guest loading modal.
   }
@@ -380,7 +383,7 @@ SearchSubmit SearchSubmitQuery() {
   if (!settings->enabled) {
     g_state = SearchState::kDisabled;
     out.state = g_state;
-    out.why = kSearchDisabled;
+    out.why = std::string(localization::Text("recomp.store.search.disabled"));
     NotifyOutcomeLocked();
     return out;
   }
@@ -399,7 +402,7 @@ SearchSubmit SearchSubmitQuery() {
       g_failure = std::string(QueryProblemText(problem));
     }
     out.state = g_state;
-    out.why = g_state == SearchState::kTooShort ? std::string(kSearchTooShort)
+    out.why = g_state == SearchState::kTooShort ? std::string(localization::Text("recomp.store.search.short"))
                                                 : std::string(QueryProblemText(problem));
     NotifyOutcomeLocked();
     return out;
@@ -412,7 +415,7 @@ SearchSubmit SearchSubmitQuery() {
   if (now < g_retry_at) {
     const auto remaining =
         std::chrono::duration_cast<std::chrono::seconds>(g_retry_at - now).count() + 1;
-    out.why = "the catalogue is busy; try again in " + std::to_string(remaining) + " s";
+    out.why = localization::Format("recomp.store.search.retry_seconds", remaining);
     // A refusal while an answer is on screen is not a failure of that answer: the list the Search
     // row opens is still the last good one, so the state is left alone and only the reason travels
     // (the guest hook logs it). Otherwise the busy sentence becomes the strip's own.
@@ -422,7 +425,7 @@ SearchSubmit SearchSubmitQuery() {
     }
     out.state = g_state;
     ui::notifications::Post("store.search", ui::notifications::Level::kWarning,
-                            "RhythmVerse is busy", out.why + ".");
+                            std::string(localization::Text("recomp.store.busy.title")), out.why + ".");
     return out;
   }
   ++g_generation;
@@ -532,7 +535,7 @@ bool SearchFailAfter(std::uint64_t generation, std::string reason,
     g_state = SearchState::kResults;
     g_show = true;
     ui::notifications::Post("store.search", ui::notifications::Level::kWarning,
-        "RhythmVerse search incomplete", "Some results could not be loaded. Try the search again later.");
+        std::string(localization::Text("recomp.store.search.incomplete.title")), std::string(localization::Text("recomp.store.search.incomplete.body")));
     return true;
   }
   g_failure = std::move(reason);

@@ -170,6 +170,8 @@ Write-Step 'Payload'
 # Validate the one authored feed even when an existing payload snapshot can be
 # reused. A changed feed invalidates that snapshot in payload_provenance.ps1.
 $feedValidator = Join-Path $repoRoot 'scripts/messages/check_feed.mjs'
+$feedGenerator = Join-Path $repoRoot 'scripts/messages/generate_feed.py'
+Invoke-Native -Exe 'python' -Arguments @('-B', $feedGenerator, '--check') -What 'check generated messages feed'
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     throw 'Node.js is required to validate assets/messages/feed.json before packaging.'
 }
@@ -322,6 +324,10 @@ Remove-Item -LiteralPath (Join-Path $generatedDir 'RockBandBlitzUpdater.exe') -E
 $setupBaseName = "RockBandBlitz-$appVersion-amd64-windows"
 
 Write-Step 'Compiling the setup executable'
+
+$messageGenerator = Join-Path $installerDir 'tools/generate_inno_messages.py'
+Invoke-Native -Exe 'python' -Arguments @('-B', $messageGenerator, (Join-Path $generatedDir 'localized_messages.iss')) `
+    -What 'generate Inno Setup language strings'
 
 # /F overrides OutputBaseFilename, so the name lives here rather than in the
 # script: the version in it is the one this build actually compiled in.

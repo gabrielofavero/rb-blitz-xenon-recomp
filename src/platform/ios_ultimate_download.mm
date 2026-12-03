@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "platform/ios_ultimate_download.h"
+#include "localization/catalog.h"
 #include <fstream>
 #import <Foundation/Foundation.h>
 
@@ -24,7 +25,7 @@
   NSHTTPURLResponse* http = (NSHTTPURLResponse*)response;
   if (![response isKindOfClass:NSHTTPURLResponse.class] || http.statusCode != 200 ||
       (response.expectedContentLength >= 0 && uint64_t(response.expectedContentLength) != limit)) {
-    self.failure = @"The Ultimate server returned an unexpected response or file size.";
+    self.failure = @(rb_blitz::localization::Text("recomp.setup.ultimate_invalid_response").data());
     completion(NSURLSessionResponseCancel);
     return;
   }
@@ -34,7 +35,7 @@
     willPerformHTTPRedirection:(NSHTTPURLResponse*)response newRequest:(NSURLRequest*)request
     completionHandler:(void (^)(NSURLRequest*))completion {
   if (++redirects > 5 || ![request.URL.scheme.lowercaseString isEqualToString:@"https"]) {
-    self.failure = @"The Ultimate download redirected to an unsupported address.";
+    self.failure = @(rb_blitz::localization::Text("recomp.setup.ultimate_invalid_redirect").data());
     completion(nil);
   } else {
     completion(request);
@@ -43,24 +44,27 @@
 - (void)URLSession:(NSURLSession*)session dataTask:(NSURLSessionDataTask*)task
     didReceiveData:(NSData*)data {
   if (data.length > limit - received || (callbacks.cancelled && callbacks.cancelled())) {
-    self.failure = @"The Ultimate download was canceled or exceeded its expected size.";
+    self.failure = @(rb_blitz::localization::Text("recomp.setup.ultimate_download_interrupted").data());
     [task cancel];
     return;
   }
   stream.write(static_cast<const char*>(data.bytes), data.length);
   if (!stream) {
-    self.failure = @"Could not save the Ultimate download. Check available storage.";
+    self.failure = @(rb_blitz::localization::Text("recomp.setup.ultimate_cannot_save").data());
     [task cancel];
     return;
   }
   received += data.length;
-  if (callbacks.progress) callbacks.progress(int(40 * received / limit), "Downloading Ultimate");
+  if (callbacks.progress) callbacks.progress(int(40 * received / limit),
+      rb_blitz::localization::Text("recomp.setup.downloading_ultimate"));
 }
 - (void)URLSession:(NSURLSession*)session task:(NSURLSessionTask*)task
     didCompleteWithError:(NSError*)error {
   stream.close();
   if (!self.failure && error) self.failure = error.localizedDescription;
-  if (!self.failure && stream.fail()) self.failure = @"Could not finish saving the Ultimate download.";
+  if (!self.failure && stream.fail()) {
+    self.failure = @(rb_blitz::localization::Text("recomp.setup.ultimate_cannot_finish").data());
+  }
   dispatch_semaphore_signal(self.finished);
 }
 @end
@@ -73,7 +77,7 @@ bool DownloadIOSUltimate(const std::filesystem::path& destination,
   @autoreleasepool {
     NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:pins.url.c_str()]];
     if (![url.scheme.lowercaseString isEqualToString:@"https"] || !pins.size) {
-      if (error) *error = "The Ultimate download configuration is invalid";
+      if (error) *error = rb_blitz::localization::Text("recomp.setup.ultimate_invalid_config");
       return false;
     }
     RBBlitzUltimateDownload* delegate = [RBBlitzUltimateDownload new];
@@ -81,7 +85,7 @@ bool DownloadIOSUltimate(const std::filesystem::path& destination,
     delegate->limit = pins.size;
     delegate->stream.open(destination, std::ios::binary | std::ios::trunc);
     if (!delegate->stream) {
-      if (error) *error = "Cannot create the Ultimate download file";
+      if (error) *error = rb_blitz::localization::Text("recomp.setup.ultimate_cannot_create");
       return false;
     }
     delegate.finished = dispatch_semaphore_create(0);

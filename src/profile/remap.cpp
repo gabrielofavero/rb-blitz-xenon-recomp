@@ -5,6 +5,8 @@
 
 #include "profile/remap.h"
 
+#include "localization/catalog.h"
+
 #include <algorithm>
 #include <array>
 #include <initializer_list>
@@ -28,20 +30,20 @@ constexpr std::array<TargetInfo, kTargetCount> kTargetInfo{{
     {Target::kB, "b", "B", 0x2000},
     {Target::kX, "x", "X", 0x4000},
     {Target::kY, "y", "Y", 0x8000},
-    {Target::kLeftShoulder, "left_shoulder", "Left bumper", 0x0100},
-    {Target::kRightShoulder, "right_shoulder", "Right bumper", 0x0200},
+    {Target::kLeftShoulder, "left_shoulder", "recomp.input.target.left_bumper", 0x0100},
+    {Target::kRightShoulder, "right_shoulder", "recomp.input.target.right_bumper", 0x0200},
     // The triggers have no bit: the guest reads them as analog values, so a binding writes the
     // byte instead. See TargetBit.
-    {Target::kLeftTrigger, "left_trigger", "Left trigger", 0x0000},
-    {Target::kRightTrigger, "right_trigger", "Right trigger", 0x0000},
+    {Target::kLeftTrigger, "left_trigger", "recomp.input.target.left_trigger", 0x0000},
+    {Target::kRightTrigger, "right_trigger", "recomp.input.target.right_trigger", 0x0000},
     {Target::kBack, "back", "Back", 0x0020},
     {Target::kStart, "start", "Start", 0x0010},
-    {Target::kLeftThumb, "left_thumb", "Left stick", 0x0040},
-    {Target::kRightThumb, "right_thumb", "Right stick", 0x0080},
-    {Target::kDpadUp, "dpad_up", "D-pad up", 0x0001},
-    {Target::kDpadDown, "dpad_down", "D-pad down", 0x0002},
-    {Target::kDpadLeft, "dpad_left", "D-pad left", 0x0004},
-    {Target::kDpadRight, "dpad_right", "D-pad right", 0x0008},
+    {Target::kLeftThumb, "left_thumb", "recomp.input.target.left_stick", 0x0040},
+    {Target::kRightThumb, "right_thumb", "recomp.input.target.right_stick", 0x0080},
+    {Target::kDpadUp, "dpad_up", "recomp.input.pad.dpad_up", 0x0001},
+    {Target::kDpadDown, "dpad_down", "recomp.input.pad.dpad_down", 0x0002},
+    {Target::kDpadLeft, "dpad_left", "recomp.input.pad.dpad_left", 0x0004},
+    {Target::kDpadRight, "dpad_right", "recomp.input.pad.dpad_right", 0x0008},
 }};
 
 // The row names this build refuses outright, and the only ones (contracts §2.3). A `[remap]` row
@@ -261,9 +263,11 @@ std::optional<Target> ParseTarget(std::string_view name) {
   return std::nullopt;
 }
 
-std::string_view TargetLabel(Target target) {
+std::string_view TargetLabel(Target target, std::string_view locale) {
   const TargetInfo* info = InfoFor(target);
-  return info == nullptr ? std::string_view{} : std::string_view(info->label);
+  if (!info) return {};
+  const std::string_view label = info->label;
+  return label.starts_with("recomp.") ? localization::Text(locale, label) : label;
 }
 
 const std::vector<PadDirection>& PadDirections() {

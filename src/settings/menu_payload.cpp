@@ -2,12 +2,15 @@
 #include "settings/menu_payload.h"
 #include "hooks/offline_powerups.h"
 #include "input/touch_controls.h"
+#include "localization/catalog.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <iterator>
 #include <numeric>
 #include <set>
+#include <span>
 #include "store/store_metadata.h"
 #include "store/store_payload.h"
 #include "ui/settings_screen.h"
@@ -997,13 +1000,43 @@ bool ConfigureMessagesUpdateInbox(std::vector<Node>* roots, std::string* why) {
   return true;
 }
 
-bool SetRefreshRowLabel(std::vector<ui::dtb::Node>* roots, bool refresh_row_active) {
-  if (!refresh_row_active) return false;
-  std::string why;
-  // Only the locales that spell the row's shipped label are relabelled; a translation of "Download
-  // Content" is left alone (the same scope the in-flight relabel always had).
-  return ui::screen::ReplaceLocaleEntry(roots, menu_options::kDlcRowKey,
-      menu_options::kDlcRowLabel, menu_options::kDlcRowRefreshLabel, &why);
+namespace {
+
+Node* UniqueLocaleString(std::vector<Node>& roots, std::string_view key) {
+  Node* target = nullptr;
+  for (auto& root : roots) {
+    if (root.tag != ui::dtb::kArray || root.kids.empty() ||
+        root.kids[0].tag != ui::dtb::kSymbol || root.kids[0].text != key)
+      continue;
+    if (target || root.kids.size() != 2 || root.kids[1].tag != ui::dtb::kString)
+      return nullptr;
+    target = &root.kids[1];
+  }
+  return target;
+}
+
+bool ReplaceRequiredLocaleValue(std::vector<Node>& roots, std::string_view key,
+                                std::string_view value) {
+  auto* target = UniqueLocaleString(roots, key);
+  if (!target || value.empty()) return false;
+  target->text = value;
+  return true;
+}
+
+std::string_view GuestLocaleId(std::string_view record) {
+  constexpr std::string_view prefix = "ui/locale/";
+  if (!record.starts_with(prefix)) return "eng";
+  record.remove_prefix(prefix.size());
+  return record.substr(0, record.find('/'));
+}
+
+}  // namespace
+
+bool SetRefreshRowLabel(std::vector<ui::dtb::Node>* roots, bool refresh_row_active,
+                        std::string_view locale) {
+  return roots && refresh_row_active &&
+         ReplaceRequiredLocaleValue(*roots, menu_options::kDlcRowKey,
+                                    localization::Text(locale, "recomp.library.refresh_songs"));
 }
 
 namespace {
@@ -1015,13 +1048,6 @@ namespace {
 constexpr std::string_view kRetailCreditsHeading = "Core Development Team";
 constexpr std::string_view kUltimateCreditsHeading =
     "Rock Band Blitz Ultimate 2.0 Development Team";
-constexpr std::string_view kRecompilationHeading = "Recompilation Project";
-constexpr std::string_view kRecompilationUltimateHeading =
-    "Recompilation Project & Ultimate 2.0 Mod";
-constexpr std::string_view kThanksHeading = "Thanks To";
-constexpr std::string_view kDeveloperRole = "Developer";
-constexpr std::string_view kRecompilationDeveloperRole = "Recompilation Developer";
-constexpr std::string_view kUltimateDeveloperRole = "Ultimate 2.0 Developer";
 constexpr std::string_view kRecompilationName = "Gabriel Fávero";
 constexpr std::string_view kUltimateName = "Synchrony";
 
@@ -1033,28 +1059,280 @@ constexpr std::string_view kUltimateName = "Synchrony";
 // drift. Both columns stay well inside what the retail screen already draws - its own longest
 // role is 53 characters, its longest name 36.
 struct CreditRow {
-  std::string_view role;
+  std::string_view role_key;
   std::string_view name;
+  bool translate_name = false;
 };
 constexpr CreditRow kThanksRows[] = {
-    {"Recompiler", "ReXGlue Team"},
-    {"Static Recompiler", "XenonRecomp"},
-    {"Emulation Research", "Xenia Project"},
-    {"Engine References (RB3)", "band3_recomp by ihatecompvir"},
-    {"Customs Store", "RhythmVerse"},
-    {"Asset Tooling", "MiloLib"},
-    {"Song Format References", "Onyx Music Game Toolkit"},
-    {"Button Layouts (Adapted)", "Nicolae (XELU) Berbece, Paul Paun"},
-    {"Controller Layouts (Adapted)", "Nicolae (XELU) Berbece, Paul Paun"},
-    {"Nintendo Switch 1/2 Layouts (Adapted)", "zacksly"},
-    {"Steam Deck Layouts (Adapted)", "Official device artwork"},
-    {"Quest 1/2 Layouts (Adapted)", "Official device artwork"},
+    {"recomp.credits.recompiler", "ReXGlue Team"},
+    {"recomp.credits.static_recompiler", "XenonRecomp"},
+    {"recomp.credits.emulation", "Xenia Project"},
+    {"recomp.credits.engine", "band3_recomp by ihatecompvir"},
+    {"recomp.credits.store", "RhythmVerse"},
+    {"recomp.credits.asset_tools", "MiloLib"},
+    {"recomp.credits.song_format", "Onyx Music Game Toolkit"},
+    {"recomp.credits.button_layouts", "Nicolae (XELU) Berbece, Paul Paun"},
+    {"recomp.credits.controller_layouts", "Nicolae (XELU) Berbece, Paul Paun"},
+    {"recomp.credits.switch_layouts", "zacksly"},
+    {"recomp.credits.steam_deck_layouts", "recomp.credits.official_artwork", true},
+    {"recomp.credits.quest_layouts", "recomp.credits.official_artwork", true},
 };
 
 bool IsArrayWithSymbol(const Node& node, std::string_view symbol) {
   return node.tag == ui::dtb::kArray && !node.kids.empty() &&
          node.kids[0].tag == ui::dtb::kSymbol &&
          std::string_view(node.kids[0].text) == symbol;
+}
+
+constexpr char kAudioBassBoostToken[] = "rbbz_av_bass_boost";
+constexpr char kAudioEnabledToken[] = "rbbz_av_enabled";
+constexpr char kAudioDisabledToken[] = "rbbz_av_disabled";
+
+bool RetargetAudioBassBoost(std::vector<Node>* roots, std::string* error) {
+  auto* populate = PanelMethod(roots, "av_options_panel", "enter_audio_video");
+  auto* select = PanelMethod(roots, "av_options_panel", "SELECT_MSG");
+  const auto find_row = [](auto&& self, Node& node) -> Node* {
+    if (IsArrayWithSymbol(node, "av_bass_boost")) return &node;
+    for (auto& kid : node.kids) {
+      if (auto* match = self(self, kid)) return match;
+    }
+    return nullptr;
+  };
+  auto* row = populate ? find_row(find_row, *populate) : nullptr;
+  auto* action = select ? find_row(find_row, *select) : nullptr;
+  if (!row || !action || row->kids.size() != 2 || row->kids[1].tag != ui::dtb::kCommand) {
+    if (error) *error = "native audio bass-boost row or selection changed";
+    return false;
+  }
+  auto& value = row->kids[1].kids;
+  if (value.size() != 4 || value[0].tag != ui::dtb::kSymbol || value[0].text != "if_else" ||
+      value[2].tag != ui::dtb::kSymbol || value[2].text != "enabled_token" ||
+      value[3].tag != ui::dtb::kSymbol || value[3].text != "disabled_token") {
+    if (error) *error = "native audio bass-boost value changed";
+    return false;
+  }
+  row->kids[0].text = kAudioBassBoostToken;
+  action->kids[0].text = kAudioBassBoostToken;
+  value[2].text = kAudioEnabledToken;
+  value[3].text = kAudioDisabledToken;
+  return true;
+}
+
+bool AddAudioLocale(std::vector<Node>* roots, std::string_view locale, std::string* error) {
+  constexpr std::string_view kRetailSeparator = " | %s";
+  auto* retail = UniqueLocaleString(*roots, "av_bass_boost");
+  if (!retail || !retail->text.ends_with(kRetailSeparator)) {
+    if (error) *error = "native audio bass-boost locale format changed";
+    return false;
+  }
+  auto caption = retail->text.substr(0, retail->text.size() - kRetailSeparator.size());
+  caption += locale == "fre" ? " : %s" : ": %s";
+  return ui::screen::AddLocaleEntry(roots, kAudioBassBoostToken, caption, error) &&
+         ui::screen::AddLocaleEntry(roots, kAudioEnabledToken,
+                                   localization::Text(locale, "recomp.audio.enabled"), error) &&
+         ui::screen::AddLocaleEntry(roots, kAudioDisabledToken,
+                                   localization::Text(locale, "recomp.audio.disabled"), error);
+}
+
+struct UltimateLocaleRecord {
+  std::vector<Node> shared;
+  std::vector<std::pair<std::string_view, std::string_view>> tokens;
+  std::vector<Node> conditional;
+  ui::dtb::RootHeader header;
+};
+
+using LocaleToken = std::pair<std::string_view, std::string_view>;
+constexpr LocaleToken kUltimateModTokens[] = {
+    {"screenshot_taken", "recomp.results.screenshot_saved"},
+    {"take_screenshot", "recomp.results.save_screenshot"},
+    {"mod_settings", "ultimate.settings.mod"},
+    {"mod_game", "ultimate.settings.gameplay"},
+    {"mod_visual", "ultimate.settings.visual"},
+    {"mod_other", "ultimate.settings.other"},
+    {"reboot_warning", "ultimate.settings.reboot_warning"},
+    {"server_url", "ultimate.settings.server_address"},
+    {"os_unlock_all", "ultimate.settings.unlock_all"},
+    {"os_precision", "ultimate.settings.precision"},
+    {"os_disable_dof", "ultimate.settings.disable_depth_of_field"},
+    {"os_disable_rw", "ultimate.settings.disable_track_wiggles"},
+    {"os_force_skybox", "ultimate.settings.force_skybox"},
+    {"os_server_url", "ultimate.settings.redirect_server"},
+    {"os_server_ssl", "ultimate.settings.use_ssl"},
+    {"os_p9dlc", "ultimate.settings.load_beatles_dlc"},
+    {"os_hud_settings", "ultimate.settings.hud"},
+    {"os_hide_hud", "ultimate.settings.hide_hud"},
+    {"os_hide_hud0", "ultimate.settings.hide_hud_off"},
+    {"os_goldprogress", "ultimate.settings.show_gold_progress"},
+    {"os_progressbar", "ultimate.settings.show_progress_bar"},
+    {"os_show_timer", "ultimate.settings.show_song_timer"},
+    {"os_show_pb", "ultimate.settings.show_personal_best"},
+    {"os_show_steak", "ultimate.settings.show_note_streak"},
+    {"os_input_viewer", "ultimate.settings.show_input_viewer"},
+    {"os_plot_settings", "ultimate.settings.scenery"},
+    {"os_disable_plots", "ultimate.settings.disable_scenery"},
+    {"os_force_plot", "ultimate.settings.force_scenery"},
+    {"default", "ultimate.settings.default"},
+    {"high", "ultimate.settings.high"},
+    {"low", "ultimate.settings.low"},
+    {"os_letterbox", "ultimate.settings.letterboxing"},
+    {"os_cameraangle", "ultimate.settings.camera_angle"},
+    {"os_gems_fmt", "ultimate.settings.gems"},
+    {"os_speedmod", "ultimate.settings.game_speed"},
+    {"plot_bodega_a", "ultimate.scenery.bodega"},
+    {"plot_bodegapartment_a", "ultimate.scenery.bodega_apartment"},
+    {"plot_brownstone_a", "ultimate.scenery.brownstone_a"},
+    {"plot_brownstone_b", "ultimate.scenery.brownstone_b"},
+    {"plot_bus_used_car", "ultimate.scenery.used_cars"},
+    {"plot_firehouse_townhall", "ultimate.scenery.firehouse_town_hall"},
+    {"plot_gasstation_a", "ultimate.scenery.gas_station"},
+    {"plot_hotel_a", "ultimate.scenery.hotel"},
+    {"plot_quickmart_a", "ultimate.scenery.quickmart"},
+    {"plot_stores_a", "ultimate.scenery.stores"},
+    {"plot_subway_a", "ultimate.scenery.subway"},
+    {"plot_subwaylong_a", "ultimate.scenery.long_subway"},
+    {"plot_theater_a", "ultimate.scenery.theater"},
+    {"plot_tokyo_a", "ultimate.scenery.tokyo_a"},
+    {"plot_tokyo_b", "ultimate.scenery.tokyo_b"},
+    {"plot_tokyo_c", "ultimate.scenery.tokyo_c"},
+    {"no_skybox", "ultimate.scenery.no_skybox"},
+    {"default_skybox", "ultimate.scenery.default_skybox"},
+    {"personal_best", "ultimate.results.personal_best"},
+    {"personal_best_msg", "ultimate.results.personal_best_score"},
+    {"previous_best_msg", "ultimate.results.previous_best_score"},
+    {"new_pb", "ultimate.results.new_best"},
+    {"your_best", "ultimate.results.your_best"},
+    {"on", "ultimate.settings.on"},
+    {"off", "ultimate.settings.off"},
+    {"search", "recomp.search.keyboard_title"},
+    {"search_for_song", "ultimate.search.title"},
+    {"search_for_song_desc", "ultimate.search.description"},
+};
+
+constexpr LocaleToken kUltimateSourceTokens[] = {
+    {"customs", "ultimate.source.customs"},
+    {"djhero2_beta", "ultimate.source.djhero2_beta"},
+    {"djhero2dlc", "ultimate.source.djhero2dlc"},
+    {"djhero_beta", "ultimate.source.djhero_beta"},
+    {"djherodlc", "ultimate.source.djherodlc"},
+    {"gh", "ultimate.source.gh"},
+    {"gh1_beta", "ultimate.source.gh1_beta"},
+    {"gh2_beta", "ultimate.source.gh2_beta"},
+    {"gh2dlc", "ultimate.source.gh2dlc"},
+    {"gh3_beta", "ultimate.source.gh3_beta"},
+    {"gh3dlc", "ultimate.source.gh3dlc"},
+    {"gh5_beta", "ultimate.source.gh5_beta"},
+    {"gh5dlc", "ultimate.source.gh5dlc"},
+    {"gh6_beta", "ultimate.source.gh6_beta"},
+    {"gh80s_beta", "ultimate.source.gh80s_beta"},
+    {"ghdlc", "ultimate.source.ghdlc"},
+    {"ghwordlc", "ultimate.source.ghwordlc"},
+    {"ghwtdlc", "ultimate.source.ghwtdlc"},
+    {"jd", "ultimate.source.jd"},
+    {"lipsdlc", "ultimate.source.lipsdlc"},
+    {"meme", "ultimate.source.meme"},
+    {"pgdlc", "ultimate.source.pgdlc"},
+    {"rb1_beta", "ultimate.source.rb1_beta"},
+    {"rb1_dlc", "ultimate.source.rb1_dlc"},
+    {"rb2_beta", "ultimate.source.rb2_beta"},
+    {"rb3_beta", "ultimate.source.rb3_beta"},
+    {"rb3_dlc", "ultimate.source.rb3_dlc"},
+    {"rb4_dlc", "ultimate.source.rb4_dlc"},
+    {"rb4dlc", "ultimate.source.rb4dlc"},
+    {"rhythmverse", "ultimate.source.rhythmverse"},
+    {"rrdlc", "ultimate.source.rrdlc"},
+    {"rs2014dlc", "ultimate.source.rs2014dlc"},
+    {"rsdlc", "ultimate.source.rsdlc"},
+    {"scgmd", "ultimate.source.scgmd"},
+    {"ssdlc", "ultimate.source.ssdlc"},
+    {"ssgdlc", "ultimate.source.ssgdlc"},
+    {"ugc", "ultimate.source.ugc"},
+    {"ugc_plus", "ultimate.source.ugc_plus"},
+    {"ugc_rv", "ultimate.source.ugc_rv"},
+    {"yargdlc", "ultimate.source.yargdlc"},
+};
+
+bool ReadUltimateLocale(const RecordReader& read, const std::string& path,
+                        std::span<const LocaleToken> tokens, bool mod, UltimateLocaleRecord* out,
+                        std::string* error) {
+  std::vector<uint8_t> bytes;
+  std::vector<Node> nodes;
+  if (!read(path, &bytes, error) ||
+      !ui::dtb::Parse(bytes.data(), bytes.size(), &nodes, &out->header, error))
+    return false;
+
+  bool include_sources = false;
+  std::map<std::string_view, std::string_view> moved;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    auto& node = nodes[i];
+    if (mod && i == 0) include_sources = node.tag == 0x21 && node.text == "locale_sources.dta";
+    if (mod && node.tag == ui::dtb::kIfdef && node.text == "HX_PS3") {
+      // Keep both OS-dependent definitions under the same #ifdef / #else as the installed record.
+      constexpr uint32_t kElse = 0x08;
+      if (!out->conditional.empty() || i + 4 >= nodes.size() ||
+          !IsArrayWithSymbol(nodes[i + 1], "os_online_acc") || nodes[i + 2].tag != kElse ||
+          !IsArrayWithSymbol(nodes[i + 3], "os_online_acc") ||
+          nodes[i + 4].tag != ui::dtb::kEndif) {
+        if (error) *error = "Ultimate locale platform conditional changed";
+        return false;
+      }
+      for (const size_t j : {i + 1, i + 3}) {
+        if (nodes[j].kids.size() != 2 || nodes[j].kids[1].tag != ui::dtb::kString) {
+          if (error) *error = "Ultimate online achievements label changed shape";
+          return false;
+        }
+      }
+      out->conditional.assign(nodes.begin() + i, nodes.begin() + i + 5);
+      i += 4;
+      continue;
+    }
+    if (node.tag == ui::dtb::kArray && node.kids.size() == 2 &&
+        node.kids[0].tag == ui::dtb::kSymbol && node.kids[1].tag == ui::dtb::kString) {
+      const auto match = std::ranges::find(tokens, std::string_view(node.kids[0].text), &LocaleToken::first);
+      if (match != tokens.end()) {
+        const auto [entry, inserted] = moved.emplace(match->first, node.kids[1].text);
+        if (!inserted && (match->first != "os_force_skybox" || entry->second != node.kids[1].text)) {
+          if (error) *error = "unexpected duplicate Ultimate locale token " + node.kids[0].text;
+          return false;
+        }
+        if (inserted) out->tokens.push_back(*match);
+        continue;
+      }
+    }
+    out->shared.push_back(std::move(node));
+  }
+  if (out->tokens.size() != tokens.size() ||
+      (mod && (!include_sources || out->conditional.empty()))) {
+    if (error) *error = "Ultimate locale token inventory or source include changed";
+    return false;
+  }
+  return true;
+}
+
+bool AddUltimateLocale(std::vector<Node>& roots, const UltimateLocaleRecord& record,
+                       std::string_view locale, bool rename_settings, std::string* error) {
+  for (const auto& [token, key] : record.tokens) {
+    const auto catalog_key = rename_settings && token == "mod_settings"
+        ? std::string_view("ultimate.settings.ultimate") : key;
+    const auto value = localization::Text(locale, catalog_key);
+    std::string why;
+    if (ui::screen::AddLocaleEntry(&roots, token, value, &why)) continue;
+    // The Ultimate sources reword retail DLC and Rock Band Network categories. Its
+    // own search prompt can also share a token with the recomp's store keyboard.
+    if (why == "the locale already has that key" &&
+        (token == "rb1_dlc" || token == "rb3_dlc" || token == "ugc" || token == "ugc_plus" ||
+         token == "search_for_song" || token == "search_for_song_desc") &&
+        ReplaceRequiredLocaleValue(roots, token, value)) continue;
+    if (error) *error = "Ultimate locale token " + std::string(token) + ": " + why;
+    return false;
+  }
+  if (!record.conditional.empty()) {
+    auto branch = record.conditional;
+    branch[1].kids[1].text = localization::Text(locale, "ultimate.settings.online_trophies");
+    branch[3].kids[1].text = localization::Text(locale, "ultimate.settings.online_achievements");
+    roots.insert(roots.end(), std::make_move_iterator(branch.begin()),
+                 std::make_move_iterator(branch.end()));
+  }
+  return true;
 }
 
 bool HeadingIs(const Node& node, std::string_view heading) {
@@ -1083,9 +1361,12 @@ bool IsBlankRoot(const Node& node) { return node.tag == ui::dtb::kArray && node.
 // The third-party thanks' heading and rows. The caller appends the one blank row retail puts
 // between two sections - unless the section that follows already opens with blanks (the
 // Ultimate payload's file carries sixteen).
-std::vector<Node> ThanksSection() {
-  std::vector<Node> nodes{HeadingNode(kThanksHeading)};
-  for (const CreditRow& row : kThanksRows) nodes.push_back(TitleNameNode(row.role, row.name));
+std::vector<Node> ThanksSection(std::string_view locale) {
+  std::vector<Node> nodes{HeadingNode(localization::Text(locale, "recomp.credits.thanks"))};
+  for (const CreditRow& row : kThanksRows) {
+    const auto name = row.translate_name ? localization::Text(locale, row.name) : row.name;
+    nodes.push_back(TitleNameNode(localization::Text(locale, row.role_key), name));
+  }
   return nodes;
 }
 
@@ -1100,7 +1381,8 @@ size_t FirstSection(const std::vector<Node>& roots) {
 
 }  // namespace
 
-bool AddRecompilationCredits(std::vector<Node>* roots, bool ultimate, std::string* why) {
+bool AddRecompilationCredits(std::vector<Node>* roots, bool ultimate, std::string* why,
+                             std::string_view locale) {
   if (roots == nullptr) {
     if (why) *why = "no roots";
     return false;
@@ -1119,11 +1401,11 @@ bool AddRecompilationCredits(std::vector<Node>* roots, bool ultimate, std::strin
     // and one blank row separates each section from the next: the project's own row, then the
     // third-party thanks, then "Core Development Team".
     std::vector<Node> added = {
-        HeadingNode(kRecompilationHeading),
-        TitleNameNode(kDeveloperRole, kRecompilationName),
+        HeadingNode(localization::Text(locale, "recomp.credits.heading")),
+        TitleNameNode(localization::Text(locale, "recomp.credits.developer"), kRecompilationName),
         Node::Array({}),
     };
-    const std::vector<Node> thanks = ThanksSection();
+    const std::vector<Node> thanks = ThanksSection(locale);
     added.insert(added.end(), thanks.begin(), thanks.end());
     added.push_back(Node::Array({}));
     roots->insert(roots->begin() + static_cast<std::ptrdiff_t>(first), added.begin(),
@@ -1144,14 +1426,14 @@ bool AddRecompilationCredits(std::vector<Node>* roots, bool ultimate, std::strin
     if (why) *why = "the Ultimate credits section does not carry its one 'Only Dev' row";
     return false;
   }
-  (*roots)[first].kids[1].text = std::string(kRecompilationUltimateHeading);
+  (*roots)[first].kids[1].text = std::string(localization::Text(locale, "recomp.credits.ultimate_heading"));
   // The two owner rows, then the same third-party thanks the retail file gets.
   std::vector<Node> rows = {
-      TitleNameNode(kRecompilationDeveloperRole, kRecompilationName),
-      TitleNameNode(kUltimateDeveloperRole, kUltimateName),
+      TitleNameNode(localization::Text(locale, "recomp.credits.recomp_developer"), kRecompilationName),
+      TitleNameNode(localization::Text(locale, "recomp.credits.ultimate_developer"), kUltimateName),
       Node::Array({}),
   };
-  const std::vector<Node> thanks = ThanksSection();
+  const std::vector<Node> thanks = ThanksSection(locale);
   rows.insert(rows.end(), thanks.begin(), thanks.end());
   if (row + 1 >= roots->size() || !IsBlankRoot((*roots)[row + 1])) rows.push_back(Node::Array({}));
   roots->erase(roots->begin() + static_cast<std::ptrdiff_t>(row));
@@ -2916,7 +3198,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                       const std::function<void()>& pump_startup_window,
                       bool portrait_interface,
                       bool skip_offline_prompts,
-                      std::optional<bool> portrait_gameplay) {
+                      std::optional<bool> portrait_gameplay,
+                      bool rename_ultimate_settings) {
   const bool portrait_hud = portrait_gameplay.value_or(portrait_interface);
   namespace screen = ui::screen;
   MenuRecords built;
@@ -3185,7 +3468,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             {Node::Command({Node::Symbol("ui"), Node::Symbol("goto_screen"),
                              Node::Symbol("settings_controls_pause_screen")})}, error);
       }) || !edit("ui/av_options/gen/av_options.dtb", [&](auto& roots) {
-        if (!screen::ReorganizeAudioPage(&roots, error)) return false;
+        if (!screen::ReorganizeAudioPage(&roots, error) ||
+            !RetargetAudioBassBoost(&roots, error)) return false;
         // The retail Audio page is reachable from our A/V page as "Audio", but its own scene
         // draws the AUDIO/VIDEO title and places its list one row lower than the pages above
         // it. Both are corrected on entry, by the time the panel's `{enter}` runs and its scene is
@@ -3197,14 +3481,34 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                                               Node::Int(0), Node::Int(0), Node::Int(77)});
         return screen::AppendPanelEnterStatements(&roots, "av_options_panel", statements, error);
       })) return false;
+  constexpr char kUltimateSharedLocale[] = "ulti/locale/gen/locale_mod.dtb";
+  constexpr char kUltimateSharedSources[] = "ulti/locale/gen/locale_sources.dtb";
+  UltimateLocaleRecord ultimate_locale, ultimate_sources;
+  bool localize_ultimate = false;
+  if (merge_provider && !locales.empty()) {
+    std::string why;
+    localize_ultimate = ReadUltimateLocale(read, kUltimateSharedLocale, kUltimateModTokens, true,
+                                          &ultimate_locale, &why) &&
+        ReadUltimateLocale(read, kUltimateSharedSources, kUltimateSourceTokens, false,
+                           &ultimate_sources, &why);
+    if (localize_ultimate) {
+      // The guest loads the selected retail locale and the shared Ultimate record. Keep
+      // the known locale-dependent tokens in only the selected file, with the existing
+      // source include and untranslated proper names retained by the shared record.
+      built[kUltimateSharedLocale] = ui::dtb::Compile(ultimate_locale.shared, ultimate_locale.header);
+      built[kUltimateSharedSources] = ui::dtb::Compile(ultimate_sources.shared, ultimate_sources.header);
+    } else {
+      note("Ultimate locale migration was refused: " + why);
+    }
+  }
   for (const auto& locale : locales) {
+    const std::string_view locale_id = GuestLocaleId(locale);
+    const auto text = [locale_id](std::string_view key) {
+      return localization::Text(locale_id, key);
+    };
     if (!edit(locale, [&](auto& roots) {
-      const char* quick_restart = locale.find("/deu/") != std::string::npos ? "Schnellneustart" :
-          locale.find("/esl/") != std::string::npos ? "Reinicio rápido" :
-          locale.find("/fre/") != std::string::npos ? "Redémarrage rapide" :
-          locale.find("/ita/") != std::string::npos ? "Riavvio rapido" :
-          locale.find("/ptb/") != std::string::npos ? "Reinício rápido" : "Quick Restart";
-      if (!screen::AddLocaleEntry(&roots, kQuickRestartRow, quick_restart, error)) return false;
+      if (!screen::AddLocaleEntry(&roots, kQuickRestartRow, text("recomp.menu.quick_restart"),
+                                  error)) return false;
       // InlineHelp's action character uses the same private image font as P9
       // mapping rows. The retail <alt> tag selects the old button style; the
       // private font is reached through the numbered alternate style.
@@ -3337,95 +3641,83 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         }
       }
       if (portrait_interface) {
-        const bool fr = locale.find("/fre/") != std::string::npos;
-        const bool de = locale.find("/deu/") != std::string::npos;
-        const bool es = locale.find("/esl/") != std::string::npos;
-        const bool it = locale.find("/ita/") != std::string::npos;
-        const bool pt = locale.find("/ptb/") != std::string::npos;
-        for (const auto& [key, value] : std::initializer_list<std::pair<const char*, const char*>>{
-            {"rbbz_rec_previous", "<"}, {"rbbz_rec_next", ">"}, {"rbbz_rec_position", "%i / %i"},
-            {"rbbz_rec_empty", de ? "Keine Empfehlungen verfügbar." : fr ? "Aucune recommandation disponible." :
-                es ? "No hay recomendaciones disponibles." : it ? "Nessun suggerimento disponibile." :
-                pt ? "Nenhuma recomendação disponível." : "No recommendations available."},
-            {"rbbz_powerup_overdrive", "Overdrive"},
-            {"rbbz_powerup_note", de ? "Noten" : es || it || pt ? "Nota" : "Note"},
-            {"rbbz_powerup_track", de ? "Spur" : fr ? "Piste" : es || pt ? "Pista" : it ? "Traccia" : "Track"},
-            {"rbbz_results_save_screenshot", de ? "Bild speichern" : fr ? "Enregistrer la capture" :
-                es ? "Guardar captura" : it ? "Salva schermata" : pt ? "Salvar captura" : "Save Screenshot"},
-            {"rbbz_results_screenshot_saved", de ? "Bild gespeichert" : fr ? "Capture enregistrée" :
-                es ? "Captura guardada" : it ? "Schermata salvata" : pt ? "Captura salva" : "Screenshot Saved"},
-            {"rbbz_powerup_details", de ? "Details" : fr ? "Détails" : es ? "Detalles" : it ? "Dettagli" : pt ? "Detalhes" : "Details"}}) {
+        for (const auto& [key, value] : {
+                 std::pair{"rbbz_rec_previous", std::string_view("<")},
+                 std::pair{"rbbz_rec_next", std::string_view(">")},
+                 std::pair{"rbbz_rec_position", std::string_view("%i / %i")},
+                 std::pair{"rbbz_rec_empty", text("recomp.recommendations.empty")},
+                 std::pair{"rbbz_powerup_overdrive", text("recomp.hud.overdrive")},
+                 std::pair{"rbbz_powerup_note", text("recomp.powerup.note")},
+                 std::pair{"rbbz_powerup_track", text("recomp.powerup.track")},
+                 std::pair{"rbbz_results_save_screenshot", text("recomp.results.save_screenshot")},
+                 std::pair{"rbbz_results_screenshot_saved", text("recomp.results.screenshot_saved")},
+                 std::pair{"rbbz_powerup_details", text("recomp.powerup.details")}}) {
           std::string why;
           if (!screen::AddLocaleEntry(&roots, key, value, &why)) {
             if (error) *error = "portrait locale entry refused: " + why;
             return false;
           }
         }
-        const char* caption = locale.find("/fre/") != std::string::npos ? "Trier" :
-            locale.find("/deu/") != std::string::npos ? "Sort." :
-            locale.find("/esl/") != std::string::npos ? "Orden" :
-            locale.find("/ita/") != std::string::npos ? "Ordina" :
-            locale.find("/ptb/") != std::string::npos ? "Ordem" : "Sort";
-        for (auto& root : roots)
-          if (root.tag == ui::dtb::kArray && root.kids.size() == 2 &&
-              root.kids[0].text == "song_sort_str" && root.kids[1].tag == ui::dtb::kString)
-            root.kids[1].text = std::string(caption) + " - %s";
+        if (!ReplaceRequiredLocaleValue(roots, "song_sort_str",
+                                        text("recomp.library.sort_caption"))) {
+          if (error) *error = "song sort locale entry changed";
+          return false;
+        }
       }
-      for (const auto& [key,text] : std::initializer_list<std::pair<const char*,const char*>>{
-          {"rbbz_graphics_checking","Checking graphics cache..."},
-          {"rbbz_graphics_preparing","Preparing graphics... %i / %i"},
-          {"rbbz_graphics_failed","Graphics preparation failed."},
-          {"rbbz_graphics_failed_data","Game shader data is missing or unreadable."},
-          {"rbbz_graphics_failed_cache","The graphics cache folder is not writable."},
-          {"rbbz_graphics_retry","Try Again"},
-          {"rbbz_loading_retry","Retry"},
-          {"rbbz_calibration_next","Next"},
-          {"rbbz_loading_continue","Continue"},
-          {"rbbz_graphics_ignore","Ignore"},
-          {"rbbz_graphics_back","Skip"},
-          {"rbbz_load_crashed","The game crashed while loading a song and was restarted. Returned to the main menu. Try another song."},
-          {"rbbz_load_hidden_search_on","The game restarted after '%s' failed to load. The song was hidden. You can still find it in search or restore it under Game / Library & Store / Hidden Songs."},
-          {"rbbz_load_hidden_search_off","The game restarted after '%s' failed to load. The song was hidden from the library and search. Restore it under Game / Library & Store / Hidden Songs."},
-          {"rbbz_graphics_recovered","Graphics were lowered to help the game start. Saved choices are unchanged. Review Help & Options."},
-          {"rbbz_load_timeout_30","The song did not finish loading within 30 seconds. The game was restarted to the main menu. Try another song or check this song's files."},
-          {"rbbz_load_timeout_60","The song did not finish loading within 60 seconds. The game was restarted to the main menu. Try another song or check this song's files."}}) {
+      for (const auto& [token, key] : {
+               std::pair{"rbbz_graphics_checking", "recomp.graphics.checking"},
+               std::pair{"rbbz_graphics_preparing", "recomp.graphics.preparing"},
+               std::pair{"rbbz_graphics_failed", "recomp.graphics.failed"},
+               std::pair{"rbbz_graphics_failed_data", "recomp.graphics.failed_data"},
+               std::pair{"rbbz_graphics_failed_cache", "recomp.graphics.failed_cache"},
+               std::pair{"rbbz_graphics_retry", "recomp.graphics.retry"},
+               std::pair{"rbbz_loading_retry", "recomp.loading.retry"},
+               std::pair{"rbbz_calibration_next", "recomp.calibration.next"},
+               std::pair{"rbbz_loading_continue", "recomp.loading.continue"},
+               std::pair{"rbbz_graphics_ignore", "recomp.graphics.ignore"},
+               std::pair{"rbbz_graphics_back", "recomp.graphics.skip"},
+               std::pair{"rbbz_load_crashed", "recomp.loading.crashed"},
+               std::pair{"rbbz_load_hidden_search_on", "recomp.loading.hidden_search_on"},
+               std::pair{"rbbz_load_hidden_search_off", "recomp.loading.hidden_search_off"},
+               std::pair{"rbbz_graphics_recovered", "recomp.graphics.recovered"},
+               std::pair{"rbbz_load_timeout_30", "recomp.loading.timeout_30"},
+               std::pair{"rbbz_load_timeout_60", "recomp.loading.timeout_60"}}) {
         std::string why;
-        if (!screen::AddLocaleEntry(&roots,key,text,&why) && why != "the locale already has that key") {
+        if (!screen::AddLocaleEntry(&roots, token, text(key), &why) &&
+            why != "the locale already has that key") {
           if (error) *error = why;
           return false;
         }
       }
-      for (const auto& [key, text] : std::initializer_list<std::pair<const char*, const char*>>{
-          {"inline_help_update_game", "UPDATE GAME"},
-          {"messages_update_open", "Open releases"},
-          {"messages_update_later", "Later"},
-          {"messages_update_open_failed", "The releases page could not be opened."}}) {
+      for (const auto& [token, key] : {
+               std::pair{"inline_help_update_game", "recomp.messages.update_game"},
+               std::pair{"messages_update_open", "recomp.messages.open_releases"},
+               std::pair{"messages_update_later", "recomp.messages.update_later"},
+               std::pair{"messages_update_open_failed", "recomp.messages.releases_failed"}}) {
         std::string why;
-        if (!screen::AddLocaleEntry(&roots, key, text, &why)) {
+        if (!screen::AddLocaleEntry(&roots, token, text(key), &why)) {
           if (error) *error = "Messages update locale entry refused: " + why;
           return false;
         }
       }
       SetRefreshRowLabel(&roots, refresh_row_active ||
-                                  screen::CurrentMenuConfiguration().menu_refresh_trial);
-      // Retail's own strings this surface restyles (the AV page's two checkboxes). A locale that
-      // does not carry them, or carries a translation, is left alone by the same call.
-      for (const auto& entry : screen::LocaleOverrides()) {
+                                  screen::CurrentMenuConfiguration().menu_refresh_trial, locale_id);
+      if (!AddAudioLocale(&roots, locale_id, error)) return false;
+      for (const auto& [token, key] : {
+               std::pair{"search_for_song", "recomp.search.keyboard_title"},
+               std::pair{"search_for_song_desc", "recomp.search.keyboard_description"}}) {
         std::string why;
-        screen::ReplaceLocaleEntry(&roots, entry.key, entry.from, entry.to, &why);
+        if (!screen::AddLocaleEntry(&roots, token, text(key), &why) &&
+            why != "the locale already has that key") {
+          if (error) *error = why;
+          return false;
+        }
       }
-      // The store's heading (RhythmVerse plan P3 §1.8): with the store on, its title names the
-      // catalogue it shows instead of retail's "MUSIC STORE". Replaced whatever the locale says,
-      // because a translated heading is still retail's, not ours.
       if (!portrait_interface) {
         std::string why;
-        screen::AddLocaleEntry(&roots, "rbbz_manage", "Manage", &why);
-        screen::AddLocaleEntry(&roots, "rbbz_manage_cancel", "Cancel", &why);
-        screen::AddLocaleEntry(&roots, "rbbz_music_library_empty", "No songs in your library", &why);
-        screen::AddLocaleEntry(&roots, store::kSearchKeyboardTitleToken,
-                               store::kSearchKeyboardTitleText, &why);
-        screen::AddLocaleEntry(&roots, store::kSearchKeyboardDescToken,
-                               store::kSearchKeyboardDescText, &why);
+        screen::AddLocaleEntry(&roots, "rbbz_manage", text("recomp.library.manage"), &why);
+        screen::AddLocaleEntry(&roots, "rbbz_manage_cancel", text("recomp.store.cancel"), &why);
+        screen::AddLocaleEntry(&roots, "rbbz_music_library_empty", text("recomp.library.empty"), &why);
       }
       if (screen::CurrentMenuConfiguration().rhythmverse_row) {
         std::string why;
@@ -3437,22 +3729,22 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         // name - retail's `store_download_again` row is spelled exactly like its own label key. So
         // the row this build inserts needs its key here, or it draws with no text at all.
         why.clear();
-        if (!screen::AddLocaleEntry(&roots, "store_download_now", "Download", &why) &&
+        if (!screen::AddLocaleEntry(&roots, "store_download_now", text("recomp.store.download"), &why) &&
             why != "the locale already has that key") {
           note("the Download label was refused: " + why);
         }
-        screen::AddLocaleEntry(&roots, "store_delete_song", "Delete", &why);
+        screen::AddLocaleEntry(&roots, "store_delete_song", text("recomp.store.delete_song"), &why);
         if (portrait_interface) {
-          screen::AddLocaleEntry(&roots, "rbbz_portrait_refresh", "Refresh", &why);
-          screen::AddLocaleEntry(&roots, "rbbz_portrait_close", "Close", &why);
+          screen::AddLocaleEntry(&roots, "rbbz_portrait_refresh", text("recomp.store.refresh"), &why);
+          screen::AddLocaleEntry(&roots, "rbbz_portrait_close", text("recomp.store.close"), &why);
         }
-        screen::AddLocaleEntry(&roots, "store_checking_library", "Checking installed songs...", &why);
+        screen::AddLocaleEntry(&roots, "store_checking_library", text("recomp.store.checking_library"), &why);
         // P9-7's footer caption: the store's Start button now opens the Search Song Filter page, so
         // its inline help names that page instead of the scene's `inline_help_options`
         // (store_payload.h's `SetStoreFooterStart` writes the token on both store screens).
         why.clear();
         if (!screen::AddLocaleEntry(&roots, store::kFooterSearchFiltersToken,
-                                    store::kFooterSearchFiltersText, &why) &&
+                                    text("recomp.store.search_filters"), &why) &&
             why != "the locale already has that key") {
           note("the Search Filters footer label was refused: " + why);
         }
@@ -3461,42 +3753,50 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         // modal borrows its resource from; this is that screen's own sentence).
         why.clear();
         if (!screen::AddLocaleEntry(&roots, screen::kStoreUnreachableKey,
-                                    screen::kStoreUnreachableText, &why) &&
+                                    text("recomp.store.unreachable"), &why) &&
             why != "the locale already has that key") {
           note("the store-unreachable popup sentence was refused: " + why);
         }
-        // P9-11: the title's own keyboard titles itself with `search_for_song` and describes
-        // itself with `search_for_song_desc` (the two tokens the Ultimate payload's song search
-        // passes, measured in its `song_select.dtb`). Retail's locale carries neither, so the
-        // store screen's `open_store_search` would draw bare token names without them. The
-        // description is the plan's own one-at-a-time sentence, so the rule is read while typing.
+        // Store search keeps its own caption when Ultimate supplies labels for library search.
         why.clear();
         if (!screen::AddLocaleEntry(&roots, store::kSearchKeyboardTitleToken,
-                                    store::kSearchKeyboardTitleText, &why) &&
+                                    text("recomp.search.keyboard_title"), &why) &&
             why != "the locale already has that key") {
           note("the search keyboard's title was refused: " + why);
         }
         why.clear();
         if (!screen::AddLocaleEntry(&roots, store::kSearchKeyboardDescToken,
-                                    store::kSearchKeyboardDescText, &why) &&
+                                    text("recomp.search.keyboard_description"), &why) &&
             why != "the locale already has that key") {
           note("the search keyboard's description was refused: " + why);
         }
         for (const auto& [key, text] : {
-                 std::pair{store::kSearchLoadingToken, store::kSearchLoadingText},
-                 std::pair{store::kSearchCancelToken, store::kSearchCancelText},
-                 std::pair{store::kSearchEmptyToken, store::kSearchEmptyText},
-                 std::pair{store::kSearchFailedToken, store::kSearchFailedText},
-                 std::pair{store::kSearchShortToken, store::kSearchShortText},
+                 std::pair{"rbbz_credit_charter", text("recomp.store.credit.charter")},
+                 std::pair{"rbbz_credit_release", text("recomp.store.credit.release")},
+                 std::pair{"rbbz_credit_downloads", text("recomp.store.credit.downloads")},
+                 std::pair{"rbbz_download_no_job", text("recomp.store.download.no_job")},
+                 std::pair{"rbbz_download_success_named", text("recomp.store.download.success_named")},
+                 std::pair{"rbbz_store_delete_prompt", text("recomp.store.delete.confirm")},
+                 std::pair{"rbbz_store_delete_actions", text("recomp.store.delete.actions")},
+                 std::pair{"rbbz_store_refresh_prompt", text("recomp.store.delete.refresh_prompt")},
+                 std::pair{"rbbz_store_refresh_actions", text("recomp.store.delete.refresh_actions")},
+                 std::pair{"rbbz_store_delete_active", text("recomp.store.delete.active")},
+                 std::pair{"rbbz_store_delete_wait", text("recomp.store.delete.wait")},
+                 std::pair{"rbbz_store_delete_unavailable", text("recomp.store.delete.unavailable")},
+                 std::pair{store::kSearchLoadingToken, text("recomp.store.search_loading")},
+                 std::pair{store::kSearchCancelToken, text("recomp.store.press_cancel")},
+                 std::pair{store::kSearchEmptyToken, text("recomp.store.search_empty")},
+                 std::pair{store::kSearchFailedToken, text("recomp.store.search_failed")},
+                 std::pair{store::kSearchShortToken, text("recomp.store.search_short")},
                  // P9-6's modal: the download popup's own sentences. The installed state composes
                  // its line from the offer, so it needs no entry here; P9-14 adds the prompt that
                  // state draws (A Refresh   B Close).
-                 std::pair{store::kDownloadLoadingToken, store::kDownloadLoadingText},
-                 std::pair{store::kDownloadProgressToken, store::kDownloadProgressText},
-                 std::pair{store::kDownloadCancelToken, store::kDownloadCancelText},
-                 std::pair{store::kDownloadCloseToken, store::kDownloadCloseText},
-                 std::pair{store::kDownloadRefreshToken, store::kDownloadRefreshText},
-                 std::pair{store::kDownloadFailedToken, store::kDownloadFailedText}}) {
+                 std::pair{store::kDownloadLoadingToken, text("recomp.store.download_loading")},
+                 std::pair{store::kDownloadProgressToken, text("recomp.store.download_progress")},
+                 std::pair{store::kDownloadCancelToken, text("recomp.store.press_cancel")},
+                 std::pair{store::kDownloadCloseToken, text("recomp.store.press_close")},
+                 std::pair{store::kDownloadRefreshToken, text("recomp.store.download_refresh")},
+                 std::pair{store::kDownloadFailedToken, text("recomp.store.download_failed")}}) {
           why.clear();
           // error_general's alternate font uses the live action glyphs when
           // controller layouts are enabled. Retail A/B codes are blank there.
@@ -3515,7 +3815,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           }
         }
       }
-      for (const auto& [key, text] : screen::Labels()) {
+      for (const auto& [key, text] : screen::Labels(locale_id)) {
         std::string why;
         if (!screen::AddLocaleEntry(&roots, key, text, &why) &&
             why != "the locale already has that key") {
@@ -3523,6 +3823,10 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           return false;
         }
       }
+      if (localize_ultimate &&
+          (!AddUltimateLocale(roots, ultimate_locale, locale_id, rename_ultimate_settings, error) ||
+           !AddUltimateLocale(roots, ultimate_sources, locale_id, rename_ultimate_settings, error)))
+        return false;
       return true;
     })) return false;
   }
@@ -3546,7 +3850,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         // Not fatal: a boot that cannot parse the credits DTA has bigger problems than the
         // project's credit line, and this payload is not the thing that should refuse it.
         credits_roots.clear();
-      } else if (AddRecompilationCredits(&credits_roots, ultimate_credits, &why)) {
+      } else if (AddRecompilationCredits(&credits_roots, ultimate_credits, &why,
+                                           localization::ActiveLocale())) {
         built[credits_path] = ui::dtb::Compile(credits_roots, credits_header);
       }
     }

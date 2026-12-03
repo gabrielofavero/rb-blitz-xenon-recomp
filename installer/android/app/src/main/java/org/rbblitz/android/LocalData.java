@@ -1,5 +1,7 @@
 package org.rbblitz.android;
 
+import static org.rbblitz.android.NativeSetup.setupText;
+
 import android.content.ContentResolver;
 import android.net.Uri;
 
@@ -58,13 +60,13 @@ final class LocalData {
     }
 
     static void export(ContentResolver resolver, Uri target, Path user, boolean diagnostics) throws IOException {
-        if (!ContentResolver.SCHEME_CONTENT.equals(target.getScheme())) throw new IOException("Choose an export file.");
+        if (!ContentResolver.SCHEME_CONTENT.equals(target.getScheme())) throw new IOException(setupText("choose_export"));
         List<String> paths = diagnostics ? new ArrayList<>(List.of(LOGS)) : savedFiles(user);
         paths.removeIf(path -> !Files.isRegularFile(user.resolve(path)));
-        if (paths.isEmpty()) throw new IOException(diagnostics ? "There are no diagnostics to export." : "There are no saves or settings to export.");
-        if (paths.size() > MAX_ENTRIES) throw new IOException("Too many saves to export in one backup.");
+        if (paths.isEmpty()) throw new IOException(diagnostics ? setupText("no_diagnostics") : setupText("no_saves"));
+        if (paths.size() > MAX_ENTRIES) throw new IOException(setupText("backup_too_many_saves"));
         try (OutputStream document = resolver.openOutputStream(target, "wt")) {
-            if (document == null) throw new IOException("Cannot write the selected file.");
+            if (document == null) throw new IOException(setupText("cannot_write_selection"));
             try (ZipOutputStream archive = new ZipOutputStream(document)) {
                 if (!diagnostics) {
                     archive.putNextEntry(new ZipEntry(MARKER));
@@ -84,33 +86,33 @@ final class LocalData {
     }
 
     private static void readBackup(ContentResolver resolver, Uri selected, Path stage) throws IOException {
-        if (!ContentResolver.SCHEME_CONTENT.equals(selected.getScheme())) throw new IOException("Choose an exported backup file.");
+        if (!ContentResolver.SCHEME_CONTENT.equals(selected.getScheme())) throw new IOException(setupText("choose_exported_backup"));
         try (InputStream document = resolver.openInputStream(selected)) {
-            if (document == null) throw new IOException("Cannot read the selected backup.");
+            if (document == null) throw new IOException(setupText("cannot_read_backup"));
             try (ZipInputStream archive = new ZipInputStream(document)) {
                 ZipEntry entry = archive.getNextEntry();
                 if (entry == null || !entry.getName().equals(MARKER) || archive.read() >= 0) {
-                    throw new IOException("The file is not a Rock Band Blitz backup.");
+                    throw new IOException(setupText("invalid_backup"));
                 }
                 Set<String> seen = new HashSet<>();
                 while ((entry = archive.getNextEntry()) != null) {
                     String name = entry.getName();
                     if (entry.isDirectory() || !(name.equals(SETTINGS) || SAVE.matcher(name).matches()) ||
                             !seen.add(name) || seen.size() > MAX_ENTRIES) {
-                        throw new IOException("The backup contains unsupported or duplicate entries.");
+                        throw new IOException(setupText("backup_invalid_entries"));
                     }
                     Path file = stage.resolve(name);
                     Files.createDirectories(file.getParent());
                     try (OutputStream output = Files.newOutputStream(file)) {
                         if (SetupFiles.copy(archive, output, fileLimit(name), () -> false) == 0) {
-                            throw new IOException("The backup contains an empty save or settings file.");
+                            throw new IOException(setupText("backup_empty_file"));
                         }
                     }
                     if (!name.equals(SETTINGS) && !NativeSetup.validateSave(file.toString())) {
-                        throw new IOException("The backup contains a damaged game save.");
+                        throw new IOException(setupText("backup_damaged_save"));
                     }
                 }
-                if (seen.isEmpty()) throw new IOException("The backup contains no saves or settings.");
+                if (seen.isEmpty()) throw new IOException(setupText("backup_empty"));
             }
         }
     }
