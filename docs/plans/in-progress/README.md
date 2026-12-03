@@ -4,6 +4,9 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [Android release plan](2026-11-29-android-release-plan.md) tracks native bring-up, first-launch
+setup, emulator checks, physical-device acceptance, and the public ARM64 APK.
+
 The [core game performance plan](2026-11-29-cross-platform-performance-plan.md)
 tracks shared renderer and guest work and remaining platform qualification.
 See the finished [Windows x64 delivery](../finished/2026-12-02-windows-performance-plan.md)

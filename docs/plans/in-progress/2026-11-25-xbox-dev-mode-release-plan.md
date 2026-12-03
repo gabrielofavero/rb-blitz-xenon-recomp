@@ -366,6 +366,42 @@ Sources reviewed for the initial assessment on 2026-11-25; recheck during X0/X7:
   returned the original SHA-256 after the rename and was removed
   (`device-transfer-rename.log`). App-side staged publishing is open, along
   with game checks for flat and structured enumeration and playback.
+- **Series X rendering.** The UWP x64 release uses a 1440p default with the
+  Series X Game memory budget and offers 4K as a manual preset. The active
+  HDMI mode limits the selected back buffer. The render-policy check covered
+  all four preset sizes, the 1080p CoreWindow fallback, and legacy native
+  preferences. The Xbox Release build and replay of 93 SDK patches plus the
+  FFmpeg patch passed. Locked Ninja dependency files blocked the full
+  Windows x64 regression build. This pass did not build Linux, macOS or iOS.
+  Device Portal registered the signed update as Rock Band Blitz and its
+  settings file matched the pre-update copy. The game release is 0.1.0 and
+  the AppX identity version is 1.0.2.0.
+  Console gameplay cadence at 1440p and 4K remains open.
+- **Series X scaled resolve breakpoint.** After the first presented frame,
+  the GPU thread hit a driver breakpoint while mapping tiles for a scaled
+  resolve at 2x. The installed 1.0.2.0 was using a 1920x1080 render profile,
+  Game-class memory, and committed guest shared memory. The prior 1.0.1.0
+  log also recorded a breakpoint on this startup route. Device Portal
+  readback verified a temporary 1x override on both axes in the runtime
+  config. The saved render presets remain available and relaunch
+  verification is pending.
+- **Xbox Ultimate and committed resolves.** The recovery session logged
+  about 59 gameplay frames per second at 1x. The follow-up UWP x64 build
+  uses committed D3D12 buffers for the active scaled-resolve ranges. Replaced
+  ranges remain allocated until their submission fence completes and count
+  toward the 768 MiB ceiling. The signed build contains the verified
+  Ultimate 2.11 archives and uses Ultimate as the Xbox default. The Xbox
+  Release builds, signed AppX checks, range allocator test and replay of
+  94 SDK patches plus FFmpeg passed. The Windows x64 D3D12 module also
+  built, and the settings service and range allocator tests passed.
+  Linux, macOS and iOS were outside this validation pass. Native 4K
+  gameplay timing remains open.
+- **Ultimate deployment and app classification.** Device Portal installed
+  AppX identity 1.0.2.1 in place. Both 4K profiles and Ultimate were selected
+  and verified. The launch mounted Ultimate with patch mask `0x7` and
+  requested a 3840x2160 surface. The console granted the 1 GiB App budget
+  after the update. The base 512 MiB shared buffer allocation failed before
+  the first scaled resolve. A 4K run requires the Game classification.
 - **X6 design, static.** The documented removable-storage API depends on a
   manifest capability and file-type associations. An extensionless STFS sample
   and direct native file access both remain hardware checks.

@@ -516,6 +516,14 @@ bool AddPanel(std::vector<Node>* roots, bool store, std::string* error) {
   return true;
 }
 
+bool EnsureLibrarySearch(std::vector<Node>* roots, std::string* error) {
+  auto* panel = roots ? Object(*roots, "song_select_panel") : nullptr;
+  if (!panel) return Refuse(error, "song selection panel is missing");
+  if (!Method(*panel, "search_for") && !AddRetailSearch(*panel))
+    return Refuse(error, "retail search entry could not be composed");
+  return true;
+}
+
 bool AddLibraryRoutes(std::vector<Node>* roots, bool landscape, std::string* error) {
   if (!roots) return Refuse(error, "no song selection record");
   auto staged = *roots;

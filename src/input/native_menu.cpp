@@ -1021,8 +1021,7 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   if (powerup_info) return;
   // Sliders are UIComponents, with no UIListState to select or scroll.
   const auto focus_name = ObjectName(base, ObjectBase(base, current_focus));
-  const bool scale_page = current_panel_name == "settings_scale_panel" ||
-                          current_panel_name == "settings_scale_pause_panel";
+  const bool scale_page = ui::screen::UsesRenderScaleWheel(current_panel_name);
   if (scale_page && (event->action == MouseAction::kAccept ||
       event->action == MouseAction::kUp || event->action == MouseAction::kDown ||
       (event->action == MouseAction::kMove && (HostMouseButtons() & 1)))) {
@@ -2860,7 +2859,7 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
       (list_header && U32(base, list_header + 36) == current_dialog_dir);
   const bool focused = list == current_focus && menu_available && belongs;
   const bool scale_buttons = menu_available && belongs &&
-      (current_panel_name == "settings_scale_panel" || current_panel_name == "settings_scale_pause_panel") &&
+      ui::screen::UsesRenderScaleWheel(current_panel_name) &&
       list_name == "checkbox.lst";
   const bool touch = last_device::Current().using_touch;
   const bool portrait = settings::InterfacePortraitEnabled();

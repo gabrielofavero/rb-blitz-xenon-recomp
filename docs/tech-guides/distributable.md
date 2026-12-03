@@ -34,6 +34,12 @@ the file inventory in the sidecar. Users supply retail content through the devic
 picker; downloading Ultimate requires their explicit first-run choice. Both
 routes still need device signing and hardware acceptance.
 
+The Android candidate flow checks the final signed APK against the asset-free importer
+stage. It verifies the deployment certificate, package identity and versions, ARM64
+ELF dependencies and build IDs, 16 KiB alignment, and the packaged resource inventory.
+Native symbol files stay in the private build stage for crash symbolication. The
+development APK with bundled assets has its own package identity. [Android release plan](../plans/in-progress/2026-11-29-android-release-plan.md)
+
 Windows payloads also carry `Collect Diagnostics.cmd` and
 `collect_diagnostics.ps1`. They create a local, bounded report ZIP from the
 selected diagnostics folder, with evidence digests and collection-time build

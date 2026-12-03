@@ -284,8 +284,11 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
       configuration.hidden.insert("gameplay.note_precision");
       REXLOG_WARN("settings_menu: note precision unavailable: {}", scoring_reason);
     }
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_XBOX_UWP)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     configuration.manual_restart = true;
+#endif
+#if defined(RB_BLITZ_XBOX_UWP)
+    configuration.render_scales_in_display = true;
 #endif
     configuration.controller_layout_enabled =
         rb_blitz::settings::InspectRuntimeSetting("enhancements_icon_schemes").active_value == "true";

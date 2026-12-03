@@ -22,6 +22,7 @@ documents under [`settings/`](settings).
 | If you want to… | Read |
 | --- | --- |
 | build a private iPhone/iPad IPA | [`installer/ios/README.md`](../installer/ios/README.md) and [iOS plan](plans/finished/2026-11-16-ios-cli-installer-plan.md) |
+| build or qualify an Android APK | [Android build and acceptance](../installer/android/README.md) |
 | build or boot on Windows, Linux, macOS, or iOS; capture a log | [`guides/build-and-run.md`](tech-guides/build-and-run.md) |
 | use the dev scripts and desktop mobile preview | [`scripts/dev/README.md`](../scripts/dev/README.md) |
 | know what is broken on purpose vs by accident | [`reference/known-issues.md`](reference/known-issues.md) |
@@ -163,7 +164,7 @@ IPA build; the original bundled-assets route remains available.
 | --- | --- |
 | [Windows x64 performance](plans/finished/2026-12-02-windows-performance-plan.md) | Delivered. Automatic upload cache and stencil settings, matched D3D12 and Vulkan measurements, rollback, and Retail validation. |
 | [Core game performance](plans/in-progress/2026-11-29-cross-platform-performance-plan.md) | Shared Vulkan/D3D12 refactors, renderer experiments, and remaining platform qualification. |
-| [`plans/todo/2026-11-29-android-release-plan.md`](plans/todo/2026-11-29-android-release-plan.md) | Planning only. ARM64 Android runtime, first-launch asset import, device acceptance, and signed GitHub APK release. |
+| [Android release](plans/in-progress/2026-11-29-android-release-plan.md) | In progress. Native runtime, first-launch asset import, emulator testing, and signed ARM64 APK qualification. |
 | [`plans/todo/2026-11-29-translation-plan.md`](plans/todo/2026-11-29-translation-plan.md) | Planning only. Six translation catalogs for Ultimate and recomp text, automatic system language, and an in-game language override. |
 | [`plans/finished/2026-11-28-shader-run-plan.md`](plans/finished/2026-11-28-shader-run-plan.md) | Windows shader discovery pilot, deterministic Point Doubler, and verified Vulkan startup replay. |
 | [`plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md`](plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md) | iOS Render Scale modes, Manual confirmation, frame capture and device rollout gates. |

@@ -1,0 +1,108 @@
+name: Android release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: Android versionCode, greater than the previous candidate or release
+        required: true
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.ref_type == 'tag'
+    runs-on: [self-hosted, windows, x64, android-release]
+    environment: android-release
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: android-candidate
+    env:
+      ANDROID_SDK: ${{ vars.BLITZ_ANDROID_SDK }}
+      ANDROID_NDK: ${{ vars.BLITZ_ANDROID_NDK }}
+      ANDROID_GRADLE: ${{ vars.BLITZ_ANDROID_GRADLE }}
+      RETAIL_ROOT: ${{ vars.BLITZ_ANDROID_RETAIL_ROOT }}
+      SYMBOL_STORE: ${{ vars.BLITZ_ANDROID_SYMBOL_STORE }}
+      APK_APPLICATION_ID: ${{ vars.BLITZ_ANDROID_APPLICATION_ID }}
+      APK_VERSION_CODE: ${{ inputs.version_code }}
+    steps:
+      - name: Check out the tagged source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          path: android-candidate
+
+      - name: Check release version and copy verified-input candidates
+        id: release
+        run: |
+          $version = python -c 'import tomllib; print(tomllib.load(open("installer/config/pins.toml", "rb"))["installer"]["version"])'
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not read the pinned version.' }
+          if (($env:GITHUB_REF_NAME -creplace '^v', '') -cne $version) { throw 'Release tag differs from installer version.' }
+          if (-not [IO.Path]::IsPathFullyQualified($env:RETAIL_ROOT) -or -not [IO.Path]::IsPathFullyQualified($env:SYMBOL_STORE)) {
+            throw 'Set absolute runner paths for the private retail source and symbol store.'
+          }
+          $checkout = (Get-Location).Path
+          foreach ($value in @($env:RETAIL_ROOT, $env:SYMBOL_STORE)) {
+            $relative = [IO.Path]::GetRelativePath($checkout, (Resolve-Path -LiteralPath $value).Path)
+            if (-not $relative.StartsWith('..\') -and $relative -ne '..' -and -not [IO.Path]::IsPathFullyQualified($relative)) {
+              throw 'The private retail source and symbol store must be outside the CI checkout.'
+            }
+          }
+          New-Item -ItemType Directory -Force -Path game/gen | Out-Null
+          foreach ($name in @('default.xex', 'gen/main_xbox.hdr', 'gen/main_xbox_0.ark')) {
+            Copy-Item -LiteralPath (Join-Path $env:RETAIL_ROOT $name) -Destination (Join-Path 'game' $name) -ErrorAction Stop
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build the asset-free importer
+        run: |
+          python installer/tests/android_apk_audit_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/android/build.py --sdk $env:ANDROID_SDK --ndk $env:ANDROID_NDK --gradle $env:ANDROID_GRADLE `
+            --mode importer --abi arm64-v8a --release --application-id $env:APK_APPLICATION_ID --version-code $env:APK_VERSION_CODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Sign and audit the release candidate
+        env:
+          BLITZ_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BLITZ_ANDROID_KEYSTORE_PASSWORD }}
+          BLITZ_ANDROID_KEY_PASSWORD: ${{ secrets.BLITZ_ANDROID_KEY_PASSWORD }}
+          APK_KEYSTORE: ${{ vars.BLITZ_ANDROID_KEYSTORE }}
+          APK_KEY_ALIAS: ${{ vars.BLITZ_ANDROID_KEY_ALIAS }}
+          APK_CERTIFICATE_SHA256: ${{ vars.BLITZ_ANDROID_CERTIFICATE_SHA256 }}
+          APK_VERSION_NAME: ${{ steps.release.outputs.version }}
+        run: |
+          $name = "RockBandBlitz-$env:APK_VERSION_NAME-arm64-android"
+          python scripts/android/package_release.py `
+            --unsigned-apk "out/android/packages/$name-unsigned.apk" `
+            --stage out/android/stage/importer-arm64-v8a `
+            --build-tools (Join-Path $env:ANDROID_SDK 'build-tools/36.1.0') `
+            --readelf (Join-Path $env:ANDROID_NDK 'toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe') `
+            --keystore $env:APK_KEYSTORE --key-alias $env:APK_KEY_ALIAS --cert-sha256 $env:APK_CERTIFICATE_SHA256 `
+            --application-id $env:APK_APPLICATION_ID --version-code $env:APK_VERSION_CODE --tag $env:GITHUB_REF_NAME `
+            --output-dir out/android/release-candidate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Retain the matching native symbols on the private runner
+        env:
+          APK_VERSION_NAME: ${{ steps.release.outputs.version }}
+        run: |
+          $name = "RockBandBlitz-$env:APK_VERSION_NAME-arm64-android"
+          $apk = "out/android/release-candidate/$name.apk"
+          $sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
+          $archive = Join-Path $env:SYMBOL_STORE "$name-$sha-symbols.zip"
+          Compress-Archive -Path 'out/android/stage/importer-arm64-v8a/jniLibs/arm64-v8a/*.so' -DestinationPath $archive -ErrorAction Stop
+
+      - name: Upload the audited candidate for acceptance
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-release-candidate
+          path: android-candidate/out/android/release-candidate/RockBandBlitz-*-arm64-android.apk*
+          if-no-files-found: error

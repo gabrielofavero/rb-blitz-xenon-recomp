@@ -46,6 +46,9 @@
 #if defined(RB_BLITZ_IOS)
 #include "diag/shader_trace.h"
 #include "platform/ios_runtime.h"
+#elif defined(RB_BLITZ_ANDROID)
+#include "diag/shader_trace.h"
+#include "platform/android_lifecycle.h"
 #endif
 
 #include <algorithm>
@@ -878,9 +881,14 @@ bool TakeExists(PPCContext& ctx, uint8_t* base) {
     WriteResultCell(base, ctx.r3.u32, ::rb_blitz::offline_powerups::Active(base) ? 1u : 0u);
     return true;
   }
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   if (path == "rbbz-ios/pause-request") {
-    WriteResultCell(base, ctx.r3.u32, ::rb_blitz::platform::ConsumeIOSAutoPause() ? 1u : 0u);
+#if defined(RB_BLITZ_ANDROID)
+    const bool pending = ::rb_blitz::platform::ConsumeAndroidAutoPause();
+#else
+    const bool pending = ::rb_blitz::platform::ConsumeIOSAutoPause();
+#endif
+    WriteResultCell(base, ctx.r3.u32, pending ? 1u : 0u);
     return true;
   }
 #endif
@@ -1227,9 +1235,13 @@ bool TakeRead(PPCContext& ctx, uint8_t* base) {
 
 bool TakeWrite(PPCContext& ctx, uint8_t* base) {
   const std::string path = ArgumentString(base, ctx, ctx.r4.u32, 0);
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   if (path == "rbbz-ios/game/enter" || path == "rbbz-ios/game/exit") {
+#if defined(RB_BLITZ_ANDROID)
+    ::rb_blitz::platform::SetAndroidInSong(path == "rbbz-ios/game/enter");
+#else
     ::rb_blitz::platform::SetIOSInSong(path == "rbbz-ios/game/enter");
+#endif
     WriteResultCell(base, ctx.r3.u32, 0);
     return true;
   }

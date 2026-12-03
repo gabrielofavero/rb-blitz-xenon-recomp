@@ -5,6 +5,7 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #if defined(_WIN32)
@@ -16,11 +17,7 @@
 #endif
 #include <windows.h>
 
-#if defined(RB_BLITZ_XBOX_UWP)
-#include <winrt/Windows.ApplicationModel.Core.h>
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.UI.Core.h>
-#else
+#if !defined(RB_BLITZ_XBOX_UWP)
 #include <shellapi.h>
 #endif
 #elif defined(RB_BLITZ_IOS)
@@ -31,12 +28,24 @@
 
 #include "generated/default/rb_blitz_init.h"
 
+#if defined(RB_BLITZ_XBOX_UWP)
+// Parse the guest CPU intrinsics before C++/WinRT exposes Clang's CPUID macro.
+#include <winrt/Windows.ApplicationModel.Core.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.UI.Core.h>
+#include "ui/xbox_app_mode.h"
+#endif
+
 #include "platform/game_restart.h"
 #include "platform/window_host.h"
 #include "rb_blitz_app.h"
 
-#if defined(RB_BLITZ_IOS)
-// SDL enters UIApplicationMain before calling the title and its asset importer.
+#if defined(RB_BLITZ_ANDROID)
+#include <SDL3/SDL_log.h>
+#include "platform/android_paths.h"
+#endif
+
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
 #include <SDL3/SDL_main.h>
 #endif
 
@@ -60,6 +69,9 @@ struct XboxView : winrt::implements<XboxView, IFrameworkViewSource, IFrameworkVi
 
   void Run() {
     exit_code = rex::app::detail::RunGuarded([] {
+      if (const auto limit = rb_blitz::ui::XboxAppModeMemoryLimit()) {
+        return rb_blitz::ui::RunXboxAppModeDialog(*limit);
+      }
       RbBlitzApp app;
       return app.RunEntry(rex::CLIArgList::Parse(std::span<const std::string>{}));
     });
@@ -84,6 +96,56 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return view->exit_code;
   });
 }
+#elif defined(RB_BLITZ_ANDROID)
+namespace {
+
+rb_blitz::platform::AndroidPaths android_paths;
+
+}  // namespace
+
+const rb_blitz::platform::AndroidPaths& rb_blitz::platform::AndroidAppPaths() {
+  return android_paths;
+}
+
+int main(int argc, char** argv) {
+  return rex::app::detail::RunGuarded([&] {
+    using rb_blitz::platform::AndroidPaths;
+    constexpr struct {
+      std::string_view prefix;
+      std::filesystem::path AndroidPaths::*field;
+    } options[] = {
+        {"--android-game-root=", &AndroidPaths::game},
+        {"--android-user-root=", &AndroidPaths::user},
+        {"--android-cache-root=", &AndroidPaths::cache},
+        {"--android-resource-root=", &AndroidPaths::resources},
+    };
+    AndroidPaths paths;
+    constexpr std::string_view version_prefix = "--android-initial-version=";
+    for (int index = 1; index < argc; ++index) {
+      const std::string_view argument(argv[index]);
+      if (argument.starts_with(version_prefix)) {
+        paths.initial_version = argument.substr(version_prefix.size());
+        continue;
+      }
+      for (const auto& option : options) {
+        if (argument.starts_with(option.prefix)) {
+          paths.*option.field = argument.substr(option.prefix.size());
+          break;
+        }
+      }
+    }
+    for (const auto& option : options) {
+      if (!(paths.*option.field).is_absolute()) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "BlitzActivity did not supply %.*s",
+                     static_cast<int>(option.prefix.size()), option.prefix.data());
+        return 1;
+      }
+    }
+    android_paths = std::move(paths);
+    RbBlitzApp app;
+    return app.RunEntry(rex::CLIArgList::Parse(std::span<const std::string>{}));
+  });
+}
 #else
 int RunRbBlitz(RbBlitzApp& app, const rex::CLIArgList& args) { return app.RunEntry(args); }
 REX_TITLE_APP_MAIN(RbBlitzApp, RunRbBlitz)
@@ -92,7 +154,7 @@ REX_TITLE_APP_MAIN(RbBlitzApp, RunRbBlitz)
 // Run the process handoff before SDK initialization so two titles never mount one save tree.
 
 std::vector<std::string> rb_blitz::platform::CommandLineArguments() {
-#if defined(RB_BLITZ_XBOX_UWP)
+#if defined(RB_BLITZ_XBOX_UWP) || defined(RB_BLITZ_ANDROID)
   return {};
 #elif defined(_WIN32)
   int count = 0;
@@ -137,7 +199,7 @@ std::vector<std::string> rb_blitz::platform::CommandLineArguments() {
 #endif
 }
 
-#if !defined(RB_BLITZ_XBOX_UWP)
+#if !defined(RB_BLITZ_XBOX_UWP) && !defined(RB_BLITZ_ANDROID)
 namespace {
 
 constexpr int kBootstrapRefusedExitCode = 2;

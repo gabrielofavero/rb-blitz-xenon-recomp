@@ -15,6 +15,9 @@
 #include "platform/guest_memory.h"
 #include "settings/song_management_settings.h"
 #include "store/store_download_service.h"
+#if defined(RB_BLITZ_ANDROID)
+#include "platform/android_song_import.h"
+#endif
 
 REX_EXTERN(__imp__sub_821D2958);
 REX_EXTERN(__imp__sub_821D09A8);
@@ -31,7 +34,7 @@ constexpr uint32_t kGroupingCollectorReturn = 0x822DBCE4;
 constexpr uint32_t kRandomCollectorReturn = 0x822CD614;
 
 enum class Page { kSong, kSources, kPackage, kHide, kUnhide, kDelete, kDeleting, kRefresh, kError };
-enum class Action { kPackage, kHide, kUnhide, kDelete, kCancel, kChoose, kMember, kRefresh };
+enum class Action { kPackage, kHide, kUnhide, kDelete, kCancel, kChoose, kMember, kRefresh, kImport };
 
 struct View {
   Page page;
@@ -126,6 +129,9 @@ std::vector<Row> Rows(const View& view) {
       else
         rows.push_back({"Hide Song", Action::kHide, source.song.identity.empty()});
       rows.push_back({delete_label(source), Action::kDelete, !source.package || !CanDelete(*source.package)});
+#if defined(RB_BLITZ_ANDROID)
+      rows.push_back({"Import Songs", Action::kImport});
+#endif
       rows.push_back({"Cancel", Action::kCancel});
       return rows;
     }
@@ -248,6 +254,12 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
   if (action == Action::kRefresh) return;
   const auto& source = view.sources.front();
   switch (action) {
+#if defined(RB_BLITZ_ANDROID)
+    case Action::kImport:
+      if (!platform::OpenAndroidSongImporter())
+        Push(Page::kError, {}, 0, "Could not open the Android song picker.");
+      break;
+#endif
     case Action::kPackage:
       if (g_stack.size() > 1 && g_stack[g_stack.size() - 2].page == Page::kPackage)
         Back();

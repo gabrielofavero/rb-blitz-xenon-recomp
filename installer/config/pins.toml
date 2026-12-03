@@ -25,6 +25,7 @@ short_name = "Rock Band Blitz"
 # installer\build.ps1 again: the setup executable is named after it
 # (RockBandBlitz-<version>-amd64-windows.exe), the wizard is titled with it and every
 # install manifest records it.
+# Keep this release version across incremental builds until a release version is chosen.
 version = "0.1.0"
 publisher = "Gabriel Fávero"
 homepage_url = "https://github.com/gabrielofavero/rb-blitz-xenon-recomp"

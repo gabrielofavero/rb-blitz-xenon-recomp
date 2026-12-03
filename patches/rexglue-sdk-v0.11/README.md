@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-11-30. **93 SDK patches** target exact
+Status: registered production stack, 2026-12-02. **94 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0121**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0122**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -45,6 +45,13 @@ MoltenVK), independent of host architecture. Windows AMD64 compilation and
 full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
+
+[0122](0122-android-runtime.patch) owns Android ABI selection, host codegen,
+Bionic thread and fiber services, APK module loading, Android shared memory,
+the shared C++ allocator and logcat routing, and SDL/Vulkan surface creation
+and replacement. ARM64 is the intended release
+ABI and x86-64 supports emulator testing. See the [patch index](../README.md)
+for the Android branch scope.
 
 ### Shared rendering and guest CPU work (2026-11-30)
 

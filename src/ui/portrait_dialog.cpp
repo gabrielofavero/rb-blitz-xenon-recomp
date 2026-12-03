@@ -2,6 +2,7 @@
 #include "ui/portrait_dialog.h"
 #include "ui/portrait_dialog_state.h"
 #include "ui/achievement_layout.h"
+#include "ui/dialog_border.h"
 #include "input/native_menu.h"
 #include "input/title_input.h"
 #include "settings/runtime_settings.h"
@@ -61,20 +62,7 @@ class Overlay final : public rex::ui::DialogBase {
     constexpr auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav;
     if (ImGui::BeginPopupModal("##portrait_error", nullptr, flags)) {
-      auto* draw = ImGui::GetWindowDrawList();
-      for (int rail = 0; rail < 3; ++rail) {
-        const float inset = (2 + rail * 3) * scale;
-        const ImVec2 lo(pos.x + inset, pos.y + inset);
-        const ImVec2 hi(pos.x + width - inset, pos.y + height - inset);
-        for (float stroke : {5.f, 3.f, 1.8f}) {
-          auto color = theme.border;
-          color.w *= stroke == 5 ? .12f : stroke == 3 ? .22f : .7f;
-          draw->AddRect(lo, hi, ImGui::GetColorU32(color), (8 - rail * 2) * scale,
-                        0, stroke * scale);
-        }
-        draw->AddRect(lo, hi, ImGui::GetColorU32(theme.border_highlight),
-                      (8 - rail * 2) * scale, 0, .7f * scale);
-      }
+      DrawDialogBorder(*ImGui::GetWindowDrawList(), pos, ImVec2(width, height), scale, theme);
       const float available = std::max(1.f, ImGui::GetContentRegionAvail().y - button_height - pad);
       if (ImGui::BeginChild("##message", ImVec2(0, available))) {
         ImGui::PushTextWrapPos(0);

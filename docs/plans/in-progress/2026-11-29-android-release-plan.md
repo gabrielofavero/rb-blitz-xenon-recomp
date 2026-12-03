@@ -1,7 +1,8 @@
 # Android release plan
 
-**Status** — To do, 2026-11-29. Source and platform documentation reviewed. Android builds,
-installation, gameplay, and device compatibility are unverified.
+**Status** — In progress, 2026-12-03. The unsigned ARM64 APK passed its pre-sign checks. The
+x86-64 game reached a retail song on the emulator. Full gameplay and lifecycle acceptance,
+public signing and physical-device qualification are pending.
 
 ## 1. Release scope
 
@@ -89,3 +90,78 @@ are separate evidence entries.
 - Which Adreno and Mali devices, minimum Android version and physical 16 KiB device are available for qualification?
 - What public application ID and release certificate will own sideload updates, and is future Play compatibility required for that identity?
 - Which measured GPU capabilities, RAM floor and render defaults define the initial support list? Decide after A1 and A2, before publishing the beta.
+
+## 7. Implementation and validation record
+
+| Gate | 2026-12-02 evidence | Remaining acceptance |
+| --- | --- | --- |
+| A1 | Both title ABIs built with NDK r29 (Clang 21.0.0), native host code generation, and system Vulkan. The API 37 emulator presented guest frames with SwiftShader and 4 KiB pages. A standalone native probe reserved 4.5 GiB, checked the guest physical alias and memory protections, and completed eight fiber switches. The loader exposed Android surface creation and a Vulkan 1.2 device with the required blend and shader atomic features. [SDK patch](../../../patches/rexglue-sdk-v0.11/0122-android-runtime.patch) | Record physical Adreno/Mali and 16 KiB runs, including device capabilities and surface recreation. Probe results are in `out/android/sdk-fiber-memory-api37.log` and `out/android/sdk-vulkan-api37.log`. |
+| A2 | Added SDL activity paths, platform HTTPS transport, and mobile lifecycle handling that requests pause through the guest. The Android transport translation unit passed an NDK syntax check. | Play a song through results, verify save/relaunch, and measure lifecycle and timing on physical hardware. |
+| A3 | Added Android document-provider setup and transactional retail/Ultimate preparation, with an Android import action in Manage Songs and pre-game save/settings transfer. Both setup ABIs linked with NDK r29. The signed setup fixture rejected an empty folder, imported the supported retail folder through the emulator picker, matched all three installed SHA-256 fingerprints, and saved the retail choice. A backup restored the original test settings after they were changed and preserved the retail marker. The full game also imported retail through the picker and retained the installation and local save across a debug upgrade. Evidence is under `out/android/emulator/`. | Exercise Ultimate, DLC, and save backup with the full title, along with a cold launch with the device offline. |
+| A4 | Added signed APK audit and manual candidate workflow. Eight audit tests passed. Gradle assembled the Android shell with synthetic native libraries, and the final signing and audit flow verified 20 ARM64 ELF files and 1,243 APK entries using a disposable test certificate. A separate audit fixture rejected a modified staged asset. Evidence is under `out/android/gradle-smoke-candidate/` and `out/android/audit-fixture-signed/`. | Audit the real signed APK with the approved public identity and key. Verify install, upgrade and hardware acceptance before publication. |
+
+The first x86-64 game APK assembled with real title binaries, passed the development APK audit,
+and installed on the API 37 emulator. The actual game app imported the retail folder through the
+Android picker and persisted the retail choice before starting `SDL_main`. The first run exposed a
+C++ allocator mismatch between the SDK's global operators and Android's shared C++ runtime.
+The owning SDK patch now uses Android's global allocator and routes SDK startup logging to logcat.
+The first-run tombstone is in `out/android/emulator/game-crash.log`.
+
+The version-code 2 x86-64 debug upgrade passed the APK audit and retained the imported retail
+installation and version choice. The upgraded app mapped guest memory, initialized Vulkan 1.2
+through SwiftShader and presented startup frames. The portrait menu then refused the retail disk's
+song panel, which lacked the search-list load handler. Portrait layout now composes the retail
+search lifecycle before rewriting selection and adding the library guards. Evidence for the
+upgrade and startup is in `out/android/emulator/game-upgrade-logcat.txt`.
+
+Both title ABIs rebuilt with the allocator, portrait and Android touch fixes. The version-code 3
+x86-64 debug upgrade kept the verified retail installation. It generated and mounted the portrait
+menu payload, launched the guest, started Android audio and drew the retail startup logo.
+Touch to Start reached the native content-discovery screen and the local DLC scan completed.
+The Vulkan preloader then crashed when Android rejected the worker's requested scheduling
+priority. Android now creates prioritized threads with inherited scheduling and adjusts the
+worker's nice value. The Vulkan pool also handles thread creation failure through its existing
+processor-thread fallback. The engine log and tombstone are in
+`out/android/emulator/game-portrait-v3-engine.log` and
+`out/android/emulator/game-portrait-v3-crash.log`.
+
+The 1080×2400 emulator clipped the sides of the retail autosave warning. SwiftShader logged
+long frame times and audio starvation during startup. Verify the autosave layout and rhythm
+timing on the target hardware.
+
+In the worker-fix smoke test, the 540×1200 emulator prepared 417 Vulkan pipelines in 132 seconds
+and reached the retail main menu. Touching Play opened the portrait song library. The game
+loaded “One Week,” rendered active gameplay and changed lanes after a touch swipe. Android
+returned to the same process after Home, but the display stayed black during the foreground
+check. A complete song, results, touch pause and surface recovery remain unverified. The original
+emulator display size has been restored. Evidence is in
+`out/android/emulator/game-worker-v4-engine.log` and
+`out/android/emulator/game-worker-v4-foreground-logcat.txt`.
+
+The headless API 37 probe reproduced `EPERM` for the previous scheduling request and verified
+the final SDK starts a below-normal worker at nice +8. Both final APKs include the scheduling
+change. The log is in `out/android/sdk-thread-priority-api37.log`.
+
+The rebuilt unsigned ARM64 importer passed manifest, native dependency, content-inventory and
+16 KiB ELF and APK alignment checks for 20 native libraries and 1,243 package entries. The
+current APK, SHA-256 and pre-sign audit are under `out/android/packages/`.
+
+The final version-code 5 x86-64 debug APK passed its audit and installed over the earlier debug
+build. The save SHA-256 matched before and after the upgrade, all three imported files matched
+the retail fingerprints, and the application retained the retail choice. It relaunched, mapped
+guest memory, created the Vulkan swapchain and installed the menu payload. Evidence is in
+`out/android/emulator/final-upgrade.txt` and
+`out/android/emulator/game-version5-launch-logcat.txt`.
+
+The Windows release preset built successfully. The portrait regression passed against both the
+retail and Ultimate archives. Twelve of 13 selected CTest cases passed. The
+`offline_powerup_records` case rejected the generated retail song-selection handoff. The
+separate extracted-record portrait check reported three label mismatches before a C++
+exception. Its output is in `out/android/windows-portrait-layout.log`; CTest output is in
+`out/android/windows-regression-portrait-tests.log`.
+
+The Windows builder used the installed LLVM 20.1.8 linker and archiver for local Android
+diagnostics after its bundled NDK linker stalled. The tracked presets retain the NDK tools for
+release builds. The full SDK patch stack replayed in isolation. The local SDK replay check found
+an existing iOS-only difference in `src/base/memory_posix.cpp`. Android configure and native build
+logs are under `out/android/`.

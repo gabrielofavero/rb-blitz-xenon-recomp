@@ -29,31 +29,62 @@ cmake --build --preset xbox-uwp-amd64-release --target rb_blitz
 pwsh -NoProfile -File installer/xbox/package.ps1 -Mode Bundled -SdkVersion 10.0.26100.0
 ```
 
-The packager verifies the XEX and the two base-game archives from `game/`.
-Use `-GameDir` to stage a different local copy of the same verified files. The
-private `out/xbox-dev-mode/RBBlitz.DevModeBundled.x64.appx` includes those retail
-files. Keep the package local. For repeat deployments, use a development signing
+The packager verifies the retail XEX and two base-game archives from `game/`
+and the Ultimate 2.11 archive pair from `game/ultimate/gen/`. The bundle
+starts in Ultimate by default and applies the mod's executable changes to
+the verified retail entrypoint at runtime. Use `-GameDir` to stage another
+local copy of the same files. Keep the private
+`out/xbox-dev-mode/RBBlitz.DevModeBundled.x64.appx` local. For repeat deployments, use a development signing
 certificate with subject `CN=RB Blitz Dev Mode Bundled` and supply its
 `-SigningThumbprint`.
 
 Install the bundled AppX from Xbox Device Portal with the VCLibs framework if
 required. The command-line alternative is `installer/xbox/deploy.ps1 -Mode Bundled`
 with `-Address` and, when requested by the console, `-Pin`. In Dev Home set
-**App type** to **Game** before starting the package. Recheck the app type
-after updating. The game uses packaged `Game/` and stores configuration, saves,
+**App type** to **Game** before starting the package. An in-place update
+can reset the classification to App. When the Xbox reports an App-sized memory
+budget, startup stops at a warning on Series X|S. Close the game through Xbox,
+change **App type** to **Game**, and relaunch.
+The game uses packaged `Game/` and stores configuration, saves,
 DLC and optional update content in LocalState. Logs and shader data use
 LocalCache. Download the current session log from `LocalCache/Diagnostics/game.log`
 in Device Portal. See the [release plan](../../docs/plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md)
 for the console acceptance status and test cases.
 
-Xbox controls the output display. Use **Graphics → Render Scale** to choose
-separate internal render scales for the interface and gameplay. The default
-controller artwork is Xbox Series. Restart-required changes show an instruction
-to quit and reopen the game from Dev Home.
+**Video → Display** offers 720p, 1080p, 2K (1440p) and 4K presets directly on
+the Interface Scale and Gameplay Scale rows. Series X defaults to 2K with the
+Game memory budget. Series S and One X default to 1080p, and other models default
+to 720p. The scale warning appears above 2K on Series S, 1080p on One X and
+720p on other models. Series X can select any preset directly.
+Manual profiles are preserved. Reopen the game from Dev Home to apply changes.
+The higher render preset and active HDMI mode determine whether presentation
+uses a 1440p or 4K back buffer. Otherwise it uses the CoreWindow size. The
+session log records the HDMI mode and render profiles.
+
+Rock Band Blitz reports game version **0.1.0** from the shared release pin.
+The AppX identity revision is 1.0.2.1 so Device Portal can update an existing
+install in place.
 
 The Xbox build uses a committed D3D12 shared buffer and prepares shaders from
-portable recipes. It disables driver-native pipeline cache blobs. Start the
-title as a Game so the console grants the larger memory budget.
+portable recipes. It disables driver-native pipeline cache blobs. A 32 MiB
+snapshot budget skips redundant guest-memory uploads, and eligible stencil
+transfers can skip draws when their source bits are already zero.
+Start the title as a Game so the console grants the larger memory budget.
+
+The Xbox backend uses committed GPU buffers for scaled resolves, including
+at 1440p and 4K. Series X testing found a driver breakpoint in the earlier
+tiled path. If needed, force unscaled rendering on the next launch with
+these overrides in `LocalState/Config/rb_blitz.toml`. Add the
+two keys to the existing `[gpu]` table if it already exists.
+
+```toml
+[gpu]
+resolution_scale_x = 1
+resolution_scale_y = 1
+```
+
+These overrides keep the saved render presets in `settings.toml`. Remove
+both overrides to try scaled rendering with the committed-buffer build.
 
 Before replacing an installation, quit the game and use Device Portal's file
 explorer to copy the package's `LocalState/Config` and `LocalState/Saves` files

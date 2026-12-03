@@ -1932,13 +1932,14 @@ bool AddTouchHudAnimation(std::vector<ui::dtb::Node>* roots, std::string* why) {
 bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string* why) {
   if (!roots) return false;
   auto staged = *roots;
+  if (PanelMethod(&staged, "song_select_panel", "rbbz_portrait_layout")) return true;
+  if (!ui::song_management::EnsureLibrarySearch(&staged, why)) return false;
   for (const char* method : {"finish_load", "update_current_song", "mounting_finished",
                              "mounting_failed", "on_return_from_song_leaderboard", "SELECT_MSG"})
     if (!PanelMethod(&staged, "song_select_panel", method)) {
-      if (why) *why = "portrait song panel lifecycle changed";
+      if (why) *why = std::string("portrait song panel is missing ") + method;
       return false;
     }
-  if (PanelMethod(&staged, "song_select_panel", "rbbz_portrait_layout")) return true;
   const auto s = [](std::string_view v) { return Node::Symbol(v); };
   const auto c = [](std::vector<Node> v) { return Node::Command(std::move(v)); };
   const auto f = [](float v) {
@@ -3630,6 +3631,10 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           if (tab == LibraryHeader::kMessages &&
               !ConfigureMessagesUpdateInbox(&roots, error)) return false;
           if (tab == LibraryHeader::kSongs) {
+            // The portrait rewrite updates the title's selection branch before the
+            // library routes wrap that branch with refresh and launch guards.
+            if (portrait_interface &&
+                !AddPortraitSongsLayout(&roots, menu_config.portrait_aspect, error)) return false;
             std::string why;
             if (!ui::song_management::AddLibraryRoutes(&roots, landscape_management, &why))
               note("the My Songs management route was refused: " + why);
@@ -3870,7 +3875,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     }
   }
   const bool touch_hud =
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
       true;
 #elif defined(RB_BLITZ_TOUCH_HUD)
       rb_blitz::input::touch::PreviewEnabled();
@@ -3899,7 +3904,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         }
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
         if (touch_hud && !AddTouchHudAnimation(&roots, error)) return false;
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
         return AddIOSAutoPause(&roots, error);
 #else
         return true;
@@ -4113,13 +4118,6 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       built[categories ? ui::input_font::kPortraitPowerupCategoriesRecord :
                          ui::input_font::kPortraitPowerupChoicesRecord] = std::move(scene);
     }
-    // Reflow the generated panel, preserving its configured header routes.
-    auto& song_record = built.at("ui/song_select/gen/song_select.dtb");
-    std::vector<Node> song_roots;
-    ui::dtb::RootHeader song_header;
-    if (!ui::dtb::Parse(song_record.data(), song_record.size(), &song_roots, &song_header, error) ||
-        !AddPortraitSongsLayout(&song_roots, songs_aspect, error)) return false;
-    song_record = ui::dtb::Compile(song_roots, song_header);
     if (!read(ui::input_font::kSongSelectRecord, &source, error) ||
         !read(ui::input_font::kListRecord, &buttons, error) ||
         !ui::input_font::PreparePortraitSongs(source, buttons, songs_aspect, &scene, error)) return false;

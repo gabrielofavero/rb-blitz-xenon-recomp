@@ -77,15 +77,15 @@ CPU copies of recorded uploads for their respective backends. Exact
 comparisons skip unchanged GPU copies while retaining frame refresh and
 write tracking. The SDK defaults each budget to 0 (disabled) and accepts 0
 to 128 MiB. Blitz defaults the selected Windows x64 desktop D3D12 or Vulkan
-backend to **32 MiB**. The budget covers CPU copies and applies across
+backend and the Xbox UWP D3D12 backend to **32 MiB**. The budget covers CPU copies and applies across
 the selected backend's render-target paths. GPU writes and explicit cache
 invalidation retire matching snapshots. Allocation failure falls back to
 ordinary uploads. SDK patch 0101 introduces the Vulkan trial and 0121 owns
 the shared policy and D3D12 integration.
 
-Safe graphics leaves both Windows title defaults unset. Explicit file,
-environment and command-line settings take precedence. To roll back the
-Windows defaults on the next launch, set the selected backend's
+Safe graphics leaves the title defaults unset. Explicit file, environment and
+command-line settings take precedence. To roll back the defaults on the next
+launch, set the selected backend's
 `shared_memory_snapshot_cache_mb` to `0` and
 `gpu.xenos.skip_known_zero_stencil_transfers` to `false`.
 

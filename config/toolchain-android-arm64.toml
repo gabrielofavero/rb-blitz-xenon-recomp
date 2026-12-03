@@ -1,0 +1,19 @@
+# NDK r29, Android API 31 native baseline.
+schema_version = 1
+target = "android-arm64"
+compiler_family = "Clang"
+
+[sdk]
+commit = "a3e1d82678ca20d68d4837a8e9ee4652ff073745"
+version = "0.11.0"
+
+[clang]
+version = "21.0.0"
+minimum = "20"
+
+[cmake]
+version = "4.4.0"
+minimum = "3.25"
+
+[ninja]
+version = "1.13.2"

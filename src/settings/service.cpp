@@ -199,6 +199,7 @@ DocumentStatus Service::Boot(const Profile* legacy, const PathEntry& existing_pa
 }
 
 DisplayMode Service::ResolutionProfileDisplay() const {
+  if (release_.platform == schema::HostPlatform::kXbox) return kXboxRenderScaleBasis;
   if (release_.mobile_preview) return MobilePreviewDisplayBasis(capabilities_.primary_display_size);
   return ProfileDisplayBasis(capabilities_.primary_display_size, force_16_by_9_at_boot_);
 }
@@ -215,7 +216,9 @@ void Service::RefreshDescriptors() {
   for (auto& descriptor : descriptors_) {
     const auto it = provider_choices_.find(descriptor.id);
     if (it != provider_choices_.end()) descriptor.choices = it->second;
-    if (descriptor.id == SettingId::kInterfaceRenderScale || descriptor.id == SettingId::kGameplayRenderScale) {
+    if (release_.platform != schema::HostPlatform::kXbox &&
+        (descriptor.id == SettingId::kInterfaceRenderScale ||
+         descriptor.id == SettingId::kGameplayRenderScale)) {
       const auto orientation = descriptor.id == SettingId::kGameplayRenderScale
           ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
       const bool portrait = schema::IsMobile(release_.platform) && EffectiveValue(orientation).text == "portrait";
@@ -453,7 +456,9 @@ Value Service::ReconcileEffective(const Descriptor& descriptor, const Value& req
     const auto orientation = descriptor.id == SettingId::kGameplayRenderScale
         ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
     const bool portrait = schema::IsMobile(release_.platform) && EffectiveValue(orientation).text == "portrait";
-    compatible.integer = ReconcileDeviceRenderScale(int(requested.integer), ResolutionProfileDisplay(), portrait);
+    compatible.integer = release_.platform == schema::HostPlatform::kXbox
+        ? ReconcileXboxRenderScale(int(requested.integer), capabilities_.primary_display_size)
+        : ReconcileDeviceRenderScale(int(requested.integer), ResolutionProfileDisplay(), portrait);
     profile_corrected = !ValueEquals(compatible, requested);
   }
   const Reconciliation result =

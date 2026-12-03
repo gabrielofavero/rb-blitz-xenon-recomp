@@ -1188,8 +1188,6 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
   if (!have_ultimate) std::printf("Ultimate archive absent, exercising retail records only\n");
   for (const bool provider : {false, true}) {
     if (provider && !have_ultimate) continue;
-    BeginCase(provider ? "Ultimate landscape song management authors its real library and store records" :
-                         "Retail landscape song management authors its real library and store records");
     settings::RecordReader read = [&](const std::string& path, std::vector<uint8_t>* bytes, std::string* reason) {
       if (provider && ultimate.Find(path)) {
         if (ReadInstalledRecord(ultimate_root, ultimate, path, bytes)) return true;
@@ -1207,6 +1205,28 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       }
       return roots;
     };
+    BeginCase(provider ? "Ultimate portrait search and library routes compose" :
+                         "Retail portrait search and library routes compose");
+    screen::MenuConfiguration portrait;
+    portrait.menu_refresh_trial = true;
+    portrait.rhythmverse_row = true;
+    portrait.portrait_aspect = 9.f / 16;
+    screen::ConfigureMenu(portrait);
+    MenuRecords portrait_records;
+    if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"}, &portrait_records,
+                                    &why, provider, false, nullptr, {}, false, nullptr, {}, true)) {
+      std::printf("portrait records refused: %s\n", why.c_str());
+      return 1;
+    }
+    const auto portrait_song = parse(portrait_records, "ui/song_select/gen/song_select.dtb");
+    const auto* loaded = Method(portrait_song, "song_select_panel", "finish_load");
+    const auto* selected = Method(portrait_song, "song_select_panel", "SELECT_MSG");
+    CHECK_TRUE(loaded && Has(*loaded, "song_search.lst") && Has(*loaded, "rbbz_portrait_layout"));
+    CHECK_TRUE(selected && Has(*selected, "rbbz_refresh_visibility") &&
+               Has(*selected, "get_current_song") && Has(*selected, "mount_current_content"));
+
+    BeginCase(provider ? "Ultimate landscape song management authors its real library and store records" :
+                         "Retail landscape song management authors its real library and store records");
     for (const bool store : {false, true}) {
       screen::MenuConfiguration cfg;
       cfg.rhythmverse_row = store;
@@ -4655,10 +4675,19 @@ int main(int argc, char** argv) {
       const auto* update = song_method("update_current_song");
       CHECK_TRUE(update && header_test::Has(update->kids.back(), "portrait_song_title.lbl") &&
                  header_test::Has(update->kids.back(), "get_current_song"));
+      const auto native_selection = [](const auto& self, const dtb::Node& node) -> const dtb::Node* {
+        if (node.tag == dtb::kCommand && node.kids.size() == 4 && node.kids[0].text == "if_else" &&
+            header_test::Has(node.kids[1], "component")) return &node;
+        for (const auto& child : node.kids) {
+          if (const auto* found = self(self, child)) return found;
+        }
+        return nullptr;
+      };
       const auto* select = song_method("SELECT_MSG");
-      CHECK_TRUE(select && select->kids.size() == 2 && select->kids[1].kids.size() == 4);
-      if (select && select->kids.size() == 2 && select->kids[1].kids.size() == 4) {
-        const auto& launch = select->kids[1].kids[2];
+      const auto* native = select ? native_selection(native_selection, *select) : nullptr;
+      CHECK_TRUE(native != nullptr);
+      if (native) {
+        const auto& launch = native->kids[2];
         CHECK_TRUE(launch.kids.size() == 3 && header_test::Has(launch.kids[1], "get_current_song"));
         if (launch.kids.size() == 3 && launch.kids[2].kids.size() == 3) {
           const auto& guard = launch.kids[2].kids[1];
@@ -4671,8 +4700,8 @@ int main(int argc, char** argv) {
             CHECK_TRUE(header_test::Has(body, route));
         }
         const auto* original_select = header_test::Method(landscape_song_roots, "song_select_panel", "SELECT_MSG");
-        CHECK_TRUE(original_select && dtb::Compile({select->kids[1].kids[3]}) ==
-                                      dtb::Compile({original_select->kids[1].kids[3]}));
+        const auto* original = original_select ? native_selection(native_selection, *original_select) : nullptr;
+        CHECK_TRUE(original && dtb::Compile({native->kids[3]}) == dtb::Compile({original->kids[3]}));
       }
       for (const char* method : {"show_shortcuts", "rbbz_portrait_layout"}) {
         bool found = false;

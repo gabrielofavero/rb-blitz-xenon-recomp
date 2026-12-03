@@ -9,6 +9,8 @@ enum class UltimateChoice { kSkip, kLocal, kDownload };
 struct ImportSessionConfig {
   fingerprint::GameFingerprint game;
   portable::UltimateInstallConfig ultimate;
+  std::string marker_name = ".ios-import-v1";
+  std::string marker_magic = "rb-blitz-ios-import";
 };
 ImportSessionConfig EmbeddedImportSessionConfig();
 

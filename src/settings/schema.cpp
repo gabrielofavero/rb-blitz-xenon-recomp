@@ -245,7 +245,7 @@ std::vector<SchemaRow> BuildTable() {
                   WidgetKind::kHorizontalSelect, ValueKind::kInt, IntValue(10));
     d.choices = DeviceRenderScaleChoices({1280, 720}, false);
     rows.push_back(Row(std::move(d), {"graphics", key}, "render_scale_profiles", label,
-                       "Choose 720p to device native resolution; 1.0 is native."));
+                       "Choose the game's internal rendering resolution."));
   }
   {
     Descriptor d = Make(SettingId::kResolution, Category::kGraphics, Provider::kNative,
@@ -917,6 +917,13 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
 #endif
     release.rules.emplace(SettingId::kTarget, std::move(target));
   }
+  if (platform == HostPlatform::kXbox) {
+    release.rules[SettingId::kTarget].default_value = EnumValue("ultimate");
+    auto& mode = release.rules[SettingId::kMobileRenderScaleMode];
+    mode.hidden = true;
+    mode.fixed_default = true;
+    mode.default_value = EnumValue("manual");
+  }
   if (platform == HostPlatform::kIOS || platform == HostPlatform::kXbox) {
     // Follow the device's aspect at 1x. The boot planner supplies the internal
     // pixel size; copied desktop preferences cannot choose the device layout.
@@ -998,8 +1005,15 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
           rule->second.default_value && rule->second.default_value->text == "portrait";
       const auto basis = release.mobile_preview ? MobilePreviewDisplayBasis(caps.primary_display_size)
                                               : ProfileDisplayBasis(caps.primary_display_size, false);
-      descriptor.choices = DeviceRenderScaleChoices(basis, portrait);
-      descriptor.compiled_default = IntValue(RecommendedDeviceRenderScale(basis, portrait, caps.verified_sustainable_resolution));
+      if (release.platform == HostPlatform::kXbox) {
+        descriptor.choices = XboxRenderScaleChoices();
+        descriptor.compiled_default = IntValue(720);
+        descriptor.strategy = ApplicationStrategy::kRestart;
+      } else {
+        descriptor.choices = DeviceRenderScaleChoices(basis, portrait);
+        descriptor.compiled_default = IntValue(
+            RecommendedDeviceRenderScale(basis, portrait, caps.verified_sustainable_resolution));
+      }
     }
 
     if (descriptor.id == SettingId::kInterfaceResolution || descriptor.id == SettingId::kGameplayResolution) {

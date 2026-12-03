@@ -1692,7 +1692,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 +  for (size_t identity=0; identity<preparation_descriptions_.size(); ++identity)
 +    preparation.RegisterEntry(u64(identity));
    platform::ResetStorageFile(
-@@ -494,2 +431,327 @@
+@@ -494,2 +431,331 @@
  
 +
 +  StartPreparationWorkers();
@@ -1914,7 +1914,11 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 +    std::unique_ptr<rex::platform::Thread> creation_thread = rex::platform::Thread::Create(
 +        {.initial_priority = rex::platform::ThreadPriority::kBelowNormal},
 +        [this, thread_index]() { PreparationCreationThread(thread_index); });
-+    REX_ASSERT(creation_thread != nullptr);
++    if (!creation_thread) {
++      REXGPU_WARN("VulkanPipelineCache: Preparation pool has {} workers after thread creation failed",
++                  preparation_creation_threads_.size());
++      break;
++    }
 +    creation_thread->SetName("Vulkan Prep Pipelines");
 +    preparation_creation_threads_.push_back(std::move(creation_thread));
 +  }
@@ -2020,7 +2024,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 +  // Start the storage writing thread; it owns the streams for the rest of the
 +  // run and must exist before any shader or pipeline is written.
    storage_.write_flush_shaders = false;
-@@ -500,2 +762,28 @@
+@@ -500,2 +766,28 @@
    storage_.write_thread->SetName("Vulkan Storage writer");
 +
 +  PipelinePreloadResult preload_result = preparation.entries();
@@ -2049,7 +2053,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 +  preparation_running_ = false;
 +  preparation.Finish(terminal_phase);
  }
-@@ -503,2 +791,16 @@
+@@ -503,2 +795,16 @@
  void VulkanPipelineCache::ShutdownShaderStorage() {
 +  if (preparation_running_) {
 +    auto& preparation = command_processor_.GetPreparation();
@@ -2066,15 +2070,15 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 +  }
 +  PublishCompletedPipelines();
    storage_.Shutdown();
-@@ -3138,2 +3440,3 @@
+@@ -3138,2 +3444,3 @@
      creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
 +    creation_arguments.pipeline->second.real_pipeline_failed.store(false, std::memory_order_release);
      if (was_placeholder && old_pipeline != VK_NULL_HANDLE) {
-@@ -3171,2 +3474,3 @@
+@@ -3171,2 +3478,3 @@
      if (!created) {
 +      creation_arguments.pipeline->second.real_pipeline_failed.store(true, std::memory_order_release);
        bool has_placeholder =
-@@ -3204,2 +3508,3 @@
+@@ -3204,2 +3512,3 @@
      if (!created) {
 +      creation_arguments.pipeline->second.real_pipeline_failed.store(true, std::memory_order_release);
        bool has_placeholder =

@@ -3,10 +3,10 @@
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          IgnorableNamespaces="uap">
   <Identity Name="RBBlitz.DevModeBundled" Publisher="CN=RB Blitz Dev Mode Bundled"
-            Version="1.0.2.0" ProcessorArchitecture="x64" />
+            Version="1.0.2.2" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Rock Band Blitz Recompiled</DisplayName>
-    <PublisherDisplayName>RB Blitz Recompilation Project</PublisherDisplayName>
+    <DisplayName>Rock Band Blitz</DisplayName>
+    <PublisherDisplayName>Rock Band Blitz</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
@@ -21,7 +21,7 @@
   </Resources>
   <Applications>
     <Application Id="Game" Executable="rb_blitz.exe" EntryPoint="RBBlitz.DevModeBundled">
-      <uap:VisualElements DisplayName="Rock Band Blitz Recompiled"
+      <uap:VisualElements DisplayName="Rock Band Blitz"
                           Description="Private Xbox Dev Mode build"
                           BackgroundColor="#202428"
                           Square150x150Logo="Assets\Square150x150Logo.png"

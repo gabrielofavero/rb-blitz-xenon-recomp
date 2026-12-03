@@ -131,7 +131,7 @@ class Controls final : public rex::ui::DialogBase {
     if (!SDL_AddEventWatch(Watch, this))
       REXLOG_ERROR("touch_controls: could not register touch events: {}", SDL_GetError());
     // Motion sensors are needed by mobile play and the explicit desktop preview.
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
     const bool motion_enabled = true;
 #else
     const bool motion_enabled = PreviewEnabled();
@@ -248,7 +248,7 @@ class Controls final : public rex::ui::DialogBase {
       UpdateGestures(active);
       const bool target = ObserveLanePointer({finger.touchID, finger.fingerID, phase,
           finger.x * g_layout.width, finger.y * g_layout.height}).consumed;
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
       const bool touch_gameplay = true;
 #else
       const bool touch_gameplay = PreviewEnabled();
@@ -319,7 +319,7 @@ void PublishLanePowerup(Rect rect) {
 }
 Layout CurrentLayout() { std::lock_guard lock(g_mutex); return g_layout; }
 bool TouchInputActive() {
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   return PreviewEnabled() || last_device::Current().using_touch;
 #else
   return PreviewEnabled() || (rb_blitz::settings::title::mouse_as_touch.Get() &&

@@ -66,7 +66,7 @@ My goal is to make the game feel native on each platform and add features that m
 
 Builds for the target platforms will be available on the [Releases page](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/releases). Desktop packages ask you to select the game assets during installation or on first launch. Mobile builds work by importing assets on first launch.
 
-You can also build the game from the terminal. See [Build and run](docs/tech-guides/build-and-run.md) for platform instructions, including how to build for mobile with assets already included to skip on-device import. Android and Meta Quest build routes are not yet available.
+You can also build the game from the terminal, including private mobile builds with verified assets. The Android APK and its release gates are in active bring-up. Meta Quest remains a later target. [Build and run](docs/tech-guides/build-and-run.md) · [Android build and acceptance](installer/android/README.md)
 
 ## How is content handled?
 

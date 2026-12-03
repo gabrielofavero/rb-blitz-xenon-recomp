@@ -12,6 +12,7 @@
 #include "check.h"
 
 #include "settings/cvars.h"
+#include "settings/resolution_profiles.h"
 #include "settings/service.h"
 #include "settings/ios_defaults.h"
 #include "settings/ultimate_adapter.h"
@@ -1550,11 +1551,13 @@ void TestVulkanOnlyReleaseSettings() {
 }
 
 void TestXboxReleaseSettings() {
-  BeginCase("Xbox fixes display and orientation while using device render scales");
+  BeginCase("Xbox offers exact render presets independently of CoreWindow");
   Scratch scratch;
   const auto paths = Paths(scratch);
   WriteFile(paths.settings_file, "schema_version = 1\n[graphics]\ndisplay = 'windowed'\n"
-            "interface_orientation = 'portrait'\nforce_16_by_9 = true\n");
+            "interface_orientation = 'portrait'\nforce_16_by_9 = true\n"
+            "interface_render_scale = 10\ngameplay_render_scale = 1440\n"
+            "mobile_render_scale_mode = 'performance'\n");
   Service service(paths, schema::SettingsForRelease(schema::HostPlatform::kXbox, "test"));
   CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
   auto caps = Capabilities();
@@ -1563,19 +1566,39 @@ void TestXboxReleaseSettings() {
   for (const auto id : {SettingId::kDisplay, SettingId::kResolution, SettingId::kRenderer,
                         SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
                         SettingId::kForce16By9, SettingId::kInterfaceOrientation,
-                        SettingId::kGameplayOrientation, SettingId::kTouchButtons}) {
+                        SettingId::kGameplayOrientation, SettingId::kTouchButtons,
+                        SettingId::kMobileRenderScaleMode}) {
     CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kHidden);
   }
   for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale,
-                        SettingId::kMobileRenderScaleMode, SettingId::kHideExitGame}) {
+                        SettingId::kHideExitGame}) {
     CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kVisible);
   }
   CHECK_TRUE(service.EffectiveValue(SettingId::kDisplay).text == "fullscreen");
   CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).text == "landscape");
+  CHECK_TRUE(service.EffectiveValue(SettingId::kMobileRenderScaleMode).text == "manual");
   CHECK_TRUE(service.RequestedValue(SettingId::kButtonScheme).text == "xbox-series");
-  const auto pixels = service.RenderScalePixels(SettingId::kInterfaceRenderScale, 1080);
-  CHECK_EQ(pixels.width, 1920);
-  CHECK_EQ(pixels.height, 1080);
+  CHECK_TRUE(service.DescriptorFor(SettingId::kTarget)->compiled_default.text == "ultimate");
+  CHECK_EQ(service.RequestedValue(SettingId::kInterfaceRenderScale).integer, 10);
+  CHECK_EQ(service.EffectiveValue(SettingId::kInterfaceRenderScale).integer, 1080);
+  CHECK_EQ(service.EffectiveValue(SettingId::kGameplayRenderScale).integer, 1440);
+  CHECK_EQ(service.DescriptorFor(SettingId::kGameplayRenderScale)->choices.size(), 4u);
+  CHECK_TRUE(service.DescriptorFor(SettingId::kGameplayRenderScale)->choices[2].label == "2K");
+  CHECK_EQ(XboxRenderPolicy(XboxModel::kSeriesX).unwarned_height, 2160);
+  CHECK_EQ(XboxRenderPolicy(XboxModel::kSeriesS).unwarned_height, 1440);
+  CHECK_EQ(XboxRenderPolicy(XboxModel::kOneX).unwarned_height, 1080);
+  CHECK_EQ(XboxRenderPolicy(XboxModel::kOther).unwarned_height, 720);
+  for (const int height : {720, 1080, 1440, 2160}) {
+    const auto pixels = service.RenderScalePixels(SettingId::kGameplayRenderScale, height);
+    const auto plan = ProfileGuestFrame(pixels, SelectedResolutionProfileDrawScale(pixels, pixels));
+    CHECK_TRUE(plan.supported);
+    CHECK_EQ(plan.guest_size.width * plan.draw_scale, height * 16 / 9);
+    CHECK_EQ(plan.guest_size.height * plan.draw_scale, height);
+  }
+  CHECK_EQ(XboxSwapChainSize({1920, 1080}, 1440).height, 0);
+  CHECK_EQ(XboxSwapChainSize({2560, 1440}, 2160).height, 1440);
+  CHECK_EQ(XboxSwapChainSize({3840, 2160}, 1440).height, 1440);
+  CHECK_EQ(XboxSwapChainSize({3840, 2160}, 2160).height, 2160);
 }
 
 void TestIOSUltimateDefaultUpgrade() {

@@ -5,7 +5,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -14,7 +15,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -23,7 +25,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -32,7 +35,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -41,7 +45,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -50,7 +55,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -59,7 +65,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -68,7 +75,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -77,7 +85,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -86,7 +95,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -95,7 +105,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -104,7 +115,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -113,7 +125,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -132,7 +145,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -141,7 +155,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -150,7 +165,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -159,7 +175,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -168,7 +185,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -177,7 +195,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -186,7 +205,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -195,7 +215,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -204,7 +225,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -214,7 +236,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -234,7 +257,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   },
   {
@@ -268,7 +292,8 @@
     "platforms": [
       "windows",
       "macos",
-      "linux"
+      "linux",
+      "android"
     ]
   }
 ]

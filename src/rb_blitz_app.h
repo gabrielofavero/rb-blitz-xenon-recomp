@@ -14,6 +14,9 @@
 #include "settings/runtime_settings.h"
 #include "assets/texture_override.h"
 #include "platform/bundle_resources.h"
+#if defined(RB_BLITZ_ANDROID)
+#include "platform/android_lifecycle.h"
+#endif
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_runtime.h"
 #endif
@@ -115,7 +118,7 @@
 #include <rex/ui/style.h>
 #include <rex/ui/ui_event.h>
 #include <rex/ui/achievement_notifications.h>
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
 #include <rex/ui/application_activity.h>
 #endif
 #include <rex/ui/native_window_host.h>
@@ -239,6 +242,18 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(SetTitleDefault(REX_PATHS().user_root, saves_root.string()));
     REX_TRY_VOID(SetTitleDefault(REX_PATHS().cache_root, shaders_root.string()));
     REX_TRY_VOID(SetTitleDefault(log_root, logs_root.string()));
+#elif defined(RB_BLITZ_ANDROID)
+    const auto& native = rb_blitz::platform::AndroidAppPaths();
+    REX_TRY_VOID(SetTitleDefault(root, native.resources.string()));
+    REX_TRY_VOID(SetTitleDefault(title_paths.game_root, native.game.string()));
+    REX_TRY_VOID(SetTitleDefault(title_paths.update_root, (native.user / "updates").string()));
+    REX_TRY_VOID(SetTitleDefault(title::dlc_root, (native.user / "DLCs").string()));
+    REX_TRY_VOID(SetTitleDefault(title::launcher_profile,
+                                (native.user / rb_blitz::profile::kProfileFileName).string()));
+    REX_TRY_VOID(SetTitleDefault(REX_PATHS().user_root, native.user.string()));
+    REX_TRY_VOID(SetTitleDefault(REX_PATHS().cache_root, native.cache.string()));
+    REX_TRY_VOID(SetTitleDefault(REX_PATHS().config_file, (native.user / "rb_blitz.toml").string()));
+    REX_TRY_VOID(SetTitleDefault(log_root, (native.user / "Diagnostics").string()));
 #else
     REX_TRY_VOID(SetTitleDefault(root, rex::platform::GetExecutableFolder().string()));
     REX_TRY_VOID(SetTitleDefault(title_paths.game_root, (rex::platform::GetExecutableFolder() / "game").string()));
@@ -269,10 +284,16 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     boot::SettingsBoot::SetCurrent(settings_boot_.get());
 #if defined(RB_BLITZ_XBOX_UWP)
     settings_boot_->ConfigurePaths(config_root);
+#elif defined(RB_BLITZ_ANDROID)
+    settings_boot_->ConfigurePaths(rb_blitz::platform::AndroidAppPaths().user);
 #else
     settings_boot_->ConfigurePaths(rex::platform::GetExecutableFolder());
 #endif
+#if defined(RB_BLITZ_XBOX_UWP)
+    REX_TRY_VOID(SetTitleDefault(GetUI().GetSettings().title, "Rock Band Blitz"));
+#else
     REX_TRY_VOID(SetTitleDefault(GetUI().GetSettings().title, "Rock Band Blitz [rexglue-v" REXGLUE_VERSION_STRING "]"));
+#endif
 #if !defined(RB_BLITZ_XBOX_UWP)
     if (rb_blitz::platform::window_host::Active()) {
       native_host_ = std::make_shared<NativeWindowHost>();
@@ -321,7 +342,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     if (settings_boot_ && !settings_boot_->BeforeGraphicsSetup(selected_backend_))
       return rex::Err(rex::ErrorCategory::kConfig,
           "The render profile could not be protected or admitted safely. Relaunch to recover at 720p.");
-#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP) && \
+#if defined(_WIN32) && \
     (defined(_M_X64) || defined(__x86_64__))
     const auto performance_backend = GetGraphics().GetDriverName();
     if (!title::settings_safe_graphics.Get() &&
@@ -369,18 +390,24 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::hooks::startup_splasher::ResetBootState();
 #if defined(RB_BLITZ_IOS)
     rb_blitz::platform::SetIOSInSong(false);
+#elif defined(RB_BLITZ_ANDROID)
+    rb_blitz::platform::SetAndroidInSong(false);
+    rb_blitz::platform::SetAndroidActive(true);
 #endif
     bool initialized = false;
     rex::ScopeGuard rollback([&] { if (!initialized) OnShutdown(); });
     selected_backend_ = GetGraphics().GetDriverName();
-#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP) && \
+#if defined(_WIN32) && \
     (defined(_M_X64) || defined(__x86_64__))
+#if defined(RB_BLITZ_XBOX_UWP)
+    REXLOG_INFO("Rock Band Blitz {}", RBBLITZ_GAME_VERSION);
+#endif
     if (selected_backend_ == "d3d12" || selected_backend_ == "vulkan") {
       const auto snapshot = rb_blitz::settings::InspectRuntimeSetting(
           "gpu." + selected_backend_ + ".shared_memory_snapshot_cache_mb");
       const auto stencil = rb_blitz::settings::InspectRuntimeSetting(
           "gpu.xenos.skip_known_zero_stencil_transfers");
-      REXLOG_INFO("windows_graphics: renderer={} upload_snapshot_mib={} stencil_skip_requested={}",
+      REXLOG_INFO("graphics: renderer={} upload_snapshot_mib={} stencil_skip_requested={}",
                   selected_backend_, snapshot.active_value, stencil.active_value);
     }
 #endif
@@ -395,10 +422,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::input::ConfigureTitleInput(title_input);
     input_filter_ = rb_blitz::input::InstallPadRemap(*title_input);
     ui_listener_ = GetUI().AddEventListener(*this);
-#if defined(RB_BLITZ_IOS)
-    if (!SDL_AddEventWatch(&WatchIOSActivation, this))
-      return rex::Err(rex::ErrorCategory::kModule, "iOS activation event watch is unavailable");
-    ios_event_watch_ = true;
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    if (!SDL_AddEventWatch(&WatchMobileActivation, this))
+      return rex::Err(rex::ErrorCategory::kModule, "mobile activation event watch is unavailable");
+    mobile_event_watch_ = true;
 #endif
     auto& atlas = GetUI().GetFonts();
     rb_blitz::ui::help::ConfigureCaptionFont(&atlas);
@@ -632,10 +659,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::diag::framerate_probe::StopFrameCapture();
     rb_blitz::loading::CloseCrashRecovery();
     CloseDisplayTrial();
-#if defined(RB_BLITZ_IOS)
-    if (ios_event_watch_) {
-      SDL_RemoveEventWatch(&WatchIOSActivation, this);
-      ios_event_watch_ = false;
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    if (mobile_event_watch_) {
+      SDL_RemoveEventWatch(&WatchMobileActivation, this);
+      mobile_event_watch_ = false;
     }
 #endif
     rb_blitz::content_progress::Close();
@@ -677,8 +704,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     if (event.GetType() == rex::ui::UIEvent::Type::kFocus) {
       auto native = GetUI().GetNativeWindow();
       if (native && native->sdl)
-        SetIOSActive((SDL_GetWindowFlags(static_cast<SDL_Window*>(native->sdl)) &
-                      SDL_WINDOW_INPUT_FOCUS) != 0);
+        SetMobileActive((SDL_GetWindowFlags(static_cast<SDL_Window*>(native->sdl)) &
+                         SDL_WINDOW_INPUT_FOCUS) != 0);
     }
 #endif
   }
@@ -704,38 +731,45 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       REXLOG_WARN("settings_display: Alt+Enter failed: {}", error);
 #endif
   }
-#if defined(RB_BLITZ_IOS)
-  void SetIOSActive(bool active, bool checkpoint_frame_timing = false) {
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  void SetMobileActive(bool active, bool checkpoint_frame_timing = false) {
     auto* activity = REX_INTERFACE(rex::ui::IApplicationActivity);
     const auto changed = activity
         ? activity->SetActive(active)
         : rex::Err(rex::ErrorCategory::kModule, "application activity service is unavailable");
     if (!changed) {
-      REXLOG_ERROR("ios_lifecycle: activation transition failed: {}", changed.error().message);
+      REXLOG_ERROR("mobile_lifecycle: activation transition failed: {}", changed.error().message);
       RequestShutdown();
       return;
     }
+#if defined(RB_BLITZ_ANDROID)
+    rb_blitz::platform::SetAndroidActive(active);
+#else
     rb_blitz::platform::SetIOSApplicationActive(active);
+#endif
     if (!active) {
       rb_blitz::diag::shader_trace::InvalidateFrameCaptureRoute();
       rb_blitz::input::InvalidateGameplayInput();
       if (checkpoint_frame_timing)
         rb_blitz::diag::framerate_probe::CheckpointFrameCapture();
-    } else {
+    }
+#if defined(RB_BLITZ_IOS)
+    else {
       rb_blitz::platform::LogIOSPresentationState();
     }
+#endif
   }
-  static bool SDLCALL WatchIOSActivation(void* context, SDL_Event* event) {
+  static bool SDLCALL WatchMobileActivation(void* context, SDL_Event* event) {
     auto& app = *static_cast<RbBlitzApp*>(context);
     switch (event->type) {
       case SDL_EVENT_WILL_ENTER_BACKGROUND:
-        app.SetIOSActive(false, true);
+        app.SetMobileActive(false, true);
         break;
       case SDL_EVENT_DID_ENTER_BACKGROUND:
-        app.SetIOSActive(false);
+        app.SetMobileActive(false);
         break;
       case SDL_EVENT_DID_ENTER_FOREGROUND:
-        app.SetIOSActive(true);
+        app.SetMobileActive(true);
         break;
       default: break;
     }
@@ -835,6 +869,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     if (!loader.Load("vulkan-1.dll")) return false;
 #elif defined(__APPLE__)
     if (!loader.Load("libvulkan.1.dylib")) return false;
+#elif defined(RB_BLITZ_ANDROID)
+    if (!loader.Load("libvulkan.so")) return false;
 #else
     if (!loader.Load("libvulkan.so.1")) return false;
 #endif
@@ -935,9 +971,11 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   std::unique_ptr<rb_blitz::graphics::CoverageRecorder> coverage_recorder_;
   std::string diagnostics_log_file_;
   std::filesystem::path diagnostics_root_;
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  bool mobile_event_watch_ = false;
+#endif
 #if defined(RB_BLITZ_IOS)
   std::filesystem::path ios_documents_root_;
-  bool ios_event_watch_ = false;
 #elif defined(RB_BLITZ_XBOX_UWP)
   std::filesystem::path xbox_local_root_;
   std::filesystem::path xbox_cache_root_;
@@ -1049,7 +1087,7 @@ inline void RbBlitzApp::ConfigureDisplayAndRestart() {
     };
     sink->SetDisplayPreviewHooks(std::move(hooks));
   }
-#if !defined(RB_BLITZ_IOS)
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
   sink->SetRestartHandler([this](uint64_t saved, uint64_t current, uint64_t id,
                                 const std::string& target, std::string* error) {
     rb_blitz::platform::LaunchContext context;

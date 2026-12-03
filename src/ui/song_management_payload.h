@@ -14,6 +14,7 @@ inline constexpr char kLibraryPanel[] = "rbbz_song_manage_panel";
 inline constexpr char kStorePanel[] = "rbbz_store_manage_panel";
 
 bool AddPanel(std::vector<dtb::Node>* roots, bool store, std::string* error);
+bool EnsureLibrarySearch(std::vector<dtb::Node>* roots, std::string* error);
 bool AddLibraryRoutes(std::vector<dtb::Node>* roots, bool landscape, std::string* error);
 
 }  // namespace rb_blitz::ui::song_management

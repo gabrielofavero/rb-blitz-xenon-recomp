@@ -118,6 +118,7 @@ struct MenuConfiguration {
   bool trial_mode = false;
   bool offline_powerups_eligible = false;
   bool manual_restart = false;
+  bool render_scales_in_display = false;
   bool controller_layout_enabled = false;
   // The refresh shortcut's visibility. Its control stays reachable under Main Menu / Extra Items.
   bool refresh_row_on = false;
@@ -403,6 +404,7 @@ bool OrderMainMenuRows(std::vector<dtb::Node>* nodes, std::string* reason);
 
 // The current menu configuration, for the authoring functions that read it (the play row's pool).
 const MenuConfiguration& CurrentMenuConfiguration();
+bool UsesRenderScaleWheel(std::string_view panel);
 
 // Inserts `{<panel> load}` into the retail `ui/gen/ui.dtb`'s `{init ...}` block, so the merged
 // root's panel is created - and its `{file}`/`{focus}` members processed - the way retail creates

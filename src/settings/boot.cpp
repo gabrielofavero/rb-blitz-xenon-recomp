@@ -6,6 +6,9 @@
 
 #include "settings/boot.h"
 #include "settings/ios_defaults.h"
+#if defined(RB_BLITZ_ANDROID)
+#include "platform/android_paths.h"
+#endif
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_display.h"
 #include "platform/ios_render_budget.h"
@@ -14,7 +17,10 @@
 #include "platform/ios_importer.h"
 #endif
 #if defined(RB_BLITZ_XBOX_UWP)
+#include <windows.h>
+#include <GamingDeviceInformation.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Display.Core.h>
 #include <winrt/Windows.Graphics.Display.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
@@ -138,6 +144,8 @@ bool VulkanLoaderIsUsable() {
   constexpr const char* kVulkanLoader="vulkan-1.dll";
 #elif defined(__APPLE__)
   constexpr const char* kVulkanLoader="libvulkan.1.dylib";
+#elif defined(RB_BLITZ_ANDROID)
+  constexpr const char* kVulkanLoader="libvulkan.so";
 #else
   constexpr const char* kVulkanLoader="libvulkan.so.1";
 #endif
@@ -172,6 +180,36 @@ std::string PathText(const std::filesystem::path& path) {
   const auto text = path.u8string();
   return {text.begin(), text.end()};
 }
+
+#if defined(RB_BLITZ_XBOX_UWP)
+XboxModel DetectXboxModel() {
+  GAMING_DEVICE_MODEL_INFORMATION model{};
+  if (FAILED(GetGamingDeviceModelInformation(&model))) return XboxModel::kOther;
+  switch (model.deviceId) {
+    case GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X:
+    case GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_X_DEVKIT: return XboxModel::kSeriesX;
+    case GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_S: return XboxModel::kSeriesS;
+    case GAMING_DEVICE_DEVICE_ID_XBOX_ONE_X:
+    case GAMING_DEVICE_DEVICE_ID_XBOX_ONE_X_DEVKIT: return XboxModel::kOneX;
+    default: return XboxModel::kOther;
+  }
+}
+
+DisplayMode XboxHdmiDisplaySize() {
+  try {
+    const auto display =
+        winrt::Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
+    const auto mode = display ? display.GetCurrentDisplayMode() : nullptr;
+    if (mode) {
+      return {static_cast<int32_t>(mode.ResolutionWidthInRawPixels()),
+              static_cast<int32_t>(mode.ResolutionHeightInRawPixels())};
+    }
+  } catch (const winrt::hresult_error& error) {
+    REXLOG_WARN("Xbox HDMI mode is unavailable: {}", winrt::to_string(error.message()));
+  }
+  return {};
+}
+#endif
 
 // This query is independent of the game's window and the DLC library. It performs no
 // benchmark or device creation, so saved preferences can be applied on the fast boot path.
@@ -433,7 +471,8 @@ Value SettingsBoot::BootResolutionProfile(SettingId id) const {
 }
 
 bool SettingsBoot::MobileRenderScaleHighRisk(SettingId id, const Value& candidate) const {
-  if (!service_ || !schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings())) return false;
+  const auto release = schema::CurrentReleaseSettings();
+  if (!service_ || !schema::UsesDeviceRenderScale(release)) return false;
   const bool entering_manual = id == SettingId::kMobileRenderScaleMode &&
       candidate.kind == ValueKind::kEnum && candidate.text == "manual";
   if (!entering_manual && (!IsMobileResolutionProfile(id) ||
@@ -441,8 +480,13 @@ bool SettingsBoot::MobileRenderScaleHighRisk(SettingId id, const Value& candidat
       candidate.integer > std::numeric_limits<int>::max() ||
       !IsDeviceRenderScaleValue(static_cast<int>(candidate.integer)))) return false;
 
+#if defined(RB_BLITZ_XBOX_UWP)
+  if (entering_manual) return false;
+  return ReconcileXboxRenderScale(static_cast<int>(candidate.integer),
+                                 capability_snapshot_.primary_display_size) > xbox_unwarned_height_;
+#else
   const auto native = service_->ResolutionProfileDisplay();
-  const bool portrait_supported = schema::IsMobile(schema::CurrentReleaseSettings().platform);
+  const bool portrait_supported = schema::IsMobile(release.platform);
   const bool interface_portrait = portrait_supported &&
       service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait";
   const bool gameplay_portrait = portrait_supported &&
@@ -494,6 +538,7 @@ bool SettingsBoot::MobileRenderScaleHighRisk(SettingId id, const Value& candidat
               budget.app_headroom_bytes >> 20, budget.gpu_headroom_bytes >> 20,
               risk.scaled_resolve_peak_bytes >> 20, risk.high, MobileRenderRiskReasonToken(risk.reason));
   return risk.high;
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -563,7 +608,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   CapabilityInputs cap_inputs;
 #if defined(RB_BLITZ_XBOX_UWP)
   try {
-    cap_inputs.system_memory_mb = winrt::Windows::System::MemoryManager::AppMemoryUsageLimit() /
+    cap_inputs.system_memory_mb = winrt::Windows::System::MemoryManager::ExpectedAppMemoryUsageLimit() /
                                   (1024 * 1024);
   } catch (const winrt::hresult_error& error) {
     REXLOG_WARN("Xbox app memory limit is unavailable: {}", winrt::to_string(error.message()));
@@ -615,6 +660,15 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   if (service_) {
     service_->SetReconciler(&reconciler_);
     const bool device_render_scale = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings());
+    MobileRenderPresets mobile_presets;
+#if defined(RB_BLITZ_XBOX_UWP)
+    const auto xbox_policy = XboxRenderPolicy(DetectXboxModel());
+    const int xbox_render_scale = cap_inputs.system_memory_mb >= 4096 ? xbox_policy.recommended_height : 720;
+    xbox_unwarned_height_ = xbox_policy.unwarned_height;
+    mobile_presets = {xbox_render_scale, xbox_render_scale, xbox_render_scale};
+    REXLOG_INFO("render: Xbox default {}p, warn above {}p, expected memory limit {} MiB",
+                xbox_render_scale, xbox_unwarned_height_, cap_inputs.system_memory_mb);
+#else
     const auto mobile_portrait = [&](SettingId orientation) {
       return schema::IsMobile(schema::CurrentReleaseSettings().platform) &&
              service_->EffectiveValue(orientation).text == "portrait";
@@ -624,7 +678,6 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     if (capability_snapshot_.primary_display_size.height > 0)
       budget = platform::IOSRenderBudget(true);
 #endif
-    MobileRenderPresets mobile_presets;
     if (device_render_scale) {
       // The early service display basis is populated by SetCapabilities below.
       const bool preview = schema::CurrentReleaseSettings().mobile_preview;
@@ -642,12 +695,15 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
                   mobile_presets.interface_tier, mobile_presets.performance_tier,
                   mobile_presets.quality_tier);
     }
+#endif
     service_->SetCapabilities(capability_snapshot_);
     // Auto follows the current display on every boot, without running a benchmark.
 #if defined(RB_BLITZ_IOS_IMPORTER)
     constexpr int kPolicyVersion = kIOSImporterPolicyVersion;
 #elif defined(RB_BLITZ_IOS)
     constexpr int kPolicyVersion = kIOSPolicyVersion;
+#elif defined(RB_BLITZ_XBOX_UWP)
+    constexpr int kPolicyVersion = 5;
 #else
     constexpr int kPolicyVersion = 4;
 #endif
@@ -667,13 +723,18 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     // Probe first, then persist both contexts before backend setup. Unknown
     // performance starts at 720 source pixels; native display size is no benchmark.
     for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale}) {
+      Value value;
+      value.kind = ValueKind::kInt;
+#if defined(RB_BLITZ_XBOX_UWP)
+      value.integer = xbox_render_scale;
+#else
       const auto orientation_id = id == SettingId::kGameplayRenderScale
           ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
       const bool portrait = schema::IsMobile(schema::CurrentReleaseSettings().platform) &&
           service_->EffectiveValue(orientation_id).text == "portrait";
-      Value value; value.kind = ValueKind::kInt;
       value.integer = RecommendedDeviceRenderScale(service_->ResolutionProfileDisplay(), portrait,
           capability_snapshot_.verified_sustainable_resolution);
+#endif
       recommendations[id] = value;
     }
     if (device_render_scale) {
@@ -696,9 +757,15 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       }
       for (const auto& [id, value] : recommendations) {
         const auto& doc = store.document();
-        if (!doc.values.contains(id) ||
-            (doc.automatic_policy_version != kPolicyVersion && doc.origins.contains(id) &&
-             doc.origins.at(id) == Origin::kAutomatic))
+        const auto saved = doc.values.find(id);
+        bool refresh = doc.automatic_policy_version != kPolicyVersion;
+#if defined(RB_BLITZ_XBOX_UWP)
+        // Dev Home can change the available memory when it switches App to Game.
+        refresh = refresh || (saved != doc.values.end() && IsMobileResolutionProfile(id) &&
+                              !ValueEquals(saved->second, value));
+#endif
+        if (saved == doc.values.end() ||
+            (refresh && doc.origins.contains(id) && doc.origins.at(id) == Origin::kAutomatic))
           store.MarkChanged(id, value, Origin::kAutomatic);
       }
       const auto resolution = service_->RequestedValue(SettingId::kResolution);
@@ -716,6 +783,15 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       if (UpgradeIOSLaunchDefault(store))
         diagnostics_.push_back("iOS default Game Version upgraded to bundled Ultimate");
 #endif
+#elif defined(RB_BLITZ_ANDROID)
+      const auto& initial = rb_blitz::platform::AndroidAppPaths().initial_version;
+      if (!store.document().values.contains(SettingId::kTarget) &&
+          (initial == "retail" || initial == "ultimate")) {
+        Value target;
+        target.kind = ValueKind::kEnum;
+        target.text = initial == "ultimate" ? "ultimate" : "common";
+        store.MarkChanged(SettingId::kTarget, target, Origin::kAutomatic);
+      }
 #endif
       if (store.has_changes()) {
         store.MarkPolicyVersion(kPolicyVersion);
@@ -1259,7 +1335,22 @@ void SettingsBoot::ApplyWindowPolicy() {
   WriteWindowCvar("video_mode_width", std::to_string(presentation.width));
   WriteWindowCvar("video_mode_height", std::to_string(presentation.height));
 
-#if !defined(RB_BLITZ_XBOX_UWP)
+#if defined(RB_BLITZ_XBOX_UWP)
+  const auto hdmi = XboxHdmiDisplaySize();
+  if (!title::settings_safe_graphics.Get() && service_ && !graphics_recovered_) {
+    const auto gameplay = BootResolutionProfile(SettingId::kGameplayRenderScale);
+    const int render_height = std::max(screen_plan_.guest_size.height * screen_plan_.draw_scale,
+        service_->RenderScalePixels(SettingId::kGameplayRenderScale, gameplay.integer).height);
+    const auto backing = XboxSwapChainSize(hdmi, render_height);
+    if (backing.height) {
+      WriteWindowCvar("window_width", std::to_string(backing.width));
+      WriteWindowCvar("window_height", std::to_string(backing.height));
+    }
+  }
+  REXLOG_INFO("render: Xbox HDMI {}x{}; CoreWindow {}x{}", hdmi.width, hdmi.height,
+              capability_snapshot_.primary_display_size.width,
+              capability_snapshot_.primary_display_size.height);
+#else
   const DisplayMode render = portrait ? PortraitCropSize(source) : source;
   // Fit the backing-pixel client into the usable desktop. The SDK converts once
   // to native window units. Explicit window settings retain their rank.

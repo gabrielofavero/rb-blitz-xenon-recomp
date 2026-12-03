@@ -2058,10 +2058,10 @@ index 00000000..70fb4377
 +rexglue_add_version_resource(rexui-uwp DESCRIPTION "ReXGlue CoreWindow UI")
 diff --git a/src/ui/uwp/core_window_driver.cpp b/src/ui/uwp/core_window_driver.cpp
 new file mode 100644
-index 00000000..17869d45
+index 00000000..f405ce3d
 --- /dev/null
 +++ b/src/ui/uwp/core_window_driver.cpp
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,268 @@
 +#include <windows.h>
 +#include <winrt/Windows.Foundation.h>
 +#include <winrt/Windows.Foundation.Collections.h>
@@ -2105,13 +2105,18 @@ index 00000000..17869d45
 +  void Shutdown() override { CloseUIWindow(); }
 +  bool HasDisplay() const override { return CoreWindow::GetForCurrentThread() != nullptr; }
 +
-+  Result<void> OpenWindow(const WindowConfig&) override {
++  Result<void> OpenWindow(const WindowConfig& config) override {
 +    window_ = CoreWindow::GetForCurrentThread();
 +    if (!window_) {
 +      return Err(ErrorCategory::kPlatform, "CoreWindow activation is required");
 +    }
 +    try {
 +      display_ = DisplayInformation::GetForCurrentView();
++      if (config.height > 1080) {
++        // Xbox keeps its CoreWindow in 1080p coordinates even on a UHD output.
++        // Use the title's backing size for the CoreWindow swap chain.
++        backing_size_ = {config.width, config.height};
++      }
 +      visible_ = window_.Visible();
 +      closed_ = false;
 +      opened_ = true;
@@ -2164,6 +2169,7 @@ index 00000000..17869d45
 +    navigation_ = nullptr;
 +    display_ = nullptr;
 +    window_ = nullptr;
++    backing_size_ = {};
 +    focused_ = false;
 +    visible_ = false;
 +    opened_ = false;
@@ -2180,10 +2186,15 @@ index 00000000..17869d45
 +  void CaptureMouse(bool) override {}
 +
 +  f32 GetContentScale() const override {
++    if (backing_size_.height_px && window_) {
++      const f32 window_height = window_.Bounds().Height;
++      if (window_height > 0.0f) return backing_size_.height_px / window_height;
++    }
 +    return display_ ? static_cast<f32>(display_.RawPixelsPerViewPixel()) : 1.0f;
 +  }
 +  WindowSize GetWindowSize() const override {
 +    if (!window_) return {};
++    if (backing_size_.height_px) return backing_size_;
 +    const auto bounds = window_.Bounds();
 +    const f32 scale = GetContentScale();
 +    return {static_cast<u32>(std::lround(bounds.Width * scale)),
@@ -2277,6 +2288,7 @@ index 00000000..17869d45
 +  winrt::handle wake_;
 +  CoreWindow window_{nullptr};
 +  DisplayInformation display_{nullptr};
++  WindowSize backing_size_{};
 +  SystemNavigationManager navigation_{nullptr};
 +  CoreWindow::SizeChanged_revoker resize_;
 +  CoreWindow::VisibilityChanged_revoker visibility_;

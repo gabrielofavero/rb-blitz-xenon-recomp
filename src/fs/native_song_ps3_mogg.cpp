@@ -7,6 +7,7 @@
 #include <fstream>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include "hooks/crypto_keytable.h"
 

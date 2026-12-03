@@ -9,7 +9,7 @@ The [development command reference](../../scripts/dev/README.md) explains the
 root `dev.sh` and `dev.ps1` helpers, launch flags, and installer shortcuts.
 
 Platform instructions: [Windows](#windows), [Linux](#linux),
-[macOS](#macos), [iPhone/iPad](#iphone-and-ipad).
+[macOS](#macos), [iPhone/iPad](#iphone-and-ipad), [Android](../../installer/android/README.md).
 
 The experimental [Xbox Dev Mode build guide](../../installer/xbox/README.md)
 covers the x64 UWP bundled build and the standalone console capability probe.
@@ -29,9 +29,9 @@ and [migration record](../plans/finished/2026-11-17-rexglue-v0.11-migration-plan
 | Linux x86-64 / ARM64 | `linux-amd64-release` / `linux-arm64-release` | Matching native Linux host; Vulkan | Native build/boot acceptance remains pending. The x86-64 package route has open dependency and release audits. |
 | macOS Apple Silicon / Intel | `mac-arm64-release` / `mac-amd64-release` | Matching native Mac; Vulkan through MoltenVK | Direct build and development `.app`/`.pkg` routes exist. Earlier Apple Silicon evidence predates v0.11; current native migration acceptance and Intel acceptance remain pending. |
 | iPhone / iPad ARM64 | `ios-arm64-release` / `ios-arm64-importer-release` | Mac with full Xcode; physical iOS device; Vulkan through MoltenVK | Bundled-assets and first-launch importer IPAs exist. Earlier device output/input evidence predates v0.11; current migration and full gameplay acceptance remain pending. No simulator route. |
+| Android ARM64 / emulator x86-64 | `android-arm64-release` / `android-amd64-release` | NDK r29 and native host tools; system Vulkan | Native runtime bring-up, setup library and packaging verification are in progress. See the [Android release record](../plans/in-progress/2026-11-29-android-release-plan.md). |
 
-Android and Meta Quest have no build presets, packaging scripts, or boot route
-yet. Desktop presets also offer `-debug` and `-relwithdebinfo`; the dev helpers
+Meta Quest is a later target. Desktop presets also offer `-debug` and `-relwithdebinfo`; the dev helpers
 select Release. The x86-64 presets target `x86-64-v2`; ARM64 presets target
 `armv8-a`. Build each desktop architecture natively for the documented routes.
 

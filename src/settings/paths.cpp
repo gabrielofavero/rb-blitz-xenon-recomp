@@ -14,6 +14,10 @@
 #include "settings/store.h"
 #include "fs/atomic_file.h"
 
+#if defined(RB_BLITZ_ANDROID)
+#include "platform/android_paths.h"
+#endif
+
 namespace rb_blitz::settings {
 
 namespace fs = std::filesystem;
@@ -44,7 +48,10 @@ NativeUserRoots ResolveNativeUserRoots(const NativePathEnvironment& environment)
 }
 
 NativeUserRoots NativeUserRootsFromEnvironment() {
-#if defined(_WIN32)
+#if defined(RB_BLITZ_ANDROID)
+  const auto& paths = rb_blitz::platform::AndroidAppPaths();
+  return {paths.user, paths.user, paths.cache, paths.user / "Diagnostics"};
+#elif defined(_WIN32)
   return {};
 #else
   const auto read = [](const char* name) -> fs::path {

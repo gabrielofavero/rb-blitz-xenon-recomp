@@ -3,7 +3,7 @@
 #include "zip.h"
 #include "util/sha256.h"
 
-#if !defined(RB_BLITZ_IOS)
+#if !defined(RB_BLITZ_IOS) && !defined(__ANDROID__)
 #include <curl/curl.h>
 #endif
 #include <algorithm>
@@ -27,8 +27,8 @@ bool Cancelled(const ImportCallbacks& callbacks, std::string* error) {
 
 bool Download(const fs::path& file, const PinsUltimate& pins, const ImportCallbacks& callbacks,
               std::string* error) {
-#if defined(RB_BLITZ_IOS)
-  SetError(error, "The iOS Ultimate download transport is unavailable");
+#if defined(RB_BLITZ_IOS) || defined(__ANDROID__)
+  SetError(error, "The mobile Ultimate download transport is unavailable");
   return false;
 #else
   static std::once_flag initialized;

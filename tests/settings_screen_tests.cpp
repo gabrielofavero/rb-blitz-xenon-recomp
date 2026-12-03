@@ -226,6 +226,13 @@ bool HasText(const dtb::Node& root, const std::string& name) {
   return std::find(texts.begin(), texts.end(), name) != texts.end();
 }
 
+bool HasVariable(const dtb::Node& root, std::string_view name) {
+  if (root.tag == dtb::kVar && root.text == name) return true;
+  return std::any_of(root.kids.begin(), root.kids.end(), [&](const auto& child) {
+    return HasVariable(child, name);
+  });
+}
+
 // Audio-style scale panels use their native checkbox list and shared wheel.
 // Generic options.lst navigation invariants apply to the other settings scenes.
 bool IsScalePanel(const dtb::Node& root) {
@@ -4071,6 +4078,11 @@ void TestResolutionProfileRows() {
                 node.kids[0].text == "if_else" && HasText(node.kids[1], query)) {
               ++branches;
               CHECK_TRUE(HasText(node.kids[1], "file_exists"));
+              const auto* acknowledgement = candidate.starts_with("graphics.interface_")
+                  ? "rbbz_scale_ack_settings_interface_scale"
+                  : candidate.starts_with("graphics.gameplay_")
+                      ? "rbbz_scale_ack_settings_gameplay_scale" : "rbbz_scale_ack_settings_scale_mode";
+              CHECK_TRUE(HasVariable(node.kids[1], acknowledgement));
               CHECK_TRUE(HasText(node.kids[2], warning));
               CHECK_TRUE(HasText(node.kids[2], save));
               CHECK_FALSE(HasText(node.kids[2], "write_file"));
@@ -4142,11 +4154,24 @@ void TestResolutionProfileRows() {
         CHECK_TRUE(PanelRowSymbols(warning) ==
             (std::vector<std::string>{"settings_render_scale_cancel", "settings_render_scale_confirm"}));
       }
-      const auto confirm = CaseWords(DefinitionRoots(), "settings_render_scale_confirm");
-      const auto cancel = CaseWords(DefinitionRoots(), "settings_render_scale_cancel");
+      const auto definitions = DefinitionRoots();
+      const auto confirm = CaseWords(definitions, "settings_render_scale_confirm");
+      const auto cancel = CaseWords(definitions, "settings_render_scale_cancel");
       CHECK_TRUE(std::find(confirm.begin(), confirm.end(), "write_file") != confirm.end());
       CHECK_TRUE(std::find(confirm.begin(), confirm.end(), "rbbz-settings/commit/-/-") != confirm.end());
       CHECK_TRUE(std::find(cancel.begin(), cancel.end(), "rbbz-settings/commit/-/-") == cancel.end());
+      std::vector<const Node*> warning_cases;
+      CollectArrays(definitions, &warning_cases);
+      for (const auto* name : {"settings_render_scale_confirm", "settings_render_scale_cancel"}) {
+        for (const auto* profile : {"rbbz_scale_ack_settings_interface_scale",
+                                    "rbbz_scale_ack_settings_gameplay_scale"}) {
+          const bool acknowledges = std::any_of(warning_cases.begin(), warning_cases.end(),
+              [&](const auto* node) {
+                return node->kids.size() > 1 && node->kids[0].text == name && HasVariable(*node, profile);
+              });
+          CHECK_EQ(acknowledges, std::string_view(name) == "settings_render_scale_confirm");
+        }
+      }
       for (const auto& [key, label] : Labels()) {
         for (const std::string_view prefix : {"settings_scale_mode_", "settings_interface_scale_",
                                               "settings_gameplay_scale_"}) {
@@ -4155,6 +4180,43 @@ void TestResolutionProfileRows() {
       }
     }
   }
+  BeginCase("Xbox Display owns four-stop profile wheels and the native overscan row");
+  MenuConfiguration xbox;
+  xbox.render_scales_in_display = true;
+  xbox.manual_restart = true;
+  xbox.hidden = {"graphics.display", "graphics.vsync", "graphics.interface_resolution",
+                 "graphics.gameplay_resolution", "graphics.force_16_by_9",
+                 "graphics.interface_orientation", "graphics.gameplay_orientation",
+                 "graphics.mobile_render_scale_mode"};
+  const std::vector<std::pair<std::string, std::string>> presets{
+      {"720", "720p"}, {"1080", "1080p"}, {"1440", "2K"}, {"2160", "4K"}};
+  xbox.choices["graphics.interface_render_scale"] = presets;
+  xbox.choices["graphics.gameplay_render_scale"] = presets;
+  ConfigureMenu(std::move(xbox));
+  CHECK_TRUE(PanelRowSymbols("settings_display_panel") ==
+             (std::vector<std::string>{"settings_interface_scale", "settings_gameplay_scale",
+                                       "settings_overscan"}));
+  CHECK_TRUE(PanelRowSymbols("settings_scale_panel").empty());
+  CHECK_TRUE(UsesRenderScaleWheel("settings_display_panel"));
+  CHECK_TRUE(UsesRenderScaleWheel("settings_display_pause_panel"));
+  unsigned display_panels = 0;
+  for (const auto& root : DefinitionRoots()) {
+    if (root.kids.size() < 3 || !UsesRenderScaleWheel(root.kids[2].text)) continue;
+    ++display_panels;
+    std::vector<const Node*> steps;
+    FindCalls(root, "set_num_steps", &steps);
+    CHECK_EQ(steps.size(), 2u);
+    for (const auto* call : steps) {
+      CHECK_EQ(call->kids.size(), 3u);
+      if (call->kids.size() == 3) CHECK_EQ(call->kids[2].scalar, 4u);
+    }
+    CHECK_FALSE(HasText(root, "settings_scale_mode_manual"));
+    CHECK_TRUE(HasText(root, "set_overscan_enabled"));
+    CHECK_TRUE(HasText(root, "rbbz-settings/snapshot/render_scale.risk.graphics.interface_render_scale/i:2160"));
+    CHECK_TRUE(HasText(root, "rbbz-settings/snapshot/render_scale.risk.graphics.gameplay_render_scale/i:2160"));
+    CHECK_TRUE(HasText(root, "settings_scale_reopen"));
+  }
+  CHECK_EQ(display_panels, 2u);
   ConfigureMenu({});
   CHECK_TRUE(HelpTextFor("settings_force_16_by_9") ==
              "Use 16:9 resolutions (restart required)");

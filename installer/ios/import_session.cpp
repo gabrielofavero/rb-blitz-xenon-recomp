@@ -17,7 +17,6 @@ namespace fs = std::filesystem;
 using namespace portable;
 const std::vector<std::string> kGameRoles{"entrypoint", "archive-header", "archive-data"};
 const std::vector<std::string> kUltimateRoles{"ultimate-archive-header", "ultimate-archive-data"};
-constexpr const char* kMarker = ".ios-import-v1";
 constexpr std::size_t kMaximumEntries = 4096;
 constexpr std::uint64_t kMaximumMarkerSize = 1024 * 1024;
 
@@ -41,7 +40,7 @@ bool IsHash(std::string_view hash) {
   });
 }
 
-bool ReadMarker(const fs::path& path, UltimateChoice* choice,
+bool ReadMarker(const fs::path& path, std::string_view marker_magic, UltimateChoice* choice,
                 std::vector<Snapshot>* files, std::string* error) {
   std::error_code code;
   const auto status = fs::symlink_status(path, code);
@@ -52,7 +51,7 @@ bool ReadMarker(const fs::path& path, UltimateChoice* choice,
   std::string magic, selected;
   unsigned version = 0;
   std::size_t count = 0;
-  if (!(in >> magic >> version >> selected >> count) || magic != "rb-blitz-ios-import" ||
+  if (!(in >> magic >> version >> selected >> count) || magic != marker_magic ||
       version != 1 || count > kMaximumEntries ||
       (selected != "skip" && selected != "local" && selected != "download") ||
       ((selected == "skip") != (count == 0))) {
@@ -76,10 +75,10 @@ bool ReadMarker(const fs::path& path, UltimateChoice* choice,
   return true;
 }
 
-bool WriteMarker(const fs::path& root, UltimateChoice choice,
+bool WriteMarker(const fs::path& root, const ImportSessionConfig& config, UltimateChoice choice,
                  const std::vector<Snapshot>& files, std::string* error) {
   std::ostringstream text;
-  text << "rb-blitz-ios-import 1\n"
+  text << config.marker_magic << " 1\n"
        << (choice == UltimateChoice::kSkip ? "skip" :
            choice == UltimateChoice::kLocal ? "local" : "download")
        << ' ' << files.size() << '\n';
@@ -88,7 +87,7 @@ bool WriteMarker(const fs::path& root, UltimateChoice choice,
   if (text.str().size() > kMaximumMarkerSize) {
     SetError(error, "The imported file record is too large"); return false;
   }
-  const fs::path temporary = root / (std::string(kMarker) + ".tmp");
+  const fs::path temporary = root / (config.marker_name + ".tmp");
   {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
     out << text.str();
@@ -100,7 +99,7 @@ bool WriteMarker(const fs::path& root, UltimateChoice choice,
     }
   }
   std::error_code code;
-  fs::rename(temporary, root / kMarker, code);
+  fs::rename(temporary, root / config.marker_name, code);
   if (code) {
     RemoveFile(temporary, nullptr);
     SetError(error, S("Cannot finish first-run setup: ", code.message())); return false;
@@ -209,7 +208,7 @@ bool ImportSession::Open(std::string* error) {
       !VerifyTree(game_root_, config_.game, kGameRoles, nullptr, error)) return false;
   base_ready_ = true;
   std::vector<Snapshot> files;
-  if (!ReadMarker(game_root_ / kMarker, &choice_, &files, error)) {
+  if (!ReadMarker(game_root_ / config_.marker_name, config_.marker_magic, &choice_, &files, error)) {
     // An interrupted optional import must not force a second retail import.
     std::string ignored;
     RecoverImport(game_root_ / "ultimate", config_.ultimate.fingerprint, kUltimateRoles, &ignored);
@@ -220,7 +219,7 @@ bool ImportSession::Open(std::string* error) {
     if (!RecoverImport(game_root_ / "ultimate", snapshot, kUltimateRoles, error) ||
         !VerifySnapshot(game_root_ / "ultimate", files, config_.ultimate.fingerprint, error)) return false;
   }
-  RemoveFile(game_root_ / (std::string(kMarker) + ".tmp"), nullptr);
+  RemoveFile(game_root_ / (config_.marker_name + ".tmp"), nullptr);
   ready_ = true;
   return true;
 }
@@ -236,7 +235,7 @@ bool ImportSession::ImportSource(const fs::path& source, const ImportCallbacks& 
       !Import(plan, game_root_, config_.game, kGameRoles, {}, WithPhaseCancellation(callbacks), error)) return false;
   base_ready_ = true;
   ready_ = false;
-  return RemoveFile(game_root_ / kMarker, error);
+  return RemoveFile(game_root_ / config_.marker_name, error);
 }
 
 bool ImportSession::Finish(UltimateChoice choice, const fs::path& local_source,
@@ -257,7 +256,7 @@ bool ImportSession::Finish(UltimateChoice choice, const fs::path& local_source,
     SetError(error, "Choose an Ultimate ZIP or extracted folder"); return false;
   }
   ready_ = false;
-  if (!RemoveFile(game_root_ / kMarker, error)) return false;
+  if (!RemoveFile(game_root_ / config_.marker_name, error)) return false;
   std::vector<Snapshot> files;
   if (choice == UltimateChoice::kSkip) {
     if (!RemoveTree(game_root_ / "ultimate", error)) return false;
@@ -273,7 +272,7 @@ bool ImportSession::Finish(UltimateChoice choice, const fs::path& local_source,
   if (callbacks.cancelled && callbacks.cancelled()) {
     SetError(error, "Game setup canceled"); return false;
   }
-  if (!WriteMarker(game_root_, choice, files, error)) return false;
+  if (!WriteMarker(game_root_, config_, choice, files, error)) return false;
   choice_ = choice;
   ready_ = true;
   return true;

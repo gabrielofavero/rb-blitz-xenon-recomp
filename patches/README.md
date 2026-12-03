@@ -14,7 +14,7 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **93 registered production SDK patches** for exact release commit
+contains the **94 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
 SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0121**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
@@ -86,12 +86,56 @@ It adds the independent D3D12 budget, preserves backend-specific copy and
 barrier recording, and tags the diagnostic samples by provider. The shared
 code serves Vulkan including MoltenVK and D3D12 including Xbox UWP.
 
+The [0122 Android runtime patch](rexglue-sdk-v0.11/0122-android-runtime.patch) adds
+NDK builds for ARM64 and x86-64, reuses the host codegen import, and resolves
+APK-packaged providers through the Android linker namespace. It uses Bionic
+thread services, an Android fiber switch, and `ASharedMemory` guest mappings.
+Android threads inherit the OS scheduling policy and apply optional relative
+priority through the per-thread nice value before running their entry point.
+The shared NDK runtime owns global C++ allocations across libraries, and SDK
+console logging and entry exceptions go to logcat.
+Android uses the guest physical-view offset in generated and native code on
+both 4 KiB and 16 KiB hosts. The presenter uses the system Vulkan loader and
+acquires replacement Android windows from SDL. Geometry shaders and non-solid
+fill are optional on Android. The blend and atomic feature requirements still
+apply. This platform boundary is
+separate from the iOS and UWP patches and preserves their loading, memory and
+presentation policies, along with desktop defaults. Physical-device Vulkan,
+page-size, and lifecycle checks are part of the Android release plan.
+
+The [0021 graphics preparation patch](rexglue-sdk-v0.11/0021-graphics-preparation-lifecycle.patch)
+retains already started Vulkan workers when the host declines another thread.
+An empty worker pool continues with the existing processor-thread preparation
+path. The guard applies to every Vulkan host, including MoltenVK. Both Android
+ABIs compiled the guard. Runtime coverage on Windows, Linux, macOS and iOS is
+pending.
+
+On 2026-12-03 the API 37 x86-64 emulator returned `EPERM` for the original FIFO
+request. The rebuilt SDK created the below-normal worker at nice +8, measured
+inside its entry point (`out/android/sdk-thread-priority-api37.log`).
+
+On 2026-12-02 the API 31 NDK probe linked for both architectures. The API 37
+x86-64 emulator passed the native fiber and 4.5 GiB alias checks with 4 KiB pages
+(`out/android/sdk-fiber-memory-api37.log`). The standalone Vulkan probe enabled
+the Android surface extension and found the SwiftShader-backed device
+(`out/android/sdk-vulkan-api37.log`). APK presentation, physical hardware and
+16 KiB runtime behavior remain unverified.
+
 The [0105 Xbox UWP runtime patch](rexglue-sdk-v0.11/0105-xbox-uwp-runtime.patch)
 owns the x64 WindowsStore target, CoreWindow and D3D12 presentation, the
 Windows.Gaming.Input and XAudio2 providers, and Store-compatible file, thread,
 exception and module-loading routes. The nested [FFmpeg terminal log patch](rexglue-sdk-v0.11/thirdparty/FFmpeg/0001-uwp-log-without-terminal.patch)
-removes FFmpeg's `isatty` import in that target. This platform boundary keeps
-the existing desktop providers and Apple/Vulkan patch lineage available.
+removes FFmpeg's `isatty` import in that target. The Xbox CoreWindow provider
+honors title-configured 1440p and 4K backing sizes while maintaining the
+window's logical coordinate scale. This presentation change is scoped to
+Xbox UWP x64 and its D3D12 provider.
+
+[0123 Xbox committed scaled resolves](rexglue-sdk-v0.11/0123-xbox-committed-scaled-resolves.patch)
+owns scaled GPU memory on the Xbox D3D12 provider. It reuses 0102's
+backend-independent range bookkeeping with committed D3D12 buffers and
+fence-based retirement. The allocation ceiling counts buffers awaiting
+retirement. A rejected range signals graphics recovery. Patch 0105
+continues to own the CoreWindow and WindowsStore integration.
 
 The [0104 outer-edge fill patch](rexglue-sdk-v0.11/0104-scaled-resolve-outer-edge-fill.patch)
 adds independent left and top half-pixel fill control to scaled Xenos resolves.

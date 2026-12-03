@@ -4,7 +4,6 @@ Plans awaiting work, including plans paused after an initial investigation. Each
 
 | Plan | What it covers |
 | --- | --- |
-| [`2026-11-29-android-release-plan.md`](2026-11-29-android-release-plan.md) | ARM64 Android port, first-launch asset import, Vulkan and mobile gameplay acceptance, and signed GitHub APK release gates. |
 | [`2026-11-29-translation-plan.md`](2026-11-29-translation-plan.md) | Six translation catalogs for Ultimate and recomp text, automatic system language, and an in-game language override. |
 | [`2026-11-26-apple-performance-plan.md`](2026-11-26-apple-performance-plan.md) | Apple investigation, device evidence, and platform-specific qualification. Shared optimizations are tracked in the core game plan. |
 | [`2026-10-25-framerate-expansion-plan.md`](2026-10-25-framerate-expansion-plan.md) | Paused after P0/P1 diagnostics and gameplay pilots. No higher rate passed the in-song performance gate; the diagnostic code and results remain recorded for a later attempt. |

@@ -237,6 +237,9 @@ class SettingsBoot {
   GuestScreenPlan screen_plan_;
   int profile_draw_scale_ = 0;
   MobileRenderScaleMode mobile_render_scale_mode_ = MobileRenderScaleMode::kManual;
+#if defined(RB_BLITZ_XBOX_UWP)
+  int xbox_unwarned_height_ = 720;
+#endif
   std::map<SettingId, Value> mobile_automatic_profiles_;
   GraphicsValues mobile_automatic_recovery_request_;
   bool probe_render_active_ = false;

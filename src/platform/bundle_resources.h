@@ -2,9 +2,16 @@
 #pragma once
 #include <filesystem>
 
+#if defined(RB_BLITZ_ANDROID)
+#include "platform/android_paths.h"
+#endif
+
 namespace rb_blitz::platform {
-// Installed Apple bundles keep authored assets out of the code directory.
-// Ordinary direct builds continue to load resources beside the executable.
+#if defined(RB_BLITZ_ANDROID)
+inline std::filesystem::path BundleResources(const std::filesystem::path&) {
+  return AndroidAppPaths().resources;
+}
+#else
 inline std::filesystem::path BundleResources(const std::filesystem::path& executable_dir) {
 #if defined(__APPLE__)
   if (executable_dir.filename() == "MacOS" && executable_dir.parent_path().filename() == "Contents") {
@@ -13,4 +20,5 @@ inline std::filesystem::path BundleResources(const std::filesystem::path& execut
 #endif
   return executable_dir;
 }
+#endif
 }  // namespace rb_blitz::platform

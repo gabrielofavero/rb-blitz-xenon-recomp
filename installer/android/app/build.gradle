@@ -1,0 +1,102 @@
+plugins {
+    id 'com.android.application' version '8.12.0'
+}
+
+def nativeDir = providers.gradleProperty('blitzNativeDir')
+def assetsDir = providers.gradleProperty('blitzAssetsDir')
+def outputDir = providers.gradleProperty('blitzBuildDir')
+def ndkDir = providers.gradleProperty('blitzNdkDir')
+def assetMode = providers.gradleProperty('blitzAssetMode').getOrElse('importer')
+def abi = providers.gradleProperty('blitzAbi').getOrElse('arm64-v8a')
+def releaseId = providers.gradleProperty('blitzApplicationId')
+def releaseCode = providers.gradleProperty('blitzVersionCode')
+def pins = rootProject.file('../config/pins.toml').getText('UTF-8')
+def releaseVersion = (pins =~ /(?ms)^\[installer\]\R(?:(?!^\[).)*?^version = "([^"\r\n]+)"/)
+if (!releaseVersion.find()) {
+    throw new GradleException('Missing installer version in pins.toml')
+}
+if (!(assetMode in ['importer', 'bundled']) || !(abi in ['arm64-v8a', 'x86_64'])) {
+    throw new GradleException('Choose importer or bundled assets and arm64-v8a or x86_64')
+}
+if (outputDir.isPresent()) {
+    layout.buildDirectory.set(file(outputDir.get()))
+}
+
+android {
+    namespace 'org.rbblitz.android'
+    compileSdk 36
+    buildToolsVersion '36.1.0'
+    ndkVersion '29.0.14206865'
+    if (ndkDir.isPresent()) ndkPath file(ndkDir.get()).absolutePath
+
+    defaultConfig {
+        applicationId releaseId.getOrElse('org.rbblitz.android')
+        minSdk 31
+        targetSdk 36
+        versionCode releaseCode.getOrElse('1').toInteger()
+        versionName releaseVersion.group(1)
+        ndk { abiFilters abi }
+        manifestPlaceholders = [blitzAssetMode: assetMode]
+    }
+
+    buildTypes {
+        debug { applicationIdSuffix (assetMode == 'bundled' ? '.bundledev' : '.dev') }
+        release { minifyEnabled false }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging false }
+    }
+
+    sourceSets.main {
+        java.srcDir rootProject.file('../../rexglue-sdk/thirdparty/sdl3/android-project/app/src/main/java')
+        if (nativeDir.isPresent()) jniLibs.srcDir file(nativeDir.get())
+        if (assetsDir.isPresent()) assets.srcDir file(assetsDir.get())
+    }
+}
+
+tasks.register('checkBlitzPackageInputs') {
+    doLast {
+        if (!nativeDir.isPresent() || !assetsDir.isPresent()) {
+            throw new GradleException('Set blitzNativeDir and blitzAssetsDir to staged package inputs')
+        }
+        for (String library in ['libSDL3.so', 'librb_blitz.so', 'libblitz_setup.so']) {
+            if (!new File(file(nativeDir.get()), "$abi/$library").isFile()) {
+                throw new GradleException("Missing staged Android library $abi/$library")
+            }
+        }
+        File staged = file(assetsDir.get())
+        String[] roots = staged.list()
+        if (roots == null || !new File(staged, 'runtime').isDirectory() ||
+                roots.any { !(it in ['runtime', 'game']) }) {
+            throw new GradleException('Stage app resources under runtime/ and reserve game/ for bundled builds')
+        }
+        if (assetMode == 'bundled') {
+            if (!new File(staged, 'game/default.xex').isFile()) {
+                throw new GradleException('Bundled development APK requires verified staged game data')
+            }
+        } else if (roots.contains('game')) {
+            throw new GradleException('The importer APK rejects staged game data')
+        }
+    }
+}
+
+tasks.register('checkBlitzReleaseInputs') {
+    doLast {
+        if (assetMode != 'importer' || abi != 'arm64-v8a' || !releaseId.isPresent() ||
+                !releaseCode.isPresent() || releaseCode.get().toInteger() <= 0 ||
+                (releaseId.get().endsWith('.dev') || releaseId.get().endsWith('.bundledev'))) {
+            throw new GradleException('Release requires importer assets, arm64-v8a, an explicit application ID and a positive versionCode')
+        }
+    }
+}
+
+tasks.matching { it.name in ['preDebugBuild', 'preReleaseBuild'] }.configureEach {
+    dependsOn tasks.named('checkBlitzPackageInputs')
+    if (name == 'preReleaseBuild') dependsOn tasks.named('checkBlitzReleaseInputs')
+}

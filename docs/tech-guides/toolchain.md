@@ -24,6 +24,12 @@ configuration. Both presets compile native code on the Mac. The importer perform
 one-time asset extraction/preparation on device, then reuses verified data.
 This bootstrap record is not device acceptance evidence.
 
+Android uses NDK r29 (`29.0.14206865`, Clang 21.0.0), API 31 for native compilation,
+and API 36 for the Gradle application. The ARM64 and x86-64 presets select separate
+toolchain records and target build directories. Code generation and configuration
+embedding use native host executables. Gradle 8.13, AGP 8.12.0 and Build Tools
+36.1.0 produce the APK around the NDK results. [Android build guide](../../installer/android/README.md)
+
 ## Why it is frozen
 
 Until 2026-09-28 the only record of "which toolchain does this build work with" was

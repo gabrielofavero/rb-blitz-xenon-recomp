@@ -107,6 +107,18 @@ try {
         }
         & $fingerprint --project-dir $checkout --root $stagedGame --all
 
+        $ultimateRoot = Join-Path $gameRoot 'ultimate'
+        $stagedUltimate = Join-Path $stagedGame 'ultimate'
+        $ultimateFingerprints = Join-Path $checkout 'installer/config/ultimate_fingerprints.toml'
+        foreach ($entry in @(
+            @{ Path = 'gen/patch_xbox.hdr'; Role = 'ultimate-archive-header' },
+            @{ Path = 'gen/patch_xbox_0.ark'; Role = 'ultimate-archive-data' }
+        )) {
+            Copy-PackageSource $ultimateRoot $entry.Path (Join-Path $stagedUltimate $entry.Path)
+            & $fingerprint --project-dir $checkout --fingerprints $ultimateFingerprints `
+                --root $stagedUltimate --role $entry.Role
+        }
+
         Copy-PackageSource $checkout 'assets/messages/feed.json' (Join-Path $assetDirectory 'messages/feed.json')
         Copy-PackageSource $checkout 'LICENSE' (Join-Path $assetDirectory 'Licenses/Project/LICENSE')
         Copy-PackageSource $checkout 'assets/controller/Attributions.txt' (
@@ -229,7 +241,7 @@ try {
     Move-Item -LiteralPath $package,(Join-Path $work $certificateName) -Destination $output -Force
     Get-FileHash -LiteralPath (Join-Path $output $packageName)
     if ($Mode -eq 'Bundled') {
-        Write-Host 'Private Xbox Dev Mode package contains the verified retail base game.'
+        Write-Host 'Private Xbox Dev Mode package contains the verified retail game and Ultimate archives.'
     }
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

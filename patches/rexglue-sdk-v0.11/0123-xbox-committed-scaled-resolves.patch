@@ -1,0 +1,384 @@
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -3102,7 +3102,6 @@
+     }
+ 
+     u32 scaled_length = static_cast<u32>(texture_cache_->GetCurrentScaledResolveRangeLength());
+-    u64 scaled_address = texture_cache_->GetCurrentScaledResolveRangeStart();
+     if (!scaled_length) {
+       return true;
+     }
+@@ -3135,15 +3134,10 @@
+     }
+ 
+     ID3D12Resource* scaled_resolve_buffer = texture_cache_->GetCurrentScaledResolveBufferResource();
+-    size_t scaled_resolve_buffer_index = texture_cache_->GetCurrentScaledResolveBufferIndex();
+     if (!scaled_resolve_buffer) {
+       return true;
+     }
+-    u64 scaled_buffer_base = static_cast<u64>(scaled_resolve_buffer_index) << 30;
+-    if (scaled_address < scaled_buffer_base) {
+-      return true;
+-    }
+-    u64 source_offset = scaled_address - scaled_buffer_base;
++    const u64 source_offset = texture_cache_->GetCurrentScaledResolveBufferOffset();
+ 
+     gpu::d3d12::objects::DescriptorCPUGPUHandlePair downscale_descriptors[2];
+     if (!RequestOneUseSingleViewDescriptors(2, downscale_descriptors)) {
+diff --git a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.cpp b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.cpp
+--- a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.cpp
++++ b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.cpp
+@@ -59,6 +59,21 @@
+       rex::gpu::d3d12::D3D12Provider::Create(d3d12_settings_.adapter.Get(), d3d12_settings_);
+ }
+ 
++#if REX_PLATFORM_XBOX_UWP
++PresentationState D3D12XenosGraphicsDriver::GetPresentationState() const {
++  auto state = XenosGraphicsDriverBase::GetPresentationState();
++  state.resolution_allocation_failed = resolution_allocation_failed_.load(std::memory_order_relaxed);
++  return state;
++}
++
++Result<void> D3D12XenosGraphicsDriver::AttachTitle(
++    const TitleInfo& info, IPhysicalMemory& memory, IPhysicalWriteWatch& watch,
++    IGuestInterrupts& interrupts) {
++  resolution_allocation_failed_.store(false, std::memory_order_relaxed);
++  return XenosGraphicsDriverBase::AttachTitle(info, memory, watch, interrupts);
++}
++#endif
++
+ std::unique_ptr<CommandProcessor> D3D12XenosGraphicsDriver::CreateCommandProcessor() {
+   return std::make_unique<D3D12CommandProcessor>(this, title_info_, *physical_memory_,
+                                                  *write_watch_, *guest_interrupts_);
+diff --git a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
+--- a/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
++++ b/src/gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h
+@@ -12,7 +12,11 @@
+ #pragma once
+ 
+ #include <memory>
++#include <rex/platform.h>
+ #include <rex/settings_registry.h>
++#if REX_PLATFORM_XBOX_UWP
++#include <atomic>
++#endif
+ 
+ #include "gpu/xenos/command_processor.h"
+ #include "gpu/xenos/d3d12/deferred_command_list.h"
+@@ -28,6 +32,14 @@
+ 
+   [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
+   void Shutdown() override;
++#if REX_PLATFORM_XBOX_UWP
++  PresentationState GetPresentationState() const override;
++  Result<void> AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
++                           IPhysicalWriteWatch& watch, IGuestInterrupts& interrupts) override;
++  void ReportResolutionAllocationFailure() {
++    resolution_allocation_failed_.store(true, std::memory_order_relaxed);
++  }
++#endif
+ 
+   const D3D12Settings& GetD3D12Settings() const { return d3d12_settings_; }
+ 
+@@ -39,6 +51,9 @@
+ 
+   D3D12Settings d3d12_settings_;
+   ISettingsRegistry* d3d12_registry_ = nullptr;
++#if REX_PLATFORM_XBOX_UWP
++  std::atomic<bool> resolution_allocation_failed_{false};
++#endif
+ };
+ 
+ }  // namespace rex::gpu::d3d12
+diff --git a/src/gpu/xenos/d3d12/texture_cache.cpp b/src/gpu/xenos/d3d12/texture_cache.cpp
+--- a/src/gpu/xenos/d3d12/texture_cache.cpp
++++ b/src/gpu/xenos/d3d12/texture_cache.cpp
+@@ -25,6 +25,9 @@
+ #include "gpu/xenos/d3d12/command_processor.h"
+ #include "gpu/xenos/d3d12/shared_memory.h"
+ #include "gpu/xenos/d3d12/texture_cache.h"
++#if REX_PLATFORM_XBOX_UWP
++#include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
++#endif
+ #include "gpu/xenos/pipeline/texture/conversion.h"
+ #include <rex/xenos/texture.h>
+ #include <rex/xenos/fetch.h>
+@@ -396,16 +399,21 @@
+   conversion_staging_pool_ = std::make_unique<gpu::d3d12::D3D12UploadBufferPool>(provider);
+ 
+   if (IsDrawResolutionScaled()) {
++    const u64 scaled_resolve_address_space_size =
++        static_cast<u64>(SharedMemory::kBufferSize) *
++        (u64{GetDrawResolutionScaleX()} * GetDrawResolutionScaleY());
++#if REX_PLATFORM_XBOX_UWP
++    if (!committed_scaled_resolves_.Configure(scaled_resolve_address_space_size)) return false;
++    REXGPU_INFO("D3D12TextureCache: using committed segments for scaled resolves on Xbox UWP");
++#else
+     // Buffers not used yet - no need aliasing barriers to change ownership of
+     // No aliasing barriers are needed for ownership changes while the buffers are unused.
+     std::memset(scaled_resolve_1gb_buffer_indices_, UINT8_MAX,
+                 sizeof(scaled_resolve_1gb_buffer_indices_));
+     REX_ASSERT(scaled_resolve_heaps_.empty());
+-    u64 scaled_resolve_address_space_size =
+-        static_cast<u64>(SharedMemory::kBufferSize) *
+-        (u64{GetDrawResolutionScaleX()} * GetDrawResolutionScaleY());
+     scaled_resolve_heaps_.resize(
+         static_cast<size_t>(scaled_resolve_address_space_size >> kScaledResolveHeapSizeLog2));
++#endif
+   }
+   scaled_resolve_heap_count_ = 0;
+ 
+@@ -651,10 +659,20 @@
+ void D3D12TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
+   TextureCache::CompletedSubmissionUpdated(completed_submission_index);
+   conversion_staging_pool_->Reclaim(completed_submission_index);
++#if REX_PLATFORM_XBOX_UWP
++  std::erase_if(committed_scaled_resolve_buffers_, [&](const auto& segment) {
++    if (!segment->retired_submission || segment->retired_submission > completed_submission_index) {
++      return false;
++    }
++    committed_scaled_resolve_bytes_ -= segment->allocation_size;
++    return true;
++  });
++#endif
+ }
+ 
+ void D3D12TextureCache::BeginSubmission(u64 new_submission_index) {
+   TextureCache::BeginSubmission(new_submission_index);
++#if !REX_PLATFORM_XBOX_UWP
+ 
+   // ExecuteCommandLists is a full UAV and aliasing barrier.
+   if (IsDrawResolutionScaled()) {
+@@ -668,6 +686,7 @@
+     std::memset(scaled_resolve_1gb_buffer_indices_, UINT8_MAX,
+                 sizeof(scaled_resolve_1gb_buffer_indices_));
+   }
++#endif
+ }
+ 
+ void D3D12TextureCache::BeginFrame() {
+@@ -1088,6 +1107,74 @@
+   return !was_clamped;
+ }
+ 
++#if REX_PLATFORM_XBOX_UWP
++u64 D3D12TextureCache::CreateCommittedResolveSegment(u64 size) {
++  // Count retired allocations until their GPU fence completes. Leave room in
++  // the Game memory limit for the guest, textures and other render targets.
++  constexpr u64 kBudget = u64{768} << 20;
++  if (size > kBudget - committed_scaled_resolve_bytes_) return 0;
++  auto* device = command_processor_.GetD3D12Provider().GetDevice();
++  D3D12_RESOURCE_DESC description;
++  objects::FillBufferResourceDesc(description, size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
++  const u64 allocation_size = device->GetResourceAllocationInfo(0, 1, &description).SizeInBytes;
++  if (allocation_size > kBudget - committed_scaled_resolve_bytes_) return 0;
++
++  committed_scaled_resolve_buffers_.reserve(committed_scaled_resolve_buffers_.size() + 1);
++  Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
++  if (FAILED(device->CreateCommittedResource(
++          &objects::kHeapPropertiesDefault, D3D12_HEAP_FLAG_NONE, &description,
++          D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer)))) {
++    return 0;
++  }
++  auto segment = std::make_unique<CommittedResolveSegment>(buffer.Get(), allocation_size);
++  const u64 handle = reinterpret_cast<uintptr_t>(segment.get());
++  committed_scaled_resolve_buffers_.push_back(std::move(segment));
++  committed_scaled_resolve_bytes_ += allocation_size;
++  return handle;
++}
++
++bool D3D12TextureCache::BindCommittedScaledResolveRange(u64 start, u64 length) {
++  vulkan::ScaledResolveSegments::Binding binding;
++  CommittedResolveSegment* candidate = nullptr;
++  try {
++    if (committed_scaled_resolves_.Acquire(
++            start, length,
++            [&](u64 size) {
++              const u64 handle = CreateCommittedResolveSegment(size);
++              candidate = reinterpret_cast<CommittedResolveSegment*>(handle);
++              return handle;
++            },
++            [&](u64 old_handle, u64 new_handle, u64 source_offset, u64 dest_offset, u64 size) {
++              auto& source = reinterpret_cast<CommittedResolveSegment*>(old_handle)->buffer;
++              auto& dest = reinterpret_cast<CommittedResolveSegment*>(new_handle)->buffer;
++              command_processor_.PushTransitionBarrier(
++                  source.GetResource(), source.SetResourceState(D3D12_RESOURCE_STATE_COPY_SOURCE),
++                  D3D12_RESOURCE_STATE_COPY_SOURCE);
++              command_processor_.SubmitBarriers();
++              command_processor_.GetDeferredCommandList().D3DCopyBufferRegion(
++                  dest.GetResource(), dest_offset, source.GetResource(), source_offset, size);
++            },
++            [&](u64 handle) {
++              reinterpret_cast<CommittedResolveSegment*>(handle)->retired_submission =
++                  command_processor_.GetCurrentSubmission();
++            }, binding)) {
++      committed_scaled_resolve_current_ = reinterpret_cast<CommittedResolveSegment*>(binding.handle);
++      committed_scaled_resolve_offset_ = binding.offset;
++      scaled_resolve_current_range_start_scaled_ = start;
++      scaled_resolve_current_range_length_scaled_ = length;
++      return true;
++    }
++  } catch (const std::bad_alloc&) {
++    if (candidate) candidate->retired_submission = command_processor_.GetCurrentSubmission();
++  }
++  REXGPU_ERROR("D3D12TextureCache: Xbox scaled resolve range refused: {} KiB requested, {} MiB committed",
++               length >> 10, committed_scaled_resolve_bytes_ >> 20);
++  static_cast<D3D12XenosGraphicsDriver&>(command_processor_.GetGraphicsDriver())
++      .ReportResolutionAllocationFailure();
++  return false;
++}
++#endif
++
+ bool D3D12TextureCache::CommitScaledResolveMemory(u32 start_unscaled, u32 length_unscaled,
+                                                   u32 length_scaled_alignment_log2) {
+   REX_ASSERT(IsDrawResolutionScaled());
+@@ -1100,6 +1187,12 @@
+     return false;
+   }
+ 
++#if REX_PLATFORM_XBOX_UWP
++  // UpdateScaledResolveRange acquires the whole contiguous descriptor span,
++  // including the part before the write extent. It never maps reserved tiles.
++  (void)length_scaled_alignment_log2;
++  return true;
++#else
+   u32 draw_resolution_scale_area = GetDrawResolutionScaleX() * GetDrawResolutionScaleY();
+   u64 first_scaled = static_cast<u64>(start_unscaled) * draw_resolution_scale_area;
+   u64 length_scaled_alignment_bits = (UINT64_C(1) << length_scaled_alignment_log2) - 1;
+@@ -1190,6 +1283,7 @@
+     command_processor_.NotifyQueueOperationsDoneDirectly();
+   }
+   return true;
++#endif
+ }
+ 
+ bool D3D12TextureCache::UpdateScaledResolveRange(u32 start_unscaled, u32 length_unscaled,
+@@ -1207,6 +1301,9 @@
+   u64 length_scaled = (static_cast<u64>(length_unscaled) * draw_resolution_scale_area +
+                        length_scaled_alignment_bits) &
+                       ~length_scaled_alignment_bits;
++#if REX_PLATFORM_XBOX_UWP
++  return BindCommittedScaledResolveRange(start_scaled, length_scaled);
++#else
+   u64 last_scaled = start_scaled + (length_scaled - 1);
+ 
+   std::array<size_t, 2> possible_buffer_indices_first =
+@@ -1288,6 +1385,7 @@
+   scaled_resolve_current_range_start_scaled_ = start_scaled;
+   scaled_resolve_current_range_length_scaled_ = length_scaled;
+   return true;
++#endif
+ }
+ 
+ void D3D12TextureCache::TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATES new_state) {
+@@ -1300,29 +1398,23 @@
+ void D3D12TextureCache::CreateCurrentScaledResolveRangeUintPow2SRV(
+     D3D12_CPU_DESCRIPTOR_HANDLE handle, u32 element_size_bytes_pow2) {
+   REX_ASSERT(IsDrawResolutionScaled());
+-  size_t buffer_index = GetCurrentScaledResolveBufferIndex();
+-  const ScaledResolveVirtualBuffer* buffer = scaled_resolve_2gb_buffers_[buffer_index].get();
+-  REX_ASSERT(buffer != nullptr);
+   gpu::d3d12::objects::CreateBufferTypedSRV(
+-      command_processor_.GetD3D12Provider().GetDevice(), handle, buffer->GetResource(),
++      command_processor_.GetD3D12Provider().GetDevice(), handle,
++      GetCurrentScaledResolveBufferResource(),
+       gpu::d3d12::objects::GetUintPow2DXGIFormat(element_size_bytes_pow2),
+       static_cast<u32>(scaled_resolve_current_range_length_scaled_ >> element_size_bytes_pow2),
+-      (scaled_resolve_current_range_start_scaled_ - (static_cast<u64>(buffer_index) << 30)) >>
+-          element_size_bytes_pow2);
++      GetCurrentScaledResolveBufferOffset() >> element_size_bytes_pow2);
+ }
+ 
+ void D3D12TextureCache::CreateCurrentScaledResolveRangeUintPow2UAV(
+     D3D12_CPU_DESCRIPTOR_HANDLE handle, u32 element_size_bytes_pow2) {
+   REX_ASSERT(IsDrawResolutionScaled());
+-  size_t buffer_index = GetCurrentScaledResolveBufferIndex();
+-  const ScaledResolveVirtualBuffer* buffer = scaled_resolve_2gb_buffers_[buffer_index].get();
+-  REX_ASSERT(buffer != nullptr);
+   gpu::d3d12::objects::CreateBufferTypedUAV(
+-      command_processor_.GetD3D12Provider().GetDevice(), handle, buffer->GetResource(),
++      command_processor_.GetD3D12Provider().GetDevice(), handle,
++      GetCurrentScaledResolveBufferResource(),
+       gpu::d3d12::objects::GetUintPow2DXGIFormat(element_size_bytes_pow2),
+       static_cast<u32>(scaled_resolve_current_range_length_scaled_ >> element_size_bytes_pow2),
+-      (scaled_resolve_current_range_start_scaled_ - (static_cast<u64>(buffer_index) << 30)) >>
+-          element_size_bytes_pow2);
++      GetCurrentScaledResolveBufferOffset() >> element_size_bytes_pow2);
+ }
+ 
+ ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc_out,
+diff --git a/src/gpu/xenos/d3d12/texture_cache.h b/src/gpu/xenos/d3d12/texture_cache.h
+--- a/src/gpu/xenos/d3d12/texture_cache.h
++++ b/src/gpu/xenos/d3d12/texture_cache.h
+@@ -20,6 +20,7 @@
+ 
+ #include <rex/hash.h>
+ #include <rex/assert.h>
++#include <rex/platform.h>
+ #include <rex/types.h>
+ #include "gpu/xenos/d3d12/shader.h"
+ #include "gpu/xenos/d3d12/shared_memory.h"
+@@ -31,6 +32,9 @@
+ #include <rex/xenos/format.h>
+ #include "gpu/xenos/host/d3d12/d3d12_api.h"
+ #include "gpu/xenos/host/d3d12/d3d12_provider.h"
++#if REX_PLATFORM_XBOX_UWP
++#include "gpu/xenos/host/vulkan/scaled_resolve_segments.h"
++#endif
+ 
+ namespace rex::gpu::draw_state {
+ struct ResolveRequest;
+@@ -200,6 +204,14 @@
+   size_t GetCurrentScaledResolveBufferIndex() const {
+     return scaled_resolve_1gb_buffer_indices_[scaled_resolve_current_range_start_scaled_ >> 30];
+   }
++  u64 GetCurrentScaledResolveBufferOffset() const {
++#if REX_PLATFORM_XBOX_UWP
++    return committed_scaled_resolve_offset_;
++#else
++    return scaled_resolve_current_range_start_scaled_ -
++           (static_cast<u64>(GetCurrentScaledResolveBufferIndex()) << 30);
++#endif
++  }
+   void MarkCurrentScaledResolveRangeUAVWritesCommitNeeded() {
+     REX_ASSERT(IsDrawResolutionScaled());
+     GetCurrentScaledResolveBuffer().SetUAVBarrierPending();
+@@ -465,11 +477,36 @@
+         std::min(std::max(address_gb, static_cast<size_t>(1)) - static_cast<size_t>(1), max_index)};
+   }
+   ScaledResolveVirtualBuffer& GetCurrentScaledResolveBuffer() {
++#if REX_PLATFORM_XBOX_UWP
++    REX_ASSERT(committed_scaled_resolve_current_ != nullptr);
++    return committed_scaled_resolve_current_->buffer;
++#else
+     ScaledResolveVirtualBuffer* scaled_resolve_buffer =
+         scaled_resolve_2gb_buffers_[GetCurrentScaledResolveBufferIndex()].get();
+     REX_ASSERT(scaled_resolve_buffer != nullptr);
+     return *scaled_resolve_buffer;
+-  }
++#endif
++  }
++
++#if REX_PLATFORM_XBOX_UWP
++  struct CommittedResolveSegment {
++    CommittedResolveSegment(ID3D12Resource* resource, u64 size)
++        : buffer(resource, D3D12_RESOURCE_STATE_COPY_DEST), allocation_size(size) {}
++    ScaledResolveVirtualBuffer buffer;
++    u64 allocation_size;
++    u64 retired_submission = 0;
++  };
++
++  bool BindCommittedScaledResolveRange(u64 start, u64 length);
++  u64 CreateCommittedResolveSegment(u64 size);
++
++  // The span allocator tracks addresses and copies independently of the graphics API.
++  vulkan::ScaledResolveSegments committed_scaled_resolves_;
++  std::vector<std::unique_ptr<CommittedResolveSegment>> committed_scaled_resolve_buffers_;
++  CommittedResolveSegment* committed_scaled_resolve_current_ = nullptr;
++  u64 committed_scaled_resolve_offset_ = 0;
++  u64 committed_scaled_resolve_bytes_ = 0;
++#endif
+ 
+   xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
+ 

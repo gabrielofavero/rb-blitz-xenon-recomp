@@ -37,8 +37,12 @@ bool g_emitting_pause = false;
 // rather than a failure - see the `Kind::kSelect` branch in `BuildPanels`.
 constexpr char kRendererRowSetting[] = "graphics.renderer";
 constexpr char kRenderScaleMode[] = "graphics.mobile_render_scale_mode";
+constexpr char kInterfaceScale[] = "settings_interface_scale";
+constexpr char kGameplayScale[] = "settings_gameplay_scale";
+constexpr char kScaleModeRow[] = "settings_scale_mode";
 constexpr char kRenderScaleWarningScreen[] = "settings_render_scale_warning_screen";
 constexpr char kRenderScaleWarningPath[] = "rbbz_scale_warning_path";
+constexpr char kRenderScaleWarningRow[] = "rbbz_scale_warning_row";
 constexpr char kRenderScaleReturnRow[] = "rbbz_scale_return_row";
 constexpr char kRenderScaleReopen[] = "settings_scale_reopen";
 constexpr char kRenderScaleRecommended[] = "settings_scale_recommended";
@@ -1196,18 +1200,33 @@ std::vector<PanelSpec> AllPanels() {
                 "Set gameplay detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
       BoolRow("settings_force_16_by_9", "graphics.force_16_by_9", "Force 16:9",
               "Use 16:9 resolutions (restart required)")}});
-  out.push_back(PanelSpec{"settings_scale_panel", "settings_scale_screen",
+  PanelSpec scale_panel{"settings_scale_panel", "settings_scale_screen",
       "settings_display_screen", MenuPanels(), {
-      SelectRow("settings_scale_mode", kRenderScaleMode, "Mode",
+      SelectRow(kScaleModeRow, kRenderScaleMode, "Mode",
                 "Choose a render scale policy",
                 Choices({"manual", "Manual", "quality", "Quality", "performance", "Performance"})),
-      SelectRow("settings_interface_scale", "graphics.interface_render_scale", "Interface",
+      SelectRow(kInterfaceScale, "graphics.interface_render_scale", "Interface",
                 "Set menu render detail",
                 Choices({"720", "720p", "760", "760p", "800", "800p", "840", "840p", "880", "880p", "920", "920p", "960", "960p", "1000", "1000p", "1040", "1040p", "10", "1.0 (1080p)"}), false, "i:"),
-      SelectRow("settings_gameplay_scale", "graphics.gameplay_render_scale", "Gameplay",
+      SelectRow(kGameplayScale, "graphics.gameplay_render_scale", "Gameplay",
                 "Set in-song render detail",
                 Choices({"720", "720p", "760", "760p", "800", "800p", "840", "840p", "880", "880p", "920", "920p", "960", "960p", "1000", "1000p", "1040", "1040p", "10", "1.0 (1080p)"}), false, "i:")},
-      "../av_options/settings_scale.milo"});
+      "../av_options/settings_scale.milo"};
+  if (g_configuration.render_scales_in_display) {
+    scale_panel.rows[1].label = "Interface Scale";
+    scale_panel.rows[2].label = "Gameplay Scale";
+    auto& display = *std::find_if(out.begin(), out.end(), [](const PanelSpec& panel) {
+      return panel.screen == "settings_display_screen";
+    });
+    const auto submenu = std::find_if(display.rows.begin(), display.rows.end(), [](const Row& row) {
+      return row.screen == "settings_scale_screen";
+    });
+    const auto position = display.rows.erase(submenu);
+    display.rows.insert(position, scale_panel.rows.begin() + 1, scale_panel.rows.end());
+    display.scene = std::move(scale_panel.scene);
+  } else {
+    out.push_back(std::move(scale_panel));
+  }
 
   // 3a-ii. Graphics: the render-path rows, with Depth of Field moved here from Gameplay and drawn
   // in the positive sense (`Depth of Field: On`), because that is what the provider variable
@@ -1464,14 +1483,14 @@ std::vector<PanelSpec> AllPanels() {
   out.push_back(PanelSpec{"settings_unhide_songs_error_panel", kUnhideSongsErrorScreen,
                          kHiddenSongsScreen, MenuPanels(), {close},
                          "../pause/settings_confirmation.milo", "settings_unhide_songs_error"});
-  if (!g_configuration.hidden.contains(kRenderScaleMode) &&
-      !g_configuration.hidden.contains("graphics.interface_render_scale")) {
+  if (!g_configuration.hidden.contains("graphics.interface_render_scale")) {
     Row cancel = InfoRow("settings_render_scale_cancel", "Cancel", "");
     cancel.kind = Kind::kClose;
     Row apply = InfoRow("settings_render_scale_confirm", "Continue", "");
     apply.kind = Kind::kRenderScaleConfirm;
     out.push_back(PanelSpec{"settings_render_scale_warning_panel", kRenderScaleWarningScreen,
-        "settings_scale_screen", MenuPanels(), {std::move(cancel), std::move(apply)},
+        g_configuration.render_scales_in_display ? "settings_display_screen" : "settings_scale_screen",
+        MenuPanels(), {std::move(cancel), std::move(apply)},
         "../pause/settings_confirmation.milo", "settings_render_scale_warning"});
   }
   Row ignore = InfoRow("settings_ignore_restart", "Ignore and Continue",
@@ -1878,6 +1897,14 @@ bool LiveBindingRows(const PanelSpec& panel) {
   });
 }
 
+Node FilterBooleanRow(const Row& row) {
+  const auto query = row.inverted ? Path("snapshot", row.setting, "b:0") : QueryPath(row);
+  const auto enabled = row.setting == "guest.overscan"
+      ? Cmd({Sym("console_data"), Sym("get_overscan_enabled")})
+      : Cmd({Sym("file_exists"), Str(query)});
+  return Cmd({Sym("if_else"), enabled, Drop(row.symbol + "_off"), Drop(row.symbol + "_on")});
+}
+
 Node PopulateMenu(const PanelSpec& panel) {
   std::vector<Node> body;
 
@@ -1920,16 +1947,7 @@ Node PopulateMenu(const PanelSpec& panel) {
   for (const Row& row : panel.rows) {
     if (row.kind == Kind::kBool || row.kind == Kind::kBoolSubmenu ||
         row.kind == Kind::kStateAction) {
-      const std::string on = row.symbol + "_on";
-      const std::string off = row.symbol + "_off";
-      // The pair keeps its usual meaning (`_on` = the row reads On); an inverted row's setting is
-      // false when it reads On, so the query it is matched against is the `b:0` one.
-      const std::string query =
-          row.inverted ? Path("snapshot", row.setting, "b:0") : QueryPath(row);
-      body.push_back(Cmd({Sym("if_else"), (row.setting == "guest.overscan"
-                              ? Cmd({Sym("console_data"), Sym("get_overscan_enabled")})
-                              : Cmd({Sym("file_exists"), Str(query)})),
-                          Drop(off), Drop(on)}));
+      body.push_back(FilterBooleanRow(row));
     } else if (row.kind == Kind::kSelect) {
       for (size_t i = 1; i < row.choices.size(); ++i) {
         body.push_back(Cmd({Sym("if"), Cmd({Sym("!"), Cmd({Sym("file_exists"),
@@ -2007,6 +2025,29 @@ std::string ScaleApplicationQuery(std::string_view field, std::string_view setti
 
 std::string ScaleRiskQuery(const Row& row, const Choice& choice) {
   return Path("snapshot", "render_scale.risk." + row.setting, WireValue(row, choice.token));
+}
+
+std::string ScaleWarningAcknowledged(std::string_view row) {
+  return "rbbz_scale_ack_" + std::string(row);
+}
+
+bool IsScaleProfileRow(const Row& row) {
+  return row.symbol == kInterfaceScale || row.symbol == kGameplayScale;
+}
+
+uint32_t ScaleWarningCategory(std::string_view row) {
+  if (row == kInterfaceScale) return 1;
+  if (row == kGameplayScale) return 2;
+  return 3;
+}
+
+Node AcknowledgeScaleWarning() {
+  std::vector<Node> cases{Sym("switch"), Var(kRenderScaleWarningRow)};
+  for (const auto* row : {kInterfaceScale, kGameplayScale, kScaleModeRow}) {
+    cases.push_back(Arr({Node::Int(ScaleWarningCategory(row)),
+                         Cmd({Sym("set"), Var(ScaleWarningAcknowledged(row)), Sym("TRUE")})}));
+  }
+  return Cmd(std::move(cases));
 }
 
 // The index of the choice a select row's symbol stands for. A select contributes one symbol per
@@ -2133,7 +2174,8 @@ Node RowCase(const Row& row, const std::string_view symbol) {
       return Arr({Sym(symbol), Write(Path("invoke", "controller.capture_cancel", "-")), Leave()});
     case Kind::kRenderScaleConfirm:
       return Arr({Sym(symbol), Cmd({Sym("write_file"), Var(kRenderScaleWarningPath), Node::Int(0)}),
-                  Write(Path("commit", "-", "-")), CommitResult(g_emitting_pause, Leave())});
+                  Write(Path("commit", "-", "-")), CommitResult(g_emitting_pause,
+                      Cmd({Sym("do"), AcknowledgeScaleWarning(), Leave()}))});
     case Kind::kRestart:
       return Arr({Sym(symbol), Write(Path("restart", "-", "-")),
           Cmd({Sym("if"), Cmd({Sym("!"), Cmd({Sym("file_exists"), Str(Path("snapshot", "restart.ok", "b:1"))})}),
@@ -2419,9 +2461,14 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
     return row.setting == kRenderScaleMode && row.kind == Kind::kSelect && !row.choices.empty();
   });
   const bool has_mode = mode != panel.rows.end();
-  const auto warn = [&](std::string_view path, size_t row) {
-    return Cmd({Sym("do"), set(kRenderScaleWarningPath, Str(path)),
-                set(kRenderScaleReturnRow, Node::Int(row)),
+  const auto needs_warning = [&](const Row& row, const Choice& candidate) {
+    return Cmd({Sym("&&"), Cmd({Sym("!"), Var(ScaleWarningAcknowledged(row.symbol))}),
+                exists(ScaleRiskQuery(row, candidate))});
+  };
+  const auto warn = [&](const Row& row, const Choice& candidate, size_t index) {
+    return Cmd({Sym("do"), set(kRenderScaleWarningPath, Str(ChoiceSet(row, candidate))),
+                set(kRenderScaleWarningRow, Node::Int(ScaleWarningCategory(row.symbol))),
+                set(kRenderScaleReturnRow, Node::Int(index)),
                 EnterScreen(g_emitting_pause ? PauseScreen(kRenderScaleWarningScreen)
                                             : kRenderScaleWarningScreen)});
   };
@@ -2433,7 +2480,8 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
   std::vector<Node> left{Sym("switch"), choice};
   std::vector<Node> right{Sym("switch"), choice};
   std::vector<Node> save_profiles{Sym("switch"), Var("rbbz_scale_active")};
-  auto pending_reopen = exists(ScaleApplicationQuery("pending", kRenderScaleMode, "b:1"));
+  auto pending_reopen = has_mode ? exists(ScaleApplicationQuery("pending", kRenderScaleMode, "b:1"))
+                                 : Sym("FALSE");
   const auto retain_running_choices = [&](const Row& row, const std::vector<std::string>& symbols,
                                           const Node& enabled) {
     std::vector<Node> keep{Sym("do")};
@@ -2459,8 +2507,8 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
       const auto change = [&](const Choice& target) {
         auto commit = ChangeSetting(mode->setting, WireValue(*mode, target.token), g_emitting_pause, populate);
         if (target.token != "manual") return commit;
-        return Cmd({Sym("if_else"), exists(ScaleRiskQuery(*mode, target)),
-                    warn(ChoiceSet(*mode, target), 0), std::move(commit)});
+        return Cmd({Sym("if_else"), needs_warning(*mode, target),
+                    warn(*mode, target, 0), std::move(commit)});
       };
       const auto next = change(mode->choices[(index + 1) % mode->choices.size()]);
       left.push_back(Arr({Sym(symbol), change(mode->choices[(index + mode->choices.size() - 1) %
@@ -2471,7 +2519,16 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
   }
   for (size_t index = 0; index < panel.rows.size(); ++index) {
     const auto& row = panel.rows[index];
-    if (row.setting == kRenderScaleMode || row.choices.empty()) continue;
+    if (row.setting == kRenderScaleMode) continue;
+    if (!IsScaleProfileRow(row) || row.kind != Kind::kSelect || row.choices.empty()) {
+      for (const auto& symbol : RowSymbols(row)) {
+        literal.push_back(Sym(symbol));
+        preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite(row.symbol)})}));
+        select.push_back(RowCase(row, symbol));
+      }
+      if (row.kind == Kind::kBool) fill.push_back(FilterBooleanRow(row));
+      continue;
+    }
     literal.push_back(Sym(row.symbol));
     if (has_mode) {
       fill.push_back(Cmd({Sym("if"), automatic, Drop(row.symbol)}));
@@ -2480,11 +2537,11 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
       retain_running_choices(row, symbols, automatic);
       for (const auto& symbol : symbols)
         preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
-      pending_reopen = Cmd({Sym("||"), std::move(pending_reopen), Cmd({Sym("&&"),
-          Cmd({Sym("!"), automatic}),
-          exists(ScaleApplicationQuery("pending", row.setting, "b:1")),
-          exists(ScaleApplicationQuery("boundary", row.setting, "t:process_restart"))})});
     }
+    auto pending = Cmd({Sym("&&"), exists(ScaleApplicationQuery("pending", row.setting, "b:1")),
+        exists(ScaleApplicationQuery("boundary", row.setting, "t:process_restart"))});
+    if (has_mode) pending = Cmd({Sym("&&"), Cmd({Sym("!"), automatic}), std::move(pending)});
+    pending_reopen = Cmd({Sym("||"), std::move(pending_reopen), std::move(pending)});
     const auto display = [&](size_t step) {
       return Cmd({Sym("do"), set(position, Node::Int(step)),
           Cmd({Sym("scale_value.lbl"), Sym("set_token_fmt"),
@@ -2501,34 +2558,35 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
           Cmd({Sym("do"), Cmd({Sym(slider), Sym("set_current"), Node::Int(step)}), display(step)})}));
       auto commit = ChangeSetting(row.setting, WireValue(row, row.choices[step].token),
                                   g_emitting_pause, display(step));
-      if (has_mode)
-        commit = Cmd({Sym("if_else"), exists(ScaleRiskQuery(row, row.choices[step])),
-                      Cmd({Sym("do"), Cmd({Sym(slider), Sym("set_current"), Var(position)}),
-                           warn(ChoiceSet(row, row.choices[step]), index)}), std::move(commit)});
+      commit = Cmd({Sym("if_else"), needs_warning(row, row.choices[step]),
+                    Cmd({Sym("do"), Cmd({Sym(slider), Sym("set_current"), Var(position)}),
+                         warn(row, row.choices[step], index)}), std::move(commit)});
       save.push_back(Arr({Node::Int(step), std::move(commit)}));
     }
     preview.push_back(Arr({Sym(row.symbol), Cmd(std::move(load))}));
     select.push_back(Arr({Sym(row.symbol), open_wheel}));
     save_profiles.push_back(Arr({Node::Int(index), Cmd(std::move(save))}));
   }
+  literal.push_back(Sym(kRenderScaleReopen));
+  preview.push_back(Arr({Sym(kRenderScaleReopen), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
   if (has_mode) {
-    literal.push_back(Sym(kRenderScaleReopen));
     literal.push_back(Sym(kRenderScaleRecommended));
     fill.push_back(Cmd({Sym("if_else"), std::move(pending_reopen), Drop(kRenderScaleRecommended),
         Cmd({Sym("do"), Drop(kRenderScaleReopen), Cmd({Sym("if"),
             Cmd({Sym("||"), Cmd({Sym("!"), automatic}), exists(kRenderScaleAdaptiveQuery)}),
             Drop(kRenderScaleRecommended)})})}));
-    for (const auto* symbol : {kRenderScaleReopen, kRenderScaleRecommended})
-      preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
+    preview.push_back(Arr({Sym(kRenderScaleRecommended), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
+  } else {
+    fill.push_back(Cmd({Sym("if"), Cmd({Sym("!"), std::move(pending_reopen)}), Drop(kRenderScaleReopen)}));
   }
   fill.insert(fill.begin() + 1, Arr({Var("rows"), Cmd({Sym("array"), Arr(std::move(literal))})}));
   fill.push_back(Cmd({Sym(list), Sym("set_data"), Var("rows")}));
   fill.push_back(Cmd({Sym(list), Sym("set_selected"), Var(kRenderScaleReturnRow)}));
   fill.push_back(set(kRenderScaleReturnRow, Node::Int(0)));
   fill.push_back(Cmd({Var("this"), Sym("preview_scale")}));
-  const auto close = has_mode ? Cmd({Sym("do"),
-      set(kRenderScaleReturnRow, Cmd({Sym(list), Sym("selected_pos")})), list_focus, populate})
-      : list_focus;
+  const auto refresh = Cmd({Sym("do"),
+      set(kRenderScaleReturnRow, Cmd({Sym(list), Sym("selected_pos")})), populate});
+  const auto close = Cmd({Sym("do"), list_focus, refresh});
   const auto confirm = Cmd({Sym("if_else"), on_list,
                             Cmd({Var("this"), Sym("select_row")}), close});
   const auto cancel = Cmd({Sym("if_else"), on_list, Leave(), close});
@@ -2548,6 +2606,7 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
   return Cmd({Sym("new"), Sym("UIPanel"), Sym(panel.name), Arr({Sym("file"), Str(panel.scene)}),
       Arr({Sym("focus"), Sym(list)}), GetFocusMember(),
       Arr({Sym("populate_scale"), Cmd(std::move(fill))}),
+      Arr({Sym("populate_menu"), refresh}),
       Arr({Sym("preview_scale"), Cmd(std::move(preview))}),
       Arr({Sym("select_row"), Cmd(std::move(select))}),
       Arr({Sym("enter"), Cmd({Sym("shell_sfx"), Sym("set_interceptor"), Var("this")}),
@@ -2861,11 +2920,12 @@ std::vector<std::string> RequestPaths() {
         for (const auto& choice : row.choices)
           if (choice.token == "manual") add(ScaleRiskQuery(row, choice));
       }
-      if (adaptive_scale && row.setting != kRenderScaleMode) {
+      if (IsScaleProfileRow(row) && row.kind == Kind::kSelect) {
         add(ScaleApplicationQuery("pending", row.setting, "b:1"));
         add(ScaleApplicationQuery("boundary", row.setting, "t:process_restart"));
         for (const auto& choice : row.choices) {
-          add(ScaleApplicationQuery("running", row.setting, WireValue(row, choice.token)));
+          if (adaptive_scale)
+            add(ScaleApplicationQuery("running", row.setting, WireValue(row, choice.token)));
           add(ScaleRiskQuery(row, choice));
         }
       }
@@ -3992,6 +4052,12 @@ bool OrderMainMenuRows(std::vector<dtb::Node>* nodes, std::string* reason) {
 }
 
 const MenuConfiguration& CurrentMenuConfiguration() { return g_configuration; }
+
+bool UsesRenderScaleWheel(std::string_view panel) {
+  return panel == "settings_scale_panel" || panel == "settings_scale_pause_panel" ||
+      (g_configuration.render_scales_in_display &&
+       (panel == "settings_display_panel" || panel == "settings_display_pause_panel"));
+}
 bool AddLocaleEntry(std::vector<dtb::Node>* nodes, const std::string_view key,
                     const std::string_view text, std::string* reason) {
   auto refuse = [reason](const char* why) {

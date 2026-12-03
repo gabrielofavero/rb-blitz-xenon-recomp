@@ -136,6 +136,46 @@ inline std::vector<Choice> DeviceRenderScaleChoices(DisplayMode native, bool por
   return choices;
 }
 
+// The CoreWindow's coordinate space can remain 1080p with a UHD HDMI mode.
+// Xbox render presets describe the guest rendering size independently.
+inline constexpr DisplayMode kXboxRenderScaleBasis{3840, 2160};
+
+inline std::vector<Choice> XboxRenderScaleChoices() {
+  return {{"720", "720p"}, {"1080", "1080p"}, {"1440", "2K"}, {"2160", "4K"}};
+}
+
+enum class XboxModel { kSeriesX, kSeriesS, kOneX, kOther };
+
+struct XboxResolutionPolicy {
+  int recommended_height;
+  int unwarned_height;
+};
+
+constexpr XboxResolutionPolicy XboxRenderPolicy(XboxModel model) {
+  switch (model) {
+    case XboxModel::kSeriesX: return {1440, 2160};
+    case XboxModel::kSeriesS: return {1080, 1440};
+    case XboxModel::kOneX: return {1080, 1080};
+    case XboxModel::kOther: return {720, 720};
+  }
+  return {720, 720};
+}
+
+inline int ReconcileXboxRenderScale(int value, DisplayMode legacy_display) {
+  const int height = value >= 5 && value <= 10
+      ? DeviceRenderScalePixels(legacy_display, false, value).height : value;
+  if (height >= 2160) return 2160;
+  if (height >= 1440) return 1440;
+  if (height >= 1080) return 1080;
+  return 720;
+}
+
+inline DisplayMode XboxSwapChainSize(DisplayMode hdmi, int render_height) {
+  if (hdmi.width >= 3840 && hdmi.height >= 2160 && render_height >= 2160) return {3840, 2160};
+  if (hdmi.width >= 2560 && hdmi.height >= 1440 && render_height >= 1440) return {2560, 1440};
+  return {};
+}
+
 inline int ReconcileDeviceRenderScale(int value, DisplayMode native, bool portrait) {
   if (value == 10) return 10;
   const auto pixels = DeviceRenderScalePixels(native, portrait, value);

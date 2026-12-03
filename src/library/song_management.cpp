@@ -108,9 +108,9 @@ struct Catalog {
 struct SharedState {
   std::mutex state_writer;
   std::filesystem::path state_file;
-  std::atomic<std::shared_ptr<const PersistentState>> state{std::make_shared<PersistentState>()};
+  std::shared_ptr<const PersistentState> state{std::make_shared<const PersistentState>()};
   std::mutex catalog_writer;
-  std::atomic<std::shared_ptr<const Catalog>> catalog{std::make_shared<Catalog>()};
+  std::shared_ptr<const Catalog> catalog{std::make_shared<const Catalog>()};
 };
 
 SharedState& Shared() {
@@ -224,9 +224,9 @@ bool SameVisibility(const PersistentState& left, const PersistentState& right) {
 }
 
 void PublishState(SharedState& shared, std::shared_ptr<PersistentState> state) {
-  const auto previous = shared.state.load();
+  const auto previous = std::atomic_load(&shared.state);
   state->visibility_generation = previous->visibility_generation + !SameVisibility(*previous, *state);
-  shared.state.store(std::move(state));
+  std::atomic_store(&shared.state, std::shared_ptr<const PersistentState>(std::move(state)));
 }
 
 template <typename Edit>
@@ -248,11 +248,11 @@ template <typename Edit>
 void EditCatalog(Edit edit) {
   auto& shared = Shared();
   const std::lock_guard guard(shared.catalog_writer);
-  auto next = std::make_shared<Catalog>(*shared.catalog.load());
+  auto next = std::make_shared<Catalog>(*std::atomic_load(&shared.catalog));
   if (!edit(*next)) return;
   next->Index();
   ++next->generation;
-  shared.catalog.store(std::move(next));
+  std::atomic_store(&shared.catalog, std::shared_ptr<const Catalog>(std::move(next)));
 }
 
 }  // namespace
@@ -300,12 +300,12 @@ bool UnhideAll(std::string* error) {
   }, error);
 }
 
-std::size_t HiddenCount() { return Shared().state.load()->hidden.size(); }
+std::size_t HiddenCount() { return std::atomic_load(&Shared().state)->hidden.size(); }
 
-bool IsHidden(std::string_view identity) { return Shared().state.load()->hidden.contains(identity); }
+bool IsHidden(std::string_view identity) { return std::atomic_load(&Shared().state)->hidden.contains(identity); }
 
 std::optional<PackageDates> Dates(std::string_view package_identity) {
-  const auto state = Shared().state.load();
+  const auto state = std::atomic_load(&Shared().state);
   const auto found = state->dates.find(package_identity);
   if (found == state->dates.end()) return std::nullopt;
   return found->second;
@@ -354,7 +354,7 @@ void SetBuiltInSongs(std::string_view content_family, std::vector<Song> songs) {
 
 bool ObservePackages(std::span<const Package> packages, std::string* error) {
   if (error) error->clear();
-  const auto current = Shared().state.load();
+  const auto current = std::atomic_load(&Shared().state);
   if (std::ranges::all_of(packages, [&](const Package& package) {
         return current->dates.contains(package.identity);
       })) return true;
@@ -393,25 +393,25 @@ void ForgetPackage(const std::filesystem::path& path) {
   });
 }
 
-bool CatalogReady() { return Shared().catalog.load()->ready; }
+bool CatalogReady() { return std::atomic_load(&Shared().catalog)->ready; }
 bool IsCataloguedPackage(const std::filesystem::path& path, std::string_view identity) {
   const auto package = FindCataloguedPackage(path);
   return package && package->identity == identity;
 }
 
 std::shared_ptr<const Package> FindCataloguedPackage(const std::filesystem::path& path) {
-  const auto catalog = Shared().catalog.load();
+  const auto catalog = std::atomic_load(&Shared().catalog);
   if (!catalog->ready) return {};
   const auto found = catalog->by_path.find(path.lexically_normal());
   if (found == catalog->by_path.end()) return {};
   return {catalog, &catalog->packages[found->second]};
 }
-uint64_t CatalogGeneration() { return Shared().catalog.load()->generation; }
-uint64_t VisibilityGeneration() { return Shared().state.load()->visibility_generation; }
+uint64_t CatalogGeneration() { return std::atomic_load(&Shared().catalog)->generation; }
+uint64_t VisibilityGeneration() { return std::atomic_load(&Shared().state)->visibility_generation; }
 
 std::vector<SongSource> ResolveSong(std::string_view key, int32_t guest_id,
                                    std::optional<bool> on_disc, std::string_view native_content_name) {
-  const auto catalog = Shared().catalog.load();
+  const auto catalog = std::atomic_load(&Shared().catalog);
   const auto refs = catalog->Candidates(key, guest_id);
   const auto name = catalog->KnownContentName(refs, guest_id, on_disc, native_content_name);
   std::vector<SongSource> result;
@@ -428,7 +428,7 @@ std::vector<SongSource> ResolveOffer(std::string_view artist, std::string_view t
   const auto wanted_artist = store::NormalizeSongField(artist);
   const auto wanted_title = store::NormalizeSongField(title);
   if (wanted_artist.empty() || wanted_title.empty()) return {};
-  const auto catalog = Shared().catalog.load();
+  const auto catalog = std::atomic_load(&Shared().catalog);
   std::vector<SongSource> result;
   for (const auto& package : catalog->packages) {
     for (const auto& song : package.songs) {
@@ -442,9 +442,9 @@ std::vector<SongSource> ResolveOffer(std::string_view artist, std::string_view t
 
 bool IsSongHidden(std::string_view key, int32_t guest_id, std::optional<bool> on_disc,
                   std::string_view native_content_name) {
-  const auto state = Shared().state.load();
+  const auto state = std::atomic_load(&Shared().state);
   if (state->hidden.empty()) return false;
-  const auto catalog = Shared().catalog.load();
+  const auto catalog = std::atomic_load(&Shared().catalog);
   const auto refs = catalog->Candidates(key, guest_id);
   const auto name = catalog->KnownContentName(refs, guest_id, on_disc, native_content_name);
   bool found = false;
@@ -457,9 +457,9 @@ bool IsSongHidden(std::string_view key, int32_t guest_id, std::optional<bool> on
 }
 
 bool IsHiddenSong(std::string_view key, const std::filesystem::path& package_path) {
-  const auto state = Shared().state.load();
+  const auto state = std::atomic_load(&Shared().state);
   if (state->hidden.empty()) return false;
-  const auto catalog = Shared().catalog.load();
+  const auto catalog = std::atomic_load(&Shared().catalog);
   if (package_path.empty()) {
     return std::ranges::any_of(catalog->built_in, [&](const Song& song) {
       return song.key == key && state->hidden.contains(song.identity);
