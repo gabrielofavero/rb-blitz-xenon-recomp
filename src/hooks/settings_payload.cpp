@@ -5,6 +5,7 @@
 #include <chrono>
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <fstream>
 #include <set>
 #include <span>
@@ -18,7 +19,9 @@
 #include <rex/memory/mapped_ptr.h>
 
 #include "fs/payload_overlay.h"
+#include "assets/texture_override.h"
 #include "localization/catalog.h"
+#include "loading/hidden_tips.h"
 #include "hooks/menu_filter.h"
 #include "hooks/offline_powerups.h"
 #include "hooks/render_settings.h"
@@ -41,6 +44,68 @@ namespace rb_blitz::settings {
 namespace {
 using ultimate_adapter::ArkIndex;
 using Bytes = std::vector<uint8_t>;
+
+void ApplyLoadingTipProbe(const RecordReader& read, MenuRecords& records) {
+  const char* requested = std::getenv("RBBLITZ_PROBE_LOADING_TIP");
+  if (!requested || !*requested) return;
+  const std::string_view id(requested);
+  if (id.size() != 2 || id[0] < '0' || id[0] > '7' || id[1] < '0' ||
+      id[1] > '9' || id > "70") {
+    REXLOG_WARN("loading tip probe: expected a two-digit ID from 00 to 70");
+    return;
+  }
+  const auto token = "loading_tip_" + std::string(id);
+  if (loading::IsTipHidden(token)) {
+    REXLOG_WARN("loading tip probe: {} is hidden", token);
+    return;
+  }
+
+  constexpr char path[] = "ui/loading/gen/loading.dtb";
+  Bytes source;
+  std::string why;
+  const auto staged = records.find(path);
+  if (staged == records.end() && !read(path, &source, &why)) {
+    REXLOG_WARN("loading tip probe: {}", why);
+    return;
+  }
+  const auto& bytes = staged == records.end() ? source : staged->second;
+  namespace dtb = ui::dtb;
+  std::vector<dtb::Node> roots;
+  dtb::RootHeader header;
+  if (!dtb::Parse(bytes.data(), bytes.size(), &roots, &header, &why)) {
+    REXLOG_WARN("loading tip probe: {}", why);
+    return;
+  }
+
+  for (auto& panel : roots) {
+    if (panel.tag != dtb::kCommand || panel.kids.size() < 4 ||
+        panel.kids[0].text != "new" || panel.kids[2].text != "loading_panel") continue;
+    for (auto& method : panel.kids) {
+      if (method.tag != dtb::kArray || method.kids.size() != 2 ||
+          method.kids[0].text != "display_loading_tip") continue;
+      std::vector<dtb::Node*> selectors;
+      const auto collect = [&](auto&& self, dtb::Node& node) -> void {
+        if (node.tag == dtb::kCommand && node.kids.size() == 3 &&
+            node.kids[0].text == "tip.lbl" && node.kids[1].text == "set_dynamic_controller_token") {
+          selectors.push_back(&node.kids[2]);
+          return;
+        }
+        for (auto& child : node.kids) self(self, child);
+      };
+      collect(collect, method.kids[1]);
+      // Ultimate has a separate setter for its offline Unlock All chooser.
+      if (selectors.empty() || selectors.size() > 2 ||
+          std::ranges::any_of(selectors, [](const auto* selector) {
+            return selector->tag != dtb::kVar && selector->tag != dtb::kCommand;
+          })) continue;
+      for (auto* selector : selectors) *selector = dtb::Node::Symbol(token);
+      records.insert_or_assign(path, dtb::Compile(roots, header));
+      REXLOG_INFO("loading tip probe: displaying {}", token);
+      return;
+    }
+  }
+  REXLOG_WARN("loading tip probe: the native tip setter did not match");
+}
 
 void PumpStartupWindow(const std::function<void()>& pump) {
   if (pump) pump();
@@ -462,6 +527,15 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
                         InterfacePortraitEnabled(), menu_filter::SkipOfflinePromptsEnabled(),
                         GameplayPortraitEnabled(), title::enhancements_rename_mod_settings.Get()))
     return fail();
+  ApplyLoadingTipProbe(read, records);
+  if (ui::screen::CurrentMenuConfiguration().controller_layout_enabled && assets::InputIconsAvailable()) {
+    // The native lane scene references this texture and embeds the same mip data.
+    constexpr char overdrive_texture[] = "ui/powerup_select/img/gen/overdrive_keep.bmp_xbox";
+    Bytes icon;
+    std::string why;
+    if (!read(overdrive_texture, &icon, &why) || !assets::PublishLoadingOverdriveIcon(icon))
+      REXLOG_WARN("loading tips: Overdrive artwork unavailable in {}", overdrive_texture);
+  }
   if (!scoring.empty()) records[kScoring] = std::move(scoring);
   const auto* active_boot = boot::SettingsBoot::Current();
   const bool offline_powerups_eligible = active_boot && active_boot->capabilities().offline_powerups_eligible;

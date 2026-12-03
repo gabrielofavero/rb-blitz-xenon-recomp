@@ -1,8 +1,8 @@
 # Custom loading texts — implementation plan
 
-**Status:** Inventory in progress, 2026-11-29. The song-tip chooser, six locale
-tables, and native loading labels have been inspected from local retail and
-Ultimate records. The remaining runtime and transient-screen coverage is listed
+**Status:** Catalog overrides implemented for six song tips, 2026-12-03.
+The English inventory includes the original wording and adaptations for each
+mapped tip. The initial live-label checks and remaining coverage are listed
 in §7.
 
 ## 1. Requirements
@@ -10,15 +10,16 @@ in §7.
 | Id | Requirement |
 | --- | --- |
 | R1 | Map exactly which messages can appear on every loading screen: screen, phase, label, token, original localized text, selection conditions and effective retail/Ultimate source. Distinguish present locale entries from reachable messages. |
-| R2 | Provide a structured replacement file, preferably JSON, that replaces selected messages while all unspecified entries retain their effective original behavior. |
+| R2 | Author replacements in the six existing translation catalogs. An enabled replacement takes precedence over the official translation for its verified guest token or loading route. Unselected messages keep their effective native wording. |
 | R3 | Allow inline input images in custom text. Resolve semantic actions through current bindings and controller artwork; support several prompts in one sentence. |
 | R4 | Allow separate controller, keyboard, mouse and touch wording for the same message, with a shared default and documented fallback. |
 | R5 | Change wording and input images live when the active input changes, including while the loading screen remains visible. No re-entry, restart or new random tip selection. |
 
 The deliverable is a replacement system and an exact inventory. A message editor,
 new settings pages, new tip pools, altered randomization and file watching are
-outside the initial scope. Hot input switching is required; hot JSON editing is
-not required. Do not add a feature toggle solely for this feature.
+outside the initial scope. Input switching updates the current screen. Catalog
+edits take effect in the next build. Do not add a feature toggle solely for
+this feature.
 
 ## 2. Evidence and current behavior
 
@@ -32,8 +33,9 @@ for read-only decoding; they do not establish current-build runtime behavior.
 
 | Source | Finding / implication |
 | --- | --- |
-| Decoded `ui/loading/gen/loading.dtb`, retail and local Ultimate override | `loading_screen` enters `loading_panel`, calls `display_loading_tip`, and passes the chosen locale token to `tip.lbl set_dynamic_controller_token`. Both decoded scripts are identical in this snapshot. |
+| Decoded `ui/loading/gen/loading.dtb`, retail and local Ultimate override | `loading_screen` enters `loading_panel`, calls `display_loading_tip`, and passes the chosen locale token to `tip.lbl set_dynamic_controller_token`. Ultimate adds `load_gems` on entry and the offline Unlock All chooser. |
 | Decoded English `ui/locale/eng/gen/locale_keep.dtb` | Contains `loading_tip_00` through `loading_tip_70`, `loading_wait` and `loading_press_button`. Tip 15 is absent from the selectable array. |
+| [Translation catalogs](../../../assets/translations/README.md), [catalog validator](../../../scripts/assets/translation_catalog.py) and [locale payload provider](../../../src/hooks/settings_payload.cpp) | Six UTF-8 TOML catalogs compile into the binaries with matching keys and format signatures. The payload generates localized guest records from the installed retail and Ultimate sources. |
 | [menu_payload.cpp](../../../src/settings/menu_payload.cpp), locale transforms and `AddGraphicsLoadingGate` | Already rewrites tip 03's Power-up glyph, supplies preparation status strings, and authors graphics status/hints on the guest connect screen. Extend the composed records rather than replacing the whole payload. |
 | [input_font_scene.cpp](../../../src/ui/input_font_scene.cpp), `PrepareLoading` | Loading tip and begin prompt already receive the private inline-help image font. Other loading labels need an explicit font inventory. |
 | [action_hint_probe.cpp](../../../src/hooks/action_hint_probe.cpp), `sub_822C45A8` | Loading message-handler hook publishes binding/family/layout-dependent hint images. It currently refreshes images, not arbitrary device-specific tip wording. |
@@ -60,6 +62,16 @@ for read-only decoding; they do not establish current-build runtime behavior.
 Status messages and tips have separate roles. Replacements for progress/errors
 must retain their meaning, required counters and actual available actions. Never
 show a random tip in place of a load failure or promise an unavailable cancel.
+
+The 2026-12-03 static pass found that successful store downloads can enter the
+same native discovery screen as Refresh Music Library. Store search, transfer
+and delete progress use their own catalog text and operation panels. Search
+uses `rbbz_search_loading`. Transfers use `rbbz_download_loading`, then
+`rbbz_download_progress` with the percentage once available. Deletion uses
+`rbbz_store_delete_active` and `rbbz_store_delete_wait`. The catalogue's
+background notice uses `recomp.store.catalogue.loading_body` when a recent
+view is still fetching and has no offers. These operation-specific strings
+stay with their owning catalog routes.
 
 ### 2.2 Exact authored song-tip pool
 
@@ -112,7 +124,7 @@ for 0–16 Power-ups are 1, 37, 38, 49, 53, 55, 58, 59, 64, 64, 66, 66, 66,
 the chooser, with no assumption about the distribution of seeds or observed
 play sessions.
 
-`$unlockall && !is_online` calls `random_elem` at `0x8241CD10`, which uses
+Ultimate's `$unlockall && !is_online` branch calls `random_elem` at `0x8241CD10`, which uses
 `0x8231BD38` → `0x82315B80` to take a pseudorandom word modulo 70.
 This bypasses the weights, cred gates and tutorial override. The guest DTA
 does not rotate the tip during a load. A non-shipping Shell Option handler
@@ -130,9 +142,16 @@ building the Windows release preset.
 python scripts/diagnostics/loading_text_inventory.py
 ```
 
-All six Xbox 360 locales define 71 unique tip tokens each. The Ultimate patch's
-`loading.dtb` has the same SHA-256 as retail and supplies no replacement
-`loading.milo_xbox` or `locale_keep.dtb`. The scene's authored `tip.lbl`
+Pass `--references` to scan the effective DTBs and loaded scene records for
+token references. The 2026-12-03 scan found `loading_tip_03` in the loading
+script only and no decoded script reference to `loading_tip_15`.
+`loading_wait` is present in the song loading and refresh scenes and both
+spinner layouts. `config/gen/spew.dtb` did not decode and is listed in the
+reference report.
+
+All six Xbox 360 locales define 71 unique tip tokens each. The 2026-12-03
+export confirms that Ultimate overrides `loading.dtb` and uses the retail
+`loading.milo_xbox` and `locale_keep.dtb` records. The scene's authored `tip.lbl`
 initial token is `loading_tip_01`. The screen enter handler assigns the
 selected token. Visibility before that assignment remains unobserved.
 
@@ -142,6 +161,9 @@ tip 03 describes deploying an Overdrive Power-up and contains an inline button;
 tip 58 describes the historical Typewriter preset and contains two buttons.
 Replacing a locale-only tip such as 15 must warn that it has no proven reachable
 route, rather than silently adding it to the pool.
+
+The exporter also writes a local two-column English ID and text table to
+`out/observations/loading-text-inventory/loading-text-en.md`.
 
 ### 2.3 Authored connect-screen status map
 
@@ -164,6 +186,11 @@ The PS3-only trophy-error branch has a separate formatted token; record it as
 excluded platform content for this Xbox 360 guest. Save/cache warnings and
 errors require their own state rows even when their screen looks like ordinary
 loading. No online service restoration is part of this feature.
+
+The composed offline route advances Failed and NoValidLoginCandidate to
+OfflineMode, which then enters the graphics gate or continues. Static token
+assignments alone cannot establish a visible frame for those intermediate
+states. The native deferred discovery state 28 uses the state 29 wording.
 
 The content-discovery screen can also display the percentage in
 `content_percent.lbl` and state-dependent Continue, Back and Skip
@@ -199,50 +226,82 @@ BEGIN” in English. It keeps the same ready phase. See
 | Id | Decision |
 | --- | --- |
 | D1 | Render through the guest's existing UILabels, authored DTA and served scene records. No new host overlay is proposed. Spinner-only screens do not acquire a text panel as an incidental implementation choice. |
-| D2 | Identify replacements by stable context + slot + original token, with phase/state restrictions where needed. Never match displayed English, array position, a raw memory address, or the first object with a matching name. |
+| D2 | Identify replacements by the original guest token. Use verified context, slot and phase/state restrictions when a token has consumers that should keep the official wording. Validate the effective locale node shape and resolve the label through its owning guest panel. |
 | D3 | Keep guest tip selection, weights, tutorial choice and transition state machines intact. Resolve replacement content after the guest selects its token. Retain that source identity while switching device variants. |
-| D4 | Use versioned UTF-8 JSON. Ship an authored example; load an optional `loading_texts.json` from the resolved persistent user-data root, separate from saves, DLC and settings profiles. Missing file means original content. Never edit installed game archives. |
-| D5 | Each replacement has locale-specific `default`, `controller`, `keyboard`, `mouse`, `touch` variants. Missing variants use the fallback in §4. Explicit empty/invalid messages do not erase a status label. |
+| D4 | Store authored wording in `assets/translations/{eng,fre,deu,ita,esl,ptb}.toml`. The [token-to-catalog mapping](../../../src/loading/loading_text_overrides.inc) selects overrides and gives the validator, payload and live resolver the same source. Installed game archives supply native wording for unmapped tokens. |
+| D5 | Give each mapped replacement a `default` and optional `controller`, `keyboard`, `mouse` and `touch` variants. Ship every authored key in all six catalogs. Apply the fallback in §4. |
 | D6 | Input images reference semantic interface or gameplay actions, not literal A/X/Enter. Resolve against the effective input snapshot, current guest preset and selected controller scheme. Literal historical controls require an explicit physical-source form, separate from semantic action prompts. |
 | D7 | Detect text input mode separately from the artwork family. Touch has precedence over controller when `using_touch` is true. Keyboard and mouse remain distinct even where their icon fallback uses the same binding table. |
 | D8 | Update the visible message and image publication coherently on the guest thread at a safe poll/draw boundary. No file I/O, full parsing or repeated guest symbol allocation in the frame path. |
-| D9 | Initial file loading occurs before affected records/labels are built. File edits apply on next launch; automatic input changes apply during the current screen. Invalid files fall back safely with actionable diagnostics. |
+| D9 | Reuse catalog build validation and generate replacements before the affected guest records load. Input changes apply during the current screen. If a native token or route fails its shape check, keep the effective native message and diagnose the target. |
 | D10 | Preserve localized begin/touch behavior and original text restoration. One composed resolver owns each affected label; coordinate with `TouchStartPrompt`, dynamic-controller tokens and graphics progress updates. |
 
-## 4. Proposed JSON and rendering contract
+## 4. Translation catalog and rendering contract
 
-Illustrative schema, to be frozen in P1 after P0 confirms context identifiers.
-Arrays contain literal text fragments or typed input placeholders; users never
-need to author private glyph codepoints or engine font markup.
+The initial Overdrive adaptation uses these binding variants in
+`assets/translations/eng.toml`. The other five catalogs carry the same keys
+with localized wording.
 
-```json
-{
-  "schema_version": 1,
-  "replacements": [
-    {
-      "context": "song_loading",
-      "slot": "tip",
-      "token": "loading_tip_03",
-      "locales": {
-        "eng": {
-          "default": ["Activate your Power-up when you have enough Energy."],
-          "controller": ["Press ", {"action": "gameplay.powerup"}, " to activate your Power-up."],
-          "keyboard": ["Use ", {"action": "gameplay.powerup"}, " to activate your Power-up."],
-          "mouse": ["Activate your Power-up with ", {"action": "gameplay.powerup"}, "."],
-          "touch": ["Use the on-screen Power-up control when you have enough Energy."]
-        }
-      }
-    }
-  ]
-}
+```toml
+"recomp.loading.tip_03.default" = "Play white notes to charge your equipped Overdrive Power-up."
+"recomp.loading.tip_03.controller" = "Charge your Overdrive Power-up with white notes, then press {input_gameplay_powerup} to deploy it."
+"recomp.loading.tip_03.keyboard" = "Charge your Overdrive Power-up with white notes, then use {input_gameplay_powerup} to deploy it."
+"recomp.loading.tip_03.mouse" = "After white notes charge your Overdrive Power-up, deploy it with {input_gameplay_powerup}."
+"recomp.loading.tip_03.touch" = "Play white notes to charge your Overdrive Power-up. Tap {touch_overdrive} to deploy it."
+"recomp.loading.tip_03.touch_tilt" = "Play white notes to charge your Overdrive Power-up. Tap {touch_overdrive} or tilt your device to deploy it."
+"recomp.loading.tip_03.touch_shake" = "Play white notes to charge your Overdrive Power-up. Tap {touch_overdrive} or shake your device to deploy it."
 ```
 
-Use installed locale IDs (`eng`, `deu`, `esl`, `fre`, `ita`, `ptb`). Proposed
-fallback order: active locale + active device, active locale + default, English +
-active device, English + default, original effective guest message. Document
-the English fallback clearly; missing translations never render token names.
-The example's touch claim must be checked against actual touch controls before
-shipping it. Do not manufacture a touch button through the text system.
+Mapping `loading_tip_03` to `recomp.loading.tip_03` opts that token into the
+replacement. If every consumer should receive the custom wording, replace
+the effective token in the generated guest locale record after existing
+retail/Ultimate and payload transforms. If a token is shared with a screen
+or phase that should keep its official wording, give the verified loading
+label a dedicated guest token. Reject overlapping mappings for the same
+route. Removing a mapping restores the effective native wording on the next
+build. Catalog entries with no active mapping have no effect. Touch-only
+mappings retain the native locale record, and the label restores its native
+wording when the player resumes physical input. Add a dedicated guest label
+route before offering an override for a shared token with other consumers.
+
+Resolve the active locale's device variant first, then that locale's default,
+then the effective native message in the active locale. Retain the native
+value for fallback during live updates and use the catalog lookup that does
+an exact locale match for overrides. The build requires all six translations
+of every authored key. The touch variant follows the active Lane Swipe or
+Motion Deploy setting where applicable, with tap-only deployment when motion
+is unavailable or disabled.
+
+| ID | Adaptation |
+| --- | --- |
+| `loading_tip_00` | Touch shows the left and right note tap areas and the swipe directions for Normal or Inverted. Physical input uses the native instructions. |
+| `loading_tip_03` | Touch shows the native Overdrive artwork inline. The sentence includes tilt or shake when that setting is active and an accelerometer is available. |
+| `loading_tip_06` | The Messages tip refers to the development team and Rock Band Blitz. |
+| `loading_tip_09` | The additional-songs tip names RhythmVerse. |
+| `loading_tip_23` | The Messages tip mentions updates and the original joke. |
+| `loading_tip_35` | The compatibility tip now encourages downloading the songs. |
+
+The exporter pairs each adapted sentence with its exact original English
+wording under **Loading adaptations** in `loading-text-en.md`.
+
+The [hidden-tip list](../../../src/loading/hidden_tips.inc) removes 13
+entries from the authored 70-entry pool. Retail's weighted chooser,
+Ultimate's offline Unlock All chooser, and the debug cycle all draw from the
+57 remaining entries. The retained weights and Power-up requirements are
+unchanged for this list. The forced-tip probe rejects hidden IDs.
+`loading-text-en.md` lists their original wording under
+**Tips hidden from selection** for future replacements.
+The installed-record checks passed for both providers in portrait and
+landscape. The weighted draw enumeration left only visible IDs at every
+Power-up unlock level.
+The lane icon's embedded mip data matches
+`ui/powerup_select/img/gen/overdrive_keep.bmp_xbox` across all 87,296 bytes.
+The loading tip uses that installed image in its inline font slot. When
+the font or texture is unavailable, the field displays the localized name.
+The Windows release build and ten focused tests passed for the adaptations.
+The tests compare generated retail and Ultimate locale records, preserve the
+native tutorial token, and cover both swipe modes and all three motion choices
+in all six languages. Physical accelerometer behavior requires hardware testing.
 
 Action names form a closed registry, including interface Confirm/Cancel/Start
 and gameplay Power-up, lane movement and note actions. Each entry declares its
@@ -260,13 +319,14 @@ and readable text legends for unavailable art. An exhausted atlas must yield
 readable text, never corrupt another label's tile. Do not put arbitrary strings
 into a glyph API that accepts only one character.
 
-Progress/status templates need typed, allowlisted values such as current/total;
-retain required values and state semantics. Do not treat JSON as printf, DTA or
-commands. Escape literal text for the guest renderer and validate UTF-8, fragment
-types, action names, locale IDs, duplicate selectors, allowed slots, maximum
-file/message/fragment counts and length. Reject an ambiguous/invalid candidate
-snapshot as a unit and keep original content (or the previous valid snapshot
-if an explicit reload is added later). Report file, selector and field.
+Use typed, allowlisted input placeholders and progress arguments such as
+current and total. Rendering resolves input actions to guest glyph markup and
+escapes literal text. Preserve required format arguments and state semantics
+for progress and error messages. Extend catalog validation to check mapped
+keys, supported actions and format arguments, route uniqueness and message
+length. Report the catalog key, locale and affected target for validation
+errors. Reject invalid authored templates at build time and keep the native
+message if the installed record does not match the verified route.
 
 ## 5. Live input switching
 
@@ -295,16 +355,17 @@ the native body exactly once and retain loading/start/cancel behavior.
 
 ## 6. Implementation sequence
 
-P0 is in progress. P1–P4 follow the inventory and use its verified selectors.
+The catalog and payload work use verified song-tip targets. Route and
+rendering checks that require the running game remain in §7.
 
 | Step | Work and deliverable | Completion evidence |
 | --- | --- | --- |
 | P0 | Complete the exact screen/message inventory. Resolve archive/provider precedence, current payload transforms, scene state text and call sites across retail/Ultimate, full/trial, startup/discovery/refresh, tutorial, normal song and ready-to-begin. Produce a generated local JSON/CSV containing every original localized string, token, slot, predicates, threshold/weight, format args, source hash, input markup and reachability. Record screens with no text. Add a checked-in semantic/token inventory without redistributing wholesale retail locales. | Reproducible decoder/export command; no unexplained candidate loading surface, missing token, duplicate platform branch or locale-only entry; explicit static vs observed reachability. Account for all 71 tip locale tokens and all 70 pool entries. |
-| P1 | Freeze schema, paths, fallback, source/activity policy, semantic action registry and limits. Implement pure parsing/selection/fragment resolution and an authored example. | Headless cases for partial replacements, malformed/oversized files, duplicate selectors, all four input modes, locale fallback, literal escaping, unbound/mixed bindings and multiple images. |
-| P2 | Apply replacements through served guest records/native label routes. Preserve selection/state logic, format arguments and localization. Extend private image-font coverage only where inventory proves it is needed. | Generated retail/Ultimate record checks; no-configuration behavior equivalent to current payload; targeted progress/error and glyph-capacity checks. |
+| P1 | Define catalog keys, token-to-key mappings, device fallback, source/activity policy, semantic action registry and message limits. Extend catalog validation and author an initial replacement in all six languages. | Headless cases for selected and unselected targets, missing or invalid keys, overlapping mappings, all four input modes, native fallback, literal escaping, unbound/mixed bindings and multiple images. |
+| P2 | Apply mapped replacements through served guest records and native labels. Use token-wide overrides for verified consumers and dedicated guest tokens for route-specific wording. Preserve selection/state logic and format arguments. Extend private image-font coverage where inventory proves it is needed. | Generated retail/Ultimate record checks for all six locales, covering precedence over official wording, unchanged unmapped tokens and other consumers of shared tokens, installed-record shape mismatch, and progress/error and glyph capacity. |
 | P3 | Add live refresh with one label owner and safe lifetime handling. Integrate existing loading glyph publication, touch prompt rewriting and device activity tracking. | Headless transition sequences controller → keyboard → mouse → touch → controller; same tip stays selected; binding/layout/locale revisions refresh; focus/jitter/idle pad and touch-generated mouse events do not steal mode; unload/re-entry/recovery invalidate references. |
 | P4 | Build and perform behavior/visual acceptance on the actual screens. Cover short/long text, multiple icons, all supported label scales, landscape/portrait and the existing render backends. | Current build first; owner chooses manual testing or explicitly authorizes agent UI driving. Capture input changes while a load is active and while waiting to begin, without using a begin action to leave the screen prematurely. Verify real mapped actions match the displayed prompts. |
-| P5 | Document the JSON contract, worked replacement examples, inventory and diagnostics; reconcile loading/input studies and packaging. | Documentation checker passes, authored example validates, no retail dumps ship, and acceptance results/remaining limits are recorded before moving to `finished/`. |
+| P5 | Document catalog authoring, how to select a token or route for replacement, the inventory and diagnostics. Reconcile loading/input studies and packaging. | The catalog validator passes, the authored example is packaged through the existing catalog pipeline, no retail dumps ship, and acceptance results and remaining limits are recorded before moving to `finished/`. |
 
 Build before requesting behavior tests:
 
@@ -317,6 +378,50 @@ Run payload test executables through
 CTest registrations. Headless tests and builds do not navigate the game. Before
 any game/UI driving, ask whether the owner wants to test themselves and wait,
 unless they have authorized autonomous UI testing for the work's scope.
+
+### Implementation evidence, 2026-12-03
+
+- `python -B scripts/diagnostics/loading_text_inventory.py --references`
+  exported 142 Xbox English archive IDs, including all 71 tip IDs, and six
+  locale tables for each provider. The inventory and its English table are
+  generated from the local archives.
+- The catalog validator checks all six translations, the mapping, its plain
+  default, and allowed semantic fields. The menu payload tests exercise both
+  installed providers, compare the generated tip against its catalog value
+  in all six languages, and verify that a duplicate target preserves the
+  native values. The installed full locale tests also check unmapped tip
+  strings, the wait and ready strings, and the graphics progress template.
+- The native draw hook scopes the update to the loaded song `PanelDir` and
+  its `tip.lbl`. The guest's dynamic controller setter stores the selected
+  token on that UILabel. Updates use the native text setter with the token
+  retained and key their cached text to the current song load, label and
+  input revisions. Pointer motion has its own debounce for loading copy.
+- The current native hook handles song-tip device variants. Other labels
+  need a verified label owner before they can offer device variants. Shared
+  tokens need a dedicated route when the replacement should apply to only
+  one of their consumers. Progress messages still use their existing
+  catalog text and native formatting.
+- Set `RBBLITZ_PROBE_LOADING_TIP=03` for a single validation launch. The
+  [diagnostic](../../engine/diagnostics.md) supplies the chosen tip to the
+  normal native setter in retail and both Ultimate chooser branches.
+  Retail D3D12 landscape captures under
+  `out/observations/loading-text-ui/desktop-shots/` show the controller X
+  glyph, keyboard Space keycap, mouse binding image, and return to keyboard
+  on the same ready screen. Graphics preparation also displayed its
+  current and total counters.
+- Ultimate Vulkan portrait captures under
+  `out/observations/loading-text-ui/ultimate-shots/` show Brazilian
+  Portuguese touch-preview wording, the Space keycap after keyboard input,
+  and touch wording again on the same ready screen. Begin entered gameplay.
+  Quick Restart captured the Portuguese keyboard tip with its Space keycap
+  while `CARREGANDO` was still visible.
+- The Windows release build passed. Thirteen focused CTest registrations
+  passed. `offline_powerup_records` refused the installed retail song
+  selection record with `unexpected retail shape`. Rebuilding the menu
+  payload from `HEAD` reproduced that refusal against the same archive.
+  Changed Markdown links and catalog validation passed. The repository
+  documentation checker still reports 19 existing stale or broken links
+  for the translation, Android and Linux plans.
 
 ## 7. Open investigation gates
 
@@ -332,9 +437,10 @@ and route timing remain unverified.
   labels and spinner visibility, and the reachability of each save/cache/
   connection state in the effective provider. Inventory the remaining
   store and library transitions before closing P0.
-- The live setter for the real `tip.lbl`, its dynamic-controller-token variants
-  and device-driven reflow need proof. Old memory-patching measurements are not
-  evidence that a correct native label route cannot refresh.
+- The ready-screen captures confirm the native `tip.lbl` live setter and reflow
+  for controller, keyboard, mouse and desktop touch preview. Physical touch
+  hardware, a live return to a physical gamepad, and the remaining locales
+  and label sizes remain open.
 - Mouse activity semantics require a separate loading-copy source if changing
   the shared family tracker would alter existing UI hint behavior.
 - Measure font/atlas capacity, line wrapping and readable text fallback with
@@ -344,9 +450,10 @@ and route timing remain unverified.
 
 ## 8. Done criteria
 
-R1–R5 are complete when the inventory accounts for every agreed loading surface,
-an authored JSON replaces only selected entries, several semantic input images
-can coexist, and all four device variants switch live on the same visible
-message with correct effective bindings. Missing/invalid configuration preserves
-the game, tutorial and progress/error behavior remain correct, and owner visual
-acceptance plus relevant headless tests are recorded.
+R1–R5 are complete when the inventory accounts for every agreed loading
+surface, authored catalog entries override official wording for mapped tokens
+or routes in all six locales, and unmapped entries keep their effective native
+wording. Several semantic input images can coexist, and all four device
+variants switch live on the same visible message with correct effective
+bindings. Tutorial and progress/error behavior remain correct, and owner
+visual acceptance and relevant headless tests are recorded.

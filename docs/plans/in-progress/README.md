@@ -15,8 +15,10 @@ tracks shared renderer and guest work and remaining platform qualification.
 See the finished [Windows x64 delivery](../finished/2026-12-02-windows-performance-plan.md)
 for the automatic settings and validation.
 
-The [Xbox Dev Mode release plan](2026-11-25-xbox-dev-mode-release-plan.md) tracks the
-x64 UWP toolchain and platform probe, followed by the game runtime and release acceptance.
+The [Xbox first-launch importer plan](2026-12-03-xbox-first-launch-importer-plan.md)
+tracks the importer AppX, optional Ultimate setup, and console acceptance. The
+[Xbox Dev Mode port record](../finished/2026-11-25-xbox-dev-mode-release-plan.md)
+covers the x64 UWP toolchain, platform probe, and private bundled game.
 
 The [custom loading texts plan](2026-11-17-custom-loading-texts-plan.md) tracks the loading
 message inventory, the guest tip chooser and selective input-specific replacements.

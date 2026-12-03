@@ -43,6 +43,8 @@
 #include "ui/text_marquee.h"
 #include "loading/load_trace.h"
 #include "loading/crash_recovery.h"
+#include "loading/loading_text.h"
+#include "localization/catalog.h"
 #include "hooks/content_progress.h"
 #include <bit>
 #include <chrono>
@@ -126,6 +128,7 @@ uint32_t current_panel = 0;
 thread_local uint32_t current_panel_dir = 0, current_dialog_dir = 0, current_input_scope = 0;
 thread_local MenuDialogScope dialog_scope = MenuDialogScope::kNone;
 thread_local uint32_t setting_prompt_label = 0;
+thread_local uint32_t drawing_loading_directory = 0;
 thread_local std::unordered_map<uint32_t, std::vector<DialogPromptSpan>> dialog_prompts;
 uint64_t screen_generation = 0;
 // The current screen's guest object name, used by native mouse navigation.
@@ -2766,6 +2769,162 @@ void UpdateCalibrationSideLabel(PPCContext& ctx, uint8_t* base, uint32_t label) 
   call.ctx.r5.u32 = 0;
   sub_824BC7D0(call.ctx, base);
 }
+
+std::string LoadingGlyph(uint32_t code) {
+  std::string glyph("<alt1>");
+  if (code >= 0x80) glyph += static_cast<char>(0xC0 | (code >> 6));
+  glyph += static_cast<char>(code < 0x80 ? code : 0x80 | (code & 0x3F));
+  return glyph + "</alt1>";
+}
+
+std::string LoadingTipInput(loading::text::Field field, const icons::View& view, bool hint_slots,
+                            const ui::input_icon_rows::Catalog* source_slots) {
+  namespace font = ui::input_font;
+  using Field = loading::text::Field;
+  using GameplayAction = profile::gameplay_remap::Action;
+  const auto format = [&](const icons::Icon& icon, uint32_t slot) -> std::string {
+    if (icon.art == icons::Art::kUnbound || icon.art == icons::Art::kUnsupported) return {};
+    std::optional<uint32_t> code;
+    if (hint_slots) {
+      code = font::GlyphCode(slot);
+    } else if (source_slots) {
+      const auto index = source_slots->Find(icon);
+      // The hint font aliases the first kHintCount codes. Remaining row
+      // glyphs reference stable source tiles that are shared by all families.
+      if (index >= font::kHintCount && index < source_slots->icons.size())
+        code = font::GlyphCode(font::RowGlyphIndex(static_cast<uint32_t>(index)));
+    }
+    if (!code) {
+      return icon.legend.find_first_of("<>") == std::string::npos ? icon.legend : std::string{};
+    }
+    return LoadingGlyph(*code);
+  };
+  const auto interface_action = [&](const char* target, uint32_t slot) {
+    return format(icons::Hint(view, {profile::InputRowKind::kGeneralBinding, target}), slot);
+  };
+  const auto gameplay_action = [&](GameplayAction action, uint32_t slot) {
+    return format(icons::First(view, action), slot);
+  };
+  switch (field) {
+    case Field::kInterfaceConfirm: return interface_action("a", 1);
+    case Field::kInterfaceCancel: return interface_action("b", 2);
+    case Field::kInterfaceStart: return interface_action("start", font::kInterfaceStartHint);
+    case Field::kGameplayPowerup:
+      return gameplay_action(GameplayAction::kPowerup, font::kGameplayPowerupHint);
+    case Field::kGameplayLeft:
+      return gameplay_action(GameplayAction::kMoveLaneLeft, font::kGameplayMoveLeftHint);
+    case Field::kGameplayRight:
+      return gameplay_action(GameplayAction::kMoveLaneRight, font::kGameplayMoveRightHint);
+    case Field::kGameplayNoteFirst:
+      return gameplay_action(GameplayAction::kFirstNote, font::kGameplayFirstNoteHint);
+    case Field::kGameplayNoteSecond:
+      return gameplay_action(GameplayAction::kSecondNote, font::kGameplaySecondNoteHint);
+    case Field::kTouchOverdrive:
+    case Field::kCurrent:
+    case Field::kTotal: return {};
+  }
+  return {};
+}
+
+bool UpdateLoadingTip(PPCContext& ctx, uint8_t* base, uint32_t label) {
+  using loading::text::Mode;
+  struct DrawnTip {
+    uint64_t load = 0;
+    uint32_t directory = 0, label = 0, token = 0;
+    std::string_view locale;
+    uint64_t bindings = 0, device = 0;
+    Mode mode = Mode::kDefault;
+    bool atlas_available = false;
+    bool overdrive_icon = false;
+    std::string original;
+    std::string text;
+  };
+  static thread_local DrawnTip last;
+  const auto directory = drawing_loading_directory;
+  if (!directory) return false;
+  const auto object = ObjectBase(base, label);
+  if (!object || U32(base, object + 36) != directory ||
+      ObjectName(base, object) != "tip.lbl") return false;
+
+  // The dynamic-controller setter keeps the chosen Symbol at +164.
+  // The draw callback itself guarantees the object is the native UILabel.
+  const uint32_t token = U32(base, label + 164);
+  const char* symbol = token ? reinterpret_cast<const char*>(base + token) : "";
+  const auto* override = loading::text::OverrideForToken({symbol, strnlen(symbol, 64)});
+  if (!override) {
+    last = {};
+    return false;
+  }
+  const auto locale = localization::ActiveLocale();
+  const auto catalog_default = loading::text::Template(locale, override->catalog, Mode::kDefault);
+  const uint32_t text_address = U32(base, label + 80);
+  const char* chars = text_address ? reinterpret_cast<const char*>(base + text_address) : "";
+  const std::string_view actual(chars, strnlen(chars, 4096));
+  const auto load = loading::SongLoadGeneration();
+  const bool same_tip = last.load == load && last.directory == directory &&
+                        last.label == label && last.token == token;
+  const bool previously_rendered = same_tip && actual == last.text;
+  const auto device = last_device::Current();
+  // A catalog default reaches this label through the validated locale record.
+  // A refused payload override leaves the effective native text here.
+  if (override->touch_only ? actual.empty() || (!device.using_touch && !previously_rendered) :
+      catalog_default.empty() || (actual != catalog_default && !previously_rendered)) {
+    last = {};
+    return false;
+  }
+
+  using Family = last_device::Family;
+  const auto mode = device.using_touch ? loading::text::TouchMode(override->token,
+      settings::title::touch_lane_swipe.Get() == "inverted",
+      touch::MotionAvailable() ? settings::title::touch_motion_deploy.Get() : "none") :
+      device.loading_family == Family::kMouse ? Mode::kMouse :
+      device.loading_family == Family::kKeyboard ? Mode::kKeyboard : Mode::kController;
+  const auto family = device.loading_family == Family::kMouse ? icons::Family::kMouse :
+      device.loading_family == Family::kKeyboard ? icons::Family::kKeyboard : icons::Family::kController;
+  const auto view = icons::Capture(device.scheme, family, assets::ControllerSchemeRegistry());
+  const bool private_font = ui::screen::CurrentMenuConfiguration().controller_layout_enabled;
+  const bool atlas_available = !device.using_touch && private_font && assets::InputIconsAvailable();
+  const bool overdrive_icon = device.using_touch && override->token == loading::text::kPowerupTipToken &&
+                              private_font && assets::LoadingOverdriveIconReady();
+  if (previously_rendered && last.locale == locale && last.mode == mode &&
+      last.bindings == view.revision && last.device == device.revision &&
+      last.atlas_available == atlas_available && last.overdrive_icon == overdrive_icon) return true;
+
+  const bool hint_slots = atlas_available && device.family == device.loading_family;
+  std::shared_ptr<const ui::input_icon_rows::Catalog> source_slots;
+  if (hint_slots) {
+    auto atlas = view;
+    atlas.device_revision = device.revision;
+    hooks::PublishActionHints(atlas);
+  } else if (atlas_available) {
+    source_slots = hooks::EnsureInputCatalog(view);
+  }
+  const auto original = override->touch_only ?
+      std::string(previously_rendered ? std::string_view(last.original) : actual) :
+      std::string(catalog_default);
+  auto desired = loading::text::Resolve(locale, override->catalog, mode, original,
+      [&](loading::text::Field field) {
+        if (device.using_touch && field == loading::text::Field::kTouchOverdrive) {
+          if (overdrive_icon)
+            return LoadingGlyph(ui::input_font::GlyphCode(ui::input_font::kLoadingOverdriveHint));
+          return std::string(localization::Text(locale, "recomp.loading.overdrive_icon"));
+        }
+        return device.using_touch ? std::string{} :
+            LoadingTipInput(field, view, hint_slots, source_slots.get());
+      });
+  if (desired != actual && desired.size() < 4096) {
+    GuestCall call(ctx, base, uint32_t(256 + desired.size()));
+    std::memcpy(base + call.scratch, desired.c_str(), desired.size() + 1);
+    call.ctx.r3.u32 = label;
+    call.ctx.r4.u32 = call.scratch;
+    call.ctx.r5.u32 = 0;
+    __imp__sub_824BC7D0(call.ctx, base);
+  }
+  last = {load, directory, label, token, locale, view.revision, device.revision,
+          mode, atlas_available, overdrive_icon, original, std::move(desired)};
+  return true;
+}
+
 void UpdateTouchPrompt(PPCContext& ctx, uint8_t* base, uint32_t label) {
   // UILabel keeps its locale Symbol at +164 and its RndText UTF-8 string
   // at +80 (RndText +8). SetText(clear_token=false) preserves that Symbol.
@@ -3236,6 +3395,24 @@ void DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t drawable,
 
 MenuPoint PortraitPanelTranslation() { return drawing_panel_translation; }
 
+LoadingPanelDrawScope::LoadingPanelDrawScope(uint8_t* base, uint32_t directory)
+    : previous_(drawing_loading_directory) {
+  // Scope the label update to the drawn loading.milo PanelDir. Song loading
+  // can draw while the ordinary menu poll has no active input destination.
+  drawing_loading_directory = 0;
+  if (!directory) return;
+  const bool owns_active_panel = current_screen_name == "loading_screen" &&
+      current_panel_name == "loading_panel" &&
+      directory == PanelDirectoryFromPanel(current_panel,
+          [base](uint32_t address) { return U32(base, address); });
+  if (owns_active_panel || ObjectName(base, ObjectBase(base, directory)) == "loading")
+    drawing_loading_directory = directory;
+}
+
+LoadingPanelDrawScope::~LoadingPanelDrawScope() {
+  drawing_loading_directory = previous_;
+}
+
 } // namespace rb_blitz::input
 
 REX_HOOK_RAW(sub_824B2958) {
@@ -3322,7 +3499,8 @@ REX_HOOK_RAW(sub_824E9A90) {
 REX_HOOK_RAW(sub_824BC668) {
   const auto label = ctx.r3.u32 - 260;
   if (rb_blitz::hooks::HidePortraitHudLabel(base, label)) return;
-  rb_blitz::input::UpdateTouchPrompt(ctx, base, label);
+  if (!rb_blitz::input::UpdateLoadingTip(ctx, base, label))
+    rb_blitz::input::UpdateTouchPrompt(ctx, base, label);
   rb_blitz::input::PublishPortraitDialogLabel(base, label);
   rb_blitz::hooks::PrepareHudLabel(ctx, base, label);
   rb_blitz::input::UpdateCalibrationSideLabel(ctx, base, label);

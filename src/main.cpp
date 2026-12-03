@@ -33,6 +33,7 @@
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.UI.Core.h>
+#include "platform/xbox_importer.h"
 #include "ui/xbox_app_mode.h"
 #endif
 
@@ -69,11 +70,20 @@ struct XboxView : winrt::implements<XboxView, IFrameworkViewSource, IFrameworkVi
 
   void Run() {
     exit_code = rex::app::detail::RunGuarded([] {
+      namespace xbox = rb_blitz::platform::xbox;
+      auto storage = xbox::FindGameStorage();
       if (const auto limit = rb_blitz::ui::XboxAppModeMemoryLimit()) {
         RbBlitzApp::InitializeEarlyLocale();
-        return rb_blitz::ui::RunXboxAppModeDialog(*limit);
+        return rb_blitz::ui::RunXboxAppModeDialog(*limit, !storage.game_root.empty());
       }
-      RbBlitzApp app;
+      if (storage.game_root.empty()) {
+        RbBlitzApp::InitializeEarlyLocale();
+        const auto sources = xbox::FindImportSources(storage.local_state);
+        if (!rb_blitz::ui::RunXboxSetupDialog(storage.local_state, sources)) return 0;
+        storage = xbox::FindGameStorage();
+        if (storage.game_root.empty()) return 1;
+      }
+      RbBlitzApp app(std::move(storage));
       return app.RunEntry(rex::CLIArgList::Parse(std::span<const std::string>{}));
     });
     CoreApplication::Exit();

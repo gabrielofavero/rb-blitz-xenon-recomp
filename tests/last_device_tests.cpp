@@ -60,6 +60,38 @@ int main() {
   Check(tracker.KeyDown(760), "focused key selects keyboard");
   Check(tracker.Current().scheme == "deck", "family changes preserve scheme");
 
+  Tracker loading;
+  loading.Focus(true);
+  Check(loading.KeyDown(10), "keyboard starts loading activity debounce");
+  Check(loading.Current().loading_family == Family::kKeyboard, "loading copy follows keyboard");
+  Check(!loading.MouseMove(100, 100, 20), "pointer origin keeps shared hint family");
+  Check(!loading.MouseMove(107, 102, 30), "small motion keeps shared hint family");
+  Check(loading.Current().loading_family == Family::kKeyboard, "small motion keeps loading copy");
+  Check(!loading.MouseMove(104, 99, 40), "pointer jitter is measured from the origin");
+  Check(!loading.MouseMove(115, 100, 50), "deliberate motion leaves shared hints unchanged");
+  Check(loading.Current().loading_family == Family::kKeyboard, "loading motion waits for debounce");
+  Check(!loading.Tick(110), "loading-only motion does not publish a shared hint change");
+  Check(loading.Current().loading_family == Family::kMouse, "loading copy follows pointer motion");
+  Check(loading.Current().family == Family::kKeyboard, "keyboard artwork remains selected elsewhere");
+  Check(!loading.KeyDown(125), "ordinary hints already use the keyboard family");
+  Check(loading.Touch(130), "touch takes precedence over pending keyboard copy");
+  Check(loading.Current().using_touch, "loading copy can select touch");
+  loading.Tick(210);
+  Check(loading.Current().loading_family == Family::kController, "touch clears pending keyboard copy");
+  Check(!loading.Pad(true, {}, 220), "idle pad preserves touch copy");
+  Check(loading.Current().using_touch, "idle pad does not retake the active mode");
+  pad = {}; pad.buttons = 0x1000;
+  Check(loading.Pad(true, pad, 230), "deliberate pad use restores physical copy");
+  Check(!loading.Current().using_touch && loading.Current().loading_family == Family::kController,
+        "loading copy returns to the controller");
+  loading.KeyDown(340);
+  loading.MouseMove(50, 50, 350);
+  loading.MouseMove(80, 50, 360);
+  loading.Focus(false);
+  loading.Tick(450);
+  Check(loading.Current().loading_family == Family::kKeyboard,
+        "focus loss cancels pending loading motion");
+
   Tracker cancel;
   cancel.Focus(true);
   Check(cancel.KeyDown(0), "cancel fixture selects keyboard");

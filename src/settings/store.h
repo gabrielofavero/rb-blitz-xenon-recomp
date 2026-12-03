@@ -156,6 +156,11 @@ struct SaveOutcome {
 // Applies `request` to `file` with reread/merge/conflict/atomic-replace semantics.
 SaveOutcome SaveSettingsDocument(const std::filesystem::path& file, const SaveRequest& request);
 
+// Starts from compiled defaults and persists any supplied manual preferences. An explicit
+// recovery may replace a malformed file, and legacy preferences are not imported again.
+SaveOutcome RestoreSettingsDocument(const std::filesystem::path& file,
+                                    const std::map<SettingId, Value>& overrides);
+
 // --- the Store facade ------------------------------------------------------
 
 struct StorePaths {

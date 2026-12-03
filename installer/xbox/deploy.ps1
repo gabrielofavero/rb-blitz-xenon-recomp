@@ -7,7 +7,7 @@ param(
     [string]$Pin,
     [ValidatePattern('^10\.0\.\d+\.\d+$')]
     [string]$SdkVersion = '10.0.26100.0',
-    [ValidateSet('Probe', 'Bundled')]
+    [ValidateSet('Probe', 'Bundled', 'Importer')]
     [string]$Mode = 'Probe'
 )
 

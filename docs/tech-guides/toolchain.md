@@ -12,6 +12,9 @@ Studio Store libraries, Windows SDK 22621+, and Ninja. The diagnostic uses
 clang-cl 20+. The game preset `xbox-uwp-amd64-release` uses the LLVM GNU driver,
 `config/toolchain-xbox-uwp-amd64.toml` and a dedicated WindowsStore build tree.
 Native Windows executables handle code generation and build-time asset checks.
+The desktop host also builds the `rb_blitz_native_embed_config` target, which
+embeds the verified retail and Ultimate fingerprints and release pins in the
+Xbox build. The importer and private bundle package the same x64 game binary.
 
 The experimental iOS device target selects `config/toolchain-ios-arm64.toml`
 with the `ios-arm64-release` preset (iOS 17.0 minimum). Full Xcode supplies the

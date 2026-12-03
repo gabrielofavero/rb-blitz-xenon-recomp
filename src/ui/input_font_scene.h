@@ -54,6 +54,9 @@ bool PrepareInlineHelp(const std::vector<uint8_t>& source, std::vector<uint8_t>*
 // the action-hint font, leaving unrelated label styles on their retail fonts.
 bool PrepareLoading(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                     std::string* error);
+bool RetargetLoadingInitialTip(const std::vector<uint8_t>& source, std::string_view from,
+                               std::string_view to, std::vector<uint8_t>* scene,
+                               std::string* error);
 // Fit the native song-loading tip, power-up row and status to portrait.
 bool PreparePortraitSongLoading(const std::vector<uint8_t>& source, float aspect,
                                 std::vector<uint8_t>* scene, std::string* error);
@@ -243,6 +246,8 @@ inline constexpr uint32_t kHintFirst = 101;
 // sheet, and the splash's 0x80 glyph samples the dedicated Start tile.
 inline constexpr uint32_t kCalibrationTapIcon = kHintFirst;
 inline constexpr uint32_t kCalibrationTapGlyphCode = 0x90;
+// Next-tab uses slot 13 only in the separate buttons sheet.
+inline constexpr uint32_t kLoadingOverdriveHint = 13;
 inline constexpr uint32_t kSplashStartHint = 15;
 inline constexpr uint32_t kSplashGlyphCode = 0x80;
 inline constexpr uint32_t kInterfaceStartHint = 4;

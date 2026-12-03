@@ -23,6 +23,9 @@ class ImportSession {
   // Recover interrupted transactions and verify cached content. False means
   // setup is required; BaseReady distinguishes the optional-mod step from import.
   bool Open(std::string* error);
+  // Opens a completed installation using the committed record and file sizes.
+  // Full verification and transaction recovery remain part of Open and setup.
+  bool OpenCached();
   bool ImportSource(const std::filesystem::path& source,
                     const portable::ImportCallbacks& callbacks, std::string* error);
   bool Finish(UltimateChoice choice, const std::filesystem::path& local_source,

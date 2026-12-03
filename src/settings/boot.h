@@ -93,7 +93,8 @@ class SettingsBoot {
   // `executable_dir` is the folder holding rb_blitz.exe: where paths.toml lives, and where a portable
   // profile marker is looked for. Returns the roots the path file names, for the caller to put into
   // its PathConfig; everything else (the cvars, the migration, the store) is done here.
-  PathRoots ConfigurePaths(const std::filesystem::path& executable_dir);
+  PathRoots ConfigurePaths(const std::filesystem::path& executable_dir,
+                           schema::ReleaseSettings release = schema::CurrentReleaseSettings());
 
   // --- 2. OnPostInitLogging ---------------------------------------------------------------
   void LogConfigured() const;

@@ -11,6 +11,7 @@ struct UltimateInstallConfig {
   PinsUltimate pins;
   fingerprint::GameFingerprint fingerprint;
   UltimateDownloader download;
+  bool require_pinned_archives = false;
 };
 UltimateInstallConfig EmbeddedUltimateConfig();
 bool HasUltimate(const std::filesystem::path& game);

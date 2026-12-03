@@ -17,6 +17,8 @@
 #include "windows_test_crash.h"
 
 #include "settings/menu_payload.h"
+#include "loading/hidden_tips.h"
+#include "loading/loading_text.h"
 #include "localization/catalog.h"
 #include "hooks/offline_powerups.h"
 #include "settings/ultimate_adapter.h"
@@ -1206,6 +1208,48 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       }
       return roots;
     };
+    constexpr char loading_script[] = "ui/loading/gen/loading.dtb";
+    std::vector<uint8_t> original_loading_bytes;
+    CHECK_TRUE(read(loading_script, &original_loading_bytes, &why));
+    std::vector<Node> original_loading;
+    dtb::RootHeader loading_header;
+    CHECK_TRUE(dtb::Parse(original_loading_bytes.data(), original_loading_bytes.size(),
+                          &original_loading, &loading_header, &why));
+    using Tip = std::tuple<uint32_t, std::string, uint32_t>;
+    const auto tip_rows = [](const std::vector<Node>& roots) {
+      std::vector<Tip> rows;
+      const auto* pool = Method(roots, "loading_panel", "loading_tips_array");
+      CHECK_TRUE(pool && pool->kids.size() == 2 && pool->kids[1].tag == dtb::kArray);
+      if (!pool || pool->kids.size() != 2) return rows;
+      for (const auto& row : pool->kids[1].kids) {
+        CHECK_EQ(row.kids.size(), size_t{3});
+        if (row.kids.size() == 3)
+          rows.emplace_back(row.kids[0].scalar, row.kids[1].text, row.kids[2].scalar);
+      }
+      return rows;
+    };
+    auto expected_tips = tip_rows(original_loading);
+    std::erase_if(expected_tips, [](const Tip& tip) {
+      return rb_blitz::loading::IsTipHidden(std::get<1>(tip));
+    });
+    CHECK_TRUE(!expected_tips.empty());
+    if (!expected_tips.empty())
+      std::get<0>(*std::ranges::min_element(expected_tips)) = 0;
+    const auto check_loading = [&](const MenuRecords& records, bool portrait) {
+      if (!portrait && rb_blitz::loading::kHiddenTips.size() == 0) return;
+      const auto loading = parse(records, loading_script);
+      CHECK_TRUE(tip_rows(loading) == expected_tips);
+      for (const char* method : {"choose_loading_tip", "display_loading_tip", "BUTTON_DOWN_MSG"}) {
+        const auto* original = Method(original_loading, "loading_panel", method);
+        const auto* generated = Method(loading, "loading_panel", method);
+        CHECK_TRUE(original && generated);
+        if (original && generated)
+          CHECK_TRUE(dtb::Compile({*original}) == dtb::Compile({*generated}));
+      }
+      const auto* tutorial = Method(loading, "loading_panel", "tutorial_tip");
+      CHECK_TRUE(tutorial && tutorial->kids.size() == 2 &&
+                 !rb_blitz::loading::IsTipHidden(tutorial->kids[1].text));
+    };
     BeginCase(provider ? "Ultimate portrait search and library routes compose" :
                          "Retail portrait search and library routes compose");
     screen::MenuConfiguration portrait;
@@ -1222,6 +1266,7 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       std::printf("portrait records refused: %s\n", why.c_str());
       return 1;
     }
+    check_loading(portrait_records, true);
     const auto count = [](const auto& roots, std::string_view token, std::string_view text) {
       return std::ranges::count_if(roots, [&](const Node& node) {
         return node.tag == dtb::kArray && node.kids.size() == 2 &&
@@ -1252,6 +1297,8 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       CHECK_EQ(count(localized, "splash_dlc", text("recomp.library.refresh_songs")), 1);
       CHECK_EQ(count(localized, "rbbz_download_progress",
                      text("recomp.store.download_progress")), 1);
+      CHECK_EQ(count(localized, "loading_tip_03", text("recomp.loading.tip_03.default")), 1);
+      CHECK_EQ(count(localized, "rbbz_graphics_preparing", text("recomp.graphics.preparing")), 1);
       CHECK_EQ(count(localized, "rbbz_store_search_description",
                      text("recomp.search.keyboard_description")), 1);
       CHECK_EQ(count(localized, "search_for_song_desc",
@@ -1278,14 +1325,56 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       for (const auto& node : retail_locale) {
         if (node.tag != dtb::kArray || node.kids.size() != 2) continue;
         const auto& token = node.kids[0].text;
+        const auto* tip = rb_blitz::loading::text::OverrideForToken(token);
+        if (tip && !tip->touch_only) {
+          CHECK_EQ(count(localized, token, rb_blitz::loading::text::Template(
+              locale, tip->catalog, rb_blitz::loading::text::Mode::kDefault)), 1);
+          CHECK_EQ(count(localized, token, node.kids[1].text), 0);
+          continue;
+        }
         if (token == "splash_options" || token == "av_bass_boost" ||
-            token == "enabled_token" || token == "disabled_token")
+            token == "enabled_token" || token == "disabled_token" ||
+            token == "loading_wait" || token == "loading_press_button" ||
+            token.starts_with("loading_tip_"))
           CHECK_EQ(count(localized, token, node.kids[1].text), 1);
         if (token == "av_bass_boost") {
           const auto label = node.kids[1].text.substr(0, node.kids[1].text.find(" | %s")) +
                              (locale == "fre" ? " : %s" : ": %s");
           CHECK_EQ(count(localized, "rbbz_av_bass_boost", label), 1);
         }
+      }
+    }
+    if (!provider) {
+      BeginCase("a duplicate loading locale node leaves the original wording in place");
+      const auto& english_path = locale_paths.front();
+      std::vector<Node> stock_roots;
+      dtb::RootHeader stock_header;
+      std::vector<uint8_t> stock_bytes;
+      CHECK_TRUE(read(english_path, &stock_bytes, &why));
+      CHECK_TRUE(dtb::Parse(stock_bytes.data(), stock_bytes.size(), &stock_roots,
+                            &stock_header, &why));
+      const auto original = std::ranges::find_if(stock_roots, [](const Node& root) {
+        return root.tag == dtb::kArray && root.kids.size() == 2 &&
+            root.kids[0].text == "loading_tip_03";
+      });
+      CHECK_TRUE(original != stock_roots.end());
+      if (original != stock_roots.end()) {
+        const Node duplicate = *original;
+        stock_roots.push_back(duplicate);
+        const auto input = dtb::Compile(stock_roots, stock_header);
+        const settings::RecordReader duplicate_tip = [&](const auto& path, auto* bytes, auto* error) {
+          if (path != english_path) return read(path, bytes, error);
+          *bytes = input;
+          return true;
+        };
+        MenuRecords fallback;
+        std::vector<std::string> notes;
+        CHECK_TRUE(settings::BuildMenuRecords(duplicate_tip, {english_path}, &fallback, &why,
+                                              false, false, &notes));
+        const auto localized = parse(fallback, english_path.c_str());
+        CHECK_EQ(count(localized, "loading_tip_03", duplicate.kids[1].text), 2);
+        CHECK_TRUE(std::ranges::find(notes, english_path +
+            ": loading text override unavailable for loading_tip_03") != notes.end());
       }
     }
     const auto audio = parse(portrait_records, "ui/av_options/gen/av_options.dtb");
@@ -1316,6 +1405,7 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
         return 1;
       }
       for (const auto& note : notes) std::printf("record note: %s\n", note.c_str());
+      check_loading(records, false);
       CHECK_TRUE(records.contains(manage::kSceneRecord));
       CHECK_TRUE(records.contains(manage::kCardSceneRecord));
       const auto song = parse(records, "ui/song_select/gen/song_select.dtb");
@@ -1802,7 +1892,8 @@ int CheckInstalledHeaderRecords(const char* asset_root, const char* output_root,
               root.kids[1].text.find("<alt1>\xC2\x81</alt1>") != std::string::npos)
             loading_confirm = true;
           if (root.kids[0].text == "loading_tip_03" &&
-              root.kids[1].text.find("<alt1>\xC2\x86</alt1>") != std::string::npos)
+              root.kids[1].text == rb_blitz::localization::Text("eng",
+                  "recomp.loading.tip_03.default"))
             loading_powerup = true;
           if (root.kids[0].text == "splash_press_start" &&
               root.kids[1].text.find("<alt1>\xC2\x80</alt1>") != std::string::npos)
@@ -1813,10 +1904,11 @@ int CheckInstalledHeaderRecords(const char* asset_root, const char* output_root,
         }
       CHECK_TRUE(numbered_alt);
       CHECK_EQ(loading_confirm, single);
-      CHECK_EQ(loading_powerup, single);
+      CHECK_TRUE(loading_powerup);
       CHECK_EQ(splash_start, single);
       CHECK_EQ(song_sort, single);
       for (const auto& locale : locales) {
+        const auto locale_id = std::string_view(locale).substr(std::string_view("ui/locale/").size(), 3);
         std::vector<rb_blitz::ui::dtb::Node> localized;
         rb_blitz::ui::dtb::RootHeader localized_header;
         CHECK_TRUE(rb_blitz::ui::dtb::Parse(records.at(locale).data(),
@@ -1830,7 +1922,8 @@ int CheckInstalledHeaderRecords(const char* asset_root, const char* output_root,
         for (const auto& root : localized)
           if (root.tag == rb_blitz::ui::dtb::kArray && root.kids.size() >= 2 &&
               root.kids[0].text == "loading_tip_03" &&
-              root.kids[1].text.find("<alt1>\xC2\x86</alt1>") != std::string::npos)
+              root.kids[1].text == rb_blitz::localization::Text(locale_id,
+                  "recomp.loading.tip_03.default"))
             ++powerup_tips;
         for (const auto& root : localized)
           if (root.tag == rb_blitz::ui::dtb::kArray && root.kids.size() >= 2 &&
@@ -1843,7 +1936,7 @@ int CheckInstalledHeaderRecords(const char* asset_root, const char* output_root,
               root.kids[1].text.find("<alt1>\xC2\x85</alt1>") != std::string::npos)
             ++sort_labels;
         CHECK_EQ(prompts, single ? size_t{1} : size_t{0});
-        CHECK_EQ(powerup_tips, single ? size_t{1} : size_t{0});
+        CHECK_EQ(powerup_tips, size_t{1});
         CHECK_EQ(splash_starts, single ? size_t{1} : size_t{0});
         CHECK_EQ(sort_labels, single ? size_t{1} : size_t{0});
         if (single) {
@@ -3892,6 +3985,7 @@ int main(int argc, char** argv) {
           path != "ui/background/gen/background.dtb" &&
           path != "ui/gen/transition_screens.dtb" &&
           path != "ui/inbox/gen/inbox.dtb" &&
+          path != "ui/loading/gen/loading.dtb" &&
           path != "ui/recommendations/gen/recommendations.dtb" &&
           path != "ui/results_hub/gen/song_results.dtb" &&
           path != "ui/powerup_select/gen/powerup_select.dtb" &&

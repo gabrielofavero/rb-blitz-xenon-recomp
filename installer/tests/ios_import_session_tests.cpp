@@ -49,14 +49,14 @@ void MakeUltimate(const fs::path& source) {
   Write(source / "extra notes.txt", "optional data");
 }
 // A valid stored ZIP with no external compression library or real game content.
-std::string MakeZip() {
+std::string MakeZip(std::string_view mod_archive = "mod archive") {
   std::string zip, directory;
   const auto put = [](std::string& out, std::uint64_t value, unsigned bytes) {
     for (unsigned index = 0; index < bytes; ++index) out.push_back(static_cast<char>(value >> (8 * index)));
   };
   const std::vector<std::pair<std::string, std::string>> files{
       {"fixture/gen/patch_xbox.hdr", "mod header"},
-      {"fixture/gen/patch_xbox_0.ark", "mod archive"},
+      {"fixture/gen/patch_xbox_0.ark", std::string(mod_archive)},
       {"fixture/default.xex", "omitted executable"}};
   for (const auto& [name, bytes] : files) {
     const auto offset = zip.size();
@@ -77,6 +77,81 @@ std::string MakeZip() {
   put(zip, files.size(), 2); put(zip, files.size(), 2);
   put(zip, directory.size(), 4); put(zip, offset, 4); put(zip, 0, 2);
   return zip;
+}
+
+void CheckCachedXboxSetup(const fs::path& scratch, i::ImportSessionConfig config) {
+  config.marker_name = ".xbox-import-v1";
+  config.marker_magic = "rb-blitz-xbox-import";
+  config.ultimate.require_pinned_archives = true;
+  const auto source = scratch / "source";
+  const auto game = scratch / "game";
+  const auto marker = game / config.marker_name;
+  const auto mod = scratch / "mod";
+  const auto zip = scratch / "ultimate.zip";
+  const auto retail_archive = game / "gen/main_xbox_0.ark";
+  const auto ultimate_archive = game / "ultimate/gen/patch_xbox_0.ark";
+  MakeGame(source);
+  MakeUltimate(mod);
+
+  std::string error, warning;
+  i::ImportSession session(game, config);
+  Check(!session.OpenCached() && !session.Ready(), "empty Xbox install requires setup");
+  Check(session.ImportSource(source, {}, &error), "Xbox retail source imports");
+  Write(game / (config.marker_name + ".tmp"), "rb-blitz-xbox-import 1\nskip 0\n");
+  Check(!session.OpenCached() && !session.Ready(), "temporary Xbox record cannot complete setup");
+  Check(session.Finish(i::UltimateChoice::kSkip, {}, {}, &warning, &error), "Xbox retail setup commits");
+  i::ImportSession cached(game, config);
+  Check(cached.OpenCached() && cached.BaseReady() && cached.Ready() &&
+            cached.Choice() == i::UltimateChoice::kSkip,
+        "completed Xbox retail record opens through the cached path");
+  fs::remove(retail_archive);
+  Check(!cached.OpenCached() && !cached.BaseReady() && !cached.Ready(),
+        "missing required retail archive invalidates the cache");
+  Write(retail_archive, "retail archive resized");
+  Check(!cached.OpenCached() && !cached.Ready(), "resized required retail archive invalidates the cache");
+  Write(retail_archive, "badxxx archive");
+  Check(cached.OpenCached() && !cached.Open(&error),
+        "cached open checks retail size while full verification checks its digest");
+  Write(retail_archive, "retail archive");
+
+  Write(mod / "gen/patch_xbox_0.ark", "bad archive");
+  Check(!session.Finish(i::UltimateChoice::kLocal, mod, {}, &warning, &error) && warning.empty() &&
+            error.find("supported release fingerprints") != std::string::npos,
+        "Xbox rejects an extracted Ultimate archive with an unpinned digest");
+  Write(zip, MakeZip("bad archive"));
+  Check(!session.Finish(i::UltimateChoice::kLocal, zip, {}, &warning, &error) && warning.empty() &&
+            error.find("supported release fingerprints") != std::string::npos,
+        "Xbox rejects a ZIP containing an Ultimate archive with an unpinned digest");
+  Check(!cached.OpenCached() && !cached.Ready(), "failed Ultimate setup has no completed record");
+  Write(mod / "gen/patch_xbox_0.ark", "mod archive");
+  Check(session.Finish(i::UltimateChoice::kLocal, mod, {}, &warning, &error) && warning.empty(),
+        "Xbox accepts a folder with both pinned Ultimate archives");
+  Write(zip, MakeZip());
+  Check(session.Finish(i::UltimateChoice::kLocal, zip, {}, &warning, &error) && warning.empty(),
+        "Xbox accepts a ZIP with both pinned Ultimate archives");
+  Check(cached.OpenCached() && cached.BaseReady() && cached.Ready() &&
+            cached.Choice() == i::UltimateChoice::kLocal,
+        "completed Xbox Ultimate record opens through the cached path");
+
+  const std::string complete = Read(marker);
+  Write(marker, "rb-blitz-xbox-import 1\nlocal 2\n");
+  Check(!cached.OpenCached() && !cached.Ready(), "truncated Xbox Ultimate record requires setup");
+  Write(marker, complete);
+  fs::remove(ultimate_archive);
+  Check(!cached.OpenCached() && cached.BaseReady() && !cached.Ready(),
+        "missing required Ultimate archive invalidates the cache");
+  Write(ultimate_archive, "mod archive resized");
+  Check(!cached.OpenCached() && cached.BaseReady() && !cached.Ready(),
+        "resized required Ultimate archive invalidates the cache");
+  Write(ultimate_archive, "mod archive");
+
+  Write(game / "ultimate/screenshots/new.png", "runtime data");
+  fs::remove(source / "default.xex");
+  fs::remove(source / "gen/main_xbox.hdr");
+  fs::remove(source / "gen/main_xbox_0.ark");
+  fs::remove(zip);
+  Check(cached.OpenCached() && cached.Ready() && Read(marker) == complete,
+        "runtime files and deleted source inputs do not rerun or rewrite setup");
 }
 }  // namespace
 
@@ -198,6 +273,7 @@ int main() {
     Write(game / "default.xex", "badxx entry!");
     Check(!bad_transport.Open(&error) && !bad_transport.BaseReady(), "corrupt base requires retail repair");
     Check(Read(scratch / "saves/profile") == "persistent save", "setup never touches saves");
+    CheckCachedXboxSetup(scratch / "xbox", config);
     std::cout << checks << " iOS import session checks passed\n";
     return 0;
   } catch (const std::exception& error) {

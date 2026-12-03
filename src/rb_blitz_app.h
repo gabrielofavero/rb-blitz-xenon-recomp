@@ -67,6 +67,9 @@
 #include "settings/display_trial.h"
 #include "platform/game_restart.h"
 #include "platform/bootstrap_arguments.h"
+#if defined(RB_BLITZ_XBOX_UWP)
+#include "platform/xbox_importer.h"
+#endif
 #if defined(RB_BLITZ_IOS_IMPORTER)
 #include "platform/ios_importer.h"
 #endif
@@ -134,7 +137,12 @@
 
 class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventListener {
  public:
+#if defined(RB_BLITZ_XBOX_UWP)
+  explicit RbBlitzApp(rb_blitz::platform::xbox::GameStorage storage)
+      : TitleApp("rb_blitz", kPPCImageConfig), xbox_storage_(std::move(storage)) {}
+#else
   RbBlitzApp() : TitleApp("rb_blitz", kPPCImageConfig) {}
+#endif
 
   static void InitializeEarlyLocale() {
     const auto host_language = DetectEarlyLanguage();
@@ -219,18 +227,19 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     try {
       package_root = winrt::Windows::ApplicationModel::Package::Current()
                          .InstalledLocation().Path().c_str();
-      const auto app_data = winrt::Windows::Storage::ApplicationData::Current();
-      xbox_local_root_ = app_data.LocalFolder().Path().c_str();
-      xbox_cache_root_ = app_data.LocalCacheFolder().Path().c_str();
+      xbox_cache_root_ = winrt::Windows::Storage::ApplicationData::Current()
+                             .LocalCacheFolder().Path().c_str();
     } catch (const winrt::hresult_error& error) {
       return rex::Err(rex::ErrorCategory::kPlatform, winrt::to_string(error.message()), error.code());
     }
-    if (package_root.empty() || xbox_local_root_.empty() || xbox_cache_root_.empty())
+    const auto& local_root = xbox_storage_.local_state;
+    if (package_root.empty() || local_root.empty() || xbox_cache_root_.empty() ||
+        xbox_storage_.game_root.empty())
       return rex::Err(rex::ErrorCategory::kPlatform, "Xbox application storage paths are unavailable");
-    const auto config_root = xbox_local_root_ / "Config";
-    const auto saves_root = xbox_local_root_ / "Saves";
-    const auto dlc_root = xbox_local_root_ / "DLCs";
-    const auto updates_root = xbox_local_root_ / "Updates";
+    const auto config_root = local_root / "Config";
+    const auto saves_root = local_root / "Saves";
+    const auto dlc_root = local_root / "DLCs";
+    const auto updates_root = local_root / "Updates";
     const auto shaders_root = xbox_cache_root_ / "shaders";
     const auto logs_root = xbox_cache_root_ / "logs";
     for (const auto* directory : {&config_root, &saves_root, &dlc_root, &updates_root,
@@ -243,7 +252,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
                         error.value());
     }
     REX_TRY_VOID(SetTitleDefault(root, package_root.string()));
-    REX_TRY_VOID(SetTitleDefault(title_paths.game_root, (package_root / "Game").string()));
+    REX_TRY_VOID(SetTitleDefault(title_paths.game_root, xbox_storage_.game_root.string()));
     REX_TRY_VOID(SetTitleDefault(title_paths.update_root, updates_root.string()));
     REX_TRY_VOID(SetTitleDefault(title::dlc_root, dlc_root.string()));
     REX_TRY_VOID(SetTitleDefault(title::launcher_profile,
@@ -293,7 +302,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     settings_boot_ = std::make_unique<boot::SettingsBoot>();
     boot::SettingsBoot::SetCurrent(settings_boot_.get());
 #if defined(RB_BLITZ_XBOX_UWP)
-    settings_boot_->ConfigurePaths(config_root);
+    auto release = schema::CurrentReleaseSettings();
+    release.rules[SettingId::kTarget].default_value =
+        Value{.kind = ValueKind::kEnum, .text = xbox_storage_.uses_ultimate ? "ultimate" : "common"};
+    settings_boot_->ConfigurePaths(config_root, std::move(release));
 #elif defined(RB_BLITZ_ANDROID)
     settings_boot_->ConfigurePaths(rb_blitz::platform::AndroidAppPaths().user);
 #else
@@ -872,9 +884,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   rex::Result<void> EnforceWritablePaths() {
     const auto game = GameRoot();
 #if defined(RB_BLITZ_XBOX_UWP)
-    const auto safe_user = xbox_local_root_ / "Saves";
+    const auto safe_user = xbox_storage_.local_state / "Saves";
     const auto safe_cache = xbox_cache_root_ / "shaders";
-    const auto safe_updates = xbox_local_root_ / "Updates";
+    const auto safe_updates = xbox_storage_.local_state / "Updates";
 #else
     const auto native = rb_blitz::settings::NativeUserRootsFromEnvironment();
     const auto safe_user = native.data.empty()
@@ -1015,7 +1027,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #if defined(RB_BLITZ_IOS)
   std::filesystem::path ios_documents_root_;
 #elif defined(RB_BLITZ_XBOX_UWP)
-  std::filesystem::path xbox_local_root_;
+  rb_blitz::platform::xbox::GameStorage xbox_storage_;
   std::filesystem::path xbox_cache_root_;
 #endif
   rb_blitz::settings::DisplayHotkey display_hotkey_;

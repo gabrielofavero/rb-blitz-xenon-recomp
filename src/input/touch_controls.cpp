@@ -28,6 +28,7 @@ bool LanePowerupAvailable() { return false; }
 Layout CurrentLayout() { return {}; }
 bool ControlsVisible() { return false; }
 bool TouchInputActive() { return false; }
+bool MotionAvailable() { return false; }
 bool ButtonsEnabled() { return false; }
 void PublishPowerupReady(bool ready) { g_powerup_ready = ready; }
 void PublishLanePowerup(Rect) {}
@@ -45,6 +46,9 @@ std::unique_ptr<rex::ui::IDialog> CreateControls(rex::ui::IUISystem&) { return {
 
 
 namespace rb_blitz::input::touch {
+namespace {
+std::atomic<bool> g_motion_available{false};
+}
 bool PreviewEnabled() { return rb_blitz::settings::title::touch_preview.Get(); }
 }
 
@@ -145,11 +149,13 @@ class Controls final : public rex::ui::DialogBase {
       SDL_free(ids);
     }
     sensor_id_ = sensor_ ? SDL_GetSensorID(sensor_) : 0;
+    g_motion_available.store(sensor_id_ != 0);
     if (motion_enabled && !sensor_) REXLOG_WARN("touch_controls: motion deployment unavailable: {}", SDL_GetError());
     REXLOG_INFO("touch_controls: native lane power-up pointer enabled; mobile taps, swipes and pause use direct touch");
   }
   ~Controls() override {
     SDL_RemoveEventWatch(Watch, this);
+    g_motion_available.store(false);
     if (sensor_) SDL_CloseSensor(sensor_);
     if (sensor_initialized_) SDL_QuitSubSystem(SDL_INIT_SENSOR);
     CancelGameplay();
@@ -327,6 +333,7 @@ bool TouchInputActive() {
 #endif
 }
 bool ButtonsEnabled() { return rb_blitz::settings::title::touch_buttons.Get(); }
+bool MotionAvailable() { return g_motion_available.load(); }
 void PublishPowerupReady(bool ready) {
   static std::atomic<bool> observed{false};
   const bool changed = g_powerup_ready.exchange(ready) != ready;

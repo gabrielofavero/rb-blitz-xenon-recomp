@@ -6,7 +6,7 @@ param(
     [string]$VCLibs,
     [ValidatePattern('^[0-9A-Fa-f]{40}$')]
     [string]$SigningThumbprint,
-    [ValidateSet('Probe', 'Bundled')]
+    [ValidateSet('Probe', 'Bundled', 'Importer')]
     [string]$Mode = 'Probe',
     [string]$GameDir
 )
@@ -36,7 +36,24 @@ function Copy-PackageSource([string]$Root, [string]$RelativePath, [string]$Desti
     Copy-Item -LiteralPath $source -Destination $Destination
 }
 
-if ($Mode -eq 'Bundled') {
+function Assert-ImporterPackage([string]$Path) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName.Replace('\', '/')
+            if ($name -match '^(Game|Import)/' -or
+                $name -match '\.(xex|hdr|ark|stfs|con|live|pirs|zip)$') {
+                throw "Importer package contains game input '$name'."
+            }
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
+
+if ($GameDir -and $Mode -ne 'Bundled') { throw 'Specify -Mode Bundled to supply -GameDir.' }
+$isGame = $Mode -ne 'Probe'
+if ($isGame) {
     $runtime = Join-Path $checkout 'out/build/xbox-uwp-amd64-release'
     $hostBuild = Join-Path $checkout 'out/build/win-amd64-release'
     $runtimeFiles = @(
@@ -47,22 +64,19 @@ if ($Mode -eq 'Bundled') {
         'rexui.dll', 'rexui-uwp.dll', 'rexxam.dll', 'rexxbdm.dll'
     )
     $binaries = foreach ($name in $runtimeFiles) { Get-PackageSource $runtime $name }
-    $fingerprint = Get-PackageSource $hostBuild 'rb_blitz_fingerprint.exe'
     $controllerValidator = Get-PackageSource $hostBuild 'rb_blitz_controller_schemes.exe'
     $readobj = (Get-Command llvm-readobj.exe -CommandType Application).Source
-    $manifest = Join-Path $PSScriptRoot 'AppxManifest.Bundled.xml'
-    $packageIdentity = 'RBBlitz.DevModeBundled'
-    $gameRoot = if ($GameDir) { $GameDir } else { Join-Path $checkout 'game' }
+    $manifest = Join-Path $PSScriptRoot "AppxManifest.$Mode.xml"
 } else {
-    if ($GameDir) { throw 'Specify -Mode Bundled to supply -GameDir.' }
     $probeBuild = Join-Path $output 'build'
     $binaries = @(
         (Get-PackageSource $probeBuild 'rb_blitz_xbox_probe.exe'),
         (Get-PackageSource $probeBuild 'rb_blitz_xbox_probe_module.dll')
     )
     $manifest = Join-Path $PSScriptRoot 'AppxManifest.xml'
-    $packageIdentity = 'RBBlitz.DevModeProbe'
 }
+[xml]$appx = Get-Content -LiteralPath $manifest -Raw
+$packageIdentity = $appx.Package.Identity.Name
 $packageName = "$packageIdentity.x64.appx"
 $certificateName = "$packageIdentity.cer"
 $dependenciesPath = Join-Path $output 'dependencies'
@@ -83,7 +97,7 @@ try {
     Copy-Item -LiteralPath $manifest -Destination (Join-Path $layout 'AppxManifest.xml')
     Copy-Item -LiteralPath $binaries -Destination $layout
 
-    if ($Mode -eq 'Bundled') {
+    if ($isGame) {
         # Audit the staged images so the package contains the exact files checked here.
         foreach ($name in $runtimeFiles) {
             $image = Join-Path $layout $name
@@ -100,23 +114,27 @@ try {
             }
         }
 
-        $stagedGame = Join-Path $layout 'Game'
-        $gameFiles = @('default.xex', 'gen/main_xbox.hdr', 'gen/main_xbox_0.ark')
-        foreach ($name in $gameFiles) {
-            Copy-PackageSource $gameRoot $name (Join-Path $stagedGame $name)
-        }
-        & $fingerprint --project-dir $checkout --root $stagedGame --all
+        if ($Mode -eq 'Bundled') {
+            $fingerprint = Get-PackageSource $hostBuild 'rb_blitz_fingerprint.exe'
+            $gameRoot = if ($GameDir) { $GameDir } else { Join-Path $checkout 'game' }
+            $stagedGame = Join-Path $layout 'Game'
+            $gameFiles = @('default.xex', 'gen/main_xbox.hdr', 'gen/main_xbox_0.ark')
+            foreach ($name in $gameFiles) {
+                Copy-PackageSource $gameRoot $name (Join-Path $stagedGame $name)
+            }
+            & $fingerprint --project-dir $checkout --root $stagedGame --all
 
-        $ultimateRoot = Join-Path $gameRoot 'ultimate'
-        $stagedUltimate = Join-Path $stagedGame 'ultimate'
-        $ultimateFingerprints = Join-Path $checkout 'installer/config/ultimate_fingerprints.toml'
-        foreach ($entry in @(
-            @{ Path = 'gen/patch_xbox.hdr'; Role = 'ultimate-archive-header' },
-            @{ Path = 'gen/patch_xbox_0.ark'; Role = 'ultimate-archive-data' }
-        )) {
-            Copy-PackageSource $ultimateRoot $entry.Path (Join-Path $stagedUltimate $entry.Path)
-            & $fingerprint --project-dir $checkout --fingerprints $ultimateFingerprints `
-                --root $stagedUltimate --role $entry.Role
+            $ultimateRoot = Join-Path $gameRoot 'ultimate'
+            $stagedUltimate = Join-Path $stagedGame 'ultimate'
+            $ultimateFingerprints = Join-Path $checkout 'installer/config/ultimate_fingerprints.toml'
+            foreach ($entry in @(
+                @{ Path = 'gen/patch_xbox.hdr'; Role = 'ultimate-archive-header' },
+                @{ Path = 'gen/patch_xbox_0.ark'; Role = 'ultimate-archive-data' }
+            )) {
+                Copy-PackageSource $ultimateRoot $entry.Path (Join-Path $stagedUltimate $entry.Path)
+                & $fingerprint --project-dir $checkout --fingerprints $ultimateFingerprints `
+                    --root $stagedUltimate --role $entry.Role
+            }
         }
 
         Copy-PackageSource $checkout 'assets/messages/feed.json' (Join-Path $assetDirectory 'messages/feed.json')
@@ -179,8 +197,8 @@ try {
 
     $package = Join-Path $work $packageName
     & $makeappx pack /d $layout /p $package /h SHA256
+    if ($Mode -eq 'Importer') { Assert-ImporterPackage $package }
 
-    [xml]$appx = Get-Content -LiteralPath $manifest -Raw
     $publisher = $appx.Package.Identity.Publisher
     if ($SigningThumbprint) {
         $certificate = Get-Item -LiteralPath "Cert:/CurrentUser/My/$SigningThumbprint"
@@ -242,6 +260,8 @@ try {
     Get-FileHash -LiteralPath (Join-Path $output $packageName)
     if ($Mode -eq 'Bundled') {
         Write-Host 'Private Xbox Dev Mode package contains the verified retail game and Ultimate archives.'
+    } elseif ($Mode -eq 'Importer') {
+        Write-Host 'Xbox Dev Mode importer package is ready for user-supplied game files.'
     }
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

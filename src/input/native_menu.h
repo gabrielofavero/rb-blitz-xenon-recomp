@@ -31,6 +31,16 @@ std::optional<ui::PortraitFit> PortraitPanelDrawFit(PPCContext& ctx, uint8_t* ba
 // Transition screens draw both library panels; each retains its own layout identity.
 void DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t drawable,
                        void (*draw)(PPCContext&, uint8_t*));
+class LoadingPanelDrawScope {
+ public:
+  LoadingPanelDrawScope(uint8_t* base, uint32_t directory);
+  ~LoadingPanelDrawScope();
+  LoadingPanelDrawScope(const LoadingPanelDrawScope&) = delete;
+  LoadingPanelDrawScope& operator=(const LoadingPanelDrawScope&) = delete;
+
+ private:
+  uint32_t previous_;
+};
 // UIPanel owns its loaded PanelDir at +8. This is the UIPanel view returned
 // by UIScreen's focus-panel field, rather than the shared Hmx::Object base.
 template <class ReadWord>

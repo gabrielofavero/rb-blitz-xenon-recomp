@@ -246,6 +246,35 @@ void TestSaveMergeAndConflict() {
   CHECK_TRUE(fs::last_write_time(file) == mtime);
 }
 
+void TestRecoveryReplacesSettings() {
+  BeginCase("explicit recovery replaces malformed settings and pins both 720p scales");
+  Scratch scratch;
+  const auto file = scratch.base / "settings.toml";
+  WriteFile(file, "[broken\n");
+  CHECK_TRUE(LoadSettingsDocument(file).status == DocumentStatus::kMalformed);
+
+  const auto interface_scale = SettingId::kInterfaceRenderScale;
+  const auto gameplay_scale = SettingId::kGameplayRenderScale;
+  const auto performance = RestoreSettingsDocument(file,
+      {{interface_scale, IntV(720)}, {gameplay_scale, IntV(720)}});
+  CHECK_TRUE(performance.wrote);
+  const auto restored = LoadSettingsDocument(file);
+  CHECK_TRUE(restored.status == DocumentStatus::kOk);
+  CHECK_TRUE(restored.document.migration_imported);
+  CHECK_EQ(restored.document.values.size(), size_t(2));
+  for (const auto id : {interface_scale, gameplay_scale}) {
+    CHECK_EQ(restored.document.values.at(id).integer, 720);
+    CHECK_TRUE(restored.document.origins.at(id) == Origin::kManual);
+  }
+
+  CHECK_TRUE(RestoreSettingsDocument(file, {}).wrote);
+  const auto defaults = LoadSettingsDocument(file);
+  CHECK_TRUE(defaults.status == DocumentStatus::kOk);
+  CHECK_TRUE(defaults.document.migration_imported);
+  CHECK_TRUE(defaults.document.values.empty());
+  CHECK_TRUE(defaults.document.origins.empty());
+}
+
 void TestFailedWritePreservesBytes() {
   Scratch scratch;
   const fs::path file = scratch.base / "settings.toml";
@@ -572,6 +601,7 @@ int main() {
   TestDocumentReadsArrays();
   TestLoadDocument();
   TestSaveMergeAndConflict();
+  TestRecoveryReplacesSettings();
   TestFailedWritePreservesBytes();
   TestLockErrorsSayWhichFailure();
   TestStoreFacade();

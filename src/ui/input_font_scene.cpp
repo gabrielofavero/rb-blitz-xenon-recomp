@@ -458,6 +458,25 @@ bool PrepareLoading(const std::vector<uint8_t>& source, std::vector<uint8_t>* sc
     return false;
   return PackStored(bytes, scene, error);
 }
+bool RetargetLoadingInitialTip(const std::vector<uint8_t>& source, std::string_view from,
+                               std::string_view to, std::vector<uint8_t>* scene,
+                               std::string* error) {
+  if (from.size() != to.size() || from.empty())
+    return Fail(error, "loading tip tokens must have the same size");
+  std::vector<uint8_t> bytes;
+  if (!DecodeStream(source, &bytes, error)) return false;
+  auto match = bytes.end();
+  for (auto at = std::search(bytes.begin(), bytes.end(), from.begin(), from.end());
+       at != bytes.end(); at = std::search(at + from.size(), bytes.end(), from.begin(), from.end())) {
+    if (at - bytes.begin() < 4 || Be32(&*(at - 4)) != from.size()) continue;
+    if (match != bytes.end()) return Fail(error, "loading scene has multiple initial tip tokens");
+    match = at;
+  }
+  if (match == bytes.end()) return Fail(error, "loading scene initial tip token is missing");
+  std::copy(to.begin(), to.end(), match);
+  return PackStored(bytes, scene, error);
+}
+
 bool PrepareSplash(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                    std::string* error) {
   std::vector<uint8_t> bytes;

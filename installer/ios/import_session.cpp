@@ -186,6 +186,25 @@ bool VerifySnapshot(const fs::path& root, const std::vector<Snapshot>& files,
   // VerifyTree checks every recorded role when supplied an empty role list.
   return VerifyTree(root, snapshot, {}, nullptr, error);
 }
+
+bool CheckCachedSizes(const fs::path& root, const fingerprint::GameFingerprint& print,
+                      const std::vector<std::string>& roles) {
+  std::error_code code;
+  if (!fs::is_directory(fs::symlink_status(root, code)) || code) return false;
+  for (const auto& role : roles) {
+    const auto* file = fingerprint::FindByRole(print, role);
+    if (!file || file->size == 0) return false;
+    const auto relative = SafeRelativePath(file->path, nullptr);
+    if (relative.empty()) return false;
+    for (auto parent = relative.parent_path(); !parent.empty(); parent = parent.parent_path()) {
+      if (!fs::is_directory(fs::symlink_status(root / parent, code)) || code) return false;
+    }
+    const auto path = root / relative;
+    if (!fs::is_regular_file(fs::symlink_status(path, code)) || code ||
+        fs::file_size(path, code) != file->size || code) return false;
+  }
+  return true;
+}
 }  // namespace
 
 ImportSessionConfig EmbeddedImportSessionConfig() {
@@ -199,6 +218,20 @@ ImportSessionConfig EmbeddedImportSessionConfig() {
 
 ImportSession::ImportSession(fs::path game_root, ImportSessionConfig config)
     : game_root_(std::move(game_root)), config_(std::move(config)) {}
+
+bool ImportSession::OpenCached() {
+  ready_ = base_ready_ = false;
+  choice_ = UltimateChoice::kSkip;
+  std::vector<Snapshot> files;
+  if (!ReadMarker(game_root_ / config_.marker_name, config_.marker_magic, &choice_, &files, nullptr) ||
+      !CheckCachedSizes(game_root_, config_.game, kGameRoles)) return false;
+  base_ready_ = true;
+  if (choice_ != UltimateChoice::kSkip &&
+      !CheckCachedSizes(game_root_ / "ultimate", SnapshotFingerprint(files, config_.ultimate.fingerprint),
+                        kUltimateRoles)) return false;
+  ready_ = true;
+  return true;
+}
 
 bool ImportSession::Open(std::string* error) {
   ready_ = base_ready_ = false;

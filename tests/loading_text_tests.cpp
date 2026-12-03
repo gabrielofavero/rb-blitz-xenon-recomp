@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <array>
+#include <cstdlib>
+#include <iostream>
+
+#include "loading/loading_text.h"
+#include "localization/catalog.h"
+
+namespace {
+
+using namespace rb_blitz::loading::text;
+
+void Check(bool passed, std::string_view description) {
+  if (passed) return;
+  std::cerr << description << '\n';
+  std::exit(1);
+}
+
+std::string FieldValue(Field field) {
+  switch (field) {
+    case Field::kGameplayPowerup:
+      return "<alt1>X</alt1>";
+    case Field::kTouchOverdrive:
+      return "<alt1>Overdrive</alt1>";
+    case Field::kInterfaceConfirm:
+      return "<alt1>A</alt1>";
+    case Field::kCurrent:
+      return "3";
+    case Field::kTotal:
+      return "10";
+    default:
+      return {};
+  }
+}
+
+}  // namespace
+
+int main() {
+  constexpr std::string_view original = "Native message";
+  constexpr std::string_view catalog = "recomp.loading.tip_03";
+  for (const auto& entry : kTokenOverrides) {
+    Check(CatalogForToken(entry.token) == entry.catalog,
+          "A selected token resolves its catalog mapping");
+  }
+  Check(CatalogForToken("unknown_token").empty(), "Unselected token has no catalog mapping");
+  constexpr std::array modes{Mode::kDefault, Mode::kController, Mode::kKeyboard,
+                             Mode::kMouse, Mode::kTouch};
+  for (const auto locale : rb_blitz::localization::kLocales) {
+    for (const auto mode : modes) {
+      const auto resolved = Resolve(locale, catalog, mode, original, FieldValue);
+      const bool has_icon = mode != Mode::kDefault && mode != Mode::kTouch;
+      Check(resolved != original && resolved.contains("<alt1>X</alt1>") == has_icon,
+            "Each locale resolves default and four device variants");
+      if (mode != Mode::kDefault) {
+        Check(resolved != Resolve(locale, catalog, Mode::kDefault, original, FieldValue),
+              "Device copy differs from its localized default");
+      }
+    }
+    const auto tutorial = CatalogForToken(kTutorialTipToken);
+    Check(Resolve(locale, tutorial, Mode::kController, original, FieldValue) == original,
+          "The tutorial keeps its native text on physical input");
+    const auto normal = Resolve(locale, tutorial, TouchMode(kTutorialTipToken, false, "none"),
+                                original, FieldValue);
+    const auto inverted = Resolve(locale, tutorial, TouchMode(kTutorialTipToken, true, "none"),
+                                  original, FieldValue);
+    Check(normal != original && inverted != original && normal != inverted,
+          "Both swipe directions have separate localized instructions");
+    const auto tap = Resolve(locale, catalog, TouchMode(kPowerupTipToken, false, "none"),
+                             original, FieldValue);
+    const auto tilt = Resolve(locale, catalog, TouchMode(kPowerupTipToken, false, "tilt"),
+                              original, FieldValue);
+    const auto shake = Resolve(locale, catalog, TouchMode(kPowerupTipToken, false, "shake"),
+                               original, FieldValue);
+    Check(tap.contains("<alt1>Overdrive</alt1>") && tilt.contains("<alt1>Overdrive</alt1>") &&
+              shake.contains("<alt1>Overdrive</alt1>") && tap != tilt && tap != shake && tilt != shake,
+          "Tap, tilt and shake instructions use the same inline Overdrive art");
+  }
+
+  Check(Resolve("deu", catalog, Mode::kMouse, original, {}) ==
+            Template("deu", catalog, Mode::kDefault),
+        "An unavailable glyph falls back to the same language's default");
+  Check(Resolve("zzz", catalog, Mode::kController, original, FieldValue) == original,
+        "An unsupported locale falls back to native text");
+  Check(Resolve("eng", CatalogForToken("unknown_token"), Mode::kController, original, FieldValue) ==
+            original,
+        "A token outside the mapping falls back to native text");
+  Check(Template("mex", catalog, Mode::kKeyboard) == Template("esl", catalog, Mode::kKeyboard),
+        "Title locale alias uses the matching Spanish catalog");
+  Check(Render("{current}/{total}  {input_interface_confirm}  {input_gameplay_powerup}",
+               FieldValue) == "3/10  <alt1>A</alt1>  <alt1>X</alt1>",
+        "Several action images and progress values render in one sentence");
+  Check(!Render("{input_invalid}", FieldValue), "Unknown fields are rejected");
+  Check(!Render("{current:03}", FieldValue), "Guest templates use typed fields");
+  Check(!Render("<alt1>A</alt1>", FieldValue), "Catalog templates cannot inject guest markup");
+  return 0;
+}

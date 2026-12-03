@@ -546,7 +546,8 @@ bool SettingsBoot::MobileRenderScaleHighRisk(SettingId id, const Value& candidat
 // 1. OnConfigurePaths
 // ------------------------------------------------------------------------------------------------
 
-PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_dir) {
+PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_dir,
+                                       schema::ReleaseSettings release) {
   // --- identity, the path file and the legacy profile ---------------------------------------
   profile::ProfilePathInputs inputs = profile::ProfilePathInputsFromEnvironment(executable_dir);
   // The cvar is `launcher_profile` because the flag is `--launcher_profile` (src/profile/profile_apply.cpp).
@@ -578,7 +579,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   } else {
     // The service is created *here*, once the paths are known: it holds a copy of them, so building
     // it before the identity was resolved would have it write to the wrong file.
-    service_ = std::make_unique<Service>(paths_);
+    service_ = std::make_unique<Service>(paths_, std::move(release));
     sink_ = std::make_unique<ServiceSink>(service_.get());
     service_->SetSongVisibilityActions(library::HiddenCount, [] {
       std::string error;

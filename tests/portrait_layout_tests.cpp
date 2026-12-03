@@ -41,6 +41,9 @@ void rb_blitz::input::DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t
   draw(ctx, base);
 }
 rb_blitz::input::MenuPoint rb_blitz::input::PortraitPanelTranslation() { return {}; }
+rb_blitz::input::LoadingPanelDrawScope::LoadingPanelDrawScope(uint8_t*, uint32_t)
+    : previous_(0) {}
+rb_blitz::input::LoadingPanelDrawScope::~LoadingPanelDrawScope() = default;
 extern "C" REX_FUNC(sub_821F0300) {
   CHECK_EQ(ctx.r3.u32, kPanel + 80);
   ++dirty_calls;

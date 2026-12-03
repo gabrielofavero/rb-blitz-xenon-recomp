@@ -3,21 +3,27 @@
 The x64 UWP probe reports process memory, sparse guest mappings, D3D12
 capability, presentation, controller input and audio on a retail Xbox in
 Developer Mode. It builds independently of ReXGlue and needs no game files.
-The [release plan](../../docs/plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md)
-tracks the game port and hardware acceptance.
+The [Xbox port record](../../docs/plans/finished/2026-11-25-xbox-dev-mode-release-plan.md)
+covers the probe and bundled build. The [first-launch importer plan](../../docs/plans/in-progress/2026-12-03-xbox-first-launch-importer-plan.md)
+tracks the importer and its console acceptance.
 
-## Private bundled build
+## Build the game
 
 Use the tools listed below and the LLVM `clang` and `clang++` drivers. Prepare
 the SDK patch stack and the verified local base game using the Windows
 [build guide](../../docs/tech-guides/build-and-run.md). Build the native desktop
 tools before opening the Store environment. The Xbox build runs the desktop
-ReXGlue generator, fingerprint, toolchain and controller artwork tools.
+ReXGlue generator, fingerprint, toolchain, controller artwork and importer
+configuration tools. ReXGlue reads the verified Xbox 360 `game/default.xex`
+on the PC and generates source from its PowerPC code. The Store toolchain
+compiles that source and the runtime into native x64 binaries shared by both
+game package modes.
 
 From a native x64 developer command prompt at the checkout root:
 
 ```bat
 cmake --build --preset win-amd64-release
+cmake --build --preset win-amd64-release --target rb_blitz_native_embed_config
 ```
 
 From a fresh command prompt at the checkout root, initialize the Store target:
@@ -26,6 +32,59 @@ From a fresh command prompt at the checkout root, initialize the Store target:
 call "<Visual Studio>\VC\Auxiliary\Build\vcvarsall.bat" x64 store 10.0.26100.0
 cmake --preset xbox-uwp-amd64-release
 cmake --build --preset xbox-uwp-amd64-release --target rb_blitz
+```
+
+## First-launch importer
+
+Build the AppX with the Xbox binaries and project resources from a prepared
+checkout. The package audit checks the AppX inventory for game input before
+signing.
+
+```powershell
+pwsh -NoProfile -File installer/xbox/package.ps1 -Mode Importer -SdkVersion 10.0.26100.0
+```
+
+The output is `out/xbox-dev-mode/RBBlitz.DevModeImporter.x64.appx` with a
+matching public `.cer`. Install the AppX in Xbox Device Portal with the x64
+UWP VCLibs framework if requested. The command-line alternative is
+`installer/xbox/deploy.ps1 -Mode Importer -Address <Xbox IP>` with `-Pin` if
+the console requests pairing. For repeat deployments, use a development
+signing certificate with subject `CN=RB Blitz Dev Mode Importer` and supply
+its `-SigningThumbprint` when packaging.
+
+1. In Dev Home, highlight Rock Band Blitz, press **Menu**, and open **View
+   details**. Set **App type** to **Game**. The first-launch screen in App mode
+   gives these instructions. If it is open, quit from the Xbox guide before
+   setting the app type. Check it again after updating the package.
+2. Launch the importer in Game mode to create `LocalState/Import`. If input
+   is missing, the setup screen displays the upload folder and asks you to
+   restart after copying the files.
+3. Quit Rock Band Blitz. In Device Portal's file explorer, open the importer
+   package's `LocalState/Import`. Copy one full retail Xbox 360 STFS package,
+   with or without a filename extension. You can also use an extracted retail
+   folder containing `default.xex`, `gen/main_xbox.hdr`, and
+   `gen/main_xbox_0.ark`. Keep that folder structure. To install Ultimate from
+   a local archive, upload the pinned Ultimate 2.11 Xbox ZIP alongside the
+   retail source.
+4. Wait for the uploads to finish and relaunch in Game mode. When setup finds
+   the retail source and a ZIP, it shows both inputs and offers to install
+   them. With only retail present, choose retail or download the pinned
+   Ultimate release from GitHub before installing. Setup shows progress while
+   it verifies and imports the selected data. If you quit or cancel, relaunch
+   to retry setup. Keep the input files available until setup reports success.
+5. Continue into the game after setup succeeds. The game reads the verified
+   copies from `LocalState/Game` and opens directly on subsequent Game-mode
+   launches while that installation is valid. To reclaim space, remove the
+   original STFS package or extracted folder and optional ZIP you uploaded to
+   `LocalState/Import`. Keep `LocalState/Game` and your configuration, saves,
+   DLC, and updates.
+
+## Private bundled build
+
+Use the same Xbox game binaries and package the verified base game and
+Ultimate files from your local checkout.
+
+```powershell
 pwsh -NoProfile -File installer/xbox/package.ps1 -Mode Bundled -SdkVersion 10.0.26100.0
 ```
 
@@ -44,12 +103,14 @@ with `-Address` and, when requested by the console, `-Pin`. In Dev Home set
 **App type** to **Game** before starting the package. An in-place update
 can reset the classification to App. When the Xbox reports an App-sized memory
 budget, startup stops at a warning on Series X|S. Close the game through Xbox,
-change **App type** to **Game**, and relaunch.
-The game uses packaged `Game/` and stores configuration, saves,
-DLC and optional update content in LocalState. Logs and shader data use
-LocalCache. Download the current session log from `LocalCache/Diagnostics/game.log`
-in Device Portal. See the [release plan](../../docs/plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md)
-for the console acceptance status and test cases.
+change **App type** to **Game**, and relaunch. The private bundle reads
+`Game/` in the AppX.
+
+## Data, rendering, and diagnostics
+
+Both game packages store configuration, saves, DLC and optional update content
+in LocalState. Logs and shader data use LocalCache. Download the current
+session log from `LocalCache/Diagnostics/game.log` in Device Portal.
 
 **Video → Display** offers 720p, 1080p, 2K (1440p) and 4K presets directly on
 the Interface Scale and Gameplay Scale rows. Series X defaults to 2K with the
@@ -62,8 +123,9 @@ uses a 1440p or 4K back buffer. Otherwise it uses the CoreWindow size. The
 session log records the HDMI mode and render profiles.
 
 Rock Band Blitz reports game version **0.1.0** from the shared release pin.
-The AppX identity revision is 1.0.2.1 so Device Portal can update an existing
-install in place.
+The importer and private bundle have independent AppX identities and versions
+listed in their respective manifests. Keep the same identity and signing
+publisher for in-place updates.
 
 The Xbox build uses a committed D3D12 shared buffer and prepares shaders from
 portable recipes. It disables driver-native pipeline cache blobs. A 32 MiB
@@ -88,9 +150,10 @@ both overrides to try scaled rendering with the committed-buffer build.
 
 Before replacing an installation, quit the game and use Device Portal's file
 explorer to copy the package's `LocalState/Config` and `LocalState/Saves` files
-to the PC. Keep a local copy of any DLC and Updates you want to restore. On a
-fresh installation, launch once to create the directories, quit, then restore
-the files to their original subdirectories. LocalCache is regenerated.
+to the PC. Keep a local copy of any DLC, Updates, and importer source files you
+want to restore. For a fresh importer installation, complete setup again with
+your source files. Restore the saved files to their original subdirectories
+while the game is closed. LocalCache is regenerated.
 
 For the first internal DLC check, quit the game after its initial launch and
 upload a known-good STFS file to `LocalState/DLCs` through Device Portal. Wait

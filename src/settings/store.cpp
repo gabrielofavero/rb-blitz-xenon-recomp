@@ -1015,6 +1015,9 @@ DocumentLoad LoadSettingsDocument(const fs::path& file) {
   return load;
 }
 
+static SaveOutcome WriteSettingsDocument(const fs::path& file, toml::Document& doc,
+                                         const SaveRequest& request);
+
 SaveOutcome SaveSettingsDocument(const fs::path& file, const SaveRequest& request) {
   SaveOutcome outcome;
   rb_blitz::fs::FileLock lock;
@@ -1115,6 +1118,27 @@ SaveOutcome SaveSettingsDocument(const fs::path& file, const SaveRequest& reques
     return outcome;
   }
 
+  return WriteSettingsDocument(file, doc, request);
+}
+
+SaveOutcome RestoreSettingsDocument(const fs::path& file,
+                                    const std::map<SettingId, Value>& overrides) {
+  rb_blitz::fs::FileLock lock;
+  std::string error;
+  if (!lock.Acquire(file, &error))
+    return {.status = CommitStatus::kIoError, .errors = {std::move(error)}};
+
+  SaveRequest request;
+  request.changed = overrides;
+  request.set_migration_imported = true;
+  for (const auto& [id, value] : overrides) request.origins[id] = Origin::kManual;
+  toml::Document doc;
+  return WriteSettingsDocument(file, doc, request);
+}
+
+static SaveOutcome WriteSettingsDocument(const fs::path& file, toml::Document& doc,
+                                         const SaveRequest& request) {
+  SaveOutcome outcome;
   doc.SetIfAbsent("", "schema_version", "1");
 
   for (const auto& [id, value] : request.changed) {
@@ -1193,6 +1217,7 @@ SaveOutcome SaveSettingsDocument(const fs::path& file, const SaveRequest& reques
     return outcome;
   }
 
+  std::string error;
   if (!WriteFileAtomic(file, doc.Render(), &error)) {
     outcome.status = CommitStatus::kIoError;
     outcome.errors.push_back(error);

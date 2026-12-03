@@ -12,6 +12,18 @@ import tomllib
 
 LOCALES = ("eng", "fre", "deu", "ita", "esl", "ptb")
 KEY = re.compile(r"(?:ultimate|recomp)(?:\.[a-z0-9_]+)+\Z")
+LOADING_OVERRIDES = (pathlib.Path(__file__).resolve().parents[2]
+                     / "src/loading/loading_text_overrides.inc")
+LOADING_OVERRIDE_ROW = re.compile(
+    r'TokenOverride\{"([a-z][a-z0-9_]*)",\s*"(recomp\.loading\.[a-z0-9_]+)"(, true)?\},'
+)
+LOADING_VARIANT = re.compile(r"(recomp\.loading\.[a-z0-9_]+)\.([a-z0-9_]+)\Z")
+LOADING_MODES = {"default", "controller", "keyboard", "mouse", "touch",
+                 "touch_inverted", "touch_tilt", "touch_shake"}
+LOADING_FIELD = re.compile(
+    r"\{(?:input_interface_(?:confirm|cancel|start)|"
+    r"input_gameplay_(?:powerup|left|right|note_first|note_second)|touch_overdrive)\}"
+)
 PRINTF = re.compile(r"%%|%(?:\d+\$)?[-+ #0']*(?:\*|\d+)?(?:\.(?:\*|\d+))?"
                     r"(?:hh|ll|[hljztLI])?[diuoxXfFeEgGaAcspn]")
 MARKUP = re.compile(r"</?[A-Za-z][^<>]*>|\[(?:[A-Z][A-Z0-9_]*|/?font[^\]]*)\]")
@@ -50,7 +62,44 @@ def catalog(path):
             len(value.encode("utf-8")) > 28 or "\n" in value or "\r" in value
         ):
             raise ValueError(f"{path}: settings label exceeds its text budget: {key}")
+        if variant := LOADING_VARIANT.fullmatch(key):
+            base, mode = variant.groups()
+            if mode not in LOADING_MODES or (
+                f"{base}.default" not in entries and not mode.startswith("touch")
+            ):
+                raise ValueError(f"{path}: invalid loading variant: {key}")
+            if mode.startswith("touch_") and f"{base}.touch" not in entries:
+                raise ValueError(f"{path}: missing base touch variant for {key}")
+            if len(value.encode("utf-8")) > 384 or "\n" in value or "\r" in value:
+                raise ValueError(f"{path}: loading template exceeds its text budget: {key}")
+            literal = LOADING_FIELD.sub("", value)
+            if any(char in literal for char in "{}<>") or PRINTF.search(literal):
+                raise ValueError(f"{path}: invalid field or markup in loading template: {key}")
     return entries
+
+
+def validate_loading_overrides(path, catalogs):
+    tokens = set()
+    bases = set()
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("//"):
+            continue
+        row = LOADING_OVERRIDE_ROW.fullmatch(line)
+        if not row:
+            raise ValueError(f"{path}:{line_number}: invalid loading text override")
+        token, base, touch_only = row.groups()
+        if token in tokens or base in bases:
+            raise ValueError(f"{path}:{line_number}: duplicate loading override for {token}/{base}")
+        tokens.add(token)
+        bases.add(base)
+        key = f"{base}.touch" if touch_only else f"{base}.default"
+        for locale, entries in zip(LOCALES, catalogs):
+            if key not in entries or (not touch_only and LOADING_FIELD.search(entries[key])):
+                raise ValueError(f"{path}:{line_number}: {token} has an invalid or missing {locale}/{key}")
+            if touch_only and any(f"{base}.{mode}" in entries
+                                  for mode in ("default", "controller", "keyboard", "mouse")):
+                raise ValueError(f"{path}:{line_number}: {token} accepts only touch variants")
 
 
 def validate(directory):
@@ -66,6 +115,7 @@ def validate(directory):
         for key, value in entries.items():
             if format_signature(value) != format_signature(english[key]):
                 raise ValueError(f"{locale}: format or guest markup mismatch for {key}")
+    validate_loading_overrides(LOADING_OVERRIDES, catalogs)
     return catalogs
 
 

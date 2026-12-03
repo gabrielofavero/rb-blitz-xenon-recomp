@@ -55,6 +55,9 @@ void Tracker::SetMouseAsTouch(bool enabled) {
   if (enabled) {
     TouchSource(true);
     pending_family_.reset();
+    pending_loading_family_.reset();
+    state_.loading_family = Family::kController;
+    last_loading_switch_ms_.reset();
     if (state_.family != Family::kController) {
       state_.family = Family::kController;
       ++state_.revision;
@@ -65,12 +68,14 @@ void Tracker::SetMouseAsTouch(bool enabled) {
 void Tracker::Focus(bool focused) {
   focused_ = focused;
   have_pointer_ = false;
+  have_loading_pointer_ = false;
   motion_ = 0;
   // A background release may never arrive. The next focused pad observation can
   // establish a fresh edge, but focus loss itself never changes the family.
   if (!focused) {
     pad_active_ = false;
     pending_family_.reset();
+    pending_loading_family_.reset();
   }
 }
 
@@ -95,32 +100,54 @@ bool Tracker::Switch(Family family, uint64_t now_ms) {
 }
 
 bool Tracker::Tick(uint64_t now_ms) {
+  if (focused_ && pending_loading_family_) SwitchLoadingFamily(*pending_loading_family_, now_ms);
   if (!pending_family_ || !focused_ || now_ms < last_switch_ms_ ||
       now_ms - last_switch_ms_ < kDebounceMs) return false;
   return Switch(*pending_family_, now_ms);
+}
+
+void Tracker::SwitchLoadingFamily(Family family, uint64_t now_ms) {
+  if (family != Family::kMouse) have_loading_pointer_ = false;
+  if (state_.loading_family == family) {
+    pending_loading_family_.reset();
+    return;
+  }
+  if (last_loading_switch_ms_ && now_ms >= *last_loading_switch_ms_ &&
+      now_ms - *last_loading_switch_ms_ < kDebounceMs) {
+    pending_loading_family_ = family;
+    return;
+  }
+  pending_loading_family_.reset();
+  state_.loading_family = family;
+  last_loading_switch_ms_ = now_ms;
 }
 
 bool Tracker::TouchSource(bool touch) {
   if (state_.using_touch == touch) return false;
   state_.using_touch = touch;
   have_pointer_ = false;
+  have_loading_pointer_ = false;
   motion_ = 0;
   ++state_.revision;
   return true;
 }
 bool Tracker::KeyDown(uint64_t now_ms) {
   if (!focused_) return false;
+  SwitchLoadingFamily(Family::kKeyboard, now_ms);
   const bool source_changed = TouchSource(false);
   return Switch(Family::kKeyboard, now_ms) || source_changed;
 }
 bool Tracker::Touch(uint64_t now_ms) {
   if (!focused_) return false;
+  SwitchLoadingFamily(Family::kController, now_ms);
   const bool source_changed = TouchSource(true);
   return Switch(Family::kController, now_ms) || source_changed;
 }
 bool Tracker::MouseButton(uint64_t now_ms) {
   if (mouse_as_touch_) return Touch(now_ms);
-  if (!kMouseButtonAndWheelSelectKeyboardLayout || !focused_) return false;
+  if (!focused_) return false;
+  SwitchLoadingFamily(Family::kMouse, now_ms);
+  if (!kMouseButtonAndWheelSelectKeyboardLayout) return false;
   const bool source_changed = TouchSource(false);
   return Switch(Family::kMouse, now_ms) || source_changed;
 }
@@ -130,10 +157,22 @@ bool Tracker::MouseWheel(uint64_t now_ms) {
 
 bool Tracker::MouseMove(int x, int y, uint64_t now_ms) {
   if (mouse_as_touch_) return Touch(now_ms);
+  if (!focused_) return false;
   // Physical mouse motion can leave touch mode without changing the ordinary
   // keyboard/controller motion policy. Touch-generated mouse events use Touch().
-  if (!kMouseMotionSelectsKeyboardLayout && !state_.using_touch) return false;
-  if (!focused_) return false;
+  if (!kMouseMotionSelectsKeyboardLayout && !state_.using_touch) {
+    if (!have_loading_pointer_) {
+      loading_pointer_x_ = x;
+      loading_pointer_y_ = y;
+      have_loading_pointer_ = true;
+    } else if (std::abs(int64_t(x) - loading_pointer_x_) +
+               std::abs(int64_t(y) - loading_pointer_y_) >= kMouseMotionPixels) {
+      loading_pointer_x_ = x;
+      loading_pointer_y_ = y;
+      SwitchLoadingFamily(Family::kMouse, now_ms);
+    }
+    return false;
+  }
   if (!have_pointer_) {
     pointer_x_ = x; pointer_y_ = y; have_pointer_ = true;
     return false;
@@ -143,6 +182,7 @@ bool Tracker::MouseMove(int x, int y, uint64_t now_ms) {
   pointer_x_ = x; pointer_y_ = y;
   if (motion_ < kMouseMotionPixels) return false;
   motion_ = 0;
+  SwitchLoadingFamily(Family::kMouse, now_ms);
   const bool source_changed = TouchSource(false);
   return Switch(Family::kMouse, now_ms) || source_changed;
 }
@@ -152,6 +192,7 @@ bool Tracker::Pad(bool connected, const profile::remap::PadState& pad, uint64_t 
   const bool edge = active && !pad_active_;
   pad_active_ = active;
   if (!focused_ || !edge) return false;
+  SwitchLoadingFamily(Family::kController, now_ms);
   const bool source_changed = TouchSource(false);
   return Switch(Family::kController, now_ms) || source_changed;
 }

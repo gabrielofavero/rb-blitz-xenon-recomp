@@ -156,8 +156,10 @@ std::shared_ptr<const ui::input_icon_rows::Catalog> EnsureInputCatalog(
 
 void PublishActionHints() {
   if (!rb_blitz::assets::InputIconsAvailable()) return;
-  const auto view = rb_blitz::input::icons::CaptureActive(
-      rb_blitz::assets::ControllerSchemeRegistry());
+  PublishActionHints(input::icons::CaptureActive(assets::ControllerSchemeRegistry()));
+}
+
+void PublishActionHints(const input::icons::View& view) {
   Publish(view, Signature(view));
 }
 }  // namespace rb_blitz::hooks

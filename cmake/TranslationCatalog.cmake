@@ -13,9 +13,11 @@ add_custom_command(OUTPUT "${_blitz_translation_generated}"
     COMMAND "${Python3_EXECUTABLE}" -B "${_blitz_translation_script}"
         --catalog-dir "${_blitz_translation_dir}" --output "${_blitz_translation_generated}"
     DEPENDS "${_blitz_translation_script}" ${_blitz_translation_inputs}
+        "${_blitz_translation_root}/src/loading/loading_text_overrides.inc"
     COMMENT "Validating and embedding translation catalogs"
     VERBATIM)
 add_library(rb_blitz_localization STATIC "${_blitz_translation_root}/src/localization/catalog.cpp"
+    "${_blitz_translation_root}/src/loading/loading_text.cpp"
     "${_blitz_translation_generated}")
 target_compile_features(rb_blitz_localization PUBLIC cxx_std_20)
 set_target_properties(rb_blitz_localization PROPERTIES

@@ -3,7 +3,7 @@
 #include "zip.h"
 #include "util/sha256.h"
 
-#if !defined(RB_BLITZ_IOS) && !defined(__ANDROID__)
+#if !defined(RB_BLITZ_IOS) && !defined(__ANDROID__) && !defined(RB_BLITZ_XBOX_UWP)
 #include <curl/curl.h>
 #endif
 #include <algorithm>
@@ -27,8 +27,8 @@ bool Cancelled(const ImportCallbacks& callbacks, std::string* error) {
 
 bool Download(const fs::path& file, const PinsUltimate& pins, const ImportCallbacks& callbacks,
               std::string* error) {
-#if defined(RB_BLITZ_IOS) || defined(__ANDROID__)
-  SetError(error, "The mobile Ultimate download transport is unavailable");
+#if defined(RB_BLITZ_IOS) || defined(__ANDROID__) || defined(RB_BLITZ_XBOX_UWP)
+  SetError(error, "The platform Ultimate download transport is unavailable");
   return false;
 #else
   static std::once_flag initialized;
@@ -174,7 +174,10 @@ bool InstallUltimate(const std::filesystem::path& source, const std::filesystem:
   // Local revisions are permitted with the same warning policy as Windows.
   std::string mismatch;
   if (!VerifyTree(plan.location, config.fingerprint, kRoles, nullptr, &mismatch)) {
-    if (source.empty()) { SetError(error, "The downloaded Ultimate files do not match the release fingerprints"); return false; }
+    if (source.empty() || config.require_pinned_archives) {
+      SetError(error, "The Ultimate archives do not match the supported release fingerprints");
+      return false;
+    }
     if (warning) *warning = "This local Ultimate revision differs from " + config.pins.version + ". Compatibility is unverified.";
   }
   auto selected = config.fingerprint;

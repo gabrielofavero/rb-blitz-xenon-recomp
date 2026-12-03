@@ -22,6 +22,8 @@ struct State {
   uint64_t revision = 0;
   // Touch shares controller hint art, but owns HUD visibility and start wording.
   bool using_touch = false;
+  // Loading copy also responds to deliberate pointer motion on desktop.
+  Family loading_family = Family::kController;
 };
 
 // Plain-data tracker. Times are monotonic milliseconds supplied by the caller.
@@ -45,6 +47,7 @@ class Tracker {
 
  private:
   bool Switch(Family family, uint64_t now_ms);
+  void SwitchLoadingFamily(Family family, uint64_t now_ms);
   bool TouchSource(bool touch);
   State state_;
   bool mouse_as_touch_ = false;
@@ -56,6 +59,10 @@ class Tracker {
   uint64_t last_switch_ms_ = 0;
   bool switched_ = false;
   std::optional<Family> pending_family_;
+  bool have_loading_pointer_ = false;
+  int loading_pointer_x_ = 0, loading_pointer_y_ = 0;
+  std::optional<uint64_t> last_loading_switch_ms_;
+  std::optional<Family> pending_loading_family_;
 };
 
 // Process-wide bridge. Observations publish family or touch-source changes.

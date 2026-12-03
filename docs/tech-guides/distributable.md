@@ -6,11 +6,15 @@ payload or in a packaged build. A negative claim is worth exactly as much as the
 behind it, so this file describes that check - [`scripts/setup/audit_distributable.ps1`](../../scripts/setup/audit_distributable.ps1),
 whose exit code is the answer - and the one thing it found.
 
-The [Xbox Dev Mode packager](../../installer/xbox/README.md) has two modes.
+The [Xbox Dev Mode packager](../../installer/xbox/README.md) has three modes.
 The probe packages its diagnostic executable, DLL, manifest and project icons.
-The private bundled mode fingerprints the retail base game and stages only the
-checked runtime binaries, base-game files, resources and notices. Its AppX
-contains retail data and stays local. The public importer needs its own audit.
+The private bundled mode fingerprints and stages retail and Ultimate archives
+with checked runtime binaries, resources and notices. Keep this AppX local.
+The public importer stages the shared runtime and project resources under its
+own AppX identity. Its archive audit rejects `Game/` and `Import/` paths and
+game container, executable, archive and ZIP file extensions before signing.
+Users upload the retail input and optional Ultimate ZIP to the console after
+installing the AppX.
 
 This audit currently covers the Windows PE/Inno payload. The Linux ELF and macOS
 Mach-O/package manifests and their negative checks are defined in the

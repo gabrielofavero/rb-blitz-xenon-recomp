@@ -81,6 +81,8 @@ void PublishHintIcons(std::string signature,
     std::array<input::icons::Icon, 3> calibration,
     input::icons::Family active_family);
 bool InputIconsAvailable();
+bool PublishLoadingOverdriveIcon(const std::vector<uint8_t>& texture);
+bool LoadingOverdriveIconReady();
 const controller_schemes::Registry* ControllerSchemeRegistry();
 
 }  // namespace rb_blitz::assets

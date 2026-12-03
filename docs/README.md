@@ -152,9 +152,10 @@ budget, and the row-text budget — are a skill:
 
 ### Plans
 
-[Xbox Dev Mode release plan](plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md)
-tracks the UWP probe, runtime port, bundled build, first-launch preparation, DLC storage,
-and native compilation research.
+The [Xbox Dev Mode port record](plans/finished/2026-11-25-xbox-dev-mode-release-plan.md)
+covers the UWP probe, runtime port, private bundle, DLC storage, and native
+compilation research. The [first-launch importer plan](plans/in-progress/2026-12-03-xbox-first-launch-importer-plan.md)
+tracks the separate importer AppX, first-run setup, and hardware acceptance.
 
 The [iOS importer plan](plans/finished/2026-11-16-ios-importer-plan.md) tracks
 the separate first-launch Files importer, optional Ultimate setup and asset-free

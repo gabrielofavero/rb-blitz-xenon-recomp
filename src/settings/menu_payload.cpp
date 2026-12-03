@@ -2,6 +2,8 @@
 #include "settings/menu_payload.h"
 #include "hooks/offline_powerups.h"
 #include "input/touch_controls.h"
+#include "loading/hidden_tips.h"
+#include "loading/loading_text.h"
 #include "localization/catalog.h"
 
 #include <algorithm>
@@ -82,6 +84,41 @@ Node* PanelMethod(std::vector<Node>* roots, std::string_view panel, std::string_
     }
   }
   return nullptr;
+}
+
+bool FilterLoadingTipPool(std::vector<Node>& roots, std::string* initial_tip, std::string* error) {
+  namespace dtb = ui::dtb;
+  auto* pool = PanelMethod(&roots, "loading_panel", "loading_tips_array");
+  auto* tutorial = PanelMethod(&roots, "loading_panel", "tutorial_tip");
+  if (!pool || pool->kids.size() != 2 || pool->kids[1].tag != dtb::kArray ||
+      !tutorial || tutorial->kids.size() != 2 || tutorial->kids[1].tag != dtb::kSymbol) {
+    if (error) *error = "loading tip pool or tutorial token changed shape";
+    return false;
+  }
+  auto& rows = pool->kids[1].kids;
+  if (!std::ranges::all_of(rows, [](const Node& row) {
+        return row.tag == dtb::kArray && row.kids.size() == 3 &&
+               row.kids[0].tag == dtb::kInt && row.kids[1].tag == dtb::kSymbol &&
+               row.kids[2].tag == dtb::kFloat;
+      })) {
+    if (error) *error = "loading tip pool contains an unsupported row";
+    return false;
+  }
+  std::erase_if(rows, [](const Node& row) { return loading::IsTipHidden(row.kids[1].text); });
+  if (rows.empty()) {
+    if (error) *error = "loading tip pool has no visible tips";
+    return false;
+  }
+  // The weighted chooser always needs a candidate when the player has no Power-ups.
+  auto fallback = std::ranges::min_element(rows, {}, [](const Node& row) {
+    return row.kids[0].scalar;
+  });
+  fallback->kids[0].scalar = 0;
+  if (loading::IsTipHidden(tutorial->kids[1].text))
+    tutorial->kids[1].text = fallback->kids[1].text;
+  if (loading::IsTipHidden(loading::kInitialTip))
+    *initial_tip = fallback->kids[1].text;
+  return true;
 }
 
 constexpr char kQuickRestartRow[] = "pause_quick_restart";
@@ -3521,41 +3558,41 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       }
       // The loading screen accepts Confirm or Start. Advertise Confirm, the
       // action represented by its retail A prompt. The early private glyph
-      // aliases Confirm's image slot; texture publication refreshes it live.
+      // aliases Confirm's image slot.
       if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
         bool loading_prompt = false;
-        bool loading_powerup_tip = false;
         bool splash_start = false;
         for (auto& root : roots) {
           if (root.tag != ui::dtb::kArray || root.kids.size() < 2 ||
               root.kids[1].tag != ui::dtb::kString) continue;
           const bool prompt = root.kids[0].text == "loading_press_button";
-          const bool tip = root.kids[0].text == "loading_tip_03";
           const bool splash = root.kids[0].text == "splash_press_start";
-          if (!prompt && !tip && !splash) continue;
-          const std::string_view old_glyph = prompt ? "<alt1>A</alt1>" : "<alt>X</alt>";
-          const std::string_view matched_glyph = splash ? "<alt1>A</alt1>" : old_glyph;
+          if (!prompt && !splash) continue;
+          constexpr std::string_view matched_glyph = "<alt1>A</alt1>";
           const size_t at = root.kids[1].text.find(matched_glyph);
           if (at == std::string::npos ||
               root.kids[1].text.find(matched_glyph, at + matched_glyph.size()) != std::string::npos) {
             if (error) *error = prompt ? "loading prompt Confirm glyph changed" :
-                                tip ? "loading tip Power-up glyph changed" :
                                       "splash Start glyph changed";
             return false;
           }
           root.kids[1].text.replace(at, matched_glyph.size(),
-                                    prompt ? "<alt1>\xC2\x81</alt1>" :
-                                    tip ? "<alt1>\xC2\x86</alt1>" :
-                                          "<alt1>\xC2\x80</alt1>");
+                                    prompt ? "<alt1>\xC2\x81</alt1>" : "<alt1>\xC2\x80</alt1>");
           if (prompt) loading_prompt = true;
-          else if (tip) loading_powerup_tip = true;
           else splash_start = true;
         }
-        if (!loading_prompt || !loading_powerup_tip || !splash_start) {
+        if (!loading_prompt || !splash_start) {
           if (error) *error = !loading_prompt ? "loading prompt locale key is missing" :
-                              !loading_powerup_tip ? "loading power-up tip locale key is missing" :
                                                      "splash Start locale key is missing";
           return false;
+        }
+        // Preserve the stock tip's live glyph if its authored override is unavailable.
+        if (auto* powerup_tip = UniqueLocaleString(roots, loading::text::kPowerupTipToken)) {
+          constexpr std::string_view stock_glyph = "<alt>X</alt>";
+          const auto pos = powerup_tip->text.find(stock_glyph);
+          if (pos != std::string::npos &&
+              powerup_tip->text.find(stock_glyph, pos + stock_glyph.size()) == std::string::npos)
+            powerup_tip->text.replace(pos, stock_glyph.size(), "<alt1>\xC2\x86</alt1>");
         }
         bool song_sort = false;
         for (auto& root : roots) {
@@ -3827,6 +3864,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           (!AddUltimateLocale(roots, ultimate_locale, locale_id, rename_ultimate_settings, error) ||
            !AddUltimateLocale(roots, ultimate_sources, locale_id, rename_ultimate_settings, error)))
         return false;
+      for (const auto& [token, catalog, touch_only] : loading::text::kTokenOverrides) {
+        if (touch_only) continue;
+        const auto authored = loading::text::Template(locale_id, catalog, loading::text::Mode::kDefault);
+        const auto value = loading::text::Render(authored, {});
+        if (!value || !ReplaceRequiredLocaleValue(roots, token, *value))
+          note(locale + ": loading text override unavailable for " + std::string(token));
+      }
       return true;
     })) return false;
   }
@@ -4326,14 +4370,19 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       note("input image font is unavailable: " + why);
     }
   }
+  std::string initial_loading_tip;
+  if (portrait_interface || loading::kHiddenTips.size() != 0) {
+    if (!edit("ui/loading/gen/loading.dtb", [&](auto& roots) {
+          return (loading::kHiddenTips.size() == 0 ||
+                  FilterLoadingTipPool(roots, &initial_loading_tip, error)) &&
+                 (!portrait_interface || AddPortraitLoadingLayout(&roots, true,
+                    screen::CurrentMenuConfiguration().portrait_aspect, error));
+        })) return false;
+  }
   if (portrait_interface) {
     if (!edit("ui/startup/gen/autosave_icon_startup.dtb", [&](auto& roots) {
           return AddPortraitAutosaveLayout(&roots, error,
               screen::CurrentMenuConfiguration().portrait_aspect);
-        })) return false;
-    if (!edit("ui/loading/gen/loading.dtb", [&](auto& roots) {
-          return AddPortraitLoadingLayout(&roots, true,
-              screen::CurrentMenuConfiguration().portrait_aspect, error);
         })) return false;
     std::vector<uint8_t> source, buttons, scene;
     const auto songs_aspect = screen::CurrentMenuConfiguration().portrait_aspect;
@@ -4555,6 +4604,16 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       for (auto& root : roots) changed |= GuardSongLaunches(root);
       if (changed) built.insert_or_assign(path, ui::dtb::Compile(roots, header));
     }
+  }
+  if (!initial_loading_tip.empty()) {
+    constexpr auto path = ui::input_font::kLoadingRecord;
+    std::vector<uint8_t> source, scene;
+    const auto staged = built.find(path);
+    if (staged == built.end() && !read(path, &source, error)) return false;
+    if (!ui::input_font::RetargetLoadingInitialTip(
+            staged == built.end() ? source : staged->second, loading::kInitialTip,
+            initial_loading_tip, &scene, error)) return false;
+    built.insert_or_assign(path, std::move(scene));
   }
   *records = std::move(built);
   if (refresh_routes) *refresh_routes = installed_routes;
