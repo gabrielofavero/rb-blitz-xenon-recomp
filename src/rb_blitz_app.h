@@ -321,6 +321,17 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     if (settings_boot_ && !settings_boot_->BeforeGraphicsSetup(selected_backend_))
       return rex::Err(rex::ErrorCategory::kConfig,
           "The render profile could not be protected or admitted safely. Relaunch to recover at 720p.");
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP) && \
+    (defined(_M_X64) || defined(__x86_64__))
+    const auto performance_backend = GetGraphics().GetDriverName();
+    if (!title::settings_safe_graphics.Get() &&
+        (performance_backend == "d3d12" || performance_backend == "vulkan")) {
+      REX_TRY_VOID(SetTitleDefault(
+          registry, "gpu." + performance_backend + ".shared_memory_snapshot_cache_mb", "32"));
+      // The backend skips stencil draws only on eligible host render targets.
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.xenos.skip_known_zero_stencil_transfers", "true"));
+    }
+#endif
     ApplyContentLicense();
 #if defined(RB_BLITZ_IOS)
     REX_TRY_VOID(SetTitleDefault(registry, "log.flush_level", "trace"));
@@ -362,6 +373,17 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     bool initialized = false;
     rex::ScopeGuard rollback([&] { if (!initialized) OnShutdown(); });
     selected_backend_ = GetGraphics().GetDriverName();
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP) && \
+    (defined(_M_X64) || defined(__x86_64__))
+    if (selected_backend_ == "d3d12" || selected_backend_ == "vulkan") {
+      const auto snapshot = rb_blitz::settings::InspectRuntimeSetting(
+          "gpu." + selected_backend_ + ".shared_memory_snapshot_cache_mb");
+      const auto stencil = rb_blitz::settings::InspectRuntimeSetting(
+          "gpu.xenos.skip_known_zero_stencil_transfers");
+      REXLOG_INFO("windows_graphics: renderer={} upload_snapshot_mib={} stencil_skip_requested={}",
+                  selected_backend_, snapshot.active_value, stencil.active_value);
+    }
+#endif
     if (settings_boot_) settings_boot_->BeginStartupShaderCompilation();
     rb_blitz::profile::LogProfileApplyReport(profile_apply_);
     if (settings_boot_) settings_boot_->LogConfigured();

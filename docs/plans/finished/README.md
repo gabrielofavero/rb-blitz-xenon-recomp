@@ -17,6 +17,7 @@ decisions behind code that is running today, and the per-prompt tables are how a
 
 | Plan | Delivered |
 | --- | --- |
+| [Windows x64 performance](2026-12-02-windows-performance-plan.md) | Automatic 32 MiB upload cache and known-zero stencil skip. Release build, 17 focused tests, rollback for both backends and one full Retail song verified. |
 | [macOS release plan](2026-11-09-macos-release-plan.md) | Native Apple Silicon build, direct build/run route, and audited development app and installer with base import and optional Ultimate setup. The plan preserves the measured evidence and release qualification limits. |
 | [UI pixel investigation](2026-10-29-ui-pixel-imperfections-investigation-plan.md) | Delivered 2026-11-29. The scaled resolve retains outer edge fill and preserves the interior samples through menu text and stars. Windows D3D12 and Vulkan passed at both reported resolutions and the scale-1 control. |
 | [`2026-10-26-in-game-song-management-plan.md`](2026-10-26-in-game-song-management-plan.md) | Landscape My Songs and RhythmVerse management, hidden-song visibility, exact package deletion, DLC dates and failed-load recovery. Windows build and 37 focused tests passed. Live landscape acceptance remains pending. |

@@ -704,8 +704,9 @@ guest pages are substituted for the GPU mirror, and the CPU never reads a GPU
 mapping. Write watches are armed before comparison; partial failures invalidate
 prematurely marked ranges. Existing transfer barriers and hoisting checks remain
 authoritative. The setting `gpu.vulkan.shared_memory_snapshot_cache_mb` accepts
-0-128 MiB and defaults to **0 on all platforms**. Patch 0121 shares the
-snapshot policy with D3D12, which has its own restart-scoped budget.
+0–128 MiB and the SDK default is **0**. Blitz uses **32 MiB** for the Windows
+x64 desktop Vulkan backend. Patch 0121 shares the snapshot policy with
+D3D12, which has its own restart-scoped budget. See the [toggle rules](toggles.md).
 
 The independent queued-copy oracle passes 4,943 checks, including delayed uploads,
 overlapping GPU writes, snapshot eviction, final-byte changes and cache reset.
@@ -719,9 +720,9 @@ The trial avoids 2,094,859 page uploads while recording 86,082 uploads by its la
 10-second counter. However, the 8 GiB Mac's swap use rises from about 17.5 to
 21.7 GiB during this work; a contemporaneous sample also finds simulator services
 consuming substantial CPU. The song clocks cover different amounts of gameplay.
-These captures establish upload reuse and successful gameplay, not a repeatable
-FPS improvement. The cache therefore remains opt-in rather than changing the
-production default. CPU localization remains enabled.
+These captures establish upload reuse and successful gameplay. Repeatable FPS
+improvement remains unverified on macOS, where the cache stays opt-in.
+CPU localization remains enabled.
 
 The Windows GTX 970 full-song comparison at 1920×1080 and a 60 Hz guest
 cap measured 479.44 upload-triggered pass exits per frame with the cache

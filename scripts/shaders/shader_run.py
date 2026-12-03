@@ -92,8 +92,9 @@ def command_line(args, run):
         options["gpu.xenos.compact_rgba8_render_targets"] = "true"
     if args.bounded_transfer_render_area:
         options["gpu.vulkan.bounded_transfer_render_area"] = "true"
-    if args.skip_known_zero_stencil_transfers:
-        options["gpu.xenos.skip_known_zero_stencil_transfers"] = "true"
+    if args.skip_known_zero_stencil_transfers is not None:
+        options["gpu.xenos.skip_known_zero_stencil_transfers"] = (
+            "true" if args.skip_known_zero_stencil_transfers else "false")
     if args.shared_memory_snapshot_mb is not None:
         options[f"gpu.{backend}.shared_memory_snapshot_cache_mb"] = args.shared_memory_snapshot_mb
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
@@ -269,8 +270,8 @@ def run_game(args):
         fixture["compact_rgba8_render_targets_requested"] = True
     if args.bounded_transfer_render_area:
         fixture["bounded_transfer_render_area_requested"] = True
-    if args.skip_known_zero_stencil_transfers:
-        fixture["skip_known_zero_stencil_transfers_requested"] = True
+    if args.skip_known_zero_stencil_transfers is not None:
+        fixture["skip_known_zero_stencil_transfers_requested"] = args.skip_known_zero_stencil_transfers
     if args.shared_memory_snapshot_mb is not None:
         fixture["shared_memory_snapshot_mb"] = args.shared_memory_snapshot_mb
     if args.pace_gpu_ring_wait or args.event_gpu_ring_wait:
@@ -307,13 +308,13 @@ def run_game(args):
         previous = run_directory(args.warm_from)
         previous_record = json.loads((previous / "run.json").read_text(encoding="utf-8"))
         def cache_inputs(recorded):
-            # Observation settings and the exact upload cache budget leave
-            # shader keys unchanged.
-            diagnostics = {"venue_seconds", "perf_window", "gpu_timing_requested",
-                           "thread_cpu_requested", "pm4_capture", "through_results", "full_song",
-                           "shared_memory_snapshot_mb"}
+            # The upload cache and stencil transfer skip affect copies and internal
+            # transfer draws. Both leave guest shader recipes compatible.
+            same_shader_recipes = {"venue_seconds", "perf_window", "gpu_timing_requested",
+                                   "thread_cpu_requested", "pm4_capture", "through_results", "full_song",
+                                   "shared_memory_snapshot_mb", "skip_known_zero_stencil_transfers_requested"}
             return {**recorded, "fixture": {key: value for key, value in recorded["fixture"].items()
-                                            if key not in diagnostics}}
+                                            if key not in same_shader_recipes}}
         if (cache_inputs(previous_record["identity"]) != cache_inputs(identity) or
                 previous_record["status"] != "complete"):
             raise ValueError("warm runs require a completed run with matching binaries and fixture")
@@ -614,7 +615,7 @@ def main(argv=None):
                         help="allocate eligible RGBA8 render targets at their initial row capacity")
     parser.add_argument("--bounded-transfer-render-area", action="store_true",
                         help="bound Vulkan FBO transfer and clear passes to the edited region")
-    parser.add_argument("--skip-known-zero-stencil-transfers", action="store_true",
+    parser.add_argument("--skip-known-zero-stencil-transfers", action=argparse.BooleanOptionalAction,
                         help="skip stencil redraws for ownership transfers from proven zero stencil")
     parser.add_argument("--shared-memory-snapshot-mb", type=int, metavar="MIB",
                         help="set the renderer's exact upload snapshot budget from 0 to 128 MiB")

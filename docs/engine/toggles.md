@@ -58,8 +58,10 @@ allocation and growth policy. D3D12 requires mixed output dimensions.
 
 `gpu.xenos.skip_known_zero_stencil_transfers` (SDK default **false**, startup-only)
 keeps the destination stencil clear and omits per-bit copy draws when the entire
-depth source tile range is proven to contain zero stencil. Patch 0119 owns the
-trial on D3D12 RTV and Vulkan FBO.
+depth source tile range is proven to contain zero stencil. Blitz defaults it to
+**true** on Windows x64 desktop for D3D12 and Vulkan. The SDK applies the skip
+only to eligible transfers on host render targets, including RTV and FBO.
+Patch 0119 owns the transfer logic.
 
 `gpu.vulkan.resolution_scale_strict` (SDK default **false**, startup-only) refuses
 unsupported draw multipliers and dense scaled-resolve allocations that exceed a
@@ -73,10 +75,19 @@ SDK patch 0097 owns admission; D3D12 keeps its existing path. See
 `gpu.d3d12.shared_memory_snapshot_cache_mb` (SDK, restart-scoped) bound private
 CPU copies of recorded uploads for their respective backends. Exact
 comparisons skip unchanged GPU copies while retaining frame refresh and
-write tracking. Each budget defaults to 0 (disabled) and accepts 0 to
-128 MiB. GPU writes and explicit cache invalidation retire matching
-snapshots. SDK patch 0101 introduces the Vulkan trial and 0121 owns the
-shared policy and D3D12 integration.
+write tracking. The SDK defaults each budget to 0 (disabled) and accepts 0
+to 128 MiB. Blitz defaults the selected Windows x64 desktop D3D12 or Vulkan
+backend to **32 MiB**. The budget covers CPU copies and applies across
+the selected backend's render-target paths. GPU writes and explicit cache
+invalidation retire matching snapshots. Allocation failure falls back to
+ordinary uploads. SDK patch 0101 introduces the Vulkan trial and 0121 owns
+the shared policy and D3D12 integration.
+
+Safe graphics leaves both Windows title defaults unset. Explicit file,
+environment and command-line settings take precedence. To roll back the
+Windows defaults on the next launch, set the selected backend's
+`shared_memory_snapshot_cache_mb` to `0` and
+`gpu.xenos.skip_known_zero_stencil_transfers` to `false`.
 
 `gpu.vulkan.host_memory_backing` (SDK, default **true**, restart-scoped) imports
 aligned anonymous host pages for large buffers on Apple MoltenVK when supported.

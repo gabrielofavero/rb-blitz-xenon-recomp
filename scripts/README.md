@@ -45,18 +45,19 @@ Use `--resolve-write-through` for Vulkan FBO or scaled D3D12 RTV and
 `--bounded-transfer-render-area` for the Vulkan FBO transfer-area trial.
 Use `--defer-scaled-resolves` for Vulkan FBO at 2× draw scale and
 `--compact-rgba8-render-targets` for the physical attachment sizing trial.
-Use `--skip-known-zero-stencil-transfers` on D3D12 RTV or Vulkan FBO to trial
-skipping per-bit draws after the destination stencil preclear. With GPU timing,
-the owner report records logical destination bytes covered by the skip.
-Isolate the flags in separate runs when attributing a gain.
-
-Use `--shared-memory-snapshot-mb 32` to trial the selected renderer's exact
-guest upload snapshot cache. Pair it with `--shared-memory-snapshot-mb 0` at the same
-profile and song window. The run receipt records the budget. For a warm
-comparison, seed both arms from the same completed run at the same cap.
+On Windows x64, Shader Run inherits the title's 32 MiB upload cache and
+known-zero stencil skip defaults. Use `--shared-memory-snapshot-mb 0` and
+`--no-skip-known-zero-stencil-transfers` for the explicit rollback control.
+Set `--shared-memory-snapshot-mb 32` or `--skip-known-zero-stencil-transfers`
+to isolate the corresponding trial on D3D12 RTV or Vulkan FBO. Hold the
+profile, cap and song window constant. The run receipt records explicit
+requests. For a warm comparison, seed both arms from the same completed run.
+The same seed can serve both settings of `--skip-known-zero-stencil-transfers`.
 With `--gpu-timing`, the report includes snapshot page-counter deltas
-between the first and last samples inside each window when both exist.
-An unavailable delta leaves upload traffic unmeasured for that interval.
+between the first and last samples inside each window when both exist,
+and the attachment owner report records logical bytes covered by the
+stencil skip. An unavailable delta leaves upload traffic unmeasured
+for that interval.
 
 Add `--gpu-timing --thread-cpu` to a matched run to record native GPU query
 times and Windows thread CPU samples. The GPU report includes complete guest
@@ -81,6 +82,10 @@ The draw inventory lists the most frequent topology and index shapes, their
 first packet locations, and how many packets pass the captured bin predicate.
 Use `--through-results` to keep the trace running through pause, resume and
 Results after the timed window.
+For a quick comparison, use an early representative `--perf-window` on the
+Ultimate venue route. A run with just the window exits once it has the required
+samples. Use Results capture for finish-transition, score and full-song audio
+checks.
 Use `--full-song` with `--perf-window` to finish the song continuously.
 `performance.json` keeps the fixed song-clock comparison and adds a
 `full_song_route` report aligned to the active gameplay and verified Results

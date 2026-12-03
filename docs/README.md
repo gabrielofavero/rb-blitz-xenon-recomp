@@ -161,7 +161,8 @@ IPA build; the original bundled-assets route remains available.
 
 | Document | Status |
 | --- | --- |
-| [`plans/in-progress/2026-11-29-cross-platform-performance-plan.md`](plans/in-progress/2026-11-29-cross-platform-performance-plan.md) | Reduce core game and ReXGlue CPU/GPU work through shared Vulkan/D3D12 refactors, native rendering experiments, and reproducible local benchmarks. |
+| [Windows x64 performance](plans/finished/2026-12-02-windows-performance-plan.md) | Delivered. Automatic upload cache and stencil settings, matched D3D12 and Vulkan measurements, rollback, and Retail validation. |
+| [Core game performance](plans/in-progress/2026-11-29-cross-platform-performance-plan.md) | Shared Vulkan/D3D12 refactors, renderer experiments, and remaining platform qualification. |
 | [`plans/todo/2026-11-29-android-release-plan.md`](plans/todo/2026-11-29-android-release-plan.md) | Planning only. ARM64 Android runtime, first-launch asset import, device acceptance, and signed GitHub APK release. |
 | [`plans/todo/2026-11-29-translation-plan.md`](plans/todo/2026-11-29-translation-plan.md) | Planning only. Six translation catalogs for Ultimate and recomp text, automatic system language, and an in-game language override. |
 | [`plans/finished/2026-11-28-shader-run-plan.md`](plans/finished/2026-11-28-shader-run-plan.md) | Windows shader discovery pilot, deterministic Point Doubler, and verified Vulkan startup replay. |

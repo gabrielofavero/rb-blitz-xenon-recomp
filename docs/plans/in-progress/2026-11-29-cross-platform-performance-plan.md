@@ -1,6 +1,11 @@
 # Core game performance implementation plan
 
-Status on 2026-11-30. M1 meets the local baseline gate. M2 has native
+The [Windows x64 delivery](../finished/2026-12-02-windows-performance-plan.md)
+is complete. It enables the 32 MiB snapshot budget and eligible stencil
+skipping automatically for desktop D3D12 and Vulkan. This plan retains the
+shared implementation history and remaining platform work.
+
+Status on 2026-12-02. M1 meets the local baseline gate. M2 has native
 resolve and attachment prototypes and attributed Windows gameplay captures.
 M3 has local CPU and submission candidates and matched Windows evidence.
 M4 has full-song tooling and Xbox provider compile evidence.
@@ -15,12 +20,18 @@ R4 captured and replayed production stencil transfers on Windows Vulkan
 and D3D12. The replay exposed and corrected the Vulkan per-bit fallback.
 One corrected 1080p60 full-song block used the Windows desktop AA defaults
 and confirmed 32 MiB as the local reference. It attributed the drop from
-505 to 54 ordinary passes per frame to fewer upload-driven exits. Repeats
-with varied content and AA backing and other native platforms remain open.
+505 to 54 ordinary passes per frame to fewer upload-driven exits. Follow-up
+Windows pairs with native 2×, Point Doubler and FXAA qualified the 32 MiB
+cache and stencil skip on the GTX 970. Other devices and native platforms
+remain open.
+R7 traced a reproduced D3D12 menu starvation episode to CPU contention from
+D3D background workers and the largest gaps in a short gameplay trace to
+synchronous diagnostic logging. The original mid-song and Vulkan multi-second
+stalls still lack scheduler data.
 The initial R4/R5 combined Vulkan 1080p gate predates the fallback correction.
 The cache and stencil skip together cut full-song median GPU time
 from 25.56 to 12.34 ms, with a 51.6–53.4% reduction across three matched
-song-window blocks. Both trials remain opt-in pending qualification.
+song-window blocks before the Windows default change.
 Source baseline is title
 revision `950444a5` and
 [the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
@@ -391,7 +402,7 @@ Begin this prototype with the first comparable replay, alongside R3–R6. Measur
 | M3. Reduce CPU and submission work | R5 immutable geometry and upload improvements, R6 common draw preparation and batching, and R8 measured guest hotspots. R7 removes presentation work or stalls when quantified. Promote whichever prototypes remove the most end-to-end work with equivalent output. |
 | M4. Demonstrate headroom | Repeat the matched full-song suite and add supported architectures and backends. Qualify more scene pixels, better cadence and optional quality tiers through R9–R10. |
 
-### Next work in order of measured opportunity
+### Remaining platform work in order of measured opportunity
 
 1. **Qualify upload snapshots.** Use 32 MiB as a local reference and
    retain 64 MiB for Vulkan comparison. Repeat with default AA and
@@ -1851,3 +1862,136 @@ remain open.
   `r5d3d1260-full.json`, `r5d3d1260-cadence.json`, `native-upload-final.log`,
   `build-final.log`, `xbox-provider-retry.log`, `vulkan-regression.log`,
   `ctest.log` and `sdk-replay.log`.
+
+### 2026-12-02 · Windows R4/R5 upload and stencil qualification
+
+- The Windows AMD64 release build and all 17 focused CTest registrations
+  pass. The comparison uses a GTX 970 and a 960×540 guest frontbuffer at
+  2× draw scale. Each pair compares 0 MiB and stencil skip off with 32 MiB
+  and stencil skip on. Pair order alternates within each provider. The
+  content, AA, guest cap and warm shader input are held fixed in each pair.
+- The shader runner permits a common warm seed across stencil-skip flags.
+  The flag affects internal transfer draws and leaves guest shader recipe
+  compatibility intact. Independent D3D12 warm-up runs had identical
+  portable shaders and normalized preparation receipts but differed in
+  370 of 413 native PSO blob payloads. Both measured arms therefore copy
+  the same native and portable shader inputs. Driver cache state is
+  uncontrolled.
+- In the default-AA pairs, the native 2× backing and compositor AA pass
+  were both off. Both native 2× pairs confirmed physical backing and
+  Point Doubler activation. The FXAA route confirmed the setting at boot,
+  settings readback and creation of the gamma-luma and FXAA helper
+  pipelines. Actual post-effect dispatch was unobserved. Arrows read
+  from control to candidate.
+
+  | Provider and fixture | GPU p50 (ms) | GPU p95 (ms) | Host displays/s | Audio-starved quanta |
+  | --- | ---: | ---: | ---: | ---: |
+  | D3D12 RTV, *One Week*, default AA, 60 Hz | 20.73 → 9.46 | 23.22 → 9.98 | 47.35 → 59.36 | 0 → 6 |
+  | Vulkan FBO, *One Week*, default AA, 60 Hz | 26.81 → 12.38 | 30.08 → 13.07 | 36.76 → 59.59 | 0 → 0 |
+  | D3D12 RTV, *One Week*, native 2× and Point Doubler, 30 Hz | 20.57 → 11.37 | 22.91 → 12.25 | 29.87 → 29.90 | 0 → 0 |
+  | Vulkan FBO, *One Week*, native 2× and Point Doubler, 30 Hz | 26.24 → 11.91 | 29.21 → 12.69 | 29.90 → 29.89 | 0 → 0 |
+  | D3D12 RTV, *Death on Two Legs*, FXAA, 30 Hz | 19.92 → 11.03 | 22.68 → 11.81 | 29.85 → 29.87 | 0 → 0 |
+
+- All ten full-song arms reached verified 500-point Results and
+  collected 74,330 complete GPU frames linked to PM4. Full-song GPU
+  medians fell 44.6–54.6%. Both default-AA pairs delivered more host
+  displays and guest draws per second. Within the dense 30 Hz windows,
+  native 2× used song seconds 98–118 and D3D12 FXAA used seconds
+  205–225. Guest draws stayed within 0.06/s across arms and GPU medians
+  fell 47.6–54.8%. All candidate GPU frames in those dense windows fit
+  the 16.67 ms budget.
+- The shorter Vulkan FXAA comparison used *Death on Two Legs* seconds
+  29–45 at 30 Hz. GPU p50/p95 fell from 25.73/26.90 to 12.20/13.08 ms.
+  Host displays held at 29.87 → 29.88/s, issued draws per swap fell
+  3.5%, and both runs logged zero audio-starved quanta before shutdown.
+  All 478 timed candidate frames fit the 16.67 ms budget, compared
+  with zero of 478 control frames. This window ended during gameplay.
+- The first D3D12 default-AA candidate starvation warning
+  coincided with a 92.75 ms guest draw gap, 125.20 ms GPU marker gap and
+  83.33 ms display gap. The bracketing GPU frames took 9.72 and 9.91 ms.
+  Non-game CPU reached 56.1% in the nearby host sample. The cause
+  remains open. A targeted repeat captured song seconds 85–105 at the
+  same 60 Hz setting. Its only starvation warning recorded five quanta
+  (26.7 ms) in the menus, about 20 seconds before active gameplay.
+  The original mid-song warning did not recur through second 105.
+- The first Vulkan native 2× control exited before Results. The initial
+  FXAA runs stopped during warm-up. Qualification resumed on 2026-12-02
+  with a release rebuild from the same source revision and fresh warm
+  seeds for each resumed pair. The Vulkan FXAA full-song attempt was
+  stopped and replaced with a shorter matched window. Partial captures
+  are retained outside the paired results.
+- Keep the combination opt-in. The combined trials cover one GPU
+  and driver, and the 30 Hz windows establish GPU headroom. Audio
+  continuity, wider device and driver coverage, GPU residency and
+  attribution of distinct displayed guest frames remain open.
+- Harnesses and paired summaries are under
+  `out/performance/windows-upload-stencil-qualification/`.
+
+### 2026-12-02 · Windows 60 Hz frame gaps and audio starvation
+
+- This check uses the available Windows x64 GTX 970 host. The archived
+  D3D12 mid-song warning fell inside an 80.88 ms guest draw. Native GPU
+  markers were 125.20 ms apart and the host display gap was 83.33 ms.
+  The adjacent GPU frames took 9.72 and 9.91 ms.
+- The D3D12 repeat's menu warning lined up with a 76.74 ms guest UI poll
+  and a 70.58 ms command-ring-empty wait. The native GPU marker and
+  display gaps were 77.56 and 50.00 ms. The adjacent GPU frames took
+  6.67 and 6.37 ms. Nearby host samples were fully busy, with non-game
+  CPU using 29.31% and 75.81% of sampled capacity. Those samples cannot
+  resolve the Windows thread that ran or waited inside the gap.
+- The audio counter counts empty pulls from primed streams. A later
+  successful submission emits the rate-limited cumulative warning.
+  Its timestamp follows the first empty pull and records submission recovery.
+  An earlier D3D12 1080p60 full song with both options enabled logged
+  zero starved quanta. The two warning episodes establish intermittent
+  stream starvation. Whether the options change its incidence remains open.
+- Two D3D12 RTV captures used the same Windows x64 Release runtime, warm
+  shader seed, default AA, *One Week*, 1080p internal resolution and 60 Hz
+  cap. Each ran through the menus and song second 45. In the matched
+  29–45 s interval, GPU p50/p95 were 21.49/22.55 ms on the control and
+  9.44/9.87 ms with 32 MiB and stencil skip. Host displays were
+  45.12 → 59.19/s and display interval p99 was 33.37 → 16.71 ms.
+  The control logged zero starved quanta. The candidate logged five
+  (26.7 ms) at its only warning, during the post-title menu transition.
+- The reproduced deficit coincided with an 86.21 ms GPU marker gap,
+  85.59 ms guest UI poll and 66.66 ms host display interval. Windows
+  recorded the audio worker waiting 64.62 ms in the ready queue after
+  it woke. The guest main and GPU command threads had individual ready
+  delays of 73.55 and 67.92 ms. The SDL audio thread continued waking
+  approximately every 10 ms.
+- Four D3D background threads in the game process accounted for
+  287.14 core-ms, 83.3% of the four logical CPUs' time over the gap.
+  Their stacks entered `D3D12Core.dll`. An in-gap stack also entered
+  NVIDIA's `nvwgf2umx.dll`. DPC and ISR execution together accounted
+  for 4.67 core-ms. This identifies CPU contention from D3D runtime and
+  driver background work as the immediate cause of the reproduced
+  menu starvation. The exact private call and its trigger remain open.
+- The candidate's three largest gameplay GPU marker gaps in the short
+  capture were 64.73–66.11 ms. Their adjacent GPU frames took
+  9.15–9.42 ms. In each gap the GPU command thread blocked for
+  54.82–56.48 ms in `WriteFile` through the synchronous log sink.
+  Return addresses in the measured D3D12 binary identify the PM4,
+  attachment and GPU timestamp log messages. These gaps include
+  diagnostic overhead. The original mid-song warning and the historical
+  Vulkan multi-second gaps lack scheduler traces. Distinct displayed
+  guest-frame attribution remains open.
+- The lower-overhead repeat kept the candidate, shader seed, 60 Hz cap,
+  route and 29–45 s window. PresentMon stayed enabled while GPU timing
+  logs and kernel stack tracing were off. The longest host display
+  interval fell from 66.66 to 33.35 ms, and intervals above 40 ms fell
+  from four to zero. Audio recorded zero starved quanta in the repeat.
+  The stack evidence identifies the synchronous logging waits. The
+  single repeat leaves the D3D worker trigger and starvation rate open.
+  Use the lower-overhead route for display-tail and audio acceptance
+  and short, detailed GPU captures for work attribution.
+- The Release build passed and all three short captures had valid timing.
+  Kernel ETW recorded 405 lost events across the session and zero lost
+  buffers. The audio and
+  SDL thread transitions reconcile within the reproduced gap, and xperf
+  CPU accounting independently identifies the D3D workers. Evidence is
+  under `out/performance/windows-scheduling/`, including
+  `winsched-d3d-pair.json`, `winsched-d3d-b1-candidate-sched-with-stacks.json`,
+  `reproduced-gap-switch.txt`, `reproduced-gap-dpc-isr.txt` and
+  `reproduced-gap-workers.json`. Exact log call sites are in
+  `gpu-wait-log-sites.json`. The repeat comparison is in
+  `observer-check.json`.
