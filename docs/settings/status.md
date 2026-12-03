@@ -1,5 +1,12 @@
 # In-game settings — status, evidence and remaining work
 
+## Framerate (2026-12-03)
+
+Video → Graphics → Framerate offers live 30, 60, 120 and Unlocked limits for
+menus and gameplay. Recommended Settings restores 60 FPS. V-Sync is on the same
+page, including on Xbox and iOS. The [framerate record](../plans/finished/2026-10-25-framerate-expansion-plan.md)
+documents the Xbox uncapped trial and the remaining measurement limits.
+
 ## Startup language (2026-12-03)
 
 Help & Options → Game → Startup offers Auto and the six title languages.

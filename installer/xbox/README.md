@@ -122,6 +122,10 @@ The higher render preset and active HDMI mode determine whether presentation
 uses a 1440p or 4K back buffer. Otherwise it uses the CoreWindow size. The
 session log records the HDMI mode and render profiles.
 
+**Video → Graphics → Framerate** applies a live limit to menus and gameplay.
+The options are 30 FPS, recommended 60 FPS, 120 FPS and Unlocked. Turn V-Sync
+off on the same page to exceed the standard 60 Hz guest pacing.
+
 Rock Band Blitz reports game version **0.1.0** from the shared release pin.
 The importer and private bundle have independent AppX identities and versions
 listed in their respective manifests. Keep the same identity and signing

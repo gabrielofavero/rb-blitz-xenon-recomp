@@ -4203,7 +4203,7 @@ void TestResolutionProfileRows() {
   MenuConfiguration xbox;
   xbox.render_scales_in_display = true;
   xbox.manual_restart = true;
-  xbox.hidden = {"graphics.display", "graphics.vsync", "graphics.interface_resolution",
+  xbox.hidden = {"graphics.display", "graphics.interface_resolution",
                  "graphics.gameplay_resolution", "graphics.force_16_by_9",
                  "graphics.interface_orientation", "graphics.gameplay_orientation",
                  "graphics.mobile_render_scale_mode"};
@@ -4215,6 +4215,16 @@ void TestResolutionProfileRows() {
   CHECK_TRUE(PanelRowSymbols("settings_display_panel") ==
              (std::vector<std::string>{"settings_interface_scale", "settings_gameplay_scale",
                                        "settings_overscan"}));
+  const std::vector<std::string> pacing_rows{"settings_fps_limit", "settings_vsync",
+                                              "settings_fps_counter"};
+  CHECK_TRUE(PanelRowSymbols("settings_framerate_panel") == pacing_rows);
+  CHECK_TRUE(PanelRowSymbols("settings_framerate_pause_panel") == pacing_rows);
+  const auto paths = RequestPaths();
+  for (const auto* path : {"rbbz-settings/set/graphics.fps_limit/t:120",
+                           "rbbz-settings/set/graphics.fps_limit/t:uncapped",
+                           "rbbz-settings/set/graphics.vsync/b:0"}) {
+    CHECK_TRUE(std::find(paths.begin(), paths.end(), path) != paths.end());
+  }
   CHECK_TRUE(PanelRowSymbols("settings_scale_panel").empty());
   CHECK_TRUE(UsesRenderScaleWheel("settings_display_panel"));
   CHECK_TRUE(UsesRenderScaleWheel("settings_display_pause_panel"));

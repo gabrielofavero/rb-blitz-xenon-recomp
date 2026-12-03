@@ -399,7 +399,7 @@ origin. An empty table is the correct state until something is actually ported.
 
 ## 11. Framerate follow-up (2026-10-25)
 
-The [framerate feasibility study and implementation plan](../plans/todo/2026-10-25-framerate-expansion-plan.md)
+The [framerate feasibility study and implementation plan](../plans/finished/2026-10-25-framerate-expansion-plan.md)
 §3 refreshes the timing references with pinned revisions from all three RB3
 projects. It finds elapsed-time task scheduling, audio-led gameplay time,
 time-aware particle integration, a frame-dependent camera-shake path and a

@@ -721,11 +721,14 @@ void TestFpsCounterChoices() {
 }
 
 void TestFpsLimitChoices() {
-  BeginCase("FPS limit defaults to 60 and saves 30 or 60 without a restart");
+  BeginCase("FPS limit saves each public choice live and Recommended Settings restores 60");
   Harness h;
+  CapabilitySnapshot caps;
+  caps.primary_display_size = {1920, 1080};
+  h.service.SetCapabilities(caps);
   CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text("60")));
 
-  for (std::string fps : {"30", "60"}) {
+  for (std::string fps : {"30", "60", "120", "uncapped"}) {
     CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_limit/t:" + fps).status == Status::kOk);
     CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
     CHECK_FALSE(h.sink.last_commit_requires_restart());
@@ -736,7 +739,11 @@ void TestFpsLimitChoices() {
     if (limit != saved.document.values.end())
       CHECK_TRUE(limit->second.text == fps);
   }
-  CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_limit/t:120").status == Status::kInvalid);
+  CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_limit/t:90").status == Status::kInvalid);
+  CHECK_TRUE(h.Send("rbbz-settings/cancel/-/-").status == Status::kOk);
+  CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text("uncapped")));
+  CHECK_TRUE(h.Send("rbbz-settings/invoke/settings.restore_recommended/-").status == Status::kOk);
+  CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
   CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text("60")));
 }
 

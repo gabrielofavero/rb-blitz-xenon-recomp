@@ -458,7 +458,7 @@ filtering, render scale, letterbox, safe area/overscan, overscan cutoff, ditheri
   behind `REXGLUE_ENABLE_FIDELITYFX=OFF` in this cache) are **hidden**, not shown greyed: the build
   flag is not something a user can act on from the launcher.
 - Free bonus once the SDK gains it: master volume (`audio_volume` → `SetOutputGain`), which does not exist today.
-- Frame-rate expansion was deferred at the time; it now has a [feasibility plan](../todo/2026-10-25-framerate-expansion-plan.md).
+- Frame-rate expansion was deferred at the time; it now has a [feasibility plan](2026-10-25-framerate-expansion-plan.md).
   Do not put a frame-rate row in.
 
 M1 ships this tab in full (§1.1); a row for a feature that does not exist yet (master volume) stays out

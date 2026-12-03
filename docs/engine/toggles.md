@@ -119,12 +119,19 @@ semaphore/fence ordering. SDK patch 0073 implements the default in the Mac loade
 the [frame-pacing study](vulkan-performance.md#native-scale-frame-pacing-and-queue-serialization-2026-11-15)
 records the confirmed blocking path and the pending manual performance check.
 
-`probe_framerate` (Diagnostics, default **false**, restart-scoped) writes one
+`blitz.gpu.fps_limit` (default **60**) paces completed guest iterations in menus
+and gameplay. The settings screen offers 30, recommended 60, 120 and Unlocked.
+Unlocked stores `uncapped` and bypasses the guest limiter. V-Sync on the same
+page controls standard guest vblank pacing and D3D12/Vulkan presentation policy.
+Turn V-Sync off to exceed the standard 60 Hz guest pacing. The SDK presenter
+cap `gpu.frame_limit` defaults to `0`, which leaves its own limiter off.
+
+`blitz.diagnostics.probe_framerate` (default **false**, restart-scoped) writes one
 bounded line per wall-clock second with completed guest main-loop draw counts,
 guest present-routine call counts, and the sample count and latest input/output
 of Blitz's song-clock filter. The probe has no on-screen UI and does not change
 the guest refresh or limit. These counts do not measure physical display
-scanout. See the [framerate expansion plan](../plans/todo/2026-10-25-framerate-expansion-plan.md)
+scanout. See the [framerate expansion plan](../plans/finished/2026-10-25-framerate-expansion-plan.md)
 and [framerate_probe.cpp](../../src/diag/framerate_probe.cpp).
 
 `blitz.diagnostics.probe_frame_timing` (default **false**, restart-scoped)

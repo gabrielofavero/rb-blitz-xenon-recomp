@@ -96,7 +96,7 @@ Preserve and measure the existing work instead of implementing it again:
 | --- | --- |
 | D1 | Separate guest CPU work, renderer CPU work, GPU execution, memory pressure and presentation delay before selecting an optimization. Extend existing diagnostics with bounded, opt-in collection. |
 | D2 | Establish smooth 720p first as a diagnostic milestone, then pass real 1080p. 720p stability does not finish this plan. |
-| D3 | Keep the audio-derived clock and 60 Hz gameplay behavior. Do not obtain higher throughput by skipping required simulation, audio servicing or draws. Above-60 engine work remains in the [framerate expansion plan](2026-10-25-framerate-expansion-plan.md). |
+| D3 | Keep the audio-derived clock and 60 Hz gameplay behavior. Do not obtain higher throughput by skipping required simulation, audio servicing or draws. Above-60 engine work remains in the [framerate expansion plan](../finished/2026-10-25-framerate-expansion-plan.md). |
 | D4 | Make lossless optimizations first. Lower-resolution effects or reconstruction are separate quality options and cannot be reported as native 1080p acceptance. |
 | D5 | Keep each cache's resolution multiplier fixed until an explicit, synchronized cache rebuild. Choose its initial capacity from required profiles, rather than silently reserving for an unused native display tier. |
 | D6 | Preserve immutable upload snapshots and CPU/GPU ordering. Unified memory does not authorize binding live writable guest pages directly as the renderer's historical snapshot. |

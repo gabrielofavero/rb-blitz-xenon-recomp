@@ -1107,7 +1107,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       SubmenuRow("settings_video_menu", "settings_video_screen", "Video", "Display and graphics settings")
   }});
   out.push_back(PanelSpec{"settings_video_panel", "settings_video_screen", "settings_av_screen", MenuPanels(), {
-      SubmenuRow("settings_display_menu", "settings_display_screen", "Display", "Set screen size, rotation, and V-Sync"),
+      SubmenuRow("settings_display_menu", "settings_display_screen", "Display", "Set screen size and rotation"),
       SubmenuRow("settings_graphics_menu", "settings_graphics_screen", "Graphics", "Set smoothing, textures, and effects")
   }});
 
@@ -1125,8 +1125,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                                                  "Borderless", "fullscreen", "Full Screen"})),
                               SubmenuRow("settings_orientation_menu", "settings_orientation_screen", "Orientation",
                                          "Set menu and gameplay orientation"),
-                              BoolRow("settings_vsync", "graphics.vsync", "V-Sync",
-                                      "Prevent screen tearing"),
                               BoolRow("settings_overscan", "guest.overscan", "Overscan",
                                       "Fill the screen to its edges"),
                           }});
@@ -1198,13 +1196,16 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                                               true),
                               SelectRow("settings_renderer", "graphics.renderer", "Renderer", "Set graphics backend (restart required)", Choices({"d3d12", "D3D12", "vulkan", "Vulkan"})),
                               SubmenuRow("settings_framerate_menu", "settings_framerate_screen",
-                                         "Framerate", "Set the FPS limit and counter"),
+                                         "Framerate", "Adjust frame pacing"),
                           }});
 
   out.push_back(PanelSpec{"settings_framerate_panel", "settings_framerate_screen",
                           "settings_graphics_screen", MenuPanels(), {
       SelectRow("settings_fps_limit", "graphics.fps_limit", "FPS Limit",
-                "Cap the game's frame rate", Choices({"60", "60 FPS", "30", "30 FPS"})),
+                "Turn off V-Sync to exceed 60 FPS",
+                Choices({"30", "30 FPS", "60", "60 (Recommended)",
+                         "120", "120 FPS", "uncapped", "Unlocked"})),
+      BoolRow("settings_vsync", "graphics.vsync", "V-Sync", "Prevent screen tearing"),
       SelectRow("settings_fps_counter", "graphics.fps_counter", "FPS Counter",
                 "Show the frame rate in a screen corner",
                 Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",

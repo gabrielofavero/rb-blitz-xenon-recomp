@@ -1817,10 +1817,10 @@ void TestIOSReleaseSettings() {
   service.SetBootValues({{SettingId::kResolution, device_pixels}}, "settings.graphics.aspect_scale");
   CHECK_TRUE(service.EffectiveValue(SettingId::kResolution).width == 1568);
   CHECK_TRUE(service.EffectiveValue(SettingId::kResolution).height == 720);
-  CHECK_TRUE(service.EffectiveValue(SettingId::kVsync).boolean);
+  CHECK_FALSE(service.EffectiveValue(SettingId::kVsync).boolean);
   const uint64_t edit = service.BeginEdit(service.revision());
   for (const auto id : {SettingId::kDisplay, SettingId::kResolution, SettingId::kAspectRatio,
-                        SettingId::kRenderScale, SettingId::kVsync, SettingId::kRenderer}) {
+                        SettingId::kRenderScale, SettingId::kRenderer}) {
     const auto* row = service.DescriptorFor(id);
     CHECK_TRUE(row != nullptr && row->availability == Availability::kHidden);
     if (row == nullptr) continue;
@@ -1829,7 +1829,8 @@ void TestIOSReleaseSettings() {
     service.SetOverrides({{id, service.RequestedValue(id)}}, {{id, Source::kCommandLine}});
     CHECK_TRUE(ValueEquals(service.EffectiveValue(id), row->compiled_default));
   }
-  for (const auto id : {SettingId::kAntiAliasing, SettingId::kFiltering, SettingId::kButtonScheme}) {
+  for (const auto id : {SettingId::kAntiAliasing, SettingId::kFiltering, SettingId::kButtonScheme,
+                        SettingId::kFpsLimit, SettingId::kVsync}) {
     const auto* row = service.DescriptorFor(id);
     CHECK_TRUE(row != nullptr && row->availability == Availability::kVisible);
   }

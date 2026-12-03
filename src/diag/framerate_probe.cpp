@@ -311,11 +311,17 @@ void PaceGuestFrame() {
   using Clock = std::chrono::steady_clock;
   thread_local auto last_frame = Clock::time_point::min();
   const auto now = Clock::now();
-  if (rb_blitz::content_progress::IsFramerateUncapped()) {
+  const auto limit = rb_blitz::settings::title::fps_limit.Get();
+  if (limit == "uncapped" || rb_blitz::content_progress::IsFramerateUncapped()) {
     last_frame = now;
     return;
   }
-  const int fps = rb_blitz::settings::title::fps_limit.Get() == "30" ? 30 : 60;
+  int fps = 60;
+  if (limit == "30") {
+    fps = 30;
+  } else if (limit == "120") {
+    fps = 120;
+  }
   const auto period = std::chrono::ceil<std::chrono::microseconds>(
       std::chrono::duration<double>(1.0 / fps));
   const auto deadline = last_frame + period;

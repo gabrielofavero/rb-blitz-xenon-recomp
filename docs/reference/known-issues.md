@@ -12,7 +12,7 @@ section are grouped in the [engine compatibility](../plans/todo/2026-10-31-engin
 [content and music](../plans/todo/2026-10-31-content-and-music-closeout-plan.md),
 and [runtime UI](../plans/todo/2026-10-31-runtime-ui-acceptance-plan.md)
 plans. The existing [button-layout](../plans/finished/2026-10-19-button-layout-hotswap-plan.md),
-[framerate](../plans/todo/2026-10-25-framerate-expansion-plan.md) and
+[framerate](../plans/finished/2026-10-25-framerate-expansion-plan.md) and
 [pixel investigation](../plans/finished/2026-10-29-ui-pixel-imperfections-investigation-plan.md)
 plans retain their subjects. Rows below that say **fixed**, **closed** or
 **superseded** are historical measurements, not open tasks; retained limits are
@@ -181,13 +181,15 @@ were added to startup preparation, but their worker compilation occurred during
 the smooth replay. A new capture with the long D3D12 operation timing is needed.
 See the [shader-cache investigation](../engine/shader-cache.md#bounce-man-first-play-stalls-2026-11-15).
 
-**Higher framerates are unvalidated (2026-11-10):** Diagnostic 75/90/120 Hz
-guest-refresh runs reached their targets on the title screen. D3D12 gameplay on
-this GTX 970 machine averaged 41 guest draws/s in a 960×540 retail pilot; Ultimate
-with Disable Plots at 720×540 averaged 20.5/s at 60 Hz and 26.5/s at 120 Hz in
-short pilots with different cache warmth. These results do not pass the sustained
-gameplay or timing gates, so the original refresh behavior remains in place.
-See the [framerate expansion plan](../plans/todo/2026-10-25-framerate-expansion-plan.md)
+**Higher framerate coverage (2026-12-03):** The uncapped Xbox Dev Mode trial
+worked well in the owner's play test. It averaged 64.3 guest draws/s in
+31.261 seconds of gameplay samples. Sustained 120 FPS and controlled timing
+and scoring comparisons remain unmeasured across the release matrix.
+Historical D3D12 desktop gameplay averaged 41 guest draws/s in a 960×540 retail
+pilot. Ultimate with Disable Plots at 720×540 averaged 20.5/s at 60 Hz and
+26.5/s at 120 Hz in short pilots with different cache warmth. Choose 60 FPS for
+the recommended baseline.
+See the [framerate expansion plan](../plans/finished/2026-10-25-framerate-expansion-plan.md)
 for conditions and raw log paths.
 
 **Messages update route (2026-11-06):** The guest-authored UPDATE GAME hint and

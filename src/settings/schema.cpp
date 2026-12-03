@@ -294,9 +294,10 @@ std::vector<SchemaRow> BuildTable() {
   {
     Descriptor d = Make(SettingId::kFpsLimit, Category::kGraphics, Provider::kNative,
                         WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("60"));
-    d.choices = Choices({{"60", "60 FPS"}, {"30", "30 FPS"}});
+    d.choices = Choices({{"30", "30 FPS"}, {"60", "60 (Recommended)"},
+                         {"120", "120 FPS"}, {"uncapped", "Unlocked"}});
     rows.push_back(Row(std::move(d), {"graphics", "fps_limit"}, "", "FPS Limit",
-                       "Cap the game's frame rate."));
+                       "Turn off V-Sync to exceed 60 FPS."));
   }
   {
     Descriptor d = Make(SettingId::kFpsCounter, Category::kGraphics, Provider::kNative,
@@ -914,8 +915,7 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
   }
   if (release.mobile_preview) {
     // Match the mobile menu without changing the host's window or graphics backend.
-    for (const auto id : {SettingId::kRenderer, SettingId::kDisplay,
-                          SettingId::kResolution, SettingId::kVsync})
+    for (const auto id : {SettingId::kRenderer, SettingId::kDisplay, SettingId::kResolution})
       release.rules[id].hidden = true;
   }
   if (platform == HostPlatform::kIOS) {
@@ -941,8 +941,7 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
              {SettingId::kDisplay, EnumValue("fullscreen")},
              {SettingId::kResolution, ResolutionValue(0, 0)},
              {SettingId::kAspectRatio, EnumValue("auto")},
-             {SettingId::kRenderScale, EnumValue("1x")},
-             {SettingId::kVsync, BoolValue(true)}}) {
+             {SettingId::kRenderScale, EnumValue("1x")}}) {
       RowRule rule;
       rule.hidden = true;
       rule.fixed_default = id != SettingId::kResolution;

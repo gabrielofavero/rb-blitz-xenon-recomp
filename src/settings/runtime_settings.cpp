@@ -172,8 +172,8 @@ rex::Setting<std::string> rb_blitz::settings::title::gpu_backend{
 
 rex::Setting<std::string> rb_blitz::settings::title::fps_limit{
     &rb_blitz::settings::TitleSettingOwner("blitz.gpu"), "fps_limit", "60",
-    "Maximum number of game frames per second.",
-    rex::Allowed{"30", "60"}};
+    "Maximum number of game frames per second. 'uncapped' bypasses the game limit.",
+    rex::Allowed{"30", "60", "120", "uncapped"}};
 
 rex::Setting<std::string> rb_blitz::settings::title::fps_counter{
     &rb_blitz::settings::TitleSettingOwner("blitz.gpu"), "fps_counter", "off",

@@ -2,16 +2,16 @@
 
 The baseline observations below link to the exact pre-migration SDK commit. In v0.11, public `UISettings.video_mode_refresh_rate` owns guest refresh; private `src/gpu/xenos/xenos_graphics_driver_base.cpp` schedules vblanks and `src/gpu/xenos/host/d3d12/d3d12_presenter.cpp` presents frames. Recheck timing assumptions against those owners before implementation.
 
-**Status: to do (paused 2026-11-10 after P0/P1 diagnostic work). No higher rate is validated.**
-This analysis uses the current source, the recorded 2026-09-20 pacing experiment,
-and public RB3 sources inspected on 2026-10-25. Higher-rate gameplay, scoring and
-physics correctness remain unproven. Existing shader-preparation changes in the
-working tree are independent of this plan.
+**Status: delivered 2026-12-03.**
+Section 9 records the delivered FPS setting and validation scope. The historical
+research below uses the recorded 2026-09-20 pacing experiment and public RB3
+sources inspected on 2026-10-25. Quantitative scoring and physics comparisons
+remain unverified.
 
 ## 1. Finding and scope
 
 **Feasible as a gated engineering project; not established safe as a settings-only
-change.** The port already runs above 60 FPS when V-Sync is disabled. RB3's shared
+change.** The historical uncapped experiment reached above 60 FPS. RB3's shared
 engine has elapsed-time task scheduling and audio-driven gameplay time, so there
 is no evidence that increasing render cadence necessarily doubles song speed.
 However, it also has frame-dependent camera simulation, per-poll housekeeping
@@ -34,8 +34,10 @@ is an implementation limit of that setting, not a physics or gameplay guarantee.
 
 ### 2.1 Default, configured cadence and measured cadence
 
-**[tree]** There is a boolean V-Sync row, default **true**, and no separate FPS
-limit row: [schema.cpp](../../../src/settings/schema.cpp), `kVsync`.
+**[tree]** V-Sync defaults to **on**, and FPS Limit offers 30, 60, 120 and
+Unlocked with **60 FPS** as the default. The limit paces complete menu and gameplay iterations
+at the shared draw boundary in [framerate_probe.cpp](../../../src/diag/framerate_probe.cpp).
+The [FPS Limit descriptor](../../../src/settings/schema.cpp) defines the public choices.
 The SDK defaults `video_mode_refresh_rate` to **60.0 Hz**
 ([window.cpp](https://github.com/rexglue/rexglue-sdk/blob/c94f5ebdcb3c9d1a460ca48e04f9758448f8d518/src/ui/window.cpp));
 `GetConfiguredVideoModeRefreshRate` clamps an explicit request to **24..240 Hz**
@@ -108,7 +110,7 @@ evidence can establish the corresponding Blitz behavior**. No inspected source
 documents a universal safe ceiling. This is a scoped result, not an exhaustive
 claim about every upstream issue, branch or unpublished discovery.
 
-## 4. Decisions
+## 4. Original research decisions
 
 | Id | Decision |
 | --- | --- |
@@ -123,7 +125,7 @@ claim about every upstream issue, branch or unpublished discovery.
 | D9 | Discovery's temporary acceleration must become an explicit temporary policy override if a new limiter would throttle it. Restore the latest player request, including cancellation, failure and settings changes during discovery. Never accelerate active gameplay under that override. |
 | D10 | The owner's test workflow applies: build before a requested manual test, then ask whether the owner wants to perform the gameplay test and wait before driving the UI. This analysis did not navigate the game. |
 
-## 5. Implementation packages and gates
+## 5. Original implementation packages and gates
 
 **P0 -> P1 -> P2/P3 -> P4 -> P5.** P0/P1 are diagnostic work. No public high-rate
 row is enabled until P4 passes for that rate and backend.
@@ -224,7 +226,7 @@ Explain the effective rate when V-Sync/guest refresh constrains a requested cap.
 Persist the player's request, log the effective cap/guest Hz/presentation policy,
 and require restart under D6. Test command-line overrides, invalid/old values and
 save/cancel. Coordinate with the
-[hot-apply plan](../finished/2026-10-24-settings-hot-apply-plan.md) without promising a hot
+[hot-apply plan](2026-10-24-settings-hot-apply-plan.md) without promising a hot
 refresh update it has not implemented. Route discovery acceleration through D9.
 
 **Gate:** settings tests cover policy combinations, migration, persistence,
@@ -275,8 +277,8 @@ Run relevant non-UI tests, a release build, the documentation checker and
 
 ## 6. Remaining uncertainties
 
-- The current executable's achieved in-song FPS and CPU/GPU headroom have not
-  been measured here. A new control is necessary before any performance promise.
+- The Xbox diagnostic measured above-60 gameplay cadence in section 8. CPU and
+  GPU headroom and sustained 120 FPS remain unmeasured.
 - Whether Blitz uses RB3's camera-shake body and which particle/physics routes
   are active remain unproven; matching type names alone cannot establish either.
 - Blitz-specific judgement, moving power-ups and collisions have not yet been
@@ -284,8 +286,7 @@ Run relevant non-UI tests, a release build, the documentation checker and
   those title-specific questions.
 - No tested upper safe FPS ceiling is known from this research. 120 is a proposed
   first target; 240 is only inside the SDK's configurable refresh range.
-- The 2026-10-25 version was a documentation-only analysis. Section 7 records
-  later build and gameplay probes; no high-FPS gameplay rate has been validated.
+- Sections 7 and 8 record the later build and gameplay probes.
 
 ## 7. Implementation log (2026-11-10)
 
@@ -318,10 +319,71 @@ The title/splash observations were deliberately separated from gameplay:
 | Ultimate with Disable Plots, guest refresh 120 Hz | 720×540 | 26.5/s mean across 46.9 s, median one-second count 28 | `out/_swap/framerate/ultimate-plotless/run120.log`; warmer-cache gameplay pilot on the same build. The title reached roughly 120/s before song entry, then fell far below target in gameplay. |
 
 The machine has not sustained even the 60 Hz control in these gameplay pilots.
-Therefore title-screen success does not pass P1, and there is no evidence to
-release 75, 90 or 120 FPS. The Ultimate result is a different payload and cold
+The title-screen result established guest cadence only. The Ultimate result is a different payload and cold
 cache; it is not a controlled claim that Disable Plots reduces performance.
 The 60/120 Ultimate pair also differs in cache warmth, so the numerical gap is
 not an engine-rate effect. Repeated warm controls, full-song timing,
-judgement, collision, pause and backend tests remain open. P2 and P3 are gated
-by those results.
+judgement, collision, pause and backend tests remain unverified.
+
+## 8. Xbox uncapped diagnostic (2026-12-03)
+
+The diagnostic build used `xbox-uwp-amd64-release` with
+`-DRBBLITZ_XBOX_UNCAPPED=ON` and the bundled AppX. The standard build now uses the
+regular in-game setting.
+
+The diagnostic launcher sets `blitz.gpu.fps_limit=uncapped`, `gpu.vsync=false`,
+`gpu.frame_limit=0` and `blitz.diagnostics.probe_framerate=true` at command-line
+priority. The first override bypasses the shared guest iteration limiter in
+menus and gameplay. The next two request unsynchronized D3D12 presentation and
+remove the SDK presentation-thread limit. The overrides live for the session.
+The probe records guest draw and present-call counts and the latest song-clock
+samples in `LocalCache/Diagnostics/game.log`. Displayed cadence still depends on
+the console, output mode and display.
+
+The Xbox release build passed with the option enabled. The signed bundled AppX
+audit matched the Xbox executable and all four launch arguments. Device Portal
+confirmed the in-place update from `1.0.2.1` to `1.0.2.2`. Seven focused Windows
+host tests passed across settings, presentation, and discovery pacing. The
+full Windows release build was still running at the Xbox handoff. Build, test,
+package, and deployment output is under `out/xbox-dev-mode/uncapped-*.log`.
+
+The owner reported good results on Xbox on 2026-12-03. The Device Portal
+session log is at `out/xbox-dev-mode/uncapped-owner-session.log`. It records
+3840×2160 HDMI output, a 1920×1080 CoreWindow, and guest draw scale 3×.
+
+| Captured phase | Duration | Mean guest draws/s | Window range |
+| --- | ---: | ---: | ---: |
+| After discovery and before the first song-clock sample | 25.515 s | 68.8 | 25.0–76.7 |
+| Windows with song-clock samples | 31.261 s | 64.3 | 61.8–67.2 |
+
+All 31 song-clock windows exceeded 60 guest draws/s. Present-routine calls
+matched the gameplay draw count. The capture establishes above-60 guest
+cadence for this run. Physical display delivery, sustained 120 FPS and
+controlled timing and scoring comparisons remain unmeasured.
+
+## 9. Delivery (2026-12-03)
+
+Video → Graphics → Framerate offers **30 FPS**, **60 FPS** (recommended),
+**120 FPS**, and **Unlocked**. The existing setting stores `30`, `60`, `120`,
+or `uncapped` and applies live to the complete guest draw loop. Recommended
+Settings restores 60 FPS. V-Sync remains a separate preference and can limit
+high-rate modes to the default guest vblank cadence. It is on the same page
+on desktop, Xbox, and mobile. The SDK frame limiter remains independently
+configurable through advanced options.
+
+The Xbox feedback above qualified the uncapped mode for opt-in use. The
+standard settings build still needs device verification of each cap and
+live transitions. The controlled scoring, power-up, timing and backend
+comparisons in section 5 remain unmeasured. The 60 FPS default provides the
+reference for any later qualification work.
+
+Windows and Xbox release builds passed. Nine focused CTest cases and the
+Ultimate restore payload case passed. The settings bridge cases cover live
+save and reload of each choice, rejection of an unsupported rate, and restoring
+60 FPS through Recommended Settings. The caption measurements fit the strip
+in 810 combinations of text, resolution, size and Windows font.
+
+The signed bundled AppX audit matched the current executable and its standard
+launch options. Device Portal verified an in-place update to `1.0.2.3`. The
+updated game was left closed for manual verification. Build, test, package, and
+deployment output is under `out/xbox-dev-mode/framerate-*.log`.

@@ -1,5 +1,14 @@
 # In-game settings — resolution and graphics (P2, P4, ultrawide)
 
+## Framerate (2026-12-03)
+
+**Video → Graphics → Framerate** contains FPS Limit, V-Sync and FPS Counter.
+The limit applies live to complete menu and gameplay frames. Choose **30 FPS**,
+**60 FPS** (default and Recommended Settings), **120 FPS** or **Unlocked**.
+V-Sync is independent and defaults on. Turn it off to exceed the standard 60 Hz
+guest pacing. Achieved rates depend on the hardware, render scale and
+presentation path. See the [framerate record](../plans/finished/2026-10-25-framerate-expansion-plan.md).
+
 ## Interface and gameplay profiles (2026-11-18)
 
 The [native-aspect policy](../plans/finished/2026-11-18-native-aspect-resolution-policy.md)
