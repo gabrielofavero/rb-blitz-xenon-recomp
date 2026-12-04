@@ -454,7 +454,7 @@ index d6c74f6..eec4c77 100644
    const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
-@@ -2259,6 +2290,107 @@ void VulkanTextureCache::ShutdownScaledResolveBuffer() {
+@@ -2259,6 +2290,109 @@ void VulkanTextureCache::ShutdownScaledResolveBuffer() {
    scaled_resolve_last_written_range_ = std::make_pair(static_cast<u64>(0), static_cast<u64>(0));
  }
  
@@ -548,9 +548,11 @@ index d6c74f6..eec4c77 100644
 +}
 +
 +void VulkanTextureCache::UseScaledResolveSegments(bool write) {
-+  // Older descriptors can still refer to superseded buffers in this submission.
-+  // Include them until their submission fence completes.
++  // A migrated segment can still have descriptors in its retirement submission.
++  // Later submissions use the live mapping and cannot extend that buffer's lifetime.
++  const u64 submission = command_processor_.GetCurrentSubmission();
 +  for (const auto& segment : scaled_resolve_segment_buffers_) {
++    if (segment->retired_submission && segment->retired_submission < submission) continue;
 +    command_processor_.PushBufferMemoryBarrier(segment->buffer, 0, VK_WHOLE_SIZE,
 +        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 +        VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
@@ -562,7 +564,7 @@ index d6c74f6..eec4c77 100644
  bool VulkanTextureCache::GetScaledResolveRange(u32 start_unscaled, u32 length_unscaled,
                                                 u32 length_scaled_alignment_log2,
                                                 u64& start_scaled_out,
-@@ -2294,6 +2426,43 @@ bool VulkanTextureCache::GetScaledResolveRange(u32 start_unscaled, u32 length_un
+@@ -2294,6 +2428,43 @@ bool VulkanTextureCache::GetScaledResolveRange(u32 start_unscaled, u32 length_un
  }
  
  bool VulkanTextureCache::AllocateScaledResolveBuffer(u64 start_scaled, u64 length_scaled) {
@@ -606,7 +608,7 @@ index d6c74f6..eec4c77 100644
    if (!length_scaled || !scaled_resolve_buffer_sparse_) {
      return true;
    }
-@@ -2356,6 +2525,7 @@ void VulkanTextureCache::GetScaledResolveUsageMasks(VkPipelineStageFlags& stage_
+@@ -2356,6 +2527,7 @@ void VulkanTextureCache::GetScaledResolveUsageMasks(VkPipelineStageFlags& stage_
  }
  
  void VulkanTextureCache::UseScaledResolveBufferForRead() {
@@ -614,7 +616,7 @@ index d6c74f6..eec4c77 100644
    if (!scaled_resolve_buffer_) {
      return;
    }
-@@ -2385,6 +2555,7 @@ void VulkanTextureCache::UseScaledResolveBufferForRead() {
+@@ -2385,6 +2557,7 @@ void VulkanTextureCache::UseScaledResolveBufferForRead() {
  
  void VulkanTextureCache::UseScaledResolveBufferForWrite(u64 written_start_scaled,
                                                          u64 written_length_scaled) {

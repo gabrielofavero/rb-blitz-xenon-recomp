@@ -284,7 +284,7 @@ new file mode 100644
 +      "repository": "https://github.com/KhronosGroup/MoltenVK.git",
 +      "commit": "db445ff2042d9ce348c439ad8451112f354b8d2a",
 +      "patch": "cmake/patches/moltenvk/0001-retain-presentation-drawable.patch",
-+      "patch_sha256": "46b6637d99c4fe3eea73c3660cbc07cebc4bad4edb5fc60993ed27d58e48a886"
++      "patch_sha256": "4fd6991b2545341525feb3f26b5742d9ddf83579829bcde1626c278f03ca9b35"
 +    }
 +  }
 +}
@@ -428,7 +428,7 @@ diff --git a/cmake/patches/moltenvk/0001-retain-presentation-drawable.patch b/cm
 new file mode 100644
 --- /dev/null
 +++ b/cmake/patches/moltenvk/0001-retain-presentation-drawable.patch
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,220 @@
 +diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
 +--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
 ++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
@@ -573,7 +573,26 @@ new file mode 100644
 + 	}];
 + 
 + 	signal(signaler.semaphore, signaler.semaphoreSignalToken, mtlCmdBuff);
-+@@ -1732,8 +1746,7 @@
++@@ -1711,7 +1725,13 @@
++ 
++-	// If the presentation time is not available, use the current nanosecond runtime clock,
++-	// which should be reasonably accurate (sub-ms) to the presentation time. The presentation
++-	// time will not be available if the presentation did not actually happen, such as when
++-	// running headless, or on a test harness that is not attached to the windowing system.
++-	if (actualPresentTime == 0) { actualPresentTime = mvkGetRuntimeNanoseconds(); }
+++	// An identified timing request on real hardware must keep zero when Metal
+++	// did not report a display time. Untagged and simulator presents retain
+++	// the runtime clock fallback.
+++#if MVK_OS_SIMULATOR
+++	const bool useRuntimeFallback = true;
+++#else
+++	const bool useRuntimeFallback = presentInfo.presentIDGoogle == 0;
+++#endif
+++	if (actualPresentTime == 0 && useRuntimeFallback) {
+++		actualPresentTime = mvkGetRuntimeNanoseconds();
+++	}
++ 
++@@ -1732,8 +1752,7 @@
 + 
 + // Releases the CAMetalDrawable underlying this image.
 + void MVKPresentableSwapchainImage::releaseMetalDrawable() {

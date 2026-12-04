@@ -1,8 +1,9 @@
-"""Attach-only Windows performance capture; never launches or drives the game.
+"""Windows performance capture and cross-platform guest timing analysis.
 
-Raw samples, PresentMon CSV and tool identities remain beside each report. Frame
-quantiles require PresentMon v2 rows; the game's one-second probe cannot supply
-them. Use schedule to create an inert, alternating cold/warm run inventory.
+Raw samples, PresentMon CSV and tool identities remain beside each report.
+The guest-song command reads existing game logs and frame receipts. Guest draw
+and swap intervals measure guest work. Display intervals require a native
+display capture. Use schedule to create an alternating cold/warm run inventory.
 """
 import argparse
 from bisect import bisect_left
@@ -29,7 +30,7 @@ GPU_TIMING_RECORD = re.compile(
     r"\b(gpu_timing(?:_frame|_dropped|_config|_unavailable|_pm4|_attachment)?|shared_memory_snapshots):\s+")
 GPU_TIMING_MARKERS = ("gpu_timing_frame", "gpu_timing_config", "gpu_timing_unavailable", "gpu_timing_pm4",
                       "shared_memory_snapshots")
-GPU_TIMING_SCOPES = ("submission", "resolve", "attachment", "present")
+GPU_TIMING_SCOPES = ("submission", "resolve", "attachment", "present", "draw")
 SNAPSHOT_PAGE_COUNTERS = ("reused_pages", "uploaded_pages")
 ATTACHMENT_OWNER_FIELDS = ("base_tiles", "pitch_tiles", "format", "guest_samples", "depth")
 ATTACHMENT_WORK_FIELDS = ("transfer_bytes", "clear_bytes", "depth_snapshot_bytes", "prefix_copy_bytes",
@@ -798,13 +799,90 @@ def analyze_guest_frame_window(path, window):
     if len(attempts) != 1:
         raise ValueError("expected one active song attempt in the captured frame records")
     draws = [row for row in samples if row["event"] == "draw"]
-    starts = sorted(int(row["begin_us"]) for row in draws)
+    draw_starts = sorted(int(row["begin_us"]) for row in draws)
+    swaps = sorted(int(row["end_us"]) for row in samples if row["event"] == "swap")
     return dict(source_sha256=sha256(path), attempt=attempts.pop(), draw_count=len(draws),
-                clock_anchor=anchor,
-                swap_count=sum(row["event"] == "swap" for row in samples),
+                clock_anchor=anchor, swap_count=len(swaps),
                 draw_wall_ms=summarize_values([(int(row["end_us"]) - int(row["begin_us"])) / 1000
                                                for row in draws]),
-                draw_interval_ms=summarize_values([(b - a) / 1000 for a, b in zip(starts, starts[1:])]))
+                draw_interval_ms=summarize_values([(b - a) / 1000
+                                                   for a, b in zip(draw_starts, draw_starts[1:])]),
+                swap_interval_ms=summarize_values([(b - a) / 1000 for a, b in zip(swaps, swaps[1:])]))
+
+
+def analyze_apple_display_window(path, window, anchor):
+    fields = ("present_id", "guest_swap", "submit_steady_us", "result", "actual_present_ns")
+    with Path(path).open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != list(fields):
+            raise ValueError("invalid Apple display timing receipt header")
+        rows = [tuple(int(row[field]) for field in fields) for row in reader]
+    if not rows:
+        return dict(status="unavailable", reason="no Apple display timing receipts")
+
+    prior_id, prior_submit = rows[0][0] - 1, 0
+    for present_id, swap, submit_us, result, actual_ns in rows:
+        if (present_id != prior_id + 1 or present_id < 1 or swap < 0 or submit_us <= 0 or
+                submit_us < prior_submit or not -2**31 <= result < 2**31 or actual_ns < 0):
+            raise ValueError("invalid sequence in Apple display timing receipts")
+        prior_id, prior_submit = present_id, submit_us
+
+    begin, end = [round(window[field] * 1e6) - anchor["unix_us"] + anchor["steady_us"]
+                  for field in ("utc_begin", "utc_end")]
+    if end <= begin:
+        raise ValueError("Apple display timing window must span at least one microsecond")
+    selected = [row for row in rows if begin <= row[2] < end and row[1] and row[3] in (0, 1000001003)]
+    displayed = defaultdict(set)
+    for _, swap, _, _, actual_ns in selected:
+        if actual_ns:
+            displayed[actual_ns].add(swap)
+
+    display_times, distinct_times, seen_swaps = [], [], set()
+    ambiguous = 0
+    for actual_ns, swaps in sorted(displayed.items()):
+        if len(swaps) != 1:
+            ambiguous += 1
+            continue
+        swap, = swaps
+        display_times.append(actual_ns)
+        if swap not in seen_swaps:
+            distinct_times.append(actual_ns)
+            seen_swaps.add(swap)
+
+    def intervals(times):
+        values = [(b - a) / 1e6 for a, b in zip(times, times[1:])]
+        return dict(**summarize_values(values), above_33_4_ms=sum(value > 33.4 for value in values),
+                    above_50_ms=sum(value > 50 for value in values))
+
+    elapsed = (end - begin) / 1e6
+    missing = sum(not row[4] for row in selected)
+    bracketed = rows[0][2] <= begin and end <= rows[-1][2]
+    status = "complete" if bracketed and not (missing or ambiguous) else "partial"
+    return dict(status=status if display_times else "unavailable", source_sha256=sha256(path),
+                runtime_requirement="Display qualification requires a verified patched MoltenVK binary.",
+                window_selection="Present submissions inside the guest song-clock window.",
+                bracketed=bracketed, retained_rows=len(rows), overwritten_rows=rows[0][0] - 1,
+                successful_guest_presents=len(selected), missing_display_times=missing,
+                ambiguous_display_times=ambiguous, displayed_guest_frames=len(display_times),
+                repeated_guest_frames=len(display_times) - len(distinct_times),
+                distinct_guest_frames=len(distinct_times),
+                distinct_guest_frames_per_second=len(distinct_times) / elapsed,
+                display_interval_ms=intervals(display_times), distinct_guest_interval_ms=intervals(distinct_times))
+
+
+def analyze_guest_song(log, guest_frames, begin, end, gpu_timing=False, apple_display=None):
+    window = select_song_window(log, begin, end)
+    guest = analyze_guest_frame_window(guest_frames, window)
+    elapsed = window["utc_end"] - window["utc_begin"]
+    result = dict(schema=1, window=window, guest_frames=guest, observed_seconds=elapsed,
+                  guest_draws_per_second=guest["draw_count"] / elapsed,
+                  guest_swaps_per_second=guest["swap_count"] / elapsed,
+                  display=dict(status="unmeasured", reason="requires native display observations"))
+    if gpu_timing:
+        result["gpu_timing"] = analyze_gpu_timing_window(log, window, guest)
+    if apple_display:
+        result["display"] = analyze_apple_display_window(apple_display, window, guest["clock_anchor"])
+    return result
 
 
 def describe_thread_role(name):
@@ -1017,7 +1095,8 @@ def summarize_gpu_timing_backend(frames, spans, dropped, duplicates):
                 frame_gpu_ms=summarize_ns(frame_ns),
                 frame_budget_counts={str(hz): dict(budget_ms=1000 / hz,
                     within_budget=sum(duration * hz <= 10**9 for duration in frame_ns)) for hz in (30, 60)},
-                scopes_ms={scope: summarize_ns(scope_ns[scope]) for scope in GPU_TIMING_SCOPES},
+                scopes_ms={scope: summarize_ns(scope_ns[scope]) for scope in GPU_TIMING_SCOPES
+                           if scope != "draw" or scope in scope_ns},
                 frame_receipts=[receipt for _, receipt in sorted(frames.items())])
 
 
@@ -1226,7 +1305,7 @@ def analyze_gpu_timing_window(log, window, guest=None):
                 frame_selection="Guest swap submission closes in the half-open song-clock window.",
                 measurement_scope=("Native graphics queue timestamps. Frame GPU time sums complete submission "
                                    "spans. Pass scopes are inclusive and may overlap. Presentation spans cover "
-                                   "guest output preparation; PresentMon reports host presentation separately."))
+                                   "guest output preparation. Host display observation is separate."))
 
 
 def full_song_route_window(checkpoints, clock_anchor):
@@ -1442,6 +1521,13 @@ def main():
     song.add_argument("--full-song-checkpoints", type=Path,
                       help="also report the verified uninterrupted route using checkpoints.jsonl")
     song.add_argument("--output", type=Path, required=True)
+    guest_song = commands.add_parser("guest-song", help="analyze guest timing without a host sampler")
+    guest_song.add_argument("--log", type=Path, required=True)
+    guest_song.add_argument("--guest-frames", type=Path, required=True, help="guest-frame-timing.csv receipt")
+    guest_song.add_argument("--window", type=float, nargs=2, metavar=("BEGIN", "END"), required=True)
+    guest_song.add_argument("--gpu-timing", action="store_true", help="report native GPU timestamp receipts")
+    guest_song.add_argument("--apple-display", type=Path, help="Apple native display timing CSV")
+    guest_song.add_argument("--output", type=Path, required=True)
     plan = commands.add_parser("schedule", help="write inert ordered run inventory")
     plan.add_argument("--pairs", type=int, default=5)
     plan.add_argument("--backend", action="append", choices=("d3d12", "vulkan"))
@@ -1475,6 +1561,10 @@ def main():
         write_json(args.output, analyze_song(args.capture, args.log, *args.window, swapchain=args.swapchain,
                                             guest_frames=args.guest_frames, gpu_timing=args.gpu_timing,
                                             full_song_checkpoints=args.full_song_checkpoints))
+    elif args.command == "guest-song":
+        write_json(args.output, analyze_guest_song(args.log, args.guest_frames, *args.window,
+                                                    gpu_timing=args.gpu_timing,
+                                                    apple_display=args.apple_display))
     elif args.command == "mark":
         clock = WindowsSampler()
         try:

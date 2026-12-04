@@ -6,8 +6,10 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <locale>
 #include <map>
 #include <span>
+#include <sstream>
 #include <string_view>
 #include <utility>
 
@@ -242,6 +244,17 @@ bool ParseNumber(std::string_view text, Number& result) {
   const auto [end, status] = std::from_chars(text.data(), text.data() + text.size(), result);
   return status == std::errc{} && end == text.data() + text.size();
 }
+
+#if defined(__APPLE__)
+bool ParseNumber(std::string_view text, double& result) {
+  // Floating-point from_chars requires newer Apple deployment targets.
+  if (text.empty() || text.front() == '+') return false;
+  std::istringstream input{std::string(text)};
+  input.imbue(std::locale::classic());
+  input >> std::noskipws >> result;
+  return input && input.eof();
+}
+#endif
 
 bool ParseSyncEvent(std::string_view line, uint32_t tick, Track& track, std::string& error) {
   const auto event = Word(line);

@@ -52,14 +52,21 @@ install. Full live capacity growth remains unsupported. See
 [implementation record](../plans/finished/2026-11-26-interface-render-memory.md).
 See the [memory study](../engine/vulkan-performance.md#apple-gpu-memory-retention-2026-11-26).
 
-**Apple FPS (2026-11-26):** guest register localization is enabled with SDK patch
-0100's shared-call correction and 61 explicit shared-register entries. The native
-720p route reaches gameplay and exits cleanly; a sequential comparison measures
-46.0 versus 43.1 guest iterations/s. Stable 60 fps remains unverified. Patch 0101
-adds exact upload reuse but defaults to disabled: changing swap pressure and
-concurrent simulator CPU load prevent a repeatable gain claim. No native iOS
-device FPS result is available. See the
-[frame-rate study](../engine/vulkan-performance.md#guest-register-allocation-and-frame-rate-2026-11-26).
+**Apple FPS (2026-12-04).** On the reference M1, later low-overhead
+*One Week* controls ranged from 31.57 to 40.55 distinct guest frames/s
+at 1080p and 40.19 to 44.51 at 720p. Earlier captures under heavier
+host load reached about 18/s and 32/s, respectively. The snapshot,
+bounded render-area and compact attachment screens leave the existing
+Apple renderer defaults in place. Opt-in MoltenVK transfer pitch
+specialization reduced whole-frame GPU time by 10–12% across two
+instrumented 1080p comparisons. Sustained 60 FPS and signed iOS runs remain
+unqualified.
+[Current captures](../plans/in-progress/2026-11-26-apple-performance-plan.md#8-implementation-record)
+
+The 2026-11-26 720p captures recorded 46.0 versus 43.1 guest iterations/s
+with and without guest register localization. SDK 0100 and its 61 explicit
+shared-register entries are integrated. Swap pressure and background load
+varied across the historical runs. [Frame-rate study](../engine/vulkan-performance.md#guest-register-allocation-and-frame-rate-2026-11-26)
 
 **Resolution aspect and song-start acceptance (2026-11-18):** the latest run still
 reports unchanged proportions and crashes entering gameplay. The

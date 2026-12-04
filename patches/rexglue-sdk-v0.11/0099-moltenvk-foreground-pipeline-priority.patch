@@ -108,17 +108,33 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 diff --git a/src/base/threading_posix.cpp b/src/base/threading_posix.cpp
 --- a/src/base/threading_posix.cpp
 +++ b/src/base/threading_posix.cpp
-@@ -988,6 +988,19 @@
+@@ -988,6 +988,35 @@
        pthread_attr_destroy(&attr);
        return false;
      }
 +#if REX_PLATFORM_MAC
 +    if (params.initial_priority != 0) {
-+      // Darwin schedules application work through QoS. POSIX attributes with
-+      // inherited scheduling do not apply the requested worker priority.
-+      const qos_class_t qos = params.initial_priority < 0
-+          ? (params.initial_priority < -1 ? QOS_CLASS_BACKGROUND : QOS_CLASS_UTILITY)
-+          : (params.initial_priority > 1 ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED);
++      // Use the POSIX ThreadPriority values for Darwin QoS. In particular,
++      // preparation workers use kBelowNormal and belong in the utility class.
++      qos_class_t qos;
++      switch (params.initial_priority) {
++        case ThreadPriority::kLowest:
++          qos = QOS_CLASS_BACKGROUND;
++          break;
++        case ThreadPriority::kBelowNormal:
++        case -1:
++          qos = QOS_CLASS_UTILITY;
++          break;
++        case ThreadPriority::kNormal:
++          qos = QOS_CLASS_DEFAULT;
++          break;
++        case ThreadPriority::kAboveNormal:
++          qos = QOS_CLASS_USER_INITIATED;
++          break;
++        default:
++          qos = params.initial_priority < -1 ? QOS_CLASS_BACKGROUND : QOS_CLASS_USER_INTERACTIVE;
++          break;
++      }
 +      if (pthread_attr_set_qos_class_np(&attr, qos, 0) != 0) {
 +        pthread_attr_destroy(&attr);
 +        return false;
@@ -128,7 +144,7 @@ diff --git a/src/base/threading_posix.cpp b/src/base/threading_posix.cpp
      if (params.initial_priority != 0) {
        sched_param sched{};
        sched.sched_priority = params.initial_priority + 1;
-@@ -1000,6 +1013,7 @@
+@@ -1000,6 +1029,7 @@
          return false;
        }
      }
@@ -136,3 +152,17 @@ diff --git a/src/base/threading_posix.cpp b/src/base/threading_posix.cpp
      ThreadStartData* const start = start_data.release();
      if (pthread_create(&thread_, &attr, ThreadStartRoutine, start) != 0) {
        start_data.reset(start);
+diff --git a/include/rex/platform/thread.h b/include/rex/platform/thread.h
+--- a/include/rex/platform/thread.h
++++ b/include/rex/platform/thread.h
+@@ -157,7 +157,9 @@
+   struct CreationParameters {
+     size_t stack_size = 4_MiB;
+     bool create_suspended = false; /**< Starts suspended until Resume. */
+-    i32 initial_priority = 0;      /**< Nonzero uses SCHED_FIFO on POSIX, unused on Windows. */
++    /** Zero inherits scheduling. Other values select Darwin QoS or POSIX SCHED_FIFO.
++     *  Windows ignores this field. */
++    i32 initial_priority = 0;
+   };
+ 
+   /**

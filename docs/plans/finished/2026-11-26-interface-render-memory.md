@@ -8,7 +8,7 @@ Reduce the startup memory cliff when increasing Interface render scale, preserve
 guest-visible render/texture aliasing, and recover from allocation failure without
 approving an incomplete frame. Investigate portrait menu targets separately from
 gameplay projection. The broader Apple frame-time work remains in the
-[performance plan](../todo/2026-11-26-apple-performance-plan.md).
+[performance plan](../in-progress/2026-11-26-apple-performance-plan.md).
 
 | Step | Deliverable | Acceptance | State |
 | --- | --- | --- | --- |

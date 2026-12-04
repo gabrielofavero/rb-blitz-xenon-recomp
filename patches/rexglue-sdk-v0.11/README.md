@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-12-02. **96 SDK patches** target exact
+Status: registered production stack, 2026-12-04. **98 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0125**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0127**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -46,12 +46,35 @@ full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
 
+[0127](0127-moltenvk-ownership-transfer-pitch.patch) owns opt-in MoltenVK
+ownership transfer source address lowering on macOS and iOS. It binds the
+source tile pitch to the fragment shader key, allowing a constant unsigned
+divisor. Each used pitch can add a shader variant. Attachment bounds,
+stencil proof and pass attribution remain in 0113, 0119 and 0120.
+
 [0122](0122-android-runtime.patch) owns Android ABI selection, host codegen,
 Bionic thread and fiber services, APK module loading, Android shared memory,
 the shared C++ allocator and logcat routing, and SDL/Vulkan surface creation
 and replacement. ARM64 is the intended release
 ABI and x86-64 supports emulator testing. See the [patch index](../README.md)
 for the Android branch scope.
+
+### Apple native display timing (2026-12-04)
+
+[0126](0126-apple-drawable-display-timing.patch) owns opt-in macOS and
+physical iOS drawable observation. On MoltenVK devices that expose
+`VK_GOOGLE_display_timing`, it associates the painted guest swap ID with
+the completed Metal presentation timestamp. A bounded in-memory capture
+reads completed timings periodically and before swapchain retirement.
+It writes the CSV after presentation shuts down. Patch 0116 retains
+GPU execution timing and Windows present-call receipts. The native
+display capture works independently of both.
+
+The nested drawable patch in 0064 preserves Metal's zero timestamp for a
+tagged timing request on physical hardware. These rows record unobserved
+presentation times. Untagged and simulator presentations retain MoltenVK's
+runtime-clock fallback. Qualify distinct displayed frames with the hash
+of the loaded, patched MoltenVK binary recorded in the run receipt.
 
 ### Shared rendering and guest CPU work (2026-11-30)
 
@@ -130,7 +153,9 @@ for the Android branch scope.
   attributes the operation that closed the pass and uses the existing 0116
   timing opt-in and 0119 pass-start definition. The counter extension has
   separate ownership because it spans multiple Vulkan subsystems and works
-  at every upload-cache budget and stencil setting.
+  at every upload-cache budget and stencil setting. Apple Vulkan can also
+  opt into GPU timestamps at ordinary draw-pass boundaries and stable
+  guest fragment entry-point names in Metal traces.
 - [0121](0121-d3d12-shared-memory-upload-snapshots.patch) extends 0101's exact
   upload comparison to D3D12. Shared memory owns snapshot filtering and
   invalidation while each backend retains its native copy recording. 0101
@@ -204,6 +229,13 @@ pre-existing unrelated `src/ui/prompt.cpp` drift, which is preserved. Details an
 platform validation are in the
 [delivery record](../../docs/plans/finished/2026-11-26-interface-render-memory.md).
 
+2026-12-04. Segment barriers exclude buffers retired in earlier submissions.
+The migration submission still retains and synchronizes its source buffers
+through its fence. Later work uses the live mapping, preventing a freed buffer
+from reaching asynchronous MoltenVK barrier encoding. This correction is
+specific to compact scaled-resolve backing. See the
+[Apple device validation record](../../docs/plans/in-progress/2026-11-26-apple-performance-plan.md#8-implementation-record).
+
 ### Exact guest upload snapshots (2026-11-26)
 
 [0101-vulkan-unchanged-upload-snapshots.patch](0101-vulkan-unchanged-upload-snapshots.patch)
@@ -253,16 +285,14 @@ finish, then waiting foreground work takes precedence over queued background
 jobs. Other Vulkan drivers keep parallel driver calls. The scope includes macOS
 arm64/x86-64 and iOS arm64 using MoltenVK; D3D12 is unchanged. Preparation
 lifecycle (0021), persistence (0028) and pending draws (0069) retain their owners.
-The patch also maps explicit initial Apple thread priorities to native QoS:
-lowest/background, below-normal/utility, above-normal/user-initiated and
-highest/user-interactive. Normal priority retains inherited scheduling. The old
-POSIX attributes did not establish Darwin QoS for preparation workers. This host
-thread mapping applies independently of the rendering backend on macOS/iOS;
-Windows/Linux retain the existing implementation. The eight-check host test
-verifies driver-work priority and exception-safe release; the native QoS test
-checks the class inside each newly created worker. Native macOS worker QoS passes 12 checks; current-frame and failure-release
-priority passes eight. Both Apple arm64 release builds and seven focused CTest
-registrations pass. Native iOS device scheduling and Intel macOS remain untested.
+The patch maps the POSIX `ThreadPriority` constants to Darwin QoS classes.
+Lowest uses background, below-normal uses utility, normal uses default,
+above-normal uses user-initiated, and highest uses user-interactive. A zero
+initial request uses the default native attributes. The mapping applies to
+thread creation on macOS and iOS independently of the renderer. The host
+test covers driver-work priority and exception-safe release in eight checks.
+The native test observes the class inside each new worker and passes 15
+checks on arm64 macOS. Native iOS scheduling and Intel macOS remain untested.
 
 ### Apple GPU memory retention (2026-11-26)
 
@@ -492,7 +522,7 @@ as earlier checkpoints in E2/the migration plan.
 | New 0092 | [0092-shutdown-test-first-launch-barrier.patch](0092-shutdown-test-first-launch-barrier.patch). Synchronize first launch in upstream shutdown fixture. | Shared native kernel test on all supported platforms/architectures; no production/backend/default change. `tests/unit/kernel/shutdown_test.cpp` waits for a real first child and releases a live creator before termination, rather than assuming a 20 ms sleep suffices. | E17: actual object compile, 22-assertion isolated pass and ten independent repeats; original fixture plus delayed scheduling reproduces the sole full-suite failure. Retains 2,000-attempt/alternating-suspend race and original termination/exit budgets. Integrated focused selection passes (E1); final full SDK validation passes E1. Distinct from 0011 overlapped-fixture lifetime and 0062 diagnostics; D3D testsOFF production proof unaffected. |
 | New 0093 | [0093-ordered-ring-publication.patch](0093-ordered-ring-publication.patch). Order new publication behind setup and retire the previous write pointer. | Shared Xenos/null/D3D12/Vulkan paths across supported platforms and architectures. Preserve nonblocking setup and upstream memory-wait tests. No settings/default changes. | E20: original stale-publication failure reproduced. Initial synchronous proposal rejected; ordered revision passes 110 assertions/12 cases and strict replay. Full suite and final game checks pending. |
 
-| [Nested MoltenVK 0001](../rexglue-sdk/thirdparty/moltenvk/0001-retain-presentation-drawable.patch) | Retained by [0064](0064-pinned-vulkan-source-stack.patch), not retired or replaced by an assumed binary equivalent. | Apple MoltenVK source ownership: retained drawable acquisition/release and presentation callbacks, without holding ownership lock across blocking `nextDrawable`. | Exact source preparation/replay evidence below; native Apple drawable lifetime remains unproven. |
+| [Nested MoltenVK 0001](thirdparty/moltenvk/0001-retain-presentation-drawable.patch) | Retained by [0064](0064-pinned-vulkan-source-stack.patch). | Apple MoltenVK drawable acquisition, release and callbacks. Keeps unknown timestamps for tagged physical-device observations used by 0126. | Exact source preparation and replay evidence below. |
 
 ## Vulkan source and runtime identity
 
@@ -506,7 +536,7 @@ selects Vulkan SDK dependency version `1.4.357.0` and these exact source identit
 | Vulkan-Loader | `5f157b62e333c63260d05d81bf66faa216ab0fb8` |
 | VulkanMemoryAllocator | `1d8f600fd424278486eade7ed3e877c99f0846b1` |
 | MoltenVK | `db445ff2042d9ce348c439ad8451112f354b8d2a` |
-| Retained drawable patch SHA-256 | `46b6637d99c4fe3eea73c3660cbc07cebc4bad4edb5fc60993ed27d58e48a886` |
+| Retained drawable patch SHA-256 | `4fd6991b2545341525feb3f26b5742d9ddf83579829bcde1626c278f03ca9b35` |
 
 The SDK-bundled `cmake/patches/moltenvk/0001-retain-presentation-drawable.patch`
 must match the canonical repository patch; mismatch fails preparation. Windows

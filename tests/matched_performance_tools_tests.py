@@ -351,6 +351,70 @@ class PerformanceTests(unittest.TestCase):
             self.assertAlmostEqual(result["draw_wall_ms"]["p95"], .3)
             self.assertAlmostEqual(result["draw_interval_ms"]["p95"], .45)
 
+    def test_guest_song_cli_reports_guest_and_gpu_domains_without_sampler(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = root / "game.log"
+            frames = root / "guest-frame-timing.csv"
+            output = root / "report.json"
+            start = datetime(2026, 11, 30, 12)
+            log.write_text("".join(
+                f"{(start + timedelta(seconds=i)).isoformat(sep=' ', timespec='milliseconds')} "
+                f"I core framerate_probe: song_clock_samples=60 song_clock_raw={10000 + i * 1000} "
+                f"total_iterations={60 * i} total_present_calls={60 * i}\n"
+                for i in range(4)) + "gpu_timing_unavailable: backend=vulkan reason=queue_timestamps\n")
+            self.make_csv(frames, [
+                dict(anchor_unix_us=round(start.timestamp() * 1e6), anchor_steady_us=1000,
+                     begin_us=1000 + offset, end_us=1000 + offset + duration,
+                     begin_route="active_song", end_route="active_song",
+                     begin_attempt=1, end_attempt=1, event=event)
+                for event, offset, duration in (
+                    ("draw", 0, 2000), ("draw", 1_000_000, 5000), ("swap", 1_004_000, 0),
+                    ("draw", 1_017_000, 3000), ("swap", 1_019_000, 0), ("draw", 3_000_000, 2000))
+            ])
+            subprocess.run([sys.executable, str(TOOL), "guest-song", "--log", str(log),
+                            "--guest-frames", str(frames), "--window", "11", "12",
+                            "--gpu-timing", "--output", str(output)], check=True)
+            report = json.loads(output.read_text())
+            self.assertEqual(report["guest_draws_per_second"], 2)
+            self.assertEqual(report["guest_swaps_per_second"], 2)
+            self.assertEqual(report["guest_frames"]["swap_interval_ms"]["p99"], 15)
+            self.assertEqual(report["display"]["status"], "unmeasured")
+            self.assertEqual(report["gpu_timing"]["unavailable"], {"vulkan": "queue_timestamps"})
+
+    def test_apple_display_counts_distinct_frames_and_reports_missing_observations(self):
+        anchor = dict(unix_us=10_000_000, steady_us=1_000_000)
+        window = dict(utc_begin=10.0, utc_end=10.1)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "display.csv"
+            rows = [
+                (0, 990_000, 0, 900_000_000),
+                (100, 1_000_000, 0, 1_010_000_000),
+                (100, 1_016_000, 0, 1_026_000_000),
+                (101, 1_033_000, 1000001003, 1_044_000_000),
+                (102, 1_049_000, 0, 0),
+                (103, 1_064_000, 0, 1_073_000_000),
+                (104, 1_065_000, 0, 1_073_000_000),
+                (105, 1_080_000, -1000001004, 0),
+                (106, 1_101_000, 0, 1_128_000_000),
+            ]
+            self.make_csv(path, [dict(present_id=i + 50, guest_swap=swap, submit_steady_us=submit,
+                                      result=result, actual_present_ns=display)
+                                 for i, (swap, submit, result, display) in enumerate(rows)])
+            report = perf.analyze_apple_display_window(path, window, anchor)
+            self.assertEqual(report["status"], "partial")
+            self.assertTrue(report["bracketed"])
+            self.assertEqual(report["overwritten_rows"], 49)
+            self.assertEqual(report["successful_guest_presents"], 6)
+            self.assertEqual(report["missing_display_times"], 1)
+            self.assertEqual(report["ambiguous_display_times"], 1)
+            self.assertEqual(report["displayed_guest_frames"], 3)
+            self.assertEqual(report["repeated_guest_frames"], 1)
+            self.assertEqual(report["distinct_guest_frames"], 2)
+            self.assertEqual(report["distinct_guest_frames_per_second"], 20)
+            self.assertEqual(report["distinct_guest_interval_ms"]["p99"], 34)
+            self.assertEqual(report["distinct_guest_interval_ms"]["above_33_4_ms"], 1)
+
     def test_native_gpu_timing_uses_guest_clock_and_sums_fenced_submissions(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "game.log"
@@ -369,6 +433,8 @@ class PerformanceTests(unittest.TestCase):
                 "gpu_timing_frame: backend=vulkan frame=11 first_submission=122 last_submission=122 host_us=4000\n"
                 "gpu_timing: backend=vulkan frame=10 submission=120 scope=attachment "
                 "begin_tick=10 end_tick=600010 duration_ns=1500000\n"
+                "gpu_timing: backend=vulkan frame=10 submission=120 scope=draw "
+                "begin_tick=600010 end_tick=1400010 duration_ns=2000000\n"
                 "gpu_timing: backend=vulkan frame=10 submission=121 scope=resolve "
                 "begin_tick=600 end_tick=800600 duration_ns=2000000\n"
                 "gpu_timing: backend=vulkan frame=10 submission=121 scope=submission "
@@ -390,12 +456,13 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(backend["scopes_ms"]["submission"]["samples"], 2)
         self.assertEqual(backend["scopes_ms"]["resolve"]["p95"], 2)
         self.assertEqual(backend["scopes_ms"]["present"]["samples"], 0)
+        self.assertEqual(backend["scopes_ms"]["draw"]["median"], 2)
         self.assertEqual(backend["pm4_linked_frames"], 1)
         self.assertEqual(backend["draw_passes"], dict(samples=1, draw_pass_starts=22, draw_entry_barrier_breaks=3))
         self.assertNotIn("draw_pass_exits", backend)
         receipt, = backend["frame_receipts"]
         self.assertEqual((receipt["frame"], receipt["frontbuffer_addr"], receipt["scale_y"]), (10, 16384, 2))
-        self.assertEqual(receipt["scope_sum_ms"], {"attachment": 1.5, "resolve": 2.0})
+        self.assertEqual(receipt["scope_sum_ms"], {"attachment": 1.5, "draw": 2.0, "resolve": 2.0})
         self.assertEqual(report["pm4"]["totals"]["issued_draws"], 32)
         self.assertEqual(backend["attachment_work"]["status"], "unavailable")
 

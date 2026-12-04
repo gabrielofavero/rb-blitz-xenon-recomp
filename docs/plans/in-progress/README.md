@@ -15,6 +15,10 @@ tracks shared renderer and guest work and remaining platform qualification.
 See the finished [Windows x64 delivery](../finished/2026-12-02-windows-performance-plan.md)
 for the automatic settings and validation.
 
+The [Apple performance plan](2026-11-26-apple-performance-plan.md) tracks
+MoltenVK qualification, memory headroom and sustained frame cadence on Mac
+and iPhone.
+
 The [Xbox first-launch importer plan](2026-12-03-xbox-first-launch-importer-plan.md)
 tracks the importer AppX, optional Ultimate setup, and console acceptance. The
 [Xbox Dev Mode port record](../finished/2026-11-25-xbox-dev-mode-release-plan.md)

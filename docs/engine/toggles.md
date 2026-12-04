@@ -57,6 +57,38 @@ capture output path. `pm4_capture_phase`, `pm4_capture_skip_swaps` and
 `pm4_capture_frames` choose its bounded frame interval under `gpu.xenos`.
 SDK patch 0116 owns these diagnostics.
 
+`gpu.vulkan.apple_time_draw_passes` (Apple Vulkan, default **false**,
+restart-scoped) adds ordinary draw-pass timestamp spans to
+`gpu.xenos.gpu_timing` captures. Frame reports keep submission totals
+separate from the inclusive draw, resolve and attachment spans. Use
+short captures because MoltenVK timestamp sampling can add Metal work.
+[SDK patch 0120](../../patches/rexglue-sdk-v0.11/0120-vulkan-draw-pass-exit-diagnostics.patch)
+
+`gpu.vulkan.apple_name_fragment_shaders` (Apple Vulkan, default
+**false**, restart-scoped) names MoltenVK guest fragment entry points
+by microcode hash and translation key. Use Metal GPU Counters in
+Instruments to sample the named programs. `gpu.xenos.dump_shaders`
+can save the matching guest microcode and Vulkan translation.
+[SDK patch 0120](../../patches/rexglue-sdk-v0.11/0120-vulkan-draw-pass-exit-diagnostics.patch)
+
+`gpu.vulkan.apple_static_transfer_pitch` (Apple MoltenVK, default
+**false**, restart-scoped) specializes ownership transfer shaders using
+the bound source image's EDRAM tile pitch. This lets Metal optimize the
+integer division in source coordinate calculation. Each used pitch can
+create a shader variant. Set `apple_static_transfer_pitch = true` under
+`[gpu.vulkan]` in `rb_blitz.toml` or pass
+`--gpu.vulkan.apple_static_transfer_pitch=true` at launch.
+[SDK patch 0127](../../patches/rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch)
+
+`gpu.vulkan.apple_display_timing_capture` (Apple Vulkan, default empty,
+restart-scoped) accepts a CSV output path. On capable devices, the
+patched MoltenVK runtime records completed drawable presentation times
+and retains missing times as zero. The presenter retains a bounded set
+of observations and writes them on shutdown.
+`matched_performance.py guest-song` can align those receipts to a song
+window with `--apple-display`. Record the loaded MoltenVK binary's hash
+before using these rows for displayed-frame qualification. [SDK patch 0126](../../patches/rexglue-sdk-v0.11/0126-apple-drawable-display-timing.patch)
+
 `gpu.xenos.compact_rgba8_render_targets` (SDK default **false**, restart)
 starts eligible single-sample RGBA8 targets with fewer physical rows.
 A larger draw, transfer or clear promotes the target to full size and
@@ -140,9 +172,9 @@ song attempt. A 4 MiB rolling buffer holds about nine minutes at 60 draws and 60
 swaps per second. The diagnostic writes `Diagnostics/guest-frame-timing.csv`
 under the user data root at title stop and when iOS enters the background.
 Guest timestamps share a clock with the SDK compile trace. Display delivery
-and GPU execution time require a device trace.
+and GPU execution can be collected separately with the native renderer diagnostics.
 
-`audio_stream_catchup` (Audio, default **true on macOS**, **false elsewhere**,
+`audio_stream_catchup` (Audio, default **true on macOS and iOS**, **false elsewhere**,
 restart-scoped) uses bounded original guest polls, paired 128 KiB compressed reads
 and missed half-ring refill handling to prevent audio DMA replay after long
 render frames. Off retains the title's original buffering cadence; it does not

@@ -1,12 +1,105 @@
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -48,6 +48,12 @@
+               "Reuse identical texture/sampler descriptor sets within a submission");
+   REX_SETTING(bool, dynamic_rendering, true,
+               "Use VK_KHR_dynamic_rendering when the device supports it, render passes otherwise");
++#if REX_PLATFORM_MAC
++  REX_SETTING(bool, apple_name_fragment_shaders, false,
++              "Name MoltenVK guest fragment shaders by microcode and translation key", kRestart);
++  REX_SETTING(bool, apple_time_draw_passes, false,
++              "Time guest draw passes in detailed GPU captures", kRestart);
++#endif
+   REX_SETTING(bool, bounded_transfer_render_area, false,
+               "Bound render areas for EDRAM transfers and resolve clears", kRestart);
+   REX_SETTING(i32, pipeline_creation_threads, -1,
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -73,6 +73,14 @@
+   } else {
+     spirv_version = spv::Spv_1_0;
+   }
++}
++
++std::string SPIRVShaderTranslator::FragmentEntryPointName(u64 microcode_hash,
++                                                         u64 modification) const {
++  if (!features_.name_fragment_shaders) {
++    return "main";
++  }
++  return std::format("xe_ps_{:016x}_{:016x}", microcode_hash, modification);
+ }
+ 
+ u64 SPIRVShaderTranslator::GetDefaultVertexShaderModification(
+@@ -448,9 +456,14 @@
+   std::vector<spv::Id> main_param_types;
+   std::vector<std::vector<spv::Decoration>> main_precisions;
+   spv::Block* function_main_entry;
++  std::string entry_point_name = "main";
++  if (features_.name_fragment_shaders && IsPixelShader() && !is_depth_only_fragment_shader_) {
++    entry_point_name = FragmentEntryPointName(GetCurrentShader().GetUcodeDataHash(),
++                                              GetSPIRVShaderModification().value);
++  }
+   function_main_ =
+-      builder_->makeFunctionEntry(spv::NoPrecision, type_void_, "main", main_param_types,
+-                                  main_precisions, &function_main_entry);
++      builder_->makeFunctionEntry(spv::NoPrecision, type_void_, entry_point_name.c_str(),
++                                  main_param_types, main_precisions, &function_main_entry);
+ 
+   id_vector_temp_.clear();
+   id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantFlags));
+@@ -1153,7 +1166,13 @@
+     builder_->addCapability(spv::CapabilityRoundingModeRTE);
+     builder_->addExecutionMode(function_main_, spv::ExecutionModeRoundingModeRTE, 32);
+   }
+-  spv::Instruction* entry_point = builder_->addEntryPoint(execution_model, function_main_, "main");
++  std::string entry_point_name = "main";
++  if (features_.name_fragment_shaders && IsPixelShader() && !is_depth_only_fragment_shader_) {
++    entry_point_name = FragmentEntryPointName(GetCurrentShader().GetUcodeDataHash(),
++                                              GetSPIRVShaderModification().value);
++  }
++  spv::Instruction* entry_point =
++      builder_->addEntryPoint(execution_model, function_main_, entry_point_name.c_str());
+   for (spv::Id interface_id : main_interface_) {
+     entry_point->addIdOperand(interface_id);
+   }
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -354,7 +354,10 @@
+     bool demote_to_helper_invocation;
+     bool sample_rate_shading;
+     bool moltenvk_no_contraction_fma = false;
+-  };
++    bool name_fragment_shaders = false;
++  };
++
++  std::string FragmentEntryPointName(u64 microcode_hash, u64 modification) const;
+ 
+   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
+                         bool native_2x_msaa_no_attachments, bool edram_fragment_shader_interlock,
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -611,6 +611,13 @@
+@@ -582,7 +582,7 @@
+   static constexpr u32 kQueriesPerBatch = 2 * kSpansPerBatch;
+   static constexpr size_t kScopeCount = static_cast<size_t>(GpuTimingScope::kCount);
+   static constexpr const char* kScopeNames[kScopeCount] = {
+-      "submission", "resolve", "attachment", "present"};
++      "submission", "resolve", "attachment", "present", "draw"};
+ 
+   struct Span {
+     GpuTimingScope scope;
+@@ -611,6 +611,16 @@
    u32 height = 0;
    u32 draw_pass_starts = 0;
    u32 draw_entry_barrier_breaks = 0;
 +  // Track passes by their begin site so exits account for the existing draw-pass starts.
 +  bool draw_pass_active = false;
++#if REX_PLATFORM_MAC
++  u32 draw_pass_span = UINT32_MAX;
++#endif
 +  std::array<u32, size_t(RenderPassEndReason::kCount)> draw_pass_ends{};
 +
 +  u32 DrawPassEnds(RenderPassEndReason reason) const {
@@ -15,7 +108,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    std::array<Batch, kBatchCount> batches{};
    Batch* recording = nullptr;
    std::array<u32, kScopeCount> dropped{};
-@@ -3409,16 +3416,17 @@
+@@ -3409,16 +3419,17 @@
    return true;
  }
  
@@ -36,7 +129,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    for (auto it = pending_barriers_.cbegin(); it != pending_barriers_.cend(); ++it) {
      auto it_next = std::next(it);
      bool is_last = it_next == pending_barriers_.cend();
-@@ -3448,7 +3456,7 @@
+@@ -3448,7 +3459,7 @@
      VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer) {
    const VkRect2D render_area{{0, 0}, framebuffer->host_extent};
    const bool was_in_render_pass = in_render_pass_;
@@ -45,7 +138,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    if (gpu_timing_ && was_in_render_pass && barriers_submitted) {
      ++gpu_timing_->draw_entry_barrier_breaks;
    }
-@@ -3469,14 +3477,7 @@
+@@ -3469,14 +3480,12 @@
      }
    }
  
@@ -58,10 +151,15 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 -    in_render_pass_ = false;
 -  }
 +  EndRenderPass(RenderPassEndReason::kDrawTarget);
++#if REX_PLATFORM_MAC
++  if (gpu_timing_ && GetVulkanSettings().apple_time_draw_passes.Get()) {
++    gpu_timing_->draw_pass_span = BeginGpuTimingScope(GpuTimingScope::kDraw);
++  }
++#endif
  
    current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
    current_framebuffer_ = framebuffer;
-@@ -3519,13 +3520,14 @@
+@@ -3519,13 +3528,14 @@
    in_render_pass_ = true;
    if (gpu_timing_) {
      ++gpu_timing_->draw_pass_starts;
@@ -77,7 +175,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
    bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
                                 vulkan_device->GetProperties().dynamicRendering;
-@@ -3543,14 +3545,7 @@
+@@ -3543,14 +3553,7 @@
      }
    }
  
@@ -93,7 +191,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
    current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
    current_framebuffer_ = framebuffer;
-@@ -3621,10 +3616,14 @@
+@@ -3621,10 +3624,14 @@
    return true;
  }
  
@@ -109,7 +207,20 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    }
    if (current_render_pass_ == VK_NULL_HANDLE) {
      deferred_command_buffer_.CmdVkEndRendering();
-@@ -5425,6 +5424,7 @@
+@@ -3634,6 +3641,12 @@
+   current_render_pass_ = VK_NULL_HANDLE;
+   current_framebuffer_ = nullptr;
+   in_render_pass_ = false;
++#if REX_PLATFORM_MAC
++  if (gpu_timing_ && gpu_timing_->draw_pass_span != UINT32_MAX) {
++    EndGpuTimingScope(GetCurrentSubmission(), gpu_timing_->draw_pass_span, nullptr);
++    gpu_timing_->draw_pass_span = UINT32_MAX;
++  }
++#endif
+ }
+ 
+ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
+@@ -5425,6 +5438,7 @@
        gpu_timing_->first_submission = GetCurrentSubmission();
        gpu_timing_->draw_pass_starts = 0;
        gpu_timing_->draw_entry_barrier_breaks = 0;
@@ -117,7 +228,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
        gpu_timing_->BeginSubmission(frame_current_, deferred_command_buffer_);
      }
      texture_descriptor_cache_.Clear();
-@@ -5570,7 +5570,7 @@
+@@ -5570,7 +5584,7 @@
        active_occlusion_query_ = {};
      }
  
@@ -126,7 +237,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
      pipeline_cache_->EndSubmission();
  
-@@ -5728,13 +5728,23 @@
+@@ -5728,13 +5742,23 @@
      if (gpu_timing_) {
        REXGPU_INFO("gpu_timing_frame: backend=vulkan frame={} first_submission={} last_submission={} "
                    "host_us={} frontbuffer_addr={} width={} height={} scale_x={} scale_y={} swap={} "
@@ -155,6 +266,15 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
 --- a/src/gpu/xenos/vulkan/command_processor.h
 +++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -178,7 +178,7 @@
+ 
+   u64 GetCurrentFrame() const { return frame_current_; }
+ 
+-  enum class GpuTimingScope : u8 { kSubmission, kResolve, kAttachment, kPresent, kCount };
++  enum class GpuTimingScope : u8 { kSubmission, kResolve, kAttachment, kPresent, kDraw, kCount };
+ 
+   bool IsGpuTimingEnabled() const { return gpu_timing_ != nullptr; }
+ 
 @@ -243,11 +243,23 @@
                                u32 src_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
                                u32 dst_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
@@ -189,6 +309,43 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/com
  
    VkDescriptorSetLayout GetSingleTransientDescriptorLayout(
        SingleTransientDescriptorLayout transient_descriptor_layout) const {
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -97,8 +97,14 @@
+   bool edram_fragment_shader_interlock =
+       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+ 
++  SPIRVShaderTranslator::Features shader_features(vulkan_device);
++#if REX_PLATFORM_MAC
++  shader_features.name_fragment_shaders =
++      vulkan_device->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK &&
++      command_processor_.GetVulkanSettings().apple_name_fragment_shaders.Get();
++#endif
+   shader_translator_ = std::make_unique<SPIRVShaderTranslator>(
+-      SPIRVShaderTranslator::Features(vulkan_device),
++      shader_features,
+       render_target_cache_.IsMSAA2xAttachmentsSupported(),
+       render_target_cache_.IsMSAA2xNoAttachmentsSupported(), edram_fragment_shader_interlock,
+       render_target_cache_.GetDrawResolutionScaleX(),
+@@ -3239,6 +3245,7 @@
+   shader_stage_fragment.module = VK_NULL_HANDLE;
+   shader_stage_fragment.pName = "main";
+   shader_stage_fragment.pSpecializationInfo = nullptr;
++  std::string fragment_entry_point_name;
+   if (fragment_shader_override != VK_NULL_HANDLE) {
+     shader_stage_fragment.module = fragment_shader_override;
+   } else if (creation_arguments.pixel_shader) {
+@@ -3247,6 +3254,9 @@
+       return false;
+     }
+     shader_stage_fragment.module = creation_arguments.pixel_shader->GetShaderModule();
++    fragment_entry_point_name = shader_translator_->FragmentEntryPointName(
++        description.pixel_shader_hash, description.pixel_shader_modification);
++    shader_stage_fragment.pName = fragment_entry_point_name.c_str();
+     REX_ASSERT(shader_stage_fragment.module != VK_NULL_HANDLE);
+   } else {
+     if (edram_fragment_shader_interlock) {
 diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
 --- a/src/gpu/xenos/vulkan/render_target_cache.cpp
 +++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
@@ -367,7 +524,7 @@ diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/textu
    VkBufferImageCopy* copy_regions = command_buffer.CmdVkCopyBufferToImageEmplace(
        scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
        level_last - level_first + 1);
-@@ -2812,7 +2820,8 @@
+@@ -2814,7 +2822,8 @@
                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                  VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                  VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);

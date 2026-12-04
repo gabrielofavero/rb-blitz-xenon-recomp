@@ -142,7 +142,26 @@ diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObj
  	}];
  
  	signal(signaler.semaphore, signaler.semaphoreSignalToken, mtlCmdBuff);
-@@ -1732,8 +1746,7 @@
+@@ -1711,7 +1725,13 @@
+ 
+-	// If the presentation time is not available, use the current nanosecond runtime clock,
+-	// which should be reasonably accurate (sub-ms) to the presentation time. The presentation
+-	// time will not be available if the presentation did not actually happen, such as when
+-	// running headless, or on a test harness that is not attached to the windowing system.
+-	if (actualPresentTime == 0) { actualPresentTime = mvkGetRuntimeNanoseconds(); }
++	// An identified timing request on real hardware must keep zero when Metal
++	// did not report a display time. Untagged and simulator presents retain
++	// the runtime clock fallback.
++#if MVK_OS_SIMULATOR
++	const bool useRuntimeFallback = true;
++#else
++	const bool useRuntimeFallback = presentInfo.presentIDGoogle == 0;
++#endif
++	if (actualPresentTime == 0 && useRuntimeFallback) {
++		actualPresentTime = mvkGetRuntimeNanoseconds();
++	}
+ 
+@@ -1732,8 +1752,7 @@
  
  // Releases the CAMetalDrawable underlying this image.
  void MVKPresentableSwapchainImage::releaseMetalDrawable() {

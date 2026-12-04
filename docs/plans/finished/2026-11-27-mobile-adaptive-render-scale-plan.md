@@ -33,7 +33,7 @@ recommended profile and keep Manual available.
   missed 60 FPS deadlines, CPU and GPU timing, the worst transition frame,
   app footprint, memory headroom, thermal state and peak memory during
   replacement. Compare cold and warm sessions using the full-song and
-  sustained-run protocol in the [Apple performance plan](../todo/2026-11-26-apple-performance-plan.md#1-requirements-and-acceptance).
+  sustained-run protocol in the [Apple performance plan](../in-progress/2026-11-26-apple-performance-plan.md#1-requirements-and-acceptance).
 - [ ] Use per-frame records that correlate guest frames, GPU work and presenter
   submissions. Validate delivered-frame counts against a device trace.
   Instrument the existing [guest FPS probe](../../../src/diag/framerate_probe.cpp)

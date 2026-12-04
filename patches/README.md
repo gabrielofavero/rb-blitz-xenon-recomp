@@ -14,13 +14,25 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **97 registered production SDK patches** for exact release commit
+contains the **99 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0125**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0127**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+[0127](rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch) specializes
+the ownership shader's primary EDRAM source pitch on macOS and iOS MoltenVK.
+The restart-scoped opt-in preserves transfer geometry, sample mapping and
+depth/stencil operations. It owns source address lowering independently of
+0113 attachment bounds, 0119 stencil fallback and 0120 timing.
+
+[0126](rexglue-sdk-v0.11/0126-apple-drawable-display-timing.patch) records
+native MoltenVK presentation timestamps on macOS and physical iOS devices
+with `VK_GOOGLE_display_timing`. It reuses the guest output ID from 0116 and
+reads completed drawable observations in bounded batches. The output is
+opt-in and written at presenter shutdown.
 
 [0125](rexglue-sdk-v0.11/0125-xbox-picker-file-access.patch) connects Xbox UWP
 folder grants to read-only host files, listings, and package mappings. It builds
@@ -93,6 +105,10 @@ identifies the operation that ended each ordinary Vulkan draw pass in the
 0116 GPU timing receipt. The attribution covers shared-memory uploads from
 the 0101 path and is independent of the 0119 stencil optimization. It applies
 to Vulkan dynamic rendering and legacy render passes on all supported hosts.
+Apple Vulkan can opt into timestamp spans around guest draw passes using
+the same bounded queries and submission fences. An independent Apple
+diagnostic names translated guest fragment entry points with their
+microcode hash and translation key for Metal shader sampling.
 [0121 D3D12 shared-memory upload snapshots](rexglue-sdk-v0.11/0121-d3d12-shared-memory-upload-snapshots.patch)
 shares the exact snapshot, validity and staging logic introduced by 0101.
 It adds the independent D3D12 budget, preserves backend-specific copy and
@@ -227,8 +243,10 @@ schedules current-frame pipeline creation ahead of queued preparation on MoltenV
 It owns access priority to the driver's serial shader-cache conversion, distinct
 from 0021's preparation lifecycle, 0028's persistence and 0069's pending-draw policy.
 Other Vulkan drivers and D3D12 retain parallel compilation behavior. The host
-priority and failure-release test passes eight checks, native Apple worker QoS
-passes 12, both Apple arm64 release builds pass, and seven focused CTest checks pass.
+priority and failure-release test passes eight checks. On Darwin, the POSIX
+`ThreadPriority` constants map to native QoS, including the utility class for
+Vulkan preparation workers. The native worker test observes the requested
+class from inside each worker.
 
 The separate [0098 Apple GPU memory patch](rexglue-sdk-v0.11/0098-apple-gpu-memory-retention.patch)
 owns demand-paged host backing for large MoltenVK buffers, allocation granularity,

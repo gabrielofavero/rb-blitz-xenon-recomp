@@ -1,0 +1,77 @@
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -51,6 +51,8 @@
+ #if REX_PLATFORM_MAC
+   REX_SETTING(bool, apple_name_fragment_shaders, false,
+               "Name MoltenVK guest fragment shaders by microcode and translation key", kRestart);
++  REX_SETTING(bool, apple_static_transfer_pitch, false,
++              "Specialize MoltenVK ownership transfer shaders for the source tile pitch", kRestart);
+   REX_SETTING(bool, apple_time_draw_passes, false,
+               "Time guest draw passes in detailed GPU captures", kRestart);
+ #endif
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+--- a/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -534,10 +534,12 @@
+ 
+       static_assert(static_cast<size_t>(TransferMode::kCount) <= (static_cast<size_t>(1) << 4));
+       /**
+-       * Last bits because this affects the pipeline layout, so after sorting it changes as few
+-       * times as possible. Depth buffers have an additional stencil texture.
++       * Sort by pipeline layout above the format and sample fields. Depth buffers have an
++       * additional stencil texture.
+        */
+       TransferMode mode : 4;
++      /** A nonzero value matches the bound source image's pitch in EDRAM tiles. */
++      u32 constant_source_pitch : xenos::kEDRAMPitchTilesBits;
+     };
+ 
+     TransferShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -2978,10 +2978,16 @@
+                                   builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
+                                   builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1)))),
+       builder.makeUintConstant(xenos::kEDRAMTileCount - 1));
+-  spv::Id source_pitch_tiles =
+-      builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
+-                          builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
+-                          builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
++  // A fixed divisor lets Metal lower tile division and remainder to integer multiply and shifts.
++  spv::Id source_pitch_tiles;
++  if (key.constant_source_pitch) {
++    source_pitch_tiles = builder.makeUintConstant(key.constant_source_pitch);
++  } else {
++    source_pitch_tiles =
++        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
++                            builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
++                            builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
++  }
+   spv::Id source_tile_index_y =
+       builder.createBinOp(spv::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
+   spv::Id source_tile_index_x =
+@@ -4432,6 +4438,13 @@
+   };
+   const bool bound_transfer_render_area =
+       command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get();
++#if REX_PLATFORM_MAC
++  const bool specialize_source_pitch =
++      vulkan_device->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK &&
++      command_processor_.GetVulkanSettings().apple_static_transfer_pitch.Get();
++#else
++  constexpr bool specialize_source_pitch = false;
++#endif
+   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
+   const bool has_timed_work = command_processor_.IsGpuTimingEnabled() &&
+       (resolve_clear_needed || std::any_of(render_target_transfers,
+@@ -4755,6 +4768,8 @@
+           RenderTargetKey source_rt_key = source_vulkan_rt.GetKey();
+           new_transfer_shader_key.source_msaa_samples = source_rt_key.msaa_samples;
+           new_transfer_shader_key.source_resource_format = source_rt_key.resource_format;
++          new_transfer_shader_key.constant_source_pitch =
++              specialize_source_pitch ? source_rt_key.GetPitchTiles() : 0;
+           bool host_depth_source_is_copy = host_depth_source_vulkan_rt == &dest_vulkan_rt;
+           // The host depth copy buffer has only raw samples.
+           new_transfer_shader_key.host_depth_source_msaa_samples =

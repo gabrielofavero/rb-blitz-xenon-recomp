@@ -602,8 +602,10 @@ workers otherwise enter MoltenVK's serial shader-library lock ahead of those
 draws. An application-side gate admits waiting current-frame pipelines before
 queued preparation, with exception-safe release. Other Vulkan drivers retain
 parallel driver calls. Eight host checks cover priority and failure recovery.
-Explicit Apple worker priorities now select native QoS instead of ignored POSIX
-scheduling attributes; normal/inherited scheduling is preserved.
+Explicit Apple worker priorities select native QoS through the POSIX
+`ThreadPriority` values. `kBelowNormal` puts Vulkan preparation workers in
+the utility class. Workers with the default zero request use the native
+default scheduling attributes.
 
 Game evidence: the 720p Ultimate route reaches Queen's Death on Two Legs through
 the native Skip action, displays the power-up screen and active note highway,
@@ -765,6 +767,12 @@ Both MoltenVK submission modes pass 31 checks against an independent data oracle
 This is a headless mapping/copy result, not a game FPS or iPhone memory result.
 The [delivery record](../plans/finished/2026-11-26-interface-render-memory.md)
 contains exact builds, tests, patch replay and remaining device checks.
+
+[measured] 2026-12-04. The M1 reproduced a MoltenVK buffer-barrier fault on
+two 1080p launches. Patch 0102 now skips earlier retired resolve segments
+when recording barriers. The retirement submission keeps its buffers through
+fence completion. Three corrected 1080p tests reached gameplay and exited
+cleanly. [Apple captures](../plans/in-progress/2026-11-26-apple-performance-plan.md#8-implementation-record)
 
 
 ## Compact portrait gameplay (2026-11-26)

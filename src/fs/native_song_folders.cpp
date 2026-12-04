@@ -202,12 +202,12 @@ std::optional<std::string> Fingerprint(std::span<const fs::path> files, uint64_t
     }
     const auto ticks = time.time_since_epoch().count();
     hash.Update("/" + std::to_string(size) + "/");
-#if defined(__ANDROID__)
-    // Android libc++ uses a 128-bit file clock. Retain all its timestamp bits.
-    hash.Update(std::string_view(reinterpret_cast<const char*>(&ticks), sizeof(ticks)));
-#else
-    hash.Update(std::to_string(ticks));
-#endif
+    if constexpr (sizeof(ticks) > sizeof(long long)) {
+      // libc++ can use a wider file clock. Retain all its timestamp bits.
+      hash.Update(std::string_view(reinterpret_cast<const char*>(&ticks), sizeof(ticks)));
+    } else {
+      hash.Update(std::to_string(static_cast<long long>(ticks)));
+    }
     hash.Update("\n");
     if (!deep) continue;
     util::Sha256 contents;
