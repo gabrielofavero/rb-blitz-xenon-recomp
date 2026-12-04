@@ -48,6 +48,7 @@ constexpr HotRow kHotRows[] = {
     // next frame; the row is `kHot` in the schema for that measured reason.
     {SettingId::kSettingsLabels, "interface.settings_labels", "settings_help_overlay"},
     {SettingId::kSettingsLabelSize, "interface.settings_label_size", "settings_help_size"},
+    {SettingId::kAchievementSize, "general.achievement_size", "achievement_size"},
     {SettingId::kTouchLaneSwipe, "controller.touch_lane_swipe", "touch_lane_swipe"},
     {SettingId::kTouchButtons, "controller.touch_buttons", "touch_buttons"},
     {SettingId::kTouchMotionDeploy, "controller.touch_motion_deploy", "touch_motion_deploy"},
@@ -108,6 +109,12 @@ bool CvarText(SettingId id, const Value& value, std::string* out) {
   if (id == SettingId::kSettingsLabelSize) {
     if (value.kind != ValueKind::kEnum ||
         (value.text != "normal" && value.text != "big" && value.text != "biggest")) return false;
+    *out = value.text;
+    return true;
+  }
+  if (id == SettingId::kAchievementSize) {
+    if (value.kind != ValueKind::kEnum ||
+        (value.text != "small" && value.text != "normal" && value.text != "big")) return false;
     *out = value.text;
     return true;
   }

@@ -3505,18 +3505,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             {Node::Command({Node::Symbol("ui"), Node::Symbol("goto_screen"),
                              Node::Symbol("settings_controls_pause_screen")})}, error);
       }) || !edit("ui/av_options/gen/av_options.dtb", [&](auto& roots) {
-        if (!screen::ReorganizeAudioPage(&roots, error) ||
-            !RetargetAudioBassBoost(&roots, error)) return false;
-        // The retail Audio page is reachable from our A/V page as "Audio", but its own scene
-        // draws the AUDIO/VIDEO title and places its list one row lower than the pages above
-        // it. Both are corrected on entry, by the time the panel's `{enter}` runs and its scene is
-        // loaded (a statement in our own panel runs before `{ui goto_screen ...}`, when the retail
-        // scene is not loaded yet - measured 2026-10-19).
-        auto statements = screen::AudioPageEnterStatements();
-        if (portrait_interface)
-          statements.front() = Node::Command({Node::Symbol("checkbox.lst"), Node::Symbol("set_local_pos"),
-                                              Node::Int(0), Node::Int(0), Node::Int(77)});
-        return screen::AppendPanelEnterStatements(&roots, "av_options_panel", statements, error);
+        return screen::ReorganizeAudioPage(&roots, error) && RetargetAudioBassBoost(&roots, error);
       })) return false;
   constexpr char kUltimateSharedLocale[] = "ulti/locale/gen/locale_mod.dtb";
   constexpr char kUltimateSharedSources[] = "ulti/locale/gen/locale_sources.dtb";
@@ -4181,32 +4170,34 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     built["ui/options_menu/gen/settings_tutorials.milo_xbox"] = std::move(tutorials_scene);
   }
   built[screen::kPauseSceneRecord] = built[screen::kSceneRecord];
-  if (!read("ui/av_options/gen/av_options.milo_xbox",
-            &built["ui/av_options/gen/settings_scale.milo_xbox"], error)) return false;
-  const auto scale_source = built["ui/av_options/gen/settings_scale.milo_xbox"];
-  if (portrait_interface) {
-    std::vector<uint8_t> buttons, scene, source;
-    const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
-    if (!read(ui::input_font::kListRecord, &buttons, error) ||
-        !ui::input_font::PreparePortraitAudio(built["ui/av_options/gen/settings_scale.milo_xbox"],
-            buttons, aspect, &scene, error)) return false;
-    built["ui/av_options/gen/av_options.milo_xbox"] = scene;
-    if (!read("ui/credits/gen/credits.milo_xbox", &source, error) ||
-        !ui::input_font::PreparePortraitCredits(source, buttons, aspect, &scene, error)) return false;
-    built["ui/credits/gen/credits.milo_xbox"] = std::move(scene);
-    if (!read("ui/resource/lists/gen/list_credits.milo_xbox", &source, error) ||
-        !ui::input_font::PreparePortraitCreditsList(source, aspect, &scene, error)) return false;
-    built["ui/resource/lists/gen/list_credits.milo_xbox"] = std::move(scene);
-  }
   {
-    std::vector<uint8_t> buttons, scene;
-    if (!read(ui::input_font::kListRecord, &buttons, error) ||
-        !ui::input_font::PrepareRenderScaleScene(scale_source, buttons,
-            screen::CurrentMenuConfiguration().portrait_aspect, portrait_interface, &scene, error)) return false;
-    built["ui/av_options/gen/settings_scale.milo_xbox"] = std::move(scene);
+    constexpr char audio_path[] = "ui/av_options/gen/av_options.milo_xbox";
+    constexpr char scale_path[] = "ui/av_options/gen/settings_scale.milo_xbox";
+    std::vector<uint8_t> buttons, source, audio;
+    const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
+    const bool four_stop_wheel = screen::CurrentMenuConfiguration().render_scales_in_display;
+    if (!read(audio_path, &source, error) ||
+        (portrait_interface && !read(ui::input_font::kListRecord, &buttons, error)) ||
+        !ui::input_font::PrepareAudioScene(source, buttons, aspect, portrait_interface, &audio, error) ||
+        !ui::input_font::PrepareRenderScaleScene(audio, aspect, portrait_interface, four_stop_wheel,
+                                                &built[scale_path], error)) return false;
+    built[audio_path] = std::move(audio);
+    built["ui/av_options/gen/settings_scale_pause.milo_xbox"] = built[scale_path];
+    if (four_stop_wheel &&
+        (!read(ui::input_font::kFourStopWheelSource, &source, error) ||
+         !ui::input_font::PrepareFourStopWheel(source,
+             &built[ui::input_font::kFourStopWheelRecord], error))) return false;
+
+    if (portrait_interface) {
+      constexpr char credits_path[] = "ui/credits/gen/credits.milo_xbox";
+      constexpr char credits_list_path[] = "ui/resource/lists/gen/list_credits.milo_xbox";
+      if (!read(credits_path, &source, error) ||
+          !ui::input_font::PreparePortraitCredits(source, buttons, aspect, &built[credits_path], error) ||
+          !read(credits_list_path, &source, error) ||
+          !ui::input_font::PreparePortraitCreditsList(source, aspect,
+                                                     &built[credits_list_path], error)) return false;
+    }
   }
-  built["ui/av_options/gen/settings_scale_pause.milo_xbox"] =
-      built["ui/av_options/gen/settings_scale.milo_xbox"];
   {
     // Size the guest heap before the title creates it. This is the direct
     // remedy for a large texture request that fails against a fragmented

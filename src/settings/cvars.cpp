@@ -144,6 +144,8 @@ std::string_view CvarForSetting(SettingId id) {
       return "settings_help_overlay";
     case SettingId::kHideAchievements:
       return "enhancements_hide_achievements";
+    case SettingId::kAchievementSize:
+      return "achievement_size";
     case SettingId::kUnlockPowerups:
       return "enhancements_unlock_powerups";
     case SettingId::kVsync:

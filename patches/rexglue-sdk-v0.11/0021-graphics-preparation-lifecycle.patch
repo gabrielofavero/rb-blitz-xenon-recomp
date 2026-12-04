@@ -3798,3 +3798,161 @@ diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeli
 +          // Failed translations stay owned until cache teardown; queued gameplay may still reference them.
            if (!translation->IsTranslated() &&
                !TranslateAnalyzedShader(translator, *translation, dxbc_converter, dxc_utils,
+diff --git a/src/gpu/xenos/d3d12/pipeline_cache.cpp b/src/gpu/xenos/d3d12/pipeline_cache.cpp
+--- a/src/gpu/xenos/d3d12/pipeline_cache.cpp
++++ b/src/gpu/xenos/d3d12/pipeline_cache.cpp
+@@ -626,6 +626,29 @@
+   return true;
+ }
+ 
++void PipelineCache::CreateOrQueuePreparationPipeline(Pipeline& pipeline, u64 preload_identity) {
++  pipeline.preload_creation_abandoned = false;
++  if (!preparation_creation_threads_.empty()) {
++    // Preparation uses its own workers so gameplay never waits on the preload queue.
++    {
++      std::lock_guard<std::mutex> lock(preparation_creation_lock_);
++      pipeline.preload_identity = preload_identity;
++      preparation_creation_queue_.push(&pipeline);
++    }
++    preparation_creation_cond_.notify_one();
++    return;
++  }
++
++  auto& preparation = command_processor_.GetPreparation();
++  auto* state = CreateD3D12Pipeline(pipeline.description);
++  pipeline.state.store(state, std::memory_order_release);
++  if (state) {
++    preparation.SucceedEntry(preload_identity);
++  } else {
++    preparation.FailEntry(preload_identity);
++  }
++}
++
+ size_t PipelineCache::EnqueuePreparationPipelines(size_t max_count) {
+   auto& preparation = command_processor_.GetPreparation();
+   size_t enqueued_count = 0;
+@@ -654,7 +677,9 @@
+       if (pipeline_found) {
+         // Already known is only ready when the real pipeline object exists - an
+         // entry that is still being created, or that failed before, is not.
+-        if (pipeline_found->state.load(std::memory_order_acquire)) {
++        if (pipeline_found->preload_creation_abandoned) {
++          CreateOrQueuePreparationPipeline(*pipeline_found, preload_identity);
++        } else if (pipeline_found->state.load(std::memory_order_acquire)) {
+           preparation.SucceedExistingEntry(preload_identity);
+           ++pipelines_already_present_;
+         } else {
+@@ -742,26 +767,7 @@
+           bound_rts, shader_writes_color_targets, shader_writes_depth);
+       pipelines_.emplace(pipeline_stored_description.description_hash, std::unique_ptr<Pipeline>(new_pipeline));
+       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", static_cast<i64>(pipelines_.size()));
+-      if (!preparation_creation_threads_.empty()) {
+-        // Submit the pipeline for creation to the preparation workers. The entry
+-        // identity travels with the pipeline so the worker that creates it can
+-        // report the terminal state. Creation is deliberately not put on the
+-        // gameplay queue: submissions must never wait for preparation work.
+-        {
+-          std::lock_guard<std::mutex> lock(preparation_creation_lock_);
+-          new_pipeline->preload_identity = preload_identity;
+-          preparation_creation_queue_.push(new_pipeline);
+-        }
+-        preparation_creation_cond_.notify_one();
+-      } else {
+-        new_pipeline->state.store(CreateD3D12Pipeline(pipeline_runtime_description),
+-                                  std::memory_order_release);
+-        if (new_pipeline->state.load(std::memory_order_acquire)) {
+-          preparation.SucceedEntry(preload_identity);
+-        } else {
+-          preparation.FailEntry(preload_identity);
+-        }
+-      }
++      CreateOrQueuePreparationPipeline(*new_pipeline, preload_identity);
+     }
+   }
+   return enqueued_count;
+@@ -1001,6 +1007,9 @@
+     std::lock_guard<std::mutex> lock(preparation_creation_lock_);
+     preparation_creation_shutdown_ = true;
+     while (!preparation_creation_queue_.empty()) {
++      // Deferred draws may hold these handles. Keep the entries and let a later
++      // draw or preparation attempt request creation again.
++      preparation_creation_queue_.top()->preload_creation_abandoned = true;
+       preparation_creation_queue_.pop();
+     }
+   }
+@@ -1324,9 +1333,29 @@
+   }
+   PipelineDescription& description = runtime_description.description;
+ 
++  const auto enqueue_async_creation = [&](Pipeline* pipeline) {
++    {
++      std::lock_guard<std::mutex> lock(creation_request_lock_);
++      creation_queue_.push(pipeline);
++    }
++    creation_request_cond_.notify_one();
++  };
++  const auto use_cached_pipeline = [&](Pipeline* pipeline) {
++    if (pipeline->preload_creation_abandoned) {
++      pipeline->preload_creation_abandoned = false;
++      if (use_async) {
++        enqueue_async_creation(pipeline);
++      } else {
++        pipeline->state.store(CreateD3D12Pipeline(pipeline->description), std::memory_order_release);
++      }
++    }
++    current_pipeline_ = pipeline;
++    *pipeline_handle_out = pipeline;
++    *root_signature_out = pipeline->root_signature.load(std::memory_order_acquire);
++  };
++
+   if (current_pipeline_ != nullptr && current_pipeline_->description.description == description) {
+-    *pipeline_handle_out = current_pipeline_;
+-    *root_signature_out = current_pipeline_->root_signature.load(std::memory_order_acquire);
++    use_cached_pipeline(current_pipeline_);
+     return true;
+   }
+ 
+@@ -1336,9 +1365,7 @@
+     Pipeline* found_pipeline = it->second.get();
+     if (found_pipeline->description.description == description) {
+       REX_PERF_INC("pipeline_cache_hits");
+-      current_pipeline_ = found_pipeline;
+-      *pipeline_handle_out = found_pipeline;
+-      *root_signature_out = found_pipeline->root_signature.load(std::memory_order_acquire);
++      use_cached_pipeline(found_pipeline);
+       return true;
+     }
+   }
+@@ -1361,11 +1388,7 @@
+         bound_rts, shader_writes_color_targets, shader_writes_depth);
+     new_pipeline->pending_vertex_shader = vertex_shader;
+     new_pipeline->pending_pixel_shader = pixel_shader;
+-    {
+-      std::lock_guard<std::mutex> lock(creation_request_lock_);
+-      creation_queue_.push(new_pipeline);
+-    }
+-    creation_request_cond_.notify_one();
++    enqueue_async_creation(new_pipeline);
+   } else {
+     new_pipeline->state.store(CreateD3D12Pipeline(runtime_description), std::memory_order_release);
+   }
+diff --git a/src/gpu/xenos/d3d12/pipeline_cache.h b/src/gpu/xenos/d3d12/pipeline_cache.h
+--- a/src/gpu/xenos/d3d12/pipeline_cache.h
++++ b/src/gpu/xenos/d3d12/pipeline_cache.h
+@@ -394,6 +394,8 @@
+     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
+     u8 priority = 0;
+     u64 preload_identity=kNoPreloadIdentity;
++    // Processor-thread state for a preload entry removed before a worker claimed it.
++    bool preload_creation_abandoned = false;
+   };
+   struct PipelineCreationPriorityComparator {
+     bool operator()(const Pipeline* a, const Pipeline* b) const {
+@@ -415,6 +417,7 @@
+   void StartPreparationWorkers(size_t logical_processor_count);
+   bool PreparationTranslationsFinished() const;
+   void JoinPreparationTranslationWorkers();
++  void CreateOrQueuePreparationPipeline(Pipeline& pipeline, u64 preload_identity);
+   size_t EnqueuePreparationPipelines(size_t max_count);
+   size_t CreatePreparationPipelinesOnProcessorThread(size_t max_count);
+   void PreparationCreationThread(size_t thread_index);

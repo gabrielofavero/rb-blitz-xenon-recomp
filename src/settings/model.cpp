@@ -86,6 +86,8 @@ std::string_view SettingIdToken(SettingId id) {
       return "unlock_online_achievements";
     case SettingId::kHideAchievements:
       return "hide_achievements";
+    case SettingId::kAchievementSize:
+      return "achievement_size";
     case SettingId::kUnlockPowerups:
       return "unlock_powerups";
     case SettingId::kLoadGuard:

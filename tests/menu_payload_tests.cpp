@@ -3026,15 +3026,12 @@ int main(int argc, char** argv) {
     };
     const auto source = read("ui/av_options/gen/av_options.milo_xbox");
     const auto buttons = read(font::kListRecord);
-    BeginCase("native render scale scene retains Audio buttons and a ten-marker bottom wheel");
+    BeginCase("Audio and render scale scenes share the settings list anchor");
     CHECK_FALSE(source.empty()); CHECK_FALSE(buttons.empty());
     if (source.empty() || buttons.empty()) return Finish();
-    for (const bool portrait : {false, true}) {
-      for (const float aspect : {.3f, 402.f / 874, .75f, .9f}) {
-        std::vector<uint8_t> scene;
-        std::string why;
-        CHECK_TRUE(font::PrepareRenderScaleScene(source, buttons, aspect, portrait, &scene, &why));
-        if (scene.size() <= 0x810) { std::printf("scene refused: %s\n", why.c_str()); continue; }
+    const auto stored_objects = [&](const std::vector<uint8_t>& scene) {
+        std::map<std::string, std::vector<uint8_t>> objects;
+        if (scene.size() <= 0x810) return objects;
         const auto* bytes = scene.data() + 0x810;
         size_t at = 4;
         const auto string = [&] {
@@ -3049,13 +3046,32 @@ int main(int argc, char** argv) {
         const auto markers = font::detail::MiloObjectBoundaries(
             std::span<const uint8_t>(bytes, scene.size() - 0x810), at, count);
         CHECK_EQ(markers.size(), size_t(count) + 1);
-        if (markers.size() != size_t(count) + 1) continue;
-        std::map<std::string, std::vector<uint8_t>> objects;
+        if (markers.size() != size_t(count) + 1) return objects;
         for (size_t i = 0; i < count; ++i)
           objects[names[i]] = {bytes + markers[i] + 4, bytes + markers[i + 1] + 4};
+        return objects;
+    };
+    std::string why;
+    for (const bool portrait : {false, true}) {
+      for (const float aspect : {.3f, 402.f / 874, .75f, .9f}) {
+        std::vector<uint8_t> audio, scene;
+        CHECK_TRUE(font::PrepareAudioScene(source, buttons, aspect, portrait, &audio, &why));
+        if (audio.empty()) continue;
+        const auto audio_objects = stored_objects(audio);
+        CHECK_TRUE(audio_objects.contains("checkbox.lst"));
+        if (!audio_objects.contains("checkbox.lst")) continue;
+        const auto& list = audio_objects.at("checkbox.lst");
+        CHECK_EQ(std::bit_cast<float>(u32(list.data() + 0x19 + 44)), 77.f);
+        CHECK_EQ(std::bit_cast<float>(u32(list.data() + 0x19 + 48 + 44)), 77.f);
+        CHECK_EQ(u32(list.data() + 0x19 + 105), 0u);
+
+        CHECK_TRUE(font::PrepareRenderScaleScene(audio, aspect, portrait, false, &scene, &why));
+        const auto objects = stored_objects(scene);
         for (const char* name : {"checkbox.lst", "track_sound_slider.sld", "scale_value.lbl", "nav.ihp"})
           CHECK_TRUE(objects.contains(name));
-        if (!objects.contains("track_sound_slider.sld") || !objects.contains("scale_value.lbl")) continue;
+        if (!objects.contains("track_sound_slider.sld") || !objects.contains("scale_value.lbl") ||
+            !objects.contains("checkbox.lst") || !objects.contains("nav.ihp")) continue;
+        CHECK_TRUE(objects.at("checkbox.lst") == list);
         const auto& wheel = objects.at("track_sound_slider.sld");
         constexpr std::string_view resource = "../resource/sliders/slider_options.milo";
         CHECK_TRUE(std::search(wheel.begin(), wheel.end(), resource.begin(), resource.end()) != wheel.end());
@@ -3067,6 +3083,38 @@ int main(int argc, char** argv) {
         CHECK_TRUE(std::abs(std::bit_cast<float>(u32(label.data() + 0x19 + 44)) + 70) < .001f);
         CHECK_EQ(u32(objects.at("nav.ihp").data() + 9), uint32_t(2));
       }
+    }
+    BeginCase("Xbox scale uses four evenly spaced dots with the original pod travel");
+    std::vector<uint8_t> audio, scale, wheel;
+    CHECK_TRUE(font::PrepareAudioScene(source, {}, 16.f / 9, false, &audio, &why));
+    if (audio.empty()) return Finish();
+    CHECK_TRUE(font::PrepareRenderScaleScene(audio, 16.f / 9, false, true, &scale, &why));
+    const auto xbox_objects = stored_objects(scale);
+    const auto slider = xbox_objects.find("track_sound_slider.sld");
+    CHECK_TRUE(slider != xbox_objects.end());
+    if (slider != xbox_objects.end()) {
+      constexpr std::string_view resource = "../resource/sliders/slider_scale_four.milo";
+      CHECK_TRUE(std::search(slider->second.begin(), slider->second.end(),
+                             resource.begin(), resource.end()) != slider->second.end());
+    }
+    CHECK_TRUE(font::PrepareFourStopWheel(read(font::kFourStopWheelSource), &wheel, &why));
+    const auto wheel_objects = stored_objects(wheel);
+    CHECK_TRUE(wheel_objects.contains("slider.mesh"));
+    CHECK_TRUE(wheel_objects.contains("pod.tnm"));
+    if (wheel_objects.contains("slider.mesh") && wheel_objects.contains("pod.tnm")) {
+      const auto& mesh = wheel_objects.at("slider.mesh");
+      constexpr size_t vertices = 219, stride = 36, face_count = vertices + 48 * stride;
+      CHECK_TRUE(mesh.size() > face_count + 4);
+      if (mesh.size() <= face_count + 4) return Finish();
+      CHECK_EQ(u32(mesh.data() + vertices - 13), 48u);
+      CHECK_EQ(u32(mesh.data() + face_count), 24u);
+      for (size_t i = 0; i < 4; ++i) {
+        const auto left = std::bit_cast<float>(u32(mesh.data() + vertices + (i * 12 + 6) * stride));
+        const auto right = std::bit_cast<float>(u32(mesh.data() + vertices + (i * 12 + 4) * stride));
+        CHECK_TRUE(std::abs((right + left) / 2 - (14 + i * 172.f / 3)) < .001f);
+        CHECK_EQ(right - left, 14.f);
+      }
+      CHECK_EQ(std::bit_cast<float>(u32(wheel_objects.at("pod.tnm").data() + 65)), 172.f);
     }
     return Finish();
   }
@@ -4932,13 +4980,13 @@ int main(int argc, char** argv) {
     for (float aspect : {.3f, 402.f / 874, 9.f / 16, .75f, .9f}) {
       std::vector<uint8_t> source, fitted;
       CHECK_TRUE(read("ui/av_options/gen/av_options.milo_xbox", &source, &why));
-      CHECK_TRUE(rb_blitz::ui::input_font::PreparePortraitAudio(source, portrait_buttons, aspect, &fitted, &why));
+      CHECK_TRUE(rb_blitz::ui::input_font::PrepareAudioScene(source, portrait_buttons, aspect, true, &fitted, &why));
       auto objects = stored_objects(fitted);
       const auto& wheel = objects.at("sound_effects_slider.sld");
       const float scale = std::bit_cast<float>(u32(wheel.data() + 0x20));
       CHECK_TRUE(scale > 0 && 190 * scale <= rb_blitz::ui::PortraitSplash(aspect).width * .85f);
-      CHECK_TRUE(rb_blitz::ui::input_font::PrepareRenderScaleScene(source, portrait_buttons,
-                                                                 aspect, true, &fitted, &why));
+      CHECK_TRUE(rb_blitz::ui::input_font::PrepareRenderScaleScene(fitted, aspect, true, false,
+                                                                 &fitted, &why));
       objects = stored_objects(fitted);
       CHECK_TRUE(objects.contains("scale_value.lbl"));
       CHECK_TRUE(objects.contains("checkbox.lst"));

@@ -184,7 +184,7 @@ std::vector<SchemaRow> BuildTable() {
   // leg). A master change is restart-scoped (plan §9/P9-2): see its entry in the strategy table.
   rows.push_back(Row(Make(SettingId::kRhythmVerse, Category::kGeneral, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
-                     {"general", "rhythmverse"}, "song_library", "RhythmVerse Access",
+                     {"general", "rhythmverse"}, "song_library", "RhythmVerse",
                      "Browse the RhythmVerse customs catalogue in the store and download songs."));
   rows.push_back(Row(Make(SettingId::kRhythmVerseGuitar, Category::kGeneral, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
@@ -210,6 +210,13 @@ std::vector<SchemaRow> BuildTable() {
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"general", "hide_achievements"}, "achievements", "Achievement Alerts",
                      "Hide achievement unlock notifications. Achievements are still earned and saved."));
+  {
+    Descriptor d = Make(SettingId::kAchievementSize, Category::kGeneral, Provider::kNative,
+                        WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("normal"));
+    d.choices = Choices({{"small", "Small"}, {"normal", "Normal"}, {"big", "Big"}});
+    rows.push_back(Row(std::move(d), {"general", "achievement_size"}, "achievements",
+                       "Achievement Size", "Big uses Normal if space is tight"));
+  }
   rows.push_back(Row(Make(SettingId::kUnlockPowerups, Category::kGeneral, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"general", "unlock_powerups"}, "achievements", "Unlock Powerups",
@@ -327,13 +334,13 @@ std::vector<SchemaRow> BuildTable() {
   }
   {
     Descriptor d = Make(SettingId::kAntiAliasing, Category::kGraphics, Provider::kNative,
-                        WidgetKind::kBooleanWithSubmenu, ValueKind::kEnum, EnumValue("native"));
+                        WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("native"));
     d.choices = Choices({{"none", "None"},
-                         {"native", "Native"},
+                         {"native", "Native (2x)"},
                          {"fxaa", "FXAA"},
                          {"fxaa_extreme", "FXAA Extreme"}});
-    rows.push_back(Row(std::move(d), {"graphics", "anti_aliasing"}, "", "Anti-aliasing",
-                       "One anti-aliasing choice, never a second flag."));
+    rows.push_back(Row(std::move(d), {"graphics", "anti_aliasing"}, "", "Anti-Aliasing",
+                       "Changes to edge smoothing take effect after a restart."));
   }
   {
     Descriptor d = Make(SettingId::kFiltering, Category::kGraphics, Provider::kNative,
@@ -392,7 +399,7 @@ std::vector<SchemaRow> BuildTable() {
   // it `kHot` and the runtime applier writes that cvar.
   rows.push_back(Row(Make(SettingId::kSettingsLabels, Category::kInterface, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
-                     {"interface", "settings_labels"}, "settings_labels", "Enabled",
+                     {"interface", "settings_labels"}, "settings_labels", "Captions",
                      "Show a description of the highlighted row at the bottom of the screen."));
   {
     Descriptor d = Make(SettingId::kSettingsLabelSize, Category::kInterface, Provider::kNative,
@@ -641,6 +648,8 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kUnlockAll, ApplicationStrategy::kRestart, ""},
     {SettingId::kUnlockOnlineAchievements, ApplicationStrategy::kRestart, ""},
     {SettingId::kHideAchievements, ApplicationStrategy::kRestart, ""},
+    {SettingId::kAchievementSize, ApplicationStrategy::kHot,
+     "the themed achievement alert reads the active size each time it draws"},
     {SettingId::kUnlockPowerups, ApplicationStrategy::kRestart, ""},
     // Graphics
     {SettingId::kInterfaceResolution, ApplicationStrategy::kHot,

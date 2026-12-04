@@ -93,12 +93,16 @@ bool PreparePortraitSettings(const std::vector<uint8_t>& source,
                              const std::vector<uint8_t>& button_source, float aspect,
                              std::vector<uint8_t>* scene, std::string* error,
                              std::string_view title_token = {});
-bool PreparePortraitAudio(const std::vector<uint8_t>& source,
-                         const std::vector<uint8_t>& button_source, float aspect,
-                         std::vector<uint8_t>* scene, std::string* error);
-bool PrepareRenderScaleScene(const std::vector<uint8_t>& source,
-                             const std::vector<uint8_t>& button_source, float aspect, bool portrait,
+bool PrepareAudioScene(const std::vector<uint8_t>& source,
+                       const std::vector<uint8_t>& button_source, float aspect, bool portrait,
+                       std::vector<uint8_t>* scene, std::string* error);
+bool PrepareRenderScaleScene(const std::vector<uint8_t>& audio_scene, float aspect,
+                             bool portrait, bool four_stop_wheel,
                              std::vector<uint8_t>* scene, std::string* error);
+inline constexpr char kFourStopWheelSource[] = "ui/resource/sliders/gen/slider_options.milo_xbox";
+inline constexpr char kFourStopWheelRecord[] = "ui/resource/sliders/gen/slider_scale_four.milo_xbox";
+bool PrepareFourStopWheel(const std::vector<uint8_t>& source,
+                          std::vector<uint8_t>* scene, std::string* error);
 bool PreparePortraitCredits(const std::vector<uint8_t>& source,
                            const std::vector<uint8_t>& button_source, float aspect,
                            std::vector<uint8_t>* scene, std::string* error);

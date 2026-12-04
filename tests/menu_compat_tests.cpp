@@ -63,8 +63,8 @@ void NoSelectionUsesTheDefaults() {
   HideRequest request = Base();
   request.master = true;
   const HideDecision decision = DecideHiddenRows(request);
-  CHECK_TRUE(Joined(decision.hidden) == "splash_leaderboard,splash_achievements");
-  CHECK_TRUE(decision.note.find("hiding 2 row(s)") != std::string::npos);
+  CHECK_TRUE(Joined(decision.hidden) == "splash_leaderboard");
+  CHECK_TRUE(decision.note.find("hiding 1 row(s)") != std::string::npos);
 }
 
 void EmptySelectionHidesNothing() {
@@ -105,7 +105,7 @@ void ProtectedEntryIsRefusedByName() {
   CHECK_EQ(decision.refused.size(), 1u);
   CHECK_TRUE(decision.refused.front() == "splash_options");
   CHECK_TRUE(decision.note.find("protected entry") != std::string::npos);
-  // The default trio does not name it, so the ordinary path never even asks.
+  // The default list does not name the settings entry.
   CHECK_TRUE(DecideHiddenRows(Base()).refused.empty());
 }
 
@@ -115,8 +115,7 @@ void RefreshRowIsKeptForTheDefaults() {
   HideRequest request = Base();
   request.master = true;
   const HideDecision decision = DecideHiddenRows(request);
-  // The trio loses `splash_dlc`: that row is what refreshes the library in this run.
-  CHECK_TRUE(Joined(decision.hidden) == "splash_leaderboard,splash_achievements");
+  CHECK_TRUE(Joined(decision.hidden) == "splash_leaderboard");
   CHECK_TRUE(decision.refresh_row_left_visible);
   CHECK_FALSE(decision.alternate_refresh_needed);
   CHECK_TRUE(decision.note.find("refreshes the DLC library") != std::string::npos);
@@ -146,7 +145,7 @@ void RefreshEntryOffHidesTheRow() {
   request.master = true;
   request.refresh_row_enabled = false;
   const HideDecision decision = DecideHiddenRows(request);
-  CHECK_TRUE(Joined(decision.hidden) == "splash_leaderboard,splash_achievements,splash_dlc");
+  CHECK_TRUE(Joined(decision.hidden) == "splash_leaderboard,splash_dlc");
   CHECK_FALSE(decision.refresh_row_left_visible);
   CHECK_FALSE(decision.alternate_refresh_needed);
   CHECK_TRUE(decision.refresh_row_disabled);

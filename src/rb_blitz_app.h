@@ -69,6 +69,7 @@
 #include "platform/bootstrap_arguments.h"
 #if defined(RB_BLITZ_XBOX_UWP)
 #include "platform/xbox_importer.h"
+#include "platform/xbox_dlc_path.h"
 #endif
 #if defined(RB_BLITZ_IOS_IMPORTER)
 #include "platform/ios_importer.h"
@@ -238,11 +239,11 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       return rex::Err(rex::ErrorCategory::kPlatform, "Xbox application storage paths are unavailable");
     const auto config_root = local_root / "Config";
     const auto saves_root = local_root / "Saves";
-    const auto dlc_root = local_root / "DLCs";
+    const auto default_dlc_root = local_root / "DLCs";
     const auto updates_root = local_root / "Updates";
     const auto shaders_root = xbox_cache_root_ / "shaders";
     const auto logs_root = xbox_cache_root_ / "logs";
-    for (const auto* directory : {&config_root, &saves_root, &dlc_root, &updates_root,
+    for (const auto* directory : {&config_root, &saves_root, &default_dlc_root, &updates_root,
                                   &shaders_root, &logs_root}) {
       std::error_code error;
       std::filesystem::create_directories(*directory, error);
@@ -254,7 +255,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(SetTitleDefault(root, package_root.string()));
     REX_TRY_VOID(SetTitleDefault(title_paths.game_root, xbox_storage_.game_root.string()));
     REX_TRY_VOID(SetTitleDefault(title_paths.update_root, updates_root.string()));
-    REX_TRY_VOID(SetTitleDefault(title::dlc_root, dlc_root.string()));
+    const auto dlc_root = rb_blitz::platform::xbox::ResolveDlcDirectory(local_root).u8string();
+    REX_TRY_VOID(SetTitleDefault(title::dlc_root,
+                                std::string(reinterpret_cast<const char*>(dlc_root.data()),
+                                            dlc_root.size())));
     REX_TRY_VOID(SetTitleDefault(title::launcher_profile,
                                 (config_root / rb_blitz::profile::kProfileFileName).string()));
     REX_TRY_VOID(SetTitleDefault(REX_PATHS().config_file, (config_root / "rb_blitz.toml").string()));

@@ -11,9 +11,7 @@
 namespace rb_blitz::settings::menu_compat {
 
 std::vector<std::string> DefaultHiddenRows() {
-  // The same three names the compiled default carries, in the same order (the string lives in
-  // src/ui/menu_options.h because that module is what writes the edit).
-  return {"splash_leaderboard", "splash_achievements", "splash_dlc"};
+  return {"splash_leaderboard", "splash_dlc"};
 }
 
 namespace {

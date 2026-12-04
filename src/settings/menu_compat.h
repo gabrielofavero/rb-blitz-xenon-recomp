@@ -22,7 +22,7 @@
 //     selection that names it is refused - and *reported*, because a silent refusal is how a user
 //     ends up with no settings screen.
 //   * **"Default offline rows must not hide Refresh Songs when `splash_dlc` has that
-//     job."** The same row carries the DLC refresh while R7 owns it, so the default trio loses
+//     job."** The same row carries the DLC refresh while R7 owns it, so the default list loses
 //     that row and says so; only an explicit user choice may hide it, and then the caller is told
 //     the refresh has no row left.
 

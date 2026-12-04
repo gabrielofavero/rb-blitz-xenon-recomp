@@ -469,6 +469,22 @@ void TestSettingsLabelSizeRoundTrip() {
     reloaded.Boot(nullptr, PathEntry{}, nullptr);
     CHECK_TRUE(reloaded.EffectiveValue(id).text == token);
   }
+
+  BeginCase("achievement alert size defaults to Normal and persists every live choice");
+  constexpr auto achievement_size = SettingId::kAchievementSize;
+  CHECK_TRUE(service.EffectiveValue(achievement_size).text == "normal");
+  CHECK_TRUE(CvarForSetting(achievement_size) == "achievement_size");
+  for (const auto* token : {"small", "big", "normal"}) {
+    const auto txn = service.BeginEdit(service.revision());
+    CHECK_FALSE(service.Set(txn, achievement_size, EnumV("huge"), service.capability_revision()).ok);
+    CHECK_TRUE(service.Set(txn, achievement_size, EnumV(token), service.capability_revision()).ok);
+    const auto result = service.Commit(txn);
+    CHECK_TRUE(result.status == CommitStatus::kSaved);
+    CHECK_FALSE(result.restart_required);
+    Service reloaded(paths);
+    reloaded.Boot(nullptr, PathEntry{}, nullptr);
+    CHECK_TRUE(reloaded.EffectiveValue(achievement_size).text == token);
+  }
 }
 
 void TestShowHeadersRoundTrip() {
@@ -680,6 +696,15 @@ void TestUnlockPowerupsRoundTrip() {
   reloaded.Cancel(overridden);
   reloaded.SetOverrides({}, {});
 
+  const auto vanilla = reloaded.BeginEdit(reloaded.revision());
+  CHECK_TRUE(reloaded.StageRestore(vanilla, Service::RestoreProfile::kVanilla).ok);
+  CHECK_TRUE(reloaded.Commit(vanilla).restart_required);
+  CHECK_TRUE(reloaded.EffectiveValue(id).boolean);
+  CHECK_TRUE(reloaded.EffectiveSource(id) == Source::kCompiledDefault);
+
+  const auto disable = reloaded.BeginEdit(reloaded.revision());
+  CHECK_TRUE(reloaded.Set(disable, id, BoolV(false), reloaded.capability_revision()).ok);
+  CHECK_TRUE(reloaded.Commit(disable).restart_required);
   const auto restore = reloaded.BeginEdit(reloaded.revision());
   CHECK_TRUE(reloaded.StageDefaults(restore).ok);
   CHECK_TRUE(reloaded.Commit(restore).restart_required);

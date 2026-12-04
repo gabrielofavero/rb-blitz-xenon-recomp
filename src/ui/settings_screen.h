@@ -414,21 +414,12 @@ bool AddPanelLoad(std::vector<dtb::Node>* nodes, std::string_view panel_name, st
 
 // Appends `statements` to the **end** of a retail panel's `{enter ...}` member. This is the only
 // way to touch a retail scene's objects: the panel's scene is loaded (and its own enter has run)
-// before the appended statements execute, whereas a statement emitted *before* `{ui goto_screen
-// ...}` runs against the old scene and silently does nothing. Used for the retail Audio page,
-// whose header and list need a post-entry correction; refuses (with a reason, leaving `nodes`
-// untouched) when the panel or its `enter` member cannot be found.
+// before the appended statements execute. Refuses without changing `nodes` when
+// the panel or its `enter` member cannot be found.
 bool AppendPanelEnterStatements(std::vector<dtb::Node>* nodes, std::string_view panel_name,
                                 const std::vector<dtb::Node>& statements, std::string* reason);
 
-// The statements appended to retail `av_options_panel`'s `{enter}`: apply the list position the
-// Audio route row captured (`rbbz_audio_x/y/z`), then rename the header. The route row runs in
-// *our* scene, before the retail scene is loaded, so it can only capture; the application belongs
-// here. The translation messages are `get_local_pos`/`set_local_pos` (guest 0x821F0A88 /
-// 0x821F1678, three float arguments); the earlier `local_xfm` spelling did not move the list, and
-// the owner's capture from it showed Overscan off on entry (measured 2026-10-19, out/audio-fix/probe3).
-std::vector<dtb::Node> AudioPageEnterStatements();
-// Keep the native audio controls, move Overscan to Display, and route to Background Music.
+// Give the native Audio page its own title and a route to Background Music.
 bool ReorganizeAudioPage(std::vector<dtb::Node>* nodes, std::string* reason);
 
 // The statement an earlier P4 measurement appended to the retail store screen's `{enter}`. Retired

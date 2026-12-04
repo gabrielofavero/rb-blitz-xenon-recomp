@@ -344,9 +344,7 @@ MigrationResult Migrate(const Profile& legacy, Store& store, const PathEntry& ex
         Import(store, SettingId::kHideMainMenu, BoolValue(value), &result);
       }
     } else if (key == "enhancements_hidden_menu_options") {
-      // The old free-form CSV: an empty string meant the default offline trio, which the new
-      // model spells as an absent selection. Preserve the trio's behavior by importing
-      // nothing, and let the default selection apply.
+      // Let empty and legacy-default selections inherit the current menu defaults.
       if (!setting.value.empty() && setting.value != kLegacyHiddenMenuDefault) {
         Import(store, SettingId::kHiddenMainMenu, ListValue(SplitCsv(setting.value)), &result);
       }

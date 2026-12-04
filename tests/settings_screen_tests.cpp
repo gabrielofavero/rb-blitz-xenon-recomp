@@ -73,7 +73,7 @@ using namespace rb_blitz::test;
 
 using dtb::Node;
 
-constexpr size_t kExpectedPagesPerContext = 80;
+constexpr size_t kExpectedPagesPerContext = 79;
 constexpr size_t kExpectedPages = 2 * kExpectedPagesPerContext;
 constexpr size_t kExpectedListPages = kExpectedPages - 2;  // one native Audio-style scale page per context
 
@@ -632,7 +632,7 @@ void TestScreenBackTargets() {
 }
 
 void TestScreenBackgroundLights() {
-  BeginCase("settings screens reset shared spotlights for their entry context");
+  BeginCase("both settings routes use the pause backdrop");
 
   size_t menu_screens = 0;
   size_t pause_screens = 0;
@@ -660,7 +660,7 @@ void TestScreenBackgroundLights() {
     CHECK_TRUE(receiver.kids[1].text == "find");
     CHECK_TRUE(receiver.kids[2].text == "spotlights.grp");
     CHECK_EQ(call.kids[2].tag, dtb::kSymbol);
-    CHECK_TRUE(call.kids[2].text == (pause ? "FALSE" : "TRUE"));
+    CHECK_TRUE(call.kids[2].text == "FALSE");
   }
   CHECK_EQ(menu_screens, kExpectedPagesPerContext);
   CHECK_EQ(pause_screens, kExpectedPagesPerContext);
@@ -844,8 +844,8 @@ void TestPanelEnterAppend() {
        Arr({Sym("file"), Str("av_options.milo")}),
        Arr({Sym("enter"), Cmd({Sym("do"), Cmd({Var("this"), Sym("populate_menu")})})})})};
   std::string reason;
-  const std::vector<dtb::Node> statements = AudioPageEnterStatements();
-  CHECK_EQ(statements.size(), 2u);
+  const std::vector<dtb::Node> statements = {
+      Cmd({Sym("header.lbl"), Sym("set"), Sym("text_token"), Sym("settings_title_audio")})};
   CHECK_TRUE(AppendPanelEnterStatements(&nodes, "av_options_panel", statements, &reason));
   CHECK_TRUE(reason.empty());
 
@@ -858,10 +858,9 @@ void TestPanelEnterAppend() {
   }
   CHECK_TRUE(enter != nullptr);
   if (enter != nullptr) {
-    CHECK_EQ(enter->kids.size(), 4u);  // `enter`, retail's own `{do ...}`, the two appended
+    CHECK_EQ(enter->kids.size(), 3u);
     CHECK_TRUE(HasText(enter->kids[1], "populate_menu"));
-    CHECK_TRUE(HasText(enter->kids[2], "checkbox.lst"));
-    CHECK_TRUE(HasText(enter->kids[3], "header.lbl"));
+    CHECK_TRUE(HasText(enter->kids[2], "header.lbl"));
   }
 
   // The edited tree still compiles and reparses.
@@ -890,6 +889,7 @@ void TestNativeAudioOrganization() {
   const auto overscan = Arr({Sym("av_overscan"), Sym("enabled_token")});
   const auto slider = Cmd({Sym("track_sound_slider.sld"), Sym("set_showing"), Sym("TRUE")});
   std::vector<Node> roots = {Cmd({Sym("new"), Sym("UIPanel"), Sym("av_options_panel"),
+      Arr({Sym("enter"), Cmd({Var("this"), Sym("enter_audio_video")})}),
       Arr({Sym("enter_audio_video"), Cmd({Sym("checkbox.lst"), Sym("set_data"),
           Arr({overscan, Sym("av_active_track_volume"), Sym("av_sound_volume"),
                Arr({Sym("av_bass_boost"), Sym("enabled_token")})}),
@@ -909,6 +909,7 @@ void TestNativeAudioOrganization() {
   CHECK_TRUE(HasSymbol(roots[0], "native_slider_confirm_cancel_and_save"));
   CHECK_TRUE(HasSymbol(roots[0], "native_sound_slider"));
   CHECK_TRUE(HasSymbol(roots[0], "native_bass_save"));
+  CHECK_TRUE(HasSymbol(roots[0], "settings_title_audio"));
   const auto audio_rows = Words(roots[0]);
   const auto row_list = std::ranges::search(audio_rows,
       std::vector<std::string>{"av_active_track_volume", "av_sound_volume",
@@ -2586,30 +2587,14 @@ std::vector<dtb::Node> InSongRootsOnly() {
   return std::vector<dtb::Node>(roots.begin() + roots.size() / 2, roots.end());
 }
 
-// The Audio page is retail's own screen, so the merged list's position has to travel with the
-// route: the row case captures it from *our* scene (the retail one is not loaded yet) and the
-// payload's appended `{enter}` statement applies it to `checkbox.lst`. The `local_xfm` property
-// spelling did not move the list; the owner's capture from it showed Overscan off on entry. This
-// test pins the message pair and the two halves' shared variable names.
-void TestAudioRouteCapturesListPosition() {
-  BeginCase("the Audio route captures the merged list position with get_local_pos");
+void TestAudioRoute() {
+  BeginCase("Audio navigation uses the scene's authored list position");
   const std::vector<dtb::Node> nodes = DefinitionRoots();
   const std::vector<std::string> body = CaseWords(nodes, "settings_audio");
   CHECK_TRUE(std::find(body.begin(), body.end(), "av_options_screen") != body.end());
+  CHECK_TRUE(std::find(body.begin(), body.end(), "av_options_pause_screen") != body.end());
   CHECK_TRUE(std::find(body.begin(), body.end(), "back_screen") != body.end());
-  CHECK_TRUE(std::find(body.begin(), body.end(), "get_local_pos") != body.end());
-  CHECK_TRUE(std::find(body.begin(), body.end(), "local_xfm") == body.end());
-
-  const std::vector<dtb::Node> statements = AudioPageEnterStatements();
-  CHECK_EQ(statements.size(), 2u);
-  if (statements.size() == 2u) {
-    CHECK_EQ(statements[0].kids.size(), 5u);
-    CHECK_TRUE(statements[0].kids[0].text == "checkbox.lst");
-    CHECK_TRUE(statements[0].kids[1].text == "set_local_pos");
-    CHECK_TRUE(statements[0].kids[2].text == "rbbz_audio_x");
-    CHECK_TRUE(statements[1].kids[0].text == "header.lbl");
-    CHECK_TRUE(statements[1].kids[1].text == "set");
-  }
+  CHECK_TRUE(std::find(body.begin(), body.end(), "get_local_pos") == body.end());
 }
 
 // Appends the definition's roots to a **retail** record. This is the measured delivery site
@@ -3461,8 +3446,8 @@ void TestHudShapeAndVisibilityLabels() {
   CHECK_TRUE(label_for("settings_hud_progress_on") == "Song Progress Bar: Visible");
   CHECK_TRUE(label_for("settings_hud_timer_on") == "Timer: Visible");
   CHECK_TRUE(label_for("settings_hud_pb_on") == "Personal Best: Visible");
-  CHECK_TRUE(label_for("settings_hud_streak_on") == "Note Streak: On");
-  CHECK_TRUE(label_for("settings_hud_input_on") == "Input Viewer: On");
+  CHECK_TRUE(label_for("settings_hud_streak_on") == "Note Streak: Visible");
+  CHECK_TRUE(label_for("settings_hud_input_on") == "Input Viewer: Visible");
   // The Interface page's offline row reads as the action the switch performs (owner rename,
   // 2026-10-23): `hide_offline_prompts` true is the skip, so it draws plain On/Off.
   CHECK_TRUE(label_for("settings_offline_on") == "Skip Offline Prompts: On");
@@ -3546,7 +3531,8 @@ void TestFeatureTreeAndRestoreProfiles() {
     CHECK_TRUE(PanelRowSymbols(panel("settings_general_panel")) == std::vector<std::string>({
         "settings_launch", "settings_achievements", "settings_gameplay", "settings_interface", "settings_rhythmverse_menu", "settings_restore_defaults"}));
     CHECK_TRUE(PanelRowSymbols(panel("settings_achievements_panel")) == std::vector<std::string>({
-        "settings_unlock_all", "settings_unlock_online", "settings_hide_achievements"}));
+        "settings_unlock_all", "settings_unlock_online", "settings_hide_achievements",
+        "settings_achievement_size"}));
     CHECK_TRUE(PanelRowSymbols(panel("settings_dlc_panel")).empty());
     CHECK_TRUE(PanelRowSymbols(panel("settings_av_panel")) == std::vector<std::string>({"settings_audio", "settings_video_menu"}));
     CHECK_TRUE(PanelRowSymbols(panel("settings_video_panel")) == std::vector<std::string>({"settings_display_menu", "settings_graphics_menu"}));
@@ -3600,6 +3586,10 @@ void TestUnlockPowerupsSurface() {
       CHECK_TRUE(HasText(root, "settings_unlock_powerups_off"));
       CHECK_TRUE(HasText(root, "rbbz-settings/set/general.unlock_powerups/b:1"));
       CHECK_TRUE(HasText(root, "rbbz-settings/set/general.unlock_powerups/b:0"));
+      for (const std::string_view size : {"small", "normal", "big"}) {
+        CHECK_TRUE(HasText(root, "settings_achievement_size_" + std::string(size)));
+        CHECK_TRUE(HasText(root, "rbbz-settings/set/general.achievement_size/t:" + std::string(size)));
+      }
       generated = true;
     }
     CHECK_TRUE(generated);
@@ -3626,7 +3616,8 @@ void TestUnlockPowerupsSurface() {
   for (const auto& panel : {std::string("settings_achievements_panel"),
                             PausePanel("settings_achievements_panel")}) {
     CHECK_TRUE(PanelRowSymbols(panel) == std::vector<std::string>({
-        "settings_unlock_all", "settings_unlock_online", "settings_hide_achievements"}));
+        "settings_unlock_all", "settings_unlock_online", "settings_hide_achievements",
+        "settings_achievement_size"}));
   }
   const auto ineligible = DefinitionRoots();
   for (const auto& root : ineligible) {
@@ -3672,6 +3663,18 @@ void TestLaunchSurface() {
   for (const auto locale : rb_blitz::localization::kLocales) {
     rb_blitz::localization::SetActiveLocale(locale);
     const auto localized = Labels(locale);
+    const auto label = [&](std::string_view key) {
+      const auto entry = std::find_if(localized.begin(), localized.end(),
+          [key](const auto& item) { return item.first == key; });
+      return entry == localized.end() ? std::string{} : entry->second;
+    };
+    CHECK_TRUE(label("settings_mm_achievements_off").ends_with(
+        rb_blitz::localization::Text(locale, "recomp.settings.state.visible")));
+    CHECK_TRUE(label("settings_mm_achievements_on").ends_with(
+        rb_blitz::localization::Text(locale, "recomp.settings.state.hidden")));
+    CHECK_TRUE(label("settings_pm_quick_restart_on").ends_with(
+        rb_blitz::localization::Text(locale, "recomp.settings.state.on")));
+    CHECK_TRUE(label("settings_rhythmverse_off").starts_with("RhythmVerse"));
     int choices = 0;
     for (const auto& [symbol, label] : localized) {
       if (!symbol.starts_with("settings_language_")) continue;
@@ -3805,8 +3808,8 @@ void TestSettingsLabelsRow() {
     }
     return std::string();
   };
-  CHECK_TRUE(label_for("settings_labels_on") == "Enabled: On");
-  CHECK_TRUE(label_for("settings_labels_off") == "Enabled: Off");
+  CHECK_TRUE(label_for("settings_labels_on") == "Captions: Visible");
+  CHECK_TRUE(label_for("settings_labels_off") == "Captions: Hidden");
 
   // The caption the row itself shows explains what the switch does; it must exist like every other
   // row's.
@@ -3900,9 +3903,9 @@ void TestAchievementActionWording() {
   };
   CHECK_TRUE(label_for("settings_unlock_online") == "Unlock Online Achievements");
   CHECK_TRUE(label_for("settings_earn_achievements") == "Unlock Online Achievements");
-  CHECK_TRUE(label_for("settings_hide_achievements_on") == "Show Achievements: On");
-  CHECK_TRUE(label_for("settings_hide_achievements_off") == "Show Achievements: Off");
-  CHECK_TRUE(HelpTextFor("settings_hide_achievements").find("notified") !=
+  CHECK_TRUE(label_for("settings_hide_achievements_on") == "Achievement Alerts: Hidden");
+  CHECK_TRUE(label_for("settings_hide_achievements_off") == "Achievement Alerts: Visible");
+  CHECK_TRUE(HelpTextFor("settings_hide_achievements").find("notification") !=
              std::string::npos);
 
   // The row's own caption still says what the grant does, and no surface spells the old wording.
@@ -4041,10 +4044,9 @@ void TestResolutionProfileRows() {
           CHECK_TRUE(HasText(*populations.front(), "settings_scale_mode_performance"));
           CHECK_TRUE(HasText(*populations.front(), "rbbz-settings/snapshot/application.running.graphics.interface_render_scale/i:720"));
           CHECK_TRUE(HasText(*populations.front(), "rbbz-settings/snapshot/application.running.graphics.gameplay_render_scale/i:720"));
-          CHECK_TRUE(HasText(*populations.front(), "rbbz-settings/snapshot/application.pending.graphics.mobile_render_scale_mode/b:1"));
           CHECK_TRUE(HasText(*populations.front(), "rbbz-settings/snapshot/render_scale.adaptive_available/b:1"));
           CHECK_TRUE(HasText(*populations.front(), "settings_scale_recommended"));
-          CHECK_TRUE(HasText(*populations.front(), "settings_scale_reopen"));
+          CHECK_FALSE(HasText(*populations.front(), "settings_scale_reopen"));
         }
         std::vector<const dtb::Node*> previews, scrolls;
         CollectMembers(root, "preview_scale", &previews);
@@ -4243,7 +4245,7 @@ void TestResolutionProfileRows() {
     CHECK_TRUE(HasText(root, "set_overscan_enabled"));
     CHECK_TRUE(HasText(root, "rbbz-settings/snapshot/render_scale.risk.graphics.interface_render_scale/i:2160"));
     CHECK_TRUE(HasText(root, "rbbz-settings/snapshot/render_scale.risk.graphics.gameplay_render_scale/i:2160"));
-    CHECK_TRUE(HasText(root, "settings_scale_reopen"));
+    CHECK_FALSE(HasText(root, "settings_scale_reopen"));
   }
   CHECK_EQ(display_panels, 2u);
   ConfigureMenu({});
@@ -4376,6 +4378,44 @@ std::vector<std::string> PageRows(const std::string& panel_name) {
     }
   }
   return out;
+}
+
+void TestAntiAliasingSelect() {
+  BeginCase("anti-aliasing cycles the available enum values on the Graphics row");
+  MenuConfiguration configuration;
+  configuration.manual_restart = true;
+  configuration.choices["graphics.anti_aliasing"] = {
+      {"none", "None"}, {"fxaa", "FXAA"}, {"fxaa_extreme", "FXAA Extreme"}};
+  ConfigureMenu(std::move(configuration));
+  const auto roots = DefinitionRoots();
+  const auto paths = RequestPaths();
+  CHECK_TRUE(std::find(paths.begin(), paths.end(),
+      "rbbz-settings/snapshot/graphics.anti_aliasing/b:1") == paths.end());
+  CHECK_TRUE(std::find(paths.begin(), paths.end(),
+      "rbbz-settings/set/graphics.anti_aliasing/t:native") == paths.end());
+  for (const auto& [symbol, next, previous] : {
+           std::tuple{"settings_aa_none", "fxaa", "fxaa_extreme"},
+           std::tuple{"settings_aa_fxaa", "fxaa_extreme", "none"},
+           std::tuple{"settings_aa_fxaa_extreme", "none", "fxaa"}}) {
+    const auto cases = CaseWords(roots, symbol);
+    for (const char* value : {next, previous}) {
+      CHECK_TRUE(std::find(cases.begin(), cases.end(),
+          std::string("rbbz-settings/set/graphics.anti_aliasing/t:") + value) != cases.end());
+    }
+    CHECK_TRUE(std::find(cases.begin(), cases.end(), "rbbz-settings/commit/-/-") != cases.end());
+  }
+  const auto screens = ScreenNames();
+  CHECK_TRUE(std::find(screens.begin(), screens.end(), "settings_aa_screen") == screens.end());
+  for (const auto locale : rb_blitz::localization::kLocales) {
+    const auto labels = Labels(locale);
+    for (const char* symbol : {"settings_aa_none", "settings_aa_fxaa", "settings_aa_fxaa_extreme"}) {
+      const auto label = std::find_if(labels.begin(), labels.end(),
+          [symbol](const auto& entry) { return entry.first == symbol; });
+      CHECK_TRUE(label != labels.end());
+      if (label != labels.end() && locale == "eng") CHECK_TRUE(label->second.size() <= 28);
+    }
+  }
+  ConfigureMenu(MenuConfiguration{});
 }
 
 void TestHiddenDisplayGroup() {
@@ -4817,11 +4857,11 @@ void TestRhythmVerseRows() {
   for (const auto& label : Labels()) {
     if (label.first == "settings_rhythmverse_on") {
       master_on = true;
-      CHECK_TRUE(label.second == "RhythmVerse Access: Enabled");
+      CHECK_TRUE(label.second == "RhythmVerse: On");
     }
     if (label.first == "settings_rhythmverse_off") {
       master_off = true;
-      CHECK_TRUE(label.second == "RhythmVerse Access: Disabled");
+      CHECK_TRUE(label.second == "RhythmVerse: Off");
     }
     if (label.first == "settings_rhythmverse_filter") {
       filter_title = true;
@@ -4829,7 +4869,7 @@ void TestRhythmVerseRows() {
     }
     if (label.first == "settings_rv_guitar_on") {
       guitar_on = true;
-      CHECK_TRUE(label.second == "Guitar: Required");
+      CHECK_TRUE(label.second == "Require Guitar: On");
     }
     if (label.first == "settings_menu_music") {
       menu_title = true;
@@ -5418,7 +5458,7 @@ int main(int argc, char** argv) {
   TestPanelLoadEdit();
   TestPanelEnterAppend();
   TestNativeAudioOrganization();
-  TestAudioRouteCapturesListPosition();
+  TestAudioRoute();
   TestSplashReroute();
   TestPlayCurrentSongRow();
   TestDownloadContentRow();
@@ -5445,6 +5485,7 @@ int main(int argc, char** argv) {
   TestHideMobileExit();
   TestRendererRowVisibility();
   TestHiddenDisplayGroup();
+  TestAntiAliasingSelect();
   TestResolutionProfileRows();
   TestScreenBindingRows();
   TestLiveBindingText();

@@ -1086,7 +1086,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
           SettingId::kFpsLimit, SettingId::kFpsCounter,
           SettingId::kFiltering, SettingId::kResolution, SettingId::kAntiAliasing,
           SettingId::kDisplay, SettingId::kSettingsLabels, SettingId::kSettingsLabelSize, SettingId::kHideAchievements,
-          SettingId::kUnlockPowerups,
+          SettingId::kUnlockPowerups, SettingId::kAchievementSize,
           SettingId::kBackgroundMusicNavigation, SettingId::kMusicPlayer, SettingId::kTouchButtons, SettingId::kTouchMotionDeploy,
           SettingId::kTouchLaneSwipe, SettingId::kHideExitGame}) {
       ApplyRow(id, /*defer_unregistered=*/true);

@@ -14,13 +14,21 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **94 registered production SDK patches** for exact release commit
+contains the **96 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0121**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0124**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+[0038](rexglue-sdk-v0.11/0038-achievement-toast-theme.patch) exposes the themed
+achievement alert scale. [0084](rexglue-sdk-v0.11/0084-portrait-achievement-position.patch)
+applies it within the window bounds and falls back to Normal when Big cannot fit.
+[0124](rexglue-sdk-v0.11/0124-achievement-xdbf-icons.patch) restores embedded title
+artwork through the achievement registry and uses the SDK's managed image textures
+for icon lifetime. These changes share the UI path across D3D12 and Vulkan,
+including MoltenVK, and apply independently of host architecture.
 
 [0106 fused RGBA8 host resolves](rexglue-sdk-v0.11/0106-fused-rgba8-host-resolves.patch)
 owns the direct path from a single host color attachment to a tiled guest
@@ -109,6 +117,14 @@ An empty worker pool continues with the existing processor-thread preparation
 path. The guard applies to every Vulkan host, including MoltenVK. Both Android
 ABIs compiled the guard. Runtime coverage on Windows, Linux, macOS and iOS is
 pending.
+
+On D3D12, cancellation preserves queued pipeline handles and makes them
+eligible for creation on the next draw or preparation attempt. The normal
+creation mode applies when a draw requests one of these pipelines. This
+prevents skipping preparation from leaving a cached handle permanently empty.
+The Windows x64 Release build restored the RhythmVerse and Your Songs effects
+after cancelling preparation on a GTX 970. The same D3D12 code is used by
+Xbox UWP, which has no runtime validation for this correction.
 
 On 2026-12-03 the API 37 x86-64 emulator returned `EPERM` for the original FIFO
 request. The rebuilt SDK created the below-normal worker at nice +8, measured

@@ -126,7 +126,11 @@ inline std::filesystem::path ResolveDlcRoot(const std::string_view configured,
   if (configured.empty()) {
     return (game_data_root / "dlc").lexically_normal();
   }
+#if defined(RB_BLITZ_XBOX_UWP)
+  std::filesystem::path root{std::u8string(configured.begin(), configured.end())};
+#else
   std::filesystem::path root{std::string(configured)};
+#endif
   if (root.is_relative()) {
     root = game_data_root / root;
   }

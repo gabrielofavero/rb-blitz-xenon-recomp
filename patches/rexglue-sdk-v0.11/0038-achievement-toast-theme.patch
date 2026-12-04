@@ -10,12 +10,14 @@ diff --git a/include/rex/ui/style.h b/include/rex/ui/style.h
    Color unlocked_title = Color::FromRGBA(0.45f, 1.00f, 0.55f, 1.00f);
    Color unlocked_desc = Color::FromRGBA(0.70f, 0.85f, 0.72f, 1.00f);
    Color locked_title = Color::FromRGBA(0.78f, 0.80f, 0.84f, 1.00f);
-@@ -319,6 +321,15 @@
+@@ -319,6 +321,17 @@
  
  /** Achievement toast colors, drawn at full opacity under the fade envelope. */
  struct ToastStyle {
 +  // Fonts belong to IUISystem::GetFonts and are configured on the UI thread.
 +  bool themed = false;
++  /** Optional scale of the themed toast, sampled on the UI thread. Defaults to 1. */
++  std::function<float()> size_scale;
 +  ImFont* font = nullptr;
 +  ImFont* heading_font = nullptr;
 +  ImVec4 background{0.10f, 0.10f, 0.12f, 1.00f};

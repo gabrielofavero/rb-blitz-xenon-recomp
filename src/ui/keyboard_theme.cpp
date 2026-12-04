@@ -8,6 +8,7 @@
 #include "input/native_menu.h"
 #include "input/title_input.h"
 #include "platform/virtual_keyboard.h"
+#include "settings/runtime_settings.h"
 
 #include <imgui.h>
 #include <rex/logging/log_category.h>
@@ -123,10 +124,15 @@ void ConfigureKeyboardTheme(rex::ui::Style &style, std::function<void*()> native
   keyboard.secondary = ImVec4(0.06f, 0.02f, 0.025f, 0.40f);
   keyboard.dim = ImVec4(0.0f, 0.0f, 0.0f, 0.12f);
 
-  // Keep the existing unlock toast compact while sharing the keyboard's fonts
-  // and palette, so the two player-facing SDK surfaces stay visually in sync.
+  // Share the keyboard's fonts and palette with the unlock toast.
   auto &toast = style.toast;
   toast.themed = true;
+  toast.size_scale = [] {
+    const auto size = settings::title::achievement_size.Get();
+    if (size == "small") return 0.8f;
+    if (size == "big") return 1.25f;
+    return 1.0f;
+  };
   toast.font = keyboard.font;
   toast.heading_font = keyboard.heading_font;
   toast.background = keyboard.background;

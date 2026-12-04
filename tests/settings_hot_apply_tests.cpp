@@ -125,6 +125,7 @@ constexpr SettingId kRowsThatMustBeHot[] = {
     SettingId::kTouchMotionDeploy,
     SettingId::kFpsLimit,
     SettingId::kFpsCounter,
+    SettingId::kAchievementSize,
 };
 
 void ControllerCatalogUsesStableTokens() {
@@ -185,7 +186,7 @@ void StrategyTableIsComplete() {
              descriptor.strategy == ApplicationStrategy::kRestart);
   }
 
-  CHECK_EQ(hot, 22);
+  CHECK_EQ(hot, 23);
   for (const SettingId id : {SettingId::kHiddenSongsInSearch, SettingId::kAutoHideFailedSongs})
     CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(id) == ApplicationStrategy::kHot);
   CHECK_EQ(menu_return, 5);

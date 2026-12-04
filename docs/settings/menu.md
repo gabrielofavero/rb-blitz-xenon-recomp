@@ -36,7 +36,7 @@ same tree in main-menu and in-song contexts.
 | Game | Startup; Achievements & Unlocks; Gameplay; Menus & Prompts; RhythmVerse; Restore Settings |
 | Startup | Game Version; Fast Boot (Off / On); DLC Loading Threads; Song Load Timeout |
 | Game Version | Rock Band Blitz; Rock Band Blitz Ultimate (when installed); Rock Band Blitz Demo |
-| Achievements & Unlocks | Unlock All (Ultimate); Unlock Online Achievements (Ultimate); Show Achievements (On / Off); Main Menu Shortcut |
+| Achievements & Unlocks | Unlock All (Ultimate); Unlock Online Achievements (Ultimate); Achievement Alerts; Unlock Powerups (full Retail); Achievement Size |
 | Gameplay | Camera Angle (Ultimate); Game Speed (Ultimate); HUD; Tracks & Gems; Scenery (Ultimate) |
 | HUD | All HUD Elements; Score Goals; Song Progress; Player Feedback |
 | Score Goals | Gold Star Progress; Personal Best |
@@ -48,11 +48,11 @@ same tree in main-menu and in-song contexts.
 | Menus & Prompts | Main Menu; Pause Menu; Music Library & Store; Settings Labels; Skip Offline Prompts |
 | Main Menu | Refresh Songs; Download Content; Leaderboards; Achievements; Exit Game; Unlock Full Game |
 | Pause Menu | Achievements; Quick Restart; Exit Game |
-| Music Library & Store | Messages; Recommendations; Coins & Blitz Cred; Hidden Songs in Search; Auto-hide Failed Songs; Unhide All Songs |
-| RhythmVerse | RhythmVerse Access; Main Menu Shortcut; Filters |
-| Filters | Guitar; Bass; Drums; Vocals; Keys |
-| Background Music | Music Source (Default / Library); Music Player; Menu Music Navigation; Play Current Song |
-| Settings Labels | Enabled (On / Off); Size (Small / Normal / Big), default Normal |
+| Music Library & Store | Messages; Recommendations; Coins & Blitz Cred; Show in Search; Auto-hide Failed Songs; Unhide All Songs |
+| RhythmVerse | RhythmVerse; Main Menu Shortcut; Filters |
+| Filters | Require Guitar; Require Bass; Require Drums; Require Vocals; Require Keys |
+| Background Music | Library Music; Music Player; Menu Music Navigation; Play Current Song |
+| Settings Labels | Captions (Visible / Hidden); Size (Small / Normal / Big), default Normal |
 | Restore Settings | Recommended Settings; Vanilla Settings |
 | Calibration | Native calibration wizard and manual audio/video offset flow |
 | Controls | Layout; Controller Presets; Menu Bindings; Gameplay Bindings; Touch (mobile) |
@@ -73,7 +73,7 @@ same tree in main-menu and in-song contexts.
 | Display | Resolution (desktop) / Render Scale (mobile); Window Mode; Orientation; V-Sync; Overscan |
 | Render Scale (mobile) | Mode; Interface; Gameplay; apply or recommended-tier status when needed |
 | Graphics | Anti-Aliasing; Texture Filtering; Depth of Field (Ultimate); Renderer (Windows with multiple backends) |
-| Anti-Aliasing | None; Native (2x); FXAA; FXAA Extreme, subject to backend capabilities |
+| Anti-Aliasing | Cycle None, Native (2x), FXAA and FXAA Extreme on the Graphics row, subject to backend capabilities. Changes apply after restarting. |
 | How to Play | Basic Tutorial; Advanced Tutorial |
 | Credits | Native credits page |
 
@@ -126,10 +126,13 @@ Fast Boot Off governs subsequent ordinary launches.
 | Display | Full Screen; Landscape; 16:9; 1x; V-Sync On |
 | Graphics | Native anti-aliasing/filtering, with supported recommended fallback if unavailable |
 | Main menu | Leaderboards, Achievements, Download Content, Exit Game visible; native upgrade rules; Refresh Songs, Play Current Song, RhythmVerse hidden |
-| Features | Default soundtrack; Music Player and Menu Music Navigation Off; RhythmVerse Access Off; Settings Labels Off; retail Xbox 360 layout |
+| Features | Default soundtrack; Music Player Hidden; Menu Music Navigation Off; RhythmVerse Off; Settings Labels Hidden; retail Xbox 360 layout |
 | Library and prompts | Messages and Recommendations hidden; native Coins & Blitz Cred visible; offline prompts and achievement popups shown |
 
 Platform restrictions take precedence (device aspect/1x on iOS, for example).
+Unlock Powerups keeps the On default for eligible full Retail boots in both profiles.
+Achievement Size defaults to Normal and applies immediately. Big uses Normal when
+the available window area is too small.
 Ultimate configuration may be reset while the base target is selected, but no
 achievement grant action is invoked. Both profiles preserve **native save data**,
 per the owner's clarification: audio levels, bass boost, overscan, calibration,
@@ -263,8 +266,8 @@ the durably saved Personal Best preference at panel entry, before its song-updat
 selection consumers. The assignment receipt records the next-selection boundary;
 the visible effect and reversal are unverified.
 
-Shortcut and library-tab preferences use Visible/Hidden. Background Music uses Default/Library;
-RhythmVerse Access uses Enabled/Disabled. Hiding the RhythmVerse shortcut does not disable the store.
+Shortcut, library, and HUD visibility controls use Visible/Hidden. Library Music and RhythmVerse use On/Off.
+The RhythmVerse shortcut can be hidden while the store is on.
 Controls, gameplay, graphics quality, and their deeper pages retain their previous organization.
 
 **Pause Menu** controls Achievements and Exit Game independently of the main menu.
@@ -346,10 +349,10 @@ shortcut preserves the legacy refresh choice. Saved explicit hide lists remain a
 when their contents equal the old compiled defaults. Download Content keeps one preference with
 the cache enabled or disabled.
 
-Audio retains the native scene, volume sliders, bass-boost handlers, and console save data. Its
-authored record removes Overscan and adds the two settings-bridge music rows. Display reads and
-writes Overscan through the native console-data getter/setter; it introduces no host preference.
-Stored setting IDs and TOML keys remain stable. Earlier sections below record the previous layout.
+Audio retains the native volume sliders, bass-boost handlers and console save data. Audio and
+Render Scale place their first button at the shared settings list position. Display reads and
+writes Overscan through the native console data. On Xbox, Display also hosts Interface Scale
+and Gameplay Scale, with a four-stop slider for 720p, 1080p, 2K and 4K.
 
 ### Linked settings and Music Player (2026-10-26)
 
@@ -372,7 +375,7 @@ Selecting Library alone leaves those features disabled.
 | Prerequisite | Linked features |
 | --- | --- |
 | Background Music: Library | Music Player; Play Current Song; Menu Music Navigation |
-| RhythmVerse Access | RhythmVerse main-menu shortcut |
+| RhythmVerse | RhythmVerse main-menu shortcut |
 | All HUD Elements: Visible | Gold Star Progress; Song Progress Bar; Timer; Personal Best; Note Streak; Input Viewer |
 
 `settings/dependencies.h` defines these relationships. A `set/linked.<setting>/<value>` request
@@ -532,9 +535,8 @@ bytes are the installed retail scene copied at boot under a name of ours
 retail scene, because the scene refers to neighbours by relative path
 (`../resource/lists/list_options_main.milo`, `neon_lights.milo`).
 
-Each generated settings screen also sets the shared `background_night_panel`'s `spotlights.grp`
-visibility on entry: visible in the main menu and hidden during a song. Song loading hides this
-group, so returning to the menu without visiting the results screen must explicitly restore it.
+Each generated settings screen hides the shared `background_night_panel`'s `spotlights.grp`
+on entry, giving both routes into Help & Options the pause settings backdrop.
 `TestScreenBackgroundLights` checks both contexts, including their child and confirmation screens.
 
 #### 2.2 Where a definition of ours may live
@@ -809,15 +811,15 @@ The four rules, each of which was a bug or a silent behaviour before:
 | Input | Result | Why it matters |
 | --- | --- | --- |
 | master off | nothing hidden; selection untouched | §3.5 "Off disables filtering while preserving checked choices" |
-| master on, no selection (absent) | the compiled default trio | today's behaviour, kept |
+| master on, no selection (absent) | hides the legacy leaderboards and downloadable-content browser | Achievements is visible |
 | master on, **explicitly empty** selection | **nothing hidden** | §3.5 "On with an empty selected list hides nothing" — the old code fell back to the defaults, so clearing the field re-hid the rows the player had just removed |
 | master on, custom selection | exactly those rows, de-duplicated, in the selection's order | an entry that is not a menu row simply does not match, which the inventory (§3) makes visible to the player |
 | any selection naming `splash_options` | refused, **and reported** by name | the merged product's only settings entry must never become unreachable; a silent refusal is how a user loses their settings screen |
-| the default trio with R7 active | `splash_dlc` **kept**, with the reason | §3.5 "Default offline rows must not hide Refresh Song Library when `splash_dlc` has that job" |
+| the default list with R7 active | `splash_dlc` **kept**, with the reason | §3.5 "Default offline rows must not hide Refresh Song Library when `splash_dlc` has that job" |
 | an explicit selection naming `splash_dlc` with R7 active | hidden, and `alternate_refresh_needed` set | the user's explicit choice wins; the caller is told the refresh has no row left |
 
 `selection_explicit` is the whole point: on the cvar path it is `configured != kDefaultRows` — an absent
-setting is the compiled trio and *anything* written, including nothing, is the user's. The native store
+setting uses the compiled list. The native store
 expresses the same distinction properly (`[interface] hidden_main_menu` is a list whose compiled default is
 `kNone`, "never chosen"; an empty list is a real empty list), which P11 wires.
 

@@ -12,7 +12,7 @@ struct ImportSources;
 namespace rb_blitz::ui {
 
 std::optional<std::uint64_t> XboxAppModeMemoryLimit();
-int RunXboxAppModeDialog(std::uint64_t memory_limit, bool installed);
+int RunXboxAppModeDialog(std::uint64_t memory_limit, const std::filesystem::path& local_state);
 bool RunXboxSetupDialog(const std::filesystem::path& local_state,
                         const platform::xbox::ImportSources& sources);
 

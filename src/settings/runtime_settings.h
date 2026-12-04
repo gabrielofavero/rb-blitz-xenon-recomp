@@ -56,6 +56,7 @@ namespace title {
 extern rex::Setting<bool> window_resizable;
 extern rex::Setting<bool> enhancements_hide_achievements;
 extern rex::Setting<bool> enhancements_unlock_powerups;
+extern rex::Setting<std::string> achievement_size;
 extern rex::Setting<bool> enhancements_expand_resolution;
 extern rex::Setting<bool> enhancements_ui_scale;
 extern rex::Setting<bool> enhancements_skip_offline_dialog;

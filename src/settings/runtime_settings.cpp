@@ -14,6 +14,10 @@ rex::Setting<bool> rb_blitz::settings::title::enhancements_unlock_powerups{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_unlock_powerups",
     true, "Unlock all normal powerups and make them free in offline retail play.", rex::kRestart};
 
+rex::Setting<std::string> rb_blitz::settings::title::achievement_size{
+    &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "achievement_size",
+    "normal", "Achievement alert size: small, normal, or big."};
+
 rex::Setting<bool> rb_blitz::settings::title::enhancements_expand_resolution{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_expand_resolution",
 false,
@@ -83,10 +87,9 @@ rex::Setting<bool> rb_blitz::settings::title::show_run_comparison{
 
 rex::Setting<std::string> rb_blitz::settings::title::enhancements_hidden_menu_options{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_hidden_menu_options",
-rb_blitz::menu_options::kDefaultRows,
+    rb_blitz::menu_options::kDefaultRows,
     "R5 the main menu rows enhancements_hide_menu_options hides, comma "
-                      "separated. The compiled default is the legacy three-entry list: "
-                      "splash_leaderboard, splash_achievements, splash_dlc.",
+    "separated. Defaults to splash_leaderboard,splash_dlc.",
     rex::kRestart};
 
 rex::Setting<bool> rb_blitz::settings::title::enhancements_rename_mod_settings{

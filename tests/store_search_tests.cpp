@@ -395,11 +395,11 @@ void TestStaleAnswers() {
     PublishSettings(off);
     CHECK_FALSE(SearchAccept(submit.generation, Page({})));
     CHECK_ENUM(SearchCurrent().state, SearchState::kDisabled);
-    CHECK_STR(SearchStatusText(), "RhythmVerse is switched off. Enable RhythmVerse Access in Help & Options > Game > Library & Store.");
+    CHECK_STR(SearchStatusText(), "RhythmVerse is off. Turn it on in Help & Options > Game > Library & Store.");
     // ...and no new request is built while it is off.
     const SearchSubmit refused = SearchSubmitQuery();
     CHECK_FALSE(refused.started);
-    CHECK_STR(refused.why, "RhythmVerse is switched off. Enable RhythmVerse Access in Help & Options > Game > Library & Store.");
+    CHECK_STR(refused.why, "RhythmVerse is off. Turn it on in Help & Options > Game > Library & Store.");
   }
   SearchCancel();
 }

@@ -234,7 +234,8 @@ class Player final : public rex::ui::DialogBase {
     const auto& theme = ui_.GetStyle().keyboard;
     ImFont* title_font = theme.heading_font ? theme.heading_font : font;
     if (theme.font) font = theme.font;
-    auto* draw = ImGui::GetForegroundDrawList();
+    // Keep the player above the game frame and below notification windows.
+    auto* draw = ImGui::GetBackgroundDrawList();
     const std::string_view title = track.title.empty() ? localization::Text("recomp.music.menu") : std::string_view(track.title);
     const std::string_view artist = track.artist.empty() ? localization::Text("recomp.music.unknown_artist") : std::string_view(track.artist);
     const bool paused = snapshot.playback.state == shell_music::TransportState::kPaused;

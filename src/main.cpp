@@ -74,7 +74,7 @@ struct XboxView : winrt::implements<XboxView, IFrameworkViewSource, IFrameworkVi
       auto storage = xbox::FindGameStorage();
       if (const auto limit = rb_blitz::ui::XboxAppModeMemoryLimit()) {
         RbBlitzApp::InitializeEarlyLocale();
-        return rb_blitz::ui::RunXboxAppModeDialog(*limit, !storage.game_root.empty());
+        return rb_blitz::ui::RunXboxAppModeDialog(*limit, storage.local_state);
       }
       if (storage.game_root.empty()) {
         RbBlitzApp::InitializeEarlyLocale();

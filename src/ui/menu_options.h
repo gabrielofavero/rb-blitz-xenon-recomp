@@ -64,10 +64,9 @@ namespace rb_blitz::menu_options {
 bool DeliverSplitEdit(std::span<const uint8_t> original_head,
                       std::span<const uint8_t> edited_file, std::span<uint8_t> second_read);
 
-// The rows the game cannot serve offline: the leaderboard, the achievement
-// list, and the downloadable-content browser. This is the compiled default of
-// `enhancements_hidden_menu_options`, so an unconfigured run hides these.
-inline constexpr char kDefaultRows[] = "splash_leaderboard,splash_achievements,splash_dlc";
+// The compiled default of `enhancements_hidden_menu_options` hides the legacy
+// leaderboards and downloadable-content browser.
+inline constexpr char kDefaultRows[] = "splash_leaderboard,splash_dlc";
 
 // The Ultimate mod's own settings row: the key its locale entry is filed under,
 // the label it ships with, and the one this build draws instead

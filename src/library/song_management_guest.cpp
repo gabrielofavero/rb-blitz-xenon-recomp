@@ -132,7 +132,8 @@ std::vector<Row> Rows(const View& view) {
         rows.push_back({std::string(localization::Text("recomp.library.manage.unhide")), Action::kUnhide});
       else
         rows.push_back({std::string(localization::Text("recomp.library.manage.hide")), Action::kHide, source.song.identity.empty()});
-      rows.push_back({delete_label(source), Action::kDelete, !source.package || !CanDelete(*source.package)});
+      if (source.package)
+        rows.push_back({delete_label(source), Action::kDelete, !CanDelete(*source.package)});
 #if defined(RB_BLITZ_ANDROID)
       rows.push_back({std::string(localization::Text("recomp.library.manage.import")), Action::kImport});
 #endif

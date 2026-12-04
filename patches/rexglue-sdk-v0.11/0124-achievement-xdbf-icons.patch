@@ -1,0 +1,232 @@
+diff --git a/src/kernel/title_context.cpp b/src/kernel/title_context.cpp
+--- a/src/kernel/title_context.cpp
++++ b/src/kernel/title_context.cpp
+@@ -7,6 +7,7 @@
+ #include <iterator>
+ #include <memory>
+ 
++#include <rex/filesystem/xdbf.h>
+ #include <rex/kernel/title_runtime.h>
+ #include <rex/xam/achievement_manager.h>
+ #include <rex/kernel/function_dispatcher.h>
+@@ -232,13 +233,23 @@
+     }
+     std::ifstream file(achievement.icon_path, std::ios::binary);
+     if (!file) {
+-      break;
++      continue;
+     }
+     std::vector<std::byte> bytes;
+     for (std::istreambuf_iterator<char> it(file), end; it != end; ++it) {
+       bytes.push_back(static_cast<std::byte>(*it));
+     }
+-    return bytes;
++    if (!bytes.empty()) {
++      return bytes;
++    }
++  }
++  const auto db = runtime_.GetTitleXDBF();
++  if (db && db->IsValid()) {
++    const auto image = db->GetEntry(filesystem::XDBFSection::kImage, image_id);
++    if (image && image.size != 0) {
++      const auto* bytes = reinterpret_cast<const std::byte*>(image.buffer);
++      return std::vector<std::byte>(bytes, bytes + image.size);
++    }
+   }
+   return Err<std::vector<std::byte>>(ErrorCategory::kNotFound, "no icon has the image id");
+ }
+diff --git a/src/ui/overlay/achievement_icon_cache.h b/src/ui/overlay/achievement_icon_cache.h
+--- a/src/ui/overlay/achievement_icon_cache.h
++++ b/src/ui/overlay/achievement_icon_cache.h
+@@ -10,15 +10,12 @@
+ #pragma once
+ 
+ #include <cstddef>
+-#include <cstdint>
+-#include <filesystem>
+ #include <memory>
+-#include <string>
+ #include <unordered_map>
+ 
+ #include <rex/platform.h>
+ #include <rex/types.h>
+-#include <imgui.h>
++#include <rex/ui/image_texture.h>
+ 
+ #include <rex/title.h>
+ 
+@@ -27,20 +24,18 @@
+ class AchievementIconCache {
+  public:
+   explicit AchievementIconCache(IAchievementRegistry* achievements);
+-  ~AchievementIconCache();
+ 
+   /**
+    * Returns the icon texture for an achievement, loading it on first use, or null when none could
+    * be created.
+    */
+-  ImTextureData* GetIcon(const Achievement& achievement);
++  const ImageTexture* GetIcon(const Achievement& achievement);
+ 
+  private:
+-  std::unique_ptr<ImTextureData> CreateTextureFromBytes(const u8* data, size_t size);
+-  std::unique_ptr<ImTextureData> LoadTexture(u32 image_id);
++  std::unique_ptr<ImageTexture> LoadTexture(u32 image_id);
+ 
+   IAchievementRegistry* achievements_ = nullptr;
+-  std::unordered_map<std::string, std::unique_ptr<ImTextureData>> cache_;
++  std::unordered_map<u32, std::unique_ptr<ImageTexture>> cache_;
+ };
+ 
+ }  // namespace rex::ui
+diff --git a/src/ui/overlay/achievement_icon_cache.cpp b/src/ui/overlay/achievement_icon_cache.cpp
+--- a/src/ui/overlay/achievement_icon_cache.cpp
++++ b/src/ui/overlay/achievement_icon_cache.cpp
+@@ -1,13 +1,4 @@
+ #include "ui/overlay/achievement_icon_cache.h"
+-
+-#include <cstdint>
+-#include <cstring>
+-#include <filesystem>
+-#include <fstream>
+-#include <span>
+-#include <vector>
+-
+-#include <imgui_internal.h>
+ 
+ #include "ui/overlay/image_decode.h"
+ 
+@@ -16,51 +7,18 @@
+ AchievementIconCache::AchievementIconCache(IAchievementRegistry* achievements)
+     : achievements_(achievements) {}
+ 
+-AchievementIconCache::~AchievementIconCache() {
+-  if (ImGui::GetCurrentContext()) {
+-    for (auto& entry : cache_) {
+-      if (entry.second) {
+-        ImGui::UnregisterUserTexture(entry.second.get());
+-      }
+-    }
+-  }
+-}
+-
+-ImTextureData* AchievementIconCache::GetIcon(const Achievement& achievement) {
++const ImageTexture* AchievementIconCache::GetIcon(const Achievement& achievement) {
+   if (achievement.image_id == 0) {
+     return nullptr;
+   }
+-  const std::string cache_key = std::to_string(achievement.image_id);
+-  auto it = cache_.find(cache_key);
++  auto it = cache_.find(achievement.image_id);
+   if (it != cache_.end()) {
+     return it->second.get();
+   }
+-  std::unique_ptr<ImTextureData> texture = LoadTexture(achievement.image_id);
+-  ImTextureData* raw = texture.get();
+-  cache_.emplace(cache_key, std::move(texture));
+-  return raw;
++  return cache_.emplace(achievement.image_id, LoadTexture(achievement.image_id)).first->second.get();
+ }
+ 
+-std::unique_ptr<ImTextureData> AchievementIconCache::CreateTextureFromBytes(const u8* data,
+-                                                                            size_t size) {
+-  if (!data || size == 0) {
+-    return nullptr;
+-  }
+-  int width = 0;
+-  int height = 0;
+-  std::vector<u8> rgba = DecodeImageRGBA(data, size, width, height);
+-  if (rgba.empty() || width <= 0 || height <= 0) {
+-    return nullptr;
+-  }
+-  auto texture = std::make_unique<ImTextureData>();
+-  texture->Create(ImTextureFormat_RGBA32, width, height);
+-  std::memcpy(texture->GetPixels(), rgba.data(), rgba.size());
+-  texture->UseColors = true;
+-  ImGui::RegisterUserTexture(texture.get());
+-  return texture;
+-}
+-
+-std::unique_ptr<ImTextureData> AchievementIconCache::LoadTexture(u32 image_id) {
++std::unique_ptr<ImageTexture> AchievementIconCache::LoadTexture(u32 image_id) {
+   if (!achievements_) {
+     return nullptr;
+   }
+@@ -68,7 +26,15 @@
+   if (!bytes || bytes->empty()) {
+     return nullptr;
+   }
+-  return CreateTextureFromBytes(reinterpret_cast<const u8*>(bytes->data()), bytes->size());
++  int width = 0;
++  int height = 0;
++  const auto rgba =
++      DecodeImageRGBA(reinterpret_cast<const u8*>(bytes->data()), bytes->size(), width, height);
++  if (rgba.empty() || width <= 0 || height <= 0) {
++    return nullptr;
++  }
++  auto texture = ImageTexture::Create(width, height, rgba);
++  return texture ? std::move(*texture) : nullptr;
+ }
+ 
+ }  // namespace rex::ui
+diff --git a/src/ui/overlay/achievement_toast.cpp b/src/ui/overlay/achievement_toast.cpp
+--- a/src/ui/overlay/achievement_toast.cpp
++++ b/src/ui/overlay/achievement_toast.cpp
+@@ -112,7 +112,7 @@
+       if (auto* icon = icon_cache_.GetIcon(toast.achievement)) {
+         const float icon_size = std::min(metrics.icon_size, 44.0f) * scale;
+         const float icon_y = pos.y + (size.y - icon_size) * 0.5f;
+-        draw->AddImage(icon->GetTexRef(), ImVec2(text_x, icon_y),
++        draw->AddImage(icon->GetTexture(), ImVec2(text_x, icon_y),
+                        ImVec2(text_x + icon_size, icon_y + icon_size),
+                        ImVec2(0, 0), ImVec2(1, 1),
+                        ImGui::GetColorU32(ImVec4(1, 1, 1, alpha)));
+@@ -164,9 +164,9 @@
+   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, metrics.toast_rounding);
+   ImGui::PushStyleColor(ImGuiCol_Text, faded(s.text));
+   if (ImGui::Begin("##ach_toast", nullptr, flags)) {
+-    ImTextureData* icon = icon_cache_.GetIcon(toast.achievement);
++    const auto* icon = icon_cache_.GetIcon(toast.achievement);
+     if (icon) {
+-      ImGui::Image(icon->GetTexRef(), ImVec2(metrics.icon_size, metrics.icon_size));
++      ImGui::Image(icon->GetTexture(), ImVec2(metrics.icon_size, metrics.icon_size));
+       ImGui::SameLine();
+     }
+ 
+diff --git a/src/ui/overlay/achievement_overlay.h b/src/ui/overlay/achievement_overlay.h
+--- a/src/ui/overlay/achievement_overlay.h
++++ b/src/ui/overlay/achievement_overlay.h
+@@ -30,7 +30,7 @@
+   bool OnToggle() override;
+ 
+  private:
+-  ImTextureData* GetIcon(const Achievement& achievement);
++  const ImageTexture* GetIcon(const Achievement& achievement);
+ 
+   const ModuleOverlayContext& context_;
+   std::optional<AchievementIconCache> icon_cache_;
+diff --git a/src/ui/overlay/achievement_overlay.cpp b/src/ui/overlay/achievement_overlay.cpp
+--- a/src/ui/overlay/achievement_overlay.cpp
++++ b/src/ui/overlay/achievement_overlay.cpp
+@@ -12,7 +12,7 @@
+ 
+ AchievementsOverlayDialog::~AchievementsOverlayDialog() {}
+ 
+-ImTextureData* AchievementsOverlayDialog::GetIcon(const Achievement& achievement) {
++const ImageTexture* AchievementsOverlayDialog::GetIcon(const Achievement& achievement) {
+   return icon_cache_ ? icon_cache_->GetIcon(achievement) : nullptr;
+ }
+ 
+@@ -97,10 +97,10 @@
+       const f32 pad = 4.0f;
+       ImGui::Dummy(ImVec2(0.0f, pad * 0.5f));
+ 
+-      ImTextureData* icon = GetIcon(a);
++      const auto* icon = GetIcon(a);
+       if (icon) {
+         const Color tint = is_unlocked ? style.unlocked_icon_tint : style.locked_icon_tint;
+-        ImGui::ImageWithBg(icon->GetTexRef(), ImVec2(metrics.icon_size, metrics.icon_size),
++        ImGui::ImageWithBg(icon->GetTexture(), ImVec2(metrics.icon_size, metrics.icon_size),
+                            ImVec2(0, 0), ImVec2(1, 1), ToImVec4(colors::kTransparent),
+                            ToImVec4(tint));
+       } else {

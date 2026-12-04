@@ -45,7 +45,6 @@ constexpr char kRenderScaleWarningScreen[] = "settings_render_scale_warning_scre
 constexpr char kRenderScaleWarningPath[] = "rbbz_scale_warning_path";
 constexpr char kRenderScaleWarningRow[] = "rbbz_scale_warning_row";
 constexpr char kRenderScaleReturnRow[] = "rbbz_scale_return_row";
-constexpr char kRenderScaleReopen[] = "settings_scale_reopen";
 constexpr char kRenderScaleRecommended[] = "settings_scale_recommended";
 constexpr char kRenderScaleAdaptiveQuery[] = "rbbz-settings/snapshot/render_scale.adaptive_available/b:1";
 constexpr char kUnhideSongsAction[] = "interface.unhide_all_songs";
@@ -303,7 +302,6 @@ enum class Kind {
   kBool,            // boolean: an `_on`/`_off` symbol pair, Confirm flips it
   kSelect,          // horizontal select: one symbol per choice, Confirm advances, Left/Right pick
   kSubmenu,         // submenu: one symbol, Confirm enters `screen`
-  kBoolSubmenu,     // boolean with a submenu: `_on`/`_off` symbols, Confirm enters `screen`
   kBindingSubmenu,  // live input text, Confirm opens this binding's Assign/Reset page
   // Reset's `_on` spelling writes `path` and commits; `_off` is inert.
   kStateAction,
@@ -345,9 +343,9 @@ struct Row {
   std::string screen;
   std::string member;
   std::string label;
-  // The `_on` / `_off` spelling's text when it says more than the label (`Hidden`, `Visible`,
-  // `Reset: Default`). Empty means the ordinary `label: On` / `label: Off`.
-  std::string on_label;
+  enum class Visibility { kToggle, kHideWhenOn, kShowWhenOn };
+  Visibility visibility = Visibility::kToggle;
+  // An alternate label for a state-dependent action.
   std::string off_label;
   // The `rbbz-settings/` write a Controls row performs (capture, capture-cancel, reset, reset-all).
   std::string path;
@@ -407,31 +405,19 @@ Row BoolRow(const char* symbol, const char* setting, const char* label, const ch
   return row;
 }
 
-Row ChartFilterRow(const char* symbol, const char* setting, const char* label,
-                   const char* description) {
-  Row row = BoolRow(symbol, setting, label, description);
-  row.on_label = row.label + ": Required";
-  row.off_label = row.label + ": Optional";
-  return row;
-}
-
-// A row whose two states name a visibility rather than On/Off. `_on` is the setting true state
-// (the main-menu row is hidden), so it draws "Hidden"; `_off` draws "Visible".
+// The stored boolean is true when the element is hidden.
 Row VisibilityRow(const char* symbol, const char* setting, const char* label,
                   const char* description, bool provider_only = false) {
   Row row = BoolRow(symbol, setting, label, description, provider_only);
-  row.on_label = std::string(label) + ": Hidden";
-  row.off_label = std::string(label) + ": Visible";
+  row.visibility = Row::Visibility::kHideWhenOn;
   return row;
 }
 
-// The same pair for a provider variable whose true state means *shown* (the HUD element rows),
-// so `_on` draws "Visible" and `_off` draws "Hidden".
+// The stored boolean is true when the element is visible.
 Row ElementVisibilityRow(const char* symbol, const char* setting, const char* label,
                          const char* description, bool provider_only = false) {
   Row row = BoolRow(symbol, setting, label, description, provider_only);
-  row.on_label = std::string(label) + ": Visible";
-  row.off_label = std::string(label) + ": Hidden";
+  row.visibility = Row::Visibility::kShowWhenOn;
   return row;
 }
 
@@ -463,19 +449,6 @@ Row SubmenuRow(const char* symbol, const char* screen, const char* label, const 
   Row row;
   row.symbol = symbol;
   row.kind = Kind::kSubmenu;
-  row.screen = screen;
-  row.label = label;
-  row.description = description;
-  row.provider_only = provider_only;
-  return row;
-}
-
-Row BoolSubmenuRow(const char* symbol, const char* setting, const char* screen, const char* label,
-                   const char* description, bool provider_only = false) {
-  Row row;
-  row.symbol = symbol;
-  row.kind = Kind::kBoolSubmenu;
-  row.setting = setting;
   row.screen = screen;
   row.label = label;
   row.description = description;
@@ -734,8 +707,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   }});
   out.push_back(PanelSpec{"settings_touch_panel", "settings_touch_screen",
                           "settings_controls_screen", MenuPanels(), {
-      BoolRow("settings_touch_buttons", "controller.touch_buttons", "Pause Button",
-              "Show the touch pause button"),
+      ElementVisibilityRow("settings_touch_buttons", "controller.touch_buttons", "Pause Button",
+                           "Show the touch pause button"),
       SelectRow("settings_touch_lane_swipe", "controller.touch_lane_swipe", "Lane Swipe",
                 "Reverse lane swipes with Inverted",
                 Choices({"inverted", "Inverted", "normal", "Normal"})),
@@ -1053,9 +1026,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   out.push_back(PanelSpec{"settings_rhythmverse_panel", "settings_rhythmverse_screen",
                           "settings_general_screen", MenuPanels(),
                           {
-                              BoolRow("settings_rhythmverse", "general.rhythmverse", "RhythmVerse Access",
-                                      ""),
-                              VisibilityRow("settings_mm_rhythmverse", "interface.hidden_main_menu.rbbz_rhythmverse", "Main Menu Shortcut", "If disabled, you can still open the store from the My Songs header"),
+                              BoolRow("settings_rhythmverse", "general.rhythmverse", "RhythmVerse", ""),
+                              VisibilityRow("settings_mm_rhythmverse", "interface.hidden_main_menu.rbbz_rhythmverse", "Main Menu Shortcut", "If hidden, you can still open the store from the My Songs header"),
                               SubmenuRow("settings_rhythmverse_filter",
                                          kRhythmVerseFilterScreen,
                                          "Filters",
@@ -1070,36 +1042,38 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   unhide.screen = kUnhideSongsConfirmScreen;
   out.push_back(PanelSpec{"settings_hidden_songs_panel", kHiddenSongsScreen,
                           "settings_rhythmverse_screen", MenuPanels(), {
-      BoolRow("settings_hidden_songs_search", "interface.hidden_songs_in_search",
-              "Hidden Songs in Search", "Include hidden songs in search"),
+      ElementVisibilityRow("settings_hidden_songs_search", "interface.hidden_songs_in_search",
+                           "Show in Search", "Include hidden songs in search"),
       BoolRow("settings_auto_hide_failed_songs", "interface.auto_hide_failed_songs",
               "Auto-hide Failed Songs", "Hide a song after its loading crash restarts the game"),
       unhide,
   }});
 
-  // Required charts constrain store results. Optional charts impose no condition.
   out.push_back(PanelSpec{kRhythmVerseFilterPanel,
                           kRhythmVerseFilterScreen, "settings_rhythmverse_screen", MenuPanels(),
                           {
-                              ChartFilterRow("settings_rv_guitar", "general.rhythmverse_guitar", "Guitar",
-                                             "Hide songs without a guitar chart if set to Required"),
-                              ChartFilterRow("settings_rv_bass", "general.rhythmverse_bass", "Bass",
-                                             "Hide songs without a bass chart if set to Required"),
-                              ChartFilterRow("settings_rv_drums", "general.rhythmverse_drums", "Drums",
-                                             "Hide songs without a drums chart if set to Required"),
-                              ChartFilterRow("settings_rv_vocals", "general.rhythmverse_vocals", "Vocals",
-                                             "Hide songs without a vocals chart if set to Required"),
-                              ChartFilterRow("settings_rv_keys", "general.rhythmverse_keys", "Keys",
-                                             "Hide songs without a keys chart if set to Required"),
+                              BoolRow("settings_rv_guitar", "general.rhythmverse_guitar", "Require Guitar",
+                                      "Hide songs without a guitar chart"),
+                              BoolRow("settings_rv_bass", "general.rhythmverse_bass", "Require Bass",
+                                      "Hide songs without a bass chart"),
+                              BoolRow("settings_rv_drums", "general.rhythmverse_drums", "Require Drums",
+                                      "Hide songs without a drums chart"),
+                              BoolRow("settings_rv_vocals", "general.rhythmverse_vocals", "Require Vocals",
+                                      "Hide songs without a vocals chart"),
+                              BoolRow("settings_rv_keys", "general.rhythmverse_keys", "Require Keys",
+                                      "Hide songs without a keys chart"),
                           }});
 
   // 1c. Achievements & Unlocks. Notification visibility is native; grants need Ultimate.
   out.push_back(PanelSpec{"settings_achievements_panel", "settings_achievements_screen", "settings_general_screen", MenuPanels(), {
       BoolRow("settings_unlock_all", "general.unlock_all", "Unlock All", "Unlock all content, such as power-ups", true),
       ActionRow("settings_unlock_online", "general.unlock_online_achievements", "Unlock Online Achievements", "Unlock online-only achievements that can no longer be earned", true),
-      InvertedBoolRow("settings_hide_achievements", "general.hide_achievements", "Show Achievements", "Choose whether to get notified when you earn an achievement"),
+      VisibilityRow("settings_hide_achievements", "general.hide_achievements", "Achievement Alerts", "Show a notification when you earn an achievement"),
       BoolRow("settings_unlock_powerups", "general.unlock_powerups", "Unlock Powerups",
-              "All powerups free offline after restart")
+              "All powerups free offline after restart"),
+      SelectRow("settings_achievement_size", "general.achievement_size", "Achievement Size",
+                "Big uses Normal if space is tight",
+                Choices({"small", "Small", "normal", "Normal", "big", "Big"}))
   }});
 
   out.push_back(PanelSpec{"settings_av_panel", "settings_av_screen", kRootScreen, MenuPanels(), {
@@ -1181,9 +1155,10 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   out.push_back(PanelSpec{"settings_graphics_panel", "settings_graphics_screen",
                           "settings_video_screen", MenuPanels(),
                           {
-                              BoolSubmenuRow("settings_aa", "graphics.anti_aliasing",
-                                             "settings_aa_screen", "Anti-Aliasing",
-                                             "Smooth edges at a possible performance cost"),
+                              SelectRow("settings_aa", "graphics.anti_aliasing", "Anti-Aliasing",
+                                        "Changes to edge smoothing take effect after a restart",
+                                        Choices({"none", "None", "native", "Native (2x)",
+                                                 "fxaa", "FXAA", "fxaa_extreme", "FXAA Extreme"})),
                               SelectRow("settings_filtering", "graphics.filtering",
                                         "Texture Filtering",
                                         "Sharpen textures at a possible performance cost",
@@ -1211,22 +1186,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                 Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",
                          "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})),
   }});
-
-  // 3b. Anti-aliasing: the compound row's choice list, "None" included (the Force-Skybox model).
-  out.push_back(PanelSpec{"settings_aa_panel", "settings_aa_screen", "settings_graphics_screen",
-                          MenuPanels(),
-                          {
-                              ChooseRow("settings_aa_none", "graphics.anti_aliasing", "none",
-                                        "None", "Fastest option, with jagged edges"),
-                              ChooseRow("settings_aa_native", "graphics.anti_aliasing", "native",
-                                        "Native (2x)",
-                                        "Built-in 2x smoothing with balanced performance"),
-                              ChooseRow("settings_aa_fxaa", "graphics.anti_aliasing", "fxaa",
-                                        "FXAA", "Fast smoothing that softens fine detail"),
-                              ChooseRow("settings_aa_fxaa_extreme", "graphics.anti_aliasing",
-                                        "fxaa_extreme", "FXAA Extreme",
-                                        "Stronger smoothing with softer detail"),
-                          }});
 
   // Gameplay exposes the native HUD control in both versions; Ultimate adds
   // camera, speed, track and scenery controls on the same page.
@@ -1322,8 +1281,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
 
   out.push_back(PanelSpec{"settings_labels_panel", "settings_labels_screen",
                           "settings_interface_screen", MenuPanels(), {
-      BoolRow("settings_labels", "interface.settings_labels", "Enabled",
-              "Show captions like this one that describe settings"),
+      ElementVisibilityRow("settings_labels", "interface.settings_labels", "Captions",
+                           "Show captions like this one that describe settings"),
       SelectRow("settings_label_size", "interface.settings_label_size", "Size",
                 "Choose the size of these captions",
                 Choices({"normal", "Small", "big", "Normal", "biggest", "Big"}))
@@ -1385,11 +1344,10 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   out.push_back(PanelSpec{"settings_hud_feedback_panel", "settings_hud_feedback_screen",
                           "settings_hud_screen", MenuPanels(),
                           {
-                              BoolRow("settings_hud_streak", "interface.show_steak", "Note Streak",
-                                      "Show how many notes you've hit in a row", true),
-                              BoolRow("settings_hud_input", "interface.input_viewer",
-                                      "Input Viewer", "Show live controller inputs",
-                                      true),
+                              ElementVisibilityRow("settings_hud_streak", "interface.show_steak",
+                                                   "Note Streak", "Show how many notes you've hit in a row", true),
+                              ElementVisibilityRow("settings_hud_input", "interface.input_viewer",
+                                                   "Input Viewer", "Show live controller inputs", true),
                           }});
 
   // Stable shortcut pages also list entries that are hidden or unavailable this boot.
@@ -1413,7 +1371,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   }});
 
   out.push_back(PanelSpec{"settings_menu_music_panel", "settings_menu_music_screen", "av_options_screen", MenuPanels(), {
-      BoolRow("settings_dlc_menu_songs", "general.dlc_menu_songs", "Music Source", "Use default or library music"),
+      BoolRow("settings_dlc_menu_songs", "general.dlc_menu_songs", "Library Music", "Play music from your library in menus"),
       ElementVisibilityRow("settings_music_player", "interface.music_player", "Music Player", "See and switch the current song when library music is enabled"),
       BoolRow("settings_music_navigation", "interface.background_music_navigation", "Menu Music Navigation", "Switch or pause library or default music with your controller or keyboard"),
       ElementVisibilityRow("settings_play_current", "general.play_current_song", "Play Current Song", "Jump straight to the currently playing background song in your library")
@@ -1511,12 +1469,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   out.push_back(std::move(linked));
 
   for (auto& panel : out) {
-    for (auto& row : panel.rows) {
-      if (row.symbol == "settings_dlc_menu_songs") {
-        row.on_label = "Music Source: Library";
-        row.off_label = "Music Source: Default";
-      }
-    }
     std::erase_if(panel.rows, [locale](Row& row) {
 #if defined(RB_BLITZ_IOS)
       // Overscan belongs to the retail guest, so it has no native schema descriptor to hide.
@@ -1542,10 +1494,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
         row.kind = Kind::kInfo;
         row.label = "Download Content";
         row.display_state = "unavailable";
-      }
-      if (row.setting == "general.rhythmverse") {
-        row.on_label = "RhythmVerse Access: Enabled";
-        row.off_label = "RhythmVerse Access: Disabled";
       }
       if (row.setting == "general.unlock_online_achievements") {
         row.kind = Kind::kSubmenu;
@@ -1593,7 +1541,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
     removed_group = false;
     for (auto& panel : out) {
       const auto count = std::erase_if(panel.rows, [&](const auto& row) {
-        if (row.kind != Kind::kSubmenu && row.kind != Kind::kBoolSubmenu) return false;
+        if (row.kind != Kind::kSubmenu) return false;
         const auto target = std::find_if(out.begin(), out.end(), [&](const auto& candidate) {
           return candidate.screen == row.screen;
         });
@@ -1747,7 +1695,6 @@ std::vector<std::string> RowSymbols(const Row& row) {
   if (row.mark_selected) return {row.symbol + "_selected", row.symbol};
   switch (row.kind) {
     case Kind::kBool:
-    case Kind::kBoolSubmenu:
     case Kind::kStateAction:
       return {row.symbol + "_on", row.symbol + "_off"};
     case Kind::kSelect: {
@@ -1903,8 +1850,7 @@ Node PopulateMenu(const PanelSpec& panel) {
   }
 
   for (const Row& row : panel.rows) {
-    if (row.kind == Kind::kBool || row.kind == Kind::kBoolSubmenu ||
-        row.kind == Kind::kStateAction) {
+    if (row.kind == Kind::kBool || row.kind == Kind::kStateAction) {
       body.push_back(FilterBooleanRow(row));
     } else if (row.kind == Kind::kSelect) {
       for (size_t i = 1; i < row.choices.size(); ++i) {
@@ -2047,7 +1993,6 @@ Node RowCase(const Row& row, const std::string_view symbol) {
                   CommitResult(g_emitting_pause, UltimateTrialSuccess(row))});
     }
     case Kind::kSubmenu:
-    case Kind::kBoolSubmenu:
       return Arr({Sym(symbol), EnterScreen(row.screen)});
     case Kind::kBindingSubmenu:
       // The index identifies this binding independently of its current input text.
@@ -2087,25 +2032,8 @@ Node RowCase(const Row& row, const std::string_view symbol) {
       return Arr({Sym(symbol), Write(Path("invoke", row.setting, "-"))});
     case Kind::kInfo:
       return Arr({Sym(symbol), Cmd({Var("this"), Sym("populate_menu")})});
-    case Kind::kRoute: {
-      Node body = EnterRetail(row.screen, row.member);
-      // The Audio page is retail's own scene, drawn with its own list at a lower offset. Capture
-      // the merged list's position while *our* scene is still current; the retail panel's
-      // `{enter}` (edited at payload-build time) applies it and renames its header to AUDIO. The
-      // application cannot live here: before `{ui goto_screen ...}` runs, the retail scene is not
-      // loaded yet, so `{av_options_panel find ...}` finds nothing (measured 2026-10-19).
-      if (row.screen == "av_options_screen" || row.screen == "av_options_pause_screen") {
-        // The translation messages are `get_local_pos`/`set_local_pos` (guest 0x821F0A88 /
-        // 0x821F1678, three float arguments each). The earlier `local_xfm` property spelling did
-        // not move the list; copying this position puts the Audio page's first row where every
-        // other page's first row is (measured: the retail list is authored one row pitch lower,
-        // 63 px at 993 client height, out/audio-fix/probe1 vs probe2).
-        body.kids.insert(body.kids.begin() + 1,
-                         Cmd({Sym(kList), Sym("get_local_pos"), Var("rbbz_audio_x"),
-                              Var("rbbz_audio_y"), Var("rbbz_audio_z")}));
-      }
-      return Arr({Sym(symbol), std::move(body)});
-    }
+    case Kind::kRoute:
+      return Arr({Sym(symbol), EnterRetail(row.screen, row.member)});
     case Kind::kClose:
       return Arr({Sym(symbol), Leave()});
     case Kind::kLinkedCancel:
@@ -2438,8 +2366,6 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
   std::vector<Node> left{Sym("switch"), choice};
   std::vector<Node> right{Sym("switch"), choice};
   std::vector<Node> save_profiles{Sym("switch"), Var("rbbz_scale_active")};
-  auto pending_reopen = has_mode ? exists(ScaleApplicationQuery("pending", kRenderScaleMode, "b:1"))
-                                 : Sym("FALSE");
   const auto retain_running_choices = [&](const Row& row, const std::vector<std::string>& symbols,
                                           const Node& enabled) {
     std::vector<Node> keep{Sym("do")};
@@ -2496,10 +2422,6 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
       for (const auto& symbol : symbols)
         preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
     }
-    auto pending = Cmd({Sym("&&"), exists(ScaleApplicationQuery("pending", row.setting, "b:1")),
-        exists(ScaleApplicationQuery("boundary", row.setting, "t:process_restart"))});
-    if (has_mode) pending = Cmd({Sym("&&"), Cmd({Sym("!"), automatic}), std::move(pending)});
-    pending_reopen = Cmd({Sym("||"), std::move(pending_reopen), std::move(pending)});
     const auto display = [&](size_t step) {
       return Cmd({Sym("do"), set(position, Node::Int(step)),
           Cmd({Sym("scale_value.lbl"), Sym("set_token_fmt"),
@@ -2525,17 +2447,12 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
     select.push_back(Arr({Sym(row.symbol), open_wheel}));
     save_profiles.push_back(Arr({Node::Int(index), Cmd(std::move(save))}));
   }
-  literal.push_back(Sym(kRenderScaleReopen));
-  preview.push_back(Arr({Sym(kRenderScaleReopen), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
   if (has_mode) {
     literal.push_back(Sym(kRenderScaleRecommended));
-    fill.push_back(Cmd({Sym("if_else"), std::move(pending_reopen), Drop(kRenderScaleRecommended),
-        Cmd({Sym("do"), Drop(kRenderScaleReopen), Cmd({Sym("if"),
-            Cmd({Sym("||"), Cmd({Sym("!"), automatic}), exists(kRenderScaleAdaptiveQuery)}),
-            Drop(kRenderScaleRecommended)})})}));
+    fill.push_back(Cmd({Sym("if"),
+        Cmd({Sym("||"), Cmd({Sym("!"), automatic}), exists(kRenderScaleAdaptiveQuery)}),
+        Drop(kRenderScaleRecommended)}));
     preview.push_back(Arr({Sym(kRenderScaleRecommended), Cmd({Sym("do"), hide_wheel, HelpWrite("")})}));
-  } else {
-    fill.push_back(Cmd({Sym("if"), Cmd({Sym("!"), std::move(pending_reopen)}), Drop(kRenderScaleReopen)}));
   }
   fill.insert(fill.begin() + 1, Arr({Var("rows"), Cmd({Sym("array"), Arr(std::move(literal))})}));
   fill.push_back(Cmd({Sym(list), Sym("set_data"), Var("rows")}));
@@ -2705,12 +2622,10 @@ Node ScreenDefinition(const PanelSpec& panel) {
   panels.push_back(panel.name);
   Node screen = Screen(panel.screen, panels, panel.name, panel.back);
   if (std::find(panels.begin(), panels.end(), "background_night_panel") != panels.end()) {
-    // Song loading hides this shared group. Restore its context on every entry,
-    // including returns to the menu that bypass the results screen's reset.
-    const bool pause = std::find(panels.begin(), panels.end(), "game_panel") != panels.end();
+    // Use the pause settings backdrop in both contexts, including when returning from a guest page.
     screen.kids.push_back(Arr({Sym("enter"),
         Cmd({Cmd({Sym("background_night_panel"), Sym("find"), Sym("spotlights.grp")}),
-             Sym("set_showing"), Sym(pause ? "FALSE" : "TRUE")})}));
+             Sym("set_showing"), Sym("FALSE")})}));
   }
   return screen;
 }
@@ -2873,14 +2788,11 @@ std::vector<std::string> RequestPaths() {
     });
     for (const Row& row : panel.rows) {
       if (adaptive_scale && row.setting == kRenderScaleMode) {
-        add(ScaleApplicationQuery("pending", row.setting, "b:1"));
         add(kRenderScaleAdaptiveQuery);
         for (const auto& choice : row.choices)
           if (choice.token == "manual") add(ScaleRiskQuery(row, choice));
       }
       if (IsScaleProfileRow(row) && row.kind == Kind::kSelect) {
-        add(ScaleApplicationQuery("pending", row.setting, "b:1"));
-        add(ScaleApplicationQuery("boundary", row.setting, "t:process_restart"));
         for (const auto& choice : row.choices) {
           if (adaptive_scale)
             add(ScaleApplicationQuery("running", row.setting, WireValue(row, choice.token)));
@@ -2897,7 +2809,6 @@ std::vector<std::string> RequestPaths() {
       }
       switch (row.kind) {
         case Kind::kBool:
-        case Kind::kBoolSubmenu:
           add(QueryPath(row));
           if (row.inverted) add(Path("snapshot", row.setting, "b:0"));
           add(SetPath(row, "b:1"));
@@ -4105,7 +4016,6 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
   out.emplace_back("settings_display_confirm_message", "Keep this window mode? It will revert in 15 seconds.");
   out.emplace_back("settings_render_scale_warning",
                    "Blitz may crash with this render scale on this device. Continue?");
-  out.emplace_back(kRenderScaleReopen, g_configuration.manual_restart ? "Reopen to apply" : "Restart to apply");
   out.emplace_back(kRenderScaleRecommended, "Fixed tiers");
   out.emplace_back("settings_display_preview_error", "The window mode could not be previewed. Try again.");
   out.emplace_back("settings_display_keep_error", "The window mode was not saved. Check the display and try again, or Revert.");
@@ -4145,16 +4055,17 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
                                     (row.symbol == kInterfaceScale || row.symbol == kGameplayScale);
       const std::string label = translate("label", scale_on_display ? row.symbol + "_inline"
                                                                     : row.symbol, row.label);
-      if (row.kind == Kind::kBool || row.kind == Kind::kBoolSubmenu) {
-        // "On"/"Off", not the main menu's capitals: every state suffix of this surface reads the
-        // way its row label does (owner decision, 2026-10-13). A visibility row overrides both
-        // halves with "Hidden"/"Visible".
-        add(row.symbol + "_on", row.on_label.empty()
-            ? label + separator + std::string(localization::Text(locale, "recomp.settings.state.on"))
-            : row.on_label);
-        add(row.symbol + "_off", row.off_label.empty()
-            ? label + separator + std::string(localization::Text(locale, "recomp.settings.state.off"))
-            : row.off_label);
+      if (row.kind == Kind::kBool) {
+        const bool visibility = row.visibility != Row::Visibility::kToggle;
+        const bool shows_when_on = row.visibility == Row::Visibility::kShowWhenOn;
+        const auto state_label = [&](bool on) {
+          const auto key = visibility
+              ? (on == shows_when_on ? "recomp.settings.state.visible" : "recomp.settings.state.hidden")
+              : (on ? "recomp.settings.state.on" : "recomp.settings.state.off");
+          return label + separator + std::string(localization::Text(locale, key));
+        };
+        add(row.symbol + "_on", state_label(true));
+        add(row.symbol + "_off", state_label(false));
       } else if (row.kind == Kind::kBindingSubmenu) {
         // Live binding rows are interned page-entry text, with no boot-time locale pair.
         continue;
@@ -4256,20 +4167,6 @@ bool AddPanelLoad(std::vector<dtb::Node>* nodes, std::string_view panel_name, st
   return true;
 }
 
-// Appends to a retail panel's `{enter ...}` member. The panel definition is a `{new UIPanel <name>
-// ...}` command; its `enter` member is a block whose first child is the `enter` symbol. Statements
-// are appended at the end of that block, so the panel's own enter - which is what loads/fills the
-// scene - has already run. See the header for why the pre-goto placement does not work.
-std::vector<Node> AudioPageEnterStatements() {
-  return {
-      Node::Command({Node::Symbol("checkbox.lst"), Node::Symbol("set_local_pos"),
-                     Node::Var("rbbz_audio_x"), Node::Var("rbbz_audio_y"),
-                     Node::Var("rbbz_audio_z")}),
-      Node::Command({Node::Symbol("header.lbl"), Node::Symbol("set"),
-                     Node::Symbol("text_token"), Node::Symbol("settings_title_audio")}),
-  };
-}
-
 bool ReorganizeAudioPage(std::vector<Node>* nodes, std::string* reason) {
   if (nodes == nullptr) {
     if (reason) *reason = "no audio record";
@@ -4326,6 +4223,9 @@ bool ReorganizeAudioPage(std::vector<Node>* nodes, std::string* reason) {
   });
   cases.kids.push_back(Arr({Sym("settings_menu_music"),
       Cmd({Cmd({Sym("ui"), Sym("current_screen")}), Sym("open_background_music")})}));
+  if (!AppendPanelEnterStatements(&staged, "av_options_panel",
+          {Cmd({Sym("header.lbl"), Sym("set"), Sym("text_token"), Sym("settings_title_audio")})},
+          reason)) return false;
   *nodes = std::move(staged);
   if (reason) reason->clear();
   return true;

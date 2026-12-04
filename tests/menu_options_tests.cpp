@@ -750,11 +750,9 @@ int main() {
     std::vector<Node> root = ReadRoot(file);
     Node* array = OptionArrayOf(&root);
     CHECK_TRUE(array != nullptr);
-    // The three dead rows are gone and everything else is still there, in order.
+    // Achievements and the other visible rows retain their order.
     CHECK_TRUE(Join(Rows(*array)) ==
-               "splash_start,splash_options,splash_upgrade,splash_exit");
-    // The conditional that paid for them is unbalanced no more: it has the same
-    // endif, its block is empty, and its macro name is the freed bytes longer.
+               "splash_start,splash_achievements,splash_options,splash_upgrade,splash_exit");
     CHECK_EQ(CountTag(root[0], kIfdef), 2);
     CHECK_EQ(CountTag(root[0], kEndif), 2);
     CHECK_EQ(BlockSize(*array), 0);

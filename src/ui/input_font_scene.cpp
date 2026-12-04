@@ -1196,6 +1196,9 @@ bool PreparePortraitPause(const std::vector<uint8_t>& source,
   return PackStored(edited.Build(), scene, error);
 }
 
+// This is the first-row position in options_menu.milo.
+constexpr float kSettingsListZ = 77;
+
 bool PreparePortraitSettings(const std::vector<uint8_t>& source,
                              const std::vector<uint8_t>& button_source, float aspect,
                              std::vector<uint8_t>* scene, std::string* error,
@@ -1211,29 +1214,33 @@ bool PreparePortraitSettings(const std::vector<uint8_t>& source,
   PortraitTitle(edited, aspect);
   if (!title_token.empty())
     RenameSceneString(edited.Find("header.lbl")->data, "inline_help_options", title_token);
-  PortraitPose(*edited.Find("options.lst"), ui::PortraitSplash(aspect).list_scale, 0, 77);
+  PortraitPose(*edited.Find("options.lst"), ui::PortraitSplash(aspect).list_scale, 0, kSettingsListZ);
   RenameSceneString(edited.Find("options.lst")->data, "../resource/lists/list_options_main.milo",
                     "../resource/lists/list_splash.milo");
   PortraitFooter(edited, buttons, aspect, true);
   return PackStored(edited.Build(), scene, error);
 }
 
-bool PreparePortraitAudio(const std::vector<uint8_t>& source,
-                         const std::vector<uint8_t>& button_source, float aspect,
-                         std::vector<uint8_t>* scene, std::string* error) {
-  std::vector<uint8_t> bytes, buttons;
-  if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error)) return false;
+bool PrepareAudioScene(const std::vector<uint8_t>& source,
+                       const std::vector<uint8_t>& button_source, float aspect, bool portrait,
+                       std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes;
+  if (!DecodeStream(source, &bytes, error)) return false;
   if (bytes.size() != 45314 || Crc32(bytes.data(), bytes.size()) != 0xD42E4A77)
-    return Fail(error, "portrait audio source revision changed");
-  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
-    return Fail(error, "portrait audio button template revision changed");
+    return Fail(error, "audio scene source revision changed");
   PortraitScene edited(bytes);
   const auto layout = ui::PortraitSplash(aspect);
+  PortraitPose(*edited.Find("checkbox.lst"), portrait ? layout.list_scale : 1.f, 0, kSettingsListZ);
+  if (!portrait) return PackStored(edited.Build(), scene, error);
+
+  std::vector<uint8_t> buttons;
+  if (!DecodeStream(button_source, &buttons, error)) return false;
+  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+    return Fail(error, "portrait audio button template revision changed");
   PortraitPose(*edited.Find("content.grp"), 1, 0, 0);
   for (const char* name : {"sfx.grp", "track_vol.grp", "vid_options.grp"})
     PortraitPose(*edited.Find(name), 1, 0, 0, "content.grp");
   PortraitTitle(edited, aspect);
-  PortraitPose(*edited.Find("checkbox.lst"), layout.list_scale, 0, 77);
   RenameSceneString(edited.Find("checkbox.lst")->data, "../resource/lists/list_options_main.milo",
                     "../resource/lists/list_splash.milo");
   const float wheel_scale = std::min(layout.width * .84f / 190, 1.f);
@@ -1243,18 +1250,11 @@ bool PreparePortraitAudio(const std::vector<uint8_t>& source,
   return PackStored(edited.Build(), scene, error);
 }
 
-bool PrepareRenderScaleScene(const std::vector<uint8_t>& source,
-                            const std::vector<uint8_t>& button_source, float aspect, bool portrait,
+bool PrepareRenderScaleScene(const std::vector<uint8_t>& audio_scene, float aspect,
+                            bool portrait, bool four_stop_wheel,
                             std::vector<uint8_t>* scene, std::string* error) {
-  std::vector<uint8_t> bytes, prepared;
-  if (portrait) {
-    if (!PreparePortraitAudio(source, button_source, aspect, &prepared, error) ||
-        !DecodeStream(prepared, &bytes, error)) return false;
-  } else {
-    if (!DecodeStream(source, &bytes, error)) return false;
-    if (bytes.size() != 45314 || Crc32(bytes.data(), bytes.size()) != 0xD42E4A77)
-      return Fail(error, "render scale scene source revision changed");
-  }
+  std::vector<uint8_t> bytes;
+  if (!DecodeStream(audio_scene, &bytes, error)) return false;
   PortraitScene edited(bytes);
   // Keep the native Audio buttons and Select/Back footer. Both profiles share
   // the bottom wheel; its value label sits above it, clear of help and footer.
@@ -1262,6 +1262,10 @@ bool PrepareRenderScaleScene(const std::vector<uint8_t>& source,
   const float scale = std::min(width * .84f / 190, 1.f);
   for (const char* slider : {"sound_effects_slider.sld", "track_sound_slider.sld"})
     PortraitPose(*edited.Find(slider), scale, -88.75f * scale, -100);
+  if (four_stop_wheel)
+    RenameSceneString(edited.Find("track_sound_slider.sld")->data,
+                      "../resource/sliders/slider_options.milo",
+                      "../resource/sliders/slider_scale_four.milo");
   auto label = *edited.Find("header.lbl");
   label.name = "scale_value.lbl";
   PortraitPose(label, 1, 0, -70);
@@ -1269,6 +1273,64 @@ bool PrepareRenderScaleScene(const std::vector<uint8_t>& source,
   label.data[PortraitMatrix(label) + 113] = 1;
   edited.Before("track_sound_slider.sld", {label.name});
   edited.objects.push_back(std::move(label));
+  return PackStored(edited.Build(), scene, error);
+}
+
+bool PrepareFourStopWheel(const std::vector<uint8_t>& source,
+                          std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes;
+  if (!DecodeStream(source, &bytes, error)) return false;
+  if (bytes.size() != 60612 || Crc32(bytes.data(), bytes.size()) != 0x2DD905E7)
+    return Fail(error, "render scale wheel source revision changed");
+  PortraitScene edited(bytes);
+  auto& mesh = edited.Find("slider.mesh")->data;
+  constexpr size_t first_vertex = 219, stride = 36, face_group = first_vertex + 4 * stride + 16;
+  constexpr size_t stops = 4, strips_per_stop = 3, vertices = stops * strips_per_stop * 4;
+  constexpr size_t faces = stops * strips_per_stop * 2;
+  constexpr float width = 200, travel = 172, spacing = travel / (stops - 1);
+  constexpr float first_stop = (width - travel) / 2;
+  constexpr float source_half_gap = travel / 18, marker_half_width = 7;
+  constexpr float target_half_gap = spacing / 2;
+
+  // Keep the original plate ends and four evenly spaced dots. Stretch the
+  // space around each dot while keeping its dimensions and the pod's travel.
+  std::vector<uint8_t> geometry(mesh.begin(), mesh.begin() + first_vertex);
+  PutBe32(geometry.data() + first_vertex - 13, vertices);
+  for (size_t stop = 0; stop < stops; ++stop) {
+    const float center = first_stop + stop * spacing;
+    const std::array<float, 4> target{
+        stop == 0 ? 0.f : center - target_half_gap, center - marker_half_width,
+        center + marker_half_width, stop + 1 == stops ? width : center + target_half_gap};
+    const std::array<float, 4> sample{
+        stop == 0 ? 0.f : center - source_half_gap, target[1], target[2],
+        stop + 1 == stops ? width : center + source_half_gap};
+    for (size_t strip = 0; strip < strips_per_stop; ++strip) {
+      for (size_t corner = 0; corner < 4; ++corner) {
+        const size_t edge = strip + (corner < 2);
+        const auto vertex = mesh.begin() + first_vertex + corner * stride;
+        const size_t offset = geometry.size();
+        geometry.insert(geometry.end(), vertex, vertex + stride);
+        PutFloat(geometry.data() + offset, target[edge]);
+        const float u = sample[edge] / width;
+        // The packed quad stores U and V as half floats. U is zero or normal.
+        const uint16_t half_u = u == 0 ? 0 :
+            uint16_t((std::bit_cast<uint32_t>(u) >> 13) - (112u << 10));
+        geometry[offset + 16] = uint8_t(half_u >> 8);
+        geometry[offset + 17] = uint8_t(half_u);
+      }
+    }
+  }
+  SceneWord(geometry, faces);
+  for (size_t base = 0; base < vertices; base += 4) {
+    for (size_t corner : {0, 1, 2, 3, 2, 1}) {
+      geometry.push_back(0);
+      geometry.push_back(uint8_t(base + corner));
+    }
+  }
+  const size_t footer = geometry.size();
+  geometry.insert(geometry.end(), mesh.begin() + face_group, mesh.end());
+  geometry[footer + 4] = uint8_t(faces);
+  mesh = std::move(geometry);
   return PackStored(edited.Build(), scene, error);
 }
 

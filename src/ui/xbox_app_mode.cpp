@@ -9,11 +9,14 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <future>
 #include <map>
 #include <mutex>
+#include <span>
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <rex/app/app.h>
 #include <rex/apu/audio_system.h>
@@ -23,10 +26,14 @@
 #include <rex/path_settings.h>
 #include <rex/ui/ui_system.h>
 
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.Storage.Pickers.h>
 #include <winrt/Windows.System.h>
 
 #include "diag/session_logs.h"
+#include "platform/xbox_dlc_path.h"
 #include "platform/xbox_importer.h"
 #include "profile/profile_path.h"
 #include "settings/paths.h"
@@ -39,6 +46,7 @@ namespace {
 
 constexpr std::uint64_t kAppBudgetCeiling = 2ull * 1024 * 1024 * 1024;
 namespace xbox = platform::xbox;
+namespace fs = std::filesystem;
 
 enum class RecoveryPreset { kDefault, kPerformance };
 
@@ -47,15 +55,9 @@ std::string_view PresetLabel(RecoveryPreset preset) {
       ? "recomp.xbox.app_mode.restore_default" : "recomp.xbox.app_mode.restore_720p");
 }
 
-bool RestorePreset(RecoveryPreset preset) {
+bool RestorePreset(const fs::path& local_state, RecoveryPreset preset) {
   try {
-    const std::filesystem::path local_root =
-        winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path().c_str();
-    if (local_root.empty()) {
-      REXLOG_ERROR("xbox_recovery: local storage is unavailable");
-      return false;
-    }
-    const auto file = settings::SettingsFileForProfile(local_root / "Config" /
+    const auto file = settings::SettingsFileForProfile(local_state / "Config" /
                                                        profile::kProfileFileName);
     std::map<settings::SettingId, settings::Value> overrides;
     if (preset == RecoveryPreset::kPerformance) {
@@ -81,8 +83,152 @@ struct PanelContent {
   std::string_view message;
   std::string_view heading;
   std::string_view detail;
-  std::array<std::string_view, 2> actions{};
+  std::array<std::string_view, 3> actions{};
+  std::span<const std::string> folders;
   std::optional<float> progress;
+};
+
+struct FolderPickerResult {
+  fs::path folder;
+  bool unavailable = false;
+};
+
+winrt::fire_and_forget PickDlcFolder(std::promise<FolderPickerResult> result) {
+  using namespace winrt::Windows::Storage::Pickers;
+  FolderPickerResult selected;
+  try {
+    FolderPicker picker;
+    picker.ViewMode(PickerViewMode::List);
+    picker.SuggestedStartLocation(PickerLocationId::ComputerFolder);
+    picker.FileTypeFilter().Append(L"*");
+    if (const auto folder = co_await picker.PickSingleFolderAsync()) {
+      selected.folder = folder.Path().c_str();
+      selected.unavailable = selected.folder.empty();
+    }
+  } catch (const winrt::hresult_error& error) {
+    REXLOG_WARN("xbox_dlc: system folder picker failed: {}", winrt::to_string(error.message()));
+    selected.unavailable = true;
+  } catch (const std::exception& error) {
+    REXLOG_WARN("xbox_dlc: system folder picker failed: {}", error.what());
+    selected.unavailable = true;
+  }
+  result.set_value(std::move(selected));
+}
+
+class DlcFolderBrowser {
+ public:
+  enum class Result { kOpen, kSaved, kCanceled, kFallback };
+
+  explicit DlcFolderBrowser(const fs::path& local_state) : local_state_(local_state) {}
+
+  void Open(rex::ui::IUISystem& ui) {
+    levels_.clear();
+    error_key_ = {};
+    std::promise<FolderPickerResult> result;
+    picker_ = result.get_future();
+    ui.PostTask([result = std::move(result)]() mutable { PickDlcFolder(std::move(result)); });
+  }
+
+  Result Update() {
+    if (!picker_.valid() || picker_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      return Result::kOpen;
+    }
+    const auto result = picker_.get();
+    if (result.folder.empty() && !result.unavailable) return Result::kCanceled;
+    if (!result.unavailable && Save(result.folder)) return Result::kSaved;
+    Refresh();
+    return Result::kFallback;
+  }
+
+  void Describe(PanelContent& panel) const {
+    using localization::Text;
+    panel.heading = Text("recomp.xbox.dlc.path");
+    if (picker_.valid()) return;
+    panel.message = Text(error_key_.empty() ? "recomp.xbox.dlc.browse" : error_key_);
+    panel.detail = path_text_;
+    panel.folders = labels_;
+    panel.actions = levels_.empty()
+        ? decltype(panel.actions){Text("recomp.setup.cancel"), Text("recomp.xbox.dlc.use_default")}
+        : decltype(panel.actions){Text("recomp.xbox.dlc.parent"), Text("recomp.xbox.dlc.use_folder")};
+  }
+
+  void Enter(std::size_t entry) {
+    const auto& folder = entries_[entry];
+    if (!xbox::CanBrowseDlcDirectory(folder)) {
+      Refresh();
+      error_key_ = "recomp.xbox.dlc.unavailable";
+      return;
+    }
+    levels_.push_back(folder);
+    error_key_ = {};
+    Refresh();
+  }
+
+  bool GoBack() {
+    if (picker_.valid()) return true;
+    if (levels_.empty()) return false;
+    levels_.pop_back();
+    error_key_ = {};
+    Refresh();
+    return true;
+  }
+
+  bool Save() {
+    return Save(levels_.empty() ? fs::path{} : levels_.back());
+  }
+
+ private:
+  bool Save(const fs::path& folder) {
+    std::string error;
+    if (xbox::SaveDlcDirectory(local_state_, folder, &error)) {
+      return true;
+    }
+    REXLOG_ERROR("xbox_dlc: {}", error);
+    error_key_ = "recomp.xbox.dlc.save_failed";
+    return false;
+  }
+
+  static std::string PathText(const fs::path& path) { return winrt::to_string(path.native()); }
+
+  void Refresh() {
+    entries_.clear();
+    labels_.clear();
+    if (levels_.empty()) {
+      const auto active = xbox::ResolveDlcDirectory(local_state_);
+      path_text_ = active == local_state_ / "DLCs" ? "LocalState/DLCs" : PathText(active);
+      entries_.push_back(local_state_);
+      labels_.emplace_back(localization::Text("recomp.xbox.dlc.local_storage"));
+      const DWORD drives = GetLogicalDrives();
+      for (unsigned index = 0; index < 26; ++index) {
+        if (!(drives & (1u << index))) continue;
+        const fs::path root(std::wstring{static_cast<wchar_t>(L'A' + index), L':', L'\\'});
+        const auto type = GetDriveTypeW(root.c_str());
+        if ((type == DRIVE_REMOVABLE || type == DRIVE_FIXED) && xbox::CanBrowseDlcDirectory(root)) {
+          entries_.push_back(root);
+          labels_.push_back(PathText(root));
+        }
+      }
+      return;
+    }
+    path_text_ = PathText(levels_.back());
+    std::error_code error;
+    for (fs::directory_iterator it(levels_.back(), error), end; !error && it != end;
+         it.increment(error)) {
+      std::error_code entry_error;
+      if (fs::is_directory(it->symlink_status(entry_error))) entries_.push_back(it->path());
+    }
+    if (error) error_key_ = "recomp.xbox.dlc.unavailable";
+    std::sort(entries_.begin(), entries_.end());
+    for (const auto& entry : entries_) labels_.push_back(PathText(entry.filename()));
+  }
+
+  const fs::path& local_state_;
+  std::future<FolderPickerResult> picker_;
+  std::vector<fs::path> levels_;
+  std::vector<fs::path> entries_;
+  std::vector<std::string> labels_;
+  std::string path_text_;
+  std::string_view error_key_;
 };
 
 class StartupDialog : public rex::ui::DialogBase {
@@ -111,6 +257,7 @@ class StartupDialog : public rex::ui::DialogBase {
     const float progress_height = 10 * scale;
     const float content_width = width - 2 * padding;
     const PanelContent panel = Content();
+    const float folders_height = panel.folders.empty() ? 0.f : 245 * scale;
     const auto line_height = [&](ImFont* font, float size, std::string_view text) {
       return text.empty() ? 0.f : TextHeight(font, size, content_width, text) + spacing;
     };
@@ -119,6 +266,7 @@ class StartupDialog : public rex::ui::DialogBase {
         line_height(theme_.heading_font, subtitle_size, panel.heading) +
         line_height(theme_.font, body_size, panel.detail);
     const float footer_height = (panel.actions.front().empty() ? 0 : button_height + spacing) +
+        (folders_height > 0 ? folders_height + spacing : 0) +
         (panel.progress ? progress_height + spacing : 0);
     const float height = std::min(heading_height + text_height + footer_height + 2 * padding - spacing,
                                   io.DisplaySize.y - 2 * spacing);
@@ -158,7 +306,7 @@ class StartupDialog : public rex::ui::DialogBase {
       const bool focused = ui_.IsFocused();
       const unsigned pressed = ReadPressed(focused);
       if (!panel.actions.front().empty()) {
-        DrawActions(panel.actions, button_height, scale, focused, pressed);
+        DrawActions(panel, button_height, folders_height, scale, focused, pressed);
       }
       if (focused) {
         if (pressed & kBack) CancelAction();
@@ -174,22 +322,35 @@ class StartupDialog : public rex::ui::DialogBase {
 
  protected:
   virtual PanelContent Content() = 0;
-  virtual void ChooseAction(bool second) = 0;
+  virtual void ChooseAction(std::size_t action) = 0;
+  virtual void ChooseFolder(std::size_t) {}
   virtual void CancelAction() {}
   virtual void Tick(bool) {}
-  bool second_action_ = false;
+  void OpenFolderPicker(DlcFolderBrowser& browser) {
+    browser.Open(ui_);
+    ResetFolderSelection();
+  }
+  void DisarmPickerInput() { suppress_picker_input_ = true; }
+  void ResetFolderSelection() {
+    selection_ = 0;
+    reset_folder_scroll_ = true;
+  }
+  std::size_t selection_ = 0;
 
  private:
   enum Command : unsigned {
-    kFirst = 1 << 0, kSecond = 1 << 1, kNext = 1 << 2, kActivate = 1 << 3, kBack = 1 << 4,
+    kUp = 1 << 0, kDown = 1 << 1, kLeft = 1 << 2, kRight = 1 << 3,
+    kTab = 1 << 4, kActivate = 1 << 5, kBack = 1 << 6,
   };
 
   unsigned ReadPressed(bool focused) {
     unsigned held = 0;
     const auto key = ImGui::IsKeyDown;
-    if (key(ImGuiKey_LeftArrow) || key(ImGuiKey_UpArrow)) held |= kFirst;
-    if (key(ImGuiKey_RightArrow) || key(ImGuiKey_DownArrow)) held |= kSecond;
-    if (key(ImGuiKey_Tab)) held |= kNext;
+    if (key(ImGuiKey_UpArrow)) held |= kUp;
+    if (key(ImGuiKey_DownArrow)) held |= kDown;
+    if (key(ImGuiKey_LeftArrow)) held |= kLeft;
+    if (key(ImGuiKey_RightArrow)) held |= kRight;
+    if (key(ImGuiKey_Tab)) held |= kTab;
     if (key(ImGuiKey_Enter) || key(ImGuiKey_Space)) held |= kActivate;
     if (key(ImGuiKey_Escape)) held |= kBack;
     using namespace rex::hid;
@@ -197,10 +358,10 @@ class StartupDialog : public rex::ui::DialogBase {
       const auto reading = input_.GetState(user);
       if (!reading) continue;
       const auto& pad = reading->state;
-      if ((pad.buttons & (kPadDPadLeft | kPadDPadUp)) || pad.thumb_lx < -16000 ||
-          pad.thumb_ly > 16000) held |= kFirst;
-      if ((pad.buttons & (kPadDPadRight | kPadDPadDown)) || pad.thumb_lx > 16000 ||
-          pad.thumb_ly < -16000) held |= kSecond;
+      if ((pad.buttons & kPadDPadUp) || pad.thumb_ly > 16000) held |= kUp;
+      if ((pad.buttons & kPadDPadDown) || pad.thumb_ly < -16000) held |= kDown;
+      if ((pad.buttons & kPadDPadLeft) || pad.thumb_lx < -16000) held |= kLeft;
+      if ((pad.buttons & kPadDPadRight) || pad.thumb_lx > 16000) held |= kRight;
       if (pad.buttons & kPadA) held |= kActivate;
       if (pad.buttons & kPadB) held |= kBack;
     }
@@ -208,6 +369,10 @@ class StartupDialog : public rex::ui::DialogBase {
     const unsigned pressed = focused && previously_focused_ ? held & ~held_ : 0;
     previously_focused_ = focused;
     held_ = held;
+    if (suppress_picker_input_) {
+      if (focused && !(held & (kActivate | kBack))) suppress_picker_input_ = false;
+      return pressed & ~(kActivate | kBack);
+    }
     return pressed;
   }
 
@@ -237,17 +402,48 @@ class StartupDialog : public rex::ui::DialogBase {
     return clicked;
   }
 
-  void DrawActions(const std::array<std::string_view, 2>& actions, float height, float scale,
+  void DrawActions(const PanelContent& panel, float height, float folders_height, float scale,
                    bool focused, unsigned pressed) {
-    const bool paired = !actions.back().empty();
-    if (!paired || (pressed & kFirst)) second_action_ = false;
-    if (paired && (pressed & kSecond)) second_action_ = true;
-    if (paired && (pressed & kNext)) second_action_ = !second_action_;
-    const float available_width = ImGui::GetContentRegionAvail().x;
-    const float width = paired ? (available_width - ImGui::GetStyle().ItemSpacing.x) / 2
-                               : available_width;
-    const ImVec2 size(width, height);
+    const auto actions = std::span(panel.actions).first(
+        std::ranges::find(panel.actions, std::string_view{}) - panel.actions.begin());
+    const std::size_t folders = panel.folders.size();
+    const std::size_t last = folders + actions.size() - 1;
+    selection_ = std::min(selection_, last);
+    if ((pressed & kUp) && selection_ > 0) --selection_;
+    if ((pressed & kDown) && selection_ < last) ++selection_;
+    if (pressed & kLeft) selection_ = selection_ > folders ? selection_ - 1 : folders;
+    if (pressed & kRight) selection_ = selection_ < folders ? last : std::min(selection_ + 1, last);
+    if (pressed & kTab) selection_ = (selection_ + 1) % (last + 1);
+
+    std::optional<std::size_t> clicked;
     ImGui::PushFont(theme_.font, 22 * scale);
+    if (folders != 0) {
+      if (std::exchange(reset_folder_scroll_, false)) ImGui::SetNextWindowScroll(ImVec2(0, 0));
+      if (ImGui::BeginChild("##dlc_folders", ImVec2(0, folders_height),
+                            ImGuiChildFlags_None, ImGuiWindowFlags_AlwaysVerticalScrollbar)) {
+        for (std::size_t i = 0; i < folders; ++i) {
+          ImGui::PushID(static_cast<int>(i));
+          // The label comes from disk. Draw it separately from the button ID.
+          if (DrawAction("##folder", ImVec2(-1, height), i == selection_, scale)) clicked = i;
+          const auto start = ImGui::GetItemRectMin();
+          const auto end = ImGui::GetItemRectMax();
+          const float padding = ImGui::GetStyle().FramePadding.x;
+          const auto& name = panel.folders[i];
+          auto& draw = *ImGui::GetWindowDrawList();
+          draw.PushClipRect(start, end, true);
+          draw.AddText(ImVec2(start.x + 2 * padding, start.y + (height - ImGui::GetFontSize()) / 2),
+                       ImGui::GetColorU32(ImGuiCol_Text), name.data(), name.data() + name.size());
+          draw.PopClipRect();
+          if (i == selection_ && (pressed & (kUp | kDown | kTab))) ImGui::SetScrollHereY();
+          ImGui::PopID();
+        }
+      }
+      ImGui::EndChild();
+    }
+
+    const float width = (ImGui::GetContentRegionAvail().x -
+        (actions.size() - 1) * ImGui::GetStyle().ItemSpacing.x) / actions.size();
+    const ImVec2 size(width, height);
     float label_width = 0;
     for (const auto action : actions) {
       if (!action.empty()) label_width = std::max(label_width, ImGui::CalcTextSize(action.data()).x);
@@ -257,15 +453,15 @@ class StartupDialog : public rex::ui::DialogBase {
       ImGui::PopFont();
       ImGui::PushFont(theme_.font, 22 * scale * (label_space / label_width));
     }
-    const bool first_clicked = DrawAction(actions.front(), size, !second_action_, scale);
-    bool second_clicked = false;
-    if (paired) {
-      ImGui::SameLine();
-      second_clicked = DrawAction(actions.back(), size, second_action_, scale);
+    for (std::size_t i = 0; i < actions.size(); ++i) {
+      if (i != 0) ImGui::SameLine();
+      if (DrawAction(actions[i], size, i + folders == selection_, scale)) clicked = i + folders;
     }
     ImGui::PopFont();
-    if (focused && !(pressed & kBack) && (first_clicked || second_clicked || (pressed & kActivate))) {
-      ChooseAction(second_clicked || (!first_clicked && second_action_));
+    if (focused && !(pressed & kBack) && (clicked || (pressed & kActivate))) {
+      const auto choice = clicked.value_or(selection_);
+      if (choice < folders) ChooseFolder(choice);
+      else ChooseAction(choice - folders);
     }
   }
 
@@ -274,53 +470,119 @@ class StartupDialog : public rex::ui::DialogBase {
   const rex::ui::ToastStyle& theme_;
   bool opened_ = false;
   bool previously_focused_ = false;
+  bool suppress_picker_input_ = false;
+  bool reset_folder_scroll_ = false;
   unsigned held_ = 0;
 };
 
 class AppModeDialog final : public StartupDialog {
  public:
-  AppModeDialog(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input, bool installed)
-      : StartupDialog(ui, input), installed_(installed) {}
+  AppModeDialog(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input, const fs::path& local_state)
+      : StartupDialog(ui, input), local_state_(local_state), browser_(local_state) {}
 
  private:
+  enum class Page { kWarning, kAdvanced, kDlc, kRestore };
+
   PanelContent Content() override {
     using localization::Text;
-    PanelContent panel{.title = Text("recomp.xbox.app_mode.title"),
-                       .message = Text("recomp.xbox.app_mode.body")};
-    if (!installed_) return panel;
-    if (pending_) {
-      panel.heading = PresetLabel(*pending_);
-      panel.detail = Text("recomp.xbox.app_mode.confirm");
-      panel.actions = {Text("recomp.settings.label.settings_restore_cancel"), panel.heading};
-    } else {
-      panel.heading = Text("recomp.xbox.app_mode.recovery");
-      panel.detail = Text(status_key_.empty() ? "recomp.xbox.app_mode.performance_note" : status_key_);
-      panel.actions = {PresetLabel(RecoveryPreset::kDefault), PresetLabel(RecoveryPreset::kPerformance)};
+    if (page_ == Page::kDlc) {
+      const auto result = browser_.Update();
+      if (result != DlcFolderBrowser::Result::kOpen) {
+        DisarmPickerInput();
+        if (result == DlcFolderBrowser::Result::kSaved) DlcPathSaved();
+        else if (result == DlcFolderBrowser::Result::kCanceled) CancelAction();
+      }
+    }
+    PanelContent panel{.title = Text("recomp.xbox.app_mode.title")};
+    switch (page_) {
+      case Page::kWarning:
+        panel.message = Text("recomp.xbox.app_mode.body");
+        panel.actions.front() = Text("recomp.xbox.app_mode.advanced");
+        break;
+      case Page::kAdvanced:
+        panel.title = Text("recomp.xbox.app_mode.advanced");
+        panel.detail = Text(status_key_.empty() ? "recomp.xbox.app_mode.performance_note" : status_key_);
+        panel.actions = {Text("recomp.xbox.dlc.path"), PresetLabel(RecoveryPreset::kDefault),
+                         PresetLabel(RecoveryPreset::kPerformance)};
+        break;
+      case Page::kDlc:
+        browser_.Describe(panel);
+        break;
+      case Page::kRestore:
+        panel.heading = PresetLabel(preset_);
+        panel.detail = Text("recomp.xbox.app_mode.confirm");
+        panel.actions = {Text("recomp.settings.label.settings_restore_cancel"), panel.heading};
+        break;
     }
     return panel;
   }
 
-  void ChooseAction(bool second) override {
-    if (!pending_) {
-      pending_ = second ? RecoveryPreset::kPerformance : RecoveryPreset::kDefault;
-      second_action_ = false;
-      return;
+  void ChooseAction(std::size_t action) override {
+    switch (page_) {
+      case Page::kWarning:
+        page_ = Page::kAdvanced;
+        break;
+      case Page::kAdvanced:
+        if (action == 0) {
+          OpenFolderPicker(browser_);
+          page_ = Page::kDlc;
+        } else {
+          preset_ = action == 1 ? RecoveryPreset::kDefault : RecoveryPreset::kPerformance;
+          selection_ = 0;
+          page_ = Page::kRestore;
+        }
+        break;
+      case Page::kDlc:
+        if (action == 0) CancelAction();
+        else if (browser_.Save()) DlcPathSaved();
+        break;
+      case Page::kRestore:
+        if (action == 1) {
+          status_key_ = RestorePreset(local_state_, preset_) ? "recomp.xbox.app_mode.restored"
+                                                             : "recomp.xbox.app_mode.restore_failed";
+        }
+        CancelAction();
+        break;
     }
-    if (second) {
-      status_key_ = RestorePreset(*pending_) ? "recomp.xbox.app_mode.restored"
-                                             : "recomp.xbox.app_mode.restore_failed";
-    }
-    CancelAction();
+  }
+
+  void DlcPathSaved() {
+    status_key_ = "recomp.xbox.dlc.saved";
+    selection_ = 0;
+    page_ = Page::kAdvanced;
+  }
+
+  void ChooseFolder(std::size_t entry) override {
+    browser_.Enter(entry);
+    ResetFolderSelection();
   }
 
   void CancelAction() override {
-    if (!pending_) return;
-    second_action_ = *pending_ == RecoveryPreset::kPerformance;
-    pending_.reset();
+    switch (page_) {
+      case Page::kWarning:
+        break;
+      case Page::kAdvanced:
+        selection_ = 0;
+        page_ = Page::kWarning;
+        break;
+      case Page::kDlc:
+        if (browser_.GoBack()) ResetFolderSelection();
+        else {
+          selection_ = 0;
+          page_ = Page::kAdvanced;
+        }
+        break;
+      case Page::kRestore:
+        selection_ = preset_ == RecoveryPreset::kDefault ? 1 : 2;
+        page_ = Page::kAdvanced;
+        break;
+    }
   }
 
-  const bool installed_;
-  std::optional<RecoveryPreset> pending_;
+  const fs::path& local_state_;
+  DlcFolderBrowser browser_;
+  Page page_ = Page::kWarning;
+  RecoveryPreset preset_ = RecoveryPreset::kDefault;
   std::string_view status_key_;
 };
 
@@ -328,7 +590,7 @@ class SetupDialog final : public StartupDialog {
  public:
   SetupDialog(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input,
               const std::filesystem::path& local_state, const xbox::ImportSources& sources)
-      : StartupDialog(ui, input), local_state_(local_state), sources_(sources) {
+      : StartupDialog(ui, input), local_state_(local_state), sources_(sources), browser_(local_state) {
     if (sources_.retail.empty() || !sources_.error.empty()) step_ = Step::kMissing;
     else step_ = sources_.ultimate.empty() ? Step::kOffer : Step::kDetected;
   }
@@ -336,7 +598,7 @@ class SetupDialog final : public StartupDialog {
   bool ReadyToLaunch() const { return ready_to_launch_; }
 
  private:
-  enum class Step { kMissing, kOffer, kDetected, kWorking, kFailed, kReady };
+  enum class Step { kMissing, kOffer, kDetected, kDlcOffer, kDlcBrowse, kWorking, kFailed, kReady };
 
   struct ImportResult {
     bool installed = false;
@@ -358,6 +620,14 @@ class SetupDialog final : public StartupDialog {
   PanelContent Content() override {
     using localization::Text;
     UpdateImport();
+    if (step_ == Step::kDlcBrowse) {
+      const auto result = browser_.Update();
+      if (result != DlcFolderBrowser::Result::kOpen) {
+        DisarmPickerInput();
+        if (result == DlcFolderBrowser::Result::kSaved) StartImport(choice_);
+        else if (result == DlcFolderBrowser::Result::kCanceled) OfferDlcPath(choice_);
+      }
+    }
     PanelContent panel{.title = Text("recomp.xbox.setup.title")};
     switch (step_) {
       case Step::kMissing:
@@ -371,6 +641,13 @@ class SetupDialog final : public StartupDialog {
       case Step::kDetected:
         panel.message = Text("recomp.xbox.setup.found_both");
         panel.progress = -static_cast<float>(ImGui::GetTime());
+        break;
+      case Step::kDlcOffer:
+        panel.message = Text("recomp.xbox.dlc.install_offer");
+        panel.actions = {Text("recomp.setup.continue"), Text("recomp.xbox.dlc.choose_folder")};
+        break;
+      case Step::kDlcBrowse:
+        browser_.Describe(panel);
         break;
       case Step::kWorking: {
         const std::lock_guard lock(import_mutex_);
@@ -387,7 +664,7 @@ class SetupDialog final : public StartupDialog {
         panel.message = canceled_ ? Text("recomp.setup.game_setup_canceled") : Text("recomp.setup.setup_failed");
         panel.detail = error_;
         panel.actions.front() = Text("recomp.setup.retry");
-        if (choice_ != xbox::ImportChoice::kRetail) panel.actions.back() = Text("recomp.setup.skip_ultimate");
+        if (choice_ != xbox::ImportChoice::kRetail) panel.actions[1] = Text("recomp.setup.skip_ultimate");
         break;
       case Step::kReady:
         panel.message = Text("recomp.xbox.setup.installed");
@@ -397,13 +674,24 @@ class SetupDialog final : public StartupDialog {
     return panel;
   }
 
-  void ChooseAction(bool second) override {
+  void ChooseAction(std::size_t action) override {
     switch (step_) {
       case Step::kOffer:
-        StartImport(second ? xbox::ImportChoice::kDownloadUltimate : xbox::ImportChoice::kRetail);
+        OfferDlcPath(action == 1 ? xbox::ImportChoice::kDownloadUltimate : xbox::ImportChoice::kRetail);
+        break;
+      case Step::kDlcOffer:
+        if (action == 0) StartImport(choice_);
+        else {
+          OpenFolderPicker(browser_);
+          step_ = Step::kDlcBrowse;
+        }
+        break;
+      case Step::kDlcBrowse:
+        if (action == 0) CancelAction();
+        else if (browser_.Save()) StartImport(choice_);
         break;
       case Step::kFailed:
-        StartImport(second ? xbox::ImportChoice::kRetail : choice_);
+        StartImport(action == 1 ? xbox::ImportChoice::kRetail : choice_);
         break;
       case Step::kWorking:
         CancelAction();
@@ -416,7 +704,17 @@ class SetupDialog final : public StartupDialog {
     }
   }
 
+  void ChooseFolder(std::size_t entry) override {
+    browser_.Enter(entry);
+    ResetFolderSelection();
+  }
+
   void CancelAction() override {
+    if (step_ == Step::kDlcBrowse) {
+      if (browser_.GoBack()) ResetFolderSelection();
+      else OfferDlcPath(choice_);
+      return;
+    }
     if (step_ != Step::kWorking || cancel_requested_) return;
     {
       const std::lock_guard lock(import_mutex_);
@@ -430,17 +728,23 @@ class SetupDialog final : public StartupDialog {
     const double now = ImGui::GetTime();
     if (step_ == Step::kDetected) {
       if (!detected_at_) detected_at_ = now;
-      if (now - *detected_at_ >= 1.0) StartImport(xbox::ImportChoice::kLocalUltimate);
+      if (now - *detected_at_ >= 1.0) OfferDlcPath(xbox::ImportChoice::kLocalUltimate);
     }
     if (step_ == Step::kReady && !activation_held) {
       ready_to_launch_ = launch_requested_ || now - ready_at_ >= 8.0;
     }
   }
 
+  void OfferDlcPath(xbox::ImportChoice choice) {
+    choice_ = choice;
+    step_ = Step::kDlcOffer;
+    selection_ = 0;
+  }
+
   void StartImport(xbox::ImportChoice choice) {
     choice_ = choice;
     step_ = Step::kWorking;
-    second_action_ = false;
+    selection_ = 0;
     cancel_requested_ = false;
     {
       const std::lock_guard lock(import_mutex_);
@@ -495,6 +799,7 @@ class SetupDialog final : public StartupDialog {
 
   const std::filesystem::path& local_state_;
   const xbox::ImportSources& sources_;
+  DlcFolderBrowser browser_;
   Step step_ = Step::kMissing;
   xbox::ImportChoice choice_ = xbox::ImportChoice::kRetail;
   std::optional<double> detected_at_;
@@ -513,11 +818,11 @@ class SetupDialog final : public StartupDialog {
 // Use the host presenter and controller input without starting the guest or loading its settings.
 class StartupApp final : public rex::app::App {
  public:
-  StartupApp(std::uint64_t memory_limit, bool installed)
-      : App("rb_blitz"), memory_limit_(memory_limit), installed_(installed) {}
+  StartupApp(std::uint64_t memory_limit, const fs::path& local_state)
+      : App("rb_blitz"), memory_limit_(memory_limit), local_state_(local_state) {}
 
   StartupApp(const std::filesystem::path& local_state, const xbox::ImportSources& sources)
-      : App("rb_blitz"), local_state_(&local_state), sources_(&sources) {}
+      : App("rb_blitz"), local_state_(local_state), sources_(&sources) {}
 
   bool LaunchRequested() const { return launch_requested_; }
 
@@ -565,12 +870,12 @@ class StartupApp final : public rex::app::App {
 
   void OnRun() override {
     if (memory_limit_) {
-      AppModeDialog dialog(GetUI(), GetInput(), installed_);
+      AppModeDialog dialog(GetUI(), GetInput(), local_state_);
       const auto registration = GetUI().AddDialog(dialog);
       App::OnRun();
       return;
     }
-    SetupDialog dialog(GetUI(), GetInput(), *local_state_, *sources_);
+    SetupDialog dialog(GetUI(), GetInput(), local_state_, *sources_);
     const auto registration = GetUI().AddDialog(dialog);
     while (!dialog.ReadyToLaunch() && RunFrame()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -579,8 +884,7 @@ class StartupApp final : public rex::app::App {
   }
 
   std::optional<std::uint64_t> memory_limit_;
-  bool installed_ = false;
-  const std::filesystem::path* local_state_ = nullptr;
+  const fs::path& local_state_;
   const xbox::ImportSources* sources_ = nullptr;
   bool launch_requested_ = false;
 };
@@ -598,8 +902,8 @@ std::optional<std::uint64_t> XboxAppModeMemoryLimit() {
   return std::nullopt;
 }
 
-int RunXboxAppModeDialog(std::uint64_t memory_limit, bool installed) {
-  StartupApp warning(memory_limit, installed);
+int RunXboxAppModeDialog(std::uint64_t memory_limit, const fs::path& local_state) {
+  StartupApp warning(memory_limit, local_state);
   if (warning.Init(rex::CLIArgList{})) warning.Run();
   return warning.Shutdown();
 }

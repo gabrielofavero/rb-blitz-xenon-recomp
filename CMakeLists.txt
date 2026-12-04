@@ -441,7 +441,7 @@ endif()
 
 if(RBBLITZ_XBOX_UWP)
     list(REMOVE_ITEM RBBLITZ_SOURCES src/platform/crash_diagnostics.cpp)
-    list(APPEND RBBLITZ_SOURCES src/ui/xbox_app_mode.cpp)
+    list(APPEND RBBLITZ_SOURCES src/platform/xbox_dlc_path.cpp src/ui/xbox_app_mode.cpp)
     add_executable(rb_blitz WIN32 ${RBBLITZ_SOURCES})
     target_include_directories(rb_blitz SYSTEM PRIVATE
         "${RBBLITZ_XBOX_CPPWINRT}" "${REXSDK_DIR}/thirdparty/sdl3/include")
