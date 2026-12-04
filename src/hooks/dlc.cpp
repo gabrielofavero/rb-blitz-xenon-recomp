@@ -228,6 +228,11 @@ std::vector<std::filesystem::path> DiscoverLibraryRoots(const std::filesystem::p
   if (root_is_library) {
     roots.push_back(root);
   }
+#if defined(RB_BLITZ_XBOX_UWP)
+  // LocalState/DLCs also holds store downloads while a read-only drive is selected.
+  const auto default_root = REX_PATHS().user_root.Get().parent_path() / "DLCs";
+  if (default_root != root) roots.push_back(default_root);
+#endif
   for (const std::string& entry : fs::SplitPathList(rb_blitz::settings::title::dlc_library.Get())) {
     std::error_code ec;
     roots.push_back(std::filesystem::absolute(fs::ResolveDlcRoot(entry, game_data_root), ec));
@@ -382,12 +387,35 @@ std::vector<std::filesystem::path> WalkLibraryCandidates(
     if (extracted_only && structured_area) continue;
     std::error_code ec;
     if (!structured_area && fs::LooksLikeExtractedXboxDlc(directory)) {
-      const auto canonical = std::filesystem::canonical(directory, ec);
+      auto canonical = std::filesystem::canonical(directory, ec);
+#if defined(RB_BLITZ_XBOX_UWP)
+      if (ec && fs::IsDlcSourceDirectory(directory)) {
+        canonical = directory.lexically_normal();
+        ec.clear();
+      }
+#endif
       if (!ec && extracted_paths.insert(canonical).second) paths.push_back(canonical);
       continue;
     }
     std::filesystem::directory_iterator entries(directory,
         std::filesystem::directory_options::none, ec);
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (ec) {
+      if (const auto external = rex::platform::ListXboxFiles(directory)) {
+        for (const auto& item : *external) {
+          const auto path = directory / item.name;
+          if (item.directory) {
+            if (depth < fs::kMaxDlcFolderDepth && !fs::IsStoreStagingEntryName(fs::Utf8FileName(path))) {
+              pending.push_back({path, depth + 1, root});
+            }
+          } else if (!extracted_only && fs::Utf8FileName(path) != fs::kBadSongsReportName) {
+            paths.push_back(path);
+          }
+        }
+      }
+      continue;
+    }
+#endif
     if (ec) continue;
     const std::filesystem::directory_iterator end;
     while (entries != end) {
@@ -643,7 +671,7 @@ void PrepareBootLibraryScan(const std::filesystem::path& game_data_root,
   std::error_code ec;
   const auto root = std::filesystem::absolute(
       fs::ResolveDlcRoot(rb_blitz::settings::title::dlc_root.Get(), game_data_root), ec);
-  const bool has_root = std::filesystem::is_directory(root, ec) && !ec;
+  const bool has_root = !ec && fs::IsDlcSourceDirectory(root);
   const bool structured = has_root && fs::HasStructuredLayout(root);
   const bool flat_root = has_root && !structured;
   auto roots = DiscoverLibraryRoots(game_data_root, root, flat_root);
@@ -700,7 +728,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   std::error_code ec;
   const std::filesystem::path root =
       std::filesystem::absolute(fs::ResolveDlcRoot(rb_blitz::settings::title::dlc_root.Get(), game_data_root), ec);
-  const bool is_directory = std::filesystem::is_directory(root, ec) && !ec;
+  const bool is_directory = !ec && fs::IsDlcSourceDirectory(root);
 
   // The structured root is scanned only when the directory is there and actually holds
   // the <title_id>/<content_type>/<package> layout. A folder of loose containers - the
@@ -754,11 +782,26 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   // here; the first install does that.
   {
     store::DownloadConfig downloads;
+    downloads.initially_menu_safe = false;
     downloads.layout.destination_root = root;
     downloads.layout.structured = structured;
+    downloads.protected_roots = {REX_PATHS().cache_root.Get(),
+        runtime->GetTitlePaths().update_root.Get(), game_data_root / "gen", game_data_root / "ui",
+        game_data_root / "songs"};
+#if defined(RB_BLITZ_XBOX_UWP)
+    const auto default_root = REX_PATHS().user_root.Get().parent_path() / "DLCs";
+    if (root != default_root && !rex::platform::IsDirectoryWritable(root)) {
+      downloads.layout.destination_root = default_root;
+      downloads.layout.structured = fs::HasStructuredLayout(default_root);
+      downloads.protected_roots.push_back(root);
+      REXLOG_INFO("xbox_dlc: store downloads use '{}' while '{}' is selected",
+                  default_root.string(), root.string());
+    }
+#endif
     downloads.receipt_path = REX_PATHS().user_root.Get() / "store" / "downloads.tsv";
     downloads.transfer = store::PlatformTransfer();
-    downloads.refresh = [] { RefreshAfterStoreInstall(); };
+    // Native discovery refreshes the content sources when the player asks. A completed
+    // download can otherwise kick off a scan just as the player starts the next song.
     downloads.packages = store::InstalledSongPackages;
     downloads.record_install = library::RecordPackageInstall;
     downloads.forget_package = store::ForgetInstalledPackage;
@@ -772,9 +815,6 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     };
     downloads.deletion_roots = library_roots;
     downloads.deletion_roots.push_back(root);
-    downloads.protected_roots = {REX_PATHS().cache_root.Get(),
-        runtime->GetTitlePaths().update_root.Get(), game_data_root / "gen", game_data_root / "ui",
-        game_data_root / "songs"};
     downloads.library_io = &g_library_io_mutex;
     downloads.verify_package = [](const store::PackageDeleteRequest& request) {
       const auto installed = library::FindCataloguedPackage(request.path);

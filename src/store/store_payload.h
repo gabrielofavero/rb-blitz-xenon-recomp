@@ -147,6 +147,12 @@ inline constexpr char kSearchShortText[] = "Enter at least 3 characters to searc
 bool RouteSearchRowToKeyboard(std::vector<ui::dtb::Node>* store_ui_roots, int search_row,
                               std::string_view keyboard_method, std::string* why);
 
+inline constexpr char kDownloadQueuePanel[] = "rbbz_download_queue_panel";
+inline constexpr char kDownloadQueueScene[] = "ui/store/gen/download_queue.milo_xbox";
+inline constexpr char kDownloadQueueList[] = "ui/resource/lists/gen/download_queue_list.milo_xbox";
+bool AddDownloadQueue(std::vector<ui::dtb::Node>* roots, std::string* why, bool portrait,
+                      bool four_by_three);
+
 // P9-11: the title's own keyboard, as the store's search field. Measured in the retail image
 // (2026-10-23): `.?AVVirtualKeyboard@@` is a native class whose vtable slot 5 (`sub_8237AD10`)
 // dispatches `show_keyboard`, the boot init `sub_823631C0` names one instance `virtual_keyboard`
@@ -367,7 +373,8 @@ bool AddDownloadButton(std::vector<ui::dtb::Node>* store_info_roots, std::string
 // Idempotent (the appended case is the marker); refused, before any edit, when the record carries no
 // `SELECT_MSG` switch or no `store_download_again` case. Requires `AddDownloadButton` to have run
 // only for the row itself - the two transforms do not depend on each other's output.
-bool RouteDownloadButtons(std::vector<ui::dtb::Node>* store_info_roots, std::string* why);
+bool RouteDownloadButtons(std::vector<ui::dtb::Node>* store_info_roots, std::string* why,
+                          bool queued = false);
 
 // ---------------------------------------------------------------------------------------------
 // P9-6 - the download press opens one modal popup

@@ -3062,6 +3062,39 @@ std::vector<dtb::Node> MessagesUpdateRoots() {
   return {std::move(definition), ScreenDefinition(panel)};
 }
 
+std::vector<dtb::Node> DownloadRefreshRoots() {
+  PanelSpec panel{kDownloadRefreshPanel, kDownloadRefreshScreen, "splash_screen",
+                  {"background_panel", "shell_music_panel", "menu_cache_panel"},
+                  {InfoRow("rbbz_store_download_ignore", "", ""),
+                   InfoRow("rbbz_store_download_refresh", "", "")},
+                  "../pause/settings_confirmation.milo", "rbbz_store_download_refresh_prompt"};
+  const Node prompt = Sym(kDownloadRefreshScreen);
+  const Node target = Cmd({prompt, Sym("get"), Sym("back_screen")});
+  const Node discover = Cmd({Sym("do"),
+      Cmd({prompt, Sym("set"), Sym("discovery_return"), target}),
+      Cmd({Sym("write_file"), Str("rbbz-store/discovery/begin"), Node::Int(0)}),
+      Cmd({Sym("ui"), Sym("goto_screen"), Sym("server_connect_screen")})});
+  Node definition = PanelDefinition(panel);
+  for (Node& member : definition.kids) {
+    if (member.tag == dtb::kArray && !member.kids.empty() && IsSymbol(member.kids[0], "select_row")) {
+      member = Arr({Sym("select_row"),
+          Cmd({Sym("switch"), Cmd({Sym(kList), Sym("selected_sym")}),
+               Arr({Sym("rbbz_store_download_ignore"), Leave()}),
+               Arr({Sym("rbbz_store_download_refresh"), discover})})});
+    }
+  }
+  Node screen = ScreenDefinition(panel);
+  screen.kids.push_back(Arr({Sym("discovery_return"), Node::Int(0)}));
+  screen.kids.push_back(Arr({Sym("open"), Arr({Var("download_target")}),
+      Cmd({prompt, Sym("set"), Sym("back_screen"), Var("download_target")}),
+      Cmd({Sym("ui"), Sym("goto_screen"), prompt})}));
+  screen.kids.push_back(Arr({Sym("finish"), Cmd({Sym("do"),
+      Arr({Var("download_target"), Cmd({prompt, Sym("get"), Sym("discovery_return")})}),
+      Cmd({prompt, Sym("set"), Sym("discovery_return"), Node::Int(0)}),
+      Cmd({Sym("ui"), Sym("goto_screen"), Var("download_target")})})}));
+  return {std::move(definition), std::move(screen)};
+}
+
 bool AddDeferredScreens(std::vector<dtb::Node>* nodes, std::string* reason) {
   Hit anchor;
   FindInRoots(nodes, IsFirstScreenSet, &anchor);
@@ -3091,7 +3124,8 @@ std::vector<std::string> PanelNames() {
 }
 
 std::string PanelScene(std::string_view name) {
-  if (name == "messages_update_panel") return "../pause/settings_confirmation.milo";
+  if (name == "messages_update_panel" || name == kDownloadRefreshPanel)
+    return "../pause/settings_confirmation.milo";
   if (!name.starts_with("settings_")) return {};
   for (const auto& context : {AllPanels(), InSongPanels()})
     for (const auto& panel : context)

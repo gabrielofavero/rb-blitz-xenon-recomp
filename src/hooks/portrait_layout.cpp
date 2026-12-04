@@ -32,8 +32,11 @@ REX_HOOK_RAW(sub_824C8E88) {
   const rb_blitz::input::LoadingPanelDrawScope loading_draw(base, directory);
   const auto panel_fit = drawing ? std::optional<rb_blitz::ui::PortraitFit>{} :
       rb_blitz::input::PortraitPanelDrawFit(ctx, base, drawable);
+  const auto draw = [](PPCContext& ctx, uint8_t* base) {
+    rb_blitz::input::DrawDownloadQueuePanel(ctx, base, __imp__sub_824C8E88);
+  };
   if (!panel_fit) {
-    __imp__sub_824C8E88(ctx, base);
+    draw(ctx, base);
     return;
   }
   const auto fit = *panel_fit;
@@ -61,5 +64,5 @@ REX_HOOK_RAW(sub_824C8E88) {
     draw_fit = {};
     drawing = false;
   });
-  rb_blitz::input::DrawPortraitPanel(ctx, base, drawable, __imp__sub_824C8E88);
+  rb_blitz::input::DrawPortraitPanel(ctx, base, drawable, draw);
 }

@@ -1002,6 +1002,39 @@ int main() {
   q.Push(MouseAction::kMove, {.5f,.5f});
   CHECK_TRUE(q.NextFrame(false)->action == MouseAction::kMove);
 
+  BeginCase("Downloads consumes the held opening and closing buttons through release");
+  DownloadQueuePadBoundary downloads;
+  CHECK_EQ(downloads.Sample(0x1000), 0x1000);
+  downloads.Context(true);
+  CHECK_EQ(downloads.Sample(0x1000), 0);
+  CHECK_EQ(downloads.Sample(0x3000), 0x2000);
+  downloads.Context(false);
+  CHECK_EQ(downloads.Sample(0x2000), 0);
+  CHECK_EQ(downloads.Sample(0), 0);
+  CHECK_EQ(downloads.Sample(0x2000), 0x2000);
+
+  BeginCase("Downloads right-stick scroll repeats, reverses and stops at modal boundaries");
+  DownloadQueueStickScroll stick;
+  CHECK_FALSE(stick.Sample(-25000, true));
+  stick.Context(true);
+  CHECK_TRUE(stick.Sample(-25000, true));
+  CHECK_EQ(stick.TakeStep(1), 0);  // Held when the panel opened.
+  CHECK_TRUE(stick.Sample(0, true));
+  CHECK_TRUE(stick.Sample(-25000, true));
+  CHECK_EQ(stick.TakeStep(1), 1);
+  CHECK_EQ(stick.TakeStep(1.05), 0);
+  CHECK_EQ(stick.TakeStep(1.11), 1);
+  CHECK_TRUE(stick.Sample(16000, true));
+  CHECK_EQ(stick.TakeStep(1.12), -1);
+  CHECK_EQ(stick.TakeStep(1.28), 0);
+  stick.Suspend();
+  CHECK_TRUE(stick.Sample(16000, true));
+  CHECK_EQ(stick.TakeStep(2), 0);
+  stick.Context(false);
+  CHECK_TRUE(stick.Sample(16000, true));
+  CHECK_FALSE(stick.Sample(0, true));
+  CHECK_FALSE(stick.Sample(16000, true));
+
   BeginCase("horizontal powerup wheel pulses release before the next direction");
   q.Pulse(MouseAction::kRight); CHECK_EQ(q.pulse(), 8);
   CHECK_EQ(q.SamplePad(), 8);

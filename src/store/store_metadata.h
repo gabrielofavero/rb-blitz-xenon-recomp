@@ -137,8 +137,8 @@ std::string RelatedOfferPath(std::string_view platform, std::string_view locale,
 // The panel's source id for a menu: `menu_<entry id>`.
 std::string MenuSourceId(std::string_view entry_id);
 
-// The owner's two menus, in order.
-FrontMenu RhythmVerseFrontMenu();
+// The store front-menu entries, in display order.
+FrontMenu RhythmVerseFrontMenu(std::string_view downloads_label = "Downloads");
 
 // The two rows' ids and labels. The ids are the measured provider names (`recent` is what the panel
 // asks for, `search` is the row the store's own gate routes), and the labels are what the player
@@ -155,6 +155,8 @@ inline constexpr char kRecentlyAddedLabel[] = "Recently Added";
 inline constexpr char kSearchMenuId[] = "search";
 inline constexpr int kSearchMenuRow = 1;
 inline constexpr char kSearchMenuLabel[] = "Search";
+inline constexpr char kDownloadsMenuId[] = "downloads";
+inline constexpr int kDownloadsMenuRow = 2;
 
 // The front-menu writer. The record is the shape `sub_8275D4E0` reads:
 //

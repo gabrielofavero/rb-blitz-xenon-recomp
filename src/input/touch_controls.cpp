@@ -68,6 +68,7 @@ bool PreviewEnabled() { return rb_blitz::settings::title::touch_preview.Get(); }
 #include "input/remap.h"
 #include "ui/achievements_overlay.h"
 #include "ui/menu_music_player.h"
+#include "ui/download_prompt.h"
 
 namespace rb_blitz::input::touch {
 namespace {
@@ -238,7 +239,12 @@ class Controls final : public rex::ui::DialogBase {
         const auto now = SDL_GetTicksNS();
         const double age = finger.timestamp && now > finger.timestamp ?
             double(now - finger.timestamp) * 1e-9 : 0;
-        menu_captured = QueueMenuTouch(menu_phase, point, x, y, age);
+        using DownloadPhase = ui::download_prompt::PointerPhase;
+        const auto download_phase = phase == Phase::kDown ? DownloadPhase::kDown :
+            phase == Phase::kMove ? DownloadPhase::kMove :
+            phase == Phase::kUp ? DownloadPhase::kUp : DownloadPhase::kCancel;
+        menu_captured = ui::download_prompt::RefreshHold().Pointer(download_phase, finger.x, finger.y) ||
+                        QueueMenuTouch(menu_phase, point, x, y, age);
       }
       if (phase == Phase::kDown && self.menu_primary_ == key) {
         std::lock_guard lock(g_mutex);

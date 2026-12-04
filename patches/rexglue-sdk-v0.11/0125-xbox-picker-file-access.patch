@@ -1,0 +1,201 @@
+diff --git a/include/rex/platform/xbox_file_access.h b/include/rex/platform/xbox_file_access.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/platform/xbox_file_access.h
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <rex/platform.h>
++
++#if REX_PLATFORM_XBOX_UWP
++#include <filesystem>
++#include <optional>
++#include <vector>
++
++#include <rex/types.h>
++
++namespace rex::platform {
++
++struct XboxFileInfo {
++  std::filesystem::path name;
++  u64 size = 0;
++  u64 write_time = 0;
++  bool directory = false;
++};
++
++// Optional read access provided by the title for files selected through the Xbox picker.
++// The table must outlive its registration. Open returns an owned HANDLE or nullptr.
++struct XboxFileAccess {
++  void* (*open)(const std::filesystem::path&, u32 sharing);
++  std::optional<XboxFileInfo> (*stat)(const std::filesystem::path&);
++  std::optional<std::vector<XboxFileInfo>> (*list)(const std::filesystem::path&);
++};
++
++REX_API void SetXboxFileAccess(const XboxFileAccess* access);
++REX_API void* OpenXboxReadFile(const std::filesystem::path& path, u32 sharing);
++REX_API std::optional<XboxFileInfo> StatXboxFile(const std::filesystem::path& path);
++REX_API std::optional<std::vector<XboxFileInfo>> ListXboxFiles(const std::filesystem::path& path);
++
++}  // namespace rex::platform
++#endif
+diff --git a/src/base/mapped_memory_win.cpp b/src/base/mapped_memory_win.cpp
+--- a/src/base/mapped_memory_win.cpp
++++ b/src/base/mapped_memory_win.cpp
+@@ -20,6 +20,34 @@
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
+ #include <rex/memory/virtual_memory.h>
++#include <rex/platform/xbox_file_access.h>
++
++#if REX_PLATFORM_XBOX_UWP
++#include <atomic>
++
++namespace rex::platform {
++namespace {
++std::atomic<const XboxFileAccess*> g_xbox_file_access{nullptr};
++}
++
++void SetXboxFileAccess(const XboxFileAccess* access) { g_xbox_file_access.store(access); }
++
++void* OpenXboxReadFile(const std::filesystem::path& path, u32 sharing) {
++  if (const auto* access = g_xbox_file_access.load()) return access->open(path, sharing);
++  return nullptr;
++}
++
++std::optional<XboxFileInfo> StatXboxFile(const std::filesystem::path& path) {
++  if (const auto* access = g_xbox_file_access.load()) return access->stat(path);
++  return std::nullopt;
++}
++
++std::optional<std::vector<XboxFileInfo>> ListXboxFiles(const std::filesystem::path& path) {
++  if (const auto* access = g_xbox_file_access.load()) return access->list(path);
++  return std::nullopt;
++}
++}  // namespace rex::platform
++#endif
+ 
+ #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_SYSTEM | \
+                             WINAPI_PARTITION_GAMES)
+@@ -150,6 +178,11 @@
+   mm->view_access = view_access;
+ 
+   mm->file_handle = OpenMappingFile(path, file_access, file_share, create_mode);
++#if REX_PLATFORM_XBOX_UWP
++  if (mm->file_handle == Win32MappedMemory::kFileHandleInvalid && mode == Mode::kRead) {
++    if (auto handle = platform::OpenXboxReadFile(path, file_share)) mm->file_handle = handle;
++  }
++#endif
+   if (mm->file_handle == Win32MappedMemory::kFileHandleInvalid) {
+     return nullptr;
+   }
+diff --git a/src/filesystem/host_file_win.cpp b/src/filesystem/host_file_win.cpp
+--- a/src/filesystem/host_file_win.cpp
++++ b/src/filesystem/host_file_win.cpp
+@@ -8,6 +8,7 @@
+ #include <rex/filesystem/file_system_error.h>
+ #include <rex/filesystem/file_open.h>
+ #include <rex/logging/log_category.h>
++#include <rex/platform/xbox_file_access.h>
+ #include <rex/string/text.h>
+ 
+ namespace rex::filesystem {
+@@ -84,6 +85,13 @@
+   constexpr DWORD kShareMode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+   HANDLE handle = OpenNativeFile(path, open_access, kShareMode, OPEN_EXISTING,
+                                  FILE_FLAG_BACKUP_SEMANTICS);
++#if REX_PLATFORM_XBOX_UWP
++  if (handle == INVALID_HANDLE_VALUE && !(open_access & ~(GENERIC_READ | FILE_READ_DATA))) {
++    const DWORD native_error = GetLastError();
++    if (auto external = platform::OpenXboxReadFile(path, kShareMode)) handle = external;
++    else SetLastError(native_error);
++  }
++#endif
+   if (handle == INVALID_HANDLE_VALUE) {
+     const DWORD error = GetLastError();
+     FileSystemError code = FileSystemError::kIO;
+@@ -186,6 +194,12 @@
+ std::optional<HostFileStat> HostStat(const std::filesystem::path& path) {
+   WIN32_FILE_ATTRIBUTE_DATA data{};
+   if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
++#if REX_PLATFORM_XBOX_UWP
++    if (auto external = platform::StatXboxFile(path)) {
++      return HostFileStat{.name = std::move(external->name), .directory = external->directory,
++                          .size = external->size, .write_time = external->write_time};
++    }
++#endif
+     return std::nullopt;
+   }
+   HostFileStat info;
+@@ -213,6 +227,15 @@
+   WIN32_FIND_DATAW data{};
+   HANDLE handle = FindFirstFileW((path / "*").c_str(), &data);
+   if (handle == INVALID_HANDLE_VALUE) {
++#if REX_PLATFORM_XBOX_UWP
++    if (auto external = platform::ListXboxFiles(path)) {
++      result.reserve(external->size());
++      for (auto& info : *external) {
++        result.push_back({.name = std::move(info.name), .directory = info.directory,
++                          .size = info.size, .write_time = info.write_time});
++      }
++    }
++#endif
+     return result;
+   }
+   do {
+diff --git a/src/xam/content_manager.cpp b/src/xam/content_manager.cpp
+--- a/src/xam/content_manager.cpp
++++ b/src/xam/content_manager.cpp
+@@ -27,6 +27,7 @@
+ #include <rex/kernel/types/content.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/platform/file.h>
++#include <rex/platform/xbox_file_access.h>
+ #include <rex/kernel/module.h>
+ #include <rex/string/text.h>
+ #include <rex/kernel/title_runtime.h>
+@@ -60,7 +61,12 @@
+ 
+   auto* fs = &file_system_;
+   std::error_code ec;
+-  const bool folder = std::filesystem::is_directory(package_path, ec);
++  bool folder = std::filesystem::is_directory(package_path, ec);
++#if REX_PLATFORM_XBOX_UWP
++  if (external && !folder && ec) {
++    if (const auto info = platform::StatXboxFile(package_path)) folder = info->directory;
++  }
++#endif
+   filesystem::MountEntry entry;
+   entry.path = device_path_;
+   entry.type = folder ? filesystem::ProviderType::kHostDirectory : filesystem::ProviderType::kSTFS;
+@@ -305,7 +311,13 @@
+     const std::string_view root_name, u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
+   auto source = ResolvePackageSource(xuid, data);
+   auto package_path = source.path;
++#if REX_PLATFORM_XBOX_UWP
++  std::error_code ec;
++  if (!std::filesystem::exists(package_path, ec) &&
++      !(source.external && platform::StatXboxFile(package_path))) {
++#else
+   if (!std::filesystem::exists(package_path)) {
++#endif
+     return nullptr;
+   }
+   if (!source.external) {
+@@ -335,8 +347,14 @@
+   if (!IsContentEnabled(title_id, data.content_type, data.GetFileName())) {
+     return false;
+   }
+-  auto path = ResolvePackageSource(xuid, data).path;
+-  return std::filesystem::exists(path);
++  const auto source = ResolvePackageSource(xuid, data);
++#if REX_PLATFORM_XBOX_UWP
++  std::error_code ec;
++  return std::filesystem::exists(source.path, ec) ||
++         (source.external && platform::StatXboxFile(source.path).has_value());
++#else
++  return std::filesystem::exists(source.path);
++#endif
+ }
+ 
+ Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_AGGREGATE_DATA data,

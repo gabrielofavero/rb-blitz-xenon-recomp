@@ -494,5 +494,8 @@ bool AddLocaleEntry(std::vector<dtb::Node>* nodes, std::string_view key, std::st
 
 // Guest-authored Messages update confirmation, using the retail confirmation scene and list.
 std::vector<dtb::Node> MessagesUpdateRoots();
+inline constexpr char kDownloadRefreshScreen[] = "rbbz_download_refresh_screen";
+inline constexpr char kDownloadRefreshPanel[] = "rbbz_download_refresh_panel";
+std::vector<dtb::Node> DownloadRefreshRoots();
 
 }  // namespace rb_blitz::ui::screen

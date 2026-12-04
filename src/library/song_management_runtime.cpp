@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "library/song_management_runtime.h"
 
+#if defined(RB_BLITZ_XBOX_UWP)
+#include "platform/xbox_dlc_path.h"
+#endif
+
 #include "localization/catalog.h"
 
 #include <algorithm>
@@ -32,8 +36,17 @@ void AddField(util::Sha256& hash, std::string_view value) {
 void AddStfsHeader(util::Sha256& hash, const std::filesystem::path& path, std::string& name) {
   std::ifstream file(path, std::ios::binary);
   rex::filesystem::XContentPackageHeader header{};
-  if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) || !header.header.IsMagicValid())
+  auto bytes = std::span(reinterpret_cast<char*>(&header), sizeof(header));
+  if (!file.read(bytes.data(), bytes.size())) {
+#if defined(RB_BLITZ_XBOX_UWP)
+    std::size_t read = 0;
+    std::uintmax_t size = 0;
+    if (!platform::xbox::ReadXboxDlcPrefix(path, bytes, read, size) || read != bytes.size()) return;
+#else
     return;
+#endif
+  }
+  if (!header.header.IsMagicValid()) return;
   name = rex::string::ToUTF8(header.metadata.GetDisplayName(rex::kernel::XLanguage::kEnglish));
   const auto& top_hash = header.metadata.volume_descriptor.stfs.top_hash_table_hash;
   hash.Update(top_hash, sizeof(top_hash));

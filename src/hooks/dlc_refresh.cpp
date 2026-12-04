@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The guest's native content discovery route. An uncached first boot scans the
 // flat library here; later visits refresh it before enumerators snapshot it.
+#include "hooks/dlc_refresh.h"
+
 #include <atomic>
 #include <cstdint>
+#include <optional>
+#include <set>
+#include <utility>
+#include <vector>
 
 #include <rex/ppc/hook.h>
 #include <rex/logging/log_category.h>
@@ -10,55 +16,106 @@
 
 #include "hooks/dlc.h"
 #include "graphics/preparation_loading.h"
+#include "library/song_management.h"
+#include "store/store_download_service.h"
 
 REX_EXTERN(__imp__sub_822CA460);
 REX_EXTERN(__imp__sub_822CB618);
 REX_EXTERN(__imp__sub_824B5F68);
 
 namespace {
+using rb_blitz::store::PendingDownload;
+
+std::atomic<bool> g_seen_discovery{false};
+thread_local bool g_state28_started = false;
+thread_local std::optional<std::vector<PendingDownload>> g_download_intent;
+thread_local std::vector<PendingDownload> g_discovery_candidates;
+thread_local std::uint64_t g_enumerating_deletion = 0;
+thread_local std::vector<std::uint64_t> g_enumerating_downloads;
+
 uint32_t Be32(const uint8_t* p) {
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
+
+void ClearDiscoveryStart() {
+  g_state28_started = false;
+  g_discovery_candidates.clear();
+}
+
+void ObserveDiscoveryStart(bool enumerating) {
+  if (!enumerating) {
+    ClearDiscoveryStart();
+    return;
+  }
+  if (g_state28_started) return;
+  g_state28_started = true;
+  g_enumerating_deletion = 0;
+  g_enumerating_downloads.clear();
+  g_discovery_candidates = g_download_intent ? std::move(*g_download_intent) :
+                                              rb_blitz::store::PendingDownloads();
+  g_download_intent.reset();
+  if (g_seen_discovery.exchange(true)) {
+    // The first pass may still be waiting for its initial header scan. Later
+    // passes refresh the host list before creating aggregate enumerators.
+    rb_blitz::dlc::RefreshConfigured();
+  }
+}
+
+void CaptureEnumeration() {
+  g_enumerating_deletion = rb_blitz::dlc::DeletionRevisionForDiscovery();
+  g_enumerating_downloads.clear();
+  if (g_discovery_candidates.empty()) return;
+  std::set<std::filesystem::path> published;
+  for (const auto& path : rb_blitz::dlc::LibraryPackagePaths())
+    published.insert(path.lexically_normal());
+  for (const auto& job : g_discovery_candidates) {
+    if (!published.contains(job.path.lexically_normal())) continue;
+    const auto package = rb_blitz::library::FindCataloguedPackage(job.path);
+    if (package && !package->songs.empty()) g_enumerating_downloads.push_back(job.id);
+  }
+}
 }  // namespace
+
+namespace rb_blitz::dlc {
+void CaptureDownloadDiscoveryIntent() {
+  g_download_intent = store::PendingDownloads();
+}
+
+void ClearDownloadDiscoveryIntent() {
+  g_download_intent.reset();
+  ClearDiscoveryStart();
+}
+}  // namespace rb_blitz::dlc
 
 // Native state 28 is kServerConnectPanel_StartEnumeratingContent (+56).
 // Its advance at 0x822CA754 calls ContentMgr::Refresh through vtable +100,
 // creating enumerators that snapshot the host library, then sets state 29.
 // Defer that one side effect until the worker result is published. The rest of
 // the UI keeps polling/drawing; no guest stack or panel pointer is retained.
-std::atomic<bool> g_seen_discovery{false};
-std::atomic<bool> g_state28_started{false};
-thread_local std::uint64_t g_enumerating_deletion = 0;
-
 extern "C" REX_FUNC(sub_822CA460) {
   const bool enumerating = Be32(base + ctx.r3.u32 + 56) == 28;
-  if (!enumerating) g_state28_started.store(false);
-  if (enumerating && !g_state28_started.exchange(true) && g_seen_discovery.exchange(true)) {
-    // The first pass may still be waiting for its initial header scan. A later
-    // native pass refreshes the host list before creating aggregate enumerators.
-    rb_blitz::dlc::RefreshConfigured();
-  }
+  ObserveDiscoveryStart(enumerating);
   if (enumerating && !rb_blitz::dlc::RefreshReadyForDiscovery()) {
     REXLOG_INFO("dlc: discovery is waiting for the library scan; yielding to the next frame");
     return;
   }
-  if (enumerating) g_enumerating_deletion = rb_blitz::dlc::DeletionRevisionForDiscovery();
+  if (enumerating) CaptureEnumeration();
   __imp__sub_822CA460(ctx, base);
 }
 extern "C" REX_FUNC(sub_822CB618) {
   const uint32_t panel = ctx.r3.u32;
-  if (Be32(base + panel + 56) != 28) g_state28_started.store(false);
+  const bool enumerating = Be32(base + panel + 56) == 28;
+  ObserveDiscoveryStart(enumerating);
   // Retail has no poll branch for state 28: advance normally runs synchronously
   // from set_state. Retry it here, only while this very panel is still in 28.
   // Leaving/unloading the screen therefore cancels the continuation naturally.
-  if (Be32(base + ctx.r3.u32 + 56) == 28 &&
-      rb_blitz::dlc::RefreshReadyForDiscovery()) {
+  if (enumerating && rb_blitz::dlc::RefreshReadyForDiscovery()) {
     // Resume as this frame's native operation on the live guest context. A
     // CallFrame copies only r1/r13/FPSCR: its uninitialized nonvolatile registers
     // and LR must not enter this native continuation or its callbacks. Returning
     // here also avoids polling the state we just entered in the same frame.
     REXLOG_INFO("dlc: the fresh library is ready; resuming native discovery");
-    g_enumerating_deletion = rb_blitz::dlc::DeletionRevisionForDiscovery();
+    CaptureEnumeration();
     __imp__sub_822CA460(ctx, base);
     return;
   }
@@ -66,12 +123,17 @@ extern "C" REX_FUNC(sub_822CB618) {
   // after the required save/global-options sequence. Enumeration totals are
   // insufficient. Latch before native advance can reenter R3's continuation.
   rb_blitz::graphics::ObserveContentLoading(base,panel);
-  const bool finish_deletion = g_enumerating_deletion && Be32(base + panel + 56) == 29 &&
-                               rb_blitz::dlc::NativeContentEnumerationReady(base);
+  const bool finish = (g_enumerating_deletion || !g_enumerating_downloads.empty()) &&
+                      Be32(base + panel + 56) == 29 &&
+                      rb_blitz::dlc::NativeContentEnumerationReady(base);
   __imp__sub_822CB618(ctx, base);
-  if (finish_deletion && Be32(base + panel + 56) != 29) {
+  if (finish && Be32(base + panel + 56) != 29) {
     rb_blitz::dlc::CompleteDeletionDiscovery(g_enumerating_deletion);
     g_enumerating_deletion = 0;
+    if (!g_enumerating_downloads.empty()) {
+      rb_blitz::store::AcknowledgeDownloads(g_enumerating_downloads);
+      g_enumerating_downloads.clear();
+    }
   }
   rb_blitz::graphics::PollLoading();
   if (rb_blitz::graphics::GraphicsLoadingPending()) {

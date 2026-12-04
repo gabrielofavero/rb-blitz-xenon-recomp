@@ -14,13 +14,18 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **96 registered production SDK patches** for exact release commit
+contains the **97 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0124**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0125**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+[0125](rexglue-sdk-v0.11/0125-xbox-picker-file-access.patch) connects Xbox UWP
+folder grants to read-only host files, listings, and package mappings. It builds
+on the WindowsStore runtime from 0105. The title owns the selected folder and
+the SDK uses the grant when opening an external content source.
 
 [0038](rexglue-sdk-v0.11/0038-achievement-toast-theme.patch) exposes the themed
 achievement alert scale. [0084](rexglue-sdk-v0.11/0084-portrait-achievement-position.patch)

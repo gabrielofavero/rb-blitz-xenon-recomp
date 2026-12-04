@@ -77,6 +77,8 @@ enum class JobState : std::uint8_t {
   kUnknown,
   kQueued,
   kDownloading,
+  kPaused,
+  kWaitingToInstall,
   kInstalled,
   kFailed,
   kCancelled,
@@ -105,7 +107,7 @@ struct JobQuery {
 // refused so `TakeExists` can forward it.
 std::optional<JobQuery> ParseJobQuery(std::string_view rest);
 
-enum class JobCommandKind { kStart, kCancel, kDownloadAgain, kDelete };
+enum class JobCommandKind { kStart, kCancel, kPause, kResume, kDownloadAgain, kDelete };
 
 struct JobCommand {
   JobCommandKind kind = JobCommandKind::kStart;
@@ -181,6 +183,7 @@ struct TransferOutcome {
   std::uint32_t title_id = 0;
   std::uint32_t content_type = 0;
   std::string final_url;  // the URL that served the accepted bytes
+  std::string digest;     // hash of the completed staged package when requested
 };
 
 // One attempt of the whole §3.1 transfer policy: hop-limited manual redirects (each validated by
@@ -195,7 +198,8 @@ TransferOutcome TransferPackage(const OfferRecord& offer, const std::filesystem:
                                 const TransferFn& transfer, const std::atomic<bool>* cancel,
                                 const std::function<bool()>& still_enabled,
                                 const std::function<void(std::uint64_t received,
-                                                         std::uint64_t total)>& progress = {});
+                                                         std::uint64_t total)>& progress = {},
+                                bool record_digest = false);
 
 // The message a failure shows: the policy's own words for a code, plus a specific detail when
 // the store has one (an archive's name, a disagreement's two sizes, ...).

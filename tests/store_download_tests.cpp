@@ -25,6 +25,9 @@
 #include "store/store_download_service.h"
 #include "store/store_install.h"
 #include "store/store_settings.h"
+#include "util/sha256.h"
+
+#include "nlohmann/json.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -35,6 +38,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -123,20 +127,22 @@ struct FakeServer {
   std::vector<std::string> requests;
 
   void Add(std::string url, ScriptedResponse response) {
+    const std::lock_guard lock(mutex_);
     responses[url].push_back(std::move(response));
   }
 
   TransferFn Fn() {
     return [this](const std::string_view url, const TransferReceiver& receiver) -> TransferResult {
       const std::string key(url);
-      requests.push_back(key);
-      const auto found = responses.find(key);
-      if (found == responses.end()) {
-        return {false, "no scripted response for " + key};
+      ScriptedResponse response;
+      {
+        const std::lock_guard lock(mutex_);
+        requests.push_back(key);
+        const auto found = responses.find(key);
+        if (found == responses.end()) return {false, "no scripted response for " + key};
+        response = found->second[std::min<std::size_t>(served_[key], found->second.size() - 1)];
+        ++served_[key];
       }
-      const ScriptedResponse& response =
-          found->second[std::min<std::size_t>(served_[key], found->second.size() - 1)];
-      ++served_[key];
       if (response.transport_failure) {
         return {false, "scripted transport failure"};
       }
@@ -178,6 +184,7 @@ struct FakeServer {
   }
 
  private:
+  std::mutex mutex_;
   std::map<std::string, std::size_t> served_;
 };
 
@@ -244,7 +251,8 @@ void TestBridgeGrammar() {
   CHECK_TRUE(again.has_value());
   CHECK_TRUE(again && again->kind == JobCommandKind::kDownloadAgain);
   CHECK_FALSE(ParseJobCommand("download/start/not-a-token").has_value());
-  CHECK_FALSE(ParseJobCommand("download/resume/" + token).has_value());
+  CHECK_TRUE(ParseJobCommand("download/resume/" + token)->kind == JobCommandKind::kResume);
+  CHECK_TRUE(ParseJobCommand("download/pause/" + token)->kind == JobCommandKind::kPause);
 
   CHECK_EQ(ProgressBucket(0, 0), 0);
   CHECK_EQ(ProgressBucket(0, 100), 0);
@@ -810,7 +818,7 @@ void TestServiceCancelAndOff() {
   }
 
   {
-    // A running transfer is cancelled by master Off mid-body.
+    // Master Off parks an outstanding transfer without installing or losing its queue entry.
     ServiceFixture f;
     ScriptedResponse response;
     response.body = body;
@@ -825,50 +833,78 @@ void TestServiceCancelAndOff() {
     WaitForDownloadsIdle();
     const std::optional<JobStatus> status = QueryJob(*token);
     CHECK_TRUE(status.has_value());
-    CHECK_TRUE(status && status->state == JobState::kCancelled);
-    CHECK_TRUE(status && status->error == DownloadError::kDisabled);
+    CHECK_TRUE(status && status->state == JobState::kPaused);
     bool answer = false;
-    CHECK_TRUE(AnswerDownloadQuery("rbbz-store/error/" + *token + "/disabled", &answer));
+    CHECK_TRUE(AnswerDownloadQuery("rbbz-store/state/" + *token + "/paused", &answer));
     CHECK_TRUE(answer);
     CHECK_TRUE(ReadReceipts(f.scratch.base / "store" / "downloads.tsv").empty());
     CHECK_TRUE(InstalledPath(*token).empty());
   }
 
   {
-    // A queued job is cancelled before the worker reaches it.
+    // Two transfers reach the body before a third queued job is canceled.
     ServiceFixture f;
     std::atomic<bool> release{false};
-    std::atomic<bool> seen_chunk{false};
+    std::atomic<int> seen_chunks{0};
     ScriptedResponse slow;
     slow.body = body;
     slow.chunk = 1024;
     const std::string url = "https://rhythmverse.co/download_file/slow";
     slow.after_first_chunk = [&] {
-      seen_chunk.store(true);
+      ++seen_chunks;
       while (!release.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
     };
     f.server.Add(url, slow);
     OfferRecord first{"file-slow", url, body.size()};
-    OfferRecord second{"file-queued", url, body.size()};
+    OfferRecord second{"file-slow-too", url, body.size()};
+    OfferRecord third{"file-queued", url, body.size()};
     const auto first_token = RegisterOffer(first);
     const auto second_token = RegisterOffer(second);
-    CHECK_TRUE(first_token.has_value() && second_token.has_value());
+    const auto third_token = RegisterOffer(third);
+    CHECK_TRUE(first_token.has_value() && second_token.has_value() && third_token.has_value());
     HandleDownloadWrite("rbbz-store/download/start/" + *first_token);
-    for (int i = 0; i < 2000 && !seen_chunk.load(); ++i) {
+    HandleDownloadWrite("rbbz-store/download/start/" + *second_token);
+    for (int i = 0; i < 2000 && seen_chunks.load() < 2; ++i) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    CHECK_TRUE(seen_chunk.load());
-    HandleDownloadWrite("rbbz-store/download/start/" + *second_token);
-    HandleDownloadWrite("rbbz-store/download/cancel/" + *second_token);
-    const std::optional<JobStatus> queued = QueryJob(*second_token);
+    CHECK_EQ(seen_chunks.load(), 2);
+    HandleDownloadWrite("rbbz-store/download/start/" + *third_token);
+    CHECK_TRUE(QueryJob(*third_token)->state == JobState::kQueued);
+    HandleDownloadWrite("rbbz-store/download/cancel/" + *third_token);
+    const std::optional<JobStatus> queued = QueryJob(*third_token);
     CHECK_TRUE(queued && queued->state == JobState::kCancelled);
     release.store(true);
     WaitForDownloadsIdle();
     CHECK_TRUE(QueryJob(*first_token)->state == JobState::kInstalled);
-    CHECK_TRUE(QueryJob(*second_token)->state == JobState::kCancelled);
-    CHECK_EQ(ReadReceipts(f.scratch.base / "store" / "downloads.tsv").size(), 1);
+    CHECK_TRUE(QueryJob(*second_token)->state == JobState::kInstalled);
+    CHECK_TRUE(QueryJob(*third_token)->state == JobState::kCancelled);
+    CHECK_EQ(ReadReceipts(f.scratch.base / "store" / "downloads.tsv").size(), 2);
+  }
+}
+
+void TestPausedProgress() {
+  BeginCase("paused rows retain progress until a new transfer starts");
+  ServiceFixture f;
+  const std::string uri = "https://rhythmverse.co/download_file/pause-progress";
+  const auto body = StfsBody();
+  const auto offer = RegisterOffer({"pause-progress", uri, body.size()});
+  CHECK_TRUE(offer.has_value());
+  if (!offer) return;
+  ScriptedResponse response;
+  response.body = body;
+  response.chunk = 1024;
+  response.after_first_chunk = [&] { HandleDownloadWrite("rbbz-store/download/pause/" + *offer); };
+  f.server.Add(uri, response);
+  HandleDownloadWrite("rbbz-store/download/start/" + *offer);
+  WaitForDownloadsIdle();
+  const auto paused = QueryJob(*offer);
+  CHECK_TRUE(paused && paused->state == JobState::kPaused);
+  if (paused) {
+    CHECK_EQ(paused->received, 1024);
+    CHECK_EQ(paused->total, body.size());
+    CHECK_TRUE(paused->bucket > 0 && paused->bucket < 100);
   }
 }
 
@@ -885,6 +921,224 @@ void TestServiceUnknownOffer() {
   bool consumed = HandleDownloadWrite("rbbz-store/download/start/not-a-token");
   CHECK_TRUE(consumed);
   CHECK_FALSE(HandleDownloadWrite("rbbz-settings/something"));
+}
+
+void TestDurableQueue() {
+  BeginCase("queue order, global and individual pauses, and discovered history survive restart");
+  Scratch scratch;
+  FakeServer server;
+  DownloadConfig config;
+  config.layout.destination_root = scratch.base / "library";
+  config.receipt_path = scratch.base / "store" / "downloads.tsv";
+  config.initially_menu_safe = false;
+  config.transfer = server.Fn();
+  ResetDownloadsForTesting();
+  PublishEnabled(true);
+  ConfigureDownloads(config);
+  const auto add = [&](const char* id) {
+    const auto url = "https://rhythmverse.co/download_file/" + std::string(id);
+    ScriptedResponse response;
+    response.body = StfsBody();
+    server.Add(url, response);
+    const auto token = RegisterOffer({id, url, {}, id, "Artist", id}).value_or("");
+    HandleDownloadWrite("rbbz-store/download/start/" + token);
+    return token;
+  };
+  const auto one = add("first");
+  const auto two = add("second");
+  const auto original = SnapshotDownloads();
+  HandleDownloadWrite("rbbz-store/download/start/" + one);
+  HandleDownloadWrite("rbbz-store/download/pause/" + one);
+  HandleDownloadWrite("rbbz-store/queue/pause-all");
+  CHECK_EQ(TakeDownloadEvents().size(), 2);
+  ResetDownloadsForTesting();
+  ConfigureDownloads(config);
+  const auto restored = SnapshotDownloads();
+  CHECK_TRUE(restored.paused_all);
+  CHECK_EQ(restored.jobs.size(), 2);
+  if (restored.jobs.size() == 2) {
+    CHECK_TRUE(restored.jobs[0].token == one && restored.jobs[0].manually_paused);
+    CHECK_TRUE(restored.jobs[1].token == two && !restored.jobs[1].manually_paused);
+    CHECK_TRUE(restored.jobs[0].id && restored.jobs[1].id);
+    CHECK_TRUE(restored.jobs[0].id != restored.jobs[1].id);
+    if (original.jobs.size() == 2) {
+      CHECK_EQ(restored.jobs[0].id, original.jobs[0].id);
+      CHECK_EQ(restored.jobs[1].id, original.jobs[1].id);
+    }
+  }
+  SetDownloadMenuSafe(true);
+  HandleDownloadWrite("rbbz-store/queue/resume-all");
+  WaitForDownloadsIdle();
+  CHECK_TRUE(QueryJob(one)->state == JobState::kPaused);
+  CHECK_TRUE(QueryJob(two)->state == JobState::kInstalled);
+  HandleDownloadWrite("rbbz-store/download/resume/" + one);
+  WaitForDownloadsIdle();
+  CHECK_TRUE(DownloadRefreshAvailable());
+  const auto pending = PendingDownloads();
+  CHECK_EQ(pending.size(), 2);
+  std::vector<std::uint64_t> ids;
+  for (const auto& entry : pending) ids.push_back(entry.id);
+  AcknowledgeDownloads(ids);
+  ResetDownloadsForTesting();
+  ConfigureDownloads(config);
+  CHECK_FALSE(DownloadRefreshAvailable());
+  CHECK_TRUE(PendingDownloads().empty());
+  CHECK_EQ(SnapshotDownloads().history.size(), 2);
+  ResetDownloadsForTesting();
+  PublishEnabled(false);
+}
+
+void TestQueueActionIdentity() {
+  BeginCase("row actions apply only to the current host-issued queue entry");
+  ServiceFixture f;
+  SetDownloadMenuSafe(false);
+  const auto offer = RegisterOffer({"row", "https://rhythmverse.co/download_file/row", {}, "Row"});
+  CHECK_TRUE(offer.has_value());
+  if (!offer) return;
+
+  const std::string start = "rbbz-store/download/start/" + *offer;
+  HandleDownloadWrite(start);
+  const auto first = SnapshotDownloads();
+  CHECK_EQ(first.jobs.size(), 1);
+  if (first.jobs.size() != 1) return;
+  const std::string old_id = std::to_string(first.jobs.front().id);
+  CHECK_TRUE(HandleDownloadWrite("rbbz-store/queue/cancel/" + old_id));
+  CHECK_TRUE(SnapshotDownloads().jobs.empty());
+
+  HandleDownloadWrite(start);
+  const auto replacement = SnapshotDownloads();
+  CHECK_EQ(replacement.jobs.size(), 1);
+  if (replacement.jobs.size() != 1) return;
+  const auto& row = replacement.jobs.front();
+  const std::string current_id = std::to_string(row.id);
+  CHECK_TRUE(row.token == *offer && current_id != old_id);
+  CHECK_TRUE(HandleDownloadWrite("rbbz-store/queue/pause/" + old_id));
+  CHECK_TRUE(HandleDownloadWrite("rbbz-store/queue/cancel/" + old_id));
+  CHECK_TRUE(HandleDownloadWrite("rbbz-store/queue/cancel/0"));
+  CHECK_TRUE(HandleDownloadWrite("rbbz-store/queue/cancel/" + current_id + "/extra"));
+  const auto unchanged = SnapshotDownloads();
+  CHECK_EQ(unchanged.jobs.size(), 1);
+  if (unchanged.jobs.size() != 1) return;
+  CHECK_FALSE(unchanged.jobs.front().manually_paused);
+  CHECK_TRUE(HandleDownloadWrite("rbbz-store/queue/pause/" + current_id));
+  CHECK_TRUE(SnapshotDownloads().jobs.front().manually_paused);
+  CHECK_TRUE(HandleDownloadWrite("rbbz-store/queue/resume/" + current_id));
+  CHECK_FALSE(SnapshotDownloads().jobs.front().manually_paused);
+}
+
+void TestQueueCapacityAndRetry() {
+  BeginCase("a full queue refuses new work and a terminal failure can be retried");
+  ServiceFixture f;
+  SetDownloadMenuSafe(false);
+  const std::string url = "https://rhythmverse.co/download_file/queue-capacity";
+  std::string last_offer;
+  for (int i = 0; i < 9; ++i) {
+    const std::string file = "queue-capacity-" + std::to_string(i);
+    last_offer = RegisterOffer({file, url, {}, file}).value_or("");
+    CHECK_FALSE(last_offer.empty());
+    HandleDownloadWrite("rbbz-store/download/start/" + last_offer);
+  }
+  const auto full = SnapshotDownloads();
+  CHECK_EQ(full.jobs.size(), 8);
+  const auto events = TakeDownloadEvents();
+  CHECK_EQ(events.size(), 9);
+  if (!events.empty()) {
+    CHECK_TRUE(events.back().kind == DownloadEventKind::kRejected);
+    CHECK_TRUE(events.back().error == DownloadError::kBusy);
+  }
+  HandleDownloadWrite("rbbz-store/queue/cancel-all");
+  CHECK_TRUE(SnapshotDownloads().jobs.empty());
+  CHECK_EQ(SnapshotDownloads().history.size(), 8);
+
+  ScriptedResponse missing;
+  missing.status = 404;
+  ScriptedResponse available;
+  available.body = StfsBody();
+  f.server.Add(url, missing);
+  f.server.Add(url, available);
+  SetDownloadMenuSafe(true);
+  HandleDownloadWrite("rbbz-store/download/start/" + last_offer);
+  WaitForDownloadsIdle();
+  const auto failed = QueryJob(last_offer);
+  CHECK_TRUE(failed && failed->state == JobState::kFailed);
+  HandleDownloadWrite("rbbz-store/download/start/" + last_offer);
+  WaitForDownloadsIdle();
+  const auto installed = QueryJob(last_offer);
+  CHECK_TRUE(installed && installed->state == JobState::kInstalled);
+  CHECK_EQ(PendingDownloads().size(), 1);
+}
+
+void TestLegacyReceiptImport() {
+  BeginCase("legacy receipt history imports once in timestamp order and keeps discovery pending");
+  Scratch scratch;
+  DownloadConfig config;
+  config.layout.destination_root = scratch.base / "library";
+  config.receipt_path = scratch.base / "store" / "downloads.tsv";
+  config.initially_menu_safe = false;
+  const auto recent = JobTokenForFileId("recent");
+  const auto old = JobTokenForFileId("old");
+  const auto body = StfsBody();
+  WriteFile(config.layout.destination_root / "Recent package", body);
+  CHECK_TRUE(AppendReceipt(config.receipt_path,
+      {"recent", recent, "Recent package", body.size(), true, 1785000000}, nullptr));
+  CHECK_TRUE(AppendReceipt(config.receipt_path,
+      {"old", old, "Old package", body.size(), true, 17840000000000000LL}, nullptr));
+  CHECK_TRUE(AppendReceipt(config.receipt_path,
+      {"recent", recent, "Recent package", body.size(), true, 1785000000}, nullptr));
+
+  for (int pass = 0; pass < 2; ++pass) {
+    ResetDownloadsForTesting();
+    ConfigureDownloads(config);
+    const auto snapshot = SnapshotDownloads();
+    CHECK_EQ(snapshot.history.size(), 2);
+    if (snapshot.history.size() == 2) {
+      CHECK_STR_EQ(snapshot.history[0].title, "Recent package");
+      CHECK_STR_EQ(snapshot.history[1].title, "Old package");
+      CHECK_EQ(snapshot.history[1].stamp, 1784000000);
+    }
+    const auto pending = PendingDownloads();
+    CHECK_EQ(pending.size(), 1);
+    if (pending.size() == 1 && snapshot.history.size() == 2) {
+      CHECK_EQ(pending.front().id, snapshot.history.front().id);
+      CHECK_TRUE(pending.front().path == config.layout.destination_root / "Recent package");
+    }
+  }
+  ResetDownloadsForTesting();
+}
+
+void TestInterruptedCommitRecovery() {
+  BeginCase("a committed package is recovered from its durable install intent exactly once");
+  Scratch scratch;
+  DownloadConfig config;
+  config.layout.destination_root = scratch.base / "library";
+  config.receipt_path = scratch.base / "store" / "downloads.tsv";
+  config.initially_menu_safe = false;
+  ResetDownloadsForTesting();
+  PublishEnabled(true);
+  ConfigureDownloads(config);
+  const auto token = RegisterOffer({"recovery", "https://rhythmverse.co/download_file/recovery",
+                                    {}, "Recovered"}).value_or("");
+  HandleDownloadWrite("rbbz-store/download/start/" + token);
+  ResetDownloadsForTesting();
+
+  const auto state_file = config.receipt_path.parent_path() / "download-queue.json";
+  auto state = nlohmann::json::parse(ReadFile(state_file));
+  const auto body = StfsBody();
+  auto& job = state["jobs"].at(0);
+  job["target"] = "Recovered";
+  job["bytes"] = body.size();
+  job["digest"] = rb_blitz::util::HashHex(body);
+  WriteFile(state_file, state.dump());
+  WriteFile(config.layout.destination_root / "Recovered", body);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    ConfigureDownloads(config);
+    CHECK_EQ(SnapshotDownloads().history.size(), 1);
+    CHECK_EQ(PendingDownloads().size(), 1);
+    CHECK_TRUE(SnapshotDownloads().jobs.empty());
+    CHECK_TRUE(InstalledPath(token) == config.layout.destination_root / "Recovered");
+    ResetDownloadsForTesting();
+  }
+  PublishEnabled(false);
 }
 
 void TestStagingExclusion() {
@@ -1020,15 +1274,18 @@ void TestDeleteRefusalsAndPacks() {
   const auto library = scratch.base / "dlc";
   const auto pack = library / "pack";
   const auto protected_package = library / "prepared" / "cached.con";
+  const auto read_only_root = scratch.base / "external";
+  const auto external_package = read_only_root / "external.con";
   const auto outside = scratch.base / "outside.con";
   WriteFile(pack / "songs" / "songs.dta", "(songs)");
   WriteFile(pack / "songs" / "first", "first");
   WriteFile(pack / "songs" / "second", "second");
   WriteFile(protected_package, StfsBody());
+  WriteFile(external_package, StfsBody());
   WriteFile(outside, StfsBody());
   DownloadConfig config;
-  config.deletion_roots = {library};
-  config.protected_roots = {protected_package.parent_path()};
+  config.deletion_roots = {library, read_only_root};
+  config.protected_roots = {protected_package.parent_path(), read_only_root};
   config.verify_package = [](const PackageDeleteRequest& request) {
     return request.identity == "pack" &&
            request.members == std::vector<std::string>{"first", "second"};
@@ -1048,9 +1305,12 @@ void TestDeleteRefusalsAndPacks() {
   CHECK_FALSE(CanDeletePackagePath(library));
   CHECK_FALSE(CanDeletePackagePath(outside));
   CHECK_FALSE(CanDeletePackagePath(protected_package));
+  CHECK_FALSE(CanDeletePackagePath(external_package));
+  CHECK_TRUE(CanDeletePackagePath(pack));
   check_failed(library, {"first", "second"}, DownloadError::kStorage);
   check_failed(outside, {"first", "second"}, DownloadError::kStorage);
   check_failed(protected_package, {"first", "second"}, DownloadError::kStorage);
+  check_failed(external_package, {"first", "second"}, DownloadError::kStorage);
   check_failed(pack.parent_path() / ".." / "dlc" / "pack", {"first", "second"}, DownloadError::kStorage);
   check_failed(pack, {"first"}, DownloadError::kStorage);
   check_failed(pack, {"first", "second"}, DownloadError::kBusy);
@@ -1130,7 +1390,13 @@ int main() {
   TestServiceInstall();
   TestServiceProgress();
   TestServiceCancelAndOff();
+  TestPausedProgress();
   TestServiceUnknownOffer();
+  TestDurableQueue();
+  TestQueueActionIdentity();
+  TestQueueCapacityAndRetry();
+  TestLegacyReceiptImport();
+  TestInterruptedCommitRecovery();
   TestStagingExclusion();
   TestExactDeleteFlow();
   TestDeleteRefusalsAndPacks();

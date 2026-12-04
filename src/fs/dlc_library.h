@@ -25,6 +25,11 @@
 
 #pragma once
 
+#if defined(RB_BLITZ_XBOX_UWP)
+#include "platform/xbox_dlc_path.h"
+#include <rex/platform/xbox_file_access.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -112,20 +117,27 @@ inline PackageIdentityResult ReadPackageIdentity(const std::filesystem::path& pa
                                                  const std::uintmax_t known_size,
                                                  PackageIdentity* identity, std::string* reason) {
   std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    *reason = "cannot be read";
-    return PackageIdentityResult::kUnreadable;
+  char prefix[kStfsIdentitySize] = {};
+  std::size_t read = 0;
+  std::uintmax_t size = known_size;
+  if (file) {
+    file.read(prefix, sizeof(prefix));
+    read = static_cast<std::size_t>(file.gcount());
+  } else {
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (!platform::xbox::ReadXboxDlcPrefix(path, prefix, read, size))
+#endif
+    {
+      *reason = "cannot be read";
+      return PackageIdentityResult::kUnreadable;
+    }
   }
 
-  char prefix[kStfsIdentitySize] = {};
-  file.read(prefix, sizeof(prefix));
-  const std::streamsize read = file.gcount();
-  const std::string_view magic(prefix, read >= 4 ? 4 : static_cast<std::size_t>(read));
+  const std::string_view magic(prefix, std::min<std::size_t>(read, 4));
   if (magic != "CON " && magic != "LIVE" && magic != "PIRS") {
     return PackageIdentityResult::kNotPackage;
   }
 
-  std::uintmax_t size = known_size;
   if (size == kSizeUnknown) {
     std::error_code ec;
     size = std::filesystem::file_size(path, ec);
@@ -138,7 +150,7 @@ inline PackageIdentityResult ReadPackageIdentity(const std::filesystem::path& pa
     *reason = "shorter than an STFS header, so it cannot be mounted";
     return PackageIdentityResult::kUnreadable;
   }
-  if (read != static_cast<std::streamsize>(sizeof(prefix))) {
+  if (read != sizeof(prefix)) {
     *reason = "its header cannot be read";
     return PackageIdentityResult::kUnreadable;
   }
@@ -392,16 +404,47 @@ inline bool IsStructuredDlcArea(const std::filesystem::path& path,
          ++part != relative.end() && IsContentRootName(Utf8FileName(*part));
 }
 
+inline bool IsDlcSourceDirectory(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec)) return true;
+#if defined(RB_BLITZ_XBOX_UWP)
+  if (const auto info = rex::platform::StatXboxFile(path)) return info->directory;
+#endif
+  return false;
+}
+
+inline std::optional<std::vector<std::pair<std::filesystem::path, bool>>> DlcTreeEntries(
+    const std::filesystem::path& directory) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  std::vector<std::pair<fs::path, bool>> result;
+  if (fs::is_directory(fs::symlink_status(directory, ec))) {
+    for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+      std::error_code entry_error;
+      const auto status = it->symlink_status(entry_error);
+      if (!entry_error && (fs::is_directory(status) || fs::is_regular_file(status))) {
+        result.emplace_back(it->path(), fs::is_directory(status));
+      }
+    }
+    if (!ec) return result;
+  }
+#if defined(RB_BLITZ_XBOX_UWP)
+  if (const auto children = rex::platform::ListXboxFiles(directory)) {
+    result.clear();
+    for (const auto& child : *children) result.emplace_back(directory / child.name, child.directory);
+    return result;
+  }
+#endif
+  return std::nullopt;
+}
+
 // Loose Xbox packages keep the Rock Band song tree. Check for an ordinary
 // MIDI/MOGG pair and leave PS3 assets to their own adapter. The content mount
 // still validates the actual song metadata before exposing it to the guest.
 inline bool LooksLikeExtractedXboxDlc(const std::filesystem::path& directory) {
   namespace fs = std::filesystem;
-  std::error_code ec;
-  const auto songs = directory / "songs";
-  if (!fs::is_directory(fs::symlink_status(songs, ec))) return false;
-  if (!fs::is_regular_file(fs::symlink_status(songs / "songs.dta", ec)) &&
-      !fs::is_regular_file(fs::symlink_status(songs / "songs.dtb", ec))) return false;
+  const auto songs = DlcTreeEntries(directory / "songs");
+  if (!songs) return false;
 
   const auto lower_name = [](const fs::path& path) {
     auto name = Utf8FileName(path);
@@ -414,36 +457,37 @@ inline bool LooksLikeExtractedXboxDlc(const std::filesystem::path& directory) {
     return name.ends_with(".mid.edat") || name.ends_with(".png_ps3") ||
            name.ends_with(".milo_ps3");
   };
+  if (std::ranges::none_of(*songs, [&](const auto& entry) {
+        if (entry.second) return false;
+        const auto name = lower_name(entry.first);
+        return name == "songs.dta" || name == "songs.dtb";
+      })) return false;
   bool has_song = false;
-  const fs::directory_iterator end;
-  for (fs::directory_iterator song(songs, ec); !ec && song != end; song.increment(ec)) {
-    std::error_code status_error;
-    if (!fs::is_directory(song->symlink_status(status_error))) continue;
+  for (const auto& [song, is_directory] : *songs) {
+    if (!is_directory) continue;
+    const auto assets = DlcTreeEntries(song);
+    if (!assets) return false;
     std::set<std::string> midi_bases;
     std::set<std::string> audio_bases;
-    std::error_code file_error;
-    for (fs::directory_iterator asset(song->path(), file_error); !file_error && asset != end;
-         asset.increment(file_error)) {
-      const auto name = lower_name(asset->path());
-      const auto status = asset->symlink_status(status_error);
-      if (fs::is_regular_file(status)) {
+    for (const auto& [asset, is_folder] : *assets) {
+      const auto name = lower_name(asset);
+      if (!is_folder) {
         if (ps3_asset(name)) return false;
         if (name.ends_with(".mid")) midi_bases.insert(name.substr(0, name.size() - 4));
         if (name.ends_with(".mogg")) audio_bases.insert(name.substr(0, name.size() - 5));
-      } else if (name == "gen" && fs::is_directory(status)) {
-        std::error_code gen_error;
-        for (fs::directory_iterator generated(asset->path(), gen_error);
-             !gen_error && generated != end; generated.increment(gen_error)) {
-          if (ps3_asset(lower_name(generated->path()))) return false;
+      } else if (name == "gen") {
+        if (const auto generated = DlcTreeEntries(asset)) {
+          for (const auto& entry : *generated) {
+            if (ps3_asset(lower_name(entry.first))) return false;
+          }
         }
       }
     }
-    if (file_error) return false;
     has_song = has_song || std::ranges::any_of(midi_bases, [&](const auto& base) {
       return audio_bases.contains(base);
     });
   }
-  return !ec && has_song;
+  return has_song;
 }
 
 namespace detail {
@@ -671,6 +715,12 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
     if (!structured_area && LooksLikeExtractedXboxDlc(directory)) {
       std::error_code ec;
       auto resolved = std::filesystem::canonical(directory, ec);
+#if defined(RB_BLITZ_XBOX_UWP)
+      if (ec && IsDlcSourceDirectory(directory)) {
+        resolved = directory.lexically_normal();
+        ec.clear();
+      }
+#endif
       if (!ec && extracted_paths.insert(resolved).second) {
         events.push_back({true, jobs.size(), {}});
         detail::LibraryJob job;
@@ -685,6 +735,30 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
     std::filesystem::directory_iterator entries(
         directory, std::filesystem::directory_options::none, ec);
     if (ec) {
+#if defined(RB_BLITZ_XBOX_UWP)
+      if (const auto external = rex::platform::ListXboxFiles(directory)) {
+        for (const auto& item : *external) {
+          const auto path = directory / item.name;
+          if (Utf8FileName(item.name) == kBadSongsReportName) continue;
+          if (item.directory) {
+            if (IsStoreStagingEntryName(Utf8FileName(item.name))) continue;
+            if (depth < kMaxDlcFolderDepth) pending.push_back({path, depth + 1, root});
+            else result.depth_limited_roots.insert(LibraryRootKey(*root));
+          } else if (!extracted_only) {
+            detail::LibraryJob job;
+            job.path = path;
+            job.size = item.size;
+            job.mtime = static_cast<int64_t>(item.write_time);
+            job.cache_key = detail::CacheKey(path);
+            job.cacheable = !cache_path.empty() && job.mtime &&
+                            job.cache_key.size() <= detail::kMaxIdentityCacheKeyBytes;
+            events.push_back({true, jobs.size(), {}});
+            jobs.push_back(std::move(job));
+          }
+        }
+        continue;
+      }
+#endif
       detail::LibraryWalkEvent event;
       event.entry = LibraryRootKey(directory);
       events.push_back(std::move(event));

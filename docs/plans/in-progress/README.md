@@ -20,6 +20,9 @@ tracks the importer AppX, optional Ultimate setup, and console acceptance. The
 [Xbox Dev Mode port record](../finished/2026-11-25-xbox-dev-mode-release-plan.md)
 covers the x64 UWP toolchain, platform probe, and private bundled game.
 
+The [RhythmVerse download queue plan](2026-12-03-rhythmverse-download-queue-plan.md)
+covers parallel downloads, persistent history, native song refresh, and gameplay scheduling.
+
 The [custom loading texts plan](2026-11-17-custom-loading-texts-plan.md) tracks the loading
 message inventory, the guest tip chooser and selective input-specific replacements.
 

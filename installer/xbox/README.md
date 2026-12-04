@@ -57,21 +57,20 @@ its `-SigningThumbprint` when packaging.
    gives these instructions. If it is open, quit from the Xbox guide before
    setting the app type. Check it again after updating the package.
 2. Launch the importer in Game mode to create `LocalState/Import`. If input
-   is missing, the setup screen displays the upload folder and asks you to
-   restart after copying the files.
-3. Quit Rock Band Blitz. In Device Portal's file explorer, open the importer
+   is missing, leave the setup screen open while you upload the files.
+3. In Device Portal's file explorer, open the importer
    package's `LocalState/Import`. Copy one full retail Xbox 360 STFS package,
    with or without a filename extension. You can also use an extracted retail
    folder containing `default.xex`, `gen/main_xbox.hdr`, and
    `gen/main_xbox_0.ark`. Keep that folder structure. To install Ultimate from
    a local archive, upload the pinned Ultimate 2.11 Xbox ZIP alongside the
    retail source.
-4. Wait for the uploads to finish and relaunch in Game mode. When setup finds
-   the retail source and a ZIP, it shows both inputs and offers to install
-   them. With only retail present, choose retail or download the pinned
-   Ultimate release from GitHub before installing. Setup then offers a custom
-   DLC folder. Continue to keep the current location, or choose a folder with
-   the Xbox picker. Setup shows progress while it verifies and imports the
+4. Wait for the uploads to finish. Setup checks the import folder while it waits
+   for the retail source. If a ZIP is also present, it shows both inputs and offers to install
+   them. With only retail present, choose **Download Ultimate** to download the
+   pinned release from GitHub, or **Skip Ultimate** to install retail. Setup then
+   offers **Use Default** for `LocalState/DLCs` or **Choose DLC Folder** to open the
+   Xbox picker. Setup shows progress while it verifies and imports the
    selected data. If you quit or cancel, relaunch to retry setup. Keep the
    input files available until setup reports success.
 5. Continue into the game after setup succeeds. The game reads the verified
@@ -114,14 +113,18 @@ Both game packages store configuration, saves, DLC by default, and optional
 updates in LocalState. Logs and shader data use LocalCache. Download the
 current session log from `LocalCache/Diagnostics/game.log` in Device Portal.
 
-In Xbox App mode, **Advanced Mode** contains **DLC Path**, **Restore default
-settings**, and **Restore 720p settings**. **DLC Path** opens the Xbox folder
-picker. The startup panel can browse accessible folders if the system picker
-fails. External folders must be readable by the app. The selected path is
-saved in `LocalState/dlc-path.txt`. If the folder is unavailable at launch,
-the game uses `LocalState/DLCs` and tries the saved path again on the next
-launch. Remove `dlc-path.txt` while the game is closed to restore the default
-permanently.
+The Xbox App-mode screen offers **Exit Game**. When the game is installed,
+**Advanced** contains **DLC Path**, **Restore default settings**, and **Restore
+720p settings**. Restoring settings keeps DLC and saves. **DLC Path** opens the
+Blitz folder browser. Choose a folder on the drive to read DLC in place. If Xbox
+requires permission to see the folder, select **Grant Folder Access** and grant
+Blitz access to the folder. The grant is saved for future launches.
+
+The selected path is saved in `LocalState/dlc-path.txt`. If the folder is
+read-only, in-game downloads go to `LocalState/DLCs`. Blitz also scans that
+folder for previously downloaded DLC. Reconnect a disconnected drive and
+relaunch Blitz to use its library again. Remove `dlc-path.txt` while the game is
+closed to restore the default permanently.
 
 **Video → Display** offers 720p, 1080p, 2K (1440p) and 4K presets directly on
 the Interface Scale and Gameplay Scale rows. Series X defaults to 2K with the

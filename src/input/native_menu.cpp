@@ -25,6 +25,7 @@
 #include <rex/memory/endian.h>
 #include "input/touch_controls.h"
 #include "settings/runtime_settings.h"
+#include "store/store_download_service.h"
 #include <rex/diagnostics/compile_trace.h>
 #include "input/title_input.h"
 #include "hooks/help_observer.h"
@@ -40,6 +41,8 @@
 #include "input/menu_marquee.h"
 #include "hooks/render_settings.h"
 #include "ui/settings_screen.h"
+#include "ui/download_prompt.h"
+#include "ui/download_queue_view.h"
 #include "ui/text_marquee.h"
 #include "loading/load_trace.h"
 #include "loading/crash_recovery.h"
@@ -112,6 +115,9 @@ uint32_t ObjectBase(uint8_t* base, uint32_t object) {
 }
 std::mutex mutex;
 MenuMouseQueue queue;
+DownloadQueueStickScroll download_queue_stick;
+DownloadQueuePadBoundary download_queue_pad;
+constexpr std::string_view kDownloadQueuePanel = "rbbz_download_queue_panel";
 bool window_focused = false;
 uint64_t window_focus_revision = 0;
 std::optional<MenuPoint> menu_pointer;
@@ -152,11 +158,19 @@ bool PortraitStoreActive() {
 uint32_t focused_list_drawn = 0;
 uint32_t music_list_screen = 0, music_list_frame = 0, observed_menu_frame = 0;
 
+struct DownloadQueueActionTarget {
+  MenuBounds bounds;
+  int index;
+  DownloadQueueRowAction action;
+  std::string token;
+};
 struct Geometry {
   uint32_t list = 0, frame = 0;
   bool horizontal = false;
   MenuBounds bounds;
   std::vector<MenuRow> rows;
+  std::optional<MenuBounds> download_viewport;
+  std::vector<DownloadQueueActionTarget> download_actions;
   std::optional<MenuBounds> left_arrow, right_arrow;
   // The focused row's logical data index, preserved while the viewport scrolls.
   int selected = -1;
@@ -359,6 +373,21 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
       (name != "game_screen" || panel_name == "pause_panel" || scope == MenuDialogScope::kPanel);
   const bool in_song = screen != 0 && name == "game_screen" && panel_name != "pause_panel" &&
       scope != MenuDialogScope::kPanel;
+  const bool download_menu = name == "splash_screen" || name == "song_select_screen" ||
+      name == "inbox_screen" || name == "recommendation_screen" ||
+      name == "powerup_select_screen" || name.starts_with("store_") ||
+      name == "prep_offer_for_store_screen" ||
+      name.starts_with("results_") || name == "career_results_screen" ||
+      name.starts_with("settings_") || name == ui::screen::kDownloadRefreshScreen;
+  const bool show_downloads = allowed && download_menu && !name.starts_with("store_info_enum");
+  const bool header_transition = ui::PortraitLibraryTransition(name);
+  using DownloadView = ui::download_prompt::View;
+  ui::download_prompt::Observe(screen,
+      show_downloads ? DownloadView::kSafe :
+          (download_menu || header_transition) ? DownloadView::kShellTransition : DownloadView::kUnsafe,
+      show_downloads && window_focused && scope == MenuDialogScope::kNone &&
+          !name.starts_with("settings_") && name != ui::screen::kDownloadRefreshScreen &&
+          !SystemUIActive() && !ui::achievements::Active());
   rb_blitz::loading::ObserveRecoveryScreen(name, allowed);
   rb_blitz::content_progress::ObserveScreen(name, panel_name, allowed);
   rb_blitz::diag::shader_trace::ObserveScreen(name, panel_name, focus_name,
@@ -417,7 +446,8 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   const auto loaded_panel_dir = PanelDirectoryFromPanel(panel,
       [base](uint32_t address) { return U32(base, address); });
   // The action widgets for Manage and graphics preparation belong to the loaded PanelDir.
-  current_dialog_dir = IsSongManagementPanel(panel_name) || graphics_preparing ? loaded_panel_dir : current_panel_dir;
+  current_dialog_dir = IsSongManagementPanel(panel_name) || graphics_preparing ||
+      panel_name == kDownloadQueuePanel ? loaded_panel_dir : current_panel_dir;
   ui::portrait_dialog::Observe(screen, panel, loaded_panel_dir,
       allowed && panel_name == "error_popup_panel");
   current_input_scope = input_scope;
@@ -437,11 +467,14 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   current_panel_name = panel_name;
   // The store modal focuses the panel without a UIComponent. Its action
   // labels live in the loaded PanelDir, independent of the focus directory.
-  const bool store_dialog = settings::InterfacePortraitEnabled() &&
+  const bool store_dialog = panel_name == kDownloadQueuePanel ||
+      (settings::InterfacePortraitEnabled() &&
       (panel_name == "rbbz_search_loading_panel" || panel_name == "rbbz_download_panel" ||
-       panel_name == "rbbz_library_panel");
+       panel_name == "rbbz_library_panel"));
   dialog_target_state.Context({screen, focus, panel, store_dialog ? loaded_panel_dir : current_dialog_dir, input_scope,
       allowed && scope == MenuDialogScope::kPanel, panel_name == "error_popup_panel"}, frame_number);
+  download_queue_stick.Context(panel_name == kDownloadQueuePanel);
+  download_queue_pad.Context(panel_name == kDownloadQueuePanel);
   queue.Context(screen, focus, allowed && window_focused && MouseSupportEnabled() &&
                 !SystemUIActive() && !ui::achievements::Active(), panel);
 }
@@ -452,6 +485,23 @@ int SelectedRow(PPCContext& ctx, uint8_t* base, uint32_t list) {
   call.ctx.r3.u32 = list + 176;
   sub_824E3008(call.ctx, base);
   return call.ctx.r3.s32;
+}
+void SelectMenuRow(PPCContext& ctx, uint8_t* base, uint32_t list, int row) {
+  const int selected = SelectedRow(ctx, base, list);
+  if (selected == row) return;
+  const int direction = row > selected ? 1 : -1;
+  GuestCall call(ctx, base);
+  auto& c = call.ctx;
+  c.r3.u32 = list; c.r4.s32 = row; c.r5.u32 = U32(base, list + 224);
+  sub_824C1938(c, base);
+  // Refresh providers and send scroll-complete without animating intermediate rows.
+  c.r3.u32 = list + 84; c.r4.u32 = list + 176;
+  c.r5.s32 = direction; c.r6.u32 = 0;
+  sub_824C1DE8(c, base);
+  c.r3.u32 = list + 84; c.r4.u32 = list + 176;
+  sub_824C1F08(c, base);
+  if (rb_blitz::settings::title::mouse_native_trace.Get())
+    REXLOG_INFO("native_mouse: selected row={} list={:08X}", row, list);
 }
 // Returns whether the point named a row of the focused list. When it did not, the mouse's
 // own hover ends: a click that does not land on an element cannot press anything, and the
@@ -478,21 +528,7 @@ bool Select(PPCContext& ctx, uint8_t* base, MenuPoint point, bool press = false)
     return false;
   }
   if (!last_device::Current().using_touch) mouse_highlight.Hover(geometry.list, row);
-  const int selected = SelectedRow(ctx, base, geometry.list);
-  if (selected == row) return true;
-  const int direction = row > selected ? 1 : -1;
-  GuestCall call(ctx, base);
-  auto& c = call.ctx;
-  c.r3.u32 = geometry.list; c.r4.s32 = row; c.r5.u32 = U32(base, geometry.list + 224);
-  sub_824C1938(c, base);
-  // Refresh providers and send the engine's scroll-complete notification, without
-  // issuing intermediate directional presses or animating through intervening rows.
-  c.r3.u32 = geometry.list + 84; c.r4.u32 = geometry.list + 176;
-  c.r5.s32 = direction; c.r6.u32 = 0;
-  sub_824C1DE8(c, base);
-  c.r3.u32 = geometry.list + 84; c.r4.u32 = geometry.list + 176;
-  sub_824C1F08(c, base);
-  if (rb_blitz::settings::title::mouse_native_trace.Get()) REXLOG_INFO("native_mouse: selected row={} list={:08X}", row, geometry.list);
+  SelectMenuRow(ctx, base, geometry.list, row);
   return true;
 }
 // Move only the viewport, keep the guest's selection row, then notify the providers the
@@ -500,7 +536,8 @@ bool Select(PPCContext& ctx, uint8_t* base, MenuPoint point, bool press = false)
 // applied scroll ends the hover it owned and arms the scroll-aware catch under `pointer`
 // (MouseHighlight/MouseScrollFollow in native_menu.h): the row the pointer was on is
 // sliding away, so the highlight lifts and then lands wherever the rows stop.
-bool ScrollListTo(PPCContext& ctx, uint8_t* base, uint32_t list, int first, MenuPoint pointer) {
+bool ScrollListTo(PPCContext& ctx, uint8_t* base, uint32_t list, int first,
+                  std::optional<MenuPoint> pointer = std::nullopt) {
   const int row = geometry.selected >= 0 ? geometry.selected : last_selected_row;
   if (row < 0) return false;
   if (rail_map.known && rail_map.list == list) first = std::clamp(first, 0, rail_map.max_first);
@@ -511,7 +548,8 @@ bool ScrollListTo(PPCContext& ctx, uint8_t* base, uint32_t list, int first, Menu
   if (left != MouseHighlight::Leave::kIgnored && rb_blitz::settings::title::mouse_native_trace.Get())
     REXLOG_INFO("native_mouse: unhover list={:08X} highlight={} (scroll)", list,
                 left == MouseHighlight::Leave::kLifted ? "off" : "kept");
-  scroll_follow.Arm(pointer);
+  if (pointer) scroll_follow.Arm(*pointer);
+  else scroll_follow.Reset();
   const int direction = first > int(current) ? 1 : -1;
   GuestCall call(ctx, base);
   auto& c = call.ctx;
@@ -573,7 +611,11 @@ void MouseMenuFocus(bool focused) {
   if (focused != window_focused && rb_blitz::settings::title::mouse_native_trace.Get())
     REXLOG_INFO("native_mouse: window focus={} queue={}", focused, focused && menu_available && MouseSupportEnabled());
   window_focused = focused;
-  if (!focused) { menu_pointer.reset(); ResetTouchScroll(); }
+  if (!focused) {
+    menu_pointer.reset();
+    ResetTouchScroll();
+    download_queue_stick.Suspend();
+  }
   queue.Context(current_screen, current_focus, focused && menu_available && MouseSupportEnabled() &&
                 !SystemUIActive() && !ui::achievements::Active(), current_panel);
   // P2 (plan D5): losing the window drops every gameplay hold. The physical layer already
@@ -717,8 +759,9 @@ bool MouseMenuScrollZone(MenuPoint point) {
   // misses the strip, so it must not fall through to the A press (a rail-adjacent click
   // used to start the selected song).
   const auto rail = RailSnapshot();
-  return MouseSupportEnabled() && rail.valid &&
-      MenuBounds{rail.left - .022f, rail.top - .025f, rail.right + .020f, rail.bottom + .025f}.Contains(point);
+  if (!MouseSupportEnabled() || !rail.valid) return false;
+  if (rail.exact_hit) return MenuBounds{rail.left, rail.top, rail.right, rail.bottom}.Contains(point);
+  return MenuBounds{rail.left - .022f, rail.top - .025f, rail.right + .020f, rail.bottom + .025f}.Contains(point);
 }
 uint16_t MenuMousePadState() {
   std::lock_guard lock(mutex);
@@ -728,6 +771,11 @@ uint16_t SampleMenuMousePadState() {
   std::lock_guard lock(mutex);
   const auto pulse = queue.SamplePad();
   return MouseSupportEnabled() ? pulse : 0;
+}
+void FilterDownloadQueuePad(uint16_t& buttons, int16_t& right_y, bool available) {
+  std::lock_guard lock(mutex);
+  buttons = download_queue_pad.Sample(buttons);
+  if (download_queue_stick.Sample(right_y, available)) right_y = 0;
 }
 
 uint32_t CurrentScreen() {
@@ -822,17 +870,21 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   clicked_header = -1;
   Context(ctx, base, manager);
   std::optional<MenuMouseEvent> event;
+  const bool download_queue = current_panel_name == kDownloadQueuePanel;
   const bool fresh = geometry.list && geometry.list == current_focus && geometry.frame + 1 == frame_number;
+  if (download_queue && !fresh) PublishRail({});
   const auto rail = RailSnapshot();
   const bool railed = fresh && !geometry.horizontal && rail.valid;
   // Retail UIListState rejects another directional input while the viewport is
   // animating (firstShowing != targetShowing). Keep that detent queued instead - except
   // on a railed list, where the wheel advances a plain target and needs no hold.
-  const bool can_scroll = !fresh || railed || U32(base, current_focus + 224) == U32(base, current_focus + 228);
+  const bool can_scroll = !fresh || railed || download_queue ||
+      U32(base, current_focus + 224) == U32(base, current_focus + 228);
   const int touch_row = touch_highlight.list == current_focus && current_focus
       ? SelectedRow(ctx, base, current_focus) : -1;
   bool idle = false, enabled = false;
   bool touching_view = false;
+  int stick_step = 0;
   std::optional<float> touch_position;
   std::optional<int> audio_slider_step;
   {
@@ -849,13 +901,18 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
         touch_target.list != current_focus) {
       touch_scroll.Reset(); touch_captured = false;
     }
-    touch_scroll.Advance(TouchTime());
+    const double now = TouchTime();
+    if (download_queue && fresh && queue.enabled()) {
+      stick_step = download_queue_stick.TakeStep(now);
+      if (stick_step) { touch_scroll.Reset(); touch_captured = false; }
+    }
+    touch_scroll.Advance(now);
     if (touch_scroll.OwnsView()) {
       touch_position = touch_scroll.Position();
       touching_view = touch_scroll.Pressed() || touch_scroll.Velocity() != 0;
       if (touching_view) touch_highlight.Reset();
-      else if (touch_target.axis == TouchScrollAxis::kHorizontal) {
-        // Settle the icons under their Details buttons and return control to the guest.
+      else if (download_queue || touch_target.axis == TouchScrollAxis::kHorizontal) {
+        // Snap to complete rows and return control to the guest.
         touch_position = std::round(*touch_position);
         touch_scroll.Reset();
       }
@@ -871,7 +928,8 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
       if (!fresh || !menu_pointer) touch_highlight.Reset();
       else touch_highlight.Move(geometry.list, HitMenuRow(*menu_pointer, geometry.bounds, geometry.rows));
     }
-    if (queue.enabled() && touch_highlight.TakeAccept(last_device::Current().using_touch,
+    if (queue.enabled() && !download_queue &&
+        touch_highlight.TakeAccept(last_device::Current().using_touch,
         current_focus, touch_row, (HostMouseButtons() & 1) != 0)) queue.Pulse(MouseAction::kAccept);
     if (const auto button = footer_touch_press.Poll(queue.enabled(), (HostMouseButtons() & 1) != 0))
       queue.PulseButton(button);
@@ -884,14 +942,15 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   // Update the native value before it handles Confirm (save) or Cancel (restore).
   if (audio_slider_step)
     rex::ppc::Call<void>(ctx, base, sub_824DC0B0, current_focus, *audio_slider_step);
-  touch_draw_list = touch_position ? current_focus : 0;
+  // Keep the queue's fixed panel chrome clear of partially visible edge rows.
+  touch_draw_list = touch_position && !download_queue ? current_focus : 0;
   if (touch_position) {
     touch_draw_position = *touch_position;
-    const MenuPoint miss{NAN, NAN};
-    ScrollListTo(ctx, base, current_focus, int(std::floor(*touch_position)), miss);
-    // Touch never reselects the row that happens to slide under a resting finger.
-    scroll_follow.Reset();
+    const float first = download_queue ? std::round(*touch_position) : std::floor(*touch_position);
+    ScrollListTo(ctx, base, current_focus, int(first));
   }
+  if (stick_step && EnsureRailMap(ctx, base, current_focus))
+    ScrollListTo(ctx, base, current_focus, int(U32(base, current_focus + 228)) + stick_step);
   if (!enabled) { rail_drag.Reset(); touch_highlight.Reset(); }
   if (!enabled || !(HostMouseButtons() & 1) || slider_drag_screen != current_screen)
     slider_drag = -1;
@@ -1149,7 +1208,8 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
       if (railed && anchor >= 0 && EnsureRailMap(ctx, base, current_focus)) {
         const int target = rail_drag.Begin(current_focus, event->point.y, rail,
                                           int(U32(base, current_focus + 228)), rail_map.max_first);
-        if (rail_drag.active) ScrollListTo(ctx, base, current_focus, target, event->point);
+        if (rail_drag.active) ScrollListTo(ctx, base, current_focus, target,
+            download_queue ? std::nullopt : std::optional(event->point));
       }
       if (rb_blitz::settings::title::mouse_native_trace.Get())
         REXLOG_INFO("native_mouse: gutter press y={:.3f} armed={}", event->point.y, rail_drag.active);
@@ -1158,9 +1218,18 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
       if (rail_drag.active && rail_drag.list == current_focus && railed &&
           std::isfinite(event->point.y) && EnsureRailMap(ctx, base, current_focus)) {
         ScrollListTo(ctx, base, rail_drag.list,
-                     rail_drag.Target(event->point.y, rail, rail_map.max_first), event->point);
+                     rail_drag.Target(event->point.y, rail, rail_map.max_first),
+                     download_queue ? std::nullopt : std::optional(event->point));
       }
       if (event->action == MouseAction::kScrollbarUp) rail_drag.Reset();
+    }
+    return;
+  }
+  if (download_queue && (event->action == MouseAction::kUp || event->action == MouseAction::kDown)) {
+    if (fresh && geometry.download_viewport.value_or(geometry.bounds).Contains(event->point) &&
+        EnsureRailMap(ctx, base, current_focus)) {
+      const int step = event->action == MouseAction::kDown ? 1 : -1;
+      ScrollListTo(ctx, base, current_focus, int(U32(base, current_focus + 228)) + step);
     }
     return;
   }
@@ -1183,9 +1252,25 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     if (event->action == MouseAction::kDown) event->action = MouseAction::kRight;
   }
   if (event->action == MouseAction::kMove || event->action == MouseAction::kAccept) {
+    if (download_queue && fresh && event->action == MouseAction::kAccept) {
+      for (const auto& target : geometry.download_actions) {
+        if (!target.bounds.Contains(event->point)) continue;
+        SelectMenuRow(ctx, base, current_focus, target.index);
+        const char* command = target.action == DownloadQueueRowAction::kPause ? "pause/" :
+            target.action == DownloadQueueRowAction::kResume ? "resume/" : "cancel/";
+        store::HandleDownloadWrite(std::string("rbbz-store/queue/") + command + target.token);
+        touch_highlight.Reset();
+        scroll_follow.Reset();
+        return;
+      }
+    }
     // A later pointer event is where a pending scroll catch must land (MouseScrollFollow).
     scroll_follow.Pointer(event->point);
     const bool on_row = Select(ctx, base, event->point, event->action == MouseAction::kAccept);
+    if (event->action == MouseAction::kAccept && download_queue) {
+      touch_highlight.Reset();
+      return;
+    }
     // A click only presses what the mouse is on: on a screen whose list tracks the mouse,
     // an unhovered click (empty space, or a scroll-gutter miss) must not press A (owner
     // rule, 2026-10-16). Screens without a captured list - the title's own prompt, for
@@ -1206,6 +1291,7 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
 
 struct DrawCapture {
   uint32_t resource = 0, widget = 0;
+  uint32_t download_queue_directory = 0;
   std::unordered_set<uint32_t> painted_rows;
   Geometry result;
   uint32_t first = 0, end = 0, row = 0;
@@ -1218,6 +1304,12 @@ struct DrawCapture {
   float marquee_width = 0;
 };
 thread_local DrawCapture* drawing = nullptr;
+
+void CaptureDownloadQueueRowAction(MenuBounds bounds, int index, DownloadQueueRowAction action,
+                                   std::string_view token) {
+  if (!drawing || current_panel_name != kDownloadQueuePanel || token.empty()) return;
+  drawing->result.download_actions.push_back({bounds, index, action, std::string(token)});
+}
 
 bool SettingsMenuPanel() {
   return ui::PortraitSettingsScene(current_panel_scene) ||
@@ -1714,7 +1806,7 @@ MenuRail MeasureRail(PPCContext& ctx, uint8_t* base, uint32_t list, const Geomet
   // sibling scrollbar belongs only to the row band immediately to its left.
   // Text can occupy much less than the full row when its highlight is lifted, so
   // don't impose a maximum gap based on the current labels' right edge.
-  if (track->left < rows.bounds.right - .025f ||
+  if ((!rows.download_viewport && track->left < rows.bounds.right - .025f) ||
       track->bottom < rows.bounds.top || track->top > rows.bounds.bottom ||
       !EnsureRailMap(ctx, base, list) || rail_map.max_first <= 0) return {};
   const float height = thumb->bottom - thumb->top;
@@ -1722,7 +1814,8 @@ MenuRail MeasureRail(PPCContext& ctx, uint8_t* base, uint32_t list, const Geomet
   // Keep a narrow native rail easy to grab, using both rendered meshes' widths.
   const float center = (thumb->left + thumb->right) * .5f;
   return {std::min({track->left, thumb->left, center - .006f}), track->top,
-          std::max({track->right, thumb->right, center + .006f}), track->bottom, true, height, thumb->top};
+          std::max({track->right, thumb->right, center + .006f}), track->bottom,
+          true, height, thumb->top, rows.download_viewport.has_value()};
 }
 void CaptureRow(uint8_t* base, MenuBounds bounds) {
   if (!drawing || !drawing->row) return;
@@ -1863,7 +1956,152 @@ void CaptureLabel(PPCContext& ctx, uint8_t* base, float marquee_width) {
   CaptureRow(base, bounds);
 }
 
+std::optional<MenuBounds> ProjectMenuBox(PPCContext& ctx, uint8_t* base, float x, float y,
+                                         float z, float width, float height, uint32_t transform);
+
+bool DrawDownloadQueueRow(PPCContext& ctx, uint8_t* base) {
+  using namespace ui::download_queue;
+  if (!drawing || !drawing->download_queue_directory) return false;
+  if (!drawing->row || ctx.r7.u32) return true;
+  const uint32_t index = U32(base, drawing->row + 36);
+  const auto& view = CurrentView();
+  if (index >= view.rows.size() || !drawing->painted_rows.insert(drawing->row).second) return true;
+  const auto& row = view.rows[index];
+  const auto dir = drawing->download_queue_directory;
+  const auto layout = ui::download_queue::Geometry(settings::InterfacePortraitEnabled(),
+                                                  ui::screen::CurrentMenuConfiguration().portrait_aspect);
+  const auto bounds = ProjectMenuBox(ctx, base, layout.Left(), 0, -layout.row_height / 2 + 1,
+                                     layout.RowWidth(), layout.row_height - 2, ctx.r4.u32);
+  if (!bounds) return true;
+  if (const auto& viewport = drawing->result.download_viewport;
+      viewport && (bounds->top < viewport->top - .002f || bounds->bottom > viewport->bottom + .002f))
+    return true;
+  CaptureRow(base, *bounds);
+
+  std::array<float, 16> matrix{};
+  for (uint32_t i = 0; i < matrix.size(); ++i) matrix[i] = F32(base, ctx.r4.u32 + i * 4);
+  GuestCall call(ctx, base);
+  const auto offset = [&](uint32_t transform, float x, float z) {
+    for (uint32_t axis = 0; axis < 3; ++axis)
+      Float(base, transform + 48 + axis * 4,
+            matrix[12 + axis] + x * matrix[axis] + z * matrix[8 + axis]);
+  };
+  const auto mesh = [&](const char* name, float x = 0, float scale = 1, bool accent = false) {
+    const auto part = SceneMesh(ctx, base, dir, name);
+    if (!part) return;
+    const auto world = rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, part + 64);
+    std::array<uint8_t, 64> prior{};
+    std::memcpy(prior.data(), base + world, prior.size());
+    std::memcpy(base + world, base + ctx.r4.u32, prior.size());
+    for (uint32_t axis = 0; axis < 3; ++axis) {
+      Float(base, world + axis * 4, matrix[axis] * scale);
+      Float(base, world + 16 + axis * 4, matrix[8 + axis]);
+      Float(base, world + 32 + axis * 4, -matrix[4 + axis]);
+    }
+    offset(world, x, 0);
+    const uint32_t material = accent ? U32(base, part + 292) : 0;
+    const auto paint_rgb = [&](std::array<float, 3> color) {
+      for (uint32_t axis = 0; axis < color.size(); ++axis)
+        Float(base, material + 44 + axis * 4, color[axis]);
+      rex::memory::store_and_swap<uint32_t>(base + material + 520, U32(base, material + 520) | 1);
+    };
+    std::array<float, 3> prior_rgb{};
+    if (material) {
+      for (uint32_t axis = 0; axis < prior_rgb.size(); ++axis)
+        prior_rgb[axis] = F32(base, material + 44 + axis * 4);
+      paint_rgb({.025f, .52f, 1});
+    }
+    rex::ScopeGuard restore([&] {
+      std::memcpy(base + world, prior.data(), prior.size());
+      if (material) paint_rgb(prior_rgb);
+    });
+    if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, part) + 24)))
+      rex::ppc::Call<void>(call.ctx, base, *draw, part);
+  };
+  const auto label = [&](std::string_view field, const std::string& content, float x, float z) {
+    if (content.empty()) return;
+    const auto anchor = U32(base, ctx.r3.u32 + 8);
+    if (!anchor) return;
+    const auto name = "queue_row_" + std::string(field) + "_" +
+                      std::to_string(index % kVisibleRows) + ".lbl";
+    const auto object = SceneObject(ctx, base, dir, name.c_str());
+    if (!object) return;
+    const auto widget = object - (ObjectBase(base, anchor) - anchor);
+    const auto prior_text = U32(base, widget + 80);
+    if (!prior_text || content != reinterpret_cast<const char*>(base + prior_text)) {
+      GuestCall update(ctx, base, uint32_t(256 + content.size()));
+      std::memcpy(base + update.scratch, content.c_str(), content.size() + 1);
+      rex::ppc::Call<void>(update.ctx, base, __imp__sub_824BC7D0, widget, update.scratch, uint32_t(0));
+    }
+    if (base[widget + 178])
+      rex::ppc::Call<void>(call.ctx, base, sub_824BAF98, widget, uint32_t(0));
+    const auto transform = widget + 72 + U32(base, U32(base, widget + 72) + 16);
+    const auto world = WorldTransformForDraw(transform, [base](uint32_t at) { return base[at]; },
+        [&](uint32_t at) { return rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, at); });
+    std::array<uint8_t, 64> prior{};
+    std::memcpy(prior.data(), base + world, prior.size());
+    std::memcpy(base + world, base + ctx.r4.u32, prior.size());
+    offset(world, x, z);
+    rex::ScopeGuard restore([&] { std::memcpy(base + world, prior.data(), prior.size()); });
+    rex::ppc::Call<void>(call.ctx, base, __imp__sub_824BC668, widget + 260);
+  };
+
+  if (!drawing->suppress && drawing->selected == int(index)) mesh("queue_row_selected.mesh");
+  if (index + 1 < view.rows.size()) mesh("queue_row_divider.mesh");
+  const auto text_x = layout.TitleX();
+  std::string caption = row.status;
+  if (view.history) {
+    const float x = layout.Left() + 15;
+    label("history_title", row.title, x, layout.portrait ? 15 : 10);
+    if (!layout.portrait && !row.timestamp.empty()) caption += "  ·  " + row.timestamp;
+    if (!row.artist.empty()) caption += "  ·  " + row.artist;
+    label("history_status", caption, x, layout.portrait ? -5 : -13);
+    if (layout.portrait) label("history_time", row.timestamp, x, -21);
+    return true;
+  }
+
+  if (row.active && !layout.portrait) mesh("queue_row_active.mesh");
+  mesh("queue_row_track.mesh");
+  const std::string percent = row.percent >= 0 ? std::to_string(row.percent) + "%" : "";
+  if (layout.portrait) {
+    if (row.percent > 0) {
+      const int step = std::clamp((row.percent * kRingSteps + 50) / 100, 1, kRingSteps);
+      const auto name = "queue_row_arc_" + std::to_string(step) + ".mesh";
+      mesh(name.c_str(), 0, 1, row.active);
+    }
+    if (row.percent > 0 || (row.active && row.percent == 0)) caption = percent + " · " + caption;
+    mesh("queue_row_cancel_rim.mesh");
+    mesh("queue_row_cancel_face.mesh");
+    label("title", row.title, text_x, 25);
+    label("status", caption, text_x, -11);
+    label("artist", row.artist, text_x, -24);
+  } else {
+    if (row.percent > 0) mesh("queue_row_fill.mesh", layout.ProgressX(), row.percent / 100.f, row.active);
+    mesh("queue_row_separator_one.mesh");
+    mesh("queue_row_separator_two.mesh");
+    label("title", row.title, text_x, 10);
+    if (!row.artist.empty()) caption += "  ·  " + row.artist;
+    label("status", caption, text_x, -13);
+    label("percent", percent, layout.ProgressX() + layout.ProgressWidth() + 23, 0);
+  }
+  mesh(row.active ? "queue_row_pause.mesh" : "queue_row_play.mesh");
+  mesh("queue_row_cancel.mesh");
+
+  const std::string id = std::to_string(row.id);
+  const auto action = [&](float x, DownloadQueueRowAction kind) {
+    const float width = layout.portrait ? 38.f : 60.f;
+    const float height = layout.portrait ? 40.f : 49.f;
+    if (const auto hit = ProjectMenuBox(ctx, base, x - width / 2, 0, -height / 2,
+                                       width, height, ctx.r4.u32))
+      CaptureDownloadQueueRowAction(*hit, int(index), kind, id);
+  };
+  action(layout.ToggleX(), row.active ? DownloadQueueRowAction::kPause : DownloadQueueRowAction::kResume);
+  action(layout.CancelX(), DownloadQueueRowAction::kCancel);
+  return true;
+}
+
 void DrawListLabel(PPCContext& ctx, uint8_t* base) {
+  if (DrawDownloadQueueRow(ctx, base)) return;
   const float width = drawing && drawing->row && !ctx.r7.u32 ? drawing->marquee_width : 0;
   const auto label = !ctx.r7.u32 ? U32(base, ctx.r3.u32 + 8) : 0;
   const auto text = label && width > 0 ? PrepareMarqueeLabel(ctx, base, label, width) : std::string_view{};
@@ -2724,8 +2962,23 @@ void CaptureDialogPrompt(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto context = dialog_target_state.Snapshot();
   if (!context.available) return;
   const auto header = ObjectBase(base, label);
-  if (!header || ObjectName(base, header) != "continue.lbl" ||
-      U32(base, header + 36) != context.directory) return;
+  if (!header || U32(base, header + 36) != context.directory) return;
+  const auto name = ObjectName(base, header);
+  if (current_panel_name == kDownloadQueuePanel) {
+    constexpr std::pair<std::string_view, uint32_t> actions[] = {
+        {"download_queue_pause_all.lbl", 4}, {"download_queue_cancel_all.lbl", 5},
+        {"download_queue_history.lbl", 3}, {"download_queue_back.lbl", 2}};
+    for (const auto& [id, action] : actions) {
+      if (name != id) continue;
+      const std::string mesh_name = std::string(id.substr(0, id.size() - 4)) + ".mesh";
+      const auto mesh = SceneMesh(ctx, base, context.directory, mesh_name.c_str());
+      if (const auto bounds = mesh ? ProjectMesh(ctx, base, mesh) : ProjectLabel(ctx, base, label))
+        dialog_target_state.Capture(context, *bounds, MenuHintButton(action));
+      break;
+    }
+    return;
+  }
+  if (name != "continue.lbl") return;
   const auto bounds = ProjectLabel(ctx, base, label);
   if (!bounds) return;
   const auto it = dialog_prompts.find(label);
@@ -3017,6 +3270,8 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   const bool belongs = dialog_scope != MenuDialogScope::kPanel ||
       (list_header && U32(base, list_header + 36) == current_dialog_dir);
   const bool focused = list == current_focus && menu_available && belongs;
+  const bool download_rows = current_panel_name == kDownloadQueuePanel && belongs &&
+                             list_name == "buttons.lst";
   const bool scale_buttons = menu_available && belongs &&
       ui::screen::UsesRenderScaleWheel(current_panel_name) &&
       list_name == "checkbox.lst";
@@ -3028,11 +3283,18 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   const bool portrait_powerups = portrait && DrawScreenName() == "powerup_select_screen";
   const float marquee_width = belongs ? MenuRowMarqueeWidth(list_name, portrait) : 0;
   if (ctx.r9.u32 || !list ||
-      (!focused && !scale_buttons && !touch && !portrait_songs && !portrait_powerups && !marquee_width)) {
+      (!focused && !download_rows && !scale_buttons && !touch && !portrait_songs && !portrait_powerups &&
+       !marquee_width)) {
     DrawNativeList(ctx, base); return;
   }
   DrawCapture capture;
   capture.resource = ctx.r3.u32;
+  if (download_rows) {
+    capture.download_queue_directory = U32(base, list_header + 36);
+    if (const auto window = SceneMesh(ctx, base, capture.download_queue_directory,
+                                      "download_queue_viewport.mesh"))
+      capture.result.download_viewport = ProjectMesh(ctx, base, window);
+  }
   capture.marquee_width = marquee_width;
   if (portrait_songs && PortraitStoreActive()) {
     capture.store_rows = list_name == "filter.lst" || list_name == "song.lst";
@@ -3147,6 +3409,7 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   geometry = std::move(result);
   geometry.selected = capture.selected;
   if (capture.selected >= 0) last_selected_row = capture.selected;
+  const bool download_queue = current_panel_name == kDownloadQueuePanel && list_name == "buttons.lst";
   PublishRail(MeasureRail(ctx, base, list, geometry));
   // Library, RhythmVerse and power-up choices scroll the viewport of the focused list.
   bool powerup_choices = false;
@@ -3156,9 +3419,11 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
     powerup_choices = name == "active_powerups.lst" || name == "passive_powerups_a.lst" ||
                       name == "passive_powerups_b.lst";
   }
-  const bool touch_list = MenuTouchScrollEligible(DrawScreenName(), dialog_scope, geometry.horizontal);
+  const bool touch_list = MenuTouchScrollEligible(DrawScreenName(), dialog_scope, geometry.horizontal) ||
+      download_queue;
   TouchTarget target;
-  if ((touch_list || powerup_choices) && EnsureRailMap(ctx, base, list) && rail_map.max_first > 0) {
+  if ((touch_list || powerup_choices) && EnsureRailMap(ctx, base, list) &&
+      (download_queue || rail_map.max_first > 0)) {
     float pitch = 0;
     if (powerup_choices) {
       const auto [left, right] = std::minmax_element(geometry.rows.begin(), geometry.rows.end(),
@@ -3172,8 +3437,12 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
       const auto layout = ui::PortraitMessages(ui::screen::CurrentMenuConfiguration().portrait_aspect);
       pitch = (geometry.bounds.bottom - geometry.bounds.top) * layout.row_step / layout.row_height;
     }
+    if (!(pitch > 0) && geometry.download_viewport) {
+      const auto& bounds = *geometry.download_viewport;
+      pitch = (bounds.bottom - bounds.top) / float(U32(base, list + 180));
+    }
     if (pitch > 0) {
-      auto bounds = geometry.bounds;
+      auto bounds = geometry.download_viewport.value_or(geometry.bounds);
       const bool song_viewport = portrait && ((DrawScreenName() == "song_select_screen" &&
           (list_name == "songs.lst" || list_name == "song_search.lst")) ||
           (DrawScreenName() == "store_browser_screen" && list_name == "song.lst"));
@@ -3390,6 +3659,44 @@ void DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t drawable,
         name == "songselect" && !SceneObject(ctx, base, dir, "portrait_tab_songs.lbl"));
     drawing_panel_translation = {};
   }
+  draw(ctx, base);
+}
+
+void DrawDownloadQueuePanel(PPCContext& ctx, uint8_t* base, void (*draw)(PPCContext&, uint8_t*)) {
+  if (current_panel_name != kDownloadQueuePanel) { draw(ctx, base); return; }
+  const auto dir = PanelDirectoryFromDrawable(ctx.r3.u32,
+      [base](uint32_t address) { return U32(base, address); });
+  if (!dir || dir != current_dialog_dir ||
+      !current_focus || !EnsureRailMap(ctx, base, current_focus) || rail_map.max_first <= 0) {
+    draw(ctx, base);
+    return;
+  }
+  const auto thumb = SceneMesh(ctx, base, dir, "scroller.mesh");
+  if (!thumb) { draw(ctx, base); return; }
+
+  // The authored track and thumb share a top-edge origin. Resize the thumb in
+  // local Z, then shift that top edge along the remaining track length.
+  const uint32_t transform = thumb + 64;
+  constexpr uint32_t kLocalMatrix = 8, kLocalZ = 64;
+  std::array<uint8_t, 64> saved;
+  std::memcpy(saved.data(), base + transform + kLocalMatrix, saved.size());
+  const int display = int(U32(base, current_focus + 180));
+  const float fraction = float(std::clamp(int(U32(base, current_focus + 224)),
+      0, rail_map.max_first)) / float(rail_map.max_first);
+  const float scale = std::max(.15f, float(display) / float(display + rail_map.max_first));
+  const auto menu = ui::screen::CurrentMenuConfiguration();
+  const float height = ui::download_queue::Geometry(settings::InterfacePortraitEnabled(),
+                                                    menu.portrait_aspect).RailHeight();
+  for (uint32_t row = 0; row < 3; ++row) {
+    const auto address = transform + kLocalMatrix + row * 16 + 8;
+    Float(base, address, F32(base, address) * scale);
+  }
+  Float(base, transform + kLocalZ, F32(base, transform + kLocalZ) - height * (1 - scale) * fraction);
+  rex::ppc::Call<void>(ctx, base, sub_821F0300, transform);
+  rex::ScopeGuard restore([&] {
+    std::memcpy(base + transform + kLocalMatrix, saved.data(), saved.size());
+    rex::ppc::Call<void>(ctx, base, sub_821F0300, transform);
+  });
   draw(ctx, base);
 }
 

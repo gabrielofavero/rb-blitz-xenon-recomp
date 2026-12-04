@@ -205,7 +205,8 @@ void DiscardStagedFile(const StagedInstall& install) {
 }
 
 bool CommitStagedInstall(const StagedInstall& install, std::filesystem::path* final_path,
-                         std::string* error) {
+                         std::string* error,
+                         const std::function<bool(const std::filesystem::path&)>& record_target) {
   for (std::size_t attempt = 0; attempt < kMaxInstallAttempts; ++attempt) {
     const std::string name = CandidateName(install.final_name, attempt);
     if (!IsValidInstallName(name)) {
@@ -214,10 +215,15 @@ bool CommitStagedInstall(const StagedInstall& install, std::filesystem::path* fi
       }
       return false;
     }
-    const std::filesystem::path candidate = install.final_dir / name;
+    const std::filesystem::path candidate =
+        install.final_dir / std::u8string(name.begin(), name.end());
     std::error_code ec;
     if (std::filesystem::exists(candidate, ec)) {
       continue;  // never replace a package the user already has
+    }
+    if (record_target && !record_target(candidate)) {
+      if (error) *error = "the install destination could not be recorded";
+      return false;
     }
     std::filesystem::rename(install.part_path, candidate, ec);
     if (ec) {

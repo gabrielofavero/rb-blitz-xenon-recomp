@@ -421,7 +421,23 @@ and after `HideStoreInfoPriceChrome`'s, which is why the payload wires it after 
 and dumps the whole transformed `refresh_panel`, which is how the edit was checked before any boot;
 the owner read the rendered block in game (2026-10-24), which is what closed the prompt.
 
-**The download popup (P9-6, 2026-10-24).** P5 drew a transfer's progress and outcome as a host-side
+**The download queue (2026-12-03).** The RhythmVerse **Downloads** row opens the guest queue and
+history. The offer's Download action sends the registered offer token through
+`rbbz-store/download/start/<job>` and posts its outcome in the side notification. The service
+persists jobs and history in `store/download-queue.json` under the selected profile. Transfers
+restart after an interruption and preserve manual pauses. Successful package installs remain
+pending until a native discovery pass completes with the package in its published source snapshot.
+The queue and history share a four-row guest viewport with a proportional scrollbar. Landscape
+rows use horizontal progress bars and portrait rows put a progress ring around Pause or Resume.
+Mouse wheel, right stick, touch swipe and scrollbar dragging scroll the viewport. Progress updates
+leave the native viewport intact, and row actions carry durable job IDs. Portrait uses the pause
+menu's three-strip border fit to keep the top and bottom at equal scale.
+Use the notification's three-second Start hold or the pending-download prompt at Your Songs to
+enter `server_connect_screen`. Explicit refresh captures the pending IDs when confirmed so any
+later installs remain pending. See the
+[RhythmVerse download queue plan](../plans/in-progress/2026-12-03-rhythmverse-download-queue-plan.md).
+
+**Historical download popup (2026-10-24).** P5 drew a transfer's progress and outcome as a host-side
 caption line; the owner's 2026-10-23 pass replaced it with one **modal** panel, in the shape the
 search loading panel already proves. `store::AddDownloadPopup` defines `rbbz_download_panel` in
 `store_info.dtb` - the retail error popup's resource (`../error/error_general.milo`), `error.lbl`
@@ -439,10 +455,9 @@ it. P9-6's loading line is static - the live progress text was withdrawn with th
 states.
 
 **P9-14's A Refresh (2026-10-24).**
-The action details in this dated record are historical: the file sentinel was
-removed on 2026-10-28. The current installed-toast action enters
-`server_connect_screen`; native discovery starts or waits for the host worker
-rescan before guest enumeration. The prompt remains.
+The file sentinel was removed on 2026-10-28. The installed popup's action then entered
+`server_connect_screen` to await the host rescan before guest enumeration. The download queue
+now offers native discovery from its refresh confirmation.
 
 **Original P9-14 implementation.** The `installed` state draws the prompt
 **`<alt1>A</alt1> Refresh   <alt1>B</alt1> Close`** (locale entry `rbbz_download_refresh`), and

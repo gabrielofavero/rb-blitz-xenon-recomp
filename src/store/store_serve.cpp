@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "localization/catalog.h"
 #include "store/album_art.h"
 #include "store/store_metadata.h"
 
@@ -65,7 +66,15 @@ bool IsStoreRequestPath(std::string_view path) {
 }
 
 bool IsFrontMenuPath(std::string_view path) {
-  return path == FrontMenuRecordPath(kStoreRegion, kStorePlatform, kStoreLocale);
+  constexpr std::string_view prefix = "dlc_store/europe/dlc_top_xbox_";
+  constexpr std::string_view suffix = ".dta";
+  if (!path.starts_with(prefix) || !path.ends_with(suffix) ||
+      path.size() != prefix.size() + 3 + suffix.size()) return false;
+  const auto locale = path.substr(prefix.size(), 3);
+  for (const auto supported : localization::kLocales) {
+    if (locale == supported) return true;
+  }
+  return false;
 }
 
 void SetOfferSource(OfferSource source) {
@@ -226,13 +235,14 @@ std::string ReadServedRecord(std::string_view dir, std::string_view path, std::s
   return text;
 }
 
-std::string BuiltinRecord(std::string_view path, std::string* why) {
-  if (path == FrontMenuRecordPath(kStoreRegion, kStorePlatform, kStoreLocale)) {
+std::string BuiltinRecord(std::string_view path, std::string* why,
+                          std::string_view downloads_label) {
+  if (IsFrontMenuPath(path)) {
     // Text, not the compiled writer: the insert's `.dta` branch hands the bytes to the engine's
     // *text* reader (`sub_82418878` -> its tokenizer `sub_82417BF8`, which compares tokens against
     // `#define`/`#merge`/`#ifdef`/`#autorun`). Measured 2026-10-20 evening: the same record as
     // compiled DTB parsed to one stray symbol node, the text form to the `submenus` map.
-    return BuildFrontMenuText(RhythmVerseFrontMenu(), why);
+    return BuildFrontMenuText(RhythmVerseFrontMenu(downloads_label), why);
   }
   // A menu row's own request, measured 2026-10-20 evening (`rb_blitz_088.log`): pressing the
   // front menu's first row asked for `dlc_store/europe/eng/recent/`. The offers page is what that
@@ -283,7 +293,8 @@ bool IsMenuRecordPath(std::string_view path) {
          rest.find("related/") == std::string_view::npos;
 }
 
-ServedRecord RecordForRequest(std::string_view path, std::string_view serve_dir) {
+ServedRecord RecordForRequest(std::string_view path, std::string_view serve_dir,
+                              std::string_view downloads_label) {
   ServedRecord record;
   std::string why;
   record.bytes = ReadServedRecord(serve_dir, path, &why);
@@ -292,7 +303,7 @@ ServedRecord RecordForRequest(std::string_view path, std::string_view serve_dir)
     return record;
   }
   std::string builtin_why;
-  record.bytes = BuiltinRecord(path, &builtin_why);
+  record.bytes = BuiltinRecord(path, &builtin_why, downloads_label);
   if (!record.bytes.empty()) {
     record.source = "the built-in front menu";
     return record;

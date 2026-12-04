@@ -4,7 +4,6 @@
 // See store_download.h.
 
 #include "store/store_download.h"
-
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -254,6 +253,8 @@ std::string_view JobStateToken(const JobState state) {
     case JobState::kUnknown: return "unknown";
     case JobState::kQueued: return "queued";
     case JobState::kDownloading: return "downloading";
+    case JobState::kPaused: return "paused";
+    case JobState::kWaitingToInstall: return "waiting-to-install";
     case JobState::kInstalled: return "installed";
     case JobState::kFailed: return "failed";
     case JobState::kCancelled: return "cancelled";
@@ -263,7 +264,8 @@ std::string_view JobStateToken(const JobState state) {
 }
 
 std::optional<JobState> JobStateFromToken(const std::string_view token) {
-  for (const JobState state : {JobState::kQueued, JobState::kDownloading, JobState::kInstalled,
+  for (const JobState state : {JobState::kQueued, JobState::kDownloading, JobState::kPaused,
+                               JobState::kWaitingToInstall, JobState::kInstalled,
                                JobState::kFailed, JobState::kCancelled, JobState::kDeleted}) {
     if (JobStateToken(state) == token) {
       return state;
@@ -383,6 +385,10 @@ std::optional<JobCommand> ParseJobCommand(const std::string_view rest) {
     command.kind = JobCommandKind::kStart;
   } else if (verb == "cancel") {
     command.kind = JobCommandKind::kCancel;
+  } else if (verb == "pause") {
+    command.kind = JobCommandKind::kPause;
+  } else if (verb == "resume") {
+    command.kind = JobCommandKind::kResume;
   } else if (verb == "again") {
     command.kind = JobCommandKind::kDownloadAgain;
   } else if (verb == "delete") {
@@ -463,7 +469,8 @@ std::string DescribeTransferFailure(const TransferOutcome& outcome) {
 TransferOutcome TransferPackage(const OfferRecord& offer, const std::filesystem::path& part_path,
                                 const TransferFn& transfer, const std::atomic<bool>* cancel,
                                 const std::function<bool()>& still_enabled,
-                                const std::function<void(std::uint64_t, std::uint64_t)>& progress) {
+                                const std::function<void(std::uint64_t, std::uint64_t)>& progress,
+                                bool record_digest) {
   TransferOutcome outcome;
   if (!transfer) {
     outcome.error = DownloadError::kNetwork;
@@ -487,6 +494,7 @@ TransferOutcome TransferPackage(const OfferRecord& offer, const std::filesystem:
   std::uint64_t received = 0;
   bool prefix_checked = false;
   std::vector<std::uint8_t> prefix;
+  util::Sha256 digest;
 
   for (;;) {
     if (switched_off()) {
@@ -565,6 +573,7 @@ TransferOutcome TransferPackage(const OfferRecord& offer, const std::filesystem:
                 }
                 file.write(reinterpret_cast<const char*>(prefix.data()),
                            static_cast<std::streamsize>(prefix.size()));
+                if (record_digest) digest.Update(prefix.data(), prefix.size());
                 write_failed = !file.good();
                 report_progress(static_cast<std::uint64_t>(content_length.value_or(0)));
                 prefix.clear();
@@ -577,6 +586,7 @@ TransferOutcome TransferPackage(const OfferRecord& offer, const std::filesystem:
               }
               file.write(reinterpret_cast<const char*>(bytes.data()),
                          static_cast<std::streamsize>(bytes.size()));
+              if (record_digest) digest.Update(bytes.data(), bytes.size());
               write_failed = !file.good();
               report_progress(static_cast<std::uint64_t>(content_length.value_or(0)));
               return !write_failed;
@@ -692,6 +702,7 @@ TransferOutcome TransferPackage(const OfferRecord& offer, const std::filesystem:
     outcome.title_id = identity.title_id;
     outcome.content_type = identity.content_type;
     outcome.final_url = current;
+    if (record_digest) outcome.digest = util::ToHex(digest.Final());
     return outcome;
   }
 }

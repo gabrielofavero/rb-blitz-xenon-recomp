@@ -6,16 +6,23 @@
 #include "store/store_download_service.h"
 
 #include "localization/catalog.h"
+#include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <cstdio>
+#include <set>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #ifdef _WIN32
@@ -28,8 +35,11 @@
 #include <windows.h>
 #endif
 
+#include "fs/atomic_file.h"
 #include "fs/dlc_layout.h"
+#include "store/rhythmverse_client.h"
 #include "store/store_settings.h"
+#include "util/sha256.h"
 
 namespace rb_blitz::store {
 namespace {
@@ -37,38 +47,70 @@ namespace {
 constexpr std::string_view kStorePrefix = "rbbz-store/";
 constexpr std::string_view kReceiptHeader = "# rbbz-store downloads v1";
 constexpr std::size_t kMaxQueuedJobs = 8;
+constexpr std::size_t kHistoryLimit = 256;
+constexpr std::size_t kTransferWorkers = 2;
+
+struct QueueEntry {
+  std::uint64_t id = 0;
+  OfferRecord offer;
+  bool paused = false;
+  bool cancelled = false;
+  std::string install_target;
+  std::string digest;
+  std::uint64_t bytes = 0;
+};
+
+struct HistoryEntry {
+  std::uint64_t id = 0;
+  std::string file_id;
+  DownloadQueueRow row;
+  std::string installed_relative;
+  bool discovery_pending = false;
+  std::int64_t receipt_stamp = 0;
+};
+
+struct TransferControl {
+  std::atomic<bool> interrupt{false};
+};
 
 struct State {
   std::mutex mutex;
   std::mutex worker_mutex;
+  std::mutex mutation_mutex;
+  std::mutex log_mutex;
+  std::condition_variable wake_workers;
   DownloadConfig config;
   bool configured = false;
+  bool menu_safe = true;
+  bool paused_all = false;
   std::map<std::string, OfferRecord> offers;
   std::map<std::string, JobStatus> jobs;
   std::map<std::string, std::filesystem::path> installed;
   std::deque<std::string> queue;
+  std::map<std::string, QueueEntry> entries;
+  std::deque<HistoryEntry> history;
+  std::vector<DownloadEvent> events;
+  std::uint64_t revision = 0;
+  std::uint64_t next_id = 0;
   std::map<std::string, PackageDeleteRequest> deletions;
   std::uint64_t next_deletion = 0;
   std::uint64_t pending_deletion_refresh = 0;
-  std::string active;
+  std::map<std::string, std::shared_ptr<TransferControl>> active;
   bool active_deleting = false;
-  std::atomic<bool> cancel{false};
-  bool worker_running = false;
   bool stopping = false;
-  std::thread worker;
+  std::array<std::thread, kTransferWorkers> workers;
+  std::filesystem::path queue_path;
+  std::unique_ptr<fs::FileLock> queue_lock;
+  bool can_persist = true;
 
-  // A joinable std::thread would terminate the process at static destruction. A process that
-  // exits mid-transfer waits at most the transport's own receive timeout for the worker; the
-  // in-game restart path calls StopDownloads() explicitly (dlc::DrainRefreshForRestart).
   ~State() {
     {
-      cancel.store(true);
       std::lock_guard<std::mutex> lock(mutex);
       stopping = true;
+      for (const auto& [_, control] : active) control->interrupt.store(true);
     }
-    if (worker.joinable()) {
-      worker.join();
-    }
+    wake_workers.notify_all();
+    for (auto& worker : workers) if (worker.joinable()) worker.join();
   }
 };
 
@@ -84,8 +126,126 @@ void LogLine(const std::string_view line, const bool warning = false) {
     sink = S().config.log;
   }
   if (sink) {
+    const std::lock_guard callback_lock(S().log_mutex);
     sink(line, warning);
   }
+}
+
+std::int64_t Timestamp() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::string RelativePath(const std::filesystem::path& path, const InstallLayout& layout) {
+  const auto utf8 = path.lexically_relative(layout.destination_root).generic_u8string();
+  return {utf8.begin(), utf8.end()};
+}
+
+// Persisted paths are relative to the install root and name a concrete package file.
+std::filesystem::path PackagePath(std::string_view relative, const InstallLayout& layout) {
+  if (relative.empty() || relative.find('\\') != relative.npos) return {};
+  const auto path = std::filesystem::path(std::u8string(relative.begin(), relative.end()));
+  const auto name = path.filename().u8string();
+  if (path.has_root_path() || path.filename().empty() || path != path.lexically_normal() ||
+      !IsValidInstallName(std::string(name.begin(), name.end()))) return {};
+  for (const auto& part : path) if (part == ".." || part == ".") return {};
+  return layout.destination_root / path;
+}
+
+bool SaveQueueLocked(std::string* error = nullptr) {
+  if (S().queue_path.empty()) return true;
+  if (!S().can_persist) {
+    if (error) *error = "the download queue could not be opened";
+    return false;
+  }
+  using nlohmann::json;
+  json jobs = json::array();
+  for (const auto& token : S().queue) {
+    const auto& entry = S().entries.at(token);
+    const auto& offer = entry.offer;
+    jobs.push_back({{"id", entry.id}, {"file_id", offer.file_id}, {"url", offer.url},
+                    {"title", offer.title}, {"artist", offer.artist}, {"song", offer.song},
+                    {"api_size", offer.api_size.value_or(0)}, {"paused", entry.paused},
+                    {"cancelled", entry.cancelled}, {"target", entry.install_target},
+                    {"digest", entry.digest}, {"bytes", entry.bytes}});
+  }
+  json history = json::array();
+  for (const auto& entry : S().history) {
+    const auto& row = entry.row;
+    history.push_back({{"id", entry.id}, {"file_id", entry.file_id}, {"token", row.token},
+                       {"title", row.title}, {"artist", row.artist}, {"stamp", row.stamp},
+                       {"state", JobStateToken(row.status.state)}, {"bytes", row.status.received},
+                       {"error", DownloadErrorToken(row.status.error)}, {"detail", row.status.detail},
+                       {"path", entry.installed_relative}, {"pending", entry.discovery_pending},
+                       {"receipt_stamp", entry.receipt_stamp}});
+  }
+  return fs::WriteAtomic(S().queue_path,
+      json{{"version", 1}, {"paused_all", S().paused_all}, {"next_id", S().next_id},
+           {"jobs", std::move(jobs)}, {"history", std::move(history)}}.dump(
+              -1, ' ', false, json::error_handler_t::replace) + "\n", error);
+}
+
+std::string QueueTitle(const OfferRecord& offer) {
+  return !offer.song.empty() ? offer.song : (!offer.title.empty() ? offer.title : offer.file_id);
+}
+
+std::optional<StagedInstall> PlanQueueInstall(const DownloadConfig& config,
+                                              std::string_view file_id,
+                                              std::string_view title, std::string* error) {
+  auto install = PlanInstall(config.layout, file_id, title, error);
+  if (install && !config.receipt_path.empty()) {
+    // Two profiles can use the same library root. Scope partial files and cleanup to
+    // the queue under this profile's lock.
+    const auto profile = config.receipt_path.lexically_normal().generic_u8string();
+    const auto chars = std::string_view(reinterpret_cast<const char*>(profile.data()), profile.size());
+    install->staging_dir /= "queue-" + util::HashHex(chars).substr(0, 16);
+    install->part_path = install->staging_dir / install->part_path.filename();
+  }
+  return install;
+}
+
+bool HasPendingLocked() {
+  return std::ranges::any_of(S().history, &HistoryEntry::discovery_pending);
+}
+
+void TrimHistoryLocked() {
+  while (S().history.size() > kHistoryLimit) {
+    const auto entry = std::ranges::find_if(S().history,
+        [](const auto& item) { return !item.discovery_pending; });
+    if (entry == S().history.end()) break;
+    S().history.erase(entry);
+  }
+}
+
+void PostEventLocked(DownloadEvent event) {
+  // The game consumes this queue on safe menu frames. Keep terminal events available even
+  // when several workers finish in the same frame.
+  S().events.push_back(std::move(event));
+}
+
+void FinishDownloadLocked(const std::string& token, JobStatus status,
+                          std::string installed_relative = {}, std::int64_t receipt_stamp = 0) {
+  auto entry = S().entries.extract(token);
+  if (!entry) return;
+  const auto& job = entry.mapped();
+  const bool installed = status.state == JobState::kInstalled;
+  const std::string title = QueueTitle(job.offer);
+  S().history.push_back({job.id, job.offer.file_id,
+      {token, title, job.offer.artist, status, Timestamp(), false, job.id},
+      std::move(installed_relative),
+      installed, receipt_stamp});
+  TrimHistoryLocked();
+  S().jobs[token] = std::move(status);
+  std::erase(S().queue, token);
+  ++S().revision;
+  const bool drained = S().queue.empty() && HasPendingLocked();
+  if (installed) {
+    PostEventLocked({DownloadEventKind::kInstalled, token, title, drained});
+  } else if (S().jobs.at(token).state == JobState::kFailed) {
+    const auto& status = S().jobs.at(token);
+    PostEventLocked({DownloadEventKind::kFailed, token, title, false, status.error, status.detail});
+  }
+  if (!installed && drained) PostEventLocked({DownloadEventKind::kDrained, {}, {}, true});
 }
 
 void SetFailed(const std::string& token, const DownloadError error, const std::string& detail) {
@@ -96,28 +256,29 @@ void SetFailed(const std::string& token, const DownloadError error, const std::s
     status.error = error;
     status.bucket = 0;
     status.detail = detail;
+    if (S().entries.contains(token)) {
+      if (S().entries.at(token).cancelled)
+        status = JobStatus{JobState::kCancelled, 0, DownloadError::kCancelled};
+      FinishDownloadLocked(token, status);
+      SaveQueueLocked();
+    }
   }
   LogLine("store_download: job " + token + " failed (" + std::string(DownloadErrorToken(error)) +
               "): " + detail,
           true);
 }
 
-void SetCancelled(const std::string& token, const DownloadError error, const std::string& detail) {
-  {
-    const std::lock_guard<std::mutex> lock(S().mutex);
-    JobStatus& status = S().jobs[token];
-    status.state = JobState::kCancelled;
-    status.error = error;
-    status.bucket = 0;
-  }
-  LogLine("store_download: job " + token + " cancelled (" +
-              std::string(DownloadErrorToken(error)) + "): " + detail,
-          false);
-}
-
-bool StopRequested() {
+void EndInterruptedTransfer(const std::string& token) {
   std::lock_guard<std::mutex> lock(S().mutex);
-  return S().stopping;
+  auto& entry = S().entries.at(token);
+  if (entry.cancelled) {
+    FinishDownloadLocked(token, JobStatus{JobState::kCancelled, 0, DownloadError::kCancelled});
+    SaveQueueLocked();
+  } else {
+    // Keep the visible progress while parked. Dispatch resets it before a new transfer.
+    S().jobs[token].state = JobState::kQueued;
+    ++S().revision;
+  }
 }
 
 void UpdateProgress(const std::string& token, const std::uint64_t received,
@@ -128,9 +289,11 @@ void UpdateProgress(const std::string& token, const std::uint64_t received,
     std::lock_guard<std::mutex> lock(S().mutex);
     JobStatus& status = S().jobs[token];
     report = status.total != total || percent / 10 != status.bucket / 10;
+    const bool changed = status.total != total || percent != status.bucket;
     status.received = received;
     status.total = total;
     status.bucket = percent;
+    if (changed) ++S().revision;
   }
   if (report) {
     LogLine("store_download: job " + token + " progress " + std::to_string(percent) +
@@ -138,27 +301,18 @@ void UpdateProgress(const std::string& token, const std::uint64_t received,
   }
 }
 
-void RunJob(const std::string& token) {
+void RunJob(const std::string& token, const TransferControl& control) {
   OfferRecord offer;
   DownloadConfig config;
-  bool found_offer = false;
   {
     const std::lock_guard<std::mutex> lock(S().mutex);
-    const auto found = S().offers.find(token);
-    if (found != S().offers.end()) {
-      offer = found->second;
-      found_offer = true;
-    }
+    offer = S().entries.at(token).offer;
     config = S().config;
-  }
-  if (!found_offer) {
-    SetFailed(token, DownloadError::kUnknownOffer, "the offer is no longer registered");
-    return;
   }
 
   std::string plan_error;
   const std::optional<StagedInstall> install =
-      PlanInstall(config.layout, offer.file_id, offer.title, &plan_error);
+      PlanQueueInstall(config, offer.file_id, offer.title, &plan_error);
   if (!install) {
     SetFailed(token, DownloadError::kStorage, plan_error);
     return;
@@ -170,9 +324,9 @@ void RunJob(const std::string& token) {
 
   const auto enabled = [] { return Settings()->enabled; };
   for (int attempt = 0;; ++attempt) {
-    if (StopRequested() || S().cancel.load()) {
+    if (control.interrupt.load() || !enabled()) {
       DiscardStagedFile(*install);
-      SetCancelled(token, DownloadError::kCancelled, "the download was stopped");
+      EndInterruptedTransfer(token);
       return;
     }
     DiscardStagedFile(*install);
@@ -180,33 +334,69 @@ void RunJob(const std::string& token) {
             "' (attempt " + std::to_string(attempt + 1) + ")");
     UpdateProgress(token, 0, 0);
     const TransferOutcome outcome = TransferPackage(
-        offer, install->part_path, config.transfer, &S().cancel, enabled,
+        offer, install->part_path, config.transfer, &control.interrupt, enabled,
         [&token](const std::uint64_t received, const std::uint64_t total) {
           UpdateProgress(token, received, total);
-        });
+        }, true);
+    if (control.interrupt.load() || !enabled()) {
+      DiscardStagedFile(*install);
+      EndInterruptedTransfer(token);
+      return;
+    }
 
     if (outcome.error == DownloadError::kNone) {
+      {
+        const std::lock_guard lock(S().mutex);
+        S().jobs[token].state = JobState::kWaitingToInstall;
+        ++S().revision;
+      }
+      const std::lock_guard mutation_lock(S().mutation_mutex);
       std::filesystem::path final_path;
       std::string commit_error;
+      bool interrupted = false;
+      bool committed = false;
+      std::int64_t receipt_stamp = 0;
       std::unique_lock<std::mutex> io_lock;
       if (config.library_io) io_lock = std::unique_lock(*config.library_io);
-      const bool committed = CommitStagedInstall(*install, &final_path, &commit_error);
+      {
+        // The intent and rename form one serialized commit boundary for cancellation.
+        const std::lock_guard lock(S().mutex);
+        interrupted = control.interrupt.load() || !enabled();
+        if (!interrupted) {
+          committed = CommitStagedInstall(*install, &final_path, &commit_error,
+              [&](const auto& target) {
+                auto& entry = S().entries.at(token);
+                entry.install_target = RelativePath(target, config.layout);
+                entry.digest = outcome.digest;
+                entry.bytes = outcome.bytes;
+                return SaveQueueLocked();
+              });
+          if (committed) {
+            JobStatus status = S().jobs[token];
+            status.state = JobState::kInstalled;
+            status.bucket = 100;
+            status.received = outcome.bytes;
+            status.total = outcome.bytes;
+            S().installed[token] = final_path;
+            receipt_stamp = Timestamp();
+            FinishDownloadLocked(token, status, RelativePath(final_path, config.layout),
+                                 receipt_stamp);
+            SaveQueueLocked();
+          }
+        }
+      }
       if (io_lock.owns_lock()) io_lock.unlock();
+      if (interrupted) {
+        DiscardStagedFile(*install);
+        EndInterruptedTransfer(token);
+        return;
+      }
       if (!committed) {
         DiscardStagedFile(*install);
         SetFailed(token, DownloadError::kStorage, commit_error);
         return;
       }
       if (config.record_install) config.record_install(final_path);
-      {
-        const std::lock_guard<std::mutex> lock(S().mutex);
-        JobStatus& status = S().jobs[token];
-        status.state = JobState::kInstalled;
-        status.bucket = 100;
-        status.received = outcome.bytes;
-        if (status.total == 0) status.total = outcome.bytes;
-        S().installed[token] = final_path;
-      }
       // The quoted name is the job's own title ("Artist - Title", the same string the details
       // page's popup draws). It is what makes a boot log say *which* song was installed, and it is
       // what scripts/acceptance/acceptance_store.ps1 reads to know the title the next boot's song list must
@@ -219,12 +409,10 @@ void RunJob(const std::string& token) {
         Receipt receipt;
         receipt.file_id = offer.file_id;
         receipt.job = token;
-        const std::filesystem::path relative =
-            final_path.lexically_relative(config.layout.destination_root);
-        receipt.relative_path = relative.generic_string();
+        receipt.relative_path = RelativePath(final_path, config.layout);
         receipt.bytes = outcome.bytes;
         receipt.pending = true;
-        receipt.stamp = std::chrono::system_clock::now().time_since_epoch().count();
+        receipt.stamp = receipt_stamp;
         std::string receipt_error;
         if (!AppendReceipt(config.receipt_path, receipt, &receipt_error)) {
           LogLine("store_download: the install succeeded but its receipt could not be written: " +
@@ -242,12 +430,8 @@ void RunJob(const std::string& token) {
     }
 
     DiscardStagedFile(*install);
-    if (outcome.error == DownloadError::kCancelled) {
-      SetCancelled(token, DownloadError::kCancelled, outcome.detail);
-      return;
-    }
-    if (outcome.error == DownloadError::kDisabled) {
-      SetCancelled(token, DownloadError::kDisabled, "RhythmVerse was turned off");
+    if (outcome.error == DownloadError::kCancelled || outcome.error == DownloadError::kDisabled) {
+      EndInterruptedTransfer(token);
       return;
     }
     if (IsTransient(outcome.error, outcome.http_status) &&
@@ -259,8 +443,8 @@ void RunJob(const std::string& token) {
               false);
       const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay);
       while (std::chrono::steady_clock::now() < until) {
-        if (StopRequested() || S().cancel.load()) {
-          SetCancelled(token, DownloadError::kCancelled, "the download was stopped");
+        if (control.interrupt.load() || !enabled()) {
+          EndInterruptedTransfer(token);
           return;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
@@ -398,6 +582,10 @@ void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
           it = S().installed.erase(it);
         } else ++it;
       }
+      const auto deleted = RelativePath(path, config.layout);
+      for (auto& entry : S().history)
+        if (entry.installed_relative == deleted) entry.discovery_pending = false;
+      SaveQueueLocked();
     }
     if (config.forget_package) config.forget_package(request.path);
   }
@@ -417,92 +605,102 @@ void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
   }
 }
 
+bool QueueCanRunLocked() {
+  return S().menu_safe && !S().paused_all && Settings()->enabled;
+}
+
+auto NextTransferLocked() {
+  if (!QueueCanRunLocked()) return S().queue.end();
+  return std::ranges::find_if(S().queue, [](const auto& token) {
+    const auto& entry = S().entries.at(token);
+    return !entry.paused && !entry.cancelled && !S().active.contains(token);
+  });
+}
+
 void WorkerLoop() {
   for (;;) {
     std::string token;
     std::optional<PackageDeleteRequest> deletion;
+    std::shared_ptr<TransferControl> control;
     {
-      const std::lock_guard<std::mutex> lock(S().mutex);
-      if (S().stopping || S().queue.empty()) {
-        S().worker_running = false;
-        return;
+      std::unique_lock lock(S().mutex);
+      S().wake_workers.wait_for(lock, std::chrono::milliseconds(250), [] {
+        return S().stopping || (S().menu_safe && !S().deletions.empty() &&
+                                !S().active_deleting) ||
+               NextTransferLocked() != S().queue.end();
+      });
+      if (S().stopping) return;
+      if (S().menu_safe && !S().active_deleting && !S().deletions.empty()) {
+        auto operation = S().deletions.extract(S().deletions.begin());
+        token = std::move(operation.key());
+        deletion = std::move(operation.mapped());
+        S().active_deleting = true;
+      } else {
+        const auto next = NextTransferLocked();
+        if (next == S().queue.end()) continue;
+        token = *next;
+        control = std::make_shared<TransferControl>();
+        S().active.emplace(token, control);
       }
-      token = S().queue.front();
-      S().queue.pop_front();
-      S().active = token;
-      auto queued_deletion = S().deletions.extract(token);
-      if (queued_deletion) deletion = std::move(queued_deletion.mapped());
-      S().active_deleting = deletion.has_value();
-      S().cancel.store(false);
-      JobStatus& status = S().jobs[token];
-      status.state = JobState::kDownloading;
-      status.error = DownloadError::kNone;
-      status.bucket = 0;
-      status.received = 0;
-      status.total = 0;
-      status.detail.clear();
+      S().jobs[token] = JobStatus{JobState::kDownloading};
+      ++S().revision;
     }
-    if (deletion) RunDelete(token, *deletion);
-    else RunJob(token);
+    if (deletion) {
+      const std::lock_guard mutation_lock(S().mutation_mutex);
+      RunDelete(token, *deletion);
+    } else {
+      RunJob(token, *control);
+    }
     {
-      const std::lock_guard<std::mutex> lock(S().mutex);
-      if (S().active == token) {
-        S().active.clear();
+      const std::lock_guard lock(S().mutex);
+      if (deletion) {
         S().active_deleting = false;
+      } else {
+        S().active.erase(token);
+        const auto entry = S().entries.find(token);
+        if (entry != S().entries.end() && entry->second.cancelled) {
+          FinishDownloadLocked(token, JobStatus{JobState::kCancelled, 0, DownloadError::kCancelled});
+          SaveQueueLocked();
+        }
       }
     }
+    S().wake_workers.notify_all();
   }
-}
-
-// Starts the worker when there is none. Called with no lock held.
-void EnsureWorker() {
-  {
-    const std::lock_guard lock(S().mutex);
-    if (S().worker_running) return;
-  }
-  const std::lock_guard worker_lock(S().worker_mutex);
-  {
-    const std::lock_guard<std::mutex> lock(S().mutex);
-    if (!S().configured || S().worker_running || S().stopping || S().queue.empty()) {
-      return;
-    }
-    S().worker_running = true;
-  }
-  if (S().worker.joinable()) S().worker.join();
-  S().worker = std::thread(WorkerLoop);
 }
 
 bool Enqueue(const std::string& token, const bool download_again) {
   {
-    const std::lock_guard<std::mutex> lock(S().mutex);
-    if (!S().configured || S().stopping || S().offers.find(token) == S().offers.end()) {
+    const std::lock_guard lock(S().mutex);
+    const auto found = S().offers.find(token);
+    if (!S().configured || S().stopping || found == S().offers.end()) return false;
+    const auto& offer = found->second;
+    const auto reject = [&](DownloadError error, std::string detail = {}) {
+      PostEventLocked({DownloadEventKind::kRejected, token, QueueTitle(offer), false,
+                       error, std::move(detail)});
       return false;
-    }
-    JobStatus& status = S().jobs[token];
+    };
+    if (S().entries.contains(token)) return true;
     if (!Settings()->enabled) {
-      // Master Off refuses the start itself (plan §1.6: no new catalogue/art/download request),
-      // and records why so the list can show the state instead of a silent no-op.
-      status.state = JobState::kCancelled;
-      status.error = DownloadError::kDisabled;
-      return false;
+      S().jobs[token] = JobStatus{JobState::kCancelled, 0, DownloadError::kDisabled};
+      return reject(DownloadError::kDisabled);
     }
-    if (S().active == token ||
-        std::find(S().queue.begin(), S().queue.end(), token) != S().queue.end()) {
-      return true;  // start is idempotent
-    }
-    if (status.state == JobState::kInstalled && !download_again) {
-      return true;  // already installed; only "Download Again" re-installs
-    }
-    if (S().queue.size() + (S().active.empty() ? 0 : 1) >= kMaxQueuedJobs) {
-      status.state = JobState::kFailed;
-      status.error = DownloadError::kBusy;
-      return false;
-    }
-    status = JobStatus{};
-    status.state = JobState::kQueued;
+    std::error_code ec;
+    if (!download_again && S().installed.contains(token) &&
+        std::filesystem::exists(S().installed.at(token), ec)) return true;
+    if (S().queue.size() >= kMaxQueuedJobs) return reject(DownloadError::kBusy);
+    S().entries.emplace(token, QueueEntry{++S().next_id, offer});
     S().queue.push_back(token);
+    std::string error;
+    if (!SaveQueueLocked(&error)) {
+      S().queue.pop_back();
+      S().entries.erase(token);
+      return reject(DownloadError::kStorage, error);
+    }
+    S().jobs[token] = JobStatus{JobState::kQueued};
+    ++S().revision;
+    PostEventLocked({DownloadEventKind::kAdded, token, QueueTitle(offer)});
   }
-  EnsureWorker();
+  S().wake_workers.notify_all();
   return true;
 }
 
@@ -533,17 +731,208 @@ std::vector<std::string> SplitTabs(const std::string& line) {
   return fields;
 }
 
+bool ReadQueueLocked() {
+  std::error_code ec;
+  if (!std::filesystem::exists(S().queue_path, ec)) return !ec;
+  if (std::filesystem::file_size(S().queue_path, ec) > 16 * 1024 * 1024 || ec) return false;
+  std::ifstream file(S().queue_path, std::ios::binary);
+  using nlohmann::json;
+  const auto root = json::parse(file, nullptr, false);
+  if (!root.is_object()) return false;
+  try {
+    if (root.value("version", 0) != 1 || !root.at("jobs").is_array() ||
+        !root.at("history").is_array() || root.at("jobs").size() > kMaxQueuedJobs) return false;
+    S().paused_all = root.value("paused_all", false);
+    S().next_id = root.value("next_id", std::uint64_t{});
+    std::set<std::uint64_t> ids;
+    for (const auto& item : root.at("history")) {
+      HistoryEntry entry;
+      entry.id = item.at("id").get<std::uint64_t>();
+      if (!entry.id || !ids.insert(entry.id).second) return false;
+      S().next_id = std::max(S().next_id, entry.id);
+      entry.file_id = item.at("file_id").get<std::string>();
+      auto& row = entry.row;
+      row.id = entry.id;
+      row.token = item.at("token").get<std::string>();
+      row.title = item.value("title", std::string{});
+      row.artist = item.value("artist", std::string{});
+      row.stamp = item.value("stamp", std::int64_t{});
+      row.status.state = JobStateFromToken(item.value("state", "")).value_or(JobState::kUnknown);
+      row.status.error = DownloadErrorFromToken(item.value("error", "")).value_or(DownloadError::kNone);
+      row.status.received = item.value("bytes", std::uint64_t{});
+      row.status.detail = item.value("detail", std::string{});
+      entry.installed_relative = item.value("path", std::string{});
+      entry.receipt_stamp = item.value("receipt_stamp", std::int64_t{});
+      const auto path = PackagePath(entry.installed_relative, S().config.layout);
+      const bool installed = !path.empty() && std::filesystem::is_regular_file(path, ec);
+      entry.discovery_pending = installed && item.value("pending", false);
+      if (installed) {
+        S().installed[row.token] = path;
+        S().jobs[row.token] = row.status;
+      }
+      S().history.push_back(std::move(entry));
+    }
+    for (const auto& item : root.at("jobs")) {
+      QueueEntry entry;
+      entry.id = item.at("id").get<std::uint64_t>();
+      if (!entry.id || !ids.insert(entry.id).second) return false;
+      S().next_id = std::max(S().next_id, entry.id);
+      auto& offer = entry.offer;
+      offer.file_id = item.at("file_id").get<std::string>();
+      const auto parsed = ResolveDownloadUrl(item.at("url").get<std::string>());
+      if (!parsed.ok || offer.file_id.empty() || offer.file_id.size() > 4096) continue;
+      offer.url = parsed.url;
+      const auto size = item.value("api_size", std::int64_t{});
+      if (size > 0) offer.api_size = size;
+      offer.title = item.value("title", std::string{});
+      offer.artist = item.value("artist", std::string{});
+      offer.song = item.value("song", std::string{});
+      entry.paused = item.value("paused", false);
+      entry.cancelled = item.value("cancelled", false);
+      entry.install_target = item.value("target", std::string{});
+      entry.digest = item.value("digest", std::string{});
+      entry.bytes = item.value("bytes", std::uint64_t{});
+      const auto token = JobTokenForFileId(offer.file_id);
+      if (S().entries.contains(token)) continue;
+      S().entries.emplace(token, std::move(entry));
+      S().queue.push_back(token);
+      S().jobs[token] = JobStatus{JobState::kQueued};
+    }
+  } catch (const json::exception&) {
+    return false;
+  }
+  return S().next_id < std::numeric_limits<std::uint64_t>::max() - 1024;
+}
+
+void ImportReceiptsLocked() {
+  std::set<std::tuple<std::string, std::string, std::string, std::uint64_t, std::int64_t>> seen;
+  for (const auto& receipt : ReadReceipts(S().config.receipt_path)) {
+    if (!IsValidJobToken(receipt.job)) continue;
+    const auto path = PackagePath(receipt.relative_path, S().config.layout);
+    if (path.empty() || !seen.emplace(receipt.file_id, receipt.job, receipt.relative_path,
+                                     receipt.bytes, receipt.stamp).second) continue;
+    std::error_code ec;
+    const bool installed = std::filesystem::is_regular_file(path, ec);
+    const auto name = path.filename().u8string();
+    auto stamp = receipt.stamp;
+    // Older builds saved raw system_clock ticks. Native Windows ticks count 100 ns.
+    if (stamp > 1'000'000'000'000'000'000LL) stamp /= 1'000'000'000;
+    else if (stamp > 10'000'000'000'000'000LL) stamp /= 10'000'000;
+    const JobStatus status{JobState::kInstalled, 100, DownloadError::kNone,
+                           receipt.bytes, receipt.bytes};
+    const auto id = ++S().next_id;
+    S().history.push_back({id, receipt.file_id,
+        {receipt.job, std::string(name.begin(), name.end()), {}, status, stamp, false, id},
+        receipt.relative_path, installed && receipt.pending, receipt.stamp});
+    if (installed) {
+      S().installed[receipt.job] = path;
+      S().jobs[receipt.job] = status;
+    }
+  }
+  std::ranges::stable_sort(S().history, {}, [](const HistoryEntry& entry) { return entry.row.stamp; });
+  TrimHistoryLocked();
+}
+
+void RecoverInterruptedLocked() {
+  const auto layout = S().config.layout;
+  const auto jobs = S().queue;
+  for (const auto& token : jobs) {
+    auto& entry = S().entries.at(token);
+    const auto target = PackagePath(entry.install_target, layout);
+    std::error_code ec;
+    if (!target.empty() && entry.digest.size() == util::kSha256HexSize &&
+        std::filesystem::file_size(target, ec) == entry.bytes && !ec &&
+        util::HashFileHex(target, nullptr, ec) == entry.digest && !ec) {
+      const auto stamp = Timestamp();
+      S().installed[token] = target;
+      const JobStatus status{JobState::kInstalled, 100, DownloadError::kNone,
+                             entry.bytes, entry.bytes};
+      FinishDownloadLocked(token, status, entry.install_target, stamp);
+    } else if (entry.cancelled) {
+      FinishDownloadLocked(token, JobStatus{JobState::kCancelled, 0, DownloadError::kCancelled});
+    } else {
+      entry.install_target.clear();
+      entry.digest.clear();
+      entry.bytes = 0;
+    }
+  }
+}
+
+void CleanStagingLocked() {
+  const auto layout = S().config.layout;
+  if (layout.destination_root.empty()) return;
+  const auto install = PlanQueueInstall(S().config, "queue-staging", {}, nullptr);
+  if (!install) return;
+  std::error_code ec;
+  if (IsReparsePoint(install->staging_dir.parent_path(), ec) ||
+      IsReparsePoint(install->staging_dir, ec)) return;
+  const std::filesystem::directory_iterator end;
+  for (std::filesystem::directory_iterator it(install->staging_dir, ec); !ec && it != end;
+       it.increment(ec)) {
+    const auto name = it->path().filename().string();
+    if (name.size() != 40 || !name.starts_with("rv_") || !name.ends_with(".part") ||
+        !std::ranges::all_of(std::string_view(name).substr(3, 32), [](char c) {
+          return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        })) continue;
+    std::error_code removal;
+    if (std::filesystem::is_regular_file(it->symlink_status(removal)) && !removal)
+      std::filesystem::remove(it->path(), removal);
+  }
+}
+
 }  // namespace
 
 // --- Configuration --------------------------------------------------------------------------------
 
 void ConfigureDownloads(DownloadConfig config) {
   DownloadConfig copy = config;
+  std::string storage_error;
   {
-    const std::lock_guard<std::mutex> lock(S().mutex);
+    const std::lock_guard worker_lock(S().worker_mutex);
+    const std::lock_guard lock(S().mutex);
+    if (S().configured && !S().stopping) return;
+    S().queue.clear();
+    S().entries.clear();
+    S().history.clear();
+    S().installed.clear();
+    S().jobs.clear();
+    S().events.clear();
+    S().next_id = 0;
+    S().paused_all = false;
     S().config = std::move(config);
     S().configured = true;
+    S().stopping = false;
+    S().menu_safe = copy.initially_menu_safe;
+    S().can_persist = true;
+    S().queue_path.clear();
+    if (!copy.receipt_path.empty()) {
+      S().queue_path = copy.receipt_path.parent_path() / "download-queue.json";
+      S().queue_lock = std::make_unique<fs::FileLock>();
+      S().can_persist = S().queue_lock->Acquire(S().queue_path, &storage_error, false);
+      if (S().can_persist) {
+        std::error_code ec;
+        const bool fresh = !std::filesystem::exists(S().queue_path, ec) && !ec;
+        S().can_persist = ReadQueueLocked();
+        if (S().can_persist) {
+          if (fresh) ImportReceiptsLocked();
+          RecoverInterruptedLocked();
+          CleanStagingLocked();
+          SaveQueueLocked(&storage_error);
+        } else {
+          S().queue.clear();
+          S().entries.clear();
+          S().history.clear();
+          S().installed.clear();
+          S().jobs.clear();
+          S().paused_all = false;
+          storage_error = "the saved download queue could not be read";
+        }
+      }
+    }
+    ++S().revision;
+    for (auto& worker : S().workers) worker = std::thread(WorkerLoop);
   }
+  if (!storage_error.empty()) LogLine("store_download: " + storage_error, true);
   LogLine("store_download: configured to install under '" +
               copy.layout.destination_root.string() + "' (" +
               (copy.layout.structured ? "structured" : "flat") +
@@ -569,8 +958,7 @@ std::optional<std::string> RegisterOffer(const OfferRecord& offer) {
     // active or queued, so a running download cannot lose its URL to catalogue scrolling.
     auto victim = S().offers.begin();
     while (victim != S().offers.end() &&
-           (victim->first == token || victim->first == S().active ||
-            std::find(S().queue.begin(), S().queue.end(), victim->first) != S().queue.end())) {
+           (victim->first == token || S().entries.contains(victim->first))) {
       ++victim;
     }
     if (victim == S().offers.end()) {
@@ -581,13 +969,98 @@ std::optional<std::string> RegisterOffer(const OfferRecord& offer) {
   return token;
 }
 
+static JobStatus VisibleJobStatus(const std::string& token) {
+  auto status = S().jobs.at(token);
+  const auto found = S().entries.find(token);
+  if (found != S().entries.end()) {
+    if (found->second.cancelled) {
+      status.state = JobState::kCancelled;
+      status.error = DownloadError::kCancelled;
+    } else if (found->second.paused || !QueueCanRunLocked()) {
+      status.state = JobState::kPaused;
+    }
+  }
+  return status;
+}
+
 std::optional<JobStatus> QueryJob(const std::string_view token) {
   const std::lock_guard<std::mutex> lock(S().mutex);
-  const auto found = S().jobs.find(std::string(token));
-  if (found == S().jobs.end()) {
-    return std::nullopt;
+  const std::string key(token);
+  if (!S().jobs.contains(key)) return std::nullopt;
+  return VisibleJobStatus(key);
+}
+
+DownloadQueueSnapshot SnapshotDownloads() {
+  const std::lock_guard lock(S().mutex);
+  DownloadQueueSnapshot snapshot;
+  snapshot.paused_all = S().paused_all;
+  snapshot.revision = S().revision;
+  for (const auto& token : S().queue) {
+    const auto& entry = S().entries.at(token);
+    if (!entry.cancelled)
+      snapshot.jobs.push_back({token, QueueTitle(entry.offer), entry.offer.artist,
+                               VisibleJobStatus(token), 0, entry.paused, entry.id});
   }
-  return found->second;
+  for (auto it = S().history.rbegin(); it != S().history.rend() &&
+       snapshot.history.size() < kHistoryLimit; ++it)
+    snapshot.history.push_back(it->row);
+  return snapshot;
+}
+
+std::uint64_t DownloadQueueRevision() {
+  const std::lock_guard lock(S().mutex);
+  return S().revision;
+}
+
+std::vector<DownloadEvent> TakeDownloadEvents() {
+  const std::lock_guard lock(S().mutex);
+  return std::exchange(S().events, {});
+}
+
+void SetDownloadMenuSafe(bool safe) {
+  const std::lock_guard lock(S().mutex);
+  if (safe == S().menu_safe) return;
+  S().menu_safe = safe;
+  ++S().revision;
+  if (!safe) {
+    for (const auto& [_, control] : S().active) control->interrupt.store(true);
+  }
+  S().wake_workers.notify_all();
+}
+
+bool DownloadRefreshAvailable() {
+  const std::lock_guard lock(S().mutex);
+  return S().queue.empty() && HasPendingLocked();
+}
+
+std::vector<PendingDownload> PendingDownloads() {
+  const std::lock_guard lock(S().mutex);
+  std::vector<PendingDownload> pending;
+  for (const auto& entry : S().history) {
+    if (entry.discovery_pending) {
+      auto path = PackagePath(entry.installed_relative, S().config.layout);
+      if (!path.empty()) pending.push_back({entry.id, std::move(path)});
+    }
+  }
+  return pending;
+}
+
+void AcknowledgeDownloads(const std::vector<std::uint64_t>& ids) {
+  const std::lock_guard lock(S().mutex);
+  std::vector<HistoryEntry*> changed;
+  for (auto& entry : S().history) {
+    if (entry.discovery_pending && std::ranges::find(ids, entry.id) != ids.end()) {
+      entry.discovery_pending = false;
+      changed.push_back(&entry);
+    }
+  }
+  if (changed.empty()) return;
+  if (!SaveQueueLocked()) {
+    for (auto* entry : changed) entry->discovery_pending = true;
+  } else {
+    TrimHistoryLocked();
+    ++S().revision;
+  }
 }
 
 std::optional<OfferRecord> FindRegisteredOffer(std::string_view token) {
@@ -607,15 +1080,14 @@ std::optional<std::string> QueuePackageDelete(PackageDeleteRequest request) {
     const std::lock_guard lock(S().mutex);
     if (!S().configured || S().stopping || !S().config.verify_package ||
         S().pending_deletion_refresh || S().active_deleting || !S().deletions.empty() ||
-        S().queue.size() + (S().active.empty() ? 0 : 1) >= kMaxQueuedJobs)
+        S().queue.size() >= kMaxQueuedJobs)
       return std::nullopt;
     if (S().next_deletion) S().jobs.erase("package-delete-" + std::to_string(S().next_deletion));
     token = "package-delete-" + std::to_string(++S().next_deletion);
     S().jobs[token] = JobStatus{JobState::kQueued};
     S().deletions.emplace(token, std::move(request));
-    S().queue.push_back(token);
   }
-  EnsureWorker();
+  S().wake_workers.notify_all();
   return token;
 }
 
@@ -721,7 +1193,7 @@ bool AnswerDownloadQuery(const std::string_view path, bool* answer) {
   const auto found = S().jobs.find(query->token);
   bool value = false;
   if (found != S().jobs.end()) {
-    const JobStatus& status = found->second;
+    const JobStatus status = VisibleJobStatus(found->first);
     switch (query->kind) {
       case JobQueryKind::kState:
         value = status.state == query->state;
@@ -743,9 +1215,98 @@ bool AnswerDownloadQuery(const std::string_view path, bool* answer) {
   return true;
 }
 
+static void ChangeQueue(JobCommandKind command, std::string_view token = {},
+                        std::uint64_t id = 0) {
+  const std::lock_guard lock(S().mutex);
+  if (!S().configured || S().stopping) return;
+  const bool all = token.empty() && !id;
+  const bool cancelled = command == JobCommandKind::kCancel;
+  const bool pause = command == JobCommandKind::kPause;
+  const bool previous_global = S().paused_all;
+  struct Change {
+    std::string token;
+    bool old_pause;
+    bool old_cancel;
+  };
+  std::vector<Change> changes;
+  if (all && !cancelled) {
+    if (S().paused_all == pause) return;
+    S().paused_all = pause;
+  } else {
+    for (auto& [key, entry] : S().entries) {
+      if (entry.cancelled || (id && id != entry.id) || (!token.empty() && key != token) ||
+          (!cancelled && entry.paused == pause))
+        continue;
+      changes.push_back({key, entry.paused, entry.cancelled});
+      if (cancelled) entry.cancelled = true;
+      else entry.paused = pause;
+    }
+    if (changes.empty()) return;
+  }
+
+  std::string error;
+  if (!SaveQueueLocked(&error)) {
+    S().paused_all = previous_global;
+    for (const auto& change : changes) {
+      auto& entry = S().entries.at(change.token);
+      entry.paused = change.old_pause;
+      entry.cancelled = change.old_cancel;
+    }
+    PostEventLocked({DownloadEventKind::kRejected, std::string(token), {}, false,
+                     DownloadError::kStorage, error});
+    return;
+  }
+
+  if (pause && all) {
+    for (const auto& [_, control] : S().active) control->interrupt.store(true);
+  }
+  bool completed = false;
+  for (const auto& change : changes) {
+    const auto running = S().active.find(change.token);
+    if (running != S().active.end()) {
+      if (pause || cancelled) running->second->interrupt.store(true);
+    } else if (cancelled) {
+      FinishDownloadLocked(change.token, JobStatus{JobState::kCancelled, 0, DownloadError::kCancelled});
+      completed = true;
+    }
+  }
+  if (completed) SaveQueueLocked();
+  ++S().revision;
+  S().wake_workers.notify_all();
+}
+
 bool HandleDownloadWrite(const std::string_view path) {
   if (!path.starts_with(kStorePrefix)) {
     return false;
+  }
+  if (path == "rbbz-store/queue/pause-all") {
+    ChangeQueue(JobCommandKind::kPause);
+    return true;
+  }
+  if (path == "rbbz-store/queue/resume-all") {
+    ChangeQueue(JobCommandKind::kResume);
+    return true;
+  }
+  if (path == "rbbz-store/queue/cancel-all") {
+    ChangeQueue(JobCommandKind::kCancel);
+    return true;
+  }
+  constexpr std::string_view queue_prefix = "rbbz-store/queue/";
+  if (path.starts_with(queue_prefix)) {
+    const auto action = path.substr(queue_prefix.size());
+    const auto slash = action.find('/');
+    const auto verb = action.substr(0, slash);
+    if (slash == action.npos || (verb != "pause" && verb != "resume" && verb != "cancel"))
+      return true;
+    const auto digits = action.substr(slash + 1);
+    std::uint64_t id = 0;
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), id);
+    if (error == std::errc{} && end == digits.data() + digits.size() && id) {
+      const auto command = verb == "pause" ? JobCommandKind::kPause :
+                           verb == "resume" ? JobCommandKind::kResume : JobCommandKind::kCancel;
+      ChangeQueue(command, {}, id);
+    }
+    return true;
   }
   if (path == "rbbz-store/library/dismiss-warning") {
     return true;
@@ -791,34 +1352,11 @@ bool HandleDownloadWrite(const std::string_view path) {
         LogLine("store_download: download-again accepted for " + command->token, false);
       }
       break;
-    case JobCommandKind::kCancel: {
-      bool active = false;
-      bool removed_queued = false;
-      {
-        const std::lock_guard<std::mutex> lock(S().mutex);
-        if (S().active == command->token) {
-          active = true;
-        } else {
-          const auto queued =
-              std::find(S().queue.begin(), S().queue.end(), command->token);
-          if (queued != S().queue.end() && !S().deletions.contains(command->token)) {
-            S().queue.erase(queued);
-            JobStatus& status = S().jobs[command->token];
-            status.state = JobState::kCancelled;
-            status.error = DownloadError::kCancelled;
-            removed_queued = true;
-          }
-        }
-      }
-      // Logged outside the lock: LogLine takes it too.
-      if (removed_queued) {
-        LogLine("store_download: queued job " + command->token + " cancelled", false);
-      }
-      if (active) {
-        S().cancel.store(true);
-      }
+    case JobCommandKind::kPause:
+    case JobCommandKind::kResume:
+    case JobCommandKind::kCancel:
+      ChangeQueue(command->kind, command->token);
       break;
-    }
   }
   return true;
 }
@@ -830,34 +1368,27 @@ void StopDownloads() {
   {
     const std::lock_guard<std::mutex> lock(S().mutex);
     S().stopping = true;
-    S().cancel.store(true);
-    S().queue.clear();
+    for (const auto& [_, control] : S().active) control->interrupt.store(true);
     S().deletions.clear();
   }
-  if (S().worker.joinable()) {
-    S().worker.join();
-  }
+  S().wake_workers.notify_all();
+  for (auto& worker : S().workers) if (worker.joinable()) worker.join();
+  std::string error;
   {
     const std::lock_guard<std::mutex> lock(S().mutex);
-    S().stopping = false;
-    S().worker_running = false;
-    S().active.clear();
-    S().active_deleting = false;
+    if (S().queue_lock && S().can_persist) SaveQueueLocked(&error);
+    S().queue_lock.reset();
   }
+  if (!error.empty()) LogLine("store_download: the download queue could not be saved: " + error, true);
 }
 
 void WaitForDownloadsIdle() {
-  for (;;) {
-    bool busy = false;
-    {
-      const std::lock_guard<std::mutex> lock(S().mutex);
-      busy = S().worker_running || !S().queue.empty() || !S().active.empty();
-    }
-    if (!busy) {
-      break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+  std::unique_lock lock(S().mutex);
+  const auto idle = [] {
+    return S().stopping || (S().active.empty() && !S().active_deleting &&
+        (!S().menu_safe || S().deletions.empty()) && NextTransferLocked() == S().queue.end());
+  };
+  while (!idle()) S().wake_workers.wait_for(lock, std::chrono::milliseconds(250));
 }
 
 void ResetDownloadsForTesting() {
@@ -866,6 +1397,13 @@ void ResetDownloadsForTesting() {
   S().offers.clear();
   S().jobs.clear();
   S().installed.clear();
+  S().queue.clear();
+  S().entries.clear();
+  S().history.clear();
+  S().events.clear();
+  S().next_id = 0;
+  S().paused_all = false;
+  S().queue_path.clear();
   S().deletions.clear();
   S().next_deletion = 0;
   S().pending_deletion_refresh = 0;

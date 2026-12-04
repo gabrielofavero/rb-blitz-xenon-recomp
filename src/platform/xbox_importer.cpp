@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <rex/utility.h>
+#include <windows.h>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Storage.h>
 
@@ -96,6 +97,15 @@ ImportSources FindImportSources(const fs::path& local_state) {
       continue;
     }
     if (!fs::is_regular_file(status)) continue;
+    // Keep the source open without write sharing while inspecting it. Device
+    // Portal can expose the filename before it has finished writing the upload.
+    const winrt::file_handle read_guard{CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                                  OPEN_EXISTING, nullptr)};
+    if (!read_guard) {
+      const auto last_error = GetLastError();
+      if (last_error == ERROR_SHARING_VIOLATION || last_error == ERROR_LOCK_VIOLATION) return {};
+      continue;
+    }
     if (installer::EqualsIgnoreCase(path.extension().string(), ".zip")) {
       ultimate.push_back(path);
     } else if (HasPackageHeader(path)) {

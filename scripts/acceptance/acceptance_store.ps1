@@ -20,13 +20,11 @@
 #             asks for the search page too, so the results open in the retail
 #             browser without a second press. Then A on the first result opens the details screen,
 #             where the box that carries DOWNLOAD also carries the custom's own credit block
-#             (P9-13: charted by, released at, downloads), DOWNLOAD is pressed, and the install is
-#             asserted on disk, in the receipt and in the log. The installed toast is then read for
-#             P9-14's **A Refresh**, A is pressed, and the boot proves what the prompt asks: the
-#             sentinel's own line, a further discovery pass, the main menu coming back, and the
-#             downloaded title on Your Songs **in the same session** - no restart. No price,
-#             currency or purchase word appears on the browser, the details page or the browser it
-#             returns to (read before the download, because A ends the visit at the main menu).
+#             (P9-13: charted by, released at, downloads), and Download adds the song to the
+#             persistent queue without taking focus. The install is checked on disk, in the
+#             receipt, and in queue history. Play opens the pending songs prompt. Choosing Refresh
+#             starts native discovery and returns to Your Songs with the installed title in the
+#             same session. The browser and details page remain free of purchase chrome.
 #   Install - the next boot, same profile, same DLC root: the downloaded song is on the title's
 #             own song list, which is the plan's "appears in the song list". The song's name is
 #             read out of the Store leg's install line (`store_download: job <job> installed
@@ -220,7 +218,16 @@ function Invoke-ChildScript([string]$Script, [hashtable]$Named) {
 
 function Drive {
     param([string[]]$Actions)
-    & (Join-Path $PSScriptRoot '..\diagnostics\drive_ui.ps1') -Actions $Actions -BuildDir $BuildDir -OutDir $shotsRel | Out-Null
+    # The scratch launcher profile enables Interface Mapping's keyboard defaults.
+    $mapped = @(foreach ($action in $Actions) {
+        switch -Exact ($action) {
+            'key:a' { 'key:key_enter' }
+            'key:b' { 'key:esc' }
+            'key:start' { 'key:a' }
+            default { $action }
+        }
+    })
+    & (Join-Path $PSScriptRoot '..\diagnostics\drive_ui.ps1') -Actions $mapped -BuildDir $BuildDir -OutDir $shotsRel | Out-Null
 }
 
 function Save-Shot([string]$Name) {
@@ -770,9 +777,7 @@ function Invoke-StoreLeg {
         Assert-Label $detailsText @('CHARTED') 'store: the details page names the custom''s charter'
         Assert-Label $detailsText @('RELEASED', 'DOWNLOADS') 'store: the details page carries the release date and download count'
 
-        # The details page returns to the browser with no chrome either. It is read here, before
-        # the download, because P9-14's same-session route ends the visit at the main menu (the A
-        # Refresh leaves the store), so this state would otherwise go unread.
+        # The details page returns to the browser without purchase chrome.
         Drive @('key:b', 'wait:3')
         Add-Step 'store: Back returns to the browser' (Wait-ForScreenName 'store_browser_screen' 20 'back from details') (Get-Screen)
         Start-Sleep -Seconds 2
@@ -783,17 +788,15 @@ function Invoke-StoreLeg {
         Drive @('key:a', 'wait:4')
         Add-Step 'store: A reopens the details screen' (Wait-ForScreenName 'store_info_screen' 20 'details again') (Get-Screen)
 
-        # Press Download (row 0 is where this build's Download row sits) and follow the transfer.
-        # P9-6: the press opens a modal popup over the details page, and the panel's own text
-        # carries the state (`Downloading from RhythmVerse...`, then `Downloaded '<Artist - Title>'.`).
-        # The caption strip no longer reports any of it.
+        # Enqueue the offer and verify the detail page remains available during transfer.
         $installsBefore = Get-LogMatches "store_download: job \w+ installed '"
         Drive @('key:a', 'wait:1')
-        $popupText = Get-ScreenText 'popup.png'
-        # Whichever state the capture caught: a 5 MB transfer can finish inside the capture's own
-        # delay, and both sentences exist only in this panel.
-        $popupShown = $popupText.Contains('DOWNLOADING') -or $popupText.Contains('DOWNLOADED')
-        Add-Step 'store: the Download press opens the download popup' $popupShown (($popupText -replace '\s+', ' ').Trim())
+        Save-Shot 'download-queued.png' | Out-Null
+        Refresh-LogText
+        Assert-Log 'store_download: start accepted for \w+' 'store: the Download press reached the service'
+        Assert-LogAbsent 'panel=rbbz_download_panel\b' 'store: enqueue leaves the details page focused'
+        Drive @('key:b', 'wait:2')
+        Add-Step 'store: Back works while a download is queued' (Wait-ForScreenName 'store_browser_screen' 20 'back after enqueue')
         $deadline = (Get-Date).AddSeconds($DownloadWaitSec)
         $installed = $null
         while ((Get-Date) -lt $deadline) {
@@ -804,21 +807,15 @@ function Invoke-StoreLeg {
             }
             Start-Sleep -Seconds 2
         }
-        Assert-Log 'store_download: start accepted for \w+' 'store: the Download press reached the service'
         Add-Step 'store: the transfer installed a package' ($null -ne $installed -and $installed.Success) $(if ($installed -and $installed.Success) { $installed.Value } else { 'no install line' })
         if ($installed -and $installed.Success) {
             $script:installedTitle = $installed.Groups[2].Value
             $script:installedPath = $installed.Groups[3].Value
             $script:installedBytes = [int]$installed.Groups[4].Value
-            # The same panel switches to its outcome state, and P9-14 gives that state a second
-            # action: the prompt reads A Refresh beside B Close.
-            $doneText = Wait-ForScreen 'popup-done.png' 'DOWNLOADED' 30 'the popup''s outcome state'
-            Assert-Label $doneText @('DOWNLOADED', 'CLOSE') 'store: the popup reports the install'
-            Assert-Label $doneText @('REFRESH') 'store: the installed toast offers A Refresh'
-        }
+            Save-Shot 'download-complete.png' | Out-Null
+        } else { return }
 
-        # The install is a file in the resolved root, the staging directory is empty again, the
-        # receipt carries the transfer, and the host asked for its refresh.
+        # The install persists independently of the guest song list.
         if ($script:installedPath) {
             $full = if ([System.IO.Path]::IsPathRooted($script:installedPath)) { $script:installedPath } else { Join-Path $work $script:installedPath }
             Add-Step 'store: the installed file exists' (Test-Path -LiteralPath $full) $full
@@ -852,28 +849,42 @@ function Invoke-StoreLeg {
             $leftovers = if (Test-Path -LiteralPath $staging) { @(Get-ChildItem -LiteralPath $staging -Recurse -File -ErrorAction SilentlyContinue) } else { @() }
             Add-Step 'store: staging is empty after the commit' ($leftovers.Count -eq 0) "$($leftovers.Count) leftover(s)"
         }
-        $receiptText = Get-FileText (Join-Path $profileDir 'store\downloads.tsv')
-        Add-Step 'store: the receipt records the transfer as pending' ($receiptText -match '(?m)^[^\s#].*\spending\s') (($receiptText -replace "`r?`n", ' | '))
-        Assert-Log "dlc: the store's install asked for a refresh" 'store: the install asked for a library refresh'
-        Assert-Log 'dlc: the refresh finished \(\d+ package\(s\)\)' 'store: the refresh finished'
-
-        # P9-14: **A Refresh** on the toast. The press runs the main menu's own two statements - the
-        # sentinel and the discovery page - so the song the transfer just installed is listed in
-        # this same session. Three host oracles, in the order the press produces them: the
-        # sentinel's own line, a further `content_pipeline: attempt` (the title re-enters its
-        # discovery pass), and the main menu coming back on its own (nothing restarts).
-        Refresh-LogText
-        $refreshBefore = Get-LogMatches 'dlc: refresh asked for'
-        $attemptsBefore = Get-LogMatches 'content_pipeline: attempt \d+ started'
-        Drive @('key:a', 'wait:3')
-        $deadline = (Get-Date).AddSeconds($ScreenTimeoutSec)
+        $token = $installed.Groups[1].Value
+        $queuePath = Join-Path $profileDir 'store\download-queue.json'
+        $receiptPath = Join-Path $profileDir 'store\downloads.tsv'
+        $receiptPattern = '(?m)^[^#\r\n]*\t' + [regex]::Escape($token) + '\t[^\r\n]*\tpending\t'
+        $receiptWritten = $false
+        $deadline = (Get-Date).AddSeconds(10)
         while ((Get-Date) -lt $deadline) {
-            Refresh-LogText
-            if ((Get-LogMatches 'dlc: refresh asked for') -gt $refreshBefore) { break }
-            Start-Sleep -Seconds 1
+            $receiptWritten = (Get-FileText $receiptPath) -match $receiptPattern
+            if ($receiptWritten) { break }
+            Start-Sleep -Milliseconds 250
         }
-        Add-Step 'store: A Refresh asks for the library refresh' ((Get-LogMatches 'dlc: refresh asked for') -gt $refreshBefore) 'the sentinel reached the host'
+        Add-Step 'store: the receipt records the accepted job as pending' $receiptWritten $token
+        $queue = Get-FileText $queuePath | ConvertFrom-Json
+        $pending = @($queue.history | Where-Object { $_.token -eq $token -and $_.state -eq 'installed' -and $_.pending })
+        Add-Step 'store: queue history persists an installed job awaiting discovery' ($pending.Count -eq 1) $token
 
+        # The main-menu Play route prompts before opening Your Songs. The
+        # first row ignores the pending install for the current visit.
+        $promptScreen = 'rbbz_download_refresh_screen'
+        $play = Open-ScreenByRow -Expected $promptScreen -Hint 0 -Tag 'pending downloads'
+        Add-Step 'store: Play opens the pending download prompt' ($play -eq 0) (Get-Screen)
+        if ($play -ne 0) { return }
+        $promptText = Get-ScreenText 'download-refresh-prompt.png'
+        Assert-Label $promptText @('REFRESH', 'IGNORE') 'store: the prompt offers Refresh and Ignore'
+        Drive @('key:a', 'wait:2')
+        Add-Step 'store: Ignore continues to Your Songs' (Wait-ForScreenName 'song_select_screen' 20 'ignore pending downloads')
+        $queue = Get-FileText $queuePath | ConvertFrom-Json
+        $pending = @($queue.history | Where-Object { $_.token -eq $token -and $_.pending })
+        Add-Step 'store: Ignore preserves the pending install' ($pending.Count -eq 1) $token
+
+        $play = Open-ScreenByRow -Expected $promptScreen -Hint 0 -Tag 'refresh pending downloads'
+        Add-Step 'store: the next Play visit prompts again' ($play -eq 0) (Get-Screen)
+        if ($play -ne 0) { return }
+        Refresh-LogText
+        $attemptsBefore = Get-LogMatches 'content_pipeline: attempt \d+ started'
+        Drive @('key:down', 'wait:0.5', 'key:a', 'wait:3')
         $deadline = (Get-Date).AddSeconds($ScreenTimeoutSec * 2)
         $passReran = $false
         while ((Get-Date) -lt $deadline) {
@@ -881,44 +892,21 @@ function Invoke-StoreLeg {
             if ((Get-LogMatches 'content_pipeline: attempt \d+ started') -gt $attemptsBefore) { $passReran = $true; break }
             Start-Sleep -Seconds 2
         }
-        Add-Step 'store: the refresh re-enters the discovery pass' $passReran 'a further content_pipeline attempt'
-
-        # The pass leaves on its own; no capture runs while it does (the 2026-10-22 trap), so the
-        # wait is the host's own `native_mouse: screen=` line.
-        $deadline = (Get-Date).AddSeconds($ScreenTimeoutSec * 2)
-        $menuBack = $false
-        while ((Get-Date) -lt $deadline) {
-            if ((Get-Screen) -eq 'splash_screen') { $menuBack = $true; break }
-            Start-Sleep -Seconds 2
-        }
-        Add-Step 'store: the discovery pass returns to the main menu' $menuBack (Get-Screen)
-
-        # Play opens the song list, and the title the Store leg installed is on it - the plan's
-        # "listed without a restart". The press is retried and a keyboard accept follows the click,
-        # the same shape the Install leg uses (the payload lands around the first click).
-        if ($menuBack -and $script:installedTitle) {
-            Drive @('mouse:0.5:0.78', 'wait:1')
-            $opened = $false
-            $listText = ''
-            for ($attempt = 0; $attempt -lt 4 -and -not $opened; $attempt++) {
-                ClickRow 0 'play' | Out-Null
-                $listText = Wait-ForScreen 'songs-same-session.png' 'YOUR SONGS' 25 'the song list'
-                if ($listText.Contains('YOUR SONGS')) { $opened = $true; break }
-                Drive @('key:a', 'wait:5')
-                $listText = Get-ScreenText 'songs-same-session.png'
-                if ($listText.Contains('YOUR SONGS')) { $opened = $true; break }
-                Drive @('mouse:0.5:0.78', 'wait:2')
-            }
-            Add-Step 'store: Play opens the song list in the same session' $opened (Get-Screen)
-            if ($opened) {
-                $title = $script:installedTitle
-                $at = $title.IndexOf(' - ')
-                if ($at -ge 0) { $title = $title.Substring($at + 3) }
-                $words = @($title.ToUpperInvariant() -split '[^A-Z0-9]+' | Where-Object { $_.Length -ge 4 })
-                if ($words.Count -eq 0) { $words = @($title.ToUpperInvariant()) }
-                $missing = @($words | Where-Object { -not $listText.Contains($_) })
-                Add-Step 'store: the downloaded song is listed without a restart' ($missing.Count -eq 0) "title '$title'; missing [$($missing -join ', ')]"
-            }
+        Add-Step 'store: choosing Refresh starts native discovery' $passReran
+        $opened = Wait-ForScreenName 'song_select_screen' ($ScreenTimeoutSec * 2) 'return to Your Songs after discovery'
+        Add-Step 'store: discovery returns to Your Songs in the same session' $opened (Get-Screen)
+        if ($opened) {
+            $queue = Get-FileText $queuePath | ConvertFrom-Json
+            $discovered = @($queue.history | Where-Object { $_.token -eq $token -and $_.state -eq 'installed' -and -not $_.pending })
+            Add-Step 'store: native discovery acknowledges the pending install' ($discovered.Count -eq 1) $token
+            $listText = Get-ScreenText 'songs-same-session.png'
+            $title = $script:installedTitle
+            $at = $title.IndexOf(' - ')
+            if ($at -ge 0) { $title = $title.Substring($at + 3) }
+            $words = @($title.ToUpperInvariant() -split '[^A-Z0-9]+' | Where-Object { $_.Length -ge 4 })
+            if ($words.Count -eq 0) { $words = @($title.ToUpperInvariant()) }
+            $missing = @($words | Where-Object { -not $listText.Contains($_) })
+            Add-Step 'store: the downloaded song is listed without a restart' ($missing.Count -eq 0) "title '$title'; missing [$($missing -join ', ')]"
         }
     } finally {
         Stop-Leg $proc
@@ -952,9 +940,7 @@ function Invoke-InstallLeg {
         Add-Step 'install: a downloaded title is known from the Store leg' $false 'no install line in Store.log'
         return
     }
-    # The plan's own rule: the next boot's discovery is what makes the song playable. P9-14's A
-    # Refresh is the same-session path and the Store leg measures it; this leg keeps the next-boot
-    # check, which is also the route the toast's **B** leaves (close now, the song next start).
+    # Verify the installed package remains discoverable after a new launch.
     $proc = Start-Leg 'Install' $profileDir $dlcRoot $InstallBootTimeoutSec
     try {
         if (-not (Enter-MainMenu $InstallBootTimeoutSec)) { return }

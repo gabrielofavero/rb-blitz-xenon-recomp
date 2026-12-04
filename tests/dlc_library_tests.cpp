@@ -271,18 +271,28 @@ int main() {
     CHECK_TRUE(FindItem(missing, kRb3TitleId, kMarketplace, "loose-con") != nullptr);
   }
 
-  BeginCase("several roots are one library, and a missing root is reported");
+  BeginCase("a refresh includes a new download root alongside the existing library");
   {
     Scratch s;
     const fs::path first = s.base / "first";
     const fs::path second = s.base / "second";
+    const fs::path downloads = s.base / "downloads";
+    const fs::path cache = s.base / "identity-cache";
+    const std::vector roots{first, second, downloads};
     WritePackage(first / "one", "CON ", kRb3TitleId, kSavedGame);
     WritePackage(second / "two", "CON ", kRb2TitleId, kSavedGame);
 
-    const LibraryScanResult scan = ScanDlcLibraries({first, second, s.base / "missing"});
+    const auto scan = ScanDlcLibrariesCached(roots, cache);
     CHECK_EQ(scan.items.size(), 2);
     CHECK_EQ(scan.rejected.size(), 1);
-    CHECK_TRUE(FindRejected(scan, "missing") != nullptr);
+    CHECK_TRUE(FindRejected(scan, "downloads") != nullptr);
+
+    WritePackage(downloads / "new-download", "CON ", kRb3TitleId, kMarketplace);
+    const auto refreshed = ScanDlcLibrariesCached(roots, cache);
+    CHECK_EQ(refreshed.items.size(), 3);
+    CHECK_TRUE(FindItem(refreshed, kRb3TitleId, kMarketplace, "one") != nullptr);
+    CHECK_TRUE(FindItem(refreshed, kRb2TitleId, kMarketplace, "two") != nullptr);
+    CHECK_TRUE(FindItem(refreshed, kRb3TitleId, kMarketplace, "new-download") != nullptr);
   }
 
   BeginCase("a name fits the guest's field, and a long one keeps a readable prefix");

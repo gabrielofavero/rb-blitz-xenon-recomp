@@ -10,6 +10,7 @@
 
 #include "input/remap.h"
 #include "ui/notifications.h"
+#include "ui/download_prompt.h"
 #include "ui/achievements_overlay.h"
 #include "hooks/gameplay_input.h"
 #include "input/effective_input.h"
@@ -680,6 +681,19 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
               if (now < pulse_end)
                 state.buttons = uint16_t(state.buttons) | pulse_buttons;
             }
+          }
+          if (user_index == 0) {
+            uint16_t buttons = state.buttons;
+            int16_t right_y = state.thumb_ry;
+            FilterDownloadQueuePad(buttons, right_y,
+                !capture_armed && !modal_blocked && physical.window_focused);
+            state.buttons = buttons;
+            state.thumb_ry = right_y;
+            const auto start = remap::TargetBit(remap::Target::kStart);
+            const bool passthrough = ui::download_prompt::RefreshHold().Start(
+                (state.buttons & start) != 0,
+                !capture_armed && !modal_blocked && physical.window_focused);
+            state.buttons = uint16_t((state.buttons & ~start) | (passthrough ? start : 0));
           }
           // The SDK accounts packets after this transformation and final UI suppression.
         });

@@ -229,6 +229,12 @@ inline constexpr char kSplashRecord[] = "ui/splash/gen/splash.milo_xbox";
 inline constexpr char kSongSelectRecord[] = "ui/song_select/gen/song_select.milo_xbox";
 bool PrepareSongManagement(const std::vector<uint8_t>& source,
                            std::vector<uint8_t>* scene, std::string* error);
+bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
+                          const std::vector<uint8_t>& store_info,
+                          const std::vector<uint8_t>& buttons, bool portrait, float aspect,
+                          std::vector<uint8_t>* scene, std::string* error);
+bool PrepareDownloadQueueList(const std::vector<uint8_t>& source, bool portrait,
+                              std::vector<uint8_t>* scene, std::string* error);
 bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
                                const std::vector<uint8_t>& album_source,
                                std::vector<uint8_t>* scene, std::string* error);

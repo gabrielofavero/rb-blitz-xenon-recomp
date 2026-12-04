@@ -445,7 +445,22 @@ if(RBBLITZ_XBOX_UWP)
     add_executable(rb_blitz WIN32 ${RBBLITZ_SOURCES})
     target_include_directories(rb_blitz SYSTEM PRIVATE
         "${RBBLITZ_XBOX_CPPWINRT}" "${REXSDK_DIR}/thirdparty/sdl3/include")
-    target_link_options(rb_blitz PRIVATE "LINKER:/APPCONTAINER")
+    # Clang's implicit desktop VC search path can resolve default CRT libraries
+    # before the Store directory. Link the Store import libraries explicitly.
+    set(RBBLITZ_XBOX_STORE_LIB_DIR "$ENV{VCToolsInstallDir}/lib/x64/store")
+    if(NOT EXISTS "${RBBLITZ_XBOX_STORE_LIB_DIR}/msvcrt.lib")
+        message(FATAL_ERROR "Xbox builds require the x64 Visual C++ Store libraries (vcvarsall x64 store).")
+    endif()
+    target_link_directories(rb_blitz BEFORE PRIVATE "${RBBLITZ_XBOX_STORE_LIB_DIR}")
+    set(RBBLITZ_XBOX_CRT_SUFFIX "$<$<CONFIG:Debug>:d>")
+    target_link_libraries(rb_blitz PRIVATE
+        "${RBBLITZ_XBOX_STORE_LIB_DIR}/msvcrt${RBBLITZ_XBOX_CRT_SUFFIX}.lib"
+        "${RBBLITZ_XBOX_STORE_LIB_DIR}/msvcprt${RBBLITZ_XBOX_CRT_SUFFIX}.lib"
+        "${RBBLITZ_XBOX_STORE_LIB_DIR}/vcruntime${RBBLITZ_XBOX_CRT_SUFFIX}.lib")
+    target_link_options(rb_blitz PRIVATE "LINKER:/APPCONTAINER"
+        "LINKER:/NODEFAULTLIB:msvcrt${RBBLITZ_XBOX_CRT_SUFFIX}.lib"
+        "LINKER:/NODEFAULTLIB:msvcprt${RBBLITZ_XBOX_CRT_SUFFIX}.lib"
+        "LINKER:/NODEFAULTLIB:vcruntime${RBBLITZ_XBOX_CRT_SUFFIX}.lib")
 elseif(ANDROID)
     add_library(rb_blitz SHARED ${RBBLITZ_SOURCES})
 elseif(WIN32)

@@ -1539,6 +1539,45 @@ void TestSearchRowGateSurvivesCompileAndParse() {
   CHECK_TRUE(FindSearchGate(*select, 1) != nullptr);
 }
 
+void TestDownloadQueuePanel() {
+  BeginCase("Downloads opens a local guest panel and keeps Search on its established path");
+  auto record = StoreMenuScreenRecord();
+  std::string why;
+  CHECK_TRUE(rb_blitz::store::AddSearchKeyboard(&record, &why));
+  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(&record, 1, "open_store_search", &why));
+  CHECK_TRUE(rb_blitz::store::AddDownloadQueue(&record, &why, true, false));
+  const auto bytes = rb_blitz::ui::dtb::Compile(record);
+  std::vector<Node> parsed;
+  rb_blitz::ui::dtb::RootHeader header;
+  CHECK_TRUE(rb_blitz::ui::dtb::Parse(bytes.data(), bytes.size(), &parsed, &header, &why));
+  const Node* select = nullptr;
+  const Node* queue = nullptr;
+  const Node* footer = nullptr;
+  for (const auto& node : parsed) {
+    if (const auto* match = FindNamedMethodNode(node, "store_menu_panel", "SELECT_MSG"))
+      select = match;
+    if (const auto* match = FindNamedMethodNode(node, "store_menu_panel", "queue_footer_showing"))
+      footer = match;
+    if (node.kids.size() >= 3 && node.kids[2].text == rb_blitz::store::kDownloadQueuePanel)
+      queue = &node;
+  }
+  CHECK_TRUE(select && FindSearchGate(*select, 1));
+  const auto* downloads = select ? FindSearchGate(*select, 2) : nullptr;
+  CHECK_TRUE(downloads && downloads->kids[2].kids.size() == 2 &&
+             downloads->kids[2].kids[0].text == rb_blitz::store::kDownloadQueuePanel &&
+             downloads->kids[2].kids[1].text == "open");
+  CHECK_TRUE(queue && FindMethod(*queue, "open") && FindMethod(*queue, "reload") &&
+             FindMethod(*queue, "BUTTON_DOWN_MSG") && FindMethod(*queue, "toggle_selected"));
+  CHECK_TRUE(footer && HasSymbol(*footer, "InlineHelp.ihp") && HasSymbol(*footer, "set_showing"));
+  const auto* layout = queue ? FindMethod(*queue, "layout") : nullptr;
+  CHECK_TRUE(layout && HasSymbol(*layout, "download_queue_history_title.lbl"));
+  CHECK_TRUE(layout && std::any_of(layout->kids.begin(), layout->kids.end(), [](const Node& node) {
+    return node.tag == rb_blitz::ui::dtb::kCommand && node.kids.size() == 3 &&
+           node.kids[0].text == "download_queue_back.grp" && node.kids[1].text == "set_showing" &&
+           node.kids[2].text == "TRUE";
+  }));
+}
+
 // `store-edit <file.dtb> store|info|search|buttons|start`: run the store-record transforms against
 // a real shipped record and print the refusal reason, plus the method the transform looked at. This
 // is the measurement half of those edits - the payload applies them to whatever `ui/store/gen/*.dtb`
@@ -3381,6 +3420,7 @@ int main(int argc, char** argv) {
   TestSearchKeyboardScreenMethods();
   TestSearchKeyboardSurvivesCompileAndParse();
   TestSearchRowGateSurvivesCompileAndParse();
+  TestDownloadQueuePanel();
   TestStorePriceFooter();
   TestStoreInfoPriceChrome();
   TestStoreHeading();

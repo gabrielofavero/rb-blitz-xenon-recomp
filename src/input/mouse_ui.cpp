@@ -216,6 +216,7 @@ std::unique_ptr<rex::ui::IDialog> CreateMouseMenuCursor(rex::ui::IUISystem& ui) 
 #include "input/touch_controls.h"
 #include "hooks/render_settings.h"
 #include "ui/menu_music_player.h"
+#include "ui/download_prompt.h"
 
 #include <cstring>
 #include <limits>
@@ -489,6 +490,8 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
   float ToLogical() const { int logical = 0; if (auto* window = Window()) SDL_GetWindowSize(window, &logical, nullptr); const int physical = Width(); return physical ? float(logical) / physical : 1.0f; }
 
   void OnLostFocus() {
+    ui::download_prompt::RefreshHold().Context(0, false);
+    ui::download_prompt::RefreshHold().Pointer(ui::download_prompt::PointerPhase::kCancel, 0, 0);
     EndLanePointer();
     EndDrag();
     ui::music::CancelPlayerPointer();
@@ -545,6 +548,14 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
         (clip && !MenuBounds{0, 0, 1, 1}.Contains(p))) return {};
     return p;
   }
+  bool DownloadPointer(ui::download_prompt::PointerPhase phase, rex::InputEvent& e) {
+    const auto width = Width(), height = Height();
+    if (width <= 0 || height <= 0) return false;
+    if (!ui::download_prompt::RefreshHold().Pointer(phase, float(e.x) / width, float(e.y) / height))
+      return false;
+    e.handled = true;
+    return true;
+  }
   void OnMouseMove(rex::InputEvent& e) {
     g_pointer_is_touch.store(e.is_touch, std::memory_order_relaxed);
     if (touch::ConsumeMouse(e.is_touch, touch::Phase::kMove, GameScreenActive())) {
@@ -554,6 +565,7 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
     if (auto changed = e.is_touch ? last_device::Touch() : last_device::MouseMove(e.x, e.y))
       REXLOG_INFO("button_schemes: active {} (device {})", changed->scheme,
                   changed->using_touch ? "touch" : "mouse");
+    if (DownloadPointer(ui::download_prompt::PointerPhase::kMove, e)) return;
     if (PlayerEvent(ui::music::PointerEvent::kMove, e)) return;
     if (LaneEvent(touch::Phase::kMove, e)) return;
     if (TouchListEvent(MenuTouchPhase::kMove, e)) return;
@@ -581,6 +593,8 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
     if (auto changed = e.is_touch ? last_device::Touch() : last_device::MouseButton())
       REXLOG_INFO("button_schemes: active {} (device {})", changed->scheme,
                   changed->using_touch ? "touch" : "mouse");
+    if (e.button == rex::MouseButton::kLeft && MouseSupportEnabled() &&
+        DownloadPointer(ui::download_prompt::PointerPhase::kDown, e)) return;
     if (PlayerEvent(ui::music::PointerEvent::kDown, e)) return;
     if (LaneEvent(touch::Phase::kDown, e)) return;
     // The raw mask is device state, so it is recorded whatever the gates say: the sampler applies
@@ -615,6 +629,8 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
       return;
     }
     g_mouse_buttons.fetch_and(~MouseMask(e.button));
+    if (e.button == rex::MouseButton::kLeft &&
+        DownloadPointer(ui::download_prompt::PointerPhase::kUp, e)) return;
     if (PlayerEvent(ui::music::PointerEvent::kUp, e)) return;
     if (LaneEvent(touch::Phase::kUp, e)) return;
     if (TouchListEvent(MenuTouchPhase::kUp, e)) return;

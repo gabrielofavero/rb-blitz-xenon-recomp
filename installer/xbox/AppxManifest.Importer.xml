@@ -3,7 +3,7 @@
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          IgnorableNamespaces="uap">
   <Identity Name="RBBlitz.DevModeImporter" Publisher="CN=RB Blitz Dev Mode Importer"
-            Version="1.0.1.0" ProcessorArchitecture="x64" />
+            Version="1.0.6.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Rock Band Blitz</DisplayName>
     <PublisherDisplayName>Rock Band Blitz</PublisherDisplayName>

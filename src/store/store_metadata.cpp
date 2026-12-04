@@ -327,10 +327,11 @@ Offer OfferFromSong(const SongFile& song, std::string_view resolved_download_url
   return offer;
 }
 
-FrontMenu RhythmVerseFrontMenu() {
+FrontMenu RhythmVerseFrontMenu(std::string_view downloads_label) {
   FrontMenu menu;
   menu.entries.push_back({kRecentlyAddedMenuId, kRecentlyAddedLabel});
   menu.entries.push_back({kSearchMenuId, kSearchMenuLabel});
+  menu.entries.push_back({kDownloadsMenuId, std::string(downloads_label)});
   return menu;
 }
 

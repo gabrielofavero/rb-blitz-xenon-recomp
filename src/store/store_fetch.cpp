@@ -14,6 +14,7 @@
 #include <string>
 #include <utility>
 
+#include "localization/catalog.h"
 #include "settings/runtime_settings.h"
 #include <rex/ppc/hook.h>
 #include <rex/logging/log_category.h>
@@ -221,7 +222,8 @@ bool ServeStoreRequest(PPCContext& ctx, uint8_t* base, uint32_t path_string) {
   }
   // Search is requested only after the loading modal observes a terminal answer.
   // Never stall the guest here: drawing and cancellation must keep running.
-  const ServedRecord record = RecordForRequest(path, g_serve_dir);
+  const ServedRecord record = RecordForRequest(
+      path, g_serve_dir, localization::Text("recomp.store.download.downloads"));
   if (record.bytes.empty()) {
     LogOnce(path, "no record for '" + path + "': " + record.source);
     return false;

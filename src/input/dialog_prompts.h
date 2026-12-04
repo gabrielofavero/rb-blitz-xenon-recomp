@@ -16,7 +16,8 @@ inline MenuDialogScope DialogScopeFor(std::string_view panel, std::string_view f
   if (panel == "server_connect_panel" && portrait_graphics_preparing)
     return MenuDialogScope::kGraphicsPreparation;
   if (panel == "error_popup_panel" || panel == "rbbz_download_panel" ||
-      panel == "rbbz_search_loading_panel" || panel == "rbbz_library_panel" ||
+      panel == "rbbz_download_queue_panel" || panel == "rbbz_search_loading_panel" ||
+      panel == "rbbz_library_panel" ||
       IsSongManagementPanel(panel))
     return MenuDialogScope::kPanel;
   return focus == "shortcuts.lst" ? MenuDialogScope::kShortcuts : MenuDialogScope::kNone;

@@ -87,7 +87,7 @@ void TestRequestPaths() {
 }
 
 void TestFrontMenuText() {
-  BeginCase("the front menu is text with the two owner entries");
+  BeginCase("the front menu includes the local Downloads row");
   std::string why;
   const std::string text = BuildFrontMenuText(RhythmVerseFrontMenu(), &why);
   CHECK_TRUE(why.empty());
@@ -98,6 +98,7 @@ void TestFrontMenuText() {
                "(submenus\n"
                "  (\"/eng/recent/\" \"Recently Added\" TRUE random_song)\n"
                "  (\"/eng/search/\" \"Search\" TRUE random_song)\n"
+               "  (\"/eng/downloads/\" \"Downloads\" TRUE random_song)\n"
                ")\n"
                "(new_releases \"/eng/recent/\")\n");
   // The key is a bare symbol, each row a three-element array whose first element is the provider
@@ -443,9 +444,14 @@ void TestRecordChoice() {
   CHECK_TRUE(BuiltinRecord("dlc_store/europe/offers/abc/", &why).empty());
   CHECK_TRUE(Contains(why, "no built-in record"));
 
-  const rb_blitz::store::ServedRecord from_builtin = RecordForRequest(front, "");
+  const rb_blitz::store::ServedRecord from_builtin = RecordForRequest(front, "", "Téléchargements");
   CHECK_TRUE(Contains(from_builtin.bytes, "\"/eng/search/\""));
+  CHECK_TRUE(Contains(from_builtin.bytes, "\"/eng/downloads/\" \"Téléchargements\""));
   CHECK_STR_EQ(from_builtin.source, "the built-in front menu");
+  const auto portuguese = RecordForRequest(FrontMenuRecordPath("europe", "xbox", "ptb"),
+                                           "", "Downloads");
+  CHECK_TRUE(Contains(portuguese.bytes, "\"/eng/downloads/\" \"Downloads\""));
+  CHECK_TRUE(BuiltinRecord(FrontMenuRecordPath("europe", "xbox", "bad"), nullptr).empty());
 
   // A menu row's own request answers an offers page. It is empty until the catalogue is wired,
   // which is a shape the retail DTA handles (zero offers -> refresh, not the browser).

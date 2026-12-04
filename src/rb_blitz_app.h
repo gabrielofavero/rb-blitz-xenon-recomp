@@ -85,6 +85,7 @@
 #include "ui/help_overlay.h"
 #include "ui/fps_overlay.h"
 #include "ui/notification_overlay.h"
+#include "ui/download_prompt.h"
 #include "ui/achievements_overlay.h"
 #include "ui/portrait_dialog.h"
 #include "ui/notifications.h"
@@ -796,12 +797,14 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     auto& app = *static_cast<RbBlitzApp*>(context);
     switch (event->type) {
       case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        rb_blitz::ui::download_prompt::SetForeground(false);
         app.SetMobileActive(false, true);
         break;
       case SDL_EVENT_DID_ENTER_BACKGROUND:
         app.SetMobileActive(false);
         break;
       case SDL_EVENT_DID_ENTER_FOREGROUND:
+        rb_blitz::ui::download_prompt::SetForeground(true);
         app.SetMobileActive(true);
         break;
       default: break;

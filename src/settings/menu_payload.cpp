@@ -480,6 +480,53 @@ Node HeaderArrow(int direction) {
   return Node::Command({Node::Command({Node::Symbol("background_panel"), Node::Symbol("find"),
       Node::Symbol(direction > 0 ? "arrow_rt.flow" : "arrow_lt.flow")}), Node::Symbol("activate")});
 }
+Node DownloadPromptQuery(const char* name) {
+  return Node::Command({Node::Symbol("file_exists"),
+                        Node::String(std::string("rbbz-store/discovery/") + name)});
+}
+
+Node OpenDownloadPrompt(Node target) {
+  return Node::Command({Node::Symbol(ui::screen::kDownloadRefreshScreen), Node::Symbol("open"),
+                        std::move(target)});
+}
+
+void RouteDownloadPromptFromPlay(std::vector<Node>* roots) {
+  if (auto* hub = PanelMethod(roots, "splash_panel", "goto_main_hub"); hub && hub->kids.size() == 2) {
+    hub->kids.back() = Node::Command({Node::Symbol("if_else"), DownloadPromptQuery("pending"),
+        OpenDownloadPrompt(Node::Symbol("song_select_screen")), std::move(hub->kids.back())});
+  }
+}
+
+void RouteDownloadPromptFromHeader(std::vector<Node>& roots) {
+  for (auto& root : roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() != 4 ||
+        root.kids[0].text != "func" || root.kids[1].text != kLibraryHeaderTransition) continue;
+    const Node current = Node::Command({Node::Symbol("ui"), Node::Symbol("current_screen")});
+    root.kids.back() = Node::Command({Node::Symbol("if_else"),
+        Node::Command({Node::Symbol("&&"), DownloadPromptQuery("pending"),
+            Node::Command({Node::Symbol("=="), Node::Var("screen_b"), Node::Symbol("song_select_screen")}),
+            Node::Command({Node::Symbol("!="), current, Node::Symbol("song_select_screen")})}),
+        OpenDownloadPrompt(Node::Symbol("song_select_screen")), std::move(root.kids.back())});
+    break;
+  }
+}
+
+void PollDownloadPrompt(std::vector<Node>* roots, const char* panel) {
+  const Node poll = Node::Command({Node::Symbol("if"), DownloadPromptQuery("take-hold"),
+      OpenDownloadPrompt(Node::Command({Node::Symbol("ui"), Node::Symbol("current_screen")}))});
+  if (auto* method = PanelMethod(roots, panel, "poll")) {
+    method->kids.push_back(poll);
+    return;
+  }
+  for (auto& root : *roots) {
+    if (root.tag == ui::dtb::kCommand && root.kids.size() > 3 &&
+        root.kids[0].text == "new" && root.kids[2].text == panel) {
+      root.kids.push_back(Node::Array({Node::Symbol("poll"), poll}));
+      return;
+    }
+  }
+}
+
 // Rewrite only the transition in each authored case: retain preview cleanup, store
 // highlight saves and the arrow Flow. Expand Recommendations' RT helper locally,
 // since its other callers must still go to Your Songs.
@@ -3239,6 +3286,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                       bool rename_ultimate_settings) {
   const bool portrait_hud = portrait_gameplay.value_or(portrait_interface);
   namespace screen = ui::screen;
+  const bool download_prompt = screen::CurrentMenuConfiguration().rhythmverse_row ||
+                               screen::CurrentMenuConfiguration().menu_refresh_trial;
   MenuRecords built;
   MenuRefreshRoutes installed_routes;
   if (refresh_routes) *refresh_routes = {};
@@ -3383,6 +3432,10 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   if (!edit(screen::kDefinitionRecord, [&](auto& roots) {
         const auto added = screen::EarlyDefinitionRoots();
         roots.insert(roots.end(), added.begin(), added.end());
+        if (download_prompt) {
+          const auto prompt = screen::DownloadRefreshRoots();
+          roots.insert(roots.end(), prompt.begin(), prompt.end());
+        }
         return true;
       }) || !edit("ui/gen/ui.dtb", [&](auto& roots) {
         if (!screen::AddDeferredScreens(&roots, error)) return false;
@@ -3390,9 +3443,15 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           if (!screen::AddPanelLoad(&roots, panel, error)) return false;
         }
         if (!screen::AddPanelLoad(&roots, "messages_update_panel", error)) return false;
+        if (download_prompt && !screen::AddPanelLoad(&roots, screen::kDownloadRefreshPanel, error))
+          return false;
         return SetFirstBootScreen(&roots, skip_startup_logos, error);
       }) || !edit("ui/splash/gen/splash.dtb", [&](auto& roots) {
         if (!AddCrashRecoveryHooks(&roots, error)) return false;
+        if (download_prompt) {
+          RouteDownloadPromptFromPlay(&roots);
+          PollDownloadPrompt(&roots, "splash_panel");
+        }
         if (portrait_interface && !AddPortraitSplashLayout(
             &roots, screen::CurrentMenuConfiguration().portrait_aspect, error)) return false;
         if (merge_provider) {
@@ -3745,6 +3804,38 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         screen::AddLocaleEntry(&roots, "rbbz_manage_cancel", text("recomp.store.cancel"), &why);
         screen::AddLocaleEntry(&roots, "rbbz_music_library_empty", text("recomp.library.empty"), &why);
       }
+      if (download_prompt) {
+        std::string locale_why;
+        if (!screen::AddLocaleEntry(&roots, "rbbz_store_download_locale", locale_id, &locale_why) &&
+            locale_why != "the locale already has that key") {
+          if (error) *error = locale_why;
+          return false;
+        }
+        for (const auto& [token, key] : std::array{
+                 std::pair{"rbbz_store_downloads", "recomp.store.download.downloads"},
+                 std::pair{"rbbz_store_download_history", "recomp.store.download.history"},
+                 std::pair{"rbbz_store_download_history_short", "recomp.store.download.history_short"},
+                 std::pair{"rbbz_store_download_back", "recomp.input.interface.back"},
+                 std::pair{"rbbz_store_download_queue_empty", "recomp.store.download.queue_empty"},
+                 std::pair{"rbbz_store_download_history_empty", "recomp.store.download.history_empty"},
+                 std::pair{"rbbz_store_download_pause_all", "recomp.store.download.pause_all"},
+                 std::pair{"rbbz_store_download_resume_all", "recomp.store.download.resume_all"},
+                 std::pair{"rbbz_store_download_cancel_all", "recomp.store.download.cancel_all"},
+                 std::pair{"rbbz_store_download_cancel_all_prompt", "recomp.store.download.cancel_all_prompt"},
+                 std::pair{"rbbz_store_download_pause_one", "recomp.store.download.pause_one"},
+                 std::pair{"rbbz_store_download_resume_one", "recomp.store.download.resume_one"},
+                 std::pair{"rbbz_store_download_cancel_one", "recomp.store.download.cancel_one"},
+                 std::pair{"rbbz_store_download_refresh_prompt", "recomp.store.download.refresh_prompt"},
+                 std::pair{"rbbz_store_download_refresh", "recomp.store.download.refresh"},
+                 std::pair{"rbbz_store_download_ignore", "recomp.store.download.ignore"}}) {
+          std::string why;
+          if (!screen::AddLocaleEntry(&roots, token, text(key), &why) &&
+              why != "the locale already has that key") {
+            if (error) *error = why;
+            return false;
+          }
+        }
+      }
       if (screen::CurrentMenuConfiguration().rhythmverse_row) {
         std::string why;
         if (!store::SetStoreHeading(&roots, store::kStoreHeadingText, &why)) {
@@ -3952,10 +4043,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             ? ConfigureLibraryHeaderRuntimeBar(&roots, error)
             : ConfigureLibraryHeaderBar(&roots, headers, error))) return false;
         if (four_by_three && !FitFourByThreeHeader(&roots, error)) return false;
+        if (download_prompt) PollDownloadPrompt(&roots, "background_panel");
         return !portrait_interface || FitPortraitLibraryHeader(&roots, menu_config.portrait_aspect, error);
       })) return false;
   if (!edit("ui/gen/transition_screens.dtb", [&](auto& roots) {
-        return ConfigureLibraryHeaderAnimations(&roots, error);
+        if (!ConfigureLibraryHeaderAnimations(&roots, error)) return false;
+        if (download_prompt) RouteDownloadPromptFromHeader(roots);
+        return true;
       })) return false;
   for (const auto& [path, tab] : std::array<std::pair<const char*, LibraryHeader>, 4>{{
       {"ui/song_select/gen/song_select.dtb", LibraryHeader::kSongs},
@@ -4006,6 +4100,19 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   // the reason is reported. The P2 spike's netcache rewrite above stays gated on its own cvar and
   // is independent of these.
   if (screen::CurrentMenuConfiguration().rhythmverse_row) {
+    {
+      std::vector<uint8_t> popup, info, buttons, list;
+      const float aspect = menu_config.portrait_aspect;
+      if (!read("ui/error/gen/error_general.milo_xbox", &popup, error) ||
+          !read("ui/store/gen/store_info.milo_xbox", &info, error) ||
+          !read(ui::input_font::kListRecord, &buttons, error) ||
+          !ui::input_font::PrepareDownloadQueue(popup, info, buttons, portrait_interface, aspect,
+                                               &built[store::kDownloadQueueScene], error) ||
+          !read("ui/resource/lists/gen/list_store_songpage.milo_xbox", &list, error) ||
+          !ui::input_font::PrepareDownloadQueueList(list, portrait_interface,
+                                                   &built[store::kDownloadQueueList], error))
+        return false;
+    }
     std::vector<uint8_t> store_ui_bytes;
     std::vector<Node> store_ui_roots;
     ui::dtb::RootHeader store_ui_header;
@@ -4050,6 +4157,11 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       if (!store::RouteSearchRowToKeyboard(&store_ui_roots, store::kSearchMenuRow,
                                            store::kSearchKeyboardMethod, &why)) {
         note("routing the store's Search row to the keyboard was refused: " + why);
+      }
+      why.clear();
+      if (!store::AddDownloadQueue(&store_ui_roots, &why, portrait_interface, four_by_three)) {
+        if (error) *error = "the Downloads panel could not be authored: " + why;
+        return false;
       }
       // P9-7: the store's Start button opens the Search Song Filter page, and Back from there
       // returns to the store front menu - the shipped case's own back target, re-pointed at a page
@@ -4120,14 +4232,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       if (!store::AddDownloadButton(&info_roots, &why)) {
         note("adding the details page's Download row was refused: " + why);
       }
-      // P9-6: the modal the press opens. Defined on the details screen - the record that carries
-      // the press - before the routes below write the press that shows it.
       why.clear();
-      if (!store::AddDownloadPopup(&info_roots, &why)) {
-        note("adding the details page's download popup was refused: " + why);
-      }
-      why.clear();
-      if (!store::RouteDownloadButtons(&info_roots, &why)) {
+      if (!store::RouteDownloadButtons(&info_roots, &why, true)) {
         note("routing the details page's Download rows was refused: " + why);
       }
       why.clear();
@@ -4555,6 +4661,22 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         SetDiscoveryStartLabel(&roots) && AddGraphicsLoadingGate(&roots, &why, portrait_interface) &&
         (!portrait_interface || AddPortraitLoadingLayout(&roots, false,
             screen::CurrentMenuConfiguration().portrait_aspect, &why))) {
+      if (download_prompt) {
+        const Node prompt = Node::Symbol(screen::kDownloadRefreshScreen);
+        if (auto* finish = PanelMethod(&roots, "server_connect_panel", "rbbz_finish_graphics")) {
+          if (auto* jump = FindNode(*finish, ui::dtb::kCommand, "ui", "goto_screen")) {
+            *jump = Node::Command({Node::Symbol("if_else"),
+                Node::Command({prompt, Node::Symbol("get"), Node::Symbol("discovery_return")}),
+                Node::Command({prompt, Node::Symbol("finish")}), *jump});
+          }
+        }
+        if (auto* leave = PanelMethod(&roots, "server_connect_panel", "exit")) {
+          leave->kids.push_back(Node::Command({Node::Symbol("write_file"),
+              Node::String("rbbz-store/discovery/leave"), Node::Int(0)}));
+          leave->kids.push_back(Node::Command({prompt, Node::Symbol("set"),
+                                              Node::Symbol("discovery_return"), Node::Int(0)}));
+        }
+      }
       built[path] = ui::dtb::Compile(roots, header);
       if (skip_offline_prompts) {
         auto& record = built[path];

@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0124**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0125**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -154,6 +154,11 @@ file-size lookup uses `GetFileSizeEx` on both Windows targets. The companion
 submodule `0604b464c7cb4ebc94940cf1f324a3b26b87717c` and gates only terminal
 detection in app builds. Xbox hardware acceptance and build evidence are in
 the [release plan](../../docs/plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md).
+
+[0125](0125-xbox-picker-file-access.patch) uses title-supplied Xbox user grants
+when ordinary read-only host file opens and listings fail. It connects the same
+files to mapped containers and XAM content discovery without changing native
+write paths or device access on other platforms.
 
 [0104-scaled-resolve-outer-edge-fill.patch](0104-scaled-resolve-outer-edge-fill.patch)
 controls which scaled resolve edges receive a copy of the neighboring pixel.

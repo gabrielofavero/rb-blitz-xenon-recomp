@@ -132,8 +132,8 @@ std::vector<Row> Rows(const View& view) {
         rows.push_back({std::string(localization::Text("recomp.library.manage.unhide")), Action::kUnhide});
       else
         rows.push_back({std::string(localization::Text("recomp.library.manage.hide")), Action::kHide, source.song.identity.empty()});
-      if (source.package)
-        rows.push_back({delete_label(source), Action::kDelete, !CanDelete(*source.package)});
+      if (source.package && CanDelete(*source.package))
+        rows.push_back({delete_label(source), Action::kDelete});
 #if defined(RB_BLITZ_ANDROID)
       rows.push_back({std::string(localization::Text("recomp.library.manage.import")), Action::kImport});
 #endif
@@ -300,7 +300,7 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
     case Action::kDelete:
       if (view.page != Page::kDelete) {
         Push(Page::kDelete, {source}, 1);
-      } else if (SourceStillCurrent(source)) {
+      } else if (CanDelete(*source.package) && SourceStillCurrent(source)) {
         const auto& pack = *source.package;
         store::PackageDeleteRequest request{pack.path, pack.identity, {},
                                             pack.original_folder, pack.original_snapshot};

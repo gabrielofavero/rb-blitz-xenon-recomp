@@ -8,7 +8,10 @@
 #include <utility>
 
 #include "store/store_search.h"
+#include "ui/download_queue_view.h"
 #include "store/album_art.h"
+#include "store/store_metadata.h"
+#include "ui/input_font_scene.h"
 #include "ui/menu_options.h"
 #include "ui/song_management_payload.h"
 
@@ -415,6 +418,286 @@ bool RouteSearchRowToKeyboard(std::vector<ui::dtb::Node>* store_ui_roots, int se
   auto first = owner->begin() + (index - 2);
   *first = std::move(gate);
   owner->erase(first + 1, first + 4);
+  return true;
+}
+
+namespace {
+
+Node* FindSearchSelection(Node& node) {
+  if (node.tag == ui::dtb::kCommand && node.kids.size() == 4 &&
+      IsSymbol(node.kids[0], "if_else") && MentionsSearchGate(node)) {
+    const auto& condition = node.kids[1];
+    if (condition.tag == ui::dtb::kCommand && condition.kids.size() == 3 &&
+        IsSymbol(condition.kids[0], "==") && condition.kids[1].tag == ui::dtb::kVar &&
+        condition.kids[1].text == "ix" && condition.kids[2].tag == ui::dtb::kInt &&
+        condition.kids[2].scalar == kSearchMenuRow)
+      return &node;
+  }
+  for (auto& child : node.kids)
+    if (auto* match = FindSearchSelection(child)) return match;
+  return nullptr;
+}
+
+Node DownloadQueuePanel(bool portrait, bool four_by_three) {
+  const auto sym = [](std::string_view value) { return Node::Symbol(value); };
+  const auto cmd = [](std::initializer_list<Node> kids) { return Node::Command(kids); };
+  const auto member = [&](std::string_view name, std::vector<Node> lines) {
+    lines.insert(lines.begin(), sym(name));
+    return Node::Array(std::move(lines));
+  };
+  const auto prop = [&](const char* value) { return Node::Property({sym(value)}); };
+  const auto set = [&](const Node& target, const Node& value) { return cmd({sym("set"), target, value}); };
+  const auto call = [&](std::string_view action) { return cmd({sym(kDownloadQueuePanel), sym(action)}); };
+  const auto show = [&](std::string_view name, Node visible) {
+    return cmd({sym(name), sym("set_showing"), std::move(visible)});
+  };
+  const auto label = [&](std::string_view name, Node value) {
+    return cmd({sym(name), sym("set_token_fmt"), std::move(value)});
+  };
+  const auto icon = [&](std::string_view name, Node value) {
+    return cmd({sym(name), sym("set_display_text_string"), std::move(value)});
+  };
+  const auto shortcut = [&](uint32_t action) {
+    const auto code = ui::input_font::GlyphCode(action);
+    std::string glyph = "<alt1>";
+    glyph += static_cast<char>(0xC0 | (code >> 6));
+    glyph += static_cast<char>(0x80 | (code & 0x3f));
+    return glyph + "</alt1>";
+  };
+  const auto action_label = [&](std::string_view name, uint32_t action, Node token) {
+    const std::string format = portrait ? "%s" : shortcut(action) + " %s";
+    return icon(name, cmd({sym("sprintf"), Node::String(format),
+                           cmd({sym("localize"), std::move(token)})}));
+  };
+  const auto queue_read = [&](std::string_view path) {
+    return cmd({sym("read_file"), Node::String("rbbz-store/queue/" + std::string(path))});
+  };
+  const auto localized_queue_read = [&](std::string_view path) {
+    return cmd({sym("read_file"), cmd({sym("sprintf"),
+        Node::String("rbbz-store/queue/" + std::string(path) + "/%s"),
+        cmd({sym("localize"), sym("rbbz_store_download_locale")})})});
+  };
+  const Node active = prop("queue_open");
+  const Node mode = prop("queue_mode");
+  const Node revision = prop("queue_revision");
+  const Node structure = prop("queue_structure");
+  const Node token_list = prop("queue_tokens");
+  const Node selection = prop("queue_selection");
+  const Node rows_visible = prop("queue_rows_visible");
+  const Node list = sym("buttons.lst");
+  const Node pos = cmd({list, sym("selected_pos")});
+  const auto size = [&](const Node& a) { return cmd({sym("size"), a}); };
+  const auto elem = [&](const Node& a, const Node& i) { return cmd({sym("elem"), a, i}); };
+  const auto is_mode = [&](int n) { return cmd({sym("=="), mode, Node::Int(n)}); };
+  const Node jobs_mode = is_mode(0), history_mode = is_mode(1), confirm_mode = is_mode(2);
+  const Node queue_available = cmd({sym(">"), size(token_list), Node::Int(0)});
+  const Node token = Node::Var("queue_job");
+  const Node token_at_selection = cmd({sym("if_else"),
+      cmd({sym("&&"), cmd({sym(">="), selection, Node::Int(0)}),
+                       cmd({sym("<"), selection, size(token_list)})}),
+      elem(token_list, selection), Node::String("")});
+  const Node token_at_cursor = cmd({sym("if_else"),
+      cmd({sym("&&"), cmd({sym(">="), pos, Node::Int(0)}),
+                       cmd({sym("<"), pos, size(token_list)})}),
+      elem(token_list, pos), Node::String("")});
+  const auto token_path = [&](const char* path) {
+    return cmd({sym("sprintf"), Node::String(path), token});
+  };
+  const Node paused_all = FileExistsCommand("rbbz-store/queue/paused-all");
+  const Node paused_one = cmd({sym("file_exists"), token_path("rbbz-store/queue/paused/%s")});
+  const Node rebuild_actions = cmd({sym("do"),
+      action_label("download_queue_pause_all.lbl", 4, cmd({sym("if_else"), paused_all,
+          sym("rbbz_store_download_resume_all"), sym("rbbz_store_download_pause_all")})),
+      portrait ? show("download_queue_pause_all_icon.mesh", cmd({sym("!"), paused_all})) : Node::Int(0),
+      portrait ? show("download_queue_pause_all_resume.mesh", paused_all) : Node::Int(0)});
+  const Node rows = Node::Var("queue_rows");
+  const Node index = Node::Var("queue_index");
+  const Node restore = Node::Var("queue_restore");
+  const Node read_revision = queue_read("revision");
+  const Node read_structure = queue_read("structure");
+  const Node visible_count = Node::Int(ui::download_queue::kVisibleRows);
+  const auto scroll_bar = [&](Node visible) {
+    return cmd({sym("do"), show("rail.mesh", visible), show("scroller.mesh", visible)});
+  };
+  const auto draw_rows = [&](bool history) {
+    return cmd({sym("do"),
+        Node::Array({token, token_at_selection}),
+        Node::Array({rows, localized_queue_read(history ? "history" : "rows")}),
+        Node::Array({restore, cmd({sym("max"), Node::Int(0),
+            cmd({sym("min"), selection, cmd({sym("-"), size(rows), Node::Int(1)})})})}),
+        set(rows_visible, cmd({sym(">"), size(rows), Node::Int(0)})),
+        cmd({sym("if"), cmd({sym("!="), structure, read_structure}),
+            set(structure, read_structure),
+            history ? Node::Int(0) : set(token_list, queue_read("tokens")),
+            cmd({sym("if"), rows_visible,
+                history ? Node::Int(0) : cmd({sym("foreach_int"), index, Node::Int(0), size(token_list),
+                    cmd({sym("if"), cmd({sym("=="), token, elem(token_list, index)}),
+                        set(restore, index)})}),
+                cmd({list, sym("set_data"), rows}),
+                cmd({list, sym("set_selected"), history ? Node::Int(0) : restore}),
+                history ? Node::Int(0) : set(selection, restore)}),
+            call("layout")}),
+        history ? Node::Int(0) : rebuild_actions,
+        show("buttons.lst", rows_visible), show("drm.lbl", cmd({sym("!"), rows_visible})),
+        scroll_bar(cmd({sym(">"), size(rows), visible_count}))});
+  };
+  const auto layout_token = [&](const char* jobs, const char* past, const char* prompt) {
+    return cmd({sym("if_else"), jobs_mode, sym(jobs),
+                    cmd({sym("if_else"), history_mode, sym(past), sym(prompt)})});
+  };
+  std::vector<Node> layout{
+      label("song.lbl", sym("rbbz_store_downloads")),
+      label("download_queue_history_title.lbl", sym("rbbz_store_download_history")),
+      show("song.lbl", cmd({sym("!"), history_mode})),
+      show("download_queue_history_title.lbl", history_mode),
+      label("drm.lbl", layout_token("rbbz_store_download_queue_empty",
+                                    "rbbz_store_download_history_empty", "rbbz_store_download_cancel_all_prompt")),
+      action_label("download_queue_back.lbl", 2, sym("rbbz_store_download_back")),
+      action_label("download_queue_cancel_all.lbl", 5, sym("rbbz_store_download_cancel_all")),
+      icon("download_queue_history.lbl", cmd({sym("sprintf"),
+          Node::String(portrait ? "%s" : "%s  " + shortcut(3)),
+          cmd({sym("localize"), sym("rbbz_store_download_history_short")})})),
+      show("drm.lbl", confirm_mode),
+      show("buttons.lst", cmd({sym("&&"), rows_visible, cmd({sym("!"), confirm_mode})})),
+      show("download_queue_viewport.mesh", cmd({sym("!"), confirm_mode})),
+      show("download_queue_list_fill.mesh", cmd({sym("!"), confirm_mode})),
+      scroll_bar(sym("FALSE")),
+      show("download_queue_back.grp", sym("TRUE")),
+      show("download_queue_back_focus.mesh", cmd({sym("!"), jobs_mode})),
+      show("download_queue_back_focus_border.mesh", cmd({sym("!"), jobs_mode})),
+      show("download_queue_history.grp", jobs_mode)};
+  const Node show_jobs = cmd({sym("&&"), jobs_mode, queue_available});
+  layout.push_back(show("download_queue_pause_all.grp", show_jobs));
+  layout.push_back(show("download_queue_cancel_all.grp", cmd({sym("||"), confirm_mode, show_jobs})));
+
+  const auto job_action = [&](const char* path) {
+    return cmd({sym("write_file"), token_path(path), Node::Int(0)});
+  };
+  const auto while_job_selected = [&](Node action) {
+    return cmd({sym("if"), show_jobs,
+        cmd({sym("do"), Node::Array({token, token_at_cursor}),
+            cmd({sym("if"), cmd({sym("!="), token, Node::String("")}), std::move(action)})})});
+  };
+  const auto finish = [&](const char* confirm_action) {
+    return cmd({sym("do"), WriteCommand(confirm_action), set(mode, Node::Int(0)),
+                set(structure, Node::Int(uint32_t(-1))), call("reload")});
+  };
+  const auto menu_footer = [&](bool visible) {
+    return cmd({sym("store_menu_panel"), sym("queue_footer_showing"),
+                sym(visible ? "TRUE" : "FALSE")});
+  };
+  const Node close = cmd({sym("do"), set(active, sym("FALSE")), show("all.grp", sym("FALSE")),
+      menu_footer(true),
+      cmd({cmd({sym("ui"), sym("current_screen")}), sym("set_focus_panel"), sym("store_menu_panel")}),
+      SetStoreListFocus("store_menu_panel", "filter.lst")});
+  const auto choice = [&](std::string_view action, Node body) {
+    return Node::Array({sym(action), std::move(body), Node::Int(1)});
+  };
+  Node unhandled = Node::Int(0);
+  unhandled.tag = 0x06;
+  const Node scroll = cmd({sym("if_else"), cmd({sym("&&"), rows_visible,
+      cmd({sym("!"), confirm_mode})}), unhandled, Node::Int(1)});
+  const auto choose = call("toggle_selected");
+  std::vector<Node> enter{set(active, sym("FALSE")), show("all.grp", sym("FALSE"))};
+  if (four_by_three && !portrait) {
+    Node scale = Node::Int(0x3f400000);  // 0.75
+    scale.tag = ui::dtb::kFloat;
+    enter.push_back(cmd({cmd({Node::Var("this"), sym("loaded_dir")}), sym("set_local_scale"),
+                         scale, scale, scale}));
+  }
+  return cmd({sym("new"), sym("UIPanel"), sym(kDownloadQueuePanel),
+      Node::Array({sym("file"), Node::String("../store/download_queue.milo")}),
+      Node::Array({sym("focus"), list}),
+      Node::Array({sym("queue_open"), sym("FALSE")}),
+      Node::Array({sym("queue_mode"), Node::Int(0)}),
+      Node::Array({sym("queue_revision"), Node::Int(0)}),
+      Node::Array({sym("queue_structure"), Node::Int(uint32_t(-1))}),
+      Node::Array({sym("queue_selection"), Node::Int(0)}),
+      Node::Array({sym("queue_rows_visible"), sym("FALSE")}),
+      Node::Array({sym("queue_tokens"), Node::Array({})}),
+      member("enter", std::move(enter)),
+      member("exit", {cmd({sym("if"), active, menu_footer(true)}),
+          set(active, sym("FALSE")), show("all.grp", sym("FALSE"))}),
+      member("open", {set(mode, Node::Int(0)), set(selection, Node::Int(0)), set(active, sym("TRUE")),
+          set(structure, Node::Int(uint32_t(-1))),
+          show("all.grp", sym("TRUE")), menu_footer(false),
+          cmd({list, sym("set"), sym("display_num"), visible_count}),
+          cmd({list, sym("set"), sym("max_display"), Node::Int(ui::download_queue::kVisibleRows - 1)}),
+          cmd({cmd({sym("ui"), sym("current_screen")}), sym("set_focus_panel"), Node::Var("this")}),
+          SetStoreListFocus(kDownloadQueuePanel, "buttons.lst"), call("reload")}),
+      member("layout", std::move(layout)),
+      member("reload", {set(revision, read_revision),
+          cmd({sym("if_else"), jobs_mode, draw_rows(false),
+                cmd({sym("if"), history_mode, draw_rows(true)})})}),
+      member("poll", {cmd({sym("if"), cmd({sym("&&"), active,
+          cmd({sym("!="), revision, read_revision})}), call("reload")})}),
+      member("SCROLL_MSG", {cmd({sym("if"), cmd({sym("&&"), active, show_jobs,
+          cmd({sym(">="), pos, Node::Int(0)})}), set(selection, pos)})}),
+      member("toggle_selected", {cmd({sym("if_else"), jobs_mode,
+          while_job_selected(cmd({sym("if_else"), paused_one,
+              job_action("rbbz-store/queue/resume/%s"),
+              job_action("rbbz-store/queue/pause/%s")})),
+          cmd({sym("if"), confirm_mode, set(mode, Node::Int(0)), set(structure, Node::Int(uint32_t(-1))),
+              call("reload")})})}),
+      member("SELECT_MSG", {cmd({sym("if"), active, choose}), Node::Int(1)}),
+      member("BUTTON_DOWN_MSG", {cmd({sym("if_else"), active,
+          cmd({sym("switch"), Node::Var("action"),
+              choice("kAction_Cancel", cmd({sym("if_else"), jobs_mode, close,
+                  cmd({sym("do"), set(mode, Node::Int(0)), set(structure, Node::Int(uint32_t(-1))),
+                      call("reload")})})),
+              choice("kAction_Option", cmd({sym("if"), cmd({sym("!"), confirm_mode}),
+                  set(mode, cmd({sym("if_else"), history_mode, Node::Int(0), Node::Int(1)})),
+                  call("reload")})),
+              choice("kAction_Confirm", choose),
+              choice("kAction_Start", cmd({sym("if"), cmd({sym("&&"), jobs_mode, queue_available}),
+                  cmd({sym("if_else"), paused_all, WriteCommand("rbbz-store/queue/resume-all"),
+                       WriteCommand("rbbz-store/queue/pause-all")})})),
+              choice("kAction_ViewModify", cmd({sym("if_else"), confirm_mode,
+                  finish("rbbz-store/queue/cancel-all"), cmd({sym("if"), show_jobs,
+                      set(mode, Node::Int(2)), call("layout")})})),
+              choice("kAction_ShellOption", while_job_selected(job_action("rbbz-store/queue/cancel/%s"))),
+              Node::Array({sym("kAction_Up"), scroll}),
+              Node::Array({sym("kAction_Down"), scroll}), Node::Int(1)}),
+          unhandled})})});
+}
+
+}  // namespace
+
+bool AddDownloadQueue(std::vector<ui::dtb::Node>* roots, std::string* why, bool portrait,
+                      bool four_by_three) {
+  auto refuse = [&](const char* message) {
+    if (why) *why = message;
+    return false;
+  };
+  if (!roots) return refuse("the RhythmVerse record is missing");
+  Node* panels = nullptr;
+  Node* menu = nullptr;
+  Node* selection = nullptr;
+  for (auto& root : *roots) {
+    if (IsNewObject(root, "UIPanel", kDownloadQueuePanel)) {
+      if (why) why->clear();
+      return true;
+    }
+    if (IsNewObject(root, "UIScreen", "store_menu_screen"))
+      for (auto& child : root.kids)
+        if (IsNamedArray(child, "panels")) panels = &child;
+    if (root.tag == ui::dtb::kCommand && root.kids.size() >= 3 &&
+        IsSymbol(root.kids[0], "new") && IsSymbol(root.kids[2], "store_menu_panel")) {
+      menu = &root;
+    }
+    if (auto* select = FindNamedMethod(root, "store_menu_panel", "SELECT_MSG"))
+      selection = FindSearchSelection(*select);
+  }
+  if (!panels || !menu || !selection) return refuse("the store screen has no Search dispatch or panel list");
+  *selection = Node::Command({Node::Symbol("if_else"),
+      Node::Command({Node::Symbol("=="), Node::Var("ix"), Node::Int(kDownloadsMenuRow)}),
+      Node::Command({Node::Symbol(kDownloadQueuePanel), Node::Symbol("open")}), *selection});
+  panels->kids.push_back(Node::Symbol(kDownloadQueuePanel));
+  const Node showing = Node::Var("queue_footer_visible");
+  menu->kids.push_back(Node::Array({Node::Symbol("queue_footer_showing"), Node::Array({showing}),
+      Node::Command({Node::Symbol("InlineHelp.ihp"), Node::Symbol("set_showing"), showing})}));
+  roots->insert(roots->begin(), DownloadQueuePanel(portrait, four_by_three));
+  if (why) why->clear();
   return true;
 }
 
@@ -1243,7 +1526,7 @@ namespace {
 //     command as its argument.
 //   * `{write_file $path 0}` - the request channel's write side, the one builtin every settings row
 //     is already pressed through.
-Node DownloadRequest(std::string_view command) {
+Node DownloadRequest(std::string_view command, bool queued) {
   // `{do ($offer {property cur_offer}) ...}` - a **binding statement**, which is an array in the
   // compiled record (`(Var value...)`), not a `{var $offer …}` command: the text form's `{var}` and
   // the compiled form's binding are the same thing to the guest, and a `var` **command** inside a
@@ -1267,9 +1550,10 @@ Node DownloadRequest(std::string_view command) {
   // outcome state when the job finishes (store_payload.h), which is what replaced the caption
   // strip's old progress line.
   Node open_popup = Node::Command({Node::Symbol(kDownloadPanelName), Node::Symbol("show_popup")});
-  Node press = Node::Command(
-      {Node::Symbol("do"), std::move(bind_job), std::move(bind_path), std::move(open_popup),
-       Node::Command({Node::Symbol("write_file"), Node::Var("path"), Node::Int(0)})});
+  std::vector<Node> commands{Node::Symbol("do"), std::move(bind_job), std::move(bind_path)};
+  if (!queued) commands.push_back(std::move(open_popup));
+  commands.push_back(Node::Command({Node::Symbol("write_file"), Node::Var("path"), Node::Int(0)}));
+  Node press = Node::Command(std::move(commands));
   Node no_job = Node::Command(
       {Node::Symbol("notify"), Node::Command({Node::Symbol("localize"),
                                                        Node::Symbol("rbbz_download_no_job")})});
@@ -1309,7 +1593,8 @@ size_t FindButtonCase(const std::vector<Node>& cases, std::string_view symbol) {
 
 }  // namespace
 
-bool RouteDownloadButtons(std::vector<ui::dtb::Node>* store_info_roots, std::string* why) {
+bool RouteDownloadButtons(std::vector<ui::dtb::Node>* store_info_roots, std::string* why,
+                          bool queued) {
   auto refuse = [&](std::string reason) {
     if (why != nullptr) {
       *why = std::move(reason);
@@ -1345,8 +1630,8 @@ bool RouteDownloadButtons(std::vector<ui::dtb::Node>* store_info_roots, std::str
   // object's `re_download`, which a data-only custom never has.
   Node& retargeted = (*cases)[again];
   retargeted.kids.erase(retargeted.kids.begin() + 1, retargeted.kids.end());
-  retargeted.kids.push_back(DownloadRequest("again"));
-  (*cases).push_back(Node::Array({Node::Symbol(kDownloadNowButton), DownloadRequest("start")}));
+  retargeted.kids.push_back(DownloadRequest("again", queued));
+  (*cases).push_back(Node::Array({Node::Symbol(kDownloadNowButton), DownloadRequest("start", queued)}));
   if (why != nullptr) why->clear();
   return true;
 }
@@ -1608,13 +1893,11 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why, b
   }
   Node* info = nullptr;
   Node* screen = nullptr;
-  Node* download = nullptr;
   for (auto& root : *roots) {
     if (IsNewObject(root, "StoreInfoPanel", "store_info_panel")) info = &root;
     if (IsNewObject(root, "UIScreen", "store_info_screen")) screen = &root;
-    if (IsNewObject(root, "UIPanel", kDownloadPanelName)) download = &root;
   }
-  if (!info || !screen || !download) return refuse("the details panels are missing");
+  if (!info || !screen) return refuse("the details panels are missing");
   Node* go_back = FindNamedMethod(*info, "store_info_panel", "go_back");
   Node* refresh = FindNamedMethod(*info, "store_info_panel", "refresh_buttons");
   Node* select = FindNamedMethod(*info, "store_info_panel", "SELECT_MSG");

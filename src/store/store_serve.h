@@ -139,10 +139,12 @@ std::string ReadServedRecord(std::string_view dir, std::string_view path, std::s
 // The record this build generates for a path, or empty when it has none. Today that is the front
 // menu at `dlc_store/<region>/dlc_top_<platform>_<locale>.dta`; a menu path answers an empty page
 // once its request shape is measured (the panel's own request names it, and the probe logs it).
-std::string BuiltinRecord(std::string_view path, std::string* why);
+std::string BuiltinRecord(std::string_view path, std::string* why,
+                          std::string_view downloads_label = "Downloads");
 
 // The record to serve: the host directory first, so a boot can iterate the schema with no rebuild,
 // then the built-in one.
-ServedRecord RecordForRequest(std::string_view path, std::string_view serve_dir);
+ServedRecord RecordForRequest(std::string_view path, std::string_view serve_dir,
+                              std::string_view downloads_label = "Downloads");
 
 }  // namespace rb_blitz::store

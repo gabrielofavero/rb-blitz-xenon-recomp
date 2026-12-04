@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -111,7 +112,8 @@ void DiscardStagedFile(const StagedInstall& install);
 // overwrites an existing package: `final_path` receives the name that was used. The rename is
 // on the same volume (staging sits under the destination root), so it is atomic.
 bool CommitStagedInstall(const StagedInstall& install, std::filesystem::path* final_path,
-                         std::string* error);
+                         std::string* error,
+                         const std::function<bool(const std::filesystem::path&)>& record_target = {});
 
 // What a host file error means to the store's UI/state vocabulary.
 enum class FileError {

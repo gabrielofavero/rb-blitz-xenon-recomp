@@ -112,6 +112,11 @@ try {
             if ($details -match '^\s+Name: (SDL3|TracyClient|vulkan-1)\.dll\s*$') {
                 throw "A desktop-only import was found in $name."
             }
+            $desktopCrt = ($details -match '^\s+Name: (msvcp140|vcruntime140|concrt140|vccorlib140|vcomp140)(_[a-z0-9_]+)?\.dll\s*$') `
+                -notmatch '_app\.dll\s*$'
+            if ($desktopCrt) {
+                throw "$name imports desktop Visual C++ runtime DLLs. Rebuild with the x64 Store libraries."
+            }
         }
 
         if ($Mode -eq 'Bundled') {

@@ -17,6 +17,8 @@ struct Notice {
   Level level;
   std::string title;
   std::string description;
+  bool menu_only = false;
+  bool refresh_action = false;
 };
 
 // SDK-free, shared by guest/input/network producers and the presentation thread.
@@ -60,7 +62,7 @@ class Queue {
     for (const auto& recent : recent_) {
       if (Same(recent.notice, notice)) return;
     }
-    if (pending_.size() == kCapacity) {
+    if (pending_.size() >= kCapacity) {
       auto lowest = std::min_element(pending_.begin(), pending_.end(),
           [](const Notice& a, const Notice& b) { return a.level < b.level; });
       if (lowest->level > notice.level) return;
@@ -78,8 +80,24 @@ class Queue {
       active_->dismissed = now;
   }
 
-  std::optional<Frame> Tick(Clock::time_point now = Clock::now()) {
+  bool TryPost(const Notice& notice) {
     std::lock_guard lock(mutex_);
+    if (pending_.size() >= kCapacity) return false;
+    pending_.push_back(notice);
+    return true;
+  }
+
+  std::optional<Frame> Tick(Clock::time_point now = Clock::now(), bool in_menu = true,
+                            bool hold_refresh = false) {
+    std::lock_guard lock(mutex_);
+    if (active_ && active_->notice.menu_only && !in_menu) {
+      pending_.push_front(std::move(active_->notice));
+      active_.reset();
+    }
+    if (active_ && active_->notice.refresh_action && hold_refresh && !active_->dismissed) {
+      const auto latest_start = now - std::chrono::seconds(5);
+      active_->since = std::max(active_->since, latest_start);
+    }
     if (active_ && Visibility(*active_, now) < 0.0f) {
       if (!active_->dismissed) recent_.push_back({active_->notice, now});
       if (recent_.size() > 32) recent_.pop_front();
@@ -87,10 +105,15 @@ class Queue {
     }
     if (!active_ && !pending_.empty()) {
       // Errors go first; preserve FIFO order among notices of the same severity.
-      auto next = std::max_element(pending_.begin(), pending_.end(),
-          [](const Notice& a, const Notice& b) { return a.level < b.level; });
-      active_ = Active{std::move(*next), now, {}};
-      pending_.erase(next);
+      auto next = pending_.end();
+      for (auto it = pending_.begin(); it != pending_.end(); ++it) {
+        if ((!it->menu_only || in_menu) &&
+            (next == pending_.end() || it->level > next->level)) next = it;
+      }
+      if (next != pending_.end()) {
+        active_ = Active{std::move(*next), now, {}};
+        pending_.erase(next);
+      }
     }
     if (!active_) return std::nullopt;
     return Frame{active_->notice, Visibility(*active_, now)};
@@ -105,7 +128,8 @@ class Queue {
   struct Recent { Notice notice; Clock::time_point when; };
   static bool Same(const Notice& a, const Notice& b) {
     return a.key == b.key && a.level == b.level && a.title == b.title &&
-           a.description == b.description;
+           a.description == b.description && a.menu_only == b.menu_only &&
+           a.refresh_action == b.refresh_action;
   }
   static float Visibility(const Active& active, Clock::time_point now) {
     const float age = std::chrono::duration<float>(now - active.since).count();

@@ -11,10 +11,18 @@
 - If the user asks you to work autonomously, drive the game/UI as needed without
   asking about manual testing. Honor that authorization for its stated scope
   until the user changes it.
+- During authorized live UI tests, capture screenshots of the changed views and
+  include them in the delivery. For dialog design and verification, use the
+  [custom-dialogs skill](.agents/skills/custom-dialogs/SKILL.md).
 - Always build before asking the user to test something, unless you are sure the
   current build already contains the most recent change. An unbuilt change means
   the user tests stale binaries. Build command:
   `cmake --build --preset win-amd64-release`.
+- For Xbox Dev Mode build work, use the local Device Portal at
+  `https://xbox:11443/` directly to check logs, transfer app files, and deploy
+  builds. The hostname works from this PC. If the workspace sandbox blocks the
+  connection, use the available network escalation. Portal operations may
+  require sign-in.
 - For iOS builds, reuse the same build and packaging directories on every run.
   Write IPA artifacts directly to `out/ios/packages/` using the established
   filename for the package mode, overwriting the previous IPA. Do not create

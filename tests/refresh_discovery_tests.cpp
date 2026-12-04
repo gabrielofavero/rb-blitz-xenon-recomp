@@ -2,7 +2,10 @@
 // Exercise the production native hooks; the scan and retail callees are stand-ins.
 #include "check.h"
 #include "hooks/dlc.h"
+#include "hooks/dlc_refresh.h"
 #include "graphics/preparation_loading.h"
+#include "library/song_management.h"
+#include "store/store_download_service.h"
 #include <array>
 #include <rex/ppc/hook.h>
 #include <rex/memory/endian.h>
@@ -18,6 +21,9 @@ bool advance_after_poll = false;
 uint64_t deletion_revision = 0;
 uint64_t completed_deletion = 0;
 unsigned advances = 0, polls = 0, readiness_checks = 0, rescans = 0;
+std::vector<rb_blitz::store::PendingDownload> pending_downloads;
+std::vector<std::filesystem::path> published_downloads;
+std::vector<uint64_t> acknowledged_downloads;
 
 void State(uint8_t* base, uint32_t state) {
   rex::memory::store_and_swap<uint32_t>(base + kPanel + 56, state);
@@ -35,7 +41,22 @@ bool RefreshReadyForDiscovery() {
 uint64_t DeletionRevisionForDiscovery() { return deletion_revision; }
 bool NativeContentEnumerationReady(const uint8_t*) { return content_ready; }
 void CompleteDeletionDiscovery(uint64_t revision) { completed_deletion = revision; }
+std::vector<std::filesystem::path> LibraryPackagePaths() { return published_downloads; }
 }  // namespace rb_blitz::dlc
+
+namespace rb_blitz::library {
+std::shared_ptr<const Package> FindCataloguedPackage(const std::filesystem::path& path) {
+  if (path.filename() == "invalid.con") return {};
+  auto package = std::make_shared<Package>();
+  package->songs.emplace_back();
+  return package;
+}
+}  // namespace rb_blitz::library
+
+namespace rb_blitz::store {
+std::vector<PendingDownload> PendingDownloads() { return pending_downloads; }
+void AcknowledgeDownloads(const std::vector<uint64_t>& ids) { acknowledged_downloads = ids; }
+}
 
 namespace rb_blitz::graphics {
 void ObserveContentLoading(uint8_t*, uint32_t panel) { CHECK_EQ(panel,kPanel); }
@@ -64,7 +85,10 @@ extern "C" REX_FUNC(__imp__sub_822CB618) {
   ++polls;
   CHECK_EQ(ctx.r3.u32, kPanel);
   CHECK_EQ(ctx.r4.u32, 1234);
-  if (advance_after_poll) State(base, 16);
+  if (advance_after_poll) {
+    State(base, 16);
+    rb_blitz::dlc::ClearDownloadDiscoveryIntent();  // The guest exit callback may run inline.
+  }
 }
 
 int main() {
@@ -148,5 +172,49 @@ int main() {
   advance_after_poll = true;
   sub_822CB618(ctx, memory.data());
   CHECK_EQ(completed_deletion, 17);
+
+  BeginCase("explicit discovery excludes installs after the confirmation even if the scan sees them");
+  pending_downloads = {{7, "dlc/first.con"}, {8, "dlc/unpublished.con"}, {10, "dlc/invalid.con"}};
+  rb_blitz::dlc::CaptureDownloadDiscoveryIntent();
+  pending_downloads.push_back({9, "dlc/before-native-start.con"});
+  published_downloads = {"dlc/./first.con", "dlc/invalid.con", "dlc/before-native-start.con"};
+  deletion_revision = 0;
+  ready = false;
+  State(memory.data(), 28);
+  ctx.r3.u32 = kPanel;
+  sub_822CA460(ctx, memory.data());
+  pending_downloads.push_back({11, "dlc/during-scan.con"});
+  published_downloads.emplace_back("dlc/during-scan.con");
+  ready = true;
+  sub_822CB618(ctx, memory.data());
+  ctx.r3.u32 = kPanel;
+  ctx.r4.u32 = 1234;
+  advance_after_poll = false;
+  sub_822CB618(ctx, memory.data());
+  CHECK_TRUE(acknowledged_downloads.empty());
+  advance_after_poll = true;
+  sub_822CB618(ctx, memory.data());
+  CHECK_TRUE(acknowledged_downloads == std::vector<uint64_t>{7});
+
+  BeginCase("a fresh native pass captures pending downloads after an abandoned explicit visit");
+  acknowledged_downloads.clear();
+  pending_downloads = {{12, "dlc/first.con"}};
+  published_downloads = {"dlc/first.con", "dlc/second.con", "dlc/third.con"};
+  rb_blitz::dlc::CaptureDownloadDiscoveryIntent();
+  ready = false;
+  State(memory.data(), 28);
+  sub_822CA460(ctx, memory.data());
+  rb_blitz::dlc::ClearDownloadDiscoveryIntent();
+  pending_downloads.push_back({13, "dlc/second.con"});
+  advance_after_poll = false;
+  sub_822CB618(ctx, memory.data());
+  pending_downloads.push_back({14, "dlc/third.con"});
+  ready = true;
+  sub_822CB618(ctx, memory.data());
+  ctx.r3.u32 = kPanel;
+  ctx.r4.u32 = 1234;
+  advance_after_poll = true;
+  sub_822CB618(ctx, memory.data());
+  CHECK_TRUE((acknowledged_downloads == std::vector<uint64_t>{12, 13}));
   return Finish();
 }

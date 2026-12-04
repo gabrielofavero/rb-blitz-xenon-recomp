@@ -31,6 +31,7 @@ std::optional<ui::PortraitFit> PortraitPanelDrawFit(PPCContext& ctx, uint8_t* ba
 // Transition screens draw both library panels; each retains its own layout identity.
 void DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t drawable,
                        void (*draw)(PPCContext&, uint8_t*));
+void DrawDownloadQueuePanel(PPCContext& ctx, uint8_t* base, void (*draw)(PPCContext&, uint8_t*));
 class LoadingPanelDrawScope {
  public:
   LoadingPanelDrawScope(uint8_t* base, uint32_t directory);
@@ -287,6 +288,68 @@ enum class MouseAction { kMove, kAccept, kBack, kUp, kDown, kLeft, kRight,
                          kScrollbarDown, kScrollbarDrag, kScrollbarUp };
 struct MenuMouseEvent { MouseAction action; MenuPoint point; };
 
+// Convert a vertical stick hold into viewport steps. Crossing the modal boundary
+// retires the repeat and a consumed deflection stays owned until the stick settles.
+class DownloadQueueStickScroll {
+ public:
+  void Context(bool active) {
+    if (active_ == active) return;
+    active_ = active;
+    ResetRepeat();
+  }
+  void Suspend() { ResetRepeat(); }
+  bool Sample(int16_t axis, bool available) {
+    const int magnitude = std::abs(int(axis));
+    if (magnitude <= 8000) release_needed_ = false;
+    if (!active_) return release_needed_;
+    if (magnitude > 8000) release_needed_ = true;
+    if (!available) {
+      ResetRepeat();
+      return true;
+    }
+    if (magnitude <= 8000) armed_ = true;
+    const int direction = axis > 0 ? -1 : 1;
+    const int threshold = direction_ == direction ? 10000 : 14000;
+    const int next_direction = armed_ && magnitude >= threshold ? direction : 0;
+    if (next_direction != direction_) next_ = 0;
+    direction_ = next_direction;
+    repeat_interval_ = magnitude >= 24576 ? .10 : .20;
+    return true;
+  }
+  int TakeStep(double now) {
+    if (!direction_ || now < next_) return 0;
+    next_ = now + repeat_interval_;
+    return direction_;
+  }
+
+ private:
+  void ResetRepeat() {
+    armed_ = false;
+    direction_ = 0;
+    next_ = 0;
+  }
+  bool active_ = false, armed_ = false, release_needed_ = false;
+  int direction_ = 0;
+  double next_ = 0, repeat_interval_ = .20;
+};
+
+class DownloadQueuePadBoundary {
+ public:
+  void Context(bool active) {
+    if (active_ != active) blocked_ |= held_;
+    active_ = active;
+  }
+  uint16_t Sample(uint16_t buttons) {
+    held_ = buttons;
+    blocked_ &= held_;
+    return uint16_t(held_ & ~blocked_);
+  }
+
+ private:
+  bool active_ = false;
+  uint16_t held_ = 0, blocked_ = 0;
+};
+
 // Menu arrows are meshes, not focused list rows. Their projected
 // rectangles are supplied by the guest scene; a small margin makes the thin
 // arrow art practical to click without turning the space between them into a target.
@@ -450,6 +513,7 @@ struct MenuRail {
   bool valid = false;
   float thumb_height = 0;
   float thumb_top = NAN;
+  bool exact_hit = false;
 };
 inline float RailPitch(const std::vector<MenuRow>& rows) {
   std::vector<float> ys;
@@ -643,6 +707,11 @@ bool MouseMenuRailHit(MenuPoint point);
 bool MouseMenuScrollZone(MenuPoint point);
 uint16_t MenuMousePadState();
 uint16_t SampleMenuMousePadState();
+void FilterDownloadQueuePad(uint16_t& buttons, int16_t& right_y, bool available);
+
+enum class DownloadQueueRowAction { kPause, kResume, kCancel };
+void CaptureDownloadQueueRowAction(MenuBounds bounds, int index, DownloadQueueRowAction action,
+                                   std::string_view token);
 
 // The UIManager frame state the help caption observer (src/hooks/help_observer.cpp) reads, as the
 // last frame's Context() stored it. `FocusedListDrawn()` is the list the previous frame's draw

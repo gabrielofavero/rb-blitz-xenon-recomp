@@ -1166,6 +1166,47 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
   return Finish();
 }
 
+int CheckInstalledDownloadQueue(const std::filesystem::path& game) {
+  using namespace header_test;
+  namespace adapter = settings::ultimate_adapter;
+  namespace font = rb_blitz::ui::input_font;
+  ArkIndex archive;
+  std::vector<uint8_t> header;
+  std::string why;
+  if (!adapter::ReadFileBytes(game / "gen/main_xbox.hdr", &header, &why) ||
+      !ReadArkIndex(header.data(), header.size(), &archive, &why)) {
+    std::printf("retail archive refused: %s\n", why.c_str());
+    return 1;
+  }
+  std::vector<uint8_t> popup, offer, buttons, list;
+  if (!ReadInstalledRecord(game, archive, font::kErrorReturnRecord, &popup) ||
+      !ReadInstalledRecord(game, archive, "ui/store/gen/store_info.milo_xbox", &offer) ||
+      !ReadInstalledRecord(game, archive, font::kListRecord, &buttons) ||
+      !ReadInstalledRecord(game, archive, "ui/resource/lists/gen/list_store_songpage.milo_xbox", &list)) {
+    std::printf("could not read the download queue's retail templates\n");
+    return 1;
+  }
+  const auto has = [](const auto& data, std::string_view name) {
+    return std::search(data.begin(), data.end(), name.begin(), name.end()) != data.end();
+  };
+  BeginCase("download queue templates generate guest rows and controls in both orientations");
+  for (const bool portrait : {false, true}) {
+    std::vector<uint8_t> scene, row_resource;
+    CHECK_TRUE(font::PrepareDownloadQueue(popup, offer, buttons, portrait, 304.f / 720,
+                                          &scene, &why));
+    CHECK_TRUE(font::PrepareDownloadQueueList(list, portrait, &row_resource, &why));
+    for (const char* control : {"download_queue_history_clock.mesh", "download_queue_viewport.mesh",
+                                "rail.mesh", "scroller.mesh", "queue_row_cancel.mesh",
+                                "queue_row_title_3.lbl"})
+      CHECK_TRUE(has(scene, control));
+    CHECK_TRUE(has(row_resource, "list.lbl"));
+    CHECK_TRUE(has(scene, "queue_row_arc_20.mesh") == portrait);
+    CHECK_TRUE(has(scene, "queue_row_fill.mesh") != portrait);
+    CHECK_TRUE(has(scene, "download_queue_unused_frame.grp") != portrait);
+  }
+  return Finish();
+}
+
 int CheckInstalledSongManagement(const std::filesystem::path& game) {
   using namespace header_test;
   namespace adapter = settings::ultimate_adapter;
@@ -3008,6 +3049,8 @@ void TestNotePrecisionScoring() {
 }
 
 int main(int argc, char** argv) {
+  if (argc == 3 && std::string_view(argv[1]) == "check-download-queue")
+    return CheckInstalledDownloadQueue(argv[2]);
   if (argc == 3 && std::string_view(argv[1]) == "check-shortcuts-buttons")
     return CheckInstalledShortcutsButtons(argv[2]);
   if (argc == 3 && std::string_view(argv[1]) == "check-offline-powerups")

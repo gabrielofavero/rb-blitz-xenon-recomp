@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
+#include "ui/download_prompt.h"
 #include "ui/notifications.h"
 #include "store/store_catalogue_status.h"
 #include "store/store_search.h"
@@ -154,11 +155,58 @@ void TestSearch() {
   s::SearchCancel();
 }
 
+void TestDownloadReminder() {
+  namespace prompt = rb_blitz::ui::download_prompt;
+  rb_blitz::test::BeginCase("download completion waits for a menu and survives an active hold");
+  n::Queue queue;
+  const auto now = n::Queue::Clock::now();
+  CHECK_TRUE(queue.TryPost({"download", n::Level::kInfo, "Download complete", "Song", true, true}));
+  CHECK_TRUE(queue.TryPost({"other", n::Level::kInfo, "Other", "Ordinary notice"}));
+  CHECK_TRUE(queue.Tick(now, false)->notice.key == "other");
+  CHECK_TRUE(queue.Tick(now + 7s, false) == std::nullopt);
+  CHECK_TRUE(queue.Tick(now + 8s)->notice.refresh_action);
+  CHECK_TRUE(queue.Tick(now + 14s, true, true)->notice.refresh_action);
+
+  rb_blitz::test::BeginCase("Start taps pass through and three-second holds request refresh once");
+  prompt::Hold hold;
+  const prompt::Bounds action{.1f, .1f, .5f, .5f};
+  hold.Context(1, true);
+  hold.Visible(action);
+  CHECK_FALSE(hold.Start(true, true, now));
+  CHECK_TRUE(hold.Start(false, true, now + 200ms));
+  CHECK_FALSE(hold.TakeRequest());
+  CHECK_FALSE(hold.Start(true, true, now + 1s));
+  CHECK_FALSE(hold.Start(true, true, now + 3999ms));
+  CHECK_FALSE(hold.TakeRequest());
+  CHECK_FALSE(hold.Start(true, true, now + 4s));
+  CHECK_TRUE(hold.TakeRequest());
+  CHECK_FALSE(hold.Start(false, true, now + 5s));
+  CHECK_FALSE(hold.TakeRequest());
+
+  rb_blitz::test::BeginCase("moving away or changing the menu cancels the refresh hold");
+  CHECK_FALSE(hold.Pointer(prompt::PointerPhase::kDown, .8f, .8f, now));
+  CHECK_TRUE(hold.Pointer(prompt::PointerPhase::kDown, .3f, .3f, now));
+  CHECK_TRUE(hold.Progress(now + 1s).value_or(0) > 0.f);
+  CHECK_TRUE(hold.Pointer(prompt::PointerPhase::kMove, .8f, .8f, now + 1s));
+  CHECK_FALSE(hold.Progress(now + 4s).has_value());
+  CHECK_TRUE(hold.Pointer(prompt::PointerPhase::kUp, .8f, .8f, now + 4s));
+  CHECK_TRUE(hold.Pointer(prompt::PointerPhase::kDown, .3f, .3f, now));
+  hold.Context(2, true);
+  CHECK_FALSE(hold.Progress(now + 4s).has_value());
+  CHECK_FALSE(hold.TakeRequest());
+  CHECK_TRUE(hold.Pointer(prompt::PointerPhase::kUp, .3f, .3f, now + 4s));
+  hold.Visible(action);
+  CHECK_TRUE(hold.Pointer(prompt::PointerPhase::kDown, .3f, .3f, now));
+  CHECK_TRUE(hold.Progress(now + 3s).value_or(0) == 1.f);
+  CHECK_TRUE(hold.TakeRequest());
+}
+
 int main() {
   TestTiming();
   TestQueue();
   TestThreads();
   TestCatalogue();
   TestSearch();
+  TestDownloadReminder();
   return rb_blitz::test::Finish();
 }

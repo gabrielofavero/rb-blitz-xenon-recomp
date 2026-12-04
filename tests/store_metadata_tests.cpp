@@ -9,7 +9,7 @@
 //   * the request names measured in the first real fetch (`dlc_store/europe/dlc_top_xbox_eng.dta`
 //     and the `/<locale>/<name>/` provider path the panel builds the next request from), plus the
 //     offer directory/related templates and the `menu_<id>` source id;
-//   * the owner's front menu is Recently Added then Search and nothing else;
+//   * the front menu is Recently Added, Search, and Downloads;
 //   * the front-menu record carries `submenus` - the key `sub_8275D4E0` reads - with one
 //     `/<locale>/<id>/` entry per row;
 //   * the menu record carries `offers_populated`, `sorted` and `offers`, an empty page is valid,
@@ -132,14 +132,16 @@ void TestRequestNames() {
 }
 
 void TestOwnerFrontMenu() {
-  BeginCase("the owner's front menu is Recently Added then Search");
+  BeginCase("the front menu lists Recently Added, Search, and Downloads");
   const FrontMenu menu = RhythmVerseFrontMenu();
-  CHECK_EQ(menu.entries.size(), size_t{2});
-  if (menu.entries.size() == 2) {
+  CHECK_EQ(menu.entries.size(), size_t{3});
+  if (menu.entries.size() == 3) {
     CHECK_STR_EQ(menu.entries[0].id, "recent");
     CHECK_STR_EQ(menu.entries[0].label, "Recently Added");
     CHECK_STR_EQ(menu.entries[1].id, "search");
     CHECK_STR_EQ(menu.entries[1].label, "Search");
+    CHECK_STR_EQ(menu.entries[rb_blitz::store::kDownloadsMenuRow].id, "downloads");
+    CHECK_STR_EQ(menu.entries[rb_blitz::store::kDownloadsMenuRow].label, "Downloads");
   }
   // The constants the writers, the tests and the payload's row gate share are the values above:
   // the id is the measured provider name, the label is what the player reads (P9-5's rename).
@@ -205,10 +207,11 @@ void TestRecordRoundTrip() {
   CHECK_STR_EQ(roots[0].kids[0].text, "submenus");
 
   const std::vector<std::string> rows = Submenus(roots);
-  CHECK_EQ(rows.size(), size_t{2});
-  if (rows.size() == 2) {
+  CHECK_EQ(rows.size(), size_t{3});
+  if (rows.size() == 3) {
     CHECK_STR_EQ(rows[0], "/eng/recent/");
     CHECK_STR_EQ(rows[1], "/eng/search/");
+    CHECK_STR_EQ(rows[2], "/eng/downloads/");
   }
 }
 

@@ -9,9 +9,8 @@
 //     (`RegisterOffer`), the host keeps its validated URL and size, and the DTA can only ask for
 //     a job token that was handed to it. No URL, no destination and no file name ever travels
 //     from the guest.
-//   * **One install at a time, and the last word stays with the settings snapshot.** Jobs are
-//     queued; master Off cancels the running one and refuses new ones (the worker reads the same
-//     immutable snapshot every chunk, so a live commit takes effect mid-transfer).
+//   * Transfers overlap while installs and package deletion use one mutation lane.
+//     Queue order and pause states survive shutdown in the profile's store data.
 //   * **A receipt is history, never ownership.** A successful install appends one line to
 //     `downloads.tsv` and starts the host refresh; the "Downloaded" state itself stays the loaded
 //     library's (`store_download` §3.2, P3's index), so deleting a package cannot leave the store
@@ -71,6 +70,8 @@ struct DownloadConfig {
   // Returns a reason when the package has an active mount or open stream.
   std::function<std::string(const std::filesystem::path&)> prepare_delete;
   std::function<void(const std::filesystem::path&, bool)> finish_delete;
+  // The title enables work only after observing a safe menu. Standalone callers default to safe.
+  bool initially_menu_safe = true;
 };
 
 // Called once at boot (src/hooks/dlc.cpp Configure) on a host thread.
@@ -93,6 +94,47 @@ struct JobStatus {
 };
 
 std::optional<JobStatus> QueryJob(std::string_view token);
+
+struct DownloadQueueRow {
+  std::string token;
+  std::string title;
+  std::string artist;
+  JobStatus status;
+  std::int64_t stamp = 0;  // Unix seconds
+  bool manually_paused = false;
+  std::uint64_t id = 0;  // Queue entry identity, distinct from the reusable offer token.
+};
+
+struct DownloadQueueSnapshot {
+  std::vector<DownloadQueueRow> jobs;
+  std::vector<DownloadQueueRow> history;
+  bool paused_all = false;
+  std::uint64_t revision = 0;
+};
+
+enum class DownloadEventKind { kAdded, kInstalled, kFailed, kDrained, kRejected };
+
+struct DownloadEvent {
+  DownloadEventKind kind;
+  std::string token;
+  std::string title;
+  bool queue_drained = false;
+  DownloadError error = DownloadError::kNone;
+  std::string detail;
+};
+
+struct PendingDownload {
+  std::uint64_t id;
+  std::filesystem::path path;
+};
+
+DownloadQueueSnapshot SnapshotDownloads();
+std::uint64_t DownloadQueueRevision();
+std::vector<DownloadEvent> TakeDownloadEvents();
+void SetDownloadMenuSafe(bool safe);
+bool DownloadRefreshAvailable();
+std::vector<PendingDownload> PendingDownloads();
+void AcknowledgeDownloads(const std::vector<std::uint64_t>& ids);
 // Only a host-resolved and confirmed package can enter this queue.
 std::optional<std::string> QueuePackageDelete(PackageDeleteRequest request);
 // Fast lexical check for action availability. The worker independently checks
@@ -111,7 +153,7 @@ std::filesystem::path InstalledPath(std::string_view token);
 bool AnswerDownloadQuery(std::string_view path, bool* answer);
 bool HandleDownloadWrite(std::string_view path);
 
-// Stops and joins the worker, cancelling queued work. Safe to call more than once.
+// Stops and joins workers, preserving outstanding downloads for the next startup.
 void StopDownloads();
 // Waits until no job is queued or running (tests, restart). Never call from a guest thread.
 void WaitForDownloadsIdle();

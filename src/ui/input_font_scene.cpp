@@ -14,6 +14,7 @@
 #include <string_view>
 #include <tuple>
 #include "ui/portrait_menu.h"
+#include "ui/download_queue_view.h"
 
 // stb's project dependency supplies the raw DEFLATE decoder used by Milo chunks.
 // Keep its definitions local: the SDK has another image decoder in a separate library.
@@ -890,24 +891,18 @@ void PortraitFooter(PortraitScene& scene, const std::vector<uint8_t>& buttons,
   }
 }
 
-void FitPortraitPauseFrame(std::vector<uint8_t>& bytes, const ui::PortraitPauseLayout& layout) {
-  constexpr size_t neon_transform = 0xA0C;
-  const float scale = layout.width / 400;
-  for (const auto matrix : {neon_transform, neon_transform + 48})
-    SceneMatrix(bytes, matrix, scale, scale);
-
-  // The texture's inner rail is 77 units in from the top and bottom of the
-  // original quad. Stretch the center strip while preserving the outer
-  // quarters at the same scale as the sides, including the glow at each corner.
-  const float half_height = layout.height / (2 * scale) + 77;
-  const std::array<float, 4> row_z{half_height, half_height - 100,
-                                 100 - half_height, -half_height};
+// Stretch the middle of the popup's texture while keeping both corner strips
+// at the same vertical scale as the sides.
+void FitPopupVerticalStrips(std::vector<uint8_t>& bytes, std::span<const size_t> meshes,
+                            float half_height, float edge_height) {
+  const std::array<float, 4> row_z{half_height, half_height - edge_height,
+                                 edge_height - half_height, -half_height};
   constexpr std::array<uint8_t, 4> texture_v{0x00, 0x34, 0x3A, 0x3C};  // Half floats: 0, ¼, ¾, 1.
   constexpr size_t vertex_size = 36;
   constexpr size_t original_faces = 4 + 2 * 3 * 2;
   // The background and three light meshes are identical packed quads in
   // the embedded popup. Work backwards so each original offset stays valid.
-  for (const size_t first_vertex : {0x2C64, 0x2AD1, 0x2880, 0x26ED}) {
+  for (const size_t first_vertex : meshes) {
     std::vector<uint8_t> geometry;
     const auto begin = bytes.begin() + first_vertex;
     const auto faces = begin + 4 * vertex_size;
@@ -937,6 +932,15 @@ void FitPortraitPauseFrame(std::vector<uint8_t>& bytes, const ui::PortraitPauseL
     const auto end = bytes.erase(begin, face_group);
     bytes.insert(end, geometry.begin(), geometry.end());
   }
+}
+
+void FitPortraitPauseFrame(std::vector<uint8_t>& bytes, const ui::PortraitPauseLayout& layout) {
+  constexpr size_t neon_transform = 0xA0C;
+  const float scale = layout.width / 400;
+  for (const auto matrix : {neon_transform, neon_transform + 48})
+    SceneMatrix(bytes, matrix, scale, scale);
+  constexpr std::array<size_t, 4> vertices{0x2C64, 0x2AD1, 0x2880, 0x26ED};
+  FitPopupVerticalStrips(bytes, vertices, layout.height / (2 * scale) + 77, 100);
 }
 }  // namespace
 
@@ -2501,6 +2505,440 @@ bool PrepareSongManagement(const std::vector<uint8_t>& source,
   SceneColor(edited.Find("Orange.color")->data, 17, 1, 1, 1, 1);
   return PackStored(edited.Build(), scene, error);
 }
+
+
+namespace {
+
+using QueueColor = std::array<float, 4>;
+using QueuePoint = std::array<float, 2>;
+
+struct QueueShape {
+  std::vector<QueuePoint> vertices;
+  std::vector<std::array<uint16_t, 3>> faces;
+
+  void Fan(const std::vector<QueuePoint>& edge, QueuePoint center) {
+    const auto first = static_cast<uint16_t>(vertices.size());
+    vertices.push_back(center);
+    vertices.insert(vertices.end(), edge.begin(), edge.end());
+    for (uint16_t i = 0; i < edge.size(); ++i)
+      faces.push_back({first, uint16_t(first + 1 + i),
+                       uint16_t(first + 1 + (i + 1) % edge.size())});
+  }
+
+  void Box(float x, float z, float w, float h, float radius = 0) {
+    const float r = std::min({radius, w / 2, h / 2});
+    std::vector<QueuePoint> edge;
+    constexpr float quarter = 1.570796327f;
+    for (int corner = 0; corner < 4; ++corner) {
+      const float cx = x + (corner == 0 || corner == 3 ? 1 : -1) * (w / 2 - r);
+      const float cz = z + (corner < 2 ? 1 : -1) * (h / 2 - r);
+      const int steps = r > 0 ? 4 : 0;
+      for (int i = 0; i <= steps; ++i) {
+        const float angle = (corner + i / 4.f) * quarter;
+        edge.push_back({cx + r * std::cos(angle), cz + r * std::sin(angle)});
+      }
+    }
+    Fan(edge, {x, z});
+  }
+
+  void Stroke(QueuePoint start, QueuePoint end, float width) {
+    const float dx = end[0] - start[0], dz = end[1] - start[1];
+    const float scale = width / (2 * std::hypot(dx, dz));
+    const float x = -dz * scale, z = dx * scale;
+    Fan({{start[0] - x, start[1] - z}, {end[0] - x, end[1] - z},
+         {end[0] + x, end[1] + z}, {start[0] + x, start[1] + z}},
+        {(start[0] + end[0]) / 2, (start[1] + end[1]) / 2});
+  }
+
+  void Arc(float x, float z, float radius, float width, float from, float sweep) {
+    constexpr float turn = 6.283185307f;
+    const int steps = std::max(2, int(std::ceil(std::abs(sweep) * 30)));
+    const auto point = [&](float angle, float r) -> QueuePoint {
+      return {x + r * std::sin(angle), z + r * std::cos(angle)};
+    };
+    const auto first = static_cast<uint16_t>(vertices.size());
+    for (int i = 0; i <= steps; ++i) {
+      const float angle = (from + sweep * i / steps) * turn;
+      vertices.push_back(point(angle, radius + width / 2));
+      vertices.push_back(point(angle, radius - width / 2));
+    }
+    for (uint16_t i = first; i < first + 2 * steps; i += 2) {
+      if (sweep > 0) {
+        faces.push_back({uint16_t(i + 1), uint16_t(i + 2), i});
+        faces.push_back({uint16_t(i + 1), uint16_t(i + 3), uint16_t(i + 2)});
+      } else {
+        faces.push_back({i, uint16_t(i + 2), uint16_t(i + 1)});
+        faces.push_back({uint16_t(i + 2), uint16_t(i + 3), uint16_t(i + 1)});
+      }
+    }
+    if (std::abs(sweep) < 1) {
+      const auto start = point(from * turn, radius);
+      const auto end = point((from + sweep) * turn, radius);
+      Box(start[0], start[1], width, width, width / 2);
+      Box(end[0], end[1], width, width, width / 2);
+    }
+  }
+};
+
+struct QueueArt {
+  PortraitScene& scene;
+  PortraitScene& source;
+
+  void Mesh(std::string name, const QueueShape& shape, QueueColor color,
+            float x = 0, float z = 0, float depth = 0) {
+    constexpr size_t vertex_at = 222, vertex_size = 36;
+    constexpr size_t face_group = vertex_at + 4 * vertex_size + 4 + 2 * 3 * 2;
+    const auto& example = source.Find("slot.mesh")->data;
+    auto mesh = example;
+    mesh.resize(vertex_at);
+    PutBe32(mesh.data() + vertex_at - 13, uint32_t(shape.vertices.size()));
+    for (const auto& [vx, vz] : shape.vertices) {
+      const auto at = mesh.size();
+      mesh.insert(mesh.end(), example.begin() + vertex_at, example.begin() + vertex_at + vertex_size);
+      PutFloat(mesh.data() + at, vx);
+      PutFloat(mesh.data() + at + 4, vz);
+      PutFloat(mesh.data() + at + 8, 0);
+      PutBe32(mesh.data() + at + 12, 0xffffffff);
+    }
+    SceneWord(mesh, uint32_t(shape.faces.size()));
+    for (const auto& face : shape.faces)
+      for (auto index : face) {
+        mesh.push_back(uint8_t(index >> 8));
+        mesh.push_back(uint8_t(index));
+      }
+    const auto footer = mesh.size();
+    mesh.insert(mesh.end(), example.begin() + face_group, example.end());
+    mesh[footer + 4] = uint8_t(shape.faces.size());
+    PortraitObject object{"Mesh", name + ".mesh", std::move(mesh)};
+    PortraitPose(object, 1, x, z);
+    for (size_t matrix : {size_t(0x15), size_t(0x45)}) {
+      PutFloat(object.data.data() + matrix + 16, 0);
+      PutFloat(object.data.data() + matrix + 20, 1);
+      PutFloat(object.data.data() + matrix + 28, -1);
+      PutFloat(object.data.data() + matrix + 32, 0);
+      PutFloat(object.data.data() + matrix + 40, depth);
+    }
+    RenameSceneString(object.data, "slot.mat", name + ".mat");
+    RenameSceneString(object.data, "slot.mesh", object.name);
+    auto material = *source.Find("slot.mat");
+    material.name = name + ".mat";
+    RenameSceneString(material.data, "options_slot.tex", "");
+    PutBe32(material.data.data() + 0x15, 3);
+    SceneColor(material.data, 0x19, color[0], color[1], color[2], color[3]);
+    material.data[0x29] = 0;
+    scene.objects.push_back(std::move(material));
+    scene.objects.push_back(std::move(object));
+  }
+
+  void Box(std::string name, float x, float z, float w, float h, float radius,
+           QueueColor color, float depth = 0) {
+    QueueShape shape;
+    shape.Box(0, 0, w, h, radius);
+    Mesh(std::move(name), shape, color, x, z, depth);
+  }
+};
+
+void QueueEllipsis(PortraitObject& label) {
+  constexpr std::string_view prefix = "../";
+  const auto font = std::search(label.data.begin(), label.data.end(), prefix.begin(), prefix.end());
+  if (font != label.data.end()) PutBe32(label.data.data() + (font - label.data.begin()) - 12, 2);
+}
+
+void QueueLabelColor(PortraitObject& label, std::string_view color) {
+  auto& data = label.data;
+  constexpr std::string_view prefix = "../";
+  const auto font = std::search(data.begin(), data.end(), prefix.begin(), prefix.end());
+  if (font == data.end()) return;
+  const size_t at = size_t(font - data.begin());
+  const size_t color_at = at + Be32(data.data() + at - 4);
+  const auto length = Be32(data.data() + color_at);
+  data.erase(data.begin() + color_at + 4, data.begin() + color_at + 4 + length);
+  data.insert(data.begin() + color_at + 4, color.begin(), color.end());
+  PutBe32(data.data() + color_at, uint32_t(color.size()));
+}
+
+}  // namespace
+
+bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
+                          const std::vector<uint8_t>& store_info,
+                          const std::vector<uint8_t>& buttons, bool portrait, float aspect,
+                          std::vector<uint8_t>* scene, std::string* error) {
+  using namespace ui::download_queue;
+  std::vector<uint8_t> bytes, offer_bytes, button_bytes;
+  if (!DecodeStream(popup, &bytes, error) || !DecodeStream(store_info, &offer_bytes, error) ||
+      !DecodeStream(buttons, &button_bytes, error)) return false;
+  if (bytes.size() != 2803318 || Crc32(bytes.data(), bytes.size()) != 0x6790B076 ||
+      offer_bytes.size() != 3170769 || Crc32(offer_bytes.data(), offer_bytes.size()) != 0xCFC46DD6 ||
+      button_bytes.size() != 91806 || Crc32(button_bytes.data(), button_bytes.size()) != 0x6AD2DE01)
+    return Fail(error, "download queue scene revision changed");
+
+  const auto layout = Geometry(portrait, aspect);
+  const float width = layout.width;
+  if (portrait) {
+    constexpr std::array<size_t, 3> neon_materials{0x2AB84A, 0x2AB967, 0x2ABA85};
+    for (size_t material : neon_materials)
+      SceneColor(bytes, material + 0x19, .085f, .36f, .82f, 1);
+    const float scale = (width + 2) / 463.f;
+    for (size_t mesh : {0x2ABCAE, 0x2ABE34, 0x2ABFC4, 0x2AC156})
+      for (size_t matrix : {mesh + 0x15, mesh + 0x45})
+        SceneMatrix(bytes, matrix, scale, scale);
+    constexpr std::array<size_t, 4> vertices{0x2AC237, 0x2AC0A7, 0x2ABF15, 0x2ABD85};
+    FitPopupVerticalStrips(bytes, vertices, 205 / scale + 25, 64);
+  }
+  PortraitScene edited(bytes), offer(offer_bytes), templates(button_bytes);
+  auto* group = edited.Find("all.grp");
+  auto* title_template = edited.Find("error.lbl");
+  auto* body_template = edited.Find("continue.lbl");
+  auto* offer_list = offer.Find("buttons.lst");
+  if (!group || !title_template || !body_template || !offer_list)
+    return Fail(error, "download queue dialog or list objects changed");
+  PortraitPose(*group, 1, 0, 0);
+
+  const auto source_title = *title_template;
+  auto action_template = *body_template;
+  RenameSceneString(action_template.data, "../resource/fonts/buttons.milo",
+                    "../resource/fonts/inline_help_icons.milo");
+  RenameSceneString(group->data, title_template->name, "song.lbl");
+  RenameSceneString(group->data, body_template->name, "drm.lbl");
+  title_template->name = "song.lbl";
+  body_template->name = "drm.lbl";
+  const float title_z = portrait ? 174.f : 177.f;
+  const float history_width = portrait ? std::clamp(width * .39f, 62.f, 104.f) : 192.f;
+  const float history_x = width / 2 - history_width / 2;
+  const float title_width = width - history_width - 6;
+  PortraitPose(*title_template, 1, layout.Left(), title_z, "all.grp");
+  PortraitText(*title_template, portrait ? std::min(23.f, title_width / 5.9f) : 39.f,
+               title_width, 0x21);
+  auto history_title = source_title;
+  history_title.name = "download_queue_history_title.lbl";
+  PortraitPose(history_title, 1, layout.Left(), title_z, "all.grp");
+  PortraitText(history_title, portrait ? std::min(23.f, width / 8.f) : 39.f, width, 0x21);
+  PortraitPose(*body_template, 1, 0, 25, "all.grp");
+  PortraitText(*body_template, portrait ? 17.f : 27.f, width - 14, 0x22, 95);
+  auto list = *offer_list;
+  PortraitPose(list, 1, 0, layout.top - layout.row_height / 2, "all.grp");
+  RenameSceneString(list.data, "../resource/lists/list_store_songpage.milo",
+                    "../resource/lists/download_queue_list.milo");
+  edited.objects.push_back(std::move(history_title));
+  edited.objects.push_back(std::move(list));
+  if (!portrait) {
+    edited.RemoveDrawMember("error_panel");
+    PortraitHiddenGroup(edited, templates, "download_queue_unused_frame.grp", {"error_panel"});
+    edited.Before("song.lbl", {"download_queue_unused_frame.grp"});
+  }
+
+  QueueArt art{edited, templates};
+  constexpr QueueColor white{.98f, .98f, .99f, 1};
+  constexpr QueueColor black{.018f, .018f, .022f, .99f};
+  constexpr QueueColor outline{.31f, .31f, .33f, 1};
+  constexpr QueueColor row_fill{.073f, .073f, .082f, 1};
+  constexpr QueueColor accent{.025f, .52f, 1, 1};
+  for (const auto& [name, color] : {std::pair{"queue_secondary.color", QueueColor{.70f, .71f, .74f, 1}},
+                                  std::pair{"queue_destructive.color", QueueColor{1, .36f, .38f, 1}}}) {
+    auto entry = *templates.Find("active_normal.color");
+    entry.name = name;
+    SceneColor(entry.data, 17, color[0], color[1], color[2], color[3]);
+    edited.objects.push_back(std::move(entry));
+  }
+  const float list_height = layout.top - layout.Bottom();
+  const float list_z = layout.top - list_height / 2;
+  art.Box("download_queue_shade", 0, 0, 2200, 1000, 0, {0, 0, 0, .56f}, .8f);
+  art.Box("download_queue_backing", 0, 0, portrait ? width + 38 : width + 62, 436,
+          portrait ? 0 : 6, black, .7f);
+  edited.Before(portrait ? "error_panel" : "song.lbl",
+                {"download_queue_shade.mesh", "download_queue_backing.mesh"});
+  art.Box("download_queue_viewport", 0, list_z, width, list_height, portrait ? 8 : 2, outline, .6f);
+  art.Box("download_queue_list_fill", 0, list_z, width - 2, list_height - 2,
+          portrait ? 7 : 1, row_fill, .5f);
+  const float rail_x = width / 2 - 4;
+  QueueShape track;
+  track.Box(0, -list_height / 2 + 3, 2, layout.RailHeight(), 1);
+  art.Mesh("rail", track, {.17f, .17f, .19f, 1}, rail_x, layout.top, .2f);
+  QueueShape thumb;
+  thumb.Box(0, -list_height / 2 + 3, 4, layout.RailHeight(), 2);
+  art.Mesh("scroller", thumb, {.55f, .56f, .62f, 1}, rail_x, layout.top, .1f);
+  edited.Before("song.lbl", {"download_queue_viewport.mesh", "download_queue_list_fill.mesh",
+                           "buttons.lst", "rail.mesh", "scroller.mesh",
+                           "download_queue_history_title.lbl"});
+
+  // Every list slot draws the same guest meshes through the native list transform.
+  std::vector<std::string> row_parts;
+  const auto piece = [&](std::string name, const QueueShape& shape, QueueColor color) {
+    art.Mesh(name, shape, color);
+    row_parts.push_back(name + ".mesh");
+  };
+  const auto row_box = [&](std::string name, float x, float z, float w, float h, float r,
+                           QueueColor color) {
+    QueueShape shape;
+    shape.Box(x, z, w, h, r);
+    piece(std::move(name), shape, color);
+  };
+  row_box("queue_row_selected", -5, 0, layout.RowWidth() - 2, layout.row_height - 2,
+          portrait ? 6 : 1, {.126f, .13f, .15f, 1});
+  row_box("queue_row_divider", -5, -layout.row_height / 2 + 1, layout.RowWidth() - 1, 1, 0,
+          {.25f, .25f, .27f, 1});
+  row_box("queue_row_active", layout.Left() + 2.5f, 0, 3, layout.row_height - 4, 1, accent);
+  const float toggle_x = layout.ToggleX(), cancel_x = layout.CancelX();
+  if (portrait) {
+    row_box("queue_row_cancel_rim", cancel_x, 0, 35, 35, 7, outline);
+    row_box("queue_row_cancel_face", cancel_x, 0, 33, 33, 6, {.13f, .13f, .145f, 1});
+    QueueShape ring;
+    ring.Arc(toggle_x, 0, 16.5f, 3, 0, 1);
+    piece("queue_row_track", ring, {.24f, .24f, .26f, 1});
+    for (int i = 1; i <= kRingSteps; ++i) {
+      QueueShape arc;
+      arc.Arc(toggle_x, 0, 16.5f, 3, 0, float(i) / kRingSteps);
+      piece("queue_row_arc_" + std::to_string(i), arc, white);
+    }
+  } else {
+    row_box("queue_row_separator_one", toggle_x - 31, 0, 1, 32, 0, outline);
+    row_box("queue_row_separator_two", toggle_x + 31, 0, 1, 32, 0, outline);
+    const float bar_width = layout.ProgressWidth();
+    row_box("queue_row_track", layout.ProgressX() + bar_width / 2, 0, bar_width, 8, 4,
+            {.24f, .24f, .26f, 1});
+    row_box("queue_row_fill", bar_width / 2, 0, bar_width, 8, 4, white);
+  }
+  QueueShape play, pause, cancel;
+  const float icon_size = portrait ? 7.5f : 10.f;
+  play.Fan({{toggle_x - icon_size * .7f, -icon_size}, {toggle_x + icon_size, 0},
+            {toggle_x - icon_size * .7f, icon_size}}, {toggle_x, 0});
+  for (float sign : {-1.f, 1.f})
+    pause.Box(toggle_x + sign * icon_size * .46f, 0, icon_size * .54f, icon_size * 2, .7f);
+  cancel.Stroke({cancel_x - icon_size * .68f, -icon_size * .68f},
+                {cancel_x + icon_size * .68f, icon_size * .68f}, portrait ? 2.6f : 3.4f);
+  cancel.Stroke({cancel_x - icon_size * .68f, icon_size * .68f},
+                {cancel_x + icon_size * .68f, -icon_size * .68f}, portrait ? 2.6f : 3.4f);
+  piece("queue_row_play", play, white);
+  piece("queue_row_pause", pause, white);
+  piece("queue_row_cancel", cancel, white);
+  for (int i = 0; i < kVisibleRows; ++i) {
+    const auto add_label = [&](std::string name, float size, float span, uint32_t alignment,
+                               float wrap = -1) {
+      auto label = source_title;
+      label.name = "queue_row_" + name + "_" + std::to_string(i) + ".lbl";
+      PortraitPose(label, 1, 0, 0);
+      PortraitText(label, size, span, alignment, wrap);
+      if (wrap < 0) QueueEllipsis(label);
+      if (name == "status" || name == "history_status" || name == "history_time" || name == "artist")
+        QueueLabelColor(label, "queue_secondary.color");
+      row_parts.push_back(label.name);
+      edited.objects.push_back(std::move(label));
+    };
+    add_label("title", portrait ? 14.f : 23.f, layout.TitleWidth(), portrait ? 0x11 : 0x21,
+              portrait ? 29.f : -1.f);
+    add_label("artist", portrait ? 9.5f : 13.f, layout.TitleWidth(), 0x21);
+    add_label("status", portrait ? 10.5f : 14.f, layout.TitleWidth(), 0x21);
+    add_label("percent", 17, 43, 0x22);
+    add_label("history_title", portrait ? 15.f : 23.f, layout.RowWidth() - 28, 0x21);
+    add_label("history_status", portrait ? 11.f : 15.f, layout.RowWidth() - 28, 0x21);
+    if (portrait) add_label("history_time", 10.f, layout.RowWidth() - 28, 0x21);
+  }
+  PortraitHiddenGroup(edited, templates, "download_queue_row_art.grp", row_parts);
+  edited.Before("song.lbl", {"download_queue_row_art.grp"});
+
+  const float half = (width - 7) / 2;
+  const float footer_x = (half + 7) / 2;
+  const float footer_z = -143, back_z = -181;
+  const float action_height = portrait ? 33.f : 34.f;
+  struct Action { const char* name; float x, z, span; };
+  const std::array actions{
+      Action{"history", history_x, title_z, history_width},
+      Action{"pause_all", -footer_x, footer_z, half},
+      Action{"cancel_all", footer_x, footer_z, half},
+      Action{"back", 0, back_z, portrait ? width : 220.f}};
+  for (const auto& [id, x, z, span] : actions) {
+    const std::string stem = std::string("download_queue_") + id;
+    const bool history = std::string_view(id) == "history";
+    const bool destructive = std::string_view(id) == "cancel_all";
+    const bool back = std::string_view(id) == "back";
+    const bool boxed = portrait || destructive;
+    const float radius = portrait ? 7.f : 4.f;
+    const float icon_x = x - span / 2 + (portrait ? 13 : 17);
+    const float shift = portrait ? 8.f : history ? 9.f : 0.f;
+    auto label = action_template;
+    label.name = stem + ".lbl";
+    PortraitPose(label, 1, x + shift, z);
+    const float text_width = span - 2 * std::abs(shift) - (portrait ? 6 : 12);
+    const float text_size = portrait ? std::min(13.f, text_width / 4.9f) : 22.f;
+    PortraitText(label, text_size, text_width, 0x22, portrait ? 27.f : 32.f);
+    if (destructive) QueueLabelColor(label, "queue_destructive.color");
+    edited.objects.push_back(std::move(label));
+
+    const QueueColor fill = destructive ? QueueColor{.19f, .066f, .076f, 1}
+                                        : QueueColor{.13f, .13f, .145f, 1};
+    art.Box(stem + "_border", x, z, span, action_height, radius,
+            boxed ? outline : QueueColor{0, 0, 0, 0});
+    art.Box(stem, x, z, boxed ? span - 2 : span, boxed ? action_height - 2 : action_height,
+            radius - 1, boxed ? fill : QueueColor{0, 0, 0, 0});
+    std::vector<std::string> members{stem + "_border.mesh", stem + ".mesh"};
+    if (back) {
+      art.Box(stem + "_focus_border", x, z, span, action_height, radius, outline);
+      art.Box(stem + "_focus", x, z, span - 2, action_height - 2, radius - 1,
+              {.19f, .19f, .21f, 1});
+      members.push_back(stem + "_focus_border.mesh");
+      members.push_back(stem + "_focus.mesh");
+    }
+    if (history) {
+      const float r = portrait ? 7 : 12;
+      const float w = portrait ? 1.55f : 2.5f;
+      const float cx = icon_x - (portrait ? 1 : 0);
+      QueueShape clock;
+      clock.Arc(cx, z, r, w, -.14f, .80f);
+      clock.Stroke({cx, z + r * .49f}, {cx, z}, w);
+      clock.Stroke({cx, z}, {cx + r * .48f, z}, w);
+      clock.Fan({{cx - r * 1.02f, z + r * .84f}, {cx - r * 1.04f, z + r * .13f},
+                 {cx - r * .34f, z + r * .30f}}, {cx - r * .80f, z + r * .42f});
+      art.Mesh(stem + "_clock", clock, white);
+      members.push_back(stem + "_clock.mesh");
+    } else if (portrait) {
+      QueueShape glyph;
+      if (back) {
+        const float arrow_x = x - 26;
+        glyph.Stroke({arrow_x - 5, z}, {arrow_x + 5, z}, 1.8f);
+        glyph.Stroke({arrow_x - 5, z}, {arrow_x, z + 5}, 1.8f);
+        glyph.Stroke({arrow_x - 5, z}, {arrow_x, z - 5}, 1.8f);
+      } else if (destructive) {
+        glyph.Stroke({icon_x - 4, z - 4}, {icon_x + 4, z + 4}, 1.8f);
+        glyph.Stroke({icon_x - 4, z + 4}, {icon_x + 4, z - 4}, 1.8f);
+      } else {
+        glyph.Box(icon_x - 2, z, 2.3f, 9, .4f);
+        glyph.Box(icon_x + 2, z, 2.3f, 9, .4f);
+        QueueShape resume;
+        resume.Fan({{icon_x - 3, z - 5}, {icon_x + 5, z}, {icon_x - 3, z + 5}}, {icon_x, z});
+        art.Mesh(stem + "_resume", resume, white);
+        members.push_back(stem + "_resume.mesh");
+      }
+      art.Mesh(stem + "_icon", glyph, destructive ? QueueColor{1, .29f, .32f, 1} : white);
+      members.push_back(stem + "_icon.mesh");
+    }
+    members.push_back(stem + ".lbl");
+    PortraitHiddenGroup(edited, templates, stem + ".grp", members);
+    edited.Before("song.lbl", {stem + ".grp"});
+  }
+  return PackStored(edited.Build(), scene, error);
+}
+
+bool PrepareDownloadQueueList(const std::vector<uint8_t>& source, bool portrait,
+                              std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes;
+  if (!DecodeStream(source, &bytes, error)) return false;
+  if (bytes.size() != 91304 || Crc32(bytes.data(), bytes.size()) != 0x1C5441E7)
+    return Fail(error, "download queue list revision changed");
+  PortraitScene edited(bytes);
+  PutFloat(edited.directory.data() + edited.directory.size() - 29,
+           ui::download_queue::Geometry(portrait, 0).row_height);
+  // A single native label drives slot layout, selection and scrolling. The
+  // queue panel replaces its draw with the authored row parts.
+  std::erase_if(edited.objects, [](const auto& object) {
+    return object.type == "UIListHighlight" || object.type == "UIListMesh" ||
+           object.type == "UIListArrow";
+  });
+  auto& anchor = *edited.Find("list.lbl");
+  PortraitPose(anchor, 1, 0, 0);
+  PortraitText(anchor, 12, 120);
+  return PackStored(edited.Build(), scene, error);
+}
+
 
 bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
                                const std::vector<uint8_t>& album_source,

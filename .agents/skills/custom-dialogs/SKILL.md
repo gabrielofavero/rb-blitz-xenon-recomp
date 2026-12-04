@@ -1,6 +1,6 @@
 ---
 name: custom-dialogs
-description: Design, implement, or review in-game dialogs, search prompts, confirmations, progress panels, and modal sheets in Rock Band Blitz. Use when changing action buttons, backdrop dimming, focus, or dismissal in these surfaces.
+description: Design, implement, or review in-game dialogs, search prompts, confirmations, progress panels, and modal sheets in Rock Band Blitz. Use when changing frames, controls, backdrop dimming, focus, or dismissal in these surfaces.
 ---
 
 # Custom dialogs
@@ -11,6 +11,13 @@ authorization in [AGENTS.md](../../../AGENTS.md) before adding host-drawn UI.
 
 ## Visual defaults
 
+- Review existing in-game overlays and dialogs with similar controls or content.
+  Match their visual style and reuse compatible components for frames, buttons,
+  icons, and lists. Follow the authorization rules for the surface being changed.
+- Frame dialogs with a border of equal visible thickness on every edge and in
+  both orientations. Use the Pause menu frame as the reference. Fit the panel
+  to the usable viewport while preserving the border, corners, and glow at the
+  same scale. See `FitPortraitPauseFrame` in [scene geometry](../../../src/ui/input_font_scene.cpp).
 - Give blocking dialogs a viewport-wide black backdrop at about 55% opacity
   and a near-opaque dark panel. Keep the backdrop independent of panel size
   and safe-area padding. Keep the dimming similar across transitions such as
@@ -59,9 +66,13 @@ authorization in [AGENTS.md](../../../AGENTS.md) before adding host-drawn UI.
   Reuse the owning patch for SDK changes and follow the repository's patch
   guidance.
 
+## Verification and delivery
+
 Use the existing tests closest to the affected route. Check narrow portrait
 and landscape layouts, long text, visible and clickable bounds, and held
 inputs on open and close. For search, check submission and cancellation with
 the platform keyboard open where supported. Follow
-[AGENTS.md](../../../AGENTS.md) for builds and live UI testing, and report
-which views and devices were verified.
+[AGENTS.md](../../../AGENTS.md) for builds and live UI testing. During authorized
+live checks, capture the changed dialog in each orientation exercised so the
+whole frame and controls are visible. Include those screenshots in the delivery
+and report which views and devices were verified.

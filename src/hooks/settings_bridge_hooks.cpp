@@ -39,8 +39,12 @@
 #include "settings/runtime_values.h"
 #include "settings/resolution_profiles.h"
 #include "hooks/settings_bridge.h"
+#include "hooks/dlc_refresh.h"
 #include "library/song_management_guest.h"
 #include "ui/notifications.h"
+#include "ui/download_prompt.h"
+#include "ui/download_queue_view.h"
+#include "localization/format.h"
 #include "graphics/preparation_loading.h"
 #include "loading/crash_recovery.h"
 #if defined(RB_BLITZ_IOS)
@@ -53,6 +57,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
@@ -80,6 +85,7 @@
 #include "hooks/menu_music_guest.h"
 #include "hooks/menu_filter.h"
 #include "hooks/hot_apply_runtime.h"
+#include "hooks/render_settings.h"
 #include "input/input_store.h"
 #include "input/input_icons.h"
 #include "input/effective_input.h"
@@ -1044,6 +1050,23 @@ bool TakeExists(PPCContext& ctx, uint8_t* base) {
   // `progress/<job>/at-least/<bucket>`, `error/<job>/<token>`) are the same one-bit read. They
   // are answered here for the same reason: the store owns them, not the settings channel.
   bool download_answer = false;
+  if (path == "rbbz-store/discovery/pending" || path == "rbbz-store/discovery/take-hold") {
+    const bool answer = ::rb_blitz::store::Settings()->enabled &&
+        (path.ends_with("/pending") ? !::rb_blitz::store::PendingDownloads().empty() :
+         ::rb_blitz::ui::download_prompt::RefreshHold().TakeRequest());
+    WriteResultCell(base, ctx.r3.u32, answer ? 1u : 0u);
+    return true;
+  }
+  if (path == "rbbz-store/queue/paused-all" || path.starts_with("rbbz-store/queue/paused/")) {
+    const auto queue = ::rb_blitz::store::SnapshotDownloads();
+    const auto token = std::string_view(path).substr(path.find_last_of('/') + 1);
+    const bool paused = path.ends_with("/paused-all") ? queue.paused_all :
+        std::any_of(queue.jobs.begin(), queue.jobs.end(), [&](const auto& row) {
+          return std::to_string(row.id) == token && row.manually_paused;
+        });
+    WriteResultCell(base, ctx.r3.u32, paused ? 1u : 0u);
+    return true;
+  }
   if (::rb_blitz::store::AnswerDownloadQuery(path, &download_answer)) {
     WriteResultCell(base, ctx.r3.u32, download_answer ? 1u : 0u);
     return true;
@@ -1121,8 +1144,77 @@ void ReturnTextRows(PPCContext& ctx, uint8_t* base, const std::vector<std::strin
   WriteResultCell(base, ctx.r3.u32, array, 16);
 }
 
+::rb_blitz::ui::download_queue::Row DownloadViewRow(
+    const ::rb_blitz::store::DownloadQueueRow& row, bool history, std::string_view locale) {
+  using namespace ::rb_blitz;
+  using store::JobState;
+  const auto key = [&] -> std::string_view {
+    switch (row.status.state) {
+      case JobState::kPaused: return "recomp.store.download.paused";
+      case JobState::kDownloading: return "recomp.store.download.transferring";
+      case JobState::kWaitingToInstall: return "recomp.store.download.waiting";
+      case JobState::kInstalled: return "recomp.store.download.installed";
+      case JobState::kCancelled: return "recomp.store.download.canceled";
+      case JobState::kFailed: return "recomp.store.download.failed";
+      default: return "recomp.store.download.queued";
+    }
+  }();
+  std::string status(localization::Text(locale, key));
+  std::string timestamp;
+  if (history && row.stamp > 0) {
+    const auto time = std::chrono::sys_seconds{std::chrono::seconds(row.stamp)};
+    const std::chrono::year_month_day date{std::chrono::floor<std::chrono::days>(time)};
+    const std::chrono::hh_mm_ss clock{time - std::chrono::floor<std::chrono::days>(time)};
+    timestamp = std::format("{:04}-{:02}-{:02} {:02}:{:02} UTC", int(date.year()),
+                            unsigned(date.month()), unsigned(date.day()),
+                            clock.hours().count(), clock.minutes().count());
+  }
+  const auto clean = [](std::string text) {
+    for (auto& ch : text)
+      if (static_cast<unsigned char>(ch) < 32 || ch == '<' || ch == '>') ch = ' ';
+    return text;
+  };
+  const bool active = row.status.state == JobState::kDownloading ||
+                      row.status.state == JobState::kWaitingToInstall;
+  const int percent = row.status.total > 0 ? row.status.bucket :
+      row.status.state == JobState::kQueued ? 0 : -1;
+  return {row.id, clean(row.title), clean(row.artist), std::move(status), std::move(timestamp),
+          percent, active};
+}
+
 bool TakeRead(PPCContext& ctx, uint8_t* base) {
   const std::string path = ArgumentString(base, ctx, ctx.r4.u32, 0);
+  if (path == "rbbz-store/queue/revision") {
+    WriteResultCell(base, ctx.r3.u32, static_cast<uint32_t>(
+        ::rb_blitz::store::DownloadQueueRevision() & 0x7fffffff));
+    return true;
+  }
+  const bool queue_rows = path.starts_with("rbbz-store/queue/rows/");
+  const bool queue_history = path.starts_with("rbbz-store/queue/history/");
+  auto& queue_view = ::rb_blitz::ui::download_queue::CurrentView();
+  if (path == "rbbz-store/queue/structure") {
+    WriteResultCell(base, ctx.r3.u32, queue_view.structure);
+    return true;
+  }
+  if (queue_rows || queue_history || path == "rbbz-store/queue/tokens") {
+    std::vector<std::string> lines;
+    if (path.ends_with("/tokens")) {
+      for (const auto& row : queue_view.rows) lines.push_back(std::to_string(row.id));
+    } else {
+      const auto snapshot = ::rb_blitz::store::SnapshotDownloads();
+      const auto locale = std::string_view(path).substr(path.find_last_of('/') + 1);
+      const auto& visible = queue_history ? snapshot.history : snapshot.jobs;
+      std::vector<::rb_blitz::ui::download_queue::Row> next;
+      next.reserve(visible.size());
+      for (const auto& row : visible) {
+        next.push_back(DownloadViewRow(row, queue_history, locale));
+        lines.push_back(std::to_string(row.id));
+      }
+      queue_view.Update(std::move(next), queue_history);
+    }
+    ReturnTextRows(ctx, base, lines);
+    return true;
+  }
   if (path == "rbbz-load/recovery/song") {
     ::rb_blitz::shell_music::ReturnSongSymbol(ctx, base, ::rb_blitz::loading::RecoveredSongTitle());
     return true;
@@ -1285,6 +1377,12 @@ bool TakeWrite(PPCContext& ctx, uint8_t* base) {
   // a job command ("refusing a malformed write") - the same reason P4's search keys come first.
   if (::rb_blitz::store::HandleCatalogueWrite(path)) {
     REXLOG_INFO("store_catalogue: '{}' asked for a fresh walk", path);
+    WriteResultCell(base, ctx.r3.u32, 0);
+    return true;
+  }
+  if (path == "rbbz-store/discovery/begin" || path == "rbbz-store/discovery/leave") {
+    if (path.ends_with("/begin")) ::rb_blitz::dlc::CaptureDownloadDiscoveryIntent();
+    else ::rb_blitz::dlc::ClearDownloadDiscoveryIntent();
     WriteResultCell(base, ctx.r3.u32, 0);
     return true;
   }

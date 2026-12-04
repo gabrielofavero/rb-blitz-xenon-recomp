@@ -12,6 +12,7 @@
 
 #include <rex/filesystem/file_system_factory.h>
 #include <rex/logging/log_category.h>
+#include <rex/platform/xbox_file_access.h>
 #include <rex/string/path.h>
 #include <rex/string/text.h>
 
@@ -31,7 +32,16 @@ std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
   if (!files) { ec = std::make_error_code(std::errc::not_enough_memory); return {}; }
   rex::filesystem::MountEntry mount;
   mount.path = mount_path;
-  mount.type = std::filesystem::is_directory(package, ec)
+  bool directory = std::filesystem::is_directory(package, ec);
+#if REX_PLATFORM_XBOX_UWP
+  if (ec) {
+    if (const auto info = rex::platform::StatXboxFile(package)) {
+      directory = info->directory;
+      ec.clear();
+    }
+  }
+#endif
+  mount.type = directory
       ? rex::filesystem::ProviderType::kHostDirectory : rex::filesystem::ProviderType::kSTFS;
   if (ec) return {};
   mount.source = package;
