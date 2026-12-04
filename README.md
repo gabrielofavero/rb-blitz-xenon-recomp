@@ -2,11 +2,13 @@
 
 Welcome! :)
 
-This project statically recompiles the Xbox 360 version of Rock Band Blitz using [ReXGlue](rexglue-sdk). Target platforms are Windows, Linux, macOS, iOS, and Android. Meta Quest 3 support is planned for a later date.
+This project statically recompiles the Xbox 360 version of Rock Band Blitz using [ReXGlue](rexglue-sdk). Target platforms are Windows, Linux, macOS, Xbox One/Series (Dev Mode), iOS, and Android. Meta Quest 3 is planned for a later date.
+
+I haven't planned for a Switch 1/2, Playstation Vita or PS4/PS5 release since I don't own those platforms. I want to be sure that I'm able to test on real hardware for every device I'm porting, so that's a huge no-no I'm afraid. But of course, you are free to fork this project away and make a port out of the codebase. You can also contact me if you with your port to be included here in the official project.
 
 ## Enhancements
 
-My goal is to make the game feel native on each platform and add features that make the experience more enjoyable. Long road ahead!
+My goal is to make the game feel native on each platform and add many quality of life features that make the experience way more enjoyable. Almost at the finishing line!
 
 ### General
 
@@ -17,8 +19,8 @@ My goal is to make the game feel native on each platform and add features that m
 | Main menu shader precompilation     | Built-in | Done        | Precompile shaders to **reduce** stutter when playing for the first time.                                                                                                                                                                                                                                       |
 | Multiple game targets               | Toggle   | Done        | Switch between standard Rock Band Blitz, Ultimate, and the XBLA demo.                                                                                                                                                                                                                                                 |
 | In-game messages and update checker | Built-in | Done        | The defunct Messages section now displays project announcements and updates.                                                                                                                                                                                                                                          |
-| Offline power-ups without Ultimate  | Toggle   | To Do       | Add offline power-ups to the base game; Ultimate already supports them.                                                                                                                                                                                                                                               |
-| More frame rate options             | Toggle   | To Do       | Further investigation and testing on more powerful hardware are needed.                                                                                                                                                                                                                                               |
+| Offline power-ups without Ultimate  | Toggle   | Done        | Add offline power-ups to the base game; Ultimate already supports them.                                                                                                                                                                                                                                               |
+| More frame rate options             | Toggle   | Done        | Further investigation and testing on more powerful hardware are needed.                                                                                                                                                                                                                                               |
 | Portrait mode gameplay              | Toggle   | In Progress | Play in a touch native way by clicking on the lane and swiping to switch lanes. Overlays also supported.                                                                                                                                                                                                              |
 
 ### Input types
@@ -82,13 +84,15 @@ Thanks to the Onyx Music Game Toolkit project for the Rock Band song format refe
 
 ## Project status and future support
 
-This project is in active development. My goal is to release version 0.1.0 on all target platforms simultaneously, excluding Meta Quest 3.
+This project is in active development. The goal is to be able to make a pre-release for beta testers until the end of 2026.
 
-The game is already in good shape, especially on Windows. Most critical features are implemented, graphics are close to the original, and my tests have sustained long gameplay sessions without crashes.
+The game is already in a very good shape. All the main features are already implemented and I've done many adjustments to improve the game performance. 
 
-The challenge is to make the experience consistent across platforms and find edge cases. I test on real hardware, but those tests cover only my particular PC, iPhone model, and OS versions. Pre-releases will help gather feedback from a wider range of devices. Please report problems on the [Issues page](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/issues), including your hardware, OS, game build, and steps to reproduce them.
+The challenge now is to make the experience consistent across platforms and find edge cases. I'm testing on every single target platform, looking for edge cases, bugs when combining different settings and so one. The ideia is that, once the pre-reselase is out, I'll be able to collect feedback from people with different specs than mine, but still I rather focus more on this stage to at least cover some of the possible isssues.
 
-Once the game is stable and the initially planned features are implemented, I'll release version 1.0.0 and shift the focus to smaller bug fixes. This is a humongous project for a single dev, so please provide feedback as this is the only way to ensure a fully stable port in the future!
+Once pre-relase (v0.1.0) is out, please report problems on the [Issues page](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/issues), including your hardware, OS, game build, and steps to reproduce them. I ask you to please leave expectations in check on the pre-releases, because the goal here is not to present the game as a finished product yet, but rather find more peope to help me locating bugs and optimization points.
+
+Once the game is stable enough, I'll release version 1.0.0 and shift the focus to smaller bug fixes. This is a humongous project for a single dev, and I haven't helped myself by making so many platforms compatible, so please provide feedback as this is the only way to ensure a fully stable port in the future!
 
 ## Was AI used?
 

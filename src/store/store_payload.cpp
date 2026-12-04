@@ -347,6 +347,12 @@ Node CurrentScreenMethod(std::string_view method) {
        Node::Symbol(std::string(method))});
 }
 
+Node SetStoreListFocus(const char* panel, const char* list) {
+  // The popup has its own resource directory. Resolve the list in the receiving panel.
+  return Node::Command({Node::Symbol(panel), Node::Symbol("set_focus"),
+                        Node::Command({Node::Symbol(panel), Node::Symbol("find"), Node::Symbol(list)})});
+}
+
 }  // namespace
 
 bool RouteSearchRowToKeyboard(std::vector<ui::dtb::Node>* store_ui_roots, int search_row,
@@ -384,9 +390,21 @@ bool RouteSearchRowToKeyboard(std::vector<ui::dtb::Node>* store_ui_roots, int se
   if (!FindStoreRequestCommand(select->kids, &owner, &index)) {
     return refuse("SELECT_MSG carries no store_panel request command");
   }
-  // The two branches share the shipped statement by value: the DTA has no callable, and a copy of
-  // the measured body is exactly as retail wrote it.
-  const Node request = (*owner)[index];
+  const auto is_call = [](const Node& node, std::string_view receiver, std::string_view method) {
+    return node.tag == ui::dtb::kCommand && node.kids.size() >= 2 &&
+           node.kids[0].text == receiver && IsSymbol(node.kids[1], method);
+  };
+  const auto& body = *owner;
+  if (index < 2 || index + 1 >= body.size() ||
+      !is_call(body[index - 2], "this", "set_focus") ||
+      !is_call(body[index - 1], "store_panel", "set_source") ||
+      !is_call(body[index + 1], "store_panel", "update_loading_status")) {
+    return refuse("SELECT_MSG carries no complete store request sequence");
+  }
+  // The keyboard can close without requesting a page. Only a page request
+  // clears the list focus, since its completion restores focus or opens the browser.
+  const Node request = Node::Command({Node::Symbol("do"), body[index - 2], body[index - 1],
+                                      body[index], body[index + 1]});
   Node gate = Node::Command(
       {Node::Symbol("if_else"),
        Node::Command({Node::Symbol("=="), Node::Var("ix"),
@@ -394,7 +412,9 @@ bool RouteSearchRowToKeyboard(std::vector<ui::dtb::Node>* store_ui_roots, int se
        Node::Command({Node::Symbol("if_else"), FileExistsCommand(kSearchShowQuery), request,
                       CurrentScreenMethod(keyboard_method)}),
        request});
-  (*owner)[index] = std::move(gate);
+  auto first = owner->begin() + (index - 2);
+  *first = std::move(gate);
+  owner->erase(first + 1, first + 4);
   return true;
 }
 
@@ -537,7 +557,7 @@ bool AddSearchKeyboard(std::vector<ui::dtb::Node>* store_ui_roots, std::string* 
           cmd({cmd({sym("ui"), sym("current_screen")}), sym("set_focus_panel"), Node::Var("this")})}),
       member("hide_popup", {deactivate, hide, WriteCommand(kSearchLeaveWrite),
           cmd({cmd({sym("ui"), sym("current_screen")}), sym("set_focus_panel"), sym("store_menu_panel")}),
-          cmd({sym("store_menu_panel"), sym("set_focus"), Node::String("filter.lst")})}),
+          SetStoreListFocus("store_menu_panel", "filter.lst")}),
       member("poll", {cmd({sym("if"),
           cmd({sym("&&"), active, cmd({sym("!"), FileExistsCommand(kSearchBusyQuery)})}),
           cmd({sym("do"), close,
@@ -1512,10 +1532,9 @@ bool AddDownloadPopup(std::vector<ui::dtb::Node>* store_info_roots, std::string*
   const Node show_popup = member("show_popup", {show_body});
   const Node focus_back = cmd({cmd({sym("ui"), sym("current_screen")}), sym("set_focus_panel"),
                                sym("store_info_panel")});
-  const Node hide_body =
-      cmd({sym("do"), deactivate, hide, focus_back,
-           cmd({sym("store_info_panel"), sym("set_focus"), Node::String("buttons.lst")})});
-  const Node hide_popup = member("hide_popup", {hide_body});
+  const Node hide_popup = member("hide_popup", {deactivate, hide, focus_back,
+      cmd({sym("store_info_panel"), sym("refresh_buttons"), sym("TRUE")}),
+      SetStoreListFocus("store_info_panel", "buttons.lst")});
   const Node failed_state =
       cmd({sym("||"), JobStateQuery("failed"), JobStateQuery("cancelled")});
   const Node state_switch =
@@ -1691,9 +1710,6 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why, b
   if (Node* poll = FindNamedMethod(*info, "store_info_panel", "poll"))
     poll->kids.push_back(poll_live);
   else info->kids.push_back(member("poll", {poll_live}));
-  // Closing the existing download popup also refreshes the action immediately.
-  if (Node* hide = FindNamedMethod(*download, kDownloadPanelName, "hide_popup"))
-    hide->kids.push_back(cmd({sym("store_info_panel"), sym("refresh_buttons"), sym("TRUE")}));
   if (landscape) return ui::song_management::AddPanel(roots, true, why);
 
   const Node active = prop("active");
@@ -1749,7 +1765,7 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why, b
       member("hide_popup", {deactivate, hide,
           cmd({cmd({sym("ui"), sym("current_screen")}), sym("set_focus_panel"), sym("store_info_panel")}),
           cmd({sym("store_info_panel"), sym("refresh_buttons"), sym("TRUE")}),
-          cmd({sym("store_info_panel"), sym("set_focus"), Node::String("buttons.lst")})}),
+          SetStoreListFocus("store_info_panel", "buttons.lst")}),
       show_delete, show_refresh, confirm_delete, poll, buttons});
   panels->kids.push_back(sym(popup_name));
   roots->insert(roots->begin(), panel);

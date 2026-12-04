@@ -1081,6 +1081,8 @@ std::vector<Node> StoreMenuPanelRecord() {
                    Node::Command({Symbol("this"), Symbol("get_menu_provider")})}),
       Node::Array({Node::Var("ix"),
                    Node::Command({Symbol("component"), Symbol("selected_pos")})}),
+      Node::Command({Node::Var("this"), Symbol("mark_current_highlight_idx")}),
+      Node::Command({Node::Var("this"), Symbol("set_focus"), Text("")}),
       Node::Command(
           {Symbol("store_panel"), Symbol("set_source"),
            Node::Command({Symbol("symbol"),
@@ -1113,6 +1115,17 @@ bool IsStoreRequest(const Node& node) {
   return node.tag == rb_blitz::ui::dtb::kCommand && node.kids.size() >= 2 &&
          node.kids[0].tag == rb_blitz::ui::dtb::kSymbol && node.kids[0].text == "store_panel" &&
          node.kids[1].text == "request";
+}
+
+bool IsListFocus(const Node& node, std::string_view panel, std::string_view list) {
+  if (node.tag != rb_blitz::ui::dtb::kCommand || node.kids.size() != 3 ||
+      node.kids[0].text != panel || node.kids[1].text != "set_focus") {
+    return false;
+  }
+  const auto& component = node.kids[2];
+  return component.tag == rb_blitz::ui::dtb::kCommand && component.kids.size() == 3 &&
+         component.kids[0].text == panel && component.kids[1].text == "find" &&
+         component.kids[2].tag == rb_blitz::ui::dtb::kSymbol && component.kids[2].text == list;
 }
 
 // `{if_else {== $ix <row>} ... ...}` - the gate `RouteSearchRowToKeyboard` writes.
@@ -1252,30 +1265,29 @@ void TestSearchRowRoutesToKeyboard() {
   CHECK_TRUE(gate != nullptr);
   if (gate == nullptr) return;
 
+  // The keyboard path must leave the menu focused, including when it closes without a request.
+  const Node& body = select->kids[1].kids[2];
+  CHECK_TRUE(body.kids.size() == 5 && &body.kids.back() == gate);
+  const Node& request = gate->kids[3];
+  CHECK_TRUE(request.kids.size() == 5 && request.kids[0].text == "do");
+  if (request.kids.size() == 5) {
+    CHECK_TRUE(request.kids[1].kids.size() == 3 && request.kids[1].kids[1].text == "set_focus" &&
+               request.kids[1].kids[2].tag == rb_blitz::ui::dtb::kString &&
+               request.kids[1].kids[2].text.empty());
+    CHECK_TRUE(request.kids[2].kids.size() == 4 && request.kids[2].kids[1].text == "set_source");
+    CHECK_TRUE(IsStoreRequest(request.kids[3]));
+    CHECK_TRUE(request.kids[4].kids.size() == 2 &&
+               request.kids[4].kids[1].text == "update_loading_status");
+  }
   // The search branch: request when the host says an answer is waiting, else the keyboard entry.
   const Node& search_branch = gate->kids[2];
   CHECK_TRUE(search_branch.tag == rb_blitz::ui::dtb::kCommand && search_branch.kids.size() == 4 &&
              search_branch.kids[0].text == "if_else");
   if (search_branch.kids.size() == 4) {
     CHECK_TRUE(IsFileExists(search_branch.kids[1], rb_blitz::store::kSearchShowQuery));
-    CHECK_TRUE(IsStoreRequest(search_branch.kids[2]));
+    CHECK_TRUE(TreeUnchanged({search_branch.kids[2]}, {request}));
     CHECK_TRUE(IsCurrentScreenCall(search_branch.kids[3], "open_store_search"));
   }
-  // Every other row keeps retail's own statement, verbatim.
-  CHECK_TRUE(IsStoreRequest(gate->kids[3]));
-  CHECK_TRUE(gate->kids[3].kids.size() == 4 && gate->kids[3].kids[3].tag == rb_blitz::ui::dtb::kSymbol);
-  // The statements retail wrote around the request are untouched, and the source is still set for
-  // the Search row too (the row's provider name is what the palette shows).
-  bool set_source = false;
-  const auto find_set_source = [&set_source](const Node& node, const auto& self) -> void {
-    if (node.tag == rb_blitz::ui::dtb::kCommand && node.kids.size() > 1 &&
-        node.kids[0].text == "store_panel" && node.kids[1].text == "set_source") {
-      set_source = true;
-    }
-    for (const Node& kid : node.kids) self(kid, self);
-  };
-  find_set_source(*select, find_set_source);
-  CHECK_TRUE(set_source);
 
   // A second pass refuses rather than nesting a second gate.
   why.clear();
@@ -1352,6 +1364,8 @@ void TestSearchKeyboardScreenMethods() {
   const Node* poll = FindMethod(loading, "poll");
   const Node* buttons = FindMethod(loading, "BUTTON_DOWN_MSG");
   const Node* show = FindMethod(loading, "show_popup");
+  const Node* hide = FindMethod(loading, "hide_popup");
+  CHECK_TRUE(hide && IsListFocus(hide->kids.back(), "store_menu_panel", "filter.lst"));
   CHECK_TRUE(poll != nullptr && buttons != nullptr && show != nullptr);
   if (poll && buttons && show) {
     CHECK_TRUE(contains(contains, *poll, rb_blitz::store::kSearchBusyQuery));
@@ -2258,6 +2272,8 @@ void TestLibraryManagement() {
   CHECK_TRUE(rb_blitz::store::AddDownloadPopup(&record, &why));
   CHECK_TRUE(rb_blitz::store::AddLibraryManagement(&record, &why));
   if (!why.empty()) Fail(__FILE__, __LINE__, why);
+  const Node* hide = FindMethod(record.front(), "hide_popup");
+  CHECK_TRUE(hide && IsListFocus(hide->kids.back(), "store_info_panel", "buttons.lst"));
   // Inspect the complete compiled record: live queries must replace the captured ownership
   // bit, and the unsafe legacy re-download action must be unreachable.
   bool captured_ownership = false, live_ownership = false, checking = false;
@@ -2344,6 +2360,8 @@ void TestDownloadPopup() {
                            "finish_failed", "poll", "BUTTON_DOWN_MSG"}) {
     CHECK_TRUE(method(name) != nullptr);
   }
+  const Node* hide = method("hide_popup");
+  CHECK_TRUE(hide && IsListFocus(hide->kids.back(), "store_info_panel", "buttons.lst"));
   std::vector<std::string> texts;
   const auto collect = [&](const Node& node, const auto& self) -> void {
     if (node.tag == rb_blitz::ui::dtb::kString || node.tag == rb_blitz::ui::dtb::kSymbol) {

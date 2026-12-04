@@ -93,17 +93,17 @@ bool AddStoreEntryBypass(std::vector<ui::dtb::Node>* store_ui_roots, std::string
 //        {store_panel set_source … TRUE} {store_panel request <name> TRUE}
 //        {store_panel update_loading_status}}
 //
-// (out/_swap/store.tree.txt, verbatim). This rewrite wraps the `request` command in a two-level
-// gate:
+// This rewrite gates the sequence from clearing focus through updating the loading state:
 //
 //   {if_else {== $ix <search_row>}
-//      {if_else {file_exists "rbbz-store/search/show"} <request>
+//      {if_else {file_exists "rbbz-store/search/show"} <request sequence>
 //               {{ui current_screen} <keyboard_method>}}
-//      <request>}
+//      <request sequence>}
 //
 // so the Search row opens the keyboard while the search has no answer to present, and asks for the
 // search page - which the serving policy answers with that answer - once it has one
-// (`store_search.h`'s `kSearchShowQuery`). Every other row keeps retail's own body verbatim.
+// (`store_search.h`'s `kSearchShowQuery`). The keyboard path keeps the list focused so Cancel can
+// return directly to it. Every page request retains the original store request sequence.
 //
 // The row is identified by its **index**, the value `{component selected_pos}` already holds: the
 // menu is written by this project (`FrontMenuRowIndex`), so the position is a fact rather than a
@@ -111,7 +111,7 @@ bool AddStoreEntryBypass(std::vector<ui::dtb::Node>* store_ui_roots, std::string
 // evaluate without depending on symbol-vs-string equality.
 //
 // Idempotent (a second pass is refused by name); refused, before any edit, when the record carries
-// no `store_menu_panel.SELECT_MSG` with a `request` command, or when `search_row` is negative.
+// no `store_menu_panel.SELECT_MSG` with the request sequence, or when `search_row` is negative.
 //
 // The method is the screen's own (see `AddSearchKeyboard`); the name is a constant because the
 // gate and the definition are written by two transforms and the suite pins both.
