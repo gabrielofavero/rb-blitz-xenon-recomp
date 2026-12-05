@@ -36,7 +36,8 @@ namespace trace = rex::diagnostics::compile_trace;
 
 #if defined(RB_BLITZ_IOS)
 struct ResizeSwaps {
-  int tier = 0;
+  uint32_t attempt = 0;
+  uint16_t tier = 0;
   bool gameplay = false;
 };
 std::atomic<uint64_t> g_ios_guest_swaps{0};
@@ -59,9 +60,8 @@ void ObserveIOSResizeSwap() {
   const auto now = Clock::now();
   if (const auto resize = g_ios_resize_capture.exchange({}, std::memory_order_relaxed); resize.tier) {
     window = {resize, kIntervals};
-    REXLOG_INFO("render: iOS resize first guest swap context={} tier={}p",
-                resize.gameplay ? "gameplay" : "interface", resize.tier);
-    rex::log::Flush();
+    REXLOG_INFO("render: iOS resize first guest swap attempt={} context={} tier={}p",
+                resize.attempt, resize.gameplay ? "gameplay" : "interface", resize.tier);
   }
   const auto elapsed = now - previous;
   if (window.remaining && previous != Clock::time_point{} && elapsed <= std::chrono::seconds(2)) {
@@ -69,7 +69,8 @@ void ObserveIOSResizeSwap() {
     if (window.remaining == kIntervals) window.first_ms = ms;
     window.max_ms = std::max(window.max_ms, ms);
     if (--window.remaining == 0)
-      REXLOG_INFO("render: iOS resize cadence context={} tier={}p first_swap_ms={:.2f} max_swap_ms={:.2f} intervals={}",
+      REXLOG_INFO("render: iOS resize cadence attempt={} context={} tier={}p first_swap_ms={:.2f} "
+                  "max_swap_ms={:.2f} intervals={}", window.resize.attempt,
                   window.resize.gameplay ? "gameplay" : "interface", window.resize.tier,
                   window.first_ms, window.max_ms, kIntervals);
   } else if (elapsed > std::chrono::seconds(2)) {
@@ -340,14 +341,15 @@ uint64_t IOSGuestPresentSequence() {
   return g_ios_guest_swaps.load(std::memory_order_relaxed);
 }
 
-void CaptureIOSResizeSwaps(int source_height, bool gameplay) {
-  g_ios_resize_capture.store({source_height, gameplay}, std::memory_order_relaxed);
+void CaptureIOSResizeSwaps(uint32_t attempt, int source_height, bool gameplay) {
+  g_ios_resize_capture.store({attempt, static_cast<uint16_t>(source_height), gameplay},
+                             std::memory_order_relaxed);
 }
 
-IOSSwapCadence ReadIOSSwapCadence(uint64_t& cursor) {
+IOSSwapCadence ReadIOSSwapCadence(uint64_t& cursor, bool include_tails) {
   std::lock_guard lock(g_ios_cadence_mutex);
   const auto sequence = IOSGuestPresentSequence();
-  return g_ios_cadence.Read(std::exchange(cursor, sequence), sequence);
+  return g_ios_cadence.Read(std::exchange(cursor, sequence), sequence, include_tails);
 }
 
 void ResetIOSSwapCadence() {

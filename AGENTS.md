@@ -2,6 +2,11 @@
 
 - Preserve dynamic resolution on iOS when fixing rendering crashes. Never force
   a 720p fallback as a crash fix. A user-selected fixed mode remains valid.
+- Before making a change that would constrain game performance, resolution,
+  frame rate, dynamic resolution, or an existing feature, explain the tradeoff
+  and why it is needed, then ask for approval and wait before implementing it.
+  This applies whenever one capability must be sacrificed or limited to make
+  another work. Do not introduce the constraint until it is approved.
 - Keep documentation, code comments, and other project text focused on functionality,
   behavior, and technical rationale. Do not quote user prompts, reference prompt
   identifiers such as P1 or P2, attribute changes to owner requests, or mention AI

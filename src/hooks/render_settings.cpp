@@ -70,7 +70,7 @@ struct MobileFrameWindow {
   rex::gpu::PresentationState presentation;
   uint64_t route = 0;
   int frame_limit = 0;
-  std::optional<bool> thermal_limited;
+  std::optional<bool> thermal_restricts_resize;
   std::optional<std::pair<int, std::string_view>> deferred_resize;
 };
 
@@ -82,6 +82,9 @@ std::atomic<MobileRenderScaleMode> g_mobile_mode{MobileRenderScaleMode::kInactiv
 std::atomic<MobileRenderScaleMode> g_requested_mobile_mode{MobileRenderScaleMode::kInactive};
 
 #if defined(RB_BLITZ_IOS)
+bool g_ios_gameplay_entered = false;
+thread_local std::pair<uint64_t, uint32_t> g_ios_frame_reset_renderer;
+
 struct IOSResizeKey {
   uint64_t generation;
   uint64_t route;
@@ -101,22 +104,44 @@ struct IOSResizeKey {
 struct IOSPendingResize {
   IOSResizeKey key;
   int tier;
-  uint64_t attempt;
+  uint32_t attempt;
   ProfileFramePreparation preparation;
   ProfileRenderResources resources;
   double max_prepare_ms = 0;
 };
 
+struct IOSDeferredGameplayResize {
+  IOSResizeKey key;
+  DisplayMode output;
+  MobileClock::time_point retry_after;
+};
+
 std::mutex g_ios_resize_mutex;
 std::atomic<uint64_t> g_ios_profile_generation{0};
 std::optional<IOSPendingResize> g_ios_pending_resize;
-uint64_t g_ios_resize_attempt = 0;
+std::optional<IOSDeferredGameplayResize> g_ios_deferred_gameplay_resize;
+uint32_t g_ios_resize_attempt = 0;
 uint64_t g_ios_settling_profile_generation = 0;
 IOSResizeSettling g_ios_resize_settling;
 
 rex::gpu::ResizeMemoryState ReadIOSResizeMemory() {
   const auto* resize_memory = REX_INTERFACE(rex::gpu::IGraphicsResizeMemory);
   return resize_memory ? resize_memory->GetResizeMemoryState() : rex::gpu::ResizeMemoryState{};
+}
+
+std::optional<MobileRenderRisk> MeasureIOSResize(const rex::gpu::ResizeMemoryState& memory,
+    DisplayMode current, const GuestScreenPlan& next, const MobileRenderBudget& budget) {
+  if (!memory.available || !memory.render_target_bytes || !memory.mailbox_bytes ||
+      (g_profile_scale > 1 && !memory.scaled_resolve_limit_bytes && !memory.scaled_resolve_bytes) ||
+      !next.supported || current.width <= 0 || current.height <= 0) return {};
+  return AssessMeasuredMobileResize(current,
+      {next.guest_size.width * next.draw_scale, next.guest_size.height * next.draw_scale},
+      g_mobile_native_msaa, g_profile_scale, budget,
+      {.scaled_resolves = memory.scaled_resolve_bytes,
+       .retiring_scaled_resolves = memory.retired_scaled_resolve_bytes,
+       .largest_scaled_resolve = memory.largest_active_scaled_resolve_bytes,
+       .scaled_resolve_limit = memory.scaled_resolve_limit_bytes,
+       .mailbox = memory.mailbox_bytes});
 }
 
 void LogIOSResizeMemory(const rex::gpu::ResizeMemoryState& memory) {
@@ -133,11 +158,51 @@ void LogIOSResizeMemory(const rex::gpu::ResizeMemoryState& memory) {
               memory.guest_frontbuffer_height, memory.frontbuffer_size_submission);
 }
 
-void LogIOSResizePhase(uint64_t attempt, std::string_view phase, std::string_view operation = "none") {
+// Called with both the profile and resize locks held. The gameplay tier lives
+// across pauses, so restoring it can increase memory without an adaptive trial.
+bool DeferIOSGameplayIncrease(const IOSResizeKey& key, int tier, const GuestScreenPlan& plan) {
+  const auto current = CurrentInternalRenderSize();
+  const DisplayMode next{plan.guest_size.width * plan.draw_scale,
+                         plan.guest_size.height * plan.draw_scale};
+  auto& deferred = g_ios_deferred_gameplay_resize;
+  if (!plan.supported || current.width <= 0 || current.height <= 0 ||
+      int64_t(next.width) * next.height <= int64_t(current.width) * current.height) {
+    deferred.reset();
+    return false;
+  }
+  const bool retry = deferred && deferred->output.width == next.width &&
+                     deferred->output.height == next.height;
+  const auto now = MobileClock::now();
+  if (retry && now < deferred->retry_after) return true;
+
+  const auto budget = IOSLiveResizeBudget(CurrentMobileRenderBudget());
+  const auto memory = ReadIOSResizeMemory();
+  const auto measured = MeasureIOSResize(memory, current, plan, budget);
+  const auto risk = measured ? *measured :
+      AssessMobileRenderRisk(current, next, g_mobile_native_msaa, plan.draw_scale, budget, current);
+  if (risk.high) {
+    if (!retry) {
+      REXLOG_INFO("render: iOS resize gameplay restore deferred route={} tier={}p reason={} "
+                  "current={}x{} next={}x{} app_mib={} estimated_app_mib={}",
+                  key.route, tier, MobileRenderRiskReasonToken(risk.reason), current.width,
+                  current.height, next.width, next.height, budget.app_headroom_bytes >> 20,
+                  risk.app_peak_bytes >> 20);
+      LogIOSResizeMemory(memory);
+    }
+    deferred = IOSDeferredGameplayResize{key, next, now + std::chrono::milliseconds(250)};
+    return true;
+  }
+  if (retry) {
+    REXLOG_INFO("render: iOS resize gameplay restore admitted route={} tier={}p app_mib={}",
+                key.route, tier, budget.app_headroom_bytes >> 20);
+  }
+  deferred.reset();
+  return false;
+}
+
+void LogIOSResizePhase(uint32_t attempt, std::string_view phase, std::string_view operation = "none") {
   if (!attempt || !rex::log::core.IsEnabled(rex::log::Level::kInfo)) return;
   REXLOG_INFO("render: iOS resize attempt={} phase={} operation={}", attempt, phase, operation);
-  // A process termination can arrive before the periodic log flush.
-  rex::log::Flush();
 }
 #endif
 
@@ -145,14 +210,20 @@ void InitializeMobileMode(MobileRenderScaleMode mode) {
   g_mobile_mode = mode;
   g_mobile_windows = {};
   g_previous_gameplay = false;
+#if defined(RB_BLITZ_IOS)
+  g_ios_gameplay_entered = false;
+#endif
   const int interface_tier = g_profiles.at(SettingId::kInterfaceRenderScale).integer;
+  const int gameplay_tier = g_profiles.at(SettingId::kGameplayRenderScale).integer;
   g_mobile_windows[0].controller.Reset(mode, MobileModeTiers(g_native, InterfacePortraitEnabled(),
                                                               g_mobile_ceiling.interface_tier),
                                        interface_tier);
   g_mobile_windows[1].controller.Reset(mode, MobileModeTiers(g_native, GameplayPortraitEnabled(),
-                                                              g_mobile_ceiling.gameplay_tier));
-  REXLOG_INFO("render: mobile active mode={} startup_interface={}p interface_ceiling={}p gameplay_ceiling={}p capacity={}x",
-              MobileRenderScaleModeToken(mode), interface_tier, g_mobile_ceiling.interface_tier,
+                                                              g_mobile_ceiling.gameplay_tier),
+                                       gameplay_tier);
+  REXLOG_INFO("render: mobile active mode={} startup_interface={}p startup_gameplay={}p "
+              "interface_ceiling={}p gameplay_ceiling={}p capacity={}x",
+              MobileRenderScaleModeToken(mode), interface_tier, gameplay_tier, g_mobile_ceiling.interface_tier,
               g_mobile_ceiling.gameplay_tier, g_profile_scale);
 }
 
@@ -204,6 +275,25 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
       if (tier < previous_tier)
         REXLOG_INFO("render: iOS interface entry route={} gameplay={}p previous={}p entry={}p",
                     route, gameplay_tier, previous_tier, tier);
+    } else if (!std::exchange(g_ios_gameplay_entered, true)) {
+      const int planned = tier;
+      const auto memory = ReadIOSResizeMemory();
+      const auto current = CurrentInternalRenderSize();
+      const auto budget = IOSLiveResizeBudget(CurrentMobileRenderBudget());
+      std::string_view reason = "startup_plan";
+      // The song has loaded since the startup budget was sampled. Validate
+      // overlap with the current targets before allocating the first frame.
+      while (tier > 720) {
+        const auto source = DeviceRenderScalePixels(g_native, gameplay_portrait, tier);
+        const auto next = CompactPortraitRenderTarget(ProfileGuestFrame(source, g_profile_scale), compact);
+        const auto risk = MeasureIOSResize(memory, current, next, budget);
+        if (!risk || !risk->high) break;
+        reason = MobileRenderRiskReasonToken(risk->reason);
+        tier = window.controller.LimitForContextEntry(tier - 1);
+      }
+      REXLOG_INFO("render: iOS gameplay entry route={} planned={}p entry={}p reason={} app_mib={} gpu_mib={}",
+                  route, planned, tier, reason, budget.app_headroom_bytes >> 20,
+                  budget.gpu_headroom_bytes >> 20);
     }
 #endif
     g_previous_gameplay = game;
@@ -268,14 +358,16 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
 
 #if defined(RB_BLITZ_IOS)
   const auto budget = IOSLiveResizeBudget(CurrentMobileRenderBudget());
+  const bool thermal_restricts_resize = budget.thermal_critical;
 #else
   const auto budget = CurrentMobileRenderBudget();
+  const bool thermal_restricts_resize = budget.thermal_limited;
 #endif
   constexpr uint64_t low_headroom = 256ull * 1024 * 1024;
   const auto low = [](uint64_t available) { return available && available < low_headroom; };
   const bool memory_pressure = low(budget.app_headroom_bytes) || low(budget.gpu_headroom_bytes);
-  const bool thermal_changed = window.thermal_limited != budget.thermal_limited;
-  window.thermal_limited = budget.thermal_limited;
+  const bool thermal_changed = window.thermal_restricts_resize != thermal_restricts_resize;
+  window.thermal_restricts_resize = thermal_restricts_resize;
   const double seconds = std::chrono::duration<double>(elapsed).count();
   const double fps = (frames.guest_output_refresh - previous.guest_output_refresh) / seconds;
   const double paint_fps = (frames.successful_ui_present - previous.successful_ui_present) / seconds;
@@ -296,8 +388,8 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
             !memory.retired_render_target_bytes && !memory.retired_scaled_resolve_bytes &&
             !memory.retired_mailbox_bytes};
   }
-  const auto hold = g_ios_resize_settling.Observe(now, gpu_progress, continuous_window, budget.thermal_limited);
-  if (hold != IOSResizeHold::kReady || (budget.thermal_limited && !memory.available)) {
+  const auto hold = g_ios_resize_settling.Observe(now, gpu_progress, continuous_window, budget.thermal_critical);
+  if (hold != IOSResizeHold::kReady || (budget.thermal_critical && !memory.available)) {
     window.controller.ClearCadence();
     if (thermal_changed || now >= window.report_after) {
       REXLOG_INFO("render: mobile scale mode={} context={} route={} tier={}p hold={}",
@@ -314,10 +406,10 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
   }
 #endif
   auto proposal = window.controller.Observe(fps, memory_pressure, 1 / seconds, frame_limit,
-                                             !budget.thermal_limited, delivery_steady);
+                                             !thermal_restricts_resize, delivery_steady);
   bool thermal_reduction = false;
 #if defined(RB_BLITZ_IOS)
-  if (!proposal && budget.thermal_limited && continuous_window && tier > 720) {
+  if (!proposal && budget.thermal_critical && continuous_window && tier > 720) {
     proposal = window.controller.ReduceForThermalPressure();
     thermal_reduction = proposal.has_value();
   }
@@ -328,10 +420,10 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
         (proposal ? "trial" : MobileScaleHoldToken(window.controller.hold()));
     REXLOG_INFO("render: mobile scale mode={} context={} route={} tier={}p ceiling={}p size={}x{} "
                 "guest_fps={:.2f} ui_present_fps={:.2f} target={} limit={} window_ms={:.0f} "
-                "thermal_limited={} memory_pressure={} app_mib={} gpu_mib={} status={} next={}p",
+                "thermal_limited={} thermal_critical={} memory_pressure={} app_mib={} gpu_mib={} status={} next={}p",
                 mode, context, route, tier, ceiling, dimensions.width, dimensions.height, fps, paint_fps,
                 target, frame_limit, seconds * 1000,
-                budget.thermal_limited, memory_pressure, budget.app_headroom_bytes >> 20,
+                budget.thermal_limited, budget.thermal_critical, memory_pressure, budget.app_headroom_bytes >> 20,
                 budget.gpu_headroom_bytes >> 20, reason, proposal.value_or(tier));
     window.report_after = now + std::chrono::seconds(10);
 #if defined(RB_BLITZ_IOS)
@@ -356,17 +448,9 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
         game ? gameplay_portrait : interface_portrait, *proposal);
     const auto next = CompactPortraitRenderTarget(ProfileGuestFrame(source, g_profile_scale), compact);
     const DisplayMode next_pixels{next.guest_size.width * next.draw_scale, next.guest_size.height * next.draw_scale};
-    const bool measured_budget = memory.available && memory.render_target_bytes && memory.mailbox_bytes &&
-        (g_profile_scale == 1 || memory.scaled_resolve_limit_bytes || memory.scaled_resolve_bytes) &&
-        next.supported && dimensions.width > 0 && dimensions.height > 0;
+    const auto measured_budget = MeasureIOSResize(memory, dimensions, next, budget);
     if (measured_budget) {
-      risk = AssessMeasuredMobileResize(dimensions, next_pixels, g_mobile_native_msaa, g_profile_scale, budget,
-          {.render_targets = memory.render_target_bytes,
-           .scaled_resolves = memory.scaled_resolve_bytes,
-           .retiring_scaled_resolves = memory.retired_scaled_resolve_bytes,
-           .largest_scaled_resolve = memory.largest_active_scaled_resolve_bytes,
-           .scaled_resolve_limit = memory.scaled_resolve_limit_bytes,
-           .mailbox = memory.mailbox_bytes});
+      risk = *measured_budget;
     } else
 #endif
     {
@@ -389,10 +473,10 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
       REXLOG_INFO("render: iOS resize budget accepted context={} route={} tier={}p next={}p "
                   "measured={} thermal_limited={} app_mib={} reserve_mib={} gpu_mib={} estimated_app_mib={} "
                   "estimated_gpu_mib={} estimated_resolve_mib={}",
-                  context, route, tier, *proposal, measured_budget, budget.thermal_limited, budget.app_headroom_bytes >> 20,
+                  context, route, tier, *proposal, measured_budget.has_value(), budget.thermal_limited,
+                  budget.app_headroom_bytes >> 20,
                   budget.app_headroom_reserve_bytes >> 20, budget.gpu_headroom_bytes >> 20, risk.app_peak_bytes >> 20,
                   risk.gpu_peak_bytes >> 20, risk.scaled_resolve_peak_bytes >> 20);
-      rex::log::Flush();
 #endif
       return proposal;
     }
@@ -712,6 +796,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #endif
   const auto read = [&](uint32_t offset) { return LoadGuestBe32(base + renderer + offset); };
   DisplayMode pixels;
+  GuestScreenPlan source_plan, plan;
   int scale;
   bool first_frame;
   SettingId active;
@@ -751,6 +836,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   }
   const IOSResizeKey resize_key{profile_generation, route,
       base, renderer, read(452), read(800), read(808), read(796), requested_mode, game, compact};
+  if (g_ios_deferred_gameplay_resize && g_ios_deferred_gameplay_resize->key != resize_key)
+    g_ios_deferred_gameplay_resize.reset();
   if (g_ios_pending_resize && (g_ios_pending_resize->key != resize_key || !gate.empty()))
     DiscardIOSResize(caller, resize_key, true, gate.empty() ? "render_context_changed" : gate);
 #endif
@@ -772,7 +859,10 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       else
 #endif
       if (adaptive) {
-        mobile_trial = SampleMobileTier(game, gate, route, interface_portrait, gameplay_portrait, compact);
+#if defined(RB_BLITZ_IOS)
+        if (!g_ios_deferred_gameplay_resize)
+#endif
+          mobile_trial = SampleMobileTier(game, gate, route, interface_portrait, gameplay_portrait, compact);
       } else if (MobileClock::now() >= window.settle_until) {
         mobile_trial = window.controller.EnforceFixedTier();
       }
@@ -786,9 +876,13 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
         ? MobileProfilePixels(g_native, g_device_profiles &&
             (game ? gameplay_portrait : interface_portrait), selected.integer)
         : ProfileResolution(selected.text, g_native);
+    source_plan = ProfileGuestFrame(pixels, scale);
+    plan = CompactPortraitRenderTarget(source_plan, compact);
+#if defined(RB_BLITZ_IOS)
+    if (g_device_profiles && adaptive && game && !mobile_trial && !first_frame &&
+        DeferIOSGameplayIncrease(resize_key, selected.integer, plan)) return;
+#endif
   }
-  const auto source_plan = ProfileGuestFrame(pixels, scale);
-  const auto plan = CompactPortraitRenderTarget(source_plan, compact);
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   const auto resize_started = mobile_trial ? MobileClock::now() : MobileClock::time_point{};
 #endif
@@ -886,15 +980,16 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   if (!read(452) || !read(800) || !read(808)) { defer("missing_render_targets"); return; }
 
 #if defined(RB_BLITZ_IOS)
-  uint64_t resize_attempt = g_ios_pending_resize ? g_ios_pending_resize->attempt : 0;
+  uint32_t resize_attempt = g_ios_pending_resize ? g_ios_pending_resize->attempt : 0;
   if (!resize_attempt && (mobile_trial || !first_frame)) {
     resize_attempt = ++g_ios_resize_attempt;
-    REXLOG_INFO("render: iOS resize attempt={} phase=begin context={} route={} mode={} path={} "
+    REXLOG_INFO("render: iOS resize attempt={} phase=begin context={} route={} mode={} path={} boundary={} "
                 "tier={}p guest={}x{}->{}x{} scale={} compact={}",
                 resize_attempt, game ? "gameplay" : "interface", route,
                 MobileRenderScaleModeToken(requested_mode), mobile_trial ? "staged" : "immediate",
+                adaptive && g_ios_frame_reset_renderer == std::pair{profile_generation, renderer}
+                    ? "frame_reset" : "lazy_draw",
                 selected.integer, read(64), read(68), w, h, scale, compact);
-    rex::log::Flush();
   }
 #endif
 
@@ -1081,18 +1176,43 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     g_ios_pending_resize.reset();
   }
   if (resize_attempt && selected.integer > 0)
-    rb_blitz::diag::framerate_probe::CaptureIOSResizeSwaps(selected.integer, game);
+    rb_blitz::diag::framerate_probe::CaptureIOSResizeSwaps(resize_attempt, selected.integer, game);
 #endif
   caller.fpscr = ctx.fpscr;
   REXLOG_INFO("render: {} profile {}x{} -> guest {}x{} at {}x{}", game ? "gameplay" : "interface",
               pixels.width, pixels.height, w, h, scale, compact ? " (portrait target)" : "");
 }
 
+#if defined(RB_BLITZ_IOS)
+REX_EXTERN(__imp__sub_82207DA8);
+
+REX_HOOK_RAW(sub_82207DA8) {
+  const uint32_t renderer = ctx.r3.u32;
+  if (base && renderer && IsAdaptiveMobileMode(g_requested_mobile_mode.load()) &&
+      LoadGuestBe32(base + renderer + 452)) {
+    // Xbox BeginFrame has already handed off the previous backbuffer. Its
+    // first stores reset the lazy draw flag, before draw setup reads the sizes.
+    // Make that same state visible to the native rebind routine during resize.
+    base[renderer + 247] = 0;
+    g_ios_frame_reset_renderer = {g_ios_profile_generation.load(std::memory_order_relaxed), renderer};
+    PPCContext resize = ctx;
+    rb_blitz::settings::UpdateResolutionProfile(resize, base, renderer);
+  }
+  __imp__sub_82207DA8(ctx, base);
+}
+#endif
+
 REX_HOOK_RAW(sub_82203260) {
   // This function can be called repeatedly inside a frame. Only its first call
   // starts tiling (+247 becomes true). BeginDrawing is already too late: an
   // earlier caller may have captured the old tile rectangles for that frame.
-  if (base && ctx.r3.u32 && base[ctx.r3.u32 + 247] == 0)
+#if defined(RB_BLITZ_IOS)
+  const bool updated_at_frame_reset = IsAdaptiveMobileMode(g_requested_mobile_mode.load()) &&
+      g_ios_frame_reset_renderer == std::pair{g_ios_profile_generation.load(std::memory_order_relaxed), ctx.r3.u32};
+#else
+  constexpr bool updated_at_frame_reset = false;
+#endif
+  if (!updated_at_frame_reset && base && ctx.r3.u32 && base[ctx.r3.u32 + 247] == 0)
     rb_blitz::settings::UpdateResolutionProfile(ctx, base, ctx.r3.u32);
   __imp__sub_82203260(ctx, base);
 }

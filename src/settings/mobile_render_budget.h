@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "settings/portrait_render_target.h"
+#include "settings/mobile_render_scale_policy.h"
 #include "settings/resolution_profiles.h"
 
 namespace rb_blitz::settings {
@@ -21,6 +22,7 @@ struct MobileRenderBudget {
   uint64_t physical_memory_bytes = 0;
   uint64_t gpu_max_buffer_bytes = 0;
   uint64_t app_headroom_reserve_bytes = 0;
+  bool thermal_critical = false;
 };
 
 struct MobileRenderExtents {
@@ -61,7 +63,6 @@ struct MobileRenderRisk {
 };
 
 struct MobileResizeAllocations {
-  uint64_t render_targets = 0;
   uint64_t scaled_resolves = 0;
   uint64_t retiring_scaled_resolves = 0;
   uint64_t largest_scaled_resolve = 0;
@@ -232,14 +233,17 @@ inline MobileRenderRisk AssessMeasuredMobileResize(DisplayMode current_pixels, D
   const uint64_t next_area = AlignedPixelCount(next_pixels, capacity);
   if (!current_area || !next_area) return {};
 
-  // The current working set gives an upper estimate of what a new target set
-  // needs. A downshift still builds a replacement and can retain old tile owners.
-  const auto project_bytes = [&](uint64_t bytes) {
-    return Align(bytes * std::max(current_area, next_area) / current_area, 64 * 1024);
-  };
-  const uint64_t target_peak = std::max(next_area * (native_msaa ? 48 : 24),
-                                       project_bytes(live.render_targets));
-  const uint64_t mailbox_peak = std::max(next_area * 12, project_bytes(live.mailbox));
+  // A resize can grow the new color and depth owners to the host image height
+  // limit and retain a second pair. Existing owners from other passes and routes
+  // are already charged to live headroom. Budget the new EDRAM pitch separately.
+  constexpr uint64_t max_owner_height = 16384;
+  constexpr uint64_t color_and_depth_bytes = 10;
+  const uint64_t owner_width = Align(next_pixels.width, 80 * capacity);
+  const uint64_t samples = native_msaa ? 4 : 1;
+  const uint64_t owner_peak = 2 * owner_width * max_owner_height * color_and_depth_bytes * samples;
+  const uint64_t target_peak = std::max(next_area * (native_msaa ? 48 : 24), owner_peak);
+  const uint64_t mailbox_peak = std::max(next_area * 12,
+      Align(live.mailbox * std::max(current_area, next_area) / current_area, 64 * 1024));
   const uint64_t next_resolve = live.scaled_resolve_limit ? Align(next_area * 20, 64 * 1024) : 0;
   const uint64_t resolve_merge = next_resolve ? live.largest_scaled_resolve : 0;
   const uint64_t resolve_additional = next_resolve * 2 + resolve_merge;
@@ -355,13 +359,34 @@ inline int IOSInterfaceEntryCeiling(DisplayMode display, bool portrait, bool com
 inline int IOSStartupInterfaceTier(DisplayMode display, bool interface_portrait,
     bool gameplay_portrait, bool native_msaa, MobileModeCeiling ceiling,
     MobileRenderBudget live, bool adaptive) {
-  if (!adaptive || live.thermal_limited) return 720;
+  if (!adaptive || live.thermal_critical) return 720;
   // Start the splash and full-width autosave warning with a bounded tier
   // already allocated. Leave the higher interface tiers for live sampling.
   const auto tiers = MobileModeTiers(display, interface_portrait, std::min(1440, ceiling.interface_tier));
   for (auto it = tiers.rbegin(); it != tiers.rend() && *it > 720; ++it) {
     const auto extents = PlanMobileRenderExtents(display, interface_portrait,
         gameplay_portrait, *it, 720, ceiling.capacity);
+    if (extents.capacity == ceiling.capacity && !AssessMobileRenderRisk(
+        extents.interface_pixels, extents.gameplay_pixels, native_msaa, extents.capacity, live).high)
+      return *it;
+  }
+  return 720;
+}
+
+inline int IOSStartupGameplayTier(DisplayMode display, bool interface_portrait,
+    bool gameplay_portrait, bool native_msaa, MobileModeCeiling ceiling,
+    MobileRenderBudget live, int interface_tier, MobileRenderScaleMode mode) {
+  if (!IsAdaptiveMobileMode(mode)) return 720;
+  const auto tiers = MobileModeTiers(display, gameplay_portrait, ceiling.gameplay_tier);
+  // Before a song supplies cadence samples, budget a fraction of the admitted
+  // interface's pixel density for the busier scene. Performance budgets half
+  // as many pixels as Quality for its twice-as-high cadence target.
+  const uint64_t interface_density = uint64_t(interface_tier) * interface_tier;
+  const uint64_t pixels_per_frame = interface_density * 20 / MobileModeFrameTarget(mode);
+  for (auto it = tiers.rbegin(); it != tiers.rend() && *it > 720; ++it) {
+    if (uint64_t(*it) * *it > pixels_per_frame) continue;
+    const auto extents = PlanMobileRenderExtents(display, interface_portrait,
+        gameplay_portrait, interface_tier, *it, ceiling.capacity);
     if (extents.capacity == ceiling.capacity && !AssessMobileRenderRisk(
         extents.interface_pixels, extents.gameplay_pixels, native_msaa, extents.capacity, live).high)
       return *it;

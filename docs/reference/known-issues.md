@@ -71,6 +71,9 @@ admission now uses Vulkan allocation totals, swap cadence, and GPU retirement
 progress. Signed-device validation of stability, peak memory, and promotion
 cadence remains open.
 [Implementation and device acceptance](../plans/finished/2026-12-04-ios-adaptive-resize-admission-plan.md)
+The 2026-12-05 follow-up permits Serious thermal state to adapt within cadence
+and memory limits. Critical retains GPU-confirmed thermal settling.
+[iPhone cadence follow-up](../plans/in-progress/2026-11-26-apple-performance-plan.md#2026-12-05--iphone-adaptive-gameplay-cadence)
 
 The 2026-11-26 720p captures recorded 46.0 versus 43.1 guest iterations/s
 with and without guest register localization. SDK 0100 and its 61 explicit

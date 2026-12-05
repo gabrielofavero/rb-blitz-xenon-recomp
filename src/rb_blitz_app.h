@@ -298,6 +298,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       REX_TRY_VOID(SetTitleDefault(REX_PATHS().cache_root, native.cache.string()));
 #if defined(RB_BLITZ_IOS)
     ios_documents_root_ = rb_blitz::platform::PrepareIOSDocuments();
+    rb_blitz::platform::StartIOSCrashLog(ios_documents_root_);
     REX_TRY_VOID(SetTitleDefault(REX_PATHS().config_file, (native.config / "rb_blitz.toml").string()));
 #if defined(RB_BLITZ_IOS_IMPORTER)
     REX_TRY_VOID(SetTitleDefault(title_paths.game_root, rb_blitz::platform::IOSImportedGameRoot().string()));
@@ -391,6 +392,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #endif
     ApplyContentLicense();
 #if defined(RB_BLITZ_IOS)
+    if (!title::settings_safe_graphics.Get()) {
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.apple_reciprocal_transfer_pitch", "true"));
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.apple_share_paint_fence", "true"));
+    }
     // Detailed timings take locks on the guest and GPU threads. Enable them
     // explicitly for a profiling run and keep ordinary logs buffered.
     REX_TRY_VOID(SetTitleDefault(registry, "diagnostics.shader_compile_trace", "false"));
@@ -725,6 +730,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     }
     settings_boot_.reset();
     if (on_init_complete_) REXLOG_INFO("Title shutdown completed");
+#if defined(RB_BLITZ_IOS)
+    rb_blitz::platform::StopIOSCrashLog();
+#endif
   }
 
  private:
@@ -814,6 +822,11 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
         rb_blitz::ui::download_prompt::SetForeground(true);
         app.SetMobileActive(true);
         break;
+#if defined(RB_BLITZ_IOS)
+      case SDL_EVENT_LOW_MEMORY:
+        REXLOG_WARN("ios_lifecycle: received low-memory warning");
+        break;
+#endif
       default: break;
     }
     return true;

@@ -14,24 +14,42 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **104 registered production SDK patches** for exact release commit
+contains the **106 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0132**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0134**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
 
+[0134](rexglue-sdk-v0.11/0134-ios-moltenvk-performance-log.patch) enables
+opt-in iOS MoltenVK activity counters using instance layer settings and
+logs windowed queue and shader activity. Patch 0126 retains display and
+presenter timing. Patch 0132 retains resize memory accounting.
+
+[0133](rexglue-sdk-v0.11/0133-ios-vulkan-overlay-paint-fence.patch) tracks eligible
+MoltenVK overlay resources with the same fence as the paint that uses them.
+It removes the empty overlay fence submission. Patch 0130 retains ownership of
+mailbox image lifetime and 0126 retains presentation timing.
+
 [0128](rexglue-sdk-v0.11/0128-vulkan-resize-target-retirement.patch) adds a Vulkan
 resize opt-in that retires unused attachments through submission fences and
-keeps the live texture and upload caches. The title uses the full cleanup from
-0095 for iOS live resizes, including the wait for outstanding GPU submissions.
+keeps the live texture and upload caches. The iOS title enables attachment
+retirement independently of the mailbox allocation policy in 0130. It trims
+only after the new output is published. It keeps the attachments used by
+that frame even when a later pass took ownership of their EDRAM tiles. This
+avoids allocating a second copy before the first copy's fence completes.
+After three more guest frames, a follow-up retires targets that were touched
+only by the resize frame and still have no owner.
+It retains the previous output if a resize packet requests more pixels than
+its source contains. Patch 0095 continues to provide full cleanup for other
+configured paths.
 
 [0129](rexglue-sdk-v0.11/0129-ios-resize-transfer-warmup.patch) prepares the
 color, depth and stencil transfer pipelines observed during mobile resolution
 changes. It runs at startup on iOS MoltenVK when the title opts in and the
-transfer shaders use dynamic source pitch. It does not change 0127's optional
-pitch specialization.
+transfer shaders use dynamic source pitch. Both division and reciprocal
+multiplication use these pipelines.
 
 [0130](rexglue-sdk-v0.11/0130-ios-vulkan-output-retirement.patch) covers the
 iOS Vulkan mailbox images used to present a resized guest frame. The writer
@@ -47,19 +65,21 @@ old image and its framebuffers retire. Patch 0115 owns shared RGBA8 compaction.
 allocation and submission counters through an optional module interface. It
 observes the ownership and retirement paths from 0128, 0130 and 0131 and the
 scaled resolve backing from 0102. The title uses the snapshot for adaptive
-resize admission and to recognize a completed resize.
+resize admission and to recognize a completed resize. A mailbox refresh must
+successfully submit its write before reporting the new dimensions.
 
-[0127](rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch) specializes
-the ownership shader's primary EDRAM source pitch on macOS and iOS MoltenVK.
-The restart-scoped opt-in preserves transfer geometry, sample mapping and
-depth/stencil operations. It owns source address lowering independently of
-0113 attachment bounds, 0119 stencil fallback and 0120 timing.
+[0127](rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch) owns the
+ownership shader's primary EDRAM source address lowering on macOS and iOS
+MoltenVK. Its two restart-scoped trials use either a shader per source pitch
+or exact reciprocal multiplication with the existing pitch-independent keys.
+Both preserve transfer geometry, sample mapping and depth/stencil operations.
 
 [0126](rexglue-sdk-v0.11/0126-apple-drawable-display-timing.patch) records
-native MoltenVK presentation timestamps on macOS and physical iOS devices
-with `VK_GOOGLE_display_timing`. It reuses the guest output ID from 0116 and
-reads completed drawable observations in bounded batches. The output is
-opt-in and written at presenter shutdown.
+macOS and iOS host paint stages and drawable and mailbox extents alongside
+the guest output ID from 0116. On physical devices with
+`VK_GOOGLE_display_timing`, it also reads completed MoltenVK presentation
+times in bounded batches. It writes the opt-in capture at presenter shutdown
+or when iOS backgrounds the app.
 
 [0125](rexglue-sdk-v0.11/0125-xbox-picker-file-access.patch) connects Xbox UWP
 folder grants to read-only host files, listings, and package mappings. It builds

@@ -81,6 +81,11 @@ size to complete on the GPU and for retired allocations to drain. Both iOS
 release packages and focused tests passed. Signed-device acceptance remains
 open. [Delivery record](../plans/finished/2026-12-04-ios-adaptive-resize-admission-plan.md)
 
+[tree, 2026-12-05] iOS resumes normal cadence sampling once graphics submission
+and allocation retirement confirm a resize. Serious thermal state allows
+budgeted trials, and Critical retains the longer thermal observation. Signed
+device verification remains open.
+
 ## Native render scale and recovery (2026-11-26)
 
 [tree] Render Scale uses Audio-style Interface/Gameplay buttons and one native

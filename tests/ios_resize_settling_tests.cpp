@@ -39,9 +39,9 @@ void RequireContinuousWindow() {
   CHECK_EQ(settle.Observe(zero + 30s, completed, false, true), IOSResizeHold::kCadence);
   CHECK_EQ(settle.Observe(zero + 32s, completed, true, false), IOSResizeHold::kReady);
   settle.Commit(221, 480, 7);
-  CHECK_EQ(settle.Observe(zero + 34s, completed, true, true), IOSResizeHold::kGPU);
+  CHECK_EQ(settle.Observe(zero + 34s, completed, true, false), IOSResizeHold::kGPU);
   CHECK_EQ(settle.Observe(zero + 36s, IOSResizeGPUProgress{8, 221, 480, true}, true, false),
-           IOSResizeHold::kCadence);
+           IOSResizeHold::kReady);
   CHECK_EQ(settle.Observe(zero + 38s, IOSResizeGPUProgress{8, 221, 480, true}, true, false),
            IOSResizeHold::kReady);
 }

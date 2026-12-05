@@ -1,0 +1,164 @@
+diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
+index 865db50..a63c53c 100644
+--- a/src/gpu/xenos/host/presenter.h
++++ b/src/gpu/xenos/host/presenter.h
+@@ -190,6 +190,17 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+    */
+   void PaintFromUIThread(bool force_paint = false);
+ 
++#if REX_PLATFORM_MAC
++  // Outside a UI paint, only the immediate mode can give the guest output
++  // thread ownership of the paint objects.
++  std::unique_lock<std::mutex> LockGuestOutputPaintFromUIThread() {
++    if (paint_mode_ == PaintMode::kGuestOutputThreadImmediately) {
++      return std::unique_lock(paint_mode_mutex_);
++    }
++    return {};
++  }
++#endif
++
+   static uint32_t Packed10bpcRGBTo8bpcBytes(uint32_t rgb10) {
+     // Conversion almost according to the Direct3D 10+ rules (unorm > float >
+     // unorm), but with one multiplication rather than separate division and
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+index 0afcd83..4602afd 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -433,8 +433,9 @@ VkCommandBuffer VulkanPresenter::AcquireUISetupCommandBufferFromUIThread() {
+   command_buffer_begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+   command_buffer_begin_info.pInheritanceInfo = nullptr;
+ 
++  auto& ui_submissions = UISubmissionsDuringPaint();
+   if (!paint_context_.ui_setup_command_buffers.empty()) {
+-    u64 submission_index_completed = ui_submission_tracker_.UpdateAndGetCompletedSubmission();
++    u64 submission_index_completed = ui_submissions.UpdateAndGetCompletedSubmission();
+     for (size_t i = 0; i < paint_context_.ui_setup_command_buffers.size(); ++i) {
+       PaintContext::UISetupCommandBuffer& ui_setup_command_buffer =
+           paint_context_.ui_setup_command_buffers[i];
+@@ -451,8 +452,7 @@ VkCommandBuffer VulkanPresenter::AcquireUISetupCommandBufferFromUIThread() {
+                    "recording");
+       }
+       paint_context_.ui_setup_command_buffer_current_index = i;
+-      ui_setup_command_buffer.last_usage_submission_index =
+-          ui_submission_tracker_.GetCurrentSubmission();
++      ui_setup_command_buffer.last_usage_submission_index = ui_submissions.GetCurrentSubmission();
+       return ui_setup_command_buffer.command_buffer;
+     }
+   }
+@@ -488,7 +488,7 @@ VkCommandBuffer VulkanPresenter::AcquireUISetupCommandBufferFromUIThread() {
+   paint_context_.ui_setup_command_buffer_current_index =
+       paint_context_.ui_setup_command_buffers.size();
+   paint_context_.ui_setup_command_buffers.emplace_back(
+-      new_command_pool, new_command_buffer, ui_submission_tracker_.GetCurrentSubmission());
++      new_command_pool, new_command_buffer, ui_submissions.GetCurrentSubmission());
+   return new_command_buffer;
+ }
+ 
+@@ -1778,10 +1778,11 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+ #if REX_PLATFORM_MAC
+     const u64 overlay_begin = paint_timestamp();
+ #endif
++    auto& ui_submissions = UISubmissionsDuringPaint();
+     VulkanOverlayDrawContext ui_draw_context(
+         *this, paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height,
+-        draw_command_buffer, ui_submission_tracker_.GetCurrentSubmission(),
+-        ui_submission_tracker_.UpdateAndGetCompletedSubmission(),
++        draw_command_buffer, ui_submissions.GetCurrentSubmission(),
++        ui_submissions.UpdateAndGetCompletedSubmission(),
+         paint_context_.swapchain_render_pass, paint_context_.swapchain_render_pass_format);
+     ExecuteOverlayLayersFromUIThread(ui_draw_context);
+ #if REX_PLATFORM_MAC
+@@ -1827,11 +1828,14 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+     VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
+         paint_context_.submission_tracker.AcquireFenceToAdvanceSubmission());
+     VulkanSubmissionTracker::FenceAcquisition ui_fence_acquisition;
+-    if (execute_ui_drawers) {
++    const bool use_shared_ui_fence = execute_ui_drawers && share_paint_fence_;
++    if (execute_ui_drawers && !use_shared_ui_fence) {
+       ui_fence_acquisition = ui_submission_tracker_.AcquireFenceToAdvanceSubmission();
+     }
+-    VkResult submit_result;
+-    {
++    VkResult submit_result = VK_ERROR_UNKNOWN;
++    // A failed shared fence allocation keeps this index unsubmitted for the
++    // existing paint recovery path.
++    if (!use_shared_ui_fence || fence_acquisition.GetFence() != VK_NULL_HANDLE) {
+       rex::diagnostics::compile_trace::Scope trace_submit(
+           rex::diagnostics::compile_trace::Event::kGpuOperation, "vulkan.paint_submit", 0, 0);
+ 
+@@ -1969,6 +1973,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+ }
+ 
+ bool VulkanPresenter::InitializeSurfaceIndependent() {
++  if (share_paint_fence_) {
++    REXUI_INFO("VulkanPresenter: MoltenVK overlays use the paint submission fence");
++  }
+   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+   const VkDevice device = vulkan_device_->GetDevice();
+ 
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+index a568b65..fd953f0 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -76,6 +76,10 @@ class VulkanPresenter final : public Presenter {
+         settings_(settings),
+         vulkan_device_(vulkan_device),
+         ui_samplers_(ui_samplers),
++#if REX_PLATFORM_MAC
++        share_paint_fence_(settings.apple_share_paint_fence.Get() &&
++                           vulkan_device->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK),
++#endif
+         guest_output_image_refresher_submission_tracker_(vulkan_device),
+         ui_submission_tracker_(vulkan_device),
+         paint_context_(vulkan_device) {
+@@ -153,6 +157,13 @@ class VulkanPresenter final : public Presenter {
+   gpu::Surface::TypeFlags GetSupportedSurfaceTypes() const override;
+ 
+   void AwaitUISubmissionCompletionFromUIThread(u64 submission_index) {
++#if REX_PLATFORM_MAC
++    if (share_paint_fence_) {
++      auto paint_lock = LockGuestOutputPaintFromUIThread();
++      paint_context_.submission_tracker.AwaitSubmissionCompletion(submission_index);
++      return;
++    }
++#endif
+     ui_submission_tracker_.AwaitSubmissionCompletion(submission_index);
+   }
+   VkCommandBuffer AcquireUISetupCommandBufferFromUIThread();
+@@ -471,9 +482,23 @@ class VulkanPresenter final : public Presenter {
+   [[nodiscard]] VkPipeline CreateGuestOutputPaintPipeline(GuestOutputPaintEffect effect,
+                                                           VkRenderPass render_pass);
+ 
++  // Overlay setup and drawing run inside the same paint, so they can use
++  // its current submission index and fence.
++  VulkanSubmissionTracker& UISubmissionsDuringPaint() {
++#if REX_PLATFORM_MAC
++    if (share_paint_fence_) return paint_context_.submission_tracker;
++#endif
++    return ui_submission_tracker_;
++  }
++
+   const VulkanSettings& settings_;
+   const VulkanDevice* vulkan_device_;
+   const UISamplerSet* ui_samplers_;
++#if REX_PLATFORM_MAC
++  const bool share_paint_fence_;
++#else
++  static constexpr bool share_paint_fence_ = false;
++#endif
+ 
+   /** Static guest output presentation objects. Destroy only after main target usage completes. */
+   VkDescriptorSetLayout guest_output_paint_image_descriptor_set_layout_ = VK_NULL_HANDLE;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+index ac450af..48d202a 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -94,6 +94,8 @@ class VulkanSettings : public SettingOwner {
+   REX_SETTING(bool, log_debug_messages, true, "Log Vulkan debug messages");
+   REX_SETTING(bool, render_pass_clear, true, "Clear render pass during presentation");
+ #if REX_PLATFORM_MAC
++  REX_SETTING(bool, apple_share_paint_fence, false,
++              "Track MoltenVK overlay resources with the paint submission fence", kRestart);
+   REX_SETTING(bool, apple_reciprocal_transfer_pitch, false,
+               "Use exact reciprocal multiplication for MoltenVK ownership source addresses",
+               kRestart);

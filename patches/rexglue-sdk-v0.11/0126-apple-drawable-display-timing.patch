@@ -98,20 +98,23 @@ index cfccc6f1471eebd7533c0879b1d8d91a24e7626c..ee4033435f2e15fd459f97819fa710f7
  /**
   * Declares a member function pointer named after the core function of a promoted extension.
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
-index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e06063d5040da 100644
+index 294b2a5..e70fbc9 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
 +++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
-@@ -35,6 +35,9 @@
+@@ -35,6 +35,12 @@
  #include <X11/Xlib-xcb.h>
  #endif
  #if REX_PLATFORM_MAC
 +#include <fstream>
 +#include <new>
 +
++#if REX_PLATFORM_IOS
++#include <rex/platform/process.h>
++#endif
  #include <rex/utility.h>
  #include "gpu/xenos/host/metal_surface.h"
  #endif
-@@ -332,6 +335,11 @@ bool VulkanPresenter::CaptureGuestOutput(CaptureImage& image_out) {
+@@ -332,6 +338,11 @@ bool VulkanPresenter::CaptureGuestOutput(CaptureImage& image_out) {
  
  VulkanPresenter::~VulkanPresenter() {
    paint_context_.DestroySwapchainAndVulkanSurface();
@@ -123,7 +126,7 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
  
    ui_submission_tracker_.Shutdown();
    guest_output_image_refresher_submission_tracker_.Shutdown();
-@@ -1081,9 +1089,88 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+@@ -1081,9 +1092,123 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
    return swapchain;
  }
  
@@ -135,8 +138,10 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
 +}
 +
 +void VulkanPresenter::PaintContext::AppleDisplayTimingCapture::Record(
-+    u32 present_id, u64 guest_swap, u64 submit_steady_us, VkResult result) {
-+  Row row{guest_swap, submit_steady_us, 0, present_id, result};
++    u32 present_id, u64 guest_swap, u64 submit_steady_us, VkResult result,
++    const HostPaint& paint) {
++  std::lock_guard lock(mutex);
++  Row row{guest_swap, submit_steady_us, 0, present_id, result, paint};
 +  if (records.size() < kCapacity) {
 +    records.push_back(row);
 +  } else {
@@ -147,11 +152,14 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
 +
 +void VulkanPresenter::PaintContext::AppleDisplayTimingCapture::ReadCompleted(
 +    const VulkanDevice& device, VkSwapchainKHR swapchain_handle) {
++  const auto get_past_timing = device.GetFunctions().vkGetPastPresentationTimingGOOGLE;
++  if (!get_past_timing) return;
++  std::lock_guard lock(mutex);
 +  // MoltenVK keeps at most 60 uncollected presentation observations. This
 +  // query polls the already-completed Metal callbacks without a queue wait.
 +  std::array<VkPastPresentationTimingGOOGLE, 64> observations;
 +  u32 count = static_cast<u32>(observations.size());
-+  const VkResult result = device.GetFunctions().vkGetPastPresentationTimingGOOGLE(
++  const VkResult result = get_past_timing(
 +      device.GetDevice(), swapchain_handle, &count, observations.data());
 +  if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
 +    ++query_errors;
@@ -169,6 +177,18 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
 +}
 +
 +void VulkanPresenter::PaintContext::AppleDisplayTimingCapture::Write() const {
++  std::lock_guard lock(mutex);
++#if REX_PLATFORM_IOS
++  if (path.has_parent_path()) {
++    std::error_code error;
++    std::filesystem::create_directories(path.parent_path(), error);
++    if (error) {
++      REXUI_WARN("apple_display_timing: could not create {}: {}", path.parent_path().string(),
++                 error.message());
++      return;
++    }
++  }
++#endif
 +  auto temporary = path;
 +  temporary += ".tmp";
 +  std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
@@ -176,12 +196,19 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
 +    REXUI_WARN("apple_display_timing: could not open {}", temporary.string());
 +    return;
 +  }
-+  stream << "present_id,guest_swap,submit_steady_us,result,actual_present_ns\n";
++  stream << "present_id,guest_swap,submit_steady_us,result,actual_present_ns,"
++            "fence_wait_us,acquire_us,record_us,overlay_us,submit_us,queue_present_us,"
++            "drawable_width,drawable_height,mailbox_width,mailbox_height,overlays\n";
 +  const size_t first = present_count - records.size();
 +  for (size_t i = first; i < present_count; ++i) {
 +    const auto& row = records[i % kCapacity];
++    const HostPaint& paint = row.paint;
 +    stream << row.present_id << ',' << row.guest_swap << ',' << row.submit_steady_us << ','
-+           << int(row.result) << ',' << row.actual_present_ns << '\n';
++           << int(row.result) << ',' << row.actual_present_ns << ',' << paint.fence_wait_us << ','
++           << paint.acquire_us << ',' << paint.record_us << ',' << paint.overlay_us << ','
++           << paint.submit_us << ',' << paint.queue_present_us << ',' << paint.drawable.width << ','
++           << paint.drawable.height << ',' << paint.mailbox.width << ',' << paint.mailbox.height
++           << ',' << paint.overlays << '\n';
 +  }
 +  stream.close();
 +  std::error_code error;
@@ -201,6 +228,17 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
 +}
 +#endif
 +
++#if REX_PLATFORM_IOS
++void VulkanPresenter::CheckpointDisplayTimingFromUIThread() {
++  if (auto* capture = paint_context_.display_timing_capture.get()) {
++    if (paint_context_.swapchain != VK_NULL_HANDLE) {
++      capture->ReadCompleted(*vulkan_device_, paint_context_.swapchain);
++    }
++    capture->Write();
++  }
++}
++#endif
++
  VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
    if (swapchain != VK_NULL_HANDLE) {
      submission_tracker.AwaitAllSubmissionsCompletion();
@@ -212,7 +250,61 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
    }
    const VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
-@@ -1285,7 +1372,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+@@ -1182,14 +1307,30 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
+ }
+ 
+ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_drawers) {
++#if REX_PLATFORM_MAC
++  auto* const display_timing = paint_context_.display_timing_capture.get();
++  PaintContext::AppleDisplayTimingCapture::HostPaint host_paint;
++  auto paint_timestamp = [display_timing]() {
++    return display_timing ? rex::diagnostics::compile_trace::Now() : u64{0};
++  };
++  auto elapsed_us = [](u64 begin, u64 end) {
++    return static_cast<u32>(std::min<u64>(end - begin, UINT32_MAX));
++  };
++#endif
+   u64 current_paint_submission_index = paint_context_.submission_tracker.GetCurrentSubmission();
+   u64 paint_submission_count = static_cast<u64>(paint_context_.submissions.size());
+   if (current_paint_submission_index >= paint_submission_count) {
+     rex::diagnostics::compile_trace::Scope trace_wait(
+         rex::diagnostics::compile_trace::Event::kGpuOperation, "vulkan.paint_fence_wait", 0, 0);
+ 
++#if REX_PLATFORM_MAC
++    const u64 wait_begin = paint_timestamp();
++#endif
+     paint_context_.submission_tracker.AwaitSubmissionCompletion(current_paint_submission_index -
+                                                                 paint_submission_count);
++#if REX_PLATFORM_MAC
++    host_paint.fence_wait_us = elapsed_us(wait_begin, paint_timestamp());
++#endif
+     trace_wait.Success();
+   }
+   const PaintContext::Submission& paint_submission =
+@@ -1221,12 +1362,22 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+   VkSemaphore acquire_semaphore = paint_submission.GetAcquireSemaphore();
+   u32 swapchain_image_index;
+   VkResult acquire_result;
++#if REX_PLATFORM_MAC
++  u64 record_begin;
++#endif
+   {
+     rex::diagnostics::compile_trace::Scope trace_acquire(
+         rex::diagnostics::compile_trace::Event::kPresent, "vulkan.acquire_image", 0, 0);
+ 
++#if REX_PLATFORM_MAC
++    const u64 acquire_begin = paint_timestamp();
++#endif
+     acquire_result = dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX,
+         acquire_semaphore, VK_NULL_HANDLE, &swapchain_image_index);
++#if REX_PLATFORM_MAC
++    record_begin = paint_timestamp();
++    host_paint.acquire_us = elapsed_us(acquire_begin, record_begin);
++#endif
+     trace_acquire.Success(acquire_result == VK_SUCCESS || acquire_result == VK_SUBOPTIMAL_KHR);
+   }
+   switch (acquire_result) {
+@@ -1285,7 +1436,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
    GuestOutputProperties guest_output_properties;
    GuestOutputPaintConfig guest_output_paint_config;
    std::shared_ptr<GuestOutputImage> guest_output_image;
@@ -221,7 +313,7 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
    u64 painted_swap_id = 0;
  #endif
    {
-@@ -1500,7 +1587,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+@@ -1500,7 +1651,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
          }
  
          dfn.vkCmdDraw(draw_command_buffer, 4, 1, 0, 0);
@@ -230,18 +322,56 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
          painted_swap_id = guest_output_properties.observed_swap_id;
  #endif
  #if REX_PLATFORM_IOS
-@@ -1662,6 +1749,21 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+@@ -1569,17 +1720,27 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+   }
+ 
+   if (execute_ui_drawers) {
++#if REX_PLATFORM_MAC
++    const u64 overlay_begin = paint_timestamp();
++#endif
+     VulkanOverlayDrawContext ui_draw_context(
+         *this, paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height,
+         draw_command_buffer, ui_submission_tracker_.GetCurrentSubmission(),
+         ui_submission_tracker_.UpdateAndGetCompletedSubmission(),
+         paint_context_.swapchain_render_pass, paint_context_.swapchain_render_pass_format);
+     ExecuteOverlayLayersFromUIThread(ui_draw_context);
++#if REX_PLATFORM_MAC
++    host_paint.overlay_us = elapsed_us(overlay_begin, paint_timestamp());
++#endif
+   }
+ 
+   dfn.vkCmdEndRenderPass(draw_command_buffer);
+ 
+   dfn.vkEndCommandBuffer(draw_command_buffer);
++#if REX_PLATFORM_MAC
++  const u64 submit_begin = paint_timestamp();
++  host_paint.record_us = elapsed_us(record_begin, submit_begin);
++#endif
+ 
+   VkPipelineStageFlags acquire_semaphore_wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+   VkCommandBuffer command_buffers[2];
+@@ -1653,6 +1814,10 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+     }
+   }
+ 
++#if REX_PLATFORM_MAC
++  const u64 submit_end = paint_timestamp();
++  host_paint.submit_us = elapsed_us(submit_begin, submit_end);
++#endif
+   VkPresentInfoKHR present_info;
+   present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+   present_info.pNext = nullptr;
+@@ -1662,6 +1827,20 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
    present_info.pSwapchains = &paint_context_.swapchain;
    present_info.pImageIndices = &swapchain_image_index;
    present_info.pResults = nullptr;
 +#if REX_PLATFORM_MAC
-+  auto* const display_timing = paint_context_.display_timing_capture.get();
 +  u64 display_submit_steady_us = 0;
 +  VkPresentTimeGOOGLE display_time{};
 +  VkPresentTimesInfoGOOGLE display_times{};
 +  if (display_timing) {
 +    display_time.presentID = display_timing->NextPresentId();
-+    if (display_time.presentID) {
++    if (display_time.presentID && dfn.vkGetPastPresentationTimingGOOGLE) {
 +      display_times.sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE;
 +      display_times.swapchainCount = 1;
 +      display_times.pTimes = &display_time;
@@ -252,7 +382,7 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
    VkResult present_result;
  #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
    u64 present_qpc_begin = 0;
-@@ -1674,6 +1776,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+@@ -1674,8 +1853,14 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
          rex::diagnostics::compile_trace::Event::kPresent, "vulkan.queue_present");
  #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
      if (painted_swap_id) present_qpc_begin = Clock::GetHostTickCount();
@@ -261,15 +391,25 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
 +    if (display_time.presentID) display_submit_steady_us = rex::diagnostics::compile_trace::Now();
  #endif
      present_result = dfn.vkQueuePresentKHR(queue_acquisition.GetQueue(), &present_info);
++#if REX_PLATFORM_MAC
++    host_paint.queue_present_us = elapsed_us(submit_end, paint_timestamp());
++#endif
  #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
-@@ -1687,6 +1792,15 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+     if (painted_swap_id) present_qpc_end = Clock::GetHostTickCount();
+ #endif
+@@ -1687,6 +1872,20 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
                 painted_swap_id, present_qpc_begin, present_qpc_end, int(present_result));
    }
  #endif
 +#if REX_PLATFORM_MAC
 +  if (display_time.presentID) {
++    host_paint.drawable = paint_context_.swapchain_extent;
++    if (guest_output_image) {
++      host_paint.mailbox = guest_output_image->GetExtent();
++    }
++    host_paint.overlays = execute_ui_drawers;
 +    display_timing->Record(display_time.presentID, painted_swap_id, display_submit_steady_us,
-+                           present_result);
++                           present_result, host_paint);
 +    if (display_time.presentID % 16 == 0) {
 +      display_timing->ReadCompleted(*vulkan_device_, paint_context_.swapchain);
 +    }
@@ -278,7 +418,7 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
  #if REX_PLATFORM_IOS
    if (ios_trace_paint) REXUI_INFO("ios_present: vkQueuePresentKHR={}", int(present_result));
  #endif
-@@ -1881,7 +1995,26 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
+@@ -1881,7 +2080,35 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
                 "descriptor sets");
    }
  
@@ -288,17 +428,26 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
 +  }
 +
 +#if REX_PLATFORM_MAC
-+  const auto& path = settings_.apple_display_timing_capture.Get();
-+  if (!path.empty()) {
-+    if (dfn.vkGetPastPresentationTimingGOOGLE) {
-+      try {
-+        paint_context_.display_timing_capture =
-+            std::make_unique<PaintContext::AppleDisplayTimingCapture>(path);
-+      } catch (const std::bad_alloc&) {
-+        REXUI_WARN("apple_display_timing: could not reserve capture storage");
-+      }
++  std::filesystem::path path = settings_.apple_display_timing_capture.Get();
++#if REX_PLATFORM_IOS
++  if (!path.empty() && path.is_relative()) {
++    if (const auto home = rex::platform::GetEnvironmentValue("HOME"); home && !home->empty()) {
++      path = std::filesystem::path(*home) / "Documents" / path;
 +    } else {
-+      REXUI_INFO("apple_display_timing: unavailable on the active Vulkan device");
++      REXUI_WARN("apple_display_timing: relative path requires the iOS app home");
++      path.clear();
++    }
++  }
++#endif
++  if (!path.empty()) {
++    try {
++      paint_context_.display_timing_capture =
++          std::make_unique<PaintContext::AppleDisplayTimingCapture>(std::move(path));
++      if (!dfn.vkGetPastPresentationTimingGOOGLE) {
++        REXUI_INFO("apple_display_timing: recording host paint timing without native display timestamps");
++      }
++    } catch (const std::bad_alloc&) {
++      REXUI_WARN("apple_display_timing: could not reserve capture storage");
 +    }
 +  }
 +#endif
@@ -307,20 +456,31 @@ index 294b2a571f5324d266bfd9fb1313ca7c13b0d4d7..fe77d6ebebcefef5a416a3a5557e0606
  
  VkPipeline VulkanPresenter::CreateGuestOutputPaintPipeline(GuestOutputPaintEffect effect,
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
-index b53c549548ab156f412c0c159b802bf1cc193c24..24e185a24c7af70449480845b83a968f533de700 100644
+index b53c549..6e37c78 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
-@@ -24,6 +24,9 @@
+@@ -24,6 +24,10 @@
  #include "gpu/xenos/host/surface.h"
  #include <rex/types.h>
  #include <rex/utility.h>
 +#if REX_PLATFORM_MAC
 +#include <filesystem>
++#include <mutex>
 +#endif
  #include "gpu/xenos/host/vulkan/vulkan_device.h"
  #include "gpu/xenos/host/vulkan/vulkan_instance.h"
  #include "gpu/xenos/host/vulkan/vulkan_submission_tracker.h"
-@@ -370,6 +373,34 @@ class VulkanPresenter final : public Presenter {
+@@ -81,6 +85,9 @@ class VulkanPresenter final : public Presenter {
+ 
+   /** Maximum number of guest output image versions alive at once. */
+   bool CaptureGuestOutput(CaptureImage& image) override;
++#if REX_PLATFORM_IOS
++  void CheckpointDisplayTimingFromUIThread();
++#endif
+ 
+   static constexpr size_t kMaxActiveGuestOutputImageVersions = kGuestOutputMailboxSize;
+ 
+@@ -370,6 +377,48 @@ class VulkanPresenter final : public Presenter {
       * @return The original swapchain, if any, for use as oldSwapchain and for destruction.
       */
      VkSwapchainKHR PrepareForSwapchainRetirement();
@@ -330,7 +490,19 @@ index b53c549548ab156f412c0c159b802bf1cc193c24..24e185a24c7af70449480845b83a968f
 +      explicit AppleDisplayTimingCapture(std::filesystem::path capture_path);
 +
 +      u32 NextPresentId() const { return present_count < UINT32_MAX ? present_count + 1 : 0; }
-+      void Record(u32 present_id, u64 guest_swap, u64 submit_steady_us, VkResult result);
++      struct HostPaint {
++        u32 fence_wait_us = 0;
++        u32 acquire_us = 0;
++        u32 record_us = 0;
++        u32 overlay_us = 0;
++        u32 submit_us = 0;
++        u32 queue_present_us = 0;
++        VkExtent2D drawable{};
++        VkExtent2D mailbox{};
++        bool overlays = false;
++      };
++      void Record(u32 present_id, u64 guest_swap, u64 submit_steady_us, VkResult result,
++                  const HostPaint& paint);
 +      void ReadCompleted(const VulkanDevice& device, VkSwapchainKHR swapchain_handle);
 +      void Write() const;
 +
@@ -343,8 +515,10 @@ index b53c549548ab156f412c0c159b802bf1cc193c24..24e185a24c7af70449480845b83a968f
 +        u64 actual_present_ns;
 +        u32 present_id;
 +        VkResult result;
++        HostPaint paint;
 +      };
 +      std::filesystem::path path;
++      mutable std::mutex mutex;
 +      std::vector<Row> records;
 +      u32 present_count = 0;
 +      u64 query_errors = 0;
@@ -371,22 +545,20 @@ index f235c8a315c03d987024e79cf9dfbddf8aa9f750..fe8ddb46fb27f3eb5fcdcfe6b5cd166d
    REX_SETTING(bool, allow_present_mode_mailbox, true,
                "Allow mailbox present mode (triple buffering)");
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
-index 5285a050bd9081c6a9a78a725a8f564d311c393e..2cac9f530feb3e36acc66968bd0ea35ee9ea7eee 100644
+index d760bef..18188c0 100644
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -905,6 +905,11 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
+@@ -908,6 +908,9 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
            kDescriptorPoolSizeTextures, static_cast<u32>(rex::CountOf(kDescriptorPoolSizeTextures)),
            kLinkedTypeDescriptorPoolSetCount) {
    driver_readback_memexport_ = &GetVulkanSettings().readback_memexport;
 +#if REX_PLATFORM_MAC
-+  observe_display_swaps_ =
-+      static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
-+          ->GetVulkanDevice()->GetFunctions().vkGetPastPresentationTimingGOOGLE != nullptr;
++  observe_display_swaps_ = !GetVulkanSettings().apple_display_timing_capture.Get().empty();
 +#endif
  }
  
  VulkanCommandProcessor::~VulkanCommandProcessor() = default;
-@@ -2802,6 +2807,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -2805,6 +2808,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
  
  #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
    const u64 observed_swap_id = gpu_timing_ ? GetObservedSwapId() : 0;
@@ -395,3 +567,35 @@ index 5285a050bd9081c6a9a78a725a8f564d311c393e..2cac9f530feb3e36acc66968bd0ea35e
  #else
    constexpr u64 observed_swap_id = 0;
  #endif
+diff --git a/src/gpu/xenos/vulkan/vulkan_xenos_graphics_driver.cpp b/src/gpu/xenos/vulkan/vulkan_xenos_graphics_driver.cpp
+index 3f96d8c..246854a 100644
+--- a/src/gpu/xenos/vulkan/vulkan_xenos_graphics_driver.cpp
++++ b/src/gpu/xenos/vulkan/vulkan_xenos_graphics_driver.cpp
+@@ -16,6 +16,9 @@
+ #include "gpu/xenos/vulkan/command_processor.h"
+ #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
+ #include "gpu/xenos/host/vulkan/vulkan_provider.h"
++#if REX_PLATFORM_IOS
++#include "gpu/xenos/host/vulkan/vulkan_presenter.h"
++#endif
+ 
+ namespace rex::gpu::vulkan {
+ 
+@@ -51,7 +54,16 @@ void VulkanXenosGraphicsDriver::Shutdown() {
+ 
+ Result<void> VulkanXenosGraphicsDriver::SetApplicationActive(bool active) {
+   if (!provider_) return Ok();
+-  return static_cast<VulkanProvider*>(provider_.get())->GetVulkanDevice()->SetApplicationActive(active);
++  auto result =
++      static_cast<VulkanProvider*>(provider_.get())->GetVulkanDevice()->SetApplicationActive(active);
++#if REX_PLATFORM_IOS
++  if (result && !active) {
++    if (auto* presenter = static_cast<VulkanPresenter*>(GetHostPresenter())) {
++      presenter->CheckpointDisplayTimingFromUIThread();
++    }
++  }
++#endif
++  return result;
+ }
+ 
+ void VulkanXenosGraphicsDriver::ResumeApplicationForShutdown() {

@@ -27,9 +27,9 @@ constexpr std::string_view IOSResizeHoldToken(IOSResizeHold hold) {
   return "unknown";
 }
 
-// One guest target installation can span several GPU submissions. Start the
-// next cadence and thermal observation period at the first confirmed retirement
-// of the matching backend resize.
+// One guest target installation can span several GPU submissions. Normal
+// cadence can resume at retirement. Critical thermal recovery starts its own
+// observation period at that point.
 class IOSResizeSettling {
  public:
   using Clock = std::chrono::steady_clock;
@@ -43,7 +43,7 @@ class IOSResizeSettling {
   }
 
   IOSResizeHold Observe(Clock::time_point now, std::optional<IOSResizeGPUProgress> gpu,
-                        bool cadence_window_complete, bool thermally_limited) {
+                        bool cadence_window_complete, bool thermal_critical) {
     if (!pending_) return IOSResizeHold::kReady;
     auto& pending = *pending_;
     if (!gpu || !gpu->complete || gpu->size_submission <= pending.previous_size_submission ||
@@ -51,15 +51,17 @@ class IOSResizeSettling {
       pending.observed_since.reset();
       return IOSResizeHold::kGPU;
     }
+    if (!thermal_critical) {
+      pending_.reset();
+      return IOSResizeHold::kReady;
+    }
     if (!pending.observed_since || pending.observed_size_submission != gpu->size_submission ||
         !cadence_window_complete) {
       pending.observed_since = now;
       pending.observed_size_submission = gpu->size_submission;
       return IOSResizeHold::kCadence;
     }
-    // A cooler sample is a thermal response. When the device is still hot,
-    // keep sampling across several frame windows before adding more resize work.
-    if (thermally_limited && now - *pending.observed_since < std::chrono::seconds(10))
+    if (now - *pending.observed_since < std::chrono::seconds(10))
       return IOSResizeHold::kThermal;
     pending_.reset();
     return IOSResizeHold::kReady;

@@ -1,6 +1,6 @@
 # Apple performance implementation plan
 
-Created 2026-11-26. In progress as of 2026-12-04. Current-build Apple gameplay
+Created 2026-11-26. In progress as of 2026-12-05. Current-build Apple gameplay
 and release defaults are being qualified per device.
 
 Reduce GPU work, CPU work and memory pressure at the same image quality on
@@ -101,9 +101,9 @@ Use the already integrated work in the Apple control.
 | O2 / O3 | Profile capacity and resolve backing | Validate the existing fixed capacity, range allocation and recovery at the target dimensions. Optimize measured growth copies, fallback or retained bytes only if they limit the target. |
 | O4 | Exact upload snapshots and residual residency | Keep the M1 default at 0 MiB. The 1080p screen had zero upload-triggered exits and the 720p screen showed little opportunity. On iOS, measure existing upload cost and actual exit counts before comparing budgets. Use the smallest budget that removes material Metal work within device headroom. |
 | O5 | Proven-zero stencil transfers and attachment traffic | The M1 and the archived iPhone 16 Pro route use shader stencil export. Trial the skip only on physical devices that actually use the per-bit Vulkan FBO fallback. Follow measured remaining Apple attachment traffic independently. |
-| O6 | Presentation and wakeups | Investigate only after correlating guest production, submits, GPU completion and display. Preserve asynchronous MoltenVK submits and drawable, resize and suspend fixes. |
+| O6 | Presentation and wakeups | Correlate guest production, submits, GPU completion and display. iOS MoltenVK shares the paint fence with overlays to remove an empty Metal submission. Keep asynchronous submits and drawable, resize and suspend handling. |
 | O7 / O8 / O9 | Guest CPU, build policy and Darwin QoS | Validate the existing fused math on ARM64. Sample live guest and renderer CPU before testing locally trained PGO or changing code. Check effective runtime worker QoS only when scheduler delays or audio misses appear, distinguishing runtime requests from the existing creation-time QoS policy. |
-| O10 / O11 | Shader, texture and pipeline work | Exact source-pitch specialization reduced attachment work in two M1 gameplay comparisons. Keep it opt-in through cold-cache and iOS qualification. Use the Metal labels to identify exact guest shaders and measure remaining work. The M1 trace points to arithmetic and multi-tap filtering. The tested sample-mask and unsigned-filter variants gave no repeatable gameplay gain. |
+| O10 / O11 | Shader, texture and pipeline work | Exact source-pitch specialization reduced attachment work in two M1 gameplay comparisons. iOS defaults to exact reciprocal multiplication, which shares the resize warmup pipelines. Qualify cold preparation and gameplay with fixed output. Use the Metal labels to identify exact guest shaders and measure remaining work. The M1 trace points to arithmetic and multi-tap filtering. The tested sample-mask and unsigned-filter variants gave no repeatable gameplay gain. |
 | O12 | Quality and architecture | Track adaptive resolution with the [mobile render-scale delivery](../finished/2026-11-27-mobile-adaptive-render-scale-plan.md). Higher rates and a native renderer belong to separate work. This plan compares equivalent output on the existing Vulkan/MoltenVK route. |
 
 Keep the Windows D3D12 and Xbox provider work outside Apple implementation.
@@ -262,6 +262,185 @@ savings and the device tier report identifies which configurations pass
 the full 60 FPS gate.
 
 ## 8. Implementation record
+
+### 2026-12-05 · iOS periodic performance diagnostics
+
+The existing ten-second power sample now reports user and kernel CPU time,
+CPU milliseconds per guest image published to the mailbox, and the opening
+and closing internal dimensions. The aligned rows share a monotonic
+`host_us` timestamp and record guest swap p95, p99, maximum and hitch
+counts, total Metal allocation and its recommended working set, and the
+active and retired Vulkan backing with submission progress. Lost guest
+history is marked discontinuous. The diagnostic window keeps 120 Hz
+samples without changing the adaptive controller's percentile calculation.
+
+Set `ios_moltenvk_perf_log = true` under `[gpu.vulkan]` in
+`rb_blitz.toml` for native MoltenVK activity. Patch 0134 enables the
+driver's counters at instance creation and logs interval counts and means
+in the same game log. A long gap rebases the cumulative counters. The
+default capture takes host snapshots without adding GPU timestamp queries
+or waiting for GPU work. Detailed driver counters remain opt-in because
+they add driver-side timing and synchronization.
+[Diagnostics settings](../../engine/toggles.md)
+
+| Observation in a matched window | Area to investigate |
+| --- | --- |
+| Guest swaps are steady and drawable acquisition increases | Presentation backpressure and drawable reuse. Check native display receipts against the same guest swap window. |
+| Submit wait or encoding time increases | Renderer scheduling, command recording, and submission batching. Compare Metal command buffers per present. |
+| MSL or pipeline compilation continues after a warmed launch | Shader-cache coverage and first-use compilation. Compare with the existing preparation receipt. |
+| Footprint grows after internal dimensions stabilize | Retained attachments, resolve backing and mailbox lifetimes. Compare Metal totals with the live and retired Vulkan totals. |
+| CPU time rises while queue activity stays similar | Guest or host CPU work. Use a short scheduler trace to attribute user and kernel time. |
+
+The M1 native fixture enabled profiling through the instance setting and
+verified interval deltas in synchronous and asynchronous MoltenVK modes.
+It reported 24 Metal command buffers in the 12-render separate-fence
+case and 12 in the shared-fence case, and reported pipeline compilation
+only in the interval where it occurred. It also checked rebasing after
+a simulated suspension. The fixture has no drawable. Source and receipts
+are in `out/apple-performance/native-validation/ios-performance-logs/`.
+Phone log capture, thermal results and collection overhead remain
+unverified on a signed device.
+
+macOS arm64 and both iPhoneOS arm64 Release builds passed. All 106 SDK
+patches and the nested FFmpeg patch replayed exactly. The 18 focused Mac
+CTest registrations and 19 iOS packaging tests passed. Both unsigned IPAs
+passed CRC, SHA-256, iPhoneOS arm64 validation and diagnostic marker checks.
+Receipts are under `out/apple-performance/` in the `*performance-logs*`
+logs. This host has no configured Windows build directory or signing
+identity. Windows, Linux, Android and native Intel Mac remain outside
+this validation. The documentation checker reports its baseline 17
+errors and 50 warnings.
+
+### 2026-12-05 · iPhone heat reduction at the selected graphics settings
+
+The iPhone 16 Pro log in `out/ios/diagnostics/quality-gameplay-followup/game.log`
+recorded 120 guest frames/s in the menu and 67–76 frames/s for much of a 720p
+song at Serious thermal state. These are useful routes for equivalent-output
+comparison because they submit continuously at their selected cadence.
+
+On iOS, the title now enables two MoltenVK paths outside safe graphics.
+FPS Limit, refresh hints, internal and drawable dimensions, adaptive scaling,
+filtering and AA keep their existing policies.
+
+- Overlay setup and draw commands already share one Vulkan paint submission.
+  Patch 0133 retires both resource sets on that submission's fence and removes
+  the empty overlay fence submission. The M1 headless fixture compared four
+  120-render arms in each MoltenVK queue mode. MoltenVK reported 240 Metal
+  command buffers per separate-fence arm and 120 per shared-fence arm.
+  It matched all 31,457,280 integer pixels per arm after waiting on the
+  selected fence and verified each setup write from a separate command buffer
+  in the paint. The fixture checks queue and memory behavior without a window
+  or drawable. Receipts are under
+  `out/apple-performance/native-validation/shared-paint-fence/`.
+- Patch 0127 uses exact reciprocal multiplication for the primary transfer
+  address and sends the pitch multiplier with the packed address in a
+  single command. Transfer draw counts, sample mappings and pipeline keys
+  stay fixed. The native fixture below establishes exact address parity
+  and lower arithmetic time. iOS warming can still prepare the same
+  pitch-independent pipelines.
+
+To compare on a signed device, use the same fixed scene, orientation,
+graphics settings, frame limit and initial thermal state. Compare
+`gpu.vulkan.apple_share_paint_fence` and
+`gpu.vulkan.apple_reciprocal_transfer_pitch` independently before timing
+the combined configuration. Use the native display receipts for cadence and
+Instruments for Metal work and energy. Exercise orientation changes, overlay
+texture updates, background/resume and shutdown. Device thermal results,
+whole-song cadence and signed playback remain open.
+
+The macOS arm64 and both iPhoneOS arm64 Release builds passed. Exact replay
+matched the 105 SDK patches and the nested FFmpeg patch. All 18 focused Mac
+CTest registrations and all 19 iOS packaging tests passed. Both unsigned
+IPAs passed archive integrity, SHA-256, iPhoneOS arm64, and renderer feature
+checks. Receipts are in `out/apple-performance/` under `*equal-output*`.
+The Windows build directory is unavailable on this host. Windows, Linux,
+Android and native Intel Mac remain outside this validation. The documentation
+checker reported its baseline 17 errors and 50 warnings.
+
+### 2026-12-05 · Pitch-independent MoltenVK transfers and iOS presentation timing
+
+The initial `gpu.vulkan.apple_reciprocal_transfer_pitch` trial uploads one
+extra word with the primary source address. A multiply and shift give the
+exact quotient for each wrapped EDRAM tile index. The shader recovers the
+remainder with a multiply and subtract. All pitches use the same shader and
+pipeline keys, so the iOS resize warmup can prepare the candidate. The static
+specialization remains available for comparison and takes precedence if both
+options are enabled. The initial build kept generic division as its default.
+[Transfer address lowering](../../../patches/rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch)
+
+Host checks compared 2,095,104 pitch/index pairs against integer division.
+The M1 MoltenVK fixture read back 25,690,112 matching integer pixels in each
+queue mode, across 98 cases with signed base offsets and pitches from 1 to
+1023. Twelve alternating pairs per pitch ran 24 synthetic address draws
+per sample.
+
+| Source pitch | Generic median (ms) | Reciprocal median (ms) |
+| --- | ---: | ---: |
+| 6 | 0.0970 | 0.0387 |
+| 12 | 0.0947 | 0.0475 |
+| 16 | 0.1261 | 0.0907 |
+
+The fixture measures address arithmetic and integer framebuffer output.
+Real attachment sampling, depth/stencil output, whole-song cadence, and
+energy still require matched captures. Fixture source, binaries and timings
+are under `out/apple-performance/native-validation/transfer-reciprocal/`.
+
+The native display capture now includes drawable and mailbox dimensions,
+host fence waits, image acquisition, command recording, overlay recording,
+submission and queue presentation. These durations are host wall time.
+Overlay recording is part of the command recording interval. Use native GPU
+timestamps or Instruments for GPU execution. A physical display time of zero
+still means the display was unobserved. Devices without the native display
+extension still collect host paint timing. The analyzer accepts both CSV
+layouts and summarizes host timing when display times are missing. On iOS,
+an opt-in capture checkpoints when the app backgrounds. Use
+`apple_display_timing_capture = "Diagnostics/apple-display.csv"` in
+`[gpu.vulkan]` to save it under Documents. Enable `probe_frame_timing`
+under `[blitz.diagnostics]` for the companion guest frame CSV.
+[Capture settings](../../engine/toggles.md)
+
+Use the two capture files to compare the same fixed-size menu and full
+song with reciprocal addressing off and on. Check cold pipeline
+preparation and live resize separately. Repeat at constant FPS Limit, internal
+pixels, drawable size and starting thermal state. Compare capture on and off
+for its own CPU and footprint cost.
+
+Mac arm64 and both iPhoneOS arm64 Release builds passed. All 104 SDK patches
+and the nested FFmpeg patch replayed exactly. The 16 focused Mac CTest
+registrations and all 19 iOS packaging tests passed. Both refreshed IPAs
+passed CRC, SHA-256, iPhoneOS arm64 and feature checks. Receipts are in
+`out/apple-performance/` under `*reciprocal-present*`. The Windows preset
+has no configured build directory on this host. Windows, Linux, Android and
+native Intel Mac coverage remain open. The documentation checker reported
+the baseline 17 errors and 50 warnings.
+
+The iPhone 16 Pro is reachable. The Mac has no valid signing identity, so
+the packages are unsigned and the checkpoint, device performance and
+sustained 60 FPS checks remain open.
+
+### 2026-12-05 · iPhone adaptive gameplay cadence
+
+The iPhone capture in `out/ios/diagnostics/quality-gameplay-followup/game.log`
+identifies build `20261204_2351`. In the first stable window after the song's
+initial 720p frame, Quality delivered 73.51 guest swaps and UI presents per
+second, with a 15.12 ms p95 and about 1,471 MiB of process headroom. Serious
+thermal state stopped all increases through Results. Earlier in the same run,
+the interface admission estimate carried over 959 MiB of resident Vulkan
+attachments when valuing a replacement.
+
+Adaptive trials now continue at Serious when cadence and memory allow. The
+admission estimate charges two replacement color and depth owner pairs at the
+candidate pitch and keeps the scaled resolve cap and process reserve. Normal
+cadence sampling resumes at the first completed and drained resize, while
+Critical thermal downshifts still require a fresh observation period. Updated
+policy tests cover the recorded 720p gameplay window and the earlier 582 MiB
+pressure case. Signed-device verification of switch timing and stability remains
+open.
+
+The December 5 macOS-hosted tests pass 398 policy checks, 21 retirement and
+thermal checks, and all 19 iOS packaging tests. Evidence logs use the
+`quality-gameplay-` prefix under `out/ios/`. The rebuilt importer is
+`20261205_0009` and the bundled release is `20261205_0010`.
 
 ### 2026-12-04 · Reference Mac and diagnostics
 
@@ -1029,3 +1208,87 @@ verification with the staged target and Vulkan mailbox changes. The macOS
 build, six focused CTest suites, 19 iOS packaging tests, and the 102-patch SDK
 replay passed. Windows, Linux, Android, and live iPhone timing for this revision
 remain unverified.
+
+### 2026-12-05 · iPhone gameplay entry and resize handoff
+
+The matching iPhone 16 Pro log in
+`out/ios/diagnostics/latest-resize-recording/device/game.log` starts Quality
+gameplay at 330×720 with an 1800p adaptive ceiling and a 3× draw scale. The
+interface had reached 705×1530. The recording starts later, at 537×1170,
+and covers the steps to 1530p. At the 1170p to 1260p step, the longest guest
+swap interval was 155.67 ms. The Vulkan log shows a full queue wait and cache
+clear followed by a second allocation of the same 48.5 MiB color attachment
+and 61.0 MiB depth/stencil attachment. The other three switches in the
+recording report 121.71–134.65 ms maximum guest swap intervals.
+
+The first enlarged output at video offsets 6.385, 11.427, 16.503 and
+26.122 seconds contains tiled pixels in strips above and to the right of the
+scene. Adaptive target installation now runs at the guest's frame reset after
+the previous backbuffer has been handed off, before setup for the next draw.
+The resize log records the installation boundary.
+
+The iOS gameplay controller now takes its starting tier from the admitted
+interface density, the selected mode's cadence target, and the memory budget.
+It rechecks available memory after the first song loads and continues normal
+cadence sampling after entry. The captured startup budget selects 1170p in
+Quality and 810p in Performance. The explicit Performance+ mode remains
+fixed. This changes the initial adaptive sample without changing FPS Limit,
+the draw scale or the adaptive ceilings.
+
+Vulkan now keeps the live caches and fence-retires unowned attachments after
+publishing the new iOS frame. A resize packet with a source smaller than its
+active rectangle leaves the previous image available until a complete image
+can be submitted. The normal per-image mailbox allocation policy stays in
+place. Guest logs include the resize attempt on each cadence summary. GPU
+logs identify the published source and output dimensions and the submission
+and completion indices. The signed iPhone run remains necessary to measure
+the new swap intervals and inspect the transition on the device.
+
+The macOS arm64 release build, 19 focused CTest suites and 19 iOS packaging
+tests passed. The 106 SDK patches and the nested FFmpeg patch replayed against
+their pinned revisions. Both unsigned iPhoneOS arm64 IPAs passed CRC and
+SHA-256 checks and contain the new frame reset hook and Vulkan resize path.
+The Windows preset has no configured build tree on this host. Linux and D3D12
+remain unverified for this revision.
+
+### 2026-12-05 · iPhone memory peak after resize
+
+The iPhone 16 Pro crash journal records a low memory warning on the first
+frame at 1530p and a drop from 1,266 MiB of process headroom to 3 MiB before
+recovery. At the next step to 1620p, the phone warned again and the game log
+stopped after the second allocation of a 60.5 MiB color target and a 77 MiB
+depth/stencil target. iOS did not publish a termination report for that run.
+
+Patch 0128 now preserves attachments looked up during the published frame.
+EDRAM ownership only records the most recent writer per tile, so it cannot
+identify all attachments the next frame may reuse. Older unowned targets
+still retire behind their submission fences. The resize log reports the
+number of unowned attachments preserved for reuse. Confirm on the signed
+device that the duplicate allocation is gone and process headroom recovers
+across repeated promotions at the same resolution and FPS settings.
+
+The signed iPhone run then reached 1710p in the interface without the
+previous 1620p failure. After repeated changes in the pause menu, the live
+attachment cache rose to 1,825 MiB with no retired bytes outstanding.
+Resuming gameplay restored the saved 990p tier with 381 MiB of process
+headroom. The first new frame published with a low of 2 MiB before the log
+stopped. The usual adaptive trial used the live memory check, but restoring
+the running gameplay profile skipped it after the first song entry.
+
+The iOS attachment trim now follows up after three guest frames, retiring
+unowned targets that were only used in the resize frame. The title rechecks
+memory before restoring a larger adaptive gameplay profile. A refused
+restore keeps the current render size and retries after 250 ms while the
+same gameplay profile is active. Verify retained bytes, retry and recovery
+during repeated mode changes and pause/resume on the signed device.
+
+Both iPhoneOS arm64 packages and the macOS arm64 release build passed. The
+106 SDK patches and nested FFmpeg patch replayed cleanly. Signed iPhone
+playback, other architectures, Windows, Linux and Android remain unverified.
+
+A signed iPhone 16 Pro replay on build `20261205_0223` held Quality at
+537×1170 for four minutes of gameplay and returned to the interface. The
+lowest recorded headroom at gameplay entry was 277 MiB, recovering to about
+800 MiB. The controller deferred 1260p at 806 MiB of raw headroom against
+an estimated 498 MiB resize and a 384 MiB reserve. This validates the steady
+song route. Repeated mode changes and the gameplay restore retry remain open.

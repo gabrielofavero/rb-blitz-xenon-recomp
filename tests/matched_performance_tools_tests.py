@@ -414,6 +414,40 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(report["distinct_guest_frames_per_second"], 20)
             self.assertEqual(report["distinct_guest_interval_ms"]["p99"], 34)
             self.assertEqual(report["distinct_guest_interval_ms"]["above_33_4_ms"], 1)
+            self.assertNotIn("host_paint", report)
+
+    def test_apple_display_reports_host_paint_even_without_native_timestamps(self):
+        anchor = dict(unix_us=10_000_000, steady_us=1_000_000)
+        window = dict(utc_begin=10.0, utc_end=10.1)
+        rows = [
+            dict(present_id=i, guest_swap=100 + i, submit_steady_us=timestamp, result=result,
+                 actual_present_ns=0, fence_wait_us=0, acquire_us=i * 100,
+                 record_us=1200, overlay_us=500 if i == 2 else 0, submit_us=200,
+                 queue_present_us=300, drawable_width=1206, drawable_height=2622,
+                 mailbox_width=330 if i < 3 else 412, mailbox_height=720 if i < 3 else 900,
+                 overlays=int(i == 2))
+            for i, (timestamp, result) in enumerate(
+                ((990_000, 0), (1_000_000, 0), (1_030_000, 0), (1_060_000, 1000001003),
+                 (1_080_000, -1000001004), (1_101_000, 0)), 1)
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "display.csv"
+            self.make_csv(path, rows)
+            report = perf.analyze_apple_display_window(path, window, anchor)
+            self.assertEqual(report["status"], "unavailable")
+            host = report["host_paint"]
+            self.assertEqual(host["stage_ms"]["acquire"]["median"], 0.3)
+            self.assertEqual(host["stage_ms"]["queue_present"]["p99"], 0.3)
+            self.assertEqual(host["stage_ms"]["overlay"]["median"], 0.5)
+            self.assertEqual(host["overlay_presents"], 1)
+            self.assertEqual(host["extents"], [
+                dict(drawable=[1206, 2622], mailbox=[330, 720], presents=1),
+                dict(drawable=[1206, 2622], mailbox=[412, 900], presents=2),
+            ])
+            rows[2]["acquire_us"] = -1
+            self.make_csv(path, rows)
+            with self.assertRaisesRegex(ValueError, "invalid host paint metrics"):
+                perf.analyze_apple_display_window(path, window, anchor)
 
     def test_native_gpu_timing_uses_guest_clock_and_sums_fenced_submissions(self):
         with tempfile.TemporaryDirectory() as folder:

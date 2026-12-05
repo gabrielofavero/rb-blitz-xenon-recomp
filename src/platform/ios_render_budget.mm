@@ -58,12 +58,21 @@ uint64_t MeasureCopyThroughput(id<MTLDevice> device) {
 }
 }  // namespace
 
+std::optional<IOSMetalMemoryUsage> ReadIOSMetalMemory() {
+  if (id<MTLDevice> device = RenderDevice()) {
+    return IOSMetalMemoryUsage{device.currentAllocatedSize, device.recommendedMaxWorkingSetSize};
+  }
+  return {};
+}
+
 settings::MobileRenderBudget IOSRenderBudget(bool measure_throughput) {
   @autoreleasepool {
     settings::MobileRenderBudget budget;
     budget.app_headroom_bytes = os_proc_available_memory();
     budget.physical_memory_bytes = NSProcessInfo.processInfo.physicalMemory;
-    budget.thermal_limited = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
+    const auto thermal = NSProcessInfo.processInfo.thermalState;
+    budget.thermal_limited = thermal >= NSProcessInfoThermalStateSerious;
+    budget.thermal_critical = thermal >= NSProcessInfoThermalStateCritical;
     id<MTLDevice> device = RenderDevice();
     if (!device) return budget;
 

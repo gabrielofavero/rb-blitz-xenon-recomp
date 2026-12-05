@@ -1,7 +1,8 @@
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+index 07aea61..1644b8d 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
-@@ -51,6 +51,8 @@
+@@ -51,6 +51,8 @@ class VulkanSettings : public SettingOwner {
  #if REX_PLATFORM_MAC
    REX_SETTING(bool, apple_name_fragment_shaders, false,
                "Name MoltenVK guest fragment shaders by microcode and translation key", kRestart);
@@ -10,10 +11,221 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vu
    REX_SETTING(bool, apple_time_draw_passes, false,
                "Time guest draw passes in detailed GPU captures", kRestart);
  #endif
+@@ -88,6 +90,9 @@ class VulkanSettings : public SettingOwner {
+   REX_SETTING(bool, log_debug_messages, true, "Log Vulkan debug messages");
+   REX_SETTING(bool, render_pass_clear, true, "Clear render pass during presentation");
+ #if REX_PLATFORM_MAC
++  REX_SETTING(bool, apple_reciprocal_transfer_pitch, false,
++              "Use exact reciprocal multiplication for MoltenVK ownership source addresses",
++              kRestart);
+   REX_SETTING(std::string, apple_display_timing_capture, "",
+               "Write bounded native Apple display timing to this CSV path on shutdown", kRestart);
+ #endif
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+index 101af67..0757e84 100644
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -36,6 +36,9 @@
+ #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+ #include "gpu/xenos/vulkan/render_target_cache.h"
+ #include "gpu/xenos/vulkan/transfer_render_area.h"
++#if REX_PLATFORM_MAC
++#include "gpu/xenos/vulkan/transfer_pitch.h"
++#endif
+ #include <rex/xenos/fetch.h>
+ #include <rex/xenos/format.h>
+ #include <rex/xenos/state.h>
+@@ -628,6 +631,15 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
+ 
+   if (path_ == Path::kHostRenderTargets) {
+     gamma_render_target_as_unorm16_ = gamma_render_target_as_unorm16_requested;
++#if REX_PLATFORM_MAC
++    const auto& vulkan_settings = command_processor_.GetVulkanSettings();
++    reciprocal_transfer_pitch_ = device_properties.driverID == VK_DRIVER_ID_MOLTENVK &&
++                                 vulkan_settings.apple_reciprocal_transfer_pitch.Get() &&
++                                 !vulkan_settings.apple_static_transfer_pitch.Get();
++    if (reciprocal_transfer_pitch_) {
++      REXGPU_INFO("Vulkan ownership transfers use exact reciprocal source pitch");
++    }
++#endif
+ 
+     depth_float24_round_ = command_processor_.GetXenosSettings().depth_float24_round.Get();
+     depth_float24_convert_in_pixel_shader_ =
+@@ -752,8 +764,13 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
+                                                             .setLayoutCount++] =
+             transfer_pipeline_layout_descriptor_set_layout;
+       }
+-      transfer_pipeline_layout_push_constant_range.size = static_cast<u32>(
+-          sizeof(u32) * rex::BitCount(transfer_pipeline_layout_info.used_push_constant_dwords));
++      u32 transfer_push_constant_dwords =
++          rex::BitCount(transfer_pipeline_layout_info.used_push_constant_dwords);
++#if REX_PLATFORM_MAC
++      transfer_push_constant_dwords += reciprocal_transfer_pitch_;
++#endif
++      transfer_pipeline_layout_push_constant_range.size =
++          sizeof(u32) * transfer_push_constant_dwords;
+       transfer_pipeline_layout_create_info.pushConstantRangeCount =
+           transfer_pipeline_layout_info.used_push_constant_dwords ? 1 : 0;
+       if (dfn.vkCreatePipelineLayout(device, &transfer_pipeline_layout_create_info, nullptr,
+@@ -2633,6 +2650,12 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
+     push_constants_member_address = static_cast<u32>(id_vector_temp.size());
+     id_vector_temp.push_back(type_uint);
+   }
++#if REX_PLATFORM_MAC
++  const u32 push_constants_member_pitch_reciprocal = static_cast<u32>(id_vector_temp.size());
++  if (reciprocal_transfer_pitch_) {
++    id_vector_temp.push_back(type_uint);
++  }
++#endif
+   u32 push_constants_member_stencil_mask = UINT32_MAX;
+   if (pipeline_layout_info.used_push_constant_dwords &
+       kTransferUsedPushConstantDwordStencilMaskBit) {
+@@ -2671,10 +2694,17 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
+                             static_cast<int>(push_constants_member_stencil_mask), "stencil_mask");
+       builder.addMemberDecoration(
+           type_push_constants, push_constants_member_stencil_mask, spv::DecorationOffset,
+-          static_cast<int>(sizeof(u32) *
+-                           rex::BitCount(pipeline_layout_info.used_push_constant_dwords &
+-                                         (kTransferUsedPushConstantDwordStencilMaskBit - 1))));
++          sizeof(u32) * push_constants_member_stencil_mask);
+     }
++#if REX_PLATFORM_MAC
++    if (reciprocal_transfer_pitch_) {
++      builder.addMemberName(type_push_constants, push_constants_member_pitch_reciprocal,
++                            "source_pitch_reciprocal");
++      builder.addMemberDecoration(type_push_constants, push_constants_member_pitch_reciprocal,
++                                  spv::DecorationOffset,
++                                  sizeof(u32) * push_constants_member_pitch_reciprocal);
++    }
++#endif
+     builder.addDecoration(type_push_constants, spv::DecorationBlock);
+     push_constants = builder.createVariable(spv::NoPrecision, spv::StorageClassPushConstant,
+                                             type_push_constants, "xe_transfer_push_constants");
+@@ -2978,14 +3008,42 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
+                                   builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
+                                   builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1)))),
+       builder.makeUintConstant(xenos::kEDRAMTileCount - 1));
+-  spv::Id source_pitch_tiles =
+-      builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
+-                          builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
+-                          builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
+-  spv::Id source_tile_index_y =
+-      builder.createBinOp(spv::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
+-  spv::Id source_tile_index_x =
+-      builder.createBinOp(spv::OpUMod, type_uint, source_tile_index, source_pitch_tiles);
++  // A fixed divisor lets Metal lower tile division and remainder to integer multiply and shifts.
++  spv::Id source_pitch_tiles;
++  if (key.constant_source_pitch) {
++    source_pitch_tiles = builder.makeUintConstant(key.constant_source_pitch);
++  } else {
++    source_pitch_tiles =
++        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
++                            builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
++                            builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
++  }
++  spv::Id source_tile_index_y;
++  spv::Id source_tile_index_x;
++#if REX_PLATFORM_MAC
++  if (reciprocal_transfer_pitch_) {
++    id_vector_temp.clear();
++    id_vector_temp.push_back(builder.makeIntConstant(push_constants_member_pitch_reciprocal));
++    const spv::Id reciprocal =
++        builder.createLoad(builder.createAccessChain(spv::StorageClassPushConstant,
++                                                    push_constants, id_vector_temp),
++                           spv::NoPrecision);
++    const spv::Id product =
++        builder.createBinOp(spv::OpIMul, type_uint, source_tile_index, reciprocal);
++    source_tile_index_y = builder.createBinOp(
++        spv::OpShiftRightLogical, type_uint, product,
++        builder.makeUintConstant(kTransferPitchReciprocalShift));
++    source_tile_index_x = builder.createBinOp(
++        spv::OpISub, type_uint, source_tile_index,
++        builder.createBinOp(spv::OpIMul, type_uint, source_tile_index_y, source_pitch_tiles));
++  } else
++#endif
++  {
++    source_tile_index_y =
++        builder.createBinOp(spv::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
++    source_tile_index_x =
++        builder.createBinOp(spv::OpUMod, type_uint, source_tile_index, source_pitch_tiles);
++  }
+   spv::Id source_pixel_x_int = builder.createUnaryOp(
+       spv::OpBitcast, type_int,
+       builder.createBinOp(
+@@ -4432,6 +4490,13 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+   };
+   const bool bound_transfer_render_area =
+       command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get();
++#if REX_PLATFORM_MAC
++  const bool specialize_source_pitch =
++      vulkan_device->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK &&
++      command_processor_.GetVulkanSettings().apple_static_transfer_pitch.Get();
++#else
++  constexpr bool specialize_source_pitch = false;
++#endif
+   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
+   const bool has_timed_work = command_processor_.IsGpuTimingEnabled() &&
+       (resolve_clear_needed || std::any_of(render_target_transfers,
+@@ -4755,6 +4820,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+           RenderTargetKey source_rt_key = source_vulkan_rt.GetKey();
+           new_transfer_shader_key.source_msaa_samples = source_rt_key.msaa_samples;
+           new_transfer_shader_key.source_resource_format = source_rt_key.resource_format;
++          new_transfer_shader_key.constant_source_pitch =
++              specialize_source_pitch ? source_rt_key.GetPitchTiles() : 0;
+           bool host_depth_source_is_copy = host_depth_source_vulkan_rt == &dest_vulkan_rt;
+           // The host depth copy buffer has only raw samples.
+           new_transfer_shader_key.host_depth_source_msaa_samples =
+@@ -5099,11 +5166,21 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+           transfer_push_constants_set |= kTransferUsedPushConstantDwordHostDepthAddressBit;
+         }
+         if (transfer_push_constants_unset & kTransferUsedPushConstantDwordAddressBit) {
+-          command_buffer.CmdVkPushConstants(
+-              transfer_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
++          const u32 address_offset =
+               sizeof(u32) * rex::BitCount(transfer_pipeline_layout_info.used_push_constant_dwords &
+-                                          (kTransferUsedPushConstantDwordAddressBit - 1)),
+-              sizeof(u32), &last_address_constant);
++                                          (kTransferUsedPushConstantDwordAddressBit - 1));
++#if REX_PLATFORM_MAC
++          if (reciprocal_transfer_pitch_) {
++            const u32 address[] = {last_address_constant.constant,
++                                   kTransferPitchReciprocal[last_address_constant.source_pitch]};
++            command_buffer.CmdVkPushConstants(transfer_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
++                                               address_offset, sizeof(address), address);
++          } else
++#endif
++          {
++            command_buffer.CmdVkPushConstants(transfer_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
++                                               address_offset, sizeof(u32), &last_address_constant);
++          }
+           transfer_push_constants_set |= kTransferUsedPushConstantDwordAddressBit;
+         }
+ 
+@@ -5114,12 +5191,15 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+           for (u32 k = 0; k < static_cast<u32>(transfer_is_stencil_bit ? 8 : 1); ++k) {
+             if (transfer_is_stencil_bit) {
+               u32 transfer_stencil_bit = static_cast<u32>(1) << k;
++              u32 stencil_mask_dword =
++                  rex::BitCount(transfer_pipeline_layout_info.used_push_constant_dwords &
++                                (kTransferUsedPushConstantDwordStencilMaskBit - 1));
++#if REX_PLATFORM_MAC
++              stencil_mask_dword += reciprocal_transfer_pitch_;
++#endif
+               command_buffer.CmdVkPushConstants(
+                   transfer_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
+-                  sizeof(u32) *
+-                      rex::BitCount(transfer_pipeline_layout_info.used_push_constant_dwords &
+-                                    (kTransferUsedPushConstantDwordStencilMaskBit - 1)),
+-                  sizeof(u32), &transfer_stencil_bit);
++                  sizeof(u32) * stencil_mask_dword, sizeof(u32), &transfer_stencil_bit);
+               command_buffer.CmdVkSetStencilWriteMask(VK_STENCIL_FACE_FRONT_AND_BACK,
+                                                       transfer_stencil_bit);
+             }
 diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+index c0d82af..df5cca5 100644
 --- a/src/gpu/xenos/vulkan/render_target_cache.h
 +++ b/src/gpu/xenos/vulkan/render_target_cache.h
-@@ -534,10 +534,12 @@
+@@ -534,10 +534,12 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
  
        static_assert(static_cast<size_t>(TransferMode::kCount) <= (static_cast<size_t>(1) << 4));
        /**
@@ -28,50 +240,49 @@ diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/r
      };
  
      TransferShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
---- a/src/gpu/xenos/vulkan/render_target_cache.cpp
-+++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
-@@ -2978,10 +2978,16 @@
-                                   builder.makeUintConstant(xenos::kEDRAMPitchTilesBits * 2),
-                                   builder.makeUintConstant(xenos::kEDRAMBaseTilesBits + 1)))),
-       builder.makeUintConstant(xenos::kEDRAMTileCount - 1));
--  spv::Id source_pitch_tiles =
--      builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
--                          builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
--                          builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
-+  // A fixed divisor lets Metal lower tile division and remainder to integer multiply and shifts.
-+  spv::Id source_pitch_tiles;
-+  if (key.constant_source_pitch) {
-+    source_pitch_tiles = builder.makeUintConstant(key.constant_source_pitch);
-+  } else {
-+    source_pitch_tiles =
-+        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, address_constant,
-+                            builder.makeUintConstant(xenos::kEDRAMPitchTilesBits),
-+                            builder.makeUintConstant(xenos::kEDRAMPitchTilesBits));
-+  }
-   spv::Id source_tile_index_y =
-       builder.createBinOp(spv::OpUDiv, type_uint, source_tile_index, source_pitch_tiles);
-   spv::Id source_tile_index_x =
-@@ -4432,6 +4438,13 @@
-   };
-   const bool bound_transfer_render_area =
-       command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get();
+@@ -835,6 +837,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+   VkShaderModule transfer_passthrough_vertex_shader_ = VK_NULL_HANDLE;
+   VkPipelineLayout
+       transfer_pipeline_layouts_[static_cast<size_t>(TransferPipelineLayoutIndex::kCount)] = {};
 +#if REX_PLATFORM_MAC
-+  const bool specialize_source_pitch =
-+      vulkan_device->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK &&
-+      command_processor_.GetVulkanSettings().apple_static_transfer_pitch.Get();
-+#else
-+  constexpr bool specialize_source_pitch = false;
++  bool reciprocal_transfer_pitch_ = false;
 +#endif
-   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
-   const bool has_timed_work = command_processor_.IsGpuTimingEnabled() &&
-       (resolve_clear_needed || std::any_of(render_target_transfers,
-@@ -4755,6 +4768,8 @@
-           RenderTargetKey source_rt_key = source_vulkan_rt.GetKey();
-           new_transfer_shader_key.source_msaa_samples = source_rt_key.msaa_samples;
-           new_transfer_shader_key.source_resource_format = source_rt_key.resource_format;
-+          new_transfer_shader_key.constant_source_pitch =
-+              specialize_source_pitch ? source_rt_key.GetPitchTiles() : 0;
-           bool host_depth_source_is_copy = host_depth_source_vulkan_rt == &dest_vulkan_rt;
-           // The host depth copy buffer has only raw samples.
-           new_transfer_shader_key.host_depth_source_msaa_samples =
+   /** VK_NULL_HANDLE if failed to create. */
+   std::unordered_map<TransferShaderKey, VkShaderModule, TransferShaderKey::Hasher>
+       transfer_shaders_;
+diff --git a/src/gpu/xenos/vulkan/transfer_pitch.h b/src/gpu/xenos/vulkan/transfer_pitch.h
+new file mode 100644
+index 0000000..701ab09
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/transfer_pitch.h
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <array>
++#include <limits>
++
++#include <rex/types.h>
++#include <rex/xenos/state.h>
++
++namespace rex::gpu::vulkan {
++
++// For a wrapped EDRAM tile index n and positive source pitch d, the upward
++// rounding in ceil(2^shift / d) adds less than n / 2^shift to n / d.
++// This is less than 1 / d, so the truncated quotient is exact. The full
++// product fits in 32 bits even at pitch 1.
++inline constexpr u32 kTransferPitchReciprocalShift =
++    xenos::kEDRAMBaseTilesBits + xenos::kEDRAMPitchTilesBits;
++inline constexpr u32 kTransferPitchReciprocalScale = u32{1} << kTransferPitchReciprocalShift;
++static_assert(u64{xenos::kEDRAMTileCount - 1} * kTransferPitchReciprocalScale <=
++              std::numeric_limits<u32>::max());
++
++inline constexpr auto kTransferPitchReciprocal = [] {
++  std::array<u32, u32{1} << xenos::kEDRAMPitchTilesBits> reciprocals{};
++  for (u32 pitch = 1; pitch < reciprocals.size(); ++pitch) {
++    reciprocals[pitch] = (kTransferPitchReciprocalScale + pitch - 1) / pitch;
++  }
++  return reciprocals;
++}();
++
++}  // namespace rex::gpu::vulkan

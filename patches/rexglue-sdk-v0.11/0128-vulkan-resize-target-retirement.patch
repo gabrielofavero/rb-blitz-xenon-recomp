@@ -1,88 +1,304 @@
-# Optionally retire resize attachments through the existing Vulkan submission fences.
-# The full cache cleanup from 0095 remains the default.
+# Retire unused resize attachments through Vulkan submission fences.
+# iOS retains the published frame's attachments across the resize cleanup.
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+index 1644b8d..acd93eb 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
-@@ -56,6 +56,8 @@
+@@ -55,6 +55,12 @@ class VulkanSettings : public SettingOwner {
+               "Specialize MoltenVK ownership transfer shaders for the source tile pitch", kRestart);
    REX_SETTING(bool, apple_time_draw_passes, false,
                "Time guest draw passes in detailed GPU captures", kRestart);
- #endif
++#endif
 +  REX_SETTING(bool, retire_unused_targets_on_resize, false,
 +              "Retire unused resize attachments behind submission fences", kRestart);
++#if REX_PLATFORM_IOS
++  REX_SETTING(bool, ios_trim_resize_targets, false,
++              "Keep live Vulkan caches and retire unused attachments after a valid iOS resize", kRestart);
+ #endif
    REX_SETTING(bool, bounded_transfer_render_area, false,
                "Bound render areas for EDRAM transfers and resolve clears", kRestart);
-   REX_SETTING(i32, pipeline_creation_threads, -1,
-diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
---- a/src/gpu/xenos/pipeline/render_target/cache.h
-+++ b/src/gpu/xenos/pipeline/render_target/cache.h
-@@ -121,6 +121,9 @@
- 
-   /** Destroys the render targets that no EDRAM ownership range references. */
-   virtual void ClearCache();
-+
-+  /** Fence-retire unowned attachments at the end of a live resize frame. */
-+  void RetireUnusedRenderTargets();
- 
-   virtual void BeginFrame();
- 
-@@ -455,6 +458,7 @@
-   // and the earlier commands can keep the old image and views in flight.
-   virtual void CopyRenderTargetPrefix(RenderTarget& source, RenderTarget& destination) = 0;
-   virtual void RetireRenderTarget(std::unique_ptr<RenderTarget> target) = 0;
-+  void RemoveUnusedRenderTargets(bool defer_destruction);
- 
-   /**
-    * Reports whether the depth buffer is encoded differently on the host, so naive aliasing may lose
 diff --git a/src/gpu/xenos/pipeline/render_target/cache.cpp b/src/gpu/xenos/pipeline/render_target/cache.cpp
+index 8357d39..774481b 100644
 --- a/src/gpu/xenos/pipeline/render_target/cache.cpp
 +++ b/src/gpu/xenos/pipeline/render_target/cache.cpp
-@@ -310,6 +310,15 @@
+@@ -310,6 +310,34 @@ void RenderTargetCache::ShutdownCommon() noexcept {
  
  void RenderTargetCache::ClearCache() {
    known_zero_stencil_tiles_.reset();
-+  RemoveUnusedRenderTargets(false);
++  RemoveUnusedRenderTargets(TargetCleanup::kImmediate);
 +}
 +
 +void RenderTargetCache::RetireUnusedRenderTargets() {
++  std::ranges::fill(last_update_used_render_targets_, nullptr);
++  std::ranges::fill(last_update_accumulated_render_targets_, nullptr);
 +  ResetAccumulatedRenderTargets();
-+  RemoveUnusedRenderTargets(true);
++#if REX_PLATFORM_IOS
++  retained_resize_frame_ = resize_tracking_frame_;
++#endif
++  RemoveUnusedRenderTargets(TargetCleanup::kResize);
 +}
 +
-+void RenderTargetCache::RemoveUnusedRenderTargets(bool defer_destruction) {
++#if REX_PLATFORM_IOS
++void RenderTargetCache::RetireResizeFrameTargets() {
++  if (!retained_resize_frame_) return;
++  std::ranges::fill(last_update_used_render_targets_, nullptr);
++  std::ranges::fill(last_update_accumulated_render_targets_, nullptr);
++  ResetAccumulatedRenderTargets();
++  RemoveUnusedRenderTargets(TargetCleanup::kResizeFollowup);
++  retained_resize_frame_ = 0;
++}
++#endif
++
++void RenderTargetCache::RemoveUnusedRenderTargets(TargetCleanup cleanup) {
++#if REX_PLATFORM_IOS
++  size_t frame_targets_kept = 0;
++#endif
    const size_t previous_count = render_targets_.size();
    if (!render_targets_.empty()) {
      std::unordered_set<RenderTargetKey, RenderTargetKey::Hasher> used_render_targets;
-@@ -334,6 +343,7 @@
+@@ -330,17 +358,45 @@ void RenderTargetCache::ClearCache() {
+       for (auto it = render_targets_.begin(); it != render_targets_.end(); it = it_next) {
+         it_next = std::next(it);
+         if (!it->second) {
+-          render_targets_.erase(it);
++          if (cleanup != TargetCleanup::kResizeFollowup) render_targets_.erase(it);
            continue;
          }
-         if (used_render_targets.find(it->second->GetKey()) == used_render_targets.end()) {
-+          if (defer_destruction) RetireRenderTarget(std::move(it->second));
-           render_targets_.erase(it);
+-        if (used_render_targets.find(it->second->GetKey()) == used_render_targets.end()) {
+-          render_targets_.erase(it);
++        if (used_render_targets.contains(it->first)) continue;
++#if REX_PLATFORM_IOS
++        // Ownership records the last writer of each tile. A later pass can
++        // take all the tiles from an attachment that the next frame still uses.
++        // Keep attachments looked up in the published frame to avoid allocating
++        // them again while the first copies are waiting for a submission fence.
++        const bool used_in_resize_frame = retained_resize_frame_ &&
++            it->second->last_resize_tracking_frame_ == retained_resize_frame_;
++        if (cleanup == TargetCleanup::kResize && used_in_resize_frame) {
++          ++frame_targets_kept;
++          continue;
          }
++        // Keep the warmed targets that later frames actually used. The
++        // follow-up only retires attachments left over from the resize frame.
++        if (cleanup == TargetCleanup::kResizeFollowup && !used_in_resize_frame) continue;
++#endif
++        if (cleanup != TargetCleanup::kImmediate) RetireRenderTarget(std::move(it->second));
++        render_targets_.erase(it);
        }
+     }
+   }
++#if REX_PLATFORM_IOS
++  if (cleanup == TargetCleanup::kResizeFollowup) {
++    REXGPU_INFO("Render target cache cleanup: retired {} targets used only by the resize frame",
++                previous_count - render_targets_.size());
++    return;
++  }
++#endif
+   REXGPU_INFO("Render target cache cleanup: {} -> {} targets; owned EDRAM targets preserved",
+               previous_count, render_targets_.size());
++#if REX_PLATFORM_IOS
++  if (cleanup == TargetCleanup::kResize && retained_resize_frame_) {
++    REXGPU_INFO("Render target cache cleanup: kept {} unowned attachments used in the published frame",
++                frame_targets_kept);
++  }
++#endif
+ }
+ 
+ void RenderTargetCache::BeginFrame() {
+@@ -1200,7 +1256,7 @@ void RenderTargetCache::ResetAccumulatedTargetsIfTooShort(u32 height) {
+   }
+ }
+ 
+-RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(
++RenderTargetCache::RenderTarget* RenderTargetCache::FindOrCreateRenderTarget(
+     RenderTargetKey key, u32 required_height) {
+   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
+   const bool bounded = CanBoundRenderTarget(key);
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
+index 73590d5..db98282 100644
+--- a/src/gpu/xenos/pipeline/render_target/cache.h
++++ b/src/gpu/xenos/pipeline/render_target/cache.h
+@@ -122,6 +122,15 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
+   /** Destroys the render targets that no EDRAM ownership range references. */
+   virtual void ClearCache();
+ 
++  /** Fence-retire unowned attachments at the end of a live resize frame. */
++  void RetireUnusedRenderTargets();
++
++#if REX_PLATFORM_IOS
++  // Start tracking targets looked up by draws and clears in the next guest frame.
++  void BeginResizeTrackingFrame() { ++resize_tracking_frame_; }
++  void RetireResizeFrameTargets();
++#endif
++
+   virtual void BeginFrame();
+ 
+   /**
+@@ -256,6 +265,10 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
+    private:
+     RenderTargetKey key_;
+     u32 physical_height_;
++#if REX_PLATFORM_IOS
++    friend class RenderTargetCache;
++    u64 last_resize_tracking_frame_ = 0;
++#endif
+   };
+ 
+   /**
+@@ -455,6 +468,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
+   // and the earlier commands can keep the old image and views in flight.
+   virtual void CopyRenderTargetPrefix(RenderTarget& source, RenderTarget& destination) = 0;
+   virtual void RetireRenderTarget(std::unique_ptr<RenderTarget> target) = 0;
++  enum class TargetCleanup { kImmediate, kResize, kResizeFollowup };
++  void RemoveUnusedRenderTargets(TargetCleanup cleanup);
+ 
+   /**
+    * Reports whether the depth buffer is encoded differently on the host, so naive aliasing may lose
+@@ -599,7 +614,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
+     return xenos::GetStorageColorFormat(format);
+   }
+ 
+-  RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key, u32 required_height);
++  RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key, u32 required_height) {
++    RenderTarget* target = FindOrCreateRenderTarget(key, required_height);
++#if REX_PLATFORM_IOS
++    if (target) target->last_resize_tracking_frame_ = resize_tracking_frame_;
++#endif
++    return target;
++  }
++  RenderTarget* FindOrCreateRenderTarget(RenderTargetKey key, u32 required_height);
+   void ResetAccumulatedTargetsIfTooShort(u32 height);
+ 
+   /**
+@@ -640,6 +662,10 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
+   // Proof applies to complete tiles of their current depth owner only.
+   std::bitset<xenos::kEDRAMTileCount> known_zero_stencil_tiles_;
+   bool track_known_zero_stencil_ = false;
++#if REX_PLATFORM_IOS
++  u64 resize_tracking_frame_ = 0;
++  u64 retained_resize_frame_ = 0;
++#endif
+ 
+   /**
+    * Render targets of the last successful update draw. Index 0 is depth, colors start from 1.
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index 18188c0..adb1e76 100644
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -2636,7 +2636,8 @@
+@@ -2437,6 +2437,9 @@ void VulkanCommandProcessor::ShutdownContext() {
+   frame_completed_ = 0;
+   frame_current_ = 1;
+   frame_open_ = false;
++#if REX_PLATFORM_IOS
++  resize_target_cleanup_frame_ = 0;
++#endif
+ 
+   for (const auto& semaphore : submissions_in_flight_semaphores_) {
+     dfn.vkDestroySemaphore(device, semaphore.second, nullptr);
+@@ -2634,7 +2637,14 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
  
  void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                         u32 frontbuffer_height) {
 -  CheckPresentResize(frontbuffer_width, frontbuffer_height);
-+  const bool retire_targets = GetVulkanSettings().retire_unused_targets_on_resize.Get();
++#if REX_PLATFORM_IOS
++  const bool trim_ios = GetVulkanSettings().ios_trim_resize_targets.Get() &&
++                        GetXenosSettings().clear_caches_on_present_resize.Get();
++#else
++  constexpr bool trim_ios = false;
++#endif
++  const bool retire_targets = trim_ios || GetVulkanSettings().retire_unused_targets_on_resize.Get();
 +  if (!retire_targets) CheckPresentResize(frontbuffer_width, frontbuffer_height);
    visible_region_ = draw_state::ReadVisibleRegion(GetXenosSettings());
    REX_PROFILE_SCOPE("gpu");
    vertex_buffers_in_sync_[0] = 0;
-@@ -3304,7 +3305,11 @@
+@@ -2692,6 +2702,22 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+     REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
+     return;
+   }
++#if REX_PLATFORM_IOS
++  const u32 previous_width = present_resize_tracker_.width();
++  const u32 previous_height = present_resize_tracker_.height();
++  const bool resized = trim_ios && previous_width && previous_height &&
++      (frontbuffer_width != previous_width || frontbuffer_height != previous_height);
++  // The packet describes the new active rectangle. Keep the last published
++  // image if the texture still describes a smaller, older frame.
++  if (resized && (frontbuffer_width > frontbuffer_width_unscaled ||
++                  frontbuffer_height > frontbuffer_height_unscaled)) {
++    REXGPU_DEBUG("iOS resize waiting for complete source: packet={}x{} texture={}x{}",
++                 frontbuffer_width, frontbuffer_height, frontbuffer_width_unscaled,
++                 frontbuffer_height_unscaled);
++    EndSubmission(true);
++    return;
++  }
++#endif
+   // Swap textures may be allocation padded, so the swap packet frontbuffer region is preferred.
+   auto get_active_swap_dimension = [](u32 packet_unscaled, u32 source_unscaled,
+                                       u32 source_scaled) -> u32 {
+@@ -2813,7 +2839,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+ #else
+   constexpr u64 observed_swap_id = 0;
+ #endif
+-  presenter->RefreshGuestOutput(
++  const bool published = presenter->RefreshGuestOutput(
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
+        swap_post_effect,
+@@ -3302,7 +3328,30 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
        observed_swap_id);
  
    // The frame ends even without presenting, otherwise per frame resources leak.
 -  EndSubmission(true);
-+  if (EndSubmission(true) && retire_targets && present_resize_tracker_.Observe(
++  const bool ended_frame = EndSubmission(true);
++  if (ended_frame && retire_targets && (!trim_ios || published) && present_resize_tracker_.Observe(
 +          frontbuffer_width, frontbuffer_height,
 +          GetXenosSettings().clear_caches_on_present_resize.Get())) {
 +    render_target_cache_->RetireUnusedRenderTargets();
++#if REX_PLATFORM_IOS
++    if (trim_ios) {
++      resize_target_cleanup_frame_ = frame_current_ + kMaxFramesInFlight;
++      REXGPU_INFO("iOS resize published {}x{} -> {}x{} texture={}x{} output={}x{} submission={} "
++                  "completed={} cleanup=fenced_targets",
++                  previous_width, previous_height, frontbuffer_width, frontbuffer_height,
++                  frontbuffer_width_unscaled, frontbuffer_height_unscaled,
++                  guest_output_width, guest_output_height, GetCurrentSubmission() - 1,
++                  GetCompletedSubmission());
++    }
++#endif
 +  }
++#if REX_PLATFORM_IOS
++  else if (ended_frame && trim_ios && published && resize_target_cleanup_frame_ &&
++           frame_current_ >= resize_target_cleanup_frame_) {
++    resize_target_cleanup_frame_ = 0;
++    render_target_cache_->RetireResizeFrameTargets();
++  }
++#endif
  }
  
  bool VulkanCommandProcessor::PushBufferMemoryBarrier(
+@@ -5502,6 +5551,12 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+     primitive_processor_->BeginFrame();
+ 
+     texture_cache_->BeginFrame();
++#if REX_PLATFORM_IOS
++    if (GetVulkanSettings().ios_trim_resize_targets.Get() &&
++        GetXenosSettings().clear_caches_on_present_resize.Get()) {
++      render_target_cache_->BeginResizeTrackingFrame();
++    }
++#endif
+   }
+ 
+   return true;
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+index fd89518..e3b4f60 100644
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -604,6 +604,9 @@ class VulkanCommandProcessor : public CommandProcessor {
+   bool frame_used_async_placeholder_pipeline_ = false;
+   u64 frame_current_ = 1;
+   u64 frame_completed_ = 0;
++#if REX_PLATFORM_IOS
++  u64 resize_target_cleanup_frame_ = 0;
++#endif
+   u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
+ 
+   /** Pairs of last used submission and resource, sorted by submission. */

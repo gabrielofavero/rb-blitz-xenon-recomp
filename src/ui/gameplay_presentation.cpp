@@ -81,8 +81,11 @@ class GameplayPresentation final : public rex::ui::DialogBase {
     const auto source_height = settings::BootRenderHeight();
     const auto visible_width = portrait ? (game
         ? settings::GameplayPortraitWidth() : settings::BootPortraitWidth()) : 0;
-    if (crop == cropped_ && render_cutoff == render_cutoff_ && source_width == source_width_ &&
-        source_height == source_height_ && visible_width == visible_width_) return true;
+    // The presenter already receives the fitted image and its dimensions
+    // together. Only the optional draw cutoff uses the guest's live size.
+    if (crop == cropped_ && render_cutoff == render_cutoff_ &&
+        (!render_cutoff || (source_width == source_width_ && source_height == source_height_ &&
+                            visible_width == visible_width_))) return true;
     if (!presentation_()) return true;
     rb_blitz::settings::WriteRuntimeSetting("draw_visible_region", "false", rex::SettingLayer::kRuntime).accepted();
     if (render_cutoff) {

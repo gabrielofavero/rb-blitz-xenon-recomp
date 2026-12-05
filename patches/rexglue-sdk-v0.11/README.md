@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-12-04. **104 SDK patches** target exact
+Status: registered production stack, 2026-12-05. **106 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0132**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0134**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -47,9 +47,13 @@ Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
 
 [0128](0128-vulkan-resize-target-retirement.patch) adds an optional submission-fence
-retirement path for unused attachments after a Vulkan frontbuffer resize. The
-iOS title uses 0095's waited cache cleanup. This also selects the waited
-mailbox replacement in 0130.
+retirement path for unused attachments after a Vulkan frontbuffer resize.
+The iOS title trims after publishing the resized output and keeps attachments
+used by the published frame even if they no longer own any EDRAM tiles. This
+avoids reallocating those attachments while their original backing is in
+flight. After three guest frames, the follow-up retires unowned attachments
+that only the resize frame used. Mailbox replacement remains independent
+under 0130. The policy for other Vulkan and D3D12 configurations is unchanged.
 
 [0129](0129-ios-resize-transfer-warmup.patch) prepares the measured resize
 transfer variants before gameplay on iOS MoltenVK with dynamic source pitch.
@@ -76,15 +80,31 @@ submission of the first mailbox write at the current guest size. Lifecycle and
 allocation policies remain in 0102, 0128, 0130 and 0131. The implementation is
 guarded to iOS, and existing graphics interfaces retain their versions.
 
+[0134](0134-ios-moltenvk-performance-log.patch) owns opt-in native driver
+activity counters on the direct iOS MoltenVK route. It enables tracking
+through instance layer settings and reads the pinned statistics ABI.
+Periodic rows summarize deltas for the queue and shader compiler.
+Patch 0126 retains presentation attribution and 0116 owns Vulkan GPU
+timestamps. The settings and statistics ABI are confined to iOS.
+
+[0133](0133-ios-vulkan-overlay-paint-fence.patch) owns shared paint completion
+for the MoltenVK presenter. UI setup and drawing already belong to the same
+Vulkan submission as the paint. UI resources can retire on that submission's
+fence, saving a separate fence-only Metal command buffer. UI-thread waits
+retain the presenter lock when guest-thread painting owns the timeline.
+Blitz enables this path on iOS outside safe graphics. macOS can opt in for
+comparison. Non-Apple Vulkan and D3D12 keep their existing fence paths.
+
 The complete patch stack replays cleanly, and arm64 macOS and iOS release
 builds pass. Device playback, other architectures, Windows, Linux and Android
 runtime validation remain open for these changes.
 
 [0127](0127-moltenvk-ownership-transfer-pitch.patch) owns opt-in MoltenVK
-ownership transfer source address lowering on macOS and iOS. It binds the
-source tile pitch to the fragment shader key, allowing a constant unsigned
-divisor. Each used pitch can add a shader variant. Attachment bounds,
-stencil proof and pass attribution remain in 0113, 0119 and 0120.
+ownership transfer source address lowering on macOS and iOS. The static
+path binds the source tile pitch to the fragment shader key. The reciprocal
+path uploads a multiplier and uses exact unsigned address math with the
+existing pitch-independent keys, including the 0129 iOS warmup. Attachment
+bounds, stencil proof and pass attribution remain in 0113, 0119 and 0120.
 
 [0122](0122-android-runtime.patch) owns Android ABI selection, host codegen,
 Bionic thread and fiber services, APK module loading, Android shared memory,
@@ -95,14 +115,16 @@ for the Android branch scope.
 
 ### Apple native display timing (2026-12-04)
 
-[0126](0126-apple-drawable-display-timing.patch) owns opt-in macOS and
-physical iOS drawable observation. On MoltenVK devices that expose
+[0126](0126-apple-drawable-display-timing.patch) owns opt-in macOS and iOS
+host paint timing and physical drawable observation. On MoltenVK devices that expose
 `VK_GOOGLE_display_timing`, it associates the painted guest swap ID with
 the completed Metal presentation timestamp. A bounded in-memory capture
 reads completed timings periodically and before swapchain retirement.
-It writes the CSV after presentation shuts down. Patch 0116 retains
-GPU execution timing and Windows present-call receipts. The native
-display capture works independently of both.
+It writes the CSV when presentation shuts down or iOS backgrounds the app.
+The same records include the drawable and mailbox dimensions and the
+host time spent waiting, acquiring, recording and submitting each paint.
+This host timing also works without the display-timing extension. Patch
+0116 retains GPU execution timing and Windows present-call receipts.
 
 The nested drawable patch in 0064 preserves Metal's zero timestamp for a
 tagged timing request on physical hardware. These rows record unobserved

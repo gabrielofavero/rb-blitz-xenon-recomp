@@ -163,10 +163,10 @@ the startup screens using the available memory and thermal state. The main
 menu then adapts from that tier. During gameplay, iOS prepares replacement
 targets over successive frames and switches the bindings at a frame boundary.
 Vulkan bounds supported single-sample attachments to the required rows. Live
-resize admission uses Vulkan's live and retiring attachment, scaled resolve,
-and mailbox allocation counts alongside process memory headroom. The budget
-reserves memory for the first frames at the new size. A deferred trial keeps
-the current frame installed.
+resize admission budgets replacement attachments by the new EDRAM pitch and
+includes live and retiring scaled resolves in the backend pool limit. The
+process headroom check reserves memory for the first frames at the new size.
+A deferred trial keeps the current frame installed.
 
 On iOS, the `render: mobile scale` lines in `Diagnostics/game.log` record the
 active context, source tier, internal dimensions, ceiling, target, and measured
@@ -174,13 +174,21 @@ cadence. An upward trial requires steady guest swap p95 and longest intervals,
 and successful UI presents at the target cadence. The `iOS mobile scale cadence`
 lines record those measures. The `iOS resize cadence` lines record the first and
 longest guest swap intervals over the five frames following a switch. Logs also
-record Vulkan allocation bytes and the matching GPU submission. At serious
-thermal state, iOS holds upward trials and waits for the resized frame's GPU
-submission and retired allocations before reassessing cadence and heat. Use a
-stable menu or the same song section at the same FPS limit when comparing modes.
+record Vulkan allocation bytes and the matching GPU submission. The next trial
+waits until that submission completes and retired allocations drain. Serious
+thermal state allows steady, budgeted trials. Critical thermal state blocks
+increases and gives each downshift a fresh observation period after completion.
+Use a stable menu or the same song section at the same FPS limit when comparing modes.
 The `ios_power` lines record the selected FPS limit, thermal state, Low Power Mode,
-process CPU time, memory footprint, and app memory headroom. Guest output and
-UI presentation rates are also sampled in Performance+.
+process CPU time, memory footprint, and app memory headroom. Each periodic
+sample includes user and kernel CPU time, CPU time per published guest image,
+the opening and closing internal dimensions, and guest and UI rates, including
+in Performance+. Correlate `ios_guest_cadence`, `ios_metal_memory` and
+`ios_vulkan_memory` using the shared `host_us` field. They report guest swap
+tails, Metal allocation totals and recommended working-set size, and live and
+retired Vulkan backing. Use the opt-in capture for native display intervals and
+the MoltenVK counters for queue and compiler attribution.
+[Diagnostics settings](../engine/toggles.md)
 
 Other platforms plan capacity from their chosen profiles. Profile edits apply
 live when they fit that capacity; larger allocations

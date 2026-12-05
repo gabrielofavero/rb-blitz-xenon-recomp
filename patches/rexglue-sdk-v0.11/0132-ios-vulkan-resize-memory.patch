@@ -304,23 +304,24 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
         swap_source_needs_rb_swap](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
          // Opens a submission when the swap is the only command in the frame.
          if (!BeginSubmission(true)) {
-@@ -3299,7 +3305,15 @@
+@@ -3299,7 +3305,16 @@
  
          // Everything submits before the image returns to the presenter, release barrier included.
          timing.End();
 +#if REX_PLATFORM_IOS
 +        const u64 submission = GetCurrentSubmission();
-+        if (EndSubmission(true) && GetCurrentSubmission() > submission) {
-+          vulkan_device->GetResizeMemory()->SubmitFrontbufferSize(
-+              frontbuffer_width, frontbuffer_height, submission);
++        if (!EndSubmission(true) || GetCurrentSubmission() <= submission) {
++          return false;
 +        }
++        vulkan_device->GetResizeMemory()->SubmitFrontbufferSize(
++            frontbuffer_width, frontbuffer_height, submission);
 +#else
          EndSubmission(true);
 +#endif
          return true;
        },
        observed_swap_id);
-@@ -5365,6 +5379,9 @@
+@@ -5365,6 +5380,9 @@
      dfn.vkFreeMemory(device, destroy_pair.second, nullptr);
      destroy_memory_.pop_front();
    }

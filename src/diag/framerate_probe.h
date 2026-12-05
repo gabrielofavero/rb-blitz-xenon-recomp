@@ -16,10 +16,10 @@ void CompleteIteration();
 void CompleteGuestPresent();
 #if defined(RB_BLITZ_IOS)
 uint64_t IOSGuestPresentSequence();
-void CaptureIOSResizeSwaps(int source_height, bool gameplay);
+void CaptureIOSResizeSwaps(uint32_t attempt, int source_height, bool gameplay);
 // Advances the cursor to the latest guest swap. Start a new sample window at
 // IOSGuestPresentSequence() when changing routes or resuming tier observations.
-IOSSwapCadence ReadIOSSwapCadence(uint64_t& cursor);
+IOSSwapCadence ReadIOSSwapCadence(uint64_t& cursor, bool include_tails = false);
 void ResetIOSSwapCadence();
 #endif
 

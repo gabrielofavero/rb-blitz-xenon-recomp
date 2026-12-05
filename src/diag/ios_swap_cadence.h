@@ -13,6 +13,9 @@ struct IOSSwapCadence {
   double p95_ms = 0;
   double longest_ms = 0;
   bool continuous = false;
+  double p99_ms = 0;
+  std::size_t above_33_4_ms = 0;
+  std::size_t above_50_ms = 0;
 };
 
 // Present sequences are process-wide and monotonic. The caller serializes resets,
@@ -25,7 +28,7 @@ class IOSSwapCadenceHistory {
     intervals_[sequence % intervals_.size()] = interval_us;
   }
 
-  IOSSwapCadence Read(uint64_t cursor, uint64_t sequence) const {
+  IOSSwapCadence Read(uint64_t cursor, uint64_t sequence, bool include_tails = false) const {
     if (cursor < last_discontinuity_ || sequence < cursor ||
         sequence - cursor > intervals_.size()) return {};
 
@@ -39,11 +42,23 @@ class IOSSwapCadenceHistory {
     const auto end = ordered.begin() + static_cast<std::ptrdiff_t>(count);
     const auto p95 = ordered.begin() + static_cast<std::ptrdiff_t>((95 * count + 99) / 100 - 1);
     std::nth_element(ordered.begin(), p95, end);
-    return {count, *p95 / 1000.0, *std::max_element(ordered.begin(), end) / 1000.0, true};
+    IOSSwapCadence sample{count, *p95 / 1000.0, *std::max_element(ordered.begin(), end) / 1000.0,
+                          true};
+    if (include_tails) {
+      const auto p99 = ordered.begin() + static_cast<std::ptrdiff_t>((99 * count + 99) / 100 - 1);
+      std::nth_element(p95, p99, end);
+      sample.p99_ms = *p99 / 1000.0;
+      for (auto it = ordered.begin(); it != end; ++it) {
+        sample.above_33_4_ms += *it > 33'400;
+        sample.above_50_ms += *it > 50'000;
+      }
+    }
+    return sample;
   }
 
  private:
-  std::array<uint32_t, 512> intervals_{};
+  // A ten-second diagnostic interval fits at both 60 and 120 guest swaps/s.
+  std::array<uint32_t, 2048> intervals_{};
   uint64_t last_discontinuity_ = 0;
 };
 

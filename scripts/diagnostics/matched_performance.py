@@ -812,20 +812,28 @@ def analyze_guest_frame_window(path, window):
 
 def analyze_apple_display_window(path, window, anchor):
     fields = ("present_id", "guest_swap", "submit_steady_us", "result", "actual_present_ns")
+    stage_fields = ("fence_wait_us", "acquire_us", "record_us", "overlay_us", "submit_us",
+                    "queue_present_us")
+    extent_fields = ("drawable_width", "drawable_height", "mailbox_width", "mailbox_height")
+    paint_fields = stage_fields + extent_fields + ("overlays",)
     with Path(path).open(encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream)
-        if reader.fieldnames != list(fields):
+        has_host_paint = reader.fieldnames == list(fields + paint_fields)
+        if not has_host_paint and reader.fieldnames != list(fields):
             raise ValueError("invalid Apple display timing receipt header")
-        rows = [tuple(int(row[field]) for field in fields) for row in reader]
+        rows = [tuple(int(row[field]) for field in reader.fieldnames) for row in reader]
     if not rows:
         return dict(status="unavailable", reason="no Apple display timing receipts")
 
     prior_id, prior_submit = rows[0][0] - 1, 0
-    for present_id, swap, submit_us, result, actual_ns in rows:
+    for present_id, swap, submit_us, result, actual_ns, *paint in rows:
         if (present_id != prior_id + 1 or present_id < 1 or swap < 0 or submit_us <= 0 or
                 submit_us < prior_submit or not -2**31 <= result < 2**31 or actual_ns < 0):
             raise ValueError("invalid sequence in Apple display timing receipts")
         prior_id, prior_submit = present_id, submit_us
+        if has_host_paint and (any(not 0 <= value < 2**32 for value in paint) or
+                               paint[-1] not in (0, 1)):
+            raise ValueError("invalid host paint metrics in Apple display timing receipts")
 
     begin, end = [round(window[field] * 1e6) - anchor["unix_us"] + anchor["steady_us"]
                   for field in ("utc_begin", "utc_end")]
@@ -833,7 +841,7 @@ def analyze_apple_display_window(path, window, anchor):
         raise ValueError("Apple display timing window must span at least one microsecond")
     selected = [row for row in rows if begin <= row[2] < end and row[1] and row[3] in (0, 1000001003)]
     displayed = defaultdict(set)
-    for _, swap, _, _, actual_ns in selected:
+    for _, swap, _, _, actual_ns, *_ in selected:
         if actual_ns:
             displayed[actual_ns].add(swap)
 
@@ -858,16 +866,29 @@ def analyze_apple_display_window(path, window, anchor):
     missing = sum(not row[4] for row in selected)
     bracketed = rows[0][2] <= begin and end <= rows[-1][2]
     status = "complete" if bracketed and not (missing or ambiguous) else "partial"
-    return dict(status=status if display_times else "unavailable", source_sha256=sha256(path),
-                runtime_requirement="Display qualification requires a verified patched MoltenVK binary.",
-                window_selection="Present submissions inside the guest song-clock window.",
-                bracketed=bracketed, retained_rows=len(rows), overwritten_rows=rows[0][0] - 1,
-                successful_guest_presents=len(selected), missing_display_times=missing,
-                ambiguous_display_times=ambiguous, displayed_guest_frames=len(display_times),
-                repeated_guest_frames=len(display_times) - len(distinct_times),
-                distinct_guest_frames=len(distinct_times),
-                distinct_guest_frames_per_second=len(distinct_times) / elapsed,
-                display_interval_ms=intervals(display_times), distinct_guest_interval_ms=intervals(distinct_times))
+    report = dict(status=status if display_times else "unavailable", source_sha256=sha256(path),
+                  runtime_requirement="Display qualification requires a verified patched MoltenVK binary.",
+                  window_selection="Present submissions inside the guest song-clock window.",
+                  bracketed=bracketed, retained_rows=len(rows), overwritten_rows=rows[0][0] - 1,
+                  successful_guest_presents=len(selected), missing_display_times=missing,
+                  ambiguous_display_times=ambiguous, displayed_guest_frames=len(display_times),
+                  repeated_guest_frames=len(display_times) - len(distinct_times),
+                  distinct_guest_frames=len(distinct_times),
+                  distinct_guest_frames_per_second=len(distinct_times) / elapsed,
+                  display_interval_ms=intervals(display_times),
+                  distinct_guest_interval_ms=intervals(distinct_times))
+    if has_host_paint:
+        paint_rows = [row[len(fields):] for row in selected]
+        overlay_rows = [paint for paint in paint_rows if paint[-1]]
+        extents = Counter(paint[len(stage_fields):-1] for paint in paint_rows)
+        report["host_paint"] = dict(
+            stage_ms={field.removesuffix("_us"): summarize_values(
+                [paint[index] / 1000 for paint in (overlay_rows if field == "overlay_us" else paint_rows)])
+                for index, field in enumerate(stage_fields)},
+            overlay_presents=len(overlay_rows),
+            extents=[dict(drawable=[dw, dh], mailbox=[mw, mh], presents=count)
+                     for (dw, dh, mw, mh), count in sorted(extents.items())])
+    return report
 
 
 def analyze_guest_song(log, guest_frames, begin, end, gpu_timing=False, apple_display=None):

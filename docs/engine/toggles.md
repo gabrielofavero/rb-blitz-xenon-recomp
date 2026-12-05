@@ -80,14 +80,43 @@ create a shader variant. Set `apple_static_transfer_pitch = true` under
 `--gpu.vulkan.apple_static_transfer_pitch=true` at launch.
 [SDK patch 0127](../../patches/rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch)
 
+`gpu.vulkan.apple_reciprocal_transfer_pitch` (Apple MoltenVK, default
+**false**, restart-scoped) replaces the primary source tile division and
+remainder with exact integer multiply, shift and subtract. Source pitches
+share the same pipelines, including the ones prepared by the iOS live
+resize warmup. Blitz enables this on iOS outside safe graphics. The static
+pitch setting takes precedence when enabled.
+[SDK patch 0127](../../patches/rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch)
+
+`gpu.vulkan.apple_share_paint_fence` (Apple MoltenVK, SDK default **false**,
+restart-scoped) retires overlay resources on the same submission fence as
+the paint. This removes the empty submission used solely to signal the UI
+fence. Blitz enables this on iOS outside safe graphics. Set it to false
+for a matched comparison with the separate UI fence.
+[SDK patch 0133](../../patches/rexglue-sdk-v0.11/0133-ios-vulkan-overlay-paint-fence.patch)
+
 `gpu.vulkan.apple_display_timing_capture` (Apple Vulkan, default empty,
-restart-scoped) accepts a CSV output path. On capable devices, the
-patched MoltenVK runtime records completed drawable presentation times
-and retains missing times as zero. The presenter retains a bounded set
-of observations and writes them on shutdown.
+restart-scoped) accepts a CSV output path. It records the drawable and
+mailbox extents and host paint timing for fence wait, image acquisition,
+command recording (including overlays), submission and queue presentation.
+On supported devices the patched MoltenVK runtime also records completed
+drawable presentation times. Missing native times are recorded as zero.
+The presenter retains a bounded set of observations and writes them on
+shutdown or when iOS backgrounds the app. On iOS, set the path to
+`Diagnostics/apple-display.csv` to write under the app's Documents folder.
 `matched_performance.py guest-song` can align those receipts to a song
 window with `--apple-display`. Record the loaded MoltenVK binary's hash
 before using these rows for displayed-frame qualification. [SDK patch 0126](../../patches/rexglue-sdk-v0.11/0126-apple-drawable-display-timing.patch)
+
+`gpu.vulkan.ios_moltenvk_perf_log` (iOS MoltenVK, default **false**,
+restart-scoped) enables native driver performance tracking. The
+`ios_moltenvk_queue` rows in `Diagnostics/game.log` report interval counts
+and mean durations for Metal command buffers, command encoding, drawable
+acquisition and asynchronous queue waits. `ios_moltenvk_shaders` reports
+shader translation, library and pipeline compilation, and cache activity
+when observed. Metal commit-to-completion time includes waits and can
+overlap other submissions. Compare tracking on and off for capture overhead.
+[SDK patch 0134](../../patches/rexglue-sdk-v0.11/0134-ios-moltenvk-performance-log.patch)
 
 `gpu.xenos.compact_rgba8_render_targets` (SDK default **false**, restart)
 starts eligible single-sample RGBA8 targets with fewer physical rows.

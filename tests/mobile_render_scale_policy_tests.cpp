@@ -391,8 +391,26 @@ void IOSStartupTier() {
   CHECK_EQ(IOSStartupInterfaceTier(phone, true, true, false, ceiling, {}, true), 720);
   auto hot = live;
   hot.thermal_limited = true;
+  CHECK_EQ(IOSStartupInterfaceTier(phone, true, true, false, ceiling, hot, true), tier);
+  hot.thermal_critical = true;
   CHECK_EQ(IOSStartupInterfaceTier(phone, true, true, false, ceiling, hot, true), 720);
   CHECK_EQ(IOSStartupInterfaceTier(phone, true, true, false, {720, 720, 1}, live, true), 720);
+
+  BeginCase("iOS gameplay starts from an admitted adaptive tier for the selected mode");
+  const auto gameplay = [&](MobileRenderScaleMode mode, MobileRenderBudget budget,
+                            MobileModeCeiling limits = {1710, 1800, 3}) {
+    return IOSStartupGameplayTier(phone, true, true, false, limits, budget, tier, mode);
+  };
+  CHECK_EQ(gameplay(kQuality, live), 1170);
+  CHECK_EQ(gameplay(kPerformance, live), 810);
+  CHECK_EQ(gameplay(kPerformancePlus, live), 720);
+  CHECK_EQ(gameplay(kQuality, {}), 720);
+  CHECK_EQ(gameplay(kQuality, live, {1440, 990, 3}), 990);
+  CHECK_EQ(gameplay(kQuality, live, {1440, 720, 3}), 720);
+  MobileScaleController gameplay_controller;
+  gameplay_controller.Reset(kQuality, MobileModeTiers(phone, true, ceiling.gameplay_tier), gameplay(kQuality, live));
+  CHECK_FALSE(gameplay_controller.Observe(27, false));
+  CHECK_EQ(gameplay_controller.Observe(27, false).value_or(0), 1080);
 
   BeginCase("the interface controller starts from the installed boot tier");
   MobileScaleController controller;
@@ -461,6 +479,23 @@ void IOSPromotionCadence() {
   history.Record(541, 900'000);
   history.Record(542, 17'000);
   CHECK_EQ(history.Read(540, 542).longest_ms, 17.0);
+
+  BeginCase("a ten-second 120 Hz window retains rare guest swap hitches");
+  history.Reset(600);
+  for (uint64_t sequence = 601; sequence <= 1800; ++sequence)
+    history.Record(sequence, sequence == 601 ? 100'000 : 8'333);
+  history.Record(700, 33'400);
+  history.Record(701, 50'000);
+  history.Record(702, 50'001);
+  const auto tails = history.Read(600, 1800, true);
+  CHECK_TRUE(tails.continuous);
+  CHECK_EQ(tails.sample_count, 1199u);
+  CHECK_EQ(tails.p95_ms, 8.333);
+  CHECK_EQ(tails.p99_ms, 8.333);
+  CHECK_EQ(tails.longest_ms, 50.001);
+  CHECK_EQ(tails.above_33_4_ms, 2u);
+  CHECK_EQ(tails.above_50_ms, 1u);
+  CHECK_FALSE(history.Read(600, 2650, true).continuous);
 }
 
 void BudgetPlansSourceAndVisibleExtents() {
@@ -580,8 +615,7 @@ void IOSMeasuredResizeBudget() {
   BeginCase("live iOS resize charges a replacement against free memory and protects the reserve");
   constexpr DisplayMode current{621, 1350};
   constexpr DisplayMode next{579, 1260};
-  constexpr MobileResizeAllocations live{.render_targets = 100 * kMiB,
-      .scaled_resolves = 48 * kMiB, .largest_scaled_resolve = 24 * kMiB,
+  constexpr MobileResizeAllocations live{.scaled_resolves = 48 * kMiB, .largest_scaled_resolve = 24 * kMiB,
       .scaled_resolve_limit = 512 * kMiB, .mailbox = 18 * kMiB};
   auto budget = IOSLiveResizeBudget({1131 * kMiB, 2688 * kMiB, 0, true, 7644 * kMiB});
   const auto admitted = AssessMeasuredMobileResize(current, next, false, 3, budget, live);
@@ -607,6 +641,40 @@ void IOSMeasuredResizeBudget() {
   const auto reuse = AssessMeasuredMobileResize(current, next, false, 3, budget, fixed);
   CHECK_FALSE(reuse.high);
   CHECK_EQ(reuse.scaled_resolve_peak_bytes, 0u);
+
+  BeginCase("the logged iPhone interface promotion budgets new owners alongside 959 MiB already resident");
+  const auto interface_budget = IOSLiveResizeBudget({1579 * kMiB, 3674 * kMiB, 0, false, 7644 * kMiB});
+  constexpr MobileResizeAllocations interface_allocations{.scaled_resolves = 105 * kMiB,
+      .largest_scaled_resolve = 105 * kMiB, .scaled_resolve_limit = 512 * kMiB,
+      .mailbox = 11 * kMiB};
+  const auto promotion = AssessMeasuredMobileResize({663, 1440}, {705, 1530}, false, 3,
+                                                    interface_budget, interface_allocations);
+  CHECK_FALSE(promotion.high);
+  CHECK_TRUE(AssessMeasuredMobileResize({663, 1440}, {705, 1530}, true, 3,
+                                       interface_budget, interface_allocations).gpu_peak_bytes >
+             promotion.gpu_peak_bytes);
+
+  BeginCase("the recorded iPhone gameplay window can promote at Serious with free memory");
+  auto iPhone = IOSLiveResizeBudget({1471 * kMiB, 3602 * kMiB, 0, true, 7644 * kMiB});
+  constexpr MobileResizeAllocations gameplay{.scaled_resolves = 112 * kMiB,
+      .largest_scaled_resolve = 112 * kMiB, .scaled_resolve_limit = 512 * kMiB,
+      .mailbox = 3 * kMiB};
+  CHECK_FALSE(AssessMeasuredMobileResize({330, 720}, {372, 810}, false, 3, iPhone, gameplay).high);
+  const bool steady = IOSResizeCadenceAllowsPromotion(110, 15.12, 16.59, 73.51, 30, 1 / 1.51);
+  CHECK_TRUE(steady);
+  MobileScaleController quality;
+  quality.Reset(kQuality, {720, 810, 900});
+  CHECK_FALSE(quality.Observe(73.51, false, 1 / 1.51, 0, !iPhone.thermal_critical, steady));
+  CHECK_FALSE(quality.Observe(73.51, false, 1 / 1.51, 0, !iPhone.thermal_critical, steady));
+  CHECK_EQ(quality.Observe(73.51, false, 1 / 1.51, 0, !iPhone.thermal_critical, steady).value_or(0), 810);
+
+  iPhone.thermal_critical = true;
+  quality.Reset(kQuality, {720, 810, 900});
+  for (int window = 0; window < 3; ++window)
+    CHECK_FALSE(quality.Observe(73.51, false, 1 / 1.51, 0, !iPhone.thermal_critical, steady));
+  iPhone.app_headroom_bytes = 582 * kMiB;
+  CHECK_EQ(AssessMeasuredMobileResize(current, next, false, 3, iPhone, live).reason,
+           MobileRenderRiskReason::kAppHeadroom);
 }
 
 void BudgetPresetChoices() {

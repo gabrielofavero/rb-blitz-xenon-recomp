@@ -862,11 +862,16 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
         capacity_budget, true);
     mobile_presets = {};
 #if defined(RB_BLITZ_IOS)
-    mobile_presets.interface_tier = IOSStartupInterfaceTier(service_->ResolutionProfileDisplay(),
-        service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
-        service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait",
-        service_->EffectiveValue(SettingId::kAntiAliasing).text == "native",
+    const auto display = service_->ResolutionProfileDisplay();
+    const bool interface_portrait = service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait";
+    const bool gameplay_portrait = service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait";
+    const bool native_msaa = service_->EffectiveValue(SettingId::kAntiAliasing).text == "native";
+    mobile_presets.interface_tier = IOSStartupInterfaceTier(display, interface_portrait, gameplay_portrait, native_msaa,
         mobile_mode_ceiling_, mobile_budget, IsAdaptiveMobileMode(mobile_render_scale_mode_));
+    mobile_presets.quality_tier = IOSStartupGameplayTier(display, interface_portrait, gameplay_portrait, native_msaa,
+        mobile_mode_ceiling_, mobile_budget, mobile_presets.interface_tier, MobileRenderScaleMode::kQuality);
+    mobile_presets.performance_tier = IOSStartupGameplayTier(display, interface_portrait, gameplay_portrait, native_msaa,
+        mobile_mode_ceiling_, mobile_budget, mobile_presets.interface_tier, MobileRenderScaleMode::kPerformance);
 #endif
     REXLOG_INFO("render: mobile ceiling interface={}p gameplay={}p capacity={}x",
                 mobile_mode_ceiling_.interface_tier, mobile_mode_ceiling_.gameplay_tier,
@@ -1722,6 +1727,11 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
           if (const auto result = SetTitleDefault(REX_SETTINGS(), name, "true"); !result)
             REXLOG_WARN("render: cannot configure {}: {}", name, result.error().GetDescription());
         }
+        if (!title::settings_safe_graphics.Get()) {
+          constexpr auto name = "gpu.vulkan.ios_trim_resize_targets";
+          if (const auto result = SetTitleDefault(REX_SETTINGS(), name, "true"); !result)
+            REXLOG_WARN("render: cannot configure {}: {}", name, result.error().GetDescription());
+        }
       }
 #endif
     }
@@ -1981,6 +1991,7 @@ void SettingsBoot::FinishInit() {
 #if defined(RB_BLITZ_IOS)
   if (profile_draw_scale_ && active_renderer_ == "vulkan") {
     for (const char* name : {"gpu.xenos.compact_rgba8_render_targets",
+                             "gpu.vulkan.ios_trim_resize_targets",
                              "gpu.vulkan.retire_unused_targets_on_resize",
                              "gpu.vulkan.apple_warm_resize_transfer_pipelines"}) {
       if (const auto value = InspectRuntimeSetting(name); value.registered)

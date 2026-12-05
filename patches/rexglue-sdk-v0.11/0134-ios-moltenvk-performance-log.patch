@@ -1,0 +1,320 @@
+diff --git a/src/gpu/xenos/CMakeLists.txt b/src/gpu/xenos/CMakeLists.txt
+index 31185ff..3b14c4f 100644
+--- a/src/gpu/xenos/CMakeLists.txt
++++ b/src/gpu/xenos/CMakeLists.txt
+@@ -208,6 +208,8 @@ if (REXGLUE_GPU_VULKAN)
+     target_link_libraries(rexgpu-xenos-vulkan PRIVATE "-framework QuartzCore")
+     if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+       target_link_libraries(rexgpu-xenos-vulkan PRIVATE objc)
++      target_include_directories(rexgpu-xenos-vulkan PRIVATE
++        "${REXGLUE_MOLTENVK_SOURCE_DIR}/MoltenVK/MoltenVK/API")
+     endif ()
+   endif ()
+   target_link_libraries(
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_instance.cpp b/src/gpu/xenos/host/vulkan/vulkan_instance.cpp
+index fba13cf..1f347dc 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_instance.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_instance.cpp
+@@ -22,6 +22,7 @@
+ #include "gpu/xenos/host/library_name.h"
+ #include "gpu/xenos/host/vulkan/vulkan_instance.h"
+ #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
++#include "gpu/xenos/host/vulkan/vulkan_settings.h"
+ #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+ #include "gpu/xenos/host/vulkan/vulkan_to_string.h"
+ 
+@@ -34,8 +35,9 @@ namespace gpu {
+ namespace vulkan {
+ 
+ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+-                                                       const bool try_enable_validation,
+-                                                       const bool log_debug_messages) {
++                                                       const VulkanSettings& settings) {
++  const bool try_enable_validation = settings.validation.Get();
++  const bool log_debug_messages = settings.log_debug_messages.Get();
+   auto vulkan_instance = std::make_unique<VulkanInstance>(Key{});
+ 
+   vulkan_instance->renderdoc_api_ = RenderDocAPI::CreateIfConnected();
+@@ -135,6 +137,12 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+                                &vulkan_instance->extensions_.ext_EXT_debug_utils);
+   requested_extensions.emplace("VK_KHR_portability_enumeration",
+                                &vulkan_instance->extensions_.ext_KHR_portability_enumeration);
++#if REX_PLATFORM_IOS
++  if (with_surface && settings.ios_moltenvk_perf_log.Get()) {
++    requested_extensions.emplace(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME,
++                                 &vulkan_instance->extensions_.ext_EXT_layer_settings);
++  }
++#endif
+   if (with_surface) {
+     requested_extensions.emplace("VK_KHR_surface", &vulkan_instance->extensions_.ext_KHR_surface);
+ #ifdef VK_USE_PLATFORM_XCB_KHR
+@@ -334,6 +342,16 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+   instance_create_info.ppEnabledLayerNames = enabled_layers.data();
+   instance_create_info.enabledExtensionCount = static_cast<u32>(enabled_extensions.size());
+   instance_create_info.ppEnabledExtensionNames = enabled_extensions.data();
++#if REX_PLATFORM_IOS
++  const VkBool32 tracking = VK_TRUE;
++  const VkLayerSettingEXT performance_setting{
++      "MoltenVK", "MVK_CONFIG_PERFORMANCE_TRACKING", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &tracking};
++  const VkLayerSettingsCreateInfoEXT performance_settings{
++      VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, nullptr, 1, &performance_setting};
++  if (vulkan_instance->extensions_.ext_EXT_layer_settings) {
++    instance_create_info.pNext = &performance_settings;
++  }
++#endif
+   VkResult instance_create_result =
+       ifn.vkCreateInstance(&instance_create_info, nullptr, &vulkan_instance->instance_);
+ 
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_instance.h b/src/gpu/xenos/host/vulkan/vulkan_instance.h
+index 07f161e..051728d 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_instance.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_instance.h
+@@ -25,6 +25,8 @@ namespace rex {
+ namespace gpu {
+ namespace vulkan {
+ 
++class VulkanSettings;
++
+ class VulkanInstance : public rex::NonCopyable {
+   struct Key {};
+ 
+@@ -38,12 +40,10 @@ class VulkanInstance : public rex::NonCopyable {
+    * VK_ERROR_INCOMPATIBLE_DRIVER for an apiVersion above 1.0, so a Vulkan 1.0 loader is given 1.0.
+    *
+    * @param with_surface True to enable the surface extensions.
+-   * @param try_enable_validation True to enable the validation layer when present.
+-   * @param log_debug_messages True to log the debug utils messages.
++   * @param settings Vulkan startup settings.
+    * @return The instance, or null on failure.
+    */
+-  static std::unique_ptr<VulkanInstance> Create(bool with_surface, bool try_enable_validation,
+-                                                bool log_debug_messages);
++  static std::unique_ptr<VulkanInstance> Create(bool with_surface, const VulkanSettings& settings);
+ 
+   ~VulkanInstance();
+ 
+@@ -128,6 +128,9 @@ class VulkanInstance : public rex::NonCopyable {
+     bool ext_1_1_KHR_get_physical_device_properties2 = false;
+     bool ext_EXT_debug_utils = false;
+     bool ext_KHR_portability_enumeration = false;
++#if REX_PLATFORM_IOS
++    bool ext_EXT_layer_settings = false;
++#endif
+   };
+ 
+   const Extensions& GetExtensions() const { return extensions_; }
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+index 4602afd..7b9cf03 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -39,6 +39,7 @@
+ #include <new>
+ 
+ #if REX_PLATFORM_IOS
++#include <mvk_private_api.h>
+ #include <rex/platform/process.h>
+ #endif
+ #include <rex/utility.h>
+@@ -57,6 +58,98 @@ namespace shaders {
+ #include "../shaders/vulkan_spirv/guest_output_triangle_strip_rect_vs.h"
+ }  // namespace shaders
+ 
++#if REX_PLATFORM_IOS
++struct VulkanPresenter::IOSMoltenVKPerformance {
++  explicit IOSMoltenVKPerformance(PFN_vkGetPerformanceStatisticsMVK read)
++      : read_statistics(read) {}
++
++  struct Activity {
++    u32 count = 0;
++    double mean_ms = 0;
++  };
++
++  static Activity Delta(const MVKPerformanceTracker& previous, const MVKPerformanceTracker& total) {
++    if (total.count <= previous.count) return {};
++    const u32 count = total.count - previous.count;
++    const double total_ms = total.average * total.count - previous.average * previous.count;
++    return {count, std::max(0.0, total_ms / count)};
++  }
++
++  bool Sample(VkDevice device) {
++    const u64 now = rex::diagnostics::compile_trace::Now();
++    const u64 elapsed_us = now - previous_us;
++    if (previous_us && elapsed_us < 10'000'000) return true;
++    MVKPerformanceStatistics stats{};
++    size_t size = sizeof(stats);
++    if (read_statistics(device, &stats, &size) != VK_SUCCESS || size != sizeof(stats)) {
++      REXUI_WARN("ios_moltenvk: unsupported performance counter format, stopping collection");
++      return false;
++    }
++
++    // Rebase after long gaps so wall time spent suspended doesn't dilute the sample.
++    if (previous_us && elapsed_us <= 20'000'000) {
++      const auto& queue = stats.queue;
++      const auto& prior_queue = previous.queue;
++      const auto buffers = Delta(prior_queue.mtlCommandBufferExecution, queue.mtlCommandBufferExecution);
++      const auto encode = Delta(prior_queue.commandBufferEncoding, queue.commandBufferEncoding);
++      const auto submit_wait = Delta(prior_queue.waitSubmitCommandBuffers, queue.waitSubmitCommandBuffers);
++      const auto drawable = Delta(prior_queue.retrieveCAMetalDrawable, queue.retrieveCAMetalDrawable);
++      const auto present_wait = Delta(prior_queue.waitPresentSwapchains, queue.waitPresentSwapchains);
++      REXUI_INFO("ios_moltenvk_queue: host_us={} sample_s={:.1f} mtl_buffers={} "
++                 "commit_to_done_mean_ms={:.3f} encode_count={} encode_mean_ms={:.3f} "
++                 "submit_wait_count={} submit_wait_mean_ms={:.3f} drawable_count={} drawable_mean_ms={:.3f} "
++                 "present_wait_count={} present_wait_mean_ms={:.3f}",
++                 now, elapsed_us / 1'000'000.0, buffers.count, buffers.mean_ms,
++                 encode.count, encode.mean_ms, submit_wait.count, submit_wait.mean_ms,
++                 drawable.count, drawable.mean_ms, present_wait.count, present_wait.mean_ms);
++
++      const auto& shaders = stats.shaderCompilation;
++      const auto& prior_shaders = previous.shaderCompilation;
++      const auto translate = Delta(prior_shaders.spirvToMSL, shaders.spirvToMSL);
++      const auto compile = Delta(prior_shaders.mslCompile, shaders.mslCompile);
++      const auto pipelines = Delta(prior_shaders.pipelineCompile, shaders.pipelineCompile);
++      const auto cache_read = Delta(previous.pipelineCache.readPipelineCache, stats.pipelineCache.readPipelineCache);
++      const auto cache_write = Delta(previous.pipelineCache.writePipelineCache, stats.pipelineCache.writePipelineCache);
++      if (translate.count || compile.count || pipelines.count || cache_read.count || cache_write.count) {
++        REXUI_INFO("ios_moltenvk_shaders: host_us={} translate_count={} translate_mean_ms={:.3f} "
++                   "msl_compile_count={} msl_compile_mean_ms={:.3f} pipeline_count={} pipeline_mean_ms={:.3f} "
++                   "cache_read_count={} cache_read_mean_ms={:.3f} cache_write_count={} cache_write_mean_ms={:.3f}",
++                   now, translate.count, translate.mean_ms, compile.count, compile.mean_ms,
++                   pipelines.count, pipelines.mean_ms, cache_read.count, cache_read.mean_ms,
++                   cache_write.count, cache_write.mean_ms);
++      }
++    }
++
++    previous = stats;
++    previous_us = now;
++    return true;
++  }
++
++  PFN_vkGetPerformanceStatisticsMVK read_statistics;
++  MVKPerformanceStatistics previous{};
++  u64 previous_us = 0;
++};
++#endif
++
++VulkanPresenter::VulkanPresenter(Key, HostGPULossCallback host_gpu_loss_callback,
++                                 const XenosGraphicsDriverBase& driver,
++                                 const VulkanSettings& settings, const VulkanDevice* vulkan_device,
++                                 const UISamplerSet* ui_samplers)
++    : Presenter(std::move(host_gpu_loss_callback), driver),
++      settings_(settings),
++      vulkan_device_(vulkan_device),
++      ui_samplers_(ui_samplers),
++#if REX_PLATFORM_MAC
++      share_paint_fence_(settings.apple_share_paint_fence.Get() &&
++                         vulkan_device->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK),
++#endif
++      guest_output_image_refresher_submission_tracker_(vulkan_device),
++      ui_submission_tracker_(vulkan_device),
++      paint_context_(vulkan_device) {
++  REX_ASSERT(vulkan_device != nullptr);
++  REX_ASSERT(ui_samplers != nullptr);
++}
++
+ VulkanPresenter::PaintContext::Submission::~Submission() {
+   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+   const VkDevice device = vulkan_device_->GetDevice();
+@@ -1947,6 +2040,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+ #endif
+ #if REX_PLATFORM_IOS
+   if (ios_trace_paint) REXUI_INFO("ios_present: vkQueuePresentKHR={}", int(present_result));
++  if (ios_moltenvk_performance_ && !ios_moltenvk_performance_->Sample(device)) {
++    ios_moltenvk_performance_.reset();
++  }
+ #endif
+   switch (present_result) {
+     case VK_SUCCESS:
+@@ -1973,6 +2069,28 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+ }
+ 
+ bool VulkanPresenter::InitializeSurfaceIndependent() {
++#if REX_PLATFORM_IOS
++  if (settings_.ios_moltenvk_perf_log.Get()) {
++    const auto* instance = vulkan_device_->GetVulkanInstance();
++    PFN_vkGetPerformanceStatisticsMVK read_statistics = nullptr;
++    if (instance->GetExtensions().ext_EXT_layer_settings &&
++        vulkan_device_->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK) {
++      read_statistics = reinterpret_cast<PFN_vkGetPerformanceStatisticsMVK>(
++          instance->GetFunctions().vkGetInstanceProcAddr(instance->GetInstance(),
++                                                         "vkGetPerformanceStatisticsMVK"));
++    }
++    if (read_statistics) {
++      try {
++        ios_moltenvk_performance_ = std::make_unique<IOSMoltenVKPerformance>(read_statistics);
++        REXUI_INFO("ios_moltenvk: periodic performance counters enabled");
++      } catch (const std::bad_alloc&) {
++        REXUI_WARN("ios_moltenvk: could not allocate performance counter storage");
++      }
++    } else {
++      REXUI_WARN("ios_moltenvk: native performance counters unavailable");
++    }
++  }
++#endif
+   if (share_paint_fence_) {
+     REXUI_INFO("VulkanPresenter: MoltenVK overlays use the paint submission fence");
+   }
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+index fd953f0..95fb1cd 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -71,21 +71,7 @@ class VulkanPresenter final : public Presenter {
+  public:
+   explicit VulkanPresenter(Key, HostGPULossCallback host_gpu_loss_callback,
+                            const XenosGraphicsDriverBase& driver, const VulkanSettings& settings,
+-                           const VulkanDevice* vulkan_device, const UISamplerSet* ui_samplers)
+-      : Presenter(std::move(host_gpu_loss_callback), driver),
+-        settings_(settings),
+-        vulkan_device_(vulkan_device),
+-        ui_samplers_(ui_samplers),
+-#if REX_PLATFORM_MAC
+-        share_paint_fence_(settings.apple_share_paint_fence.Get() &&
+-                           vulkan_device->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK),
+-#endif
+-        guest_output_image_refresher_submission_tracker_(vulkan_device),
+-        ui_submission_tracker_(vulkan_device),
+-        paint_context_(vulkan_device) {
+-    REX_ASSERT(vulkan_device != nullptr);
+-    REX_ASSERT(ui_samplers != nullptr);
+-  }
++                           const VulkanDevice* vulkan_device, const UISamplerSet* ui_samplers);
+ 
+   /** Maximum number of guest output image versions alive at once. */
+   bool CaptureGuestOutput(CaptureImage& image) override;
+@@ -526,6 +512,8 @@ class VulkanPresenter final : public Presenter {
+   PaintContext paint_context_;
+ #if REX_PLATFORM_IOS
+   u64 ios_guest_paints_ = 0;
++  struct IOSMoltenVKPerformance;
++  std::unique_ptr<IOSMoltenVKPerformance> ios_moltenvk_performance_;
+ #endif
+ };
+ 
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_provider.cpp b/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
+index 16c1c49..9453f02 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_provider.cpp
+@@ -28,8 +28,7 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
+   auto provider = std::make_unique<VulkanProvider>(Key{});
+   provider->settings_ = &settings;
+ 
+-  provider->vulkan_instance_ = VulkanInstance::Create(with_presentation, settings.validation.Get(),
+-                                                      settings.log_debug_messages.Get());
++  provider->vulkan_instance_ = VulkanInstance::Create(with_presentation, settings);
+   if (!provider->vulkan_instance_) {
+     return nullptr;
+   }
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+index 48d202a..5e540fd 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -93,6 +93,10 @@ class VulkanSettings : public SettingOwner {
+               kStartupOnly);
+   REX_SETTING(bool, log_debug_messages, true, "Log Vulkan debug messages");
+   REX_SETTING(bool, render_pass_clear, true, "Clear render pass during presentation");
++#if REX_PLATFORM_IOS
++  REX_SETTING(bool, ios_moltenvk_perf_log, false,
++              "Log periodic native MoltenVK queue and compilation statistics on iOS", kRestart);
++#endif
+ #if REX_PLATFORM_MAC
+   REX_SETTING(bool, apple_share_paint_fence, false,
+               "Track MoltenVK overlay resources with the paint submission fence", kRestart);
