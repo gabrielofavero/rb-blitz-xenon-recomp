@@ -26,7 +26,11 @@ struct Layout {
   float top;
   float row_height;
 
-  float FrameWidth() const { return width + 2 * kPortraitContentInset + 2; }
+  float FrameWidth() const { return width + (portrait ? 2 * kPortraitContentInset + 2 : 54); }
+  float FrameHeight() const { return portrait ? 410.f : 432.f; }
+  float TitleZ() const { return portrait ? 169.f : 177.f; }
+  float ActionHeight() const { return portrait ? kPortraitActionSize : 34.f; }
+  static constexpr float kBackZ = -181.f;
   float Left() const { return -width / 2; }
   float Bottom() const { return top - kVisibleRows * row_height; }
   float RailHeight() const { return top - Bottom() - 6; }

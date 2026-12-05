@@ -895,15 +895,21 @@ void PortraitFooter(PortraitScene& scene, const std::vector<uint8_t>& buttons,
   }
 }
 
-// Stretch the middle of the popup's texture while keeping both corner strips
-// at the same vertical scale as the sides.
-void FitPopupVerticalStrips(std::vector<uint8_t>& bytes, std::span<const size_t> meshes,
-                            float half_height, float edge_height) {
+struct PopupColumn {
+  float x;
+  uint16_t u;
+};
+
+// Stretch the middle of the popup texture while preserving the corner strips.
+void FitPopupStrips(std::vector<uint8_t>& bytes, std::span<const size_t> meshes,
+                    float half_height, float edge_height, std::span<const PopupColumn> columns = {}) {
   const std::array<float, 4> row_z{half_height, half_height - edge_height,
                                  edge_height - half_height, -half_height};
   constexpr std::array<uint8_t, 4> texture_v{0x00, 0x34, 0x3A, 0x3C};  // Half floats: 0, ¼, ¾, 1.
   constexpr size_t vertex_size = 36;
   constexpr size_t original_faces = 4 + 2 * 3 * 2;
+  const size_t column_count = columns.empty() ? 2 : columns.size();
+  const auto triangles = uint8_t(6 * (column_count - 1));
   // The background and three light meshes are identical packed quads in
   // the embedded popup. Work backwards so each original offset stays valid.
   for (const size_t first_vertex : meshes) {
@@ -912,27 +918,35 @@ void FitPopupVerticalStrips(std::vector<uint8_t>& bytes, std::span<const size_t>
     const auto faces = begin + 4 * vertex_size;
     const auto face_group = faces + original_faces;
     for (size_t row = 0; row < row_z.size(); ++row) {
-      for (const size_t side : {0, 2}) {
-        const auto vertex = begin + side * vertex_size;
+      for (size_t col = 0; col < column_count; ++col) {
+        const auto vertex = begin + (col < column_count / 2 ? 0 : 2) * vertex_size;
         const auto offset = geometry.size();
         geometry.insert(geometry.end(), vertex, vertex + vertex_size);
+        if (!columns.empty()) {
+          PutFloat(geometry.data() + offset, columns[col].x);
+          geometry[offset + 16] = uint8_t(columns[col].u >> 8);
+          geometry[offset + 17] = uint8_t(columns[col].u);
+        }
         PutFloat(geometry.data() + offset + 8, row_z[row]);
         geometry[offset + 18] = texture_v[row];
         geometry[offset + 19] = 0;
       }
     }
-    SceneWord(geometry, 6);
-    for (uint8_t right_top = 0; right_top < 6; right_top += 2) {
-      const uint8_t left_top = right_top + 1;
-      const uint8_t right_bottom = right_top + 2;
-      const uint8_t left_bottom = right_top + 3;
-      for (const auto index : {right_bottom, right_top, left_bottom, left_top, left_bottom, right_top}) {
-        geometry.push_back(0);
-        geometry.push_back(index);
+    SceneWord(geometry, triangles);
+    for (size_t row = 0; row + 1 < row_z.size(); ++row) {
+      for (size_t col = 0; col + 1 < column_count; ++col) {
+        const size_t right_top = row * column_count + col;
+        const size_t left_top = right_top + 1;
+        const size_t right_bottom = right_top + column_count;
+        const size_t left_bottom = right_bottom + 1;
+        for (const auto index : {right_bottom, right_top, left_bottom, left_top, left_bottom, right_top}) {
+          geometry.push_back(0);
+          geometry.push_back(uint8_t(index));
+        }
       }
     }
-    PutBe32(bytes.data() + first_vertex - 13, 8);
-    face_group[4] = 6;  // All six triangles share the native face group.
+    PutBe32(bytes.data() + first_vertex - 13, uint32_t(row_z.size() * column_count));
+    face_group[4] = triangles;
     const auto end = bytes.erase(begin, face_group);
     bytes.insert(end, geometry.begin(), geometry.end());
   }
@@ -944,7 +958,7 @@ void FitPortraitPauseFrame(std::vector<uint8_t>& bytes, const ui::PortraitPauseL
   for (const auto matrix : {neon_transform, neon_transform + 48})
     SceneMatrix(bytes, matrix, scale, scale);
   constexpr std::array<size_t, 4> vertices{0x2C64, 0x2AD1, 0x2880, 0x26ED};
-  FitPopupVerticalStrips(bytes, vertices, layout.height / (2 * scale) + 77, 100);
+  FitPopupStrips(bytes, vertices, layout.height / (2 * scale) + 77, 100);
 }
 }  // namespace
 
@@ -2876,16 +2890,25 @@ bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
 
   const auto layout = Geometry(portrait, aspect);
   const float width = layout.width;
+  constexpr std::array<size_t, 3> neon_materials{0x2AB84A, 0x2AB967, 0x2ABA85};
+  for (size_t material : neon_materials)
+    SceneColor(bytes, material + 0x19, .085f, .36f, .82f, 1);
+  constexpr std::array<size_t, 4> vertices{0x2AC237, 0x2AC0A7, 0x2ABF15, 0x2ABD85};
+  const float frame_scale = portrait ? layout.FrameWidth() / 463.f : .56f;
+  for (size_t mesh : {0x2ABCAE, 0x2ABE34, 0x2ABFC4, 0x2AC156})
+    for (size_t matrix : {mesh + 0x15, mesh + 0x45})
+      SceneMatrix(bytes, matrix, frame_scale, frame_scale);
+  const float half_height = layout.FrameHeight() / (2 * frame_scale) + 25;
   if (portrait) {
-    constexpr std::array<size_t, 3> neon_materials{0x2AB84A, 0x2AB967, 0x2ABA85};
-    for (size_t material : neon_materials)
-      SceneColor(bytes, material + 0x19, .085f, .36f, .82f, 1);
-    const float scale = layout.FrameWidth() / 463.f;
-    for (size_t mesh : {0x2ABCAE, 0x2ABE34, 0x2ABFC4, 0x2AC156})
-      for (size_t matrix : {mesh + 0x15, mesh + 0x45})
-        SceneMatrix(bytes, matrix, scale, scale);
-    constexpr std::array<size_t, 4> vertices{0x2AC237, 0x2AC0A7, 0x2ABF15, 0x2ABD85};
-    FitPopupVerticalStrips(bytes, vertices, 205 / scale + 25, 64);
+    FitPopupStrips(bytes, vertices, half_height, 64);
+  } else {
+    // Preserve 64 source pixels on each axis for the glow and corners. The
+    // visible frame is inset 25 source pixels from the transparent quad edge.
+    const float half_width = layout.FrameWidth() / (2 * frame_scale) + 25;
+    const std::array columns{PopupColumn{half_width, 0x3C00},
+        PopupColumn{half_width - 64, 0x3B00}, PopupColumn{64 - half_width, 0x3000},
+        PopupColumn{-half_width, 0}};
+    FitPopupStrips(bytes, vertices, half_height, 64, columns);
   }
   PortraitScene edited(bytes), offer(offer_bytes), templates(button_bytes);
   auto* group = edited.Find("all.grp");
@@ -2898,13 +2921,23 @@ bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
 
   const auto source_title = *title_template;
   auto action_template = *body_template;
-  RenameSceneString(action_template.data, "../resource/fonts/buttons.milo",
-                    "../resource/fonts/inline_help_icons.milo");
+  constexpr std::string_view shortcut_font = "../resource/fonts/inline_help_icons.milo";
+  RenameSceneString(action_template.data, "../resource/fonts/buttons.milo", shortcut_font);
+  if (!portrait) {
+    auto& data = action_template.data;
+    const auto font = std::search(data.begin(), data.end(), shortcut_font.begin(), shortcut_font.end());
+    if (font == data.end()) return Fail(error, "download queue shortcut style changed");
+    const auto color = size_t(font - data.begin()) + shortcut_font.size();
+    const auto metrics = color + 4 + Be32(data.data() + color);
+    // Size and vertical offset of the inline icon style in the native label.
+    PutFloat(data.data() + metrics, 27.f);
+    PutFloat(data.data() + metrics + 8, -.07f);
+  }
   RenameSceneString(group->data, title_template->name, "song.lbl");
   RenameSceneString(group->data, body_template->name, "drm.lbl");
   title_template->name = "song.lbl";
   body_template->name = "drm.lbl";
-  const float title_z = portrait ? 169.f : 177.f;
+  const float title_z = layout.TitleZ();
   const float history_width = portrait ? kPortraitActionSize : 192.f;
   const float history_x = width / 2 - history_width / 2;
   const float title_width = width - history_width - 6;
@@ -2925,11 +2958,6 @@ bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
                     "../resource/lists/download_queue_list.milo");
   edited.objects.push_back(std::move(history_title));
   edited.objects.push_back(std::move(list));
-  if (!portrait) {
-    edited.RemoveDrawMember("error_panel");
-    PortraitHiddenGroup(edited, templates, "download_queue_unused_frame.grp", {"error_panel"});
-    edited.Before("song.lbl", {"download_queue_unused_frame.grp"});
-  }
 
   QueueArt art{edited, templates};
   constexpr QueueColor white{.98f, .98f, .99f, 1};
@@ -2947,11 +2975,9 @@ bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
   const float list_height = layout.top - layout.Bottom();
   const float list_z = layout.top - list_height / 2;
   art.Box("download_queue_shade", 0, 0, 2200, 1000, 0, {0, 0, 0, .56f}, .8f);
-  art.Box("download_queue_backing", 0, 0, portrait ? layout.FrameWidth() - 3 : width + 62,
-          portrait ? 407 : 436,
-          portrait ? 0 : 6, black, .7f);
-  edited.Before(portrait ? "error_panel" : "song.lbl",
-                {"download_queue_shade.mesh", "download_queue_backing.mesh"});
+  art.Box("download_queue_backing", 0, 0, layout.FrameWidth() - 3, layout.FrameHeight() - 3,
+          0, black, .7f);
+  edited.Before("error_panel", {"download_queue_shade.mesh", "download_queue_backing.mesh"});
   art.Box("download_queue_viewport", 0, list_z, width, list_height, portrait ? 0 : 2,
           portrait ? ui::FooterButtonColor(true) : outline, .6f);
   art.Box("download_queue_list_fill", 0, list_z, width - 2, list_height - 2,
@@ -3049,14 +3075,14 @@ bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
 
   const float half = portrait ? kPortraitActionSize : (width - 7) / 2;
   const float footer_x = (half + (portrait ? 8 : 7)) / 2;
-  const float footer_z = -143, back_z = -181;
-  const float action_height = portrait ? kPortraitActionSize : 34.f;
+  const float footer_z = -143;
+  const float action_height = layout.ActionHeight();
   struct Action { const char* name; float x, z, span; };
   const std::array actions{
       Action{"history", history_x, title_z, history_width},
       Action{"pause_all", -footer_x, footer_z, half},
       Action{"cancel_all", footer_x, footer_z, half},
-      Action{"back", 0, back_z, portrait ? width : 220.f}};
+      Action{"back", 0, Layout::kBackZ, portrait ? width : 220.f}};
   for (const auto& [id, x, z, span] : actions) {
     const std::string stem = std::string("download_queue_") + id;
     const bool history = std::string_view(id) == "history";
@@ -3066,11 +3092,12 @@ bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
     const float radius = portrait ? 0.f : 4.f;
     const float icon_x = portrait ? x : x - span / 2 + 17;
     if (!portrait || back) {
-      const float shift = history ? 9.f : 0.f;
+      const float shift = history ? 17.f : 0.f;
       auto label = action_template;
       label.name = stem + ".lbl";
       PortraitPose(label, 1, x + shift, z);
-      PortraitText(label, portrait ? 14.f : 22.f, span - 2 * shift - 12, 0x22, 32.f);
+      PortraitText(label, portrait ? 14.f : 22.f, span - 2 * shift - (history ? 16.f : 12.f),
+                   0x22, 32.f);
       if (portrait)
         RenameSceneString(label.data, "../resource/fonts/pentatonic_regularcond.milo",
                           "../resource/fonts/portrait_splash.milo");
