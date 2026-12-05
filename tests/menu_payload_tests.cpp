@@ -1378,6 +1378,7 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       CHECK_EQ(count(localized, "rbbz_download_progress",
                      text("recomp.store.download_progress")), 1);
       CHECK_EQ(count(localized, "rbbz_manage_songs", text("recomp.input.interface.manage")), 1);
+      CHECK_EQ(count(localized, "rbbz_manage_title", text("recomp.library.manage.header")), 1);
       CHECK_EQ(count(localized, "loading_tip_03", text("recomp.loading.tip_03.default")), 1);
       CHECK_EQ(count(localized, "rbbz_graphics_preparing", text("recomp.graphics.preparing")), 1);
       CHECK_EQ(count(localized, "rbbz_store_search_description",
@@ -1492,6 +1493,17 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     };
     CHECK_TRUE(has_member(manage_scene.at("all.grp"), "portrait_manage_details.grp"));
     CHECK_TRUE(has_member(manage_scene.at("all.grp"), "portrait_manage_prompt.grp"));
+    const auto& draw_group = manage_scene.at("all.grp");
+    const auto group_offset = [&](std::string_view member) {
+      return std::search(draw_group.begin(), draw_group.end(), member.begin(), member.end());
+    };
+    CHECK_TRUE(group_offset("portrait_manage_header.lbl") < group_offset("portrait_manage_prompt.grp"));
+    const auto& prompt_body = manage_scene.at("portrait_manage_prompt_body.lbl");
+    constexpr std::string_view prompt_font = "../resource/fonts/portrait_splash.milo";
+    const auto font_at = std::search(prompt_body.begin(), prompt_body.end(), prompt_font.begin(), prompt_font.end());
+    CHECK_TRUE(font_at != prompt_body.end() && font_at - prompt_body.begin() >= 25);
+    if (font_at != prompt_body.end() && font_at - prompt_body.begin() >= 25)
+      CHECK_EQ(PortraitSceneWord(&*font_at - 25), 0u);
     CHECK_TRUE(has_member(manage_scene.at("buttons.lst"), "portrait_manage_songs.milo"));
     CHECK_TRUE(has_member(manage_scene.at("portrait_manage_prompt.grp"), "portrait_manage_shade.mesh"));
     CHECK_TRUE(manage_scene.contains("portrait_manage_visibility_off_icon.mesh"));
@@ -1505,6 +1517,15 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     }
     const auto manage_cover = StoredPortraitObjects(portrait_records.at(manage::kCardSceneRecord));
     CHECK_TRUE(manage_cover.contains("album_art.pic") && manage_cover.contains("portrait_manage_cover.mesh"));
+    const auto store_info_scene = StoredPortraitObjects(portrait_records.at(manage::kSceneSource));
+    const auto& store_artist_color = store_info_scene.at("Orange.color");
+    const auto check_artist_accent = [&](const auto& cover) {
+      CHECK_TRUE(has_member(cover.at("artist.lbl"), "Orange.color"));
+      CHECK_TRUE(has_member(cover.at("album.lbl"), "black.color"));
+      const auto& color = cover.at("Orange.color");
+      CHECK_TRUE(std::equal(color.begin() + 17, color.begin() + 33, store_artist_color.begin() + 17));
+    };
+    check_artist_accent(manage_cover);
     CHECK_TRUE(portrait_records.contains(manage::kPortraitListRecord));
 
     BeginCase(provider ? "Ultimate landscape song management authors its real library and store records" :
@@ -1524,6 +1545,7 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       check_loading(records, false);
       CHECK_TRUE(records.contains(manage::kSceneRecord));
       CHECK_TRUE(records.contains(manage::kCardSceneRecord));
+      check_artist_accent(StoredPortraitObjects(records.at(manage::kCardSceneRecord)));
       const auto song = parse(records, "ui/song_select/gen/song_select.dtb");
       const auto* panels = Method(song, "song_select_screen", "panels");
       const auto* update = Method(song, "song_select_panel", "update_current_song");

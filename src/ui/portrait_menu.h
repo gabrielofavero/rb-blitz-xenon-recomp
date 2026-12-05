@@ -177,14 +177,21 @@ struct PortraitManageControl {
   unsigned hint;
 };
 
-inline constexpr size_t kPortraitManageBack = 3;
-inline constexpr size_t kPortraitManageVisibility = 1;
+enum PortraitManageActionIndex : size_t {
+  kPortraitManageBack,
+  kPortraitManagePackage,
+  kPortraitManageVisibility,
+  kPortraitManageDelete,
+  kPortraitManageImport,
+};
+
 inline constexpr std::array kPortraitManageControls{
+    PortraitManageControl{"portrait_manage_back", "kAction_Cancel", 2},
     PortraitManageControl{"portrait_manage_package", "kAction_Start", 4},
     PortraitManageControl{"portrait_manage_visibility", "kAction_Option", 3},
     PortraitManageControl{"portrait_manage_delete", "kAction_ShellOption", 14},
-    PortraitManageControl{"portrait_manage_back", "kAction_Cancel", 2},
     PortraitManageControl{"portrait_manage_import", "kAction_ViewModify", 5}};
+inline constexpr size_t kPortraitManageFooterCount = kPortraitManageImport;
 
 struct PortraitSongManageLayout {
   PortraitStoreOfferLayout offer;
@@ -395,13 +402,13 @@ inline PortraitCalibrationAction PortraitLibraryFooter(float aspect, size_t inde
 
 inline PortraitCalibrationAction PortraitManageEntry(float aspect) {
   const auto layout = PortraitSongs(aspect);
-  return {layout.width / 2 - 20, layout.card_z + 8, 32, 32};
+  return {layout.width / 2 - 17.5f, layout.card_z + 10, 25, 25};
 }
 
 inline PortraitCalibrationAction PortraitManageAction(float aspect, size_t index) {
-  if (index == kPortraitManageControls.size() - 1)
+  if (index == kPortraitManageImport)
     return {0, -168, PortraitLibraryWidth(aspect) * .67f, 32};
-  auto slot = PortraitLibraryFooter(aspect, index, kPortraitManageBack + 1);
+  auto slot = PortraitLibraryFooter(aspect, index, kPortraitManageFooterCount);
   slot.height = PortraitSongManageLayout::footer_height;
   return slot;
 }

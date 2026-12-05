@@ -127,7 +127,8 @@ std::string SourceText(const SongSource& source) {
 std::string DateText(const Package& package) {
   const auto dates = Dates(package.identity);
   if (!dates || !dates->first_seen) return {};
-  const auto formatted = FormatDate(dates->installed ? dates->installed : dates->first_seen);
+  const auto formatted = FormatDate(dates->installed ? dates->installed : dates->first_seen,
+                                    LocalizedText("recomp.library.manage.date_format"));
   if (formatted.empty()) return {};
   return dates->installed
       ? LocalizedFormat("recomp.library.manage.installed", formatted)
@@ -145,6 +146,8 @@ std::vector<Row> Rows(const View& view) {
       const bool has_contents = source.package && source.package->songs.size() > 1;
       const bool can_delete = source.package && CanDelete(*source.package);
       std::vector<Row> rows;
+      if (portrait)
+        rows.push_back({std::string(LocalizedText("recomp.achievements.back")), Action::kCancel});
       if (portrait || has_contents)
         rows.push_back({std::string(LocalizedText("recomp.library.manage.see_package")),
                         Action::kPackage, !has_contents});
@@ -154,8 +157,6 @@ std::vector<Row> Rows(const View& view) {
         rows.push_back({std::string(LocalizedText("recomp.library.manage.hide")), Action::kHide, source.song.identity.empty()});
       if (portrait || can_delete)
         rows.push_back({delete_label(source), Action::kDelete, !can_delete});
-      if (portrait)
-        rows.push_back({std::string(LocalizedText("recomp.achievements.back")), Action::kCancel});
 #if defined(RB_BLITZ_ANDROID)
       rows.push_back({std::string(LocalizedText("recomp.library.manage.import")), Action::kImport});
 #endif

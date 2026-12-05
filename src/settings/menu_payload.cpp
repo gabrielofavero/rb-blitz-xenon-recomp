@@ -3836,8 +3836,10 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         screen::AddLocaleEntry(&roots, "rbbz_manage_locale", locale_id, &why);
         screen::AddLocaleEntry(&roots, "rbbz_manage_cancel", text("recomp.store.cancel"), &why);
         screen::AddLocaleEntry(&roots, "rbbz_music_library_empty", text("recomp.library.empty"), &why);
-        if (portrait_interface)
+        if (portrait_interface) {
           screen::AddLocaleEntry(&roots, "rbbz_manage_songs", text("recomp.input.interface.manage"), &why);
+          screen::AddLocaleEntry(&roots, "rbbz_manage_title", text("recomp.library.manage.header"), &why);
+        }
       }
       if (download_prompt) {
         std::string locale_why;

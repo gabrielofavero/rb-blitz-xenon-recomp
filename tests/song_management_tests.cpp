@@ -2,6 +2,7 @@
 #include "library/song_management.h"
 
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -113,8 +114,21 @@ int main() {
   Check(library::RecordInstalled(digest, &error), "record verified install");
   const auto installed = library::Dates(digest);
   Check(installed && initial && installed->first_seen == initial->first_seen &&
-        installed->installed >= installed->first_seen && !library::FormatDate(installed->installed).empty(),
+        installed->installed >= installed->first_seen &&
+        !library::FormatDate(installed->installed, "%d/%m/%Y").empty(),
         "verified install preserves first seen and supplies a displayable install date");
+  std::tm local_date{};
+  local_date.tm_year = 126;
+  local_date.tm_mon = 11;
+  local_date.tm_mday = 5;
+  local_date.tm_hour = 12;
+  local_date.tm_isdst = -1;
+  const auto timestamp = std::mktime(&local_date);
+  Check(library::FormatDate(timestamp, "%d/%m/%Y") == "05/12/2026" &&
+        library::FormatDate(timestamp, "%m/%d/%Y") == "12/05/2026" &&
+        library::FormatDate(timestamp, "%d.%m.%Y") == "05.12.2026" &&
+        library::FormatDate(0, "%d/%m/%Y").empty(),
+        "the selected date pattern controls ordering and separators independently of the host locale");
   library::ForgetPackage(pack.path);
   Check(!library::IsCataloguedPackage(pack.path, digest) && library::Dates(digest).has_value(),
         "removal keeps dates for reinstall");

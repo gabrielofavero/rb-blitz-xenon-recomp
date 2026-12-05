@@ -57,7 +57,7 @@ std::size_t HiddenCount();
 bool IsHidden(std::string_view identity);
 std::optional<PackageDates> Dates(std::string_view package_identity);
 bool RecordInstalled(std::string_view package_identity, std::string* error = nullptr);
-std::string FormatDate(int64_t utc_seconds);
+std::string FormatDate(int64_t utc_seconds, std::string_view format);
 
 // Publication takes parsed metadata from the existing discovery worker. Each
 // lookup uses one immutable catalog, including when a refresh replaces it.

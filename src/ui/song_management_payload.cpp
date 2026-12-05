@@ -202,7 +202,7 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
       Show("view_offer.ihp", false), SetFocusPanel(V("this")),
       This("set_focus", {S("buttons.lst")}), This("redraw")});
   if (portrait)
-    show.insert(show.end() - 1, C({S("portrait_manage_header.lbl"), S("set_token_fmt"), S("rbbz_manage_songs")}));
+    show.insert(show.end() - 1, C({S("portrait_manage_header.lbl"), S("set_token_fmt"), S("rbbz_manage_title")}));
   close.insert(close.end(), {SetFocusPanel(S(caller)), return_to_caller, W("exit")});
 
   auto panel = C({S("new"), S("UIPanel"), S(name),

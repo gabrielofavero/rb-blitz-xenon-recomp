@@ -323,8 +323,8 @@ bool RecordInstalled(std::string_view package_identity, std::string* error) {
   }, error);
 }
 
-std::string FormatDate(int64_t utc_seconds) {
-  if (utc_seconds <= 0) return {};
+std::string FormatDate(int64_t utc_seconds, std::string_view format) {
+  if (utc_seconds <= 0 || format.empty()) return {};
   const auto time = static_cast<std::time_t>(utc_seconds);
   std::tm local{};
 #if defined(_WIN32)
@@ -333,13 +333,9 @@ std::string FormatDate(int64_t utc_seconds) {
   if (!localtime_r(&time, &local)) return {};
 #endif
   std::ostringstream out;
-  try {
-    out.imbue(std::locale(""));
-  } catch (const std::runtime_error&) {
-    out << std::put_time(&local, "%Y-%m-%d");
-    return out.str();
-  }
-  out << std::put_time(&local, "%x");
+  out.imbue(std::locale::classic());
+  const std::string pattern(format);
+  out << std::put_time(&local, pattern.c_str());
   return out.str();
 }
 

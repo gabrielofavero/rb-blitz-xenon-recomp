@@ -82,6 +82,9 @@ endings and orphaned documents. Auditing without editing is the read-only `docs-
 
 ### Current settings delivery
 
+[Mobile auto-orientation plan](plans/todo/2026-12-05-mobile-auto-orientation-plan.md) covers live
+iOS and Android rotation, gameplay and interface layout, and resize memory validation.
+
 [Portrait gameplay rendering and recovery dialogs](plans/finished/2026-11-26-portrait-gameplay-rendering.md)
 records narrow gameplay targets, matching culling/touch mapping and the readable modal recovery action.
 

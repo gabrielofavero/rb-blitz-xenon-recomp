@@ -206,15 +206,17 @@ int main() {
     CHECK_TRUE(last_row - kPortraitSongRowHeight * layout.ListScale() / 2 >= -layout.prompt_height / 2 + 14);
     CHECK_TRUE(layout.PromptRows() >= 2);
     float right = -layout.offer.width / 2;
-    for (size_t i = 0; i <= kPortraitManageBack; ++i) {
+    for (size_t i = 0; i < kPortraitManageFooterCount; ++i) {
       const auto slot = PortraitManageAction(aspect, i);
       CHECK_TRUE(slot.x - slot.width / 2 >= right - .001f);
       CHECK_TRUE(slot.z + slot.height / 2 < layout.bottom);
       right = slot.x + slot.width / 2;
     }
     Close(right, layout.offer.width / 2);
-    const auto importer = PortraitManageAction(aspect, kPortraitManageControls.size() - 1);
-    CHECK_TRUE(importer.z - importer.height / 2 > PortraitManageAction(aspect, 0).z + layout.footer_height / 2);
+    const auto back = PortraitManageAction(aspect, kPortraitManageBack);
+    Close(back.x - back.width / 2, -layout.offer.width / 2);
+    const auto importer = PortraitManageAction(aspect, kPortraitManageImport);
+    CHECK_TRUE(importer.z - importer.height / 2 > back.z + layout.footer_height / 2);
     const auto cancel = PortraitManagePromptAction(aspect, true, false);
     const auto confirm = PortraitManagePromptAction(aspect, false, false);
     const auto single = PortraitManagePromptAction(aspect, false, true);

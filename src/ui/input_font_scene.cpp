@@ -2241,7 +2241,7 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
       std::tuple{"genre_year.lbl", layout.card_z - 20, 9.f}}) {
     auto* label = edited.Find(name);
     PortraitPose(*label, 1, left + 48, z);
-    const float right = std::string_view(name) == "portrait_song_title.lbl" ? 38.f : 0.f;
+    const float right = std::string_view(name) == "portrait_song_title.lbl" ? 29.f : 0.f;
     PortraitText(*label, size, layout.width - 60 - right, 0x21);
     RenameSceneString(label->data, "../resource/fonts/pentatonic_regularcond.milo",
                       "../resource/fonts/portrait_splash.milo");
@@ -2743,9 +2743,21 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
                     "../resource/fonts/portrait_splash.milo");
   RenameSceneString(label_template.data, "../resource/fonts/pentatonic.milo",
                     "../resource/fonts/portrait_splash.milo");
+  const auto button_template = label_template;
+  constexpr std::string_view label_font = "../resource/fonts/";
+  const auto font = std::search(label_template.data.begin(), label_template.data.end(),
+                                label_font.begin(), label_font.end());
+  // The store title allocates exactly 50 characters. Confirmation copy uses
+  // the label's variable-length mode so wrapping can see the entire message.
+  constexpr size_t fixed_length_before_font = 25;
+  if (font == label_template.data.end() || size_t(font - label_template.data.begin()) < fixed_length_before_font ||
+      Be32(&*font - fixed_length_before_font) != 50)
+    return Fail(error, "song management label capacity revision changed");
+  PutBe32(&*font - fixed_length_before_font, 0);
   const auto label = [&](std::string name, float x, float z, float size, float width,
-                         uint32_t alignment, float height = -1) {
-    auto object = label_template;
+                         uint32_t alignment, float height = -1, bool button = false) {
+    // Fixed glyph buffers keep the full caption bounds available for centering.
+    auto object = button ? button_template : label_template;
     object.name = name;
     PortraitPose(object, 1, x, z, "all.grp");
     PortraitText(object, size, width, alignment, height);
@@ -2782,14 +2794,14 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
     label(stem + ".lbl", slot.x, slot.z, 10, 260, 0x22);
     PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
     QueueShape icon;
-    if (i == 0) {  // Package
+    if (i == ui::kPortraitManagePackage) {
       icon.Box(0, -1, 14, 10, 1);
       icon.Box(0, 5.5f, 16, 2, .5f);
     } else if (i == ui::kPortraitManageVisibility) {
       icon.Arc(0, -4.5f, 9, 1.65f, -.15f, .30f);
       icon.Arc(0, 4.5f, 9, 1.65f, .35f, .30f);
       icon.Box(0, 0, 5.5f, 5.5f, 2.75f);
-    } else if (i == 2) {  // Delete
+    } else if (i == ui::kPortraitManageDelete) {
       icon.Box(0, -2, 10, 10, 1);
       icon.Box(0, 4.5f, 13, 2, .5f);
       icon.Box(0, 6, 5, 2, .5f);
@@ -2829,7 +2841,7 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
   for (const bool cancel : {false, true}) {
     const std::string stem = cancel ? "portrait_manage_prompt_cancel" : "portrait_manage_prompt_accept";
     const auto slot = ui::PortraitManagePromptAction(aspect, cancel, false);
-    label(stem + ".lbl", slot.x, slot.z, 14, slot.width - 8, 0x22, 80);
+    label(stem + ".lbl", slot.x, slot.z, 14, slot.width - 8, 0x22, 80, true);
     PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
   }
   PortraitHiddenGroup(edited, templates, "portrait_manage_confirmation.grp", {"portrait_dialog_panel.mesh",
@@ -2840,8 +2852,8 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
       "portrait_manage_sources.grp", "portrait_manage_confirmation.grp"});
   for (const auto& name : details) edited.RemoveDrawMember(name);
   PortraitHiddenGroup(edited, templates, "portrait_manage_details.grp", details);
-  edited.Before("buttons.lst", {"portrait_manage_details.grp", "portrait_manage_prompt.grp",
-                                "portrait_manage_header.lbl"});
+  edited.Before("buttons.lst", {"portrait_manage_details.grp", "portrait_manage_header.lbl",
+                                "portrait_manage_prompt.grp"});
   auto& list = *edited.Find("buttons.lst");
   PortraitPose(list, layout.ListScale(), 0, layout.ListZ(), "all.grp");
   RenameSceneString(list.data, "../resource/lists/list_store_songpage.milo",
@@ -3152,6 +3164,12 @@ bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
       album_bytes.size() != 177445 || Crc32(album_bytes.data(), album_bytes.size()) != 0xC9B01DCF)
     return Fail(error, "song management cover scene revision changed");
   PortraitScene edited(bytes), album(album_bytes);
+  // Match the RhythmVerse offer's artist accent. Other card labels share black.color.
+  auto artist_color = *edited.Find("black.color");
+  artist_color.name = "Orange.color";
+  SceneColor(artist_color.data, 17, 247.f / 255, 148.f / 255, 30.f / 255, 1);
+  RenameSceneString(edited.Find("artist.lbl")->data, "black.color", artist_color.name);
+  edited.objects.push_back(std::move(artist_color));
   // Use the library's own picture loader on the right-hand RhythmVerse mesh.
   // The picture already targets album.mesh, which owns album.mat in both scenes.
   auto picture = *album.Find("album_art.pic");
