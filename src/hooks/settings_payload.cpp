@@ -18,6 +18,7 @@
 #include <rex/memory/endian.h>
 #include <rex/memory/mapped_ptr.h>
 
+#include "fs/menu_archive_cache.h"
 #include "fs/payload_overlay.h"
 #include "assets/texture_override.h"
 #include "localization/catalog.h"
@@ -154,7 +155,7 @@ bool ReadRecord(rex::filesystem::IFileSystem* vfs, const ArkIndex& index,
 
 bool WriteEphemeralBytes(const std::filesystem::path& path, const Bytes& bytes,
                          const std::function<void()>& pump, std::string* error) {
-  // The archive is mounted only after this stream closes and lives in a PID-specific
+  // The archive is mounted only after this stream closes and lives in a session-specific
   // cache directory. A durable, atomic replace would wait for a 50+ MB disk flush
   // before launch, although no process can use a partial archive from this boot.
   std::error_code ec;
@@ -195,8 +196,8 @@ void CollectLocale(const ui::dtb::Node& node, std::map<std::string, std::string>
 
 }
 
-bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restart_boot,
-                        const std::function<void()>& pump_startup_window) {
+bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache& cache,
+                        bool settings_restart_boot, const std::function<void()>& pump_startup_window) {
   offline_powerups::SetRoutesReady(false);
   ultimate_runtime::SetSongEntryRouteReady(false);
   ultimate_runtime::SetSelectionRouteReady(false);
@@ -644,8 +645,8 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
   // Only generated records live in the cache root, and when a payload is installed the part also
   // carries a byte-for-byte copy of the mounted part those records were appended to. Installed game
   // and provider files on disk stay read-only either way: nothing here is ever written back.
-  const auto root = REX_PATHS().cache_root.Get() / "settings-menu" /
-                    std::to_string(platform::ThisProcessId());
+  if (!cache.Prepare(REX_PATHS().cache_root.Get(), platform::ThisProcessId(), &error)) return fail();
+  const auto& root = cache.directory();
   if (!WriteEphemeralBytes(root / part_path, part, pump_startup_window, &error) ||
       !WriteEphemeralBytes(root / "gen/patch_xbox.hdr", header, pump_startup_window,
                            &error)) return fail();

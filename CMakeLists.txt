@@ -230,6 +230,7 @@ set(RBBLITZ_SOURCES
     src/hooks/portrait_layout.cpp
     src/hooks/portrait_camera.cpp
     src/hooks/settings_payload.cpp
+    src/fs/menu_archive_cache.cpp
     src/hooks/offline_powerups.cpp
     src/settings/menu_payload.cpp
     src/ui/song_management_payload.cpp
@@ -1471,6 +1472,10 @@ if(BUILD_TESTING)
     )
     target_include_directories(rb_blitz_payload_overlay_tests PRIVATE src)
     add_payload_test(payload_overlay rb_blitz_payload_overlay_tests)
+    add_executable(rb_blitz_menu_archive_cache_tests
+        tests/menu_archive_cache_tests.cpp src/fs/menu_archive_cache.cpp)
+    target_include_directories(rb_blitz_menu_archive_cache_tests PRIVATE src)
+    add_payload_test(menu_archive_cache rb_blitz_menu_archive_cache_tests)
     add_executable(rb_blitz_payload_overlay_runtime_tests
         tests/payload_overlay_runtime_tests.cpp src/fs/payload_overlay.cpp)
     target_include_directories(rb_blitz_payload_overlay_runtime_tests PRIVATE src tests)

@@ -621,8 +621,8 @@ the record executes. `{notify "â€¦"}` is *not* a usable marker (no log line,
 no-op).
 
 The metadata writer's half of the measurement is `rb_blitz_store_payload_tests dump-menu <dtb>` and
-`dump-strings <dtb>`: extract a boot's generated payload (`scripts/assets/hmx_ark.py extract --hdr
-<profile>/cache/settings-menu/<pid>/gen/patch_xbox.hdr`) and these print the option array the guest
+`dump-strings <dtb>`: extract the running game's generated payload (`scripts/assets/hmx_ark.py extract --hdr
+<cache-root>/settings-menu/<session>/gen/patch_xbox.hdr`) and these print the option array the guest
 will load and the locale keys it will look up. That is how "the row was authored" was told apart from
 "the row is in the record the guest reads" on 2026-10-20.
 

@@ -47,6 +47,7 @@
 #include "hooks/screenshots.h"
 #include "hooks/settings_bridge_hooks.h"
 #include "hooks/settings_payload.h"
+#include "fs/menu_archive_cache.h"
 #include "hooks/shell_music.h"
 #include "hooks/ultimate.h"
 #include "loading/load_trace.h"
@@ -617,7 +618,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::store::RequestCatalogueRefresh("the boot asked");
     graphics_loading_payload_ready_ =
         rb_blitz::settings::InstallMenuPayload(
-            &title, settings_restart_boot_, [this] { PumpStartupWindow(); });
+            &title, menu_archive_cache_, settings_restart_boot_, [this] { PumpStartupWindow(); });
     if (!graphics_loading_payload_ready_)
       return rex::Err(rex::ErrorCategory::kValidation, "the required startup menu payload could not be installed");
     rb_blitz::settings::bridge::Configure();
@@ -733,6 +734,12 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #if defined(RB_BLITZ_IOS)
     rb_blitz::platform::StopIOSCrashLog();
 #endif
+  }
+
+  void OnRelease() override {
+    // TitleApp stops and unloads the guest before releasing app resources.
+    menu_archive_cache_.Close();
+    TitleApp::OnRelease();
   }
 
  private:
@@ -1027,6 +1034,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #endif
   rex::CLIArgList startup_args_;
   std::unique_ptr<rb_blitz::settings::boot::SettingsBoot> settings_boot_;
+  rb_blitz::fs::MenuArchiveCache menu_archive_cache_;
   rb_blitz::profile::ProfileApplyReport profile_apply_;
   std::string selected_backend_;
   bool settings_restart_boot_ = false;
