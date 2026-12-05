@@ -845,7 +845,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                                 InterfaceBindingRow(profile::remap::Target::kY,
                                                     "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kX,
-                                                    "Open Manage Songs in landscape", locale),
+                                                    "Open Manage Songs", locale),
                                 InterfaceBindingRow(profile::remap::Target::kBack,
                                                     "", locale),
                                 InterfaceBindingRow(profile::remap::Target::kLeftTrigger,

@@ -196,6 +196,33 @@ int main() {
   CHECK_TRUE(title.top - title.height >= artist.top + 4);
   // The frame reaches 2.7 units above the artwork.
   CHECK_TRUE(artist.top - artist.height >= offer.art_top + 2.7f + 6);
+  BeginCase("portrait Manage Songs keeps four footer targets and fits its confirmation rows");
+  for (float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {
+    const auto layout = PortraitSongManage(aspect);
+    const auto entry = PortraitManageEntry(aspect);
+    CHECK_TRUE(entry.x + entry.width / 2 < layout.offer.width / 2);
+    CHECK_TRUE(entry.z + entry.height / 2 < PortraitSongsLayout::card_z + PortraitSongsLayout::card_height / 2);
+    const float last_row = layout.ListZ() - (layout.PromptRows() - 1) * kPortraitSongRowStep * layout.ListScale();
+    CHECK_TRUE(last_row - kPortraitSongRowHeight * layout.ListScale() / 2 >= -layout.prompt_height / 2 + 14);
+    CHECK_TRUE(layout.PromptRows() >= 2);
+    float right = -layout.offer.width / 2;
+    for (size_t i = 0; i <= kPortraitManageBack; ++i) {
+      const auto slot = PortraitManageAction(aspect, i);
+      CHECK_TRUE(slot.x - slot.width / 2 >= right - .001f);
+      CHECK_TRUE(slot.z + slot.height / 2 < layout.bottom);
+      right = slot.x + slot.width / 2;
+    }
+    Close(right, layout.offer.width / 2);
+    const auto importer = PortraitManageAction(aspect, kPortraitManageControls.size() - 1);
+    CHECK_TRUE(importer.z - importer.height / 2 > PortraitManageAction(aspect, 0).z + layout.footer_height / 2);
+    const auto cancel = PortraitManagePromptAction(aspect, true, false);
+    const auto confirm = PortraitManagePromptAction(aspect, false, false);
+    const auto single = PortraitManagePromptAction(aspect, false, true);
+    CHECK_TRUE(cancel.x + cancel.width / 2 < confirm.x - confirm.width / 2);
+    CHECK_TRUE(layout.ConfirmationBodyTop() - layout.ConfirmationBodyHeight() > confirm.z + confirm.height / 2);
+    CHECK_TRUE(confirm.z - confirm.height / 2 > -layout.ConfirmationHeight() / 2);
+    Close(single.width, layout.offer.TextWidth());
+  }
   BeginCase("portrait powerups separate the complete song card, three choices and footer");
   CHECK_TRUE(PortraitSplashScreen("powerup_select_screen", "powerup_select_panel"));
   for (float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {

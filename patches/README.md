@@ -116,8 +116,17 @@ publishes successful shader event writes to exact-address waiters in the
 shared command processor.
 [0112 resolve write-through](rexglue-sdk-v0.11/0112-resolve-write-through.patch)
 owns simultaneous publication of the canonical resolve and the compatible
-cached RGBA8 image. Patch 0106 supplies the fused resolve and 0110 supplies
-the separate Vulkan direct reload path.
+cached RGBA8 image. It tracks writes to separate scaled storage without
+marking the shared-memory mirror current, so vertex and index uploads still
+refresh allocations that share a host page with a resolve. CPU write watches
+continue to protect scaled resolve pages. This is shared Xenos code for Vulkan
+and D3D12. Patch 0106 supplies the fused resolve and 0110 supplies the separate
+Vulkan direct reload path.
+The 16 KiB page regression reproduces the skipped upload with the previous
+publication behavior. The corrected stack replays cleanly and passes the
+focused macOS arm64 SDK tests. The iOS arm64 release variants and Android
+arm64 Vulkan module build. Live iPhone rendering, Windows, Linux, D3D12 and
+other architectures remain unverified for this correction.
 [0113 bounded transfer render area](rexglue-sdk-v0.11/0113-vulkan-bounded-transfer-render-area.patch)
 owns Vulkan ownership-transfer and resolve-clear pass bounds.
 [0114 deferred scaled resolves](rexglue-sdk-v0.11/0114-vulkan-deferred-scaled-resolves.patch)

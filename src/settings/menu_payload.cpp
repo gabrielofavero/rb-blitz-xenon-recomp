@@ -2387,6 +2387,7 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
   apply.push_back(c({s("popup_neon"), s("set_local_scale"), f(1), f(1), f(1.75f)}));
   apply.push_back(c({s("popup_neon"), s("set_local_pos"), f(0), f(0), f(0)}));
   apply.push_back(c({s("portrait_search.lbl"), s("set_token_fmt"), s("search")}));
+  apply.push_back(c({s("portrait_manage_entry.lbl"), s("set_token_fmt"), s("rbbz_manage_songs")}));
   for (const auto& [name, token] : {
       std::pair{"portrait_tab_songs.lbl", "my_songs"}, std::pair{"portrait_tab_store.lbl", "store"},
       std::pair{"portrait_tab_messages.lbl", "header_inbox"}, std::pair{"portrait_tab_recs.lbl", "recs"}}) {
@@ -3829,11 +3830,14 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           return false;
         }
       }
-      if (!portrait_interface) {
+      {
         std::string why;
         screen::AddLocaleEntry(&roots, "rbbz_manage", text("recomp.library.manage"), &why);
+        screen::AddLocaleEntry(&roots, "rbbz_manage_locale", locale_id, &why);
         screen::AddLocaleEntry(&roots, "rbbz_manage_cancel", text("recomp.store.cancel"), &why);
         screen::AddLocaleEntry(&roots, "rbbz_music_library_empty", text("recomp.library.empty"), &why);
+        if (portrait_interface)
+          screen::AddLocaleEntry(&roots, "rbbz_manage_songs", text("recomp.input.interface.manage"), &why);
       }
       if (download_prompt) {
         std::string locale_why;
@@ -4051,20 +4055,30 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   // Independently enabled tabs share one cyclic route and one header appearance.
   const auto& menu_config = screen::CurrentMenuConfiguration();
-  bool landscape_management = false;
-  if (!portrait_interface) {
+  const auto management_portrait = portrait_interface ? std::optional{menu_config.portrait_aspect} : std::nullopt;
+  bool song_management_available = false;
+  {
     std::vector<uint8_t> source, scene, card_source, picture, card;
+    std::vector<uint8_t> buttons, list_source, list;
     std::string why;
-    if (read(ui::song_management::kSceneSource, &source, &why) &&
-        ui::input_font::PrepareSongManagement(source, &scene, &why) &&
+    const auto aspect = menu_config.portrait_aspect;
+    const bool portrait_ready = !portrait_interface ||
+        (read(ui::input_font::kListRecord, &buttons, &why) &&
+         read("ui/resource/lists/gen/list_store_songpage.milo_xbox", &list_source, &why) &&
+         ui::input_font::PreparePortraitStoreList(list_source, buttons, "info", &list, &why));
+    if (portrait_ready && read(ui::song_management::kSceneSource, &source, &why) &&
+        (portrait_interface ? ui::input_font::PreparePortraitSongManagement(source, buttons, aspect, &scene, &why)
+                            : ui::input_font::PrepareSongManagement(source, &scene, &why)) &&
         read(ui::song_management::kCardSceneSource, &card_source, &why) &&
         read(ui::song_management::kCardPictureSource, &picture, &why) &&
-        ui::input_font::PrepareSongManagementCard(card_source, picture, &card, &why)) {
+        ui::input_font::PrepareSongManagementCard(card_source, picture, &card, &why,
+                                                  portrait_interface ? &buttons : nullptr, aspect)) {
       built[ui::song_management::kSceneRecord] = std::move(scene);
       built[ui::song_management::kCardSceneRecord] = std::move(card);
-      landscape_management = true;
+      if (portrait_interface) built[ui::song_management::kPortraitListRecord] = std::move(list);
+      song_management_available = true;
     } else {
-      note("the landscape song management scene could not be read: " + why);
+      note("the song management scene could not be prepared: " + why);
     }
   }
   const bool four_by_three = menu_config.four_by_three;
@@ -4100,9 +4114,9 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             if (portrait_interface &&
                 !AddPortraitSongsLayout(&roots, menu_config.portrait_aspect, error)) return false;
             std::string why;
-            if (!ui::song_management::AddLibraryRoutes(&roots, landscape_management, &why))
+            if (!ui::song_management::AddLibraryRoutes(&roots, song_management_available, &why, management_portrait))
               note("the My Songs management route was refused: " + why);
-            else if (landscape_management && four_by_three &&
+            else if (song_management_available && four_by_three &&
                      !FitFourByThreePanel(&roots, ui::song_management::kLibraryPanel, error))
               return false;
           }
@@ -4269,9 +4283,9 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         note("routing the details page's Download rows was refused: " + why);
       }
       why.clear();
-      if (!store::AddLibraryManagement(&info_roots, &why, landscape_management)) {
+      if (!store::AddLibraryManagement(&info_roots, &why, song_management_available, management_portrait)) {
         note("adding the details page's library management was refused: " + why);
-      } else if (landscape_management && four_by_three &&
+      } else if (song_management_available && four_by_three &&
                  !FitFourByThreePanel(&info_roots, ui::song_management::kStorePanel, &why)) {
         note("fitting the store's management panel was refused: " + why);
       }

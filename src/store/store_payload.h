@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -453,7 +454,7 @@ bool AddDownloadPopup(std::vector<ui::dtb::Node>* store_info_roots, std::string*
 // Live ownership queries, package deletion and the leave-without-refresh confirmation.
 // Uses the title's own error dialog scene and widgets.
 bool AddLibraryManagement(std::vector<ui::dtb::Node>* store_info_roots, std::string* why,
-                          bool landscape = false);
+                          bool management_panel = false, std::optional<float> portrait = {});
 
 // The details page's Preview Audio row is built from `refresh_buttons`' own preview block, and its
 // gate is `{&& is_song {offer has_data preview_audio} {is_allowed_to_preview_offer offer}}`. The

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ui/song_management_payload.h"
 #include "ui/menu_options.h"
+#include "ui/portrait_menu.h"
 
 #include <algorithm>
 #include <bit>
@@ -160,7 +161,8 @@ Node CardDefinition(std::string_view name) {
               C({S("set"), loading, S("FALSE")})})})});
 }
 
-Node PanelDefinition(std::string_view name, std::string_view card, std::string_view caller, bool store) {
+Node PanelDefinition(std::string_view name, std::string_view card, std::string_view caller,
+                     bool store, std::optional<float> portrait) {
   const Node pos = C({S("buttons.lst"), S("selected_pos")});
   const Node act = C({S("write_file"), C({S("sprintf"), T("rbbz-manage/row/%i"), pos}), I(0)});
   const Node return_to_caller = store
@@ -168,6 +170,7 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
       : C({S(caller), S("rbbz_return_from_manage")});
   const Node focus = R("focus");
   const Node working = Q("deleting");
+  const int displayed_rows = portrait ? PortraitSongManage(*portrait).PromptRows() : 4;
   const Node row_disabled = C({S("file_exists"),
       C({S("sprintf"), T("rbbz-manage/disabled/%i"), V("manage_row")})});
   const Node active = P("active");
@@ -198,9 +201,11 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
       Show("loading.grp", false), Show("cost.lbl", false), Show("cost_ps3.lbl", false),
       Show("view_offer.ihp", false), SetFocusPanel(V("this")),
       This("set_focus", {S("buttons.lst")}), This("redraw")});
+  if (portrait)
+    show.insert(show.end() - 1, C({S("portrait_manage_header.lbl"), S("set_token_fmt"), S("rbbz_manage_songs")}));
   close.insert(close.end(), {SetFocusPanel(S(caller)), return_to_caller, W("exit")});
 
-  return C({S("new"), S("UIPanel"), S(name),
+  auto panel = C({S("new"), S("UIPanel"), S(name),
       A({S("file"), T("../store/song_management.milo")}),
       A({S("focus"), S("buttons.lst")}),
       A({S("active"), S("FALSE")}),
@@ -226,8 +231,8 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
           C({S("store_info.ihp"), S("clear_action_token"), S("kAction_ShellOption")})}),
           This("close_manage")})}),
       Member("redraw_rows", {C({S("do"), A({V("manage_rows"), R("rows")}),
-          C({S("buttons.lst"), S("set"), S("display_num"), I(4)}),
-          C({S("buttons.lst"), S("set"), S("max_display"), I(3)}),
+          C({S("buttons.lst"), S("set"), S("display_num"), I(displayed_rows)}),
+          C({S("buttons.lst"), S("set"), S("max_display"), I(displayed_rows - 1)}),
           C({S("buttons.lst"), S("set_data"), V("manage_rows")}),
           C({S("foreach_int"), V("manage_row"), I(0), C({S("size"), V("manage_rows")}),
               C({S("if"), row_disabled, C({S("buttons.lst"), S("disable_data"), V("manage_row")})})}),
@@ -248,6 +253,65 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
           Choice("kAction_Cancel", "cancel_manage"),
           Choice("kAction_Confirm", "activate"),
           A({S("kAction_Up"), Unhandled()}), A({S("kAction_Down"), Unhandled()}), I(1)})})});
+  if (!portrait) return panel;
+
+  const Node song_actions = Q("song-actions");
+  const Node sources = Q("sources");
+  const Node rows = V("manage_rows");
+  const Node title = C({S("elem"), details, I(0)});
+  const Node message = C({S("elem"), details, I(1)});
+  const auto action_label = [&](std::string_view label, unsigned index) {
+    return C({S("if_else"), C({S(">"), C({S("size"), rows}), I(index)}),
+        C({S("do"), Label(label, C({S("elem"), rows, I(index)})), Show(label, true)}), Show(label, false)});
+  };
+  const auto accept_prompt = [&](Node index) {
+    return C({S("if_else"), Q("refresh"), refresh, This("portrait_action", {std::move(index)})});
+  };
+  std::vector<Node> show_actions{S("do"), A({rows, R("rows")}), Show("buttons.lst", false),
+      Show("portrait_manage_prompt.grp", false), Show("portrait_manage_details.grp", true),
+      C({S(card), S("show_card"), I(0)}), Label("song.lbl", title), Label("drm.lbl", body)};
+  for (unsigned i = 0; i < kPortraitManageControls.size(); ++i)
+    show_actions.push_back(action_label(std::string(kPortraitManageControls[i].name) + ".lbl", i));
+
+  const Node source_list = C({S("do"), Show("portrait_manage_confirmation.grp", false),
+      Show("portrait_manage_sources.grp", true), Label("portrait_manage_sources_title.lbl", title),
+      Label("portrait_manage_sources_body.lbl", message), This("redraw_rows"),
+      This("set_focus", {S("buttons.lst")})});
+  const Node confirmation = C({S("do"), Show("buttons.lst", false), Show("portrait_manage_sources.grp", false),
+      Show("portrait_manage_confirmation.grp", true), Label("portrait_manage_prompt_title.lbl", title),
+      Label("portrait_manage_prompt_body.lbl", message), C({S("do"), A({rows, R("rows")}),
+          action_label("portrait_manage_prompt_accept.lbl", 0), action_label("portrait_manage_prompt_cancel.lbl", 1)})});
+  const Node show_prompt = C({S("do"), Show("portrait_manage_details.grp", false), clear_card,
+      Show("portrait_manage_prompt.grp", true), C({S("if_else"), sources, source_list, confirmation})});
+  *Method(panel, "redraw") = Member("redraw", {C({S("if_else"), Q("active"), C({S("do"),
+      A({details, R("text")}), C({S("if_else"), song_actions, C(std::move(show_actions)), show_prompt})}),
+      This("close_manage")})});
+
+  auto& actions = Method(panel, "BUTTON_DOWN_MSG")->kids[1].kids;
+  *FindCase(*Method(panel, "BUTTON_DOWN_MSG"), "kAction_Confirm") =
+      A({S("kAction_Confirm"), C({S("if_else"), song_actions,
+          This("portrait_action", {focus}), C({S("unless"), working,
+              C({S("if_else"), sources, This("activate"), accept_prompt(focus)})})}), I(1)});
+  for (size_t i = 0; i < kPortraitManageControls.size(); ++i) {
+    if (i == kPortraitManageBack) continue;
+    const auto& control = kPortraitManageControls[i];
+    const Node action = This("portrait_action", {I(i)});
+    const Node route = control.hint == 4
+        ? C({S("if_else"), song_actions, action,
+            C({S("unless"), C({S("||"), sources, working}), accept_prompt(I(0))})})
+        : C({S("if"), song_actions, action});
+    actions.insert(actions.end() - 1, A({S(control.action), route, I(1)}));
+  }
+  actions.insert(actions.end() - 1, {
+      A({S("kAction_Left"), W("previous-action"), I(1)}),
+      A({S("kAction_Right"), W("next-action"), I(1)})});
+  *Method(panel, "SCROLL_MSG") = Member("SCROLL_MSG", {I(1)});
+  *Method(panel, "SELECT_MSG") = Member("SELECT_MSG", {C({S("if"), C({S("&&"),
+      sources, C({S("=="), V("component"), S("buttons.lst")})}), This("activate")}), I(1)});
+  panel.kids.push_back(Member("portrait_action", {A({V("manage_action")}),
+      C({S("write_file"), C({S("sprintf"), T("rbbz-manage/row/%i"), V("manage_action")}), I(0)}),
+      This("redraw_or_package")}));
+  return panel;
 }
 
 Node Provider() { return This("get_songs_provider"); }
@@ -401,7 +465,7 @@ bool PatchSearch(Node& panel) {
 
 // Package browsing uses the same list and detail widgets as Search. Its rows
 // come from the captured package membership, including explicitly hidden songs.
-bool AddPackageResults(Node& panel, Node& screen) {
+bool AddPackageResults(Node& panel, Node& screen, bool portrait) {
   auto* select = Method(panel, "SELECT_MSG");
   auto* buttons = Method(panel, "BUTTON_DOWN_MSG");
   auto* scroll = Method(panel, "SCROLL_MSG");
@@ -496,12 +560,31 @@ bool AddPackageResults(Node& panel, Node& screen) {
                               C({S("if_else"), old_id, C({Provider(), S("get_position"), old_id}),
                                   C({S("min"), old_pos, C({S("-"), Count("songs.lst"), I(1)})})})})}),
                           This("update_current_song")})}), manage})}), I(1)})});
+  if (portrait) {
+    auto& open = Method(panel, "rbbz_show_package")->kids;
+    open.insert(open.end(), {Show("sorting.lbl", false), Show("portrait_search.lbl", false),
+        Label("portrait_package_title.lbl", C({S("elem"), R("text"), I(0)})),
+        Show("portrait_package_title.lbl", true)});
+    auto& scroll_package = Method(panel, "rbbz_scroll_package")->kids;
+    scroll_package.insert(scroll_package.end() - 1, C({S("if_else"), result_selected,
+        Show("portrait_manage_entry.lbl", true), Show("portrait_manage_entry.lbl", false)}));
+    auto& close = Method(panel, "rbbz_close_package")->kids;
+    close.insert(close.begin() + 4, {Show("portrait_package_title.lbl", false), Show("portrait_search.lbl", true)});
+    exit->kids.push_back(C({S("song_select_panel"), S("rbbz_clear_package_title")}));
+    panel.kids.push_back(Member("rbbz_clear_package_title", {Show("portrait_package_title.lbl", false),
+        Show("portrait_search.lbl", true)}));
+  }
   return true;
 }
 
 }  // namespace
 
-bool AddPanel(std::vector<Node>* roots, bool store, std::string* error) {
+Node SelectLocale() {
+  return C({S("write_file"), C({S("sprintf"), T("rbbz-manage/locale/%s"),
+      C({S("localize"), S("rbbz_manage_locale")})}), I(0)});
+}
+
+bool AddPanel(std::vector<Node>* roots, bool store, std::string* error, std::optional<float> portrait) {
   if (!roots) return Refuse(error, "no management record");
   const auto* name = store ? kStorePanel : kLibraryPanel;
   const auto* card = store ? "rbbz_store_manage_card" : "rbbz_song_manage_card";
@@ -512,7 +595,7 @@ bool AddPanel(std::vector<Node>* roots, bool store, std::string* error) {
   panels->kids.push_back(S(name));
   panels->kids.push_back(S(card));
   roots->insert(roots->begin(), {CardDefinition(card),
-      PanelDefinition(name, card, store ? "store_info_panel" : "song_select_panel", store)});
+      PanelDefinition(name, card, store ? "store_info_panel" : "song_select_panel", store, portrait)});
   return true;
 }
 
@@ -524,13 +607,14 @@ bool EnsureLibrarySearch(std::vector<Node>* roots, std::string* error) {
   return true;
 }
 
-bool AddLibraryRoutes(std::vector<Node>* roots, bool landscape, std::string* error) {
+bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* error,
+                      std::optional<float> portrait) {
   if (!roots) return Refuse(error, "no song selection record");
   auto staged = *roots;
   auto* panel = Object(staged, "song_select_panel");
   auto* screen = Object(staged, "song_select_screen");
   if (!panel || !screen) return Refuse(error, "song selection objects are missing");
-  if (landscape && !Method(*panel, "search_for") && !AddRetailSearch(*panel))
+  if (management && !Method(*panel, "search_for") && !AddRetailSearch(*panel))
     return Refuse(error, "retail search entry could not be composed");
   auto* update = Method(*panel, "update_current_song");
   auto* buttons = Method(*panel, "BUTTON_DOWN_MSG");
@@ -557,10 +641,11 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool landscape, std::string* err
       I(1), C({S("if_else"), Q("refresh-view"),
           C({S("do"), This("rbbz_refresh_visibility"), I(1)}), C(std::move(select_body))})}));
 
-  if (landscape) {
-    const Node manage_hint = C({S("InlineHelp.ihp"), S("set_action_token"),
-        S("kAction_ShellOption"), S("rbbz_manage")});
-    const Node clear_hint = C({S("InlineHelp.ihp"), S("clear_action_token"), S("kAction_ShellOption")});
+  if (management) {
+    const Node manage_hint = portrait ? Show("portrait_manage_entry.lbl", true) :
+        C({S("InlineHelp.ihp"), S("set_action_token"), S("kAction_ShellOption"), S("rbbz_manage")});
+    const Node clear_hint = portrait ? Show("portrait_manage_entry.lbl", false) :
+        C({S("InlineHelp.ihp"), S("clear_action_token"), S("kAction_ShellOption")});
     const Node trial = C({S("trial_mgr"), S("get_trial_mode")});
     const auto restricted = [&](Node song) {
       return C({S("&&"), trial, C({S("!"), C({std::move(song), S("trial_song")})})});
@@ -580,7 +665,7 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool landscape, std::string* err
         C({S("if_else"), Q("ordinary-empty"),
             C({S("do"), Show("songs.lst", false), Show("scroller.grp", false),
                 C({S("artist.lbl"), S("set_token_fmt"), S("rbbz_music_library_empty")})}),
-            C({S("do"), Show("songs.lst", true), Show("scroller.grp", true)})})}));
+            C({S("do"), Show("songs.lst", true), Show("scroller.grp", !portrait)})})}));
     if (auto* shortcuts = Method(*panel, "show_shortcuts")) {
       std::vector<Node> body{S("unless"), Q("ordinary-empty")};
       for (size_t i = 1; i < shortcuts->kids.size(); ++i) body.push_back(std::move(shortcuts->kids[i]));
@@ -603,7 +688,7 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool landscape, std::string* err
     }
     const Node show_manage = C({S(kLibraryPanel), S("show_manage")});
     manage->kids.resize(1);
-    manage->kids.push_back(C({S("unless"), C({S("ui"), S("in_transition")}),
+    manage->kids.push_back(C({S("unless"), C({S("ui"), S("in_transition")}), SelectLocale(),
         C({S("if_else"), Q("refresh-needed"),
             C({S("do"), W("reopen-refresh"), This("stop_preview_audio"), show_manage}),
             C({S("do"), A({V("managed_song"), This("get_current_song")}),
@@ -618,7 +703,7 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool landscape, std::string* err
         C({S("if_else"), Q("changed"), This("rbbz_refresh_visibility"), This("update_current_song")})}));
   }
   if (search && !PatchSearch(*panel)) return Refuse(error, "song search lifecycle changed");
-  if (landscape && !AddPackageResults(*panel, *screen))
+  if (management && !AddPackageResults(*panel, *screen, portrait.has_value()))
     return Refuse(error, "package results could not reuse the song search view");
   panel->kids.push_back(A({S("rbbz_search_built"), S("FALSE")}));
   panel->kids.push_back(A({S("rbbz_query"), T("")}));
@@ -634,7 +719,7 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool landscape, std::string* err
       C({S("!"), C({S("shortcuts.grp"), S("showing")})})}), This("rbbz_refresh_visibility")});
   if (auto* existing = Method(*panel, "poll")) existing->kids.push_back(poll);
   else panel->kids.push_back(Member("poll", {poll}));
-  if (landscape && !AddPanel(&staged, false, error)) return false;
+  if (management && !AddPanel(&staged, false, error, portrait)) return false;
   *roots = std::move(staged);
   return true;
 }

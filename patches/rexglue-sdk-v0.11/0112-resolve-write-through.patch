@@ -1,4 +1,5 @@
 diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/texture/cache.cpp
+index 50df3b7..44f49c9 100644
 --- a/src/gpu/xenos/pipeline/texture/cache.cpp
 +++ b/src/gpu/xenos/pipeline/texture/cache.cpp
 @@ -16,6 +16,7 @@
@@ -9,7 +10,7 @@ diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/t
  #include "gpu/xenos/pipeline/texture/cache.h"
  #include <rex/xenos/texture.h>
  #include <rex/xenos/register.h>
-@@ -138,6 +139,11 @@
+@@ -138,6 +139,11 @@ void TextureCache::BeginFrame() {
  }
  
  void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) {
@@ -21,14 +22,16 @@ diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/t
    if (length_unscaled == 0) {
      return;
    }
-@@ -164,7 +170,44 @@
+@@ -164,7 +170,46 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled)
    }
  
    // Toggling a texture between scaled and unscaled relies on this invalidation.
 -  GetSharedMemory().RangeWrittenByGPU(start_unscaled, length_unscaled);
-+  GetSharedMemory().RangeWrittenByGPU(start_unscaled, length_unscaled,
-+                                      refreshed_texture ? &refreshed_texture->base_watch_handle_
-+                                                        : nullptr);
++  GetSharedMemory().RangeWrittenByGPU(
++      start_unscaled, length_unscaled, refreshed_texture ? &refreshed_texture->base_watch_handle_
++                                                         : nullptr,
++      IsDrawResolutionScaled() ? SharedMemory::GpuWriteTarget::kScaledResolve
++                               : SharedMemory::GpuWriteTarget::kSharedMemory);
 +}
 +
 +TextureCache::Texture* TextureCache::FindTextureForResolveWriteThrough(
@@ -67,7 +70,7 @@ diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/t
  }
  
  u32 TextureCache::GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle) {
-@@ -256,6 +299,9 @@
+@@ -256,6 +301,9 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
  
    // Scaled resolves are watched too, to detect CPU reuse of the memory.
    texture.UpdateAndWatch(GetSharedMemory().AcquireLock());
@@ -154,9 +157,27 @@ diff --git a/src/gpu/xenos/shaders/resolve_direct_rgba8.inc b/src/gpu/xenos/shad
    if (endian == 1u || endian == 2u) {
      rgba = ((rgba & 0x00FF00FFu) << 8u) | ((rgba & 0xFF00FF00u) >> 8u);
 diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+index 24a97ae..1d1d92c 100644
 --- a/src/gpu/xenos/shared_memory.cpp
 +++ b/src/gpu/xenos/shared_memory.cpp
-@@ -220,7 +220,8 @@
+@@ -37,6 +37,7 @@ void SharedMemory::InitializeCommon() {
+   num_system_page_flags_ = ((kBufferSize >> page_size_log2_) + 63) / 64;
+   system_page_flags_valid_.assign(num_system_page_flags_, 0);
+   system_page_flags_valid_and_gpu_written_.assign(num_system_page_flags_, 0);
++  system_page_flags_scaled_resolved_.assign(num_system_page_flags_, 0);
+ 
+   write_listener_ = write_watch_.AddWriteListener(*this);
+   write_listener_registered_ = true;
+@@ -83,6 +84,8 @@ void SharedMemory::ShutdownCommon() {
+   system_page_flags_valid_.shrink_to_fit();
+   system_page_flags_valid_and_gpu_written_.clear();
+   system_page_flags_valid_and_gpu_written_.shrink_to_fit();
++  system_page_flags_scaled_resolved_.clear();
++  system_page_flags_scaled_resolved_.shrink_to_fit();
+   num_system_page_flags_ = 0;
+ }
+ 
+@@ -220,7 +223,8 @@ void SharedMemory::FireWatches(u32 page_first, u32 page_last, bool invalidated_b
    FireWatchesLocked(page_first, page_last, invalidated_by_gpu);
  }
  
@@ -166,7 +187,7 @@ diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
    u32 address_first = page_first << page_size_log2_;
    u32 address_last = (page_last << page_size_log2_) + ((1 << page_size_log2_) - 1);
    u32 bucket_first = address_first >> kWatchBucketSizeLog2;
-@@ -237,7 +238,8 @@
+@@ -237,7 +241,8 @@ void SharedMemory::FireWatchesLocked(u32 page_first, u32 page_last, bool invalid
        WatchRange* range = node->range;
        // Fetch the next node first, since the callback breaks the links.
        node = node->bucket_node_next;
@@ -176,18 +197,19 @@ diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
          range->callback(range->callback_context, range->callback_data, range->callback_argument,
                          invalidated_by_gpu);
          UnlinkWatchRange(range);
-@@ -247,6 +249,10 @@
+@@ -247,6 +252,11 @@ void SharedMemory::FireWatchesLocked(u32 page_first, u32 page_last, bool invalid
  }
  
  void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
 +  RangeWrittenByGPU(start, length, nullptr);
 +}
 +
-+void SharedMemory::RangeWrittenByGPU(u32 start, u32 length, const WatchHandle* refreshed_watch) {
++void SharedMemory::RangeWrittenByGPU(u32 start, u32 length, const WatchHandle* refreshed_watch,
++                                     GpuWriteTarget target) {
    if (length == 0 || start >= kBufferSize) {
      return;
    }
-@@ -255,7 +261,16 @@
+@@ -255,9 +265,20 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
    u32 page_first = start >> page_size_log2_;
    u32 page_last = end >> page_size_log2_;
  
@@ -203,24 +225,108 @@ diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
 +    FireWatchesLocked(page_first, page_last, true, refreshed_range);
 +  }
  
-   MarkRangeValid(start, length, true);
+-  MarkRangeValid(start, length, true);
++  MarkPagesWritten(start, length, target == GpuWriteTarget::kScaledResolve
++                                      ? PageWrite::kGpuScaledResolve
++                                      : PageWrite::kGpuSharedMemory);
  }
+ 
+ bool SharedMemory::AllocateSparseHostGPUMemoryRange([[maybe_unused]] u32 offset_allocations,
+@@ -269,6 +290,11 @@ bool SharedMemory::AllocateSparseHostGPUMemoryRange([[maybe_unused]] u32 offset_
+ }
+ 
+ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
++  MarkPagesWritten(start, length, written_by_gpu ? PageWrite::kGpuSharedMemory
++                                                 : PageWrite::kCpuUpload);
++}
++
++void SharedMemory::MarkPagesWritten(u32 start, u32 length, PageWrite write) {
+   if (length == 0 || start >= kBufferSize) {
+     return;
+   }
+@@ -290,9 +316,16 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
+       if (i == valid_block_last && (valid_page_last & 63) != 63) {
+         valid_bits &= (static_cast<u64>(1) << ((valid_page_last & 63) + 1)) - 1;
+       }
+-      system_page_flags_valid_[i] |= valid_bits;
+-      u64& gpu_written = system_page_flags_valid_and_gpu_written_[i];
+-      gpu_written = written_by_gpu ? (gpu_written | valid_bits) : (gpu_written & ~valid_bits);
++      if (write == PageWrite::kGpuScaledResolve) {
++        // A scaled resolve updates separate storage. Other guest allocations in
++        // this page still need the normal shared-memory upload and frame refresh.
++        system_page_flags_scaled_resolved_[i] |= valid_bits;
++      } else {
++        system_page_flags_valid_[i] |= valid_bits;
++        u64& gpu_written = system_page_flags_valid_and_gpu_written_[i];
++        gpu_written = write == PageWrite::kGpuSharedMemory ? gpu_written | valid_bits
++                                                          : gpu_written & ~valid_bits;
++      }
+     }
+   }
+ 
+@@ -481,12 +514,14 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
+ 
+   if (!exact_range) {
+     if (page_first & 63) {
+-      u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
++      u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first] |
++                              system_page_flags_scaled_resolved_[block_first];
+       gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
+       page_first = (page_first & ~static_cast<u32>(63)) + (64 - rex::lzcnt(gpu_written_start));
+     }
+     if ((page_last & 63) != 63) {
+-      u64 gpu_written_end = system_page_flags_valid_and_gpu_written_[block_last];
++      u64 gpu_written_end = system_page_flags_valid_and_gpu_written_[block_last] |
++                            system_page_flags_scaled_resolved_[block_last];
+       gpu_written_end &= ~((static_cast<u64>(1) << ((page_last & 63) + 1)) - 1);
+       page_last = (page_last & ~static_cast<u32>(63)) +
+                   (std::max(rex::tzcnt(gpu_written_end), static_cast<u8>(1)) - 1);
+@@ -503,6 +538,7 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
+     }
+     system_page_flags_valid_[i] &= ~invalidate_bits;
+     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
++    system_page_flags_scaled_resolved_[i] &= ~invalidate_bits;
+   }
+ 
+   FireWatchesLocked(page_first, page_last, false);
 diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+index 41140d8..09d5744 100644
 --- a/src/gpu/xenos/shared_memory.h
 +++ b/src/gpu/xenos/shared_memory.h
-@@ -111,6 +111,11 @@
-    * loaded into the parts of touched pages that the writes leave intact.
+@@ -112,6 +112,13 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
     */
    void RangeWrittenByGPU(u32 start, u32 length);
-+
+ 
++  enum class GpuWriteTarget { kSharedMemory, kScaledResolve };
 +  // The resolve may also refresh one watched image in the same GPU command. Retain its watch
 +  // if it is still active. The handle slot is read only under the write-watch lock, so a CPU
 +  // invalidation preceding this publication cannot make an out-of-date image current again.
-+  void RangeWrittenByGPU(u32 start, u32 length, const WatchHandle* refreshed_watch);
- 
++  void RangeWrittenByGPU(u32 start, u32 length, const WatchHandle* refreshed_watch,
++                         GpuWriteTarget target = GpuWriteTarget::kSharedMemory);
++
   protected:
    SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
-@@ -236,7 +241,8 @@
+   /** Implementations call it from their initialization. */
+@@ -164,6 +171,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   /** Log2 of the system page size, the invalidation granularity. */
+   u32 page_size_log2_;
+ 
++  enum class PageWrite { kCpuUpload, kGpuSharedMemory, kGpuScaledResolve };
++  void MarkPagesWritten(u32 start, u32 length, PageWrite write);
++
+   bool AllocateHostGPUMemory(u32 start, u32 length);
+   u32 host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
+   std::vector<u64> host_gpu_memory_sparse_allocated_;
+@@ -183,6 +193,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+   /** Pages whose buffer contents are in sync with guest memory. */
+   std::vector<u64> system_page_flags_valid_;
+   std::vector<u64> system_page_flags_valid_and_gpu_written_;
++  /** Pages with resolves in separate storage, used to bound CPU write invalidation. */
++  std::vector<u64> system_page_flags_scaled_resolved_;
+   u32 num_system_page_flags_ = 0;
+ 
+   struct GlobalWatch {
+@@ -236,7 +248,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    WatchNode* watch_node_first_free_ = nullptr;
    /** Triggers the global and per range watches, removing the triggered range watches. */
    void FireWatches(u32 page_first, u32 page_last, bool invalidated_by_gpu);
@@ -231,12 +337,52 @@ diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
    void UnlinkWatchRange(WatchRange* range);
  };
 diff --git a/tests/unit/gpu/xenos_base_test.cpp b/tests/unit/gpu/xenos_base_test.cpp
+index ac2ff06..6a1c04c 100644
 --- a/tests/unit/gpu/xenos_base_test.cpp
 +++ b/tests/unit/gpu/xenos_base_test.cpp
-@@ -178,6 +178,59 @@
-   title.listeners[0]->OnPhysicalWrite({kStart, kLength}, true);
-   REQUIRE(shared.RequestRange(kStart, kLength));
+@@ -180,6 +180,100 @@ REX_TEST_CASE_METHOD(Fixture, "write listener invalidates shared memory", "[gpu]
    CHECK(shared.uploads == 2);
+ }
+ 
++REX_TEST_CASE_METHOD(Fixture, "scaled resolve preserves shared memory upload and write watching",
++                     "[gpu][xenos]") {
++  using rex::gpu::SharedMemory;
++  FakeTitleContext title(rex::test::GetTestMemory());
++  TestSharedMemory shared(title);
++  const rex::u32 page = shared.page_size();
++  const rex::u32 resolve = 17 * page;
++  const rex::u32 geometry = resolve + page / 2;
++  const rex::u32 canonical = resolve + page;
++
++  const auto publish = [&] {
++    shared.RangeWrittenByGPU(resolve, page / 2, nullptr,
++                             SharedMemory::GpuWriteTarget::kScaledResolve);
++  };
++  publish();
++  REQUIRE(shared.RequestRange(geometry, 16));
++  CHECK(shared.uploads == 1);
++
++  publish();
++  REQUIRE(shared.RequestRange(geometry, 16));
++  CHECK(shared.uploads == 1);
++  shared.SetSystemPageFlagsValidWithGPUDataWritten();
++  REQUIRE(shared.RequestRange(geometry, 16));
++  CHECK(shared.uploads == 2);
++
++  REQUIRE(shared.RequestRange(canonical, page));
++  shared.RangeWrittenByGPU(canonical, page);
++  shared.SetSystemPageFlagsValidWithGPUDataWritten();
++  REQUIRE(shared.RequestRange(canonical, page));
++  CHECK(shared.uploads == 3);
++
++  auto lock = shared.AcquireLock();
++  const auto before = title.listeners[0]->OnPhysicalWrite({resolve - page, 16}, false);
++  CHECK(before.address + before.length == resolve);
++  const auto at_resolve = title.listeners[0]->OnPhysicalWrite({geometry, 16}, true);
++  CHECK(at_resolve.address == resolve);
++  CHECK(at_resolve.length == page);
++  const auto after = title.listeners[0]->OnPhysicalWrite({resolve - page, 16}, false);
++  CHECK(after.address + after.length == canonical);
 +}
 +
 +REX_TEST_CASE_METHOD(Fixture, "resolve retains only its live refreshed image watch", "[gpu][xenos]") {
@@ -290,9 +436,11 @@ diff --git a/tests/unit/gpu/xenos_base_test.cpp b/tests/unit/gpu/xenos_base_test
 +  CHECK(refreshed.gpu_writes == 1);
 +  CHECK(neighbor.handle);
 +  shared.UnwatchMemoryRange(neighbor.handle);
- }
- 
++}
++
  REX_TEST_CASE_METHOD(Fixture, "shared memory unions requested pages before upload", "[gpu][xenos]") {
+   FakeTitleContext title(rex::test::GetTestMemory());
+   TestSharedMemory shared(title);
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
 --- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h

@@ -229,6 +229,9 @@ inline constexpr char kSplashRecord[] = "ui/splash/gen/splash.milo_xbox";
 inline constexpr char kSongSelectRecord[] = "ui/song_select/gen/song_select.milo_xbox";
 bool PrepareSongManagement(const std::vector<uint8_t>& source,
                            std::vector<uint8_t>* scene, std::string* error);
+bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
+                                   const std::vector<uint8_t>& button_source, float aspect,
+                                   std::vector<uint8_t>* scene, std::string* error);
 bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
                           const std::vector<uint8_t>& store_info,
                           const std::vector<uint8_t>& buttons, bool portrait, float aspect,
@@ -237,7 +240,9 @@ bool PrepareDownloadQueueList(const std::vector<uint8_t>& source, bool portrait,
                               std::vector<uint8_t>* scene, std::string* error);
 bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
                                const std::vector<uint8_t>& album_source,
-                               std::vector<uint8_t>* scene, std::string* error);
+                               std::vector<uint8_t>* scene, std::string* error,
+                               const std::vector<uint8_t>* portrait_buttons = nullptr,
+                               float aspect = 0);
 inline constexpr char kCalibrationRecord[] = "ui/calibration/gen/cal_auto.milo_xbox";
 inline constexpr char kHudRecord[] = "track/gen/hud.milo_xbox";
 inline constexpr char kPowerupSelectRecord[] = "ui/powerup_select/gen/powerup_select.milo_xbox";

@@ -767,13 +767,16 @@ void PortraitHubArrowSurfaces(PortraitScene& scene, const std::vector<uint8_t>& 
 }
 
 void PortraitStoreDialogFrame(PortraitScene& scene, PortraitScene& templates,
-                              const ui::PortraitStoreDialogLayout& layout) {
+                              const ui::PortraitStoreDialogLayout& layout,
+                              std::string_view before = "error.lbl",
+                              std::string_view prefix = "portrait_dialog_") {
   // The native slot quad supplies the packed vertex format and XZ transform.
   // Render three rounded rails with a bright core and red falloff, like the
   // search keyboard. Each rail fits in one native face group.
   constexpr size_t first_vertex = 222, vertex_size = 36, points = 20;
   constexpr size_t face_group = first_vertex + 4 * vertex_size + 4 + 2 * 3 * 2;
   const auto& source = templates.Find("slot.mesh")->data;
+  const std::string material_name = std::string(prefix) + "frame.mat";
   const auto add = [&](const std::string& name, float inset, bool fill) {
     auto mesh = source;
     mesh.resize(first_vertex);
@@ -838,22 +841,23 @@ void PortraitStoreDialogFrame(PortraitScene& scene, PortraitScene& templates,
       PutFloat(mesh.data() + matrix + 44, 0);
     }
     RenameSceneString(mesh, "options_menu.grp", "");
-    RenameSceneString(mesh, "slot.mat", "portrait_dialog_frame.mat");
+    RenameSceneString(mesh, "slot.mat", material_name);
     RenameSceneString(mesh, "slot.mesh", name);
     scene.objects.push_back({"Mesh", name, std::move(mesh)});
-    scene.Before("error.lbl", {name});
+    if (!before.empty()) scene.Before(before, {name});
   };
   auto material = *templates.Find("slot.mat");
-  material.name = "portrait_dialog_frame.mat";
+  material.name = material_name;
   RenameSceneString(material.data, "options_slot.tex", "");
   PutBe32(material.data.data() + 0x15, 3);
   SceneColor(material.data, 0x19, 1, 1, 1, 1);
   material.data[0x29] = 0;
   material.data[0x2A] = 1;
   scene.objects.push_back(std::move(material));
-  add("portrait_dialog_panel.mesh", 0, true);
+  const std::string stem(prefix);
+  add(stem + "panel.mesh", 0, true);
   for (int rail = 0; rail < 3; ++rail)
-    add("portrait_dialog_rail_" + std::to_string(rail) + ".mesh", 3.2f + rail * 3.8f, false);
+    add(stem + "rail_" + std::to_string(rail) + ".mesh", 3.2f + rail * 3.8f, false);
 }
 
 void PortraitFooter(PortraitScene& scene, const std::vector<uint8_t>& buttons,
@@ -2191,6 +2195,11 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
 
 } // namespace
 
+namespace {
+void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
+                            const std::vector<uint8_t>& buttons, float aspect);
+}
+
 bool PreparePortraitSongs(const std::vector<uint8_t>& source,
                           const std::vector<uint8_t>& button_source, float aspect,
                           std::vector<uint8_t>* scene, std::string* error) {
@@ -2232,7 +2241,8 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
       std::tuple{"genre_year.lbl", layout.card_z - 20, 9.f}}) {
     auto* label = edited.Find(name);
     PortraitPose(*label, 1, left + 48, z);
-    PortraitText(*label, size, layout.width - 60, 0x21);
+    const float right = std::string_view(name) == "portrait_song_title.lbl" ? 38.f : 0.f;
+    PortraitText(*label, size, layout.width - 60 - right, 0x21);
     RenameSceneString(label->data, "../resource/fonts/pentatonic_regularcond.milo",
                       "../resource/fonts/portrait_splash.milo");
   }
@@ -2253,6 +2263,7 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
   edited.Before("artist.lbl", {"portrait_song_title.lbl"});
   PortraitSurface(edited, buttons, "portrait_song_card", layout.width, layout.card_height,
                   0, layout.card_z, "portrait_song_title.lbl");
+  AddPortraitManageEntry(edited, templates, buttons, aspect);
   PortraitSurface(edited, buttons, "portrait_song_viewport", layout.width, layout.list_top - layout.list_bottom,
                   0, (layout.list_top + layout.list_bottom) / 2, {});
   auto* sort = edited.Find("sorting.lbl");
@@ -2301,6 +2312,38 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
   if (!PortraitLibraryAnimation(edited, aspect, error)) return false;
   return PackStored(edited.Build(), scene, error);
 }
+
+namespace {
+
+bool ResizePortraitStoreArt(PortraitScene& scene, float size, float x, float z, std::string* error) {
+  // Album mesh geometry is baked in the landscape right column. Normalize
+  // that geometry to a square rather than retaining its old pivot/offset.
+  auto* album = scene.Find("album.mesh");
+  constexpr size_t vertices = 219;
+  if (album->data.size() != 394) return Fail(error, "portrait store album geometry changed");
+  float min_x = INFINITY, max_x = -INFINITY, min_y = INFINITY, max_y = -INFINITY;
+  for (uint32_t i = 0; i < 4; ++i) {
+    const auto* vertex = album->data.data() + vertices + i * 36;
+    const auto x = std::bit_cast<float>(Be32(vertex));
+    const auto y = std::bit_cast<float>(Be32(vertex + 4));
+    min_x = std::min(min_x, x); max_x = std::max(max_x, x);
+    min_y = std::min(min_y, y); max_y = std::max(max_y, y);
+  }
+  if (!(max_x > min_x && max_y > min_y)) return Fail(error, "portrait store album bounds changed");
+  for (uint32_t i = 0; i < 4; ++i) {
+    auto* vertex = album->data.data() + vertices + i * 36;
+    const auto x = std::bit_cast<float>(Be32(vertex));
+    const auto y = std::bit_cast<float>(Be32(vertex + 4));
+    PutFloat(vertex, size * ((x - min_x) / (max_x - min_x) - .5f));
+    PutFloat(vertex + 4, 0);
+    PutFloat(vertex + 8, size * (.5f - (y - min_y) / (max_y - min_y)));
+  }
+  PortraitPose(*album, 1, x, z);
+  scene.Find("album.mat")->data[0x29] = 0;
+  return true;
+}
+
+} // namespace
 
 bool PreparePortraitStore(const std::vector<uint8_t>& source,
                           const std::vector<uint8_t>& button_source, std::string_view kind,
@@ -2377,30 +2420,8 @@ bool PreparePortraitStore(const std::vector<uint8_t>& source,
                                  {"genre.lbl", layout.card_z - 5}, {"year.lbl", layout.card_z - 17}})
       label(name, left, z, 10, z < -160 ? std::max(20.f, layout.width - 120) : layout.width - 64);
     SceneColor(edited.Find("black.color")->data, 17, 1, 1, 1, 1);
-    // Album mesh geometry is baked in the landscape right column. Normalize
-    // that geometry to a square rather than retaining its old pivot/offset.
-    auto* album = edited.Find("album.mesh");
-    constexpr size_t vertices = 219;
-    if (album->data.size() != 394) return Fail(error, "portrait store album geometry changed");
-    float min_x = INFINITY, max_x = -INFINITY, min_y = INFINITY, max_y = -INFINITY;
-    for (uint32_t i = 0; i < 4; ++i) {
-      const auto* vertex = album->data.data() + vertices + i * 36;
-      const auto x = std::bit_cast<float>(Be32(vertex));
-      const auto y = std::bit_cast<float>(Be32(vertex + 4));
-      min_x = std::min(min_x, x); max_x = std::max(max_x, x);
-      min_y = std::min(min_y, y); max_y = std::max(max_y, y);
-    }
-    if (!(max_x > min_x && max_y > min_y)) return Fail(error, "portrait store album bounds changed");
-    for (uint32_t i = 0; i < 4; ++i) {
-      auto* vertex = album->data.data() + vertices + i * 36;
-      const auto x = std::bit_cast<float>(Be32(vertex));
-      const auto y = std::bit_cast<float>(Be32(vertex + 4));
-      PutFloat(vertex, 40 * ((x - min_x) / (max_x - min_x) - .5f));
-      PutFloat(vertex + 4, 0);
-      PutFloat(vertex + 8, 40 * (.5f - (y - min_y) / (max_y - min_y)));
-    }
-    PortraitPose(*album, 1, -layout.width / 2 + 27, layout.card_z);
-    edited.Find("album.mat")->data[0x29] = 0;
+    if (!ResizePortraitStoreArt(edited, 40, -layout.width / 2 + 27, layout.card_z, error))
+      return false;
     // The difficulty resource is placed after it is loaded by its panel DTA.
     PortraitSurface(edited, buttons, "portrait_store_card", layout.width, layout.card_height,
                     0, layout.card_z, "album.mesh");
@@ -2663,7 +2684,170 @@ void QueueLabelColor(PortraitObject& label, std::string_view color) {
   PutBe32(data.data() + color_at, uint32_t(color.size()));
 }
 
+void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
+                            const std::vector<uint8_t>& buttons, float aspect) {
+  constexpr char stem[] = "portrait_manage_entry";
+  const auto slot = ui::PortraitManageEntry(aspect);
+  auto label = *scene.Find("portrait_song_title.lbl");
+  label.name = std::string(stem) + ".lbl";
+  PortraitPose(label, 1, slot.x, slot.z);
+  label.data[PortraitMatrix(label) + 113] = 0;
+  scene.Before("artist.lbl", {label.name});
+  scene.objects.push_back(std::move(label));
+  QueueEllipsis(*scene.Find("portrait_song_title.lbl"));
+
+  auto package = *scene.Find("portrait_song_title.lbl");
+  package.name = "portrait_package_title.lbl";
+  PortraitPose(package, 1, 0, ui::PortraitSongTool(aspect, false).z);
+  PortraitText(package, 15, ui::PortraitLibraryWidth(aspect) - 12);
+  package.data[PortraitMatrix(package) + 113] = 0;
+  scene.Before("sorting.lbl", {package.name});
+  scene.objects.push_back(std::move(package));
+  PortraitSurface(scene, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
+  SceneColor(scene.Find("portrait_manage_entry.mat")->data, 0x19, .063f, .051f, .11f, .92f);
+  QueueShape pencil;
+  pencil.Stroke({-5, -5}, {4, 4}, 4.8f);
+  pencil.Stroke({5.3f, 5.3f}, {7.4f, 7.4f}, 4.8f);
+  pencil.Fan({{-8.7f, -8.7f}, {-7.4f, -4.9f}, {-4.9f, -7.4f}}, {-7, -7});
+  for (auto& point : pencil.vertices)
+    for (auto& coordinate : point) coordinate *= .70f;
+  QueueArt{scene, templates}.Mesh(std::string(stem) + "_icon", pencil, {1, 1, 1, 1}, slot.x, slot.z);
+  PortraitHiddenGroup(scene, templates, "portrait_manage_entry_icon.grp", {"portrait_manage_entry_icon.mesh"});
+}
+
 }  // namespace
+
+bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
+                                   const std::vector<uint8_t>& button_source, float aspect,
+                                   std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, buttons;
+  if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error)) return false;
+  if (bytes.size() != 3170769 || Crc32(bytes.data(), bytes.size()) != 0xCFC46DD6 ||
+      buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+    return Fail(error, "portrait song management scene revision changed");
+
+  PortraitScene edited(bytes), templates(buttons);
+  const auto layout = ui::PortraitSongManage(aspect);
+  const auto& offer = layout.offer;
+  const std::vector<std::string> legacy{"neon_panel.mesh", "neon_light.mesh", "rating.grp",
+      "recommended.grp", "recommended_wait.grp", "loading.grp", "cost.lbl", "cost_ps3.lbl",
+      "store_info.ihp", "view_offer.ihp"};
+  for (const auto& name : legacy) edited.RemoveDrawMember(name);
+  PortraitHiddenGroup(edited, templates, "portrait_manage_old_art.grp", legacy);
+  PortraitPose(*edited.Find("all.grp"), 1, 0, 0);
+
+  auto label_template = *edited.Find("song.lbl");
+  RenameSceneString(label_template.data, "../resource/fonts/pentatonic_regularcond.milo",
+                    "../resource/fonts/portrait_splash.milo");
+  RenameSceneString(label_template.data, "../resource/fonts/pentatonic_bold.milo",
+                    "../resource/fonts/portrait_splash.milo");
+  RenameSceneString(label_template.data, "../resource/fonts/pentatonic.milo",
+                    "../resource/fonts/portrait_splash.milo");
+  const auto label = [&](std::string name, float x, float z, float size, float width,
+                         uint32_t alignment, float height = -1) {
+    auto object = label_template;
+    object.name = name;
+    PortraitPose(object, 1, x, z, "all.grp");
+    PortraitText(object, size, width, alignment, height);
+    QueueLabelColor(object, "portrait_manage_white.color");
+    if (auto* original = edited.Find(name)) *original = std::move(object);
+    else edited.objects.push_back(std::move(object));
+  };
+  auto white = *templates.Find("active_normal.color");
+  white.name = "portrait_manage_white.color";
+  SceneColor(white.data, 17, 1, 1, 1, 1);
+  edited.objects.push_back(std::move(white));
+  label("portrait_manage_header.lbl", 0, ui::kPortraitHubTitleCenter, 17, offer.width, 0x22);
+  label("song.lbl", offer.Left(), layout.song_title_top, layout.SongTitleSize(),
+        offer.TextWidth(), 0x11, 120);
+  label("drm.lbl", offer.Left(), layout.BodyTop(), layout.BodySize(), offer.TextWidth(), 0x11, 160);
+  label("portrait_manage_sources_title.lbl", 0, layout.prompt_title_top,
+        layout.SongTitleSize(), offer.TextWidth(), 0x12, 120);
+  label("portrait_manage_sources_body.lbl", 0, layout.prompt_body_top,
+        layout.BodySize(), offer.TextWidth(), 0x12, 360);
+  label("portrait_manage_prompt_title.lbl", 0, layout.ConfirmationTitleTop(),
+        layout.SongTitleSize(), offer.TextWidth(), 0x12, 120);
+  label("portrait_manage_prompt_body.lbl", 0, layout.ConfirmationBodyTop(),
+        layout.BodySize(), offer.TextWidth(), 0x12, 360);
+
+  PortraitSurface(edited, buttons, "portrait_manage_panel", offer.width, offer.top - layout.bottom,
+                  0, (offer.top + layout.bottom) / 2, "song.lbl");
+  SceneColor(edited.Find("portrait_manage_panel.mat")->data, 0x19, .045f, .026f, .073f, .95f);
+  std::vector<std::string> details{"portrait_manage_panel_border.mesh", "portrait_manage_panel.mesh",
+                                  "song.lbl", "drm.lbl"};
+  QueueArt art{edited, templates};
+  for (size_t i = 0; i < ui::kPortraitManageControls.size(); ++i) {
+    const std::string stem = ui::kPortraitManageControls[i].name;
+    const auto slot = ui::PortraitManageAction(aspect, i);
+    label(stem + ".lbl", slot.x, slot.z, 10, 260, 0x22);
+    PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
+    QueueShape icon;
+    if (i == 0) {  // Package
+      icon.Box(0, -1, 14, 10, 1);
+      icon.Box(0, 5.5f, 16, 2, .5f);
+    } else if (i == ui::kPortraitManageVisibility) {
+      icon.Arc(0, -4.5f, 9, 1.65f, -.15f, .30f);
+      icon.Arc(0, 4.5f, 9, 1.65f, .35f, .30f);
+      icon.Box(0, 0, 5.5f, 5.5f, 2.75f);
+    } else if (i == 2) {  // Delete
+      icon.Box(0, -2, 10, 10, 1);
+      icon.Box(0, 4.5f, 13, 2, .5f);
+      icon.Box(0, 6, 5, 2, .5f);
+    } else if (i == ui::kPortraitManageBack) {
+      icon.Stroke({-6, 0}, {6, 0}, 2);
+      icon.Stroke({-6, 0}, {0, 6}, 2);
+      icon.Stroke({-6, 0}, {0, -6}, 2);
+    } else {  // Import
+      icon.Stroke({0, 5}, {0, -2}, 2);
+      icon.Stroke({0, -2}, {-4, 2}, 2);
+      icon.Stroke({0, -2}, {4, 2}, 2);
+      icon.Box(0, -6, 14, 2, .5f);
+    }
+    for (auto& point : icon.vertices)
+      for (auto& coordinate : point) coordinate *= 1.23f;
+    art.Mesh(stem + "_icon", icon, {1, 1, 1, 1}, slot.x, slot.z);
+    std::vector<std::string> icons{stem + "_icon.mesh"};
+    if (i == ui::kPortraitManageVisibility) {
+      icon.Stroke({-10, 9}, {10, -9}, 2.1f);
+      art.Mesh(stem + "_off_icon", icon, {1, 1, 1, 1}, slot.x, slot.z);
+      icons.push_back(stem + "_off_icon.mesh");
+    }
+    PortraitHiddenGroup(edited, templates, stem + "_icon.grp", icons);
+    details.push_back(stem + ".lbl");
+  }
+
+  art.Box("portrait_manage_shade", 0, 0, 2200, 2000, 0, {0, 0, 0, .56f}, .8f);
+  auto prompt = ui::PortraitStoreDialog(aspect);
+  prompt.width = offer.width;
+  prompt.height = layout.prompt_height;
+  PortraitStoreDialogFrame(edited, templates, prompt, {}, "portrait_manage_sources_");
+  PortraitHiddenGroup(edited, templates, "portrait_manage_sources.grp", {"portrait_manage_sources_panel.mesh",
+      "portrait_manage_sources_rail_0.mesh", "portrait_manage_sources_rail_1.mesh",
+      "portrait_manage_sources_rail_2.mesh", "portrait_manage_sources_title.lbl", "portrait_manage_sources_body.lbl"});
+  prompt.height = layout.ConfirmationHeight();
+  PortraitStoreDialogFrame(edited, templates, prompt, {});
+  for (const bool cancel : {false, true}) {
+    const std::string stem = cancel ? "portrait_manage_prompt_cancel" : "portrait_manage_prompt_accept";
+    const auto slot = ui::PortraitManagePromptAction(aspect, cancel, false);
+    label(stem + ".lbl", slot.x, slot.z, 14, slot.width - 8, 0x22, 80);
+    PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
+  }
+  PortraitHiddenGroup(edited, templates, "portrait_manage_confirmation.grp", {"portrait_dialog_panel.mesh",
+      "portrait_dialog_rail_0.mesh", "portrait_dialog_rail_1.mesh", "portrait_dialog_rail_2.mesh",
+      "portrait_manage_prompt_title.lbl", "portrait_manage_prompt_body.lbl",
+      "portrait_manage_prompt_cancel.lbl", "portrait_manage_prompt_accept.lbl"});
+  PortraitHiddenGroup(edited, templates, "portrait_manage_prompt.grp", {"portrait_manage_shade.mesh",
+      "portrait_manage_sources.grp", "portrait_manage_confirmation.grp"});
+  for (const auto& name : details) edited.RemoveDrawMember(name);
+  PortraitHiddenGroup(edited, templates, "portrait_manage_details.grp", details);
+  edited.Before("buttons.lst", {"portrait_manage_details.grp", "portrait_manage_prompt.grp",
+                                "portrait_manage_header.lbl"});
+  auto& list = *edited.Find("buttons.lst");
+  PortraitPose(list, layout.ListScale(), 0, layout.ListZ(), "all.grp");
+  RenameSceneString(list.data, "../resource/lists/list_store_songpage.milo",
+                    "../resource/lists/portrait_manage_songs.milo");
+  return PackStored(edited.Build(), scene, error);
+}
 
 bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
                           const std::vector<uint8_t>& store_info,
@@ -2959,7 +3143,8 @@ bool PrepareDownloadQueueList(const std::vector<uint8_t>& source, bool portrait,
 
 bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
                                const std::vector<uint8_t>& album_source,
-                               std::vector<uint8_t>* scene, std::string* error) {
+                               std::vector<uint8_t>* scene, std::string* error,
+                               const std::vector<uint8_t>* portrait_buttons, float aspect) {
   std::vector<uint8_t> bytes, album_bytes;
   if (!DecodeStream(source, &bytes, error) || !DecodeStream(album_source, &album_bytes, error))
     return false;
@@ -2973,6 +3158,37 @@ bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
   RenameSceneString(picture.data, "album_art.grp", "");
   edited.objects.push_back(std::move(picture));
   edited.Before("album.mesh", {"album_art.pic"});
+  if (portrait_buttons) {
+    std::vector<uint8_t> buttons;
+    if (!DecodeStream(*portrait_buttons, &buttons, error)) return false;
+    if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+      return Fail(error, "portrait song management card template revision changed");
+    const auto offer = ui::PortraitSongManage(aspect).offer;
+    if (!ResizePortraitStoreArt(edited, offer.art_size, 0, offer.ArtZ(), error)) return false;
+    PortraitScene templates(buttons);
+    const std::vector<std::string> legacy{"genre_screen.mesh", "album_info_screen.mesh", "pack_songs.lst", "difficulty"};
+    for (const auto& name : legacy) edited.RemoveDrawMember(name);
+    PortraitHiddenGroup(edited, templates, "portrait_manage_cover_old_art.grp", legacy);
+    const float credits = offer.CreditsTop();
+    for (const auto& [name, top, size, width] : {
+        std::tuple{"artist.lbl", 110.f, 15.f, offer.TextWidth()},
+        {"album.lbl", credits + 12, 12.f, offer.TextWidth()},
+        {"genre.lbl", credits - 6, 11.f, offer.TextWidth()},
+        {"year.lbl", credits - 22, 11.f, offer.TextWidth()}}) {
+      auto& label = *edited.Find(name);
+      PortraitPose(label, 1, offer.Left(), top);
+      PortraitText(label, size, width, 0x21);
+      for (const char* font : {"../resource/fonts/pentatonic_regularcond.milo",
+                               "../resource/fonts/pentatonic_bold.milo",
+                               "../resource/fonts/pentatonic.milo"})
+        RenameSceneString(label.data, font, "../resource/fonts/portrait_splash.milo");
+    }
+    SceneColor(edited.Find("black.color")->data, 17, 1, 1, 1, 1);
+    PortraitSurface(edited, buttons, "portrait_manage_cover", offer.art_size + 4, offer.art_size + 4,
+                    0, offer.ArtZ(), "album_art.pic");
+    SceneColor(edited.Find("portrait_manage_cover.mat")->data, 0x19, .028f, .017f, .04f, 1);
+    SceneColor(edited.Find("portrait_manage_cover_border.mat")->data, 0x19, .94f, .71f, .46f, .46f);
+  }
   return PackStored(edited.Build(), scene, error);
 }
 

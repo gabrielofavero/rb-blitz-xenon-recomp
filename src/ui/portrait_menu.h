@@ -171,6 +171,49 @@ inline PortraitStoreOfferLayout PortraitStoreOffer(float aspect) {
   return {width, std::min(width * .74f, 142.f)};
 }
 
+struct PortraitManageControl {
+  const char* name;
+  const char* action;
+  unsigned hint;
+};
+
+inline constexpr size_t kPortraitManageBack = 3;
+inline constexpr size_t kPortraitManageVisibility = 1;
+inline constexpr std::array kPortraitManageControls{
+    PortraitManageControl{"portrait_manage_package", "kAction_Start", 4},
+    PortraitManageControl{"portrait_manage_visibility", "kAction_Option", 3},
+    PortraitManageControl{"portrait_manage_delete", "kAction_ShellOption", 14},
+    PortraitManageControl{"portrait_manage_back", "kAction_Cancel", 2},
+    PortraitManageControl{"portrait_manage_import", "kAction_ViewModify", 5}};
+
+struct PortraitSongManageLayout {
+  PortraitStoreOfferLayout offer;
+  static constexpr float bottom = -176, footer_height = 36;
+  static constexpr float song_title_top = 146, song_title_height = 27, body_bottom = -151;
+  static constexpr float prompt_height = 340, prompt_title_top = 146, prompt_body_top = 108;
+  static constexpr float prompt_body_height = 110, prompt_list_top = -12;
+  float ListScale() const { return offer.TextWidth() / 420.f; }
+  float ListZ() const { return prompt_list_top - kPortraitSongRowHeight * ListScale() / 2; }
+  int PromptRows() const {
+    const float list_height = prompt_list_top + prompt_height / 2 - 14;
+    return std::min(4, 1 + int((list_height - kPortraitSongRowHeight * ListScale()) /
+                                (kPortraitSongRowStep * ListScale())));
+  }
+  float SongTitleSize() const { return std::min(22.f, offer.TextWidth() / 9.f); }
+  float BodySize() const { return std::min(13.f, offer.TextWidth() / 11.f); }
+  float BodyTop() const { return offer.CreditsTop() - 38; }
+  float BodyHeight() const { return BodyTop() - body_bottom; }
+  float ConfirmationHeight() const { return std::clamp(236.f - offer.TextWidth() * .32f, 166.f, 202.f); }
+  float ConfirmationTitleTop() const { return ConfirmationHeight() / 2 - 14; }
+  float ConfirmationBodyTop() const { return ConfirmationTitleTop() - 29; }
+  float ConfirmationActionZ() const { return -ConfirmationHeight() / 2 + 31; }
+  float ConfirmationBodyHeight() const { return ConfirmationBodyTop() - ConfirmationActionZ() - 24; }
+};
+
+inline PortraitSongManageLayout PortraitSongManage(float aspect) {
+  return {PortraitStoreOffer(aspect)};
+}
+
 struct PortraitStoreOfferLabel {
   std::string_view name;
   float top, size, height;
@@ -348,6 +391,27 @@ inline PortraitCalibrationAction PortraitSongTool(float aspect, bool search) {
 
 inline PortraitCalibrationAction PortraitLibraryFooter(float aspect, size_t index, size_t count) {
   return PortraitLibraryButton(PortraitLibraryWidth(aspect), index, count, kPortraitLibraryFooterZ);
+}
+
+inline PortraitCalibrationAction PortraitManageEntry(float aspect) {
+  const auto layout = PortraitSongs(aspect);
+  return {layout.width / 2 - 20, layout.card_z + 8, 32, 32};
+}
+
+inline PortraitCalibrationAction PortraitManageAction(float aspect, size_t index) {
+  if (index == kPortraitManageControls.size() - 1)
+    return {0, -168, PortraitLibraryWidth(aspect) * .67f, 32};
+  auto slot = PortraitLibraryFooter(aspect, index, kPortraitManageBack + 1);
+  slot.height = PortraitSongManageLayout::footer_height;
+  return slot;
+}
+
+inline PortraitCalibrationAction PortraitManagePromptAction(float aspect, bool cancel, bool single) {
+  const auto layout = PortraitSongManage(aspect);
+  auto slot = PortraitLibraryButton(layout.offer.TextWidth(), cancel ? 0 : single ? 0 : 1,
+                                    single ? 1 : 2, layout.ConfirmationActionZ());
+  slot.height = ui::PortraitSongManageLayout::footer_height;
+  return slot;
 }
 
 // Local to the hint, so both buttons follow the animated Shortcuts popup.
@@ -536,6 +600,7 @@ inline bool PortraitSplashScreen(std::string_view screen, std::string_view panel
          panel == "pause_exit_game_panel" || panel == "error_popup_panel" ||
          panel == "rbbz_download_panel" || panel == "rbbz_search_loading_panel" ||
          panel == "rbbz_library_panel" ||
+         panel == "rbbz_song_manage_panel" || panel == "rbbz_store_manage_panel" ||
          panel == "av_options_panel" || panel == "credits_panel" || panel == "tutorials_panel" ||
          (screen == "song_select_screen" && panel == "song_select_panel") ||
          (screen == "inbox_screen" && panel == "inbox_panel") ||

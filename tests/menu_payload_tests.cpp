@@ -1377,6 +1377,7 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       CHECK_EQ(count(localized, "splash_dlc", text("recomp.library.refresh_songs")), 1);
       CHECK_EQ(count(localized, "rbbz_download_progress",
                      text("recomp.store.download_progress")), 1);
+      CHECK_EQ(count(localized, "rbbz_manage_songs", text("recomp.input.interface.manage")), 1);
       CHECK_EQ(count(localized, "loading_tip_03", text("recomp.loading.tip_03.default")), 1);
       CHECK_EQ(count(localized, "rbbz_graphics_preparing", text("recomp.graphics.preparing")), 1);
       CHECK_EQ(count(localized, "rbbz_store_search_description",
@@ -1470,6 +1471,41 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     CHECK_TRUE(loaded && Has(*loaded, "song_search.lst") && Has(*loaded, "rbbz_portrait_layout"));
     CHECK_TRUE(selected && Has(*selected, "rbbz_refresh_visibility") &&
                Has(*selected, "get_current_song") && Has(*selected, "mount_current_content"));
+    const auto* portrait_buttons = Method(portrait_song, "song_select_panel", "BUTTON_DOWN_MSG");
+    const auto* portrait_update = Method(portrait_song, "song_select_panel", "update_current_song");
+    const auto* portrait_actions = Method(portrait_song, manage::kLibraryPanel, "BUTTON_DOWN_MSG");
+    const auto* portrait_confirm = Method(portrait_song, manage::kLibraryPanel, "redraw");
+    CHECK_TRUE(portrait_update && Has(*portrait_update, "portrait_manage_entry.lbl"));
+    CHECK_TRUE(portrait_buttons && Has(*portrait_buttons, "rbbz-manage/song/%i/%i/%s") &&
+               Has(*portrait_buttons, "rbbz_manage_package_member"));
+    CHECK_TRUE(portrait_actions && Has(*portrait_actions, "portrait_action") &&
+               Has(*portrait_actions, "rbbz-manage/previous-action") &&
+               Has(*portrait_actions, "rbbz-manage/next-action"));
+    CHECK_TRUE(portrait_confirm && Has(*portrait_confirm, "portrait_manage_prompt.grp") &&
+               Has(*portrait_confirm, "portrait_manage_confirmation.grp") &&
+               Has(*portrait_confirm, "portrait_manage_prompt_cancel.lbl"));
+    const auto song_scene = StoredPortraitObjects(portrait_records.at(rb_blitz::ui::input_font::kSongSelectRecord));
+    CHECK_TRUE(song_scene.contains("portrait_manage_entry_icon.mesh"));
+    const auto manage_scene = StoredPortraitObjects(portrait_records.at(manage::kSceneRecord));
+    const auto has_member = [](const auto& bytes, std::string_view member) {
+      return std::search(bytes.begin(), bytes.end(), member.begin(), member.end()) != bytes.end();
+    };
+    CHECK_TRUE(has_member(manage_scene.at("all.grp"), "portrait_manage_details.grp"));
+    CHECK_TRUE(has_member(manage_scene.at("all.grp"), "portrait_manage_prompt.grp"));
+    CHECK_TRUE(has_member(manage_scene.at("buttons.lst"), "portrait_manage_songs.milo"));
+    CHECK_TRUE(has_member(manage_scene.at("portrait_manage_prompt.grp"), "portrait_manage_shade.mesh"));
+    CHECK_TRUE(manage_scene.contains("portrait_manage_visibility_off_icon.mesh"));
+    CHECK_TRUE(manage_scene.contains("portrait_manage_prompt_accept.mesh"));
+    CHECK_TRUE(manage_scene.contains("portrait_manage_prompt_cancel.mesh"));
+    for (const auto& control : rb_blitz::ui::kPortraitManageControls) {
+      const std::string stem(control.name);
+      CHECK_TRUE(manage_scene.contains(stem + "_icon.mesh"));
+      CHECK_TRUE(has_member(manage_scene.at("portrait_manage_details.grp"), stem + ".lbl"));
+      CHECK_TRUE(portrait_actions && Has(*portrait_actions, control.action));
+    }
+    const auto manage_cover = StoredPortraitObjects(portrait_records.at(manage::kCardSceneRecord));
+    CHECK_TRUE(manage_cover.contains("album_art.pic") && manage_cover.contains("portrait_manage_cover.mesh"));
+    CHECK_TRUE(portrait_records.contains(manage::kPortraitListRecord));
 
     BeginCase(provider ? "Ultimate landscape song management authors its real library and store records" :
                          "Retail landscape song management authors its real library and store records");
@@ -4179,7 +4215,7 @@ int main(int argc, char** argv) {
       CHECK_EQ(instructions, size_t{2});
     }
     BeginCase("portrait payload changes splash buttons, loading layouts and the existing gameplay HUD route");
-    CHECK_EQ(portrait.size(), landscape.size() + 39 + !landscape.contains("ui/gen/game.dtb") +
+    CHECK_EQ(portrait.size(), landscape.size() + 40 + !landscape.contains("ui/gen/game.dtb") +
         !landscape.contains("ui/loading/gen/loading.dtb") +
         !landscape.contains("ui/results_hub/gen/song_results.dtb") +
         !landscape.contains(rb_blitz::ui::input_font::kHudRecord));
@@ -4205,6 +4241,8 @@ int main(int argc, char** argv) {
           path != rb_blitz::ui::input_font::kCalibrationRecord &&
           path != rb_blitz::ui::input_font::kLoadingRecord &&
           path != rb_blitz::ui::input_font::kHudRecord &&
+          path != rb_blitz::ui::song_management::kSceneRecord &&
+          path != rb_blitz::ui::song_management::kCardSceneRecord &&
           path != screen::kSceneRecord && path != screen::kPauseSceneRecord &&
           path != "ui/pause/gen/confirmation_message.milo_xbox" &&
           path != "ui/pause/gen/settings_confirmation.milo_xbox" &&
@@ -4808,8 +4846,9 @@ int main(int argc, char** argv) {
           inspect(inspect, *buttons);
           CHECK_FALSE(exit_row);
           CHECK_TRUE(selected_action && back_footer && action_footer);
-          const auto* deleting = header_test::Method(roots, "rbbz_library_panel", "confirm_delete");
-          CHECK_TRUE(deleting != nullptr);
+          namespace manage = rb_blitz::ui::song_management;
+          const auto* manage_store = header_test::Method(roots, manage::kStorePanel, "redraw");
+          CHECK_TRUE(manage_store && header_test::Has(*manage_store, "portrait_manage_confirmation.grp"));
           const auto visibility = [&](const auto& self, const dtb::Node& node, const char* label) -> int {
             int result = -1;
             if (node.tag == dtb::kCommand && node.kids.size() == 3 &&
@@ -4821,18 +4860,18 @@ int main(int argc, char** argv) {
             }
             return result;
           };
-          CHECK_EQ(visibility(visibility, *deleting, "continue.lbl"), 0);
-          CHECK_EQ(visibility(visibility, *deleting, "portrait_dialog_close.lbl"), 0);
           const auto* installed = header_test::Method(roots, "rbbz_download_panel", "finish_installed");
           CHECK_EQ(visibility(visibility, *installed, "continue.lbl"), 1);
           CHECK_EQ(visibility(visibility, *installed, "portrait_dialog_close.lbl"), 1);
 
-          for (const char* panel : {"rbbz_download_panel", "rbbz_library_panel"}) {
+          for (const char* panel : {"rbbz_download_panel", manage::kStorePanel}) {
             bool found = false;
             for (const auto& root : roots) if (root.kids.size() > 2 && root.kids[2].text == panel)
               for (const auto& member : root.kids)
                 if (member.kids.size() == 2 && member.kids[0].text == "file") {
-                  CHECK_TRUE(member.kids[1].text == "../error/portrait_store_dialog.milo"); found = true;
+                  CHECK_TRUE(member.kids[1].text == (std::string_view(panel) == manage::kStorePanel
+                      ? "../store/song_management.milo" : "../error/portrait_store_dialog.milo"));
+                  found = true;
                 }
             CHECK_TRUE(found);
           }
