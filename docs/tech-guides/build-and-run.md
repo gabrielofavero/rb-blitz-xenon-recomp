@@ -485,19 +485,67 @@ packages. Configure the DLC library in game or supply an explicit root. See
 [DLC layout and discovery](dlc.md). Runtime settings, saves, and caches are
 separate from the private base game input.
 
-| Platform | Default user data and diagnostics |
-| --- | --- |
-| Windows | Installed paths follow the chosen save/DLC directories and `paths.toml`; profiles normally use `%APPDATA%/rb_blitz`. Development logs are under `out/build/<preset>/logs/`. |
-| Linux | Data under `${XDG_DATA_HOME:-$HOME/.local/share}/rb_blitz`, settings under `${XDG_CONFIG_HOME:-$HOME/.config}/rb_blitz`, cache under `${XDG_CACHE_HOME:-$HOME/.cache}/rb_blitz`. Development logs are in the build tree. |
-| macOS | Imported game/settings/saves under `~/Library/Application Support/rb_blitz`; cache under `~/Library/Caches/rb_blitz`. Direct development logs are in the build tree. |
-| iOS | Imported assets, settings, saves, and caches use the app sandbox's Library directories. Files exposes the app's `DLCs`, `Pictures`, and `Diagnostics` folders. |
+Windows normally stores profiles under `%APPDATA%/rb_blitz`. Linux uses
+`${XDG_CONFIG_HOME:-$HOME/.config}/rb_blitz` for settings. macOS stores settings
+beside the imported game and saves in `~/Library/Application Support/rb_blitz`.
+On iOS, settings and saves are in the app sandbox's Library directories.
 
-Development sessions normally create numbered `logs/rb_blitz_001.log`, `_002`,
-and later files. Installed sessions retain `game.log`, `game.1.log`, `previous.log`,
-and `previous.1.log` in the selected save root's `Diagnostics` directory. Each
-file is bounded to 2 MiB. An explicit `log_file` overrides the destination.
-iOS exposes these session logs and `session-info.txt` in Files under the app's
-`Diagnostics` folder.
+### Reporting a bug
+
+Close the game normally if it still responds. Collect the files before reopening
+or updating the game. Include what you expected, what happened, the steps to
+reproduce it, and the approximate time of the issue. For a song-specific issue,
+include the song and whether it happens on the first play or on a replay. A
+screenshot or short clip helps with visual and input bugs.
+
+#### Where to find the files
+
+| Device | Diagnostics location |
+| --- | --- |
+| Windows | Open `Documents\Rock Band Blitz\Diagnostics`, or `Diagnostics` inside your selected save folder. Installed builds with **Collect Diagnostics.cmd** can create a ZIP on the Desktop. For a custom save folder, either ZIP its `Diagnostics` folder yourself or pass its path to `collect_diagnostics.ps1` with `-DiagnosticsDirectory`. |
+| Linux | Open `${XDG_DATA_HOME:-$HOME/.local/share}/rb_blitz/Diagnostics`, or `Diagnostics` inside your selected save folder. |
+| macOS | In Finder, use **Go to Folder** and enter `~/Library/Application Support/rb_blitz/Diagnostics`, or open `Diagnostics` inside your selected save folder. |
+| Xbox One and Series in Dev Mode | Open Device Portal at the address shown in Dev Home. Browse the installed app's files to `LocalCache/Diagnostics`. Include `setup.log` and `setup.1.log` if the issue is on the setup or App Mode screens. |
+| iPhone and iPad | In Files, open **On My iPhone** or **On My iPad**, then **Rock Band Blitz** and **Diagnostics**. Include the matching `crash-context` files if the app disappeared or went back to the Home Screen. |
+| Android | Close the game, then long-press the launcher icon and choose **Manage local data** → **Export diagnostics**. Save and share the ZIP. The source files are in the app's private `files/user/Diagnostics` folder. |
+
+Development builds normally write numbered `logs/rb_blitz_*.log` files in their
+build directory. An explicit `log_file` setting can redirect a session log.
+Attach the file from the session where the issue happened.
+The Windows collector also adds `manifest.json` with file hashes and any display
+driver details it can read at collection time.
+
+#### What the files contain
+
+- `game.log` is the current session. It records launch and graphics setup,
+  content discovery and song loading, and warnings or errors as they happen.
+  Look for `host_system` for the platform, OS version, device or CPU model where
+  available, logical processor count, RAM, and renderer. Look for `Vulkan device`
+  or `DXGI adapter` for the selected GPU where the backend reports it. Vulkan
+  also logs its API and driver versions.
+- `game.1.log` is the older part of the same session if `game.log` reached its
+  2 MiB limit. `previous.log` and `previous.1.log` are from the preceding session.
+  Include both pieces when a log has rotated.
+- `session-info.txt` contains the launch time, game version, build, toolchain,
+  requested renderer, and startup system snapshot for the current session.
+  `previous-session-info.txt` accompanies the previous log. RAM figures are
+  snapshots in MiB. iOS also records the app's remaining memory allowance, and
+  Xbox records its app memory limit and headroom when reported by the OS.
+- Native crashes can leave a separate record. On Windows, check `cache\crash-dumps`
+  inside the save folder by default. On Linux, check
+  `${XDG_CACHE_HOME:-$HOME/.cache}/rb_blitz/crash-dumps`. On macOS, check
+  `~/Library/Caches/rb_blitz/crash-dumps`. Use the configured cache folder if you
+  changed it. Include the matching `.txt` if present and share any `.dmp`
+  privately on request. On iOS, `crash-context*.log` and
+  `previous-crash-context*.log` preserve selected events around a failure. If an
+  Android crash leaves no useful game log, capture its entry from the crash
+  buffer with `adb logcat -d -b crash` if USB debugging is already available.
+  [Android logcat documentation](https://developer.android.com/tools/logcat)
+
+Logs can contain local file paths and song names. Review what you attach before
+posting it publicly. A freeze or an OS-forced shutdown may leave the last log
+line before the actual failure, so the reproduction steps and approximate time
+are still useful.
 
 Find a development log on Windows:
 
@@ -514,11 +562,9 @@ ls -lt out/build/mac-arm64-release/logs/
 tail -n 80 out/build/mac-arm64-release/logs/rb_blitz_001.log
 ```
 
-When reporting a boot issue, include the platform/CPU, preset, build identity,
-game identity, graphics backend, last log lines, and the route that failed.
-State whether menu music or effects played. On Windows, retain the crash `.txt`
-and `.dmp` and adjacent `song-load-recovery.log` if present; match process IDs to
-the boot log. [Known issues](../reference/known-issues.md) and the
+For a development boot issue, also include the build preset and whether menu
+music or effects played. Include `song-load-recovery.log` if present, and match
+crash record process IDs to the session log. [Known issues](../reference/known-issues.md) and the
 [bring-up history](../history/bringup-log.md) retain older diagnoses and evidence.
 
 ## Create an installer or package

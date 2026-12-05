@@ -4,6 +4,8 @@ Welcome! :)
 
 This project statically recompiles the Xbox 360 version of Rock Band Blitz using [ReXGlue](rexglue-sdk). Target platforms are Windows, Linux, macOS, Xbox One/Series (Dev Mode), iOS, and Android. Meta Quest 3 is planned for a later date.
 
+Testing a build? See [how to report a bug and find your logs](docs/tech-guides/build-and-run.md#reporting-a-bug).
+
 I haven't planned for a Switch 1/2, PlayStation Vita, or PS4/PS5 release since I don't own those platforms. I want to be sure that I'm able to test on real hardware for every device I'm porting to, so that's a huge no-no, I'm afraid. But of course, you are free to fork this project away and make a port out of the codebase. You can also contact me if you want your port to be included here in the official project.
 
 ## Enhancements

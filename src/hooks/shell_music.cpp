@@ -180,6 +180,11 @@ constexpr size_t kBufferBytes = 512;
 // counts source samples. EOF is StandardStream state 6, not a guessed duration.
 constexpr uint32_t kStreamOffset = 44;
 constexpr uint32_t kPositionOffset = 0xA0;
+constexpr uint32_t kReceiversBeginOffset = 32;
+constexpr uint32_t kReceiversEndOffset = 36;
+// StandardStream::PollStream (0x823E61E0) uses the first receiver's padding
+// block count to signal EOF after the buffered PCM has drained.
+constexpr uint32_t kReceiverDrainBlocksOffset = 32804;
 constexpr double kSamplesPerSecond = 44100.0;  // diagnostic display for these mixdowns
 
 bool g_enabled = false;
@@ -249,8 +254,7 @@ uint32_t g_music = 0;
 double g_gain = 0.0;
 uint64_t g_scale_pan = 1;
 
-// The stream R9 is watching, and the last position read from it, so a jump backwards can
-// be told from the first sample of a track. Reset with every track R9 starts.
+// Last sampled position of the looping native title track.
 uint32_t g_pos = 0;
 
 std::vector<uint32_t> g_buffers;
@@ -283,7 +287,7 @@ int64_t NowMs() {
 void NoteSeam(uint32_t samples) {
   g_seam_at = std::chrono::steady_clock::now();
   REXLOG_INFO("shell_music: \"{}\" reached its end after {:.1f} s of samples ({:.1f} s in the "
-              "menu) (R9)",
+              "menu, native EOF) (R9)",
               g_playing_name.empty() ? std::string("?") : g_playing_name,
               static_cast<double>(samples) / kSamplesPerSecond,
               static_cast<double>(MillisecondsSince(g_track_started_at)) / 1000.0);
@@ -297,6 +301,13 @@ uint32_t LoadBe32(uint8_t* base, uint32_t address) {
   }
   return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) |
          uint32_t(p[3]);
+}
+
+uint32_t ReceiverDrainBlocks(uint8_t* base, uint32_t stream) {
+  const auto begin = LoadBe32(base, stream + kReceiversBeginOffset);
+  if (!begin || begin >= LoadBe32(base, stream + kReceiversEndOffset)) return 0;
+  const auto receiver = LoadBe32(base, begin);
+  return receiver ? LoadBe32(base, receiver + kReceiverDrainBlocksOffset) : 0;
 }
 
 constexpr size_t kMoggSize = 5;  // ".mogg"
@@ -353,6 +364,7 @@ struct PreparedPackage {
   std::shared_ptr<const std::filesystem::path> source_lease;
   std::unique_ptr<rb_blitz::fs::PackageView> device;
   std::vector<PoolEntry> songs;
+  std::optional<rb_blitz::fs::TreeFingerprint> catalog_identity;
   std::shared_ptr<std::vector<rb_blitz::shell_music::catalog::Package>> catalog;
   bool catalog_complete = false;
   bool catalog_preload = false;
@@ -632,9 +644,10 @@ void CollectArtwork(const rb_blitz::fs::PackageView& package, size_t index, size
   }
 }
 
-// Runs on either the boot thread or the worker. No VFS registration, guest
-// memory, RNG or live pool access happens here.
-std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& package, size_t index) {
+// Runs on the worker. No live VFS registration, guest memory, RNG or pool
+// access happens here.
+std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& package, size_t index,
+                                             bool fingerprint) {
   try {
     PreparedPackage prepared;
     prepared.index = index;
@@ -648,6 +661,8 @@ std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& packa
       g_preparing_paths.erase(g_preparing_paths.find(*path));
       delete path;
     }};
+    const auto before = fingerprint ? rb_blitz::shell_music::catalog::Identity(package)
+                                    : std::nullopt;
     std::error_code ec;
     prepared.device = MountPackage(MountPath(index), package, ec);
     if (!prepared.device) {
@@ -679,6 +694,8 @@ std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& packa
       }
       prepared.songs.push_back(std::move(entry));
     }
+    if (before && before == rb_blitz::shell_music::catalog::Identity(package))
+      prepared.catalog_identity = before;
     return prepared;
   } catch (const std::exception& error) {
     REXLOG_WARN("shell_music: preparing {} failed: {}", package.string(), error.what());
@@ -795,8 +812,10 @@ bool PublishPackage(PreparedPackage& prepared) {
   if (probe) {
     if (prepared.index < g_catalog_pending->size()) {
       auto& record = (*g_catalog_pending)[prepared.index];
-      record.identity = rb_blitz::shell_music::catalog::Identity(record.path);
-      if (record.identity) record.songs = std::move(probe_songs);
+      if (!record.identity && record.songs.empty()) {
+        record.identity = prepared.catalog_identity;
+        record.songs = std::move(probe_songs);
+      }
     }
     const bool opening = !g_opening_selected;
     const bool selected = opening
@@ -880,13 +899,9 @@ void SchedulePreparationLocked() {
     // Keep a small navigable window from randomly ordered DLC packages before
     // the full metadata scan finishes. A priority probe can queue behind the
     // catalog's current batch without waiting for all 1,777 packages.
-    const size_t wanted = g_session.Cursor() == rb_blitz::shell_music::kNoIndex
-        ? 1 + rb_blitz::shell_music::MusicSession::kAhead
-        : rb_blitz::shell_music::MusicSession::kAhead;
     while (g_opening_cursor < g_opening_packages.size() &&
            g_session.PackageRetired(g_opening_packages[g_opening_cursor])) ++g_opening_cursor;
-    if (g_session.UpcomingCount() < wanted &&
-        g_opening_cursor < g_opening_packages.size()) {
+    if (g_session.NeedsDiscovery() && g_opening_cursor < g_opening_packages.size()) {
       if (!g_probing_package) {
         const auto package = g_opening_packages[g_opening_cursor];
         if (g_queue.Request(package, true)) {
@@ -1475,6 +1490,7 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_native_paths.clear();
   g_native_packages.clear();
   g_native_discovery.clear();
+  g_next_package = 0;
   g_buffers.clear();
   g_buffer_next = 0;
   g_music = 0;
@@ -1623,7 +1639,6 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     return;
   }
 
-  if (g_next_package == g_packages.size()) g_session.DiscoveryComplete();
   g_watch = g_watch_title = false;
   g_playing_name.clear();
   REXLOG_INFO("shell_music: startup metadata ready in {} ms: {} catalog song(s), {} mounted package(s) "
@@ -1707,14 +1722,17 @@ void StartQueuedPool() {
       size_t reads = 0;
       for (; catalog_cursor < catalog->size() && reads < 8; ++catalog_cursor) {
         if (g_closing) return {};
-        if (!g_catalog_io_allowed) break;
+        // Yield between slow package reads so a queued song probe can refill
+        // the window while the full catalog is still being scanned.
+        if (!g_catalog_io_allowed || (reads && MillisecondsSince(started) >= 50)) break;
         auto& record = (*catalog)[catalog_cursor];
-        if (record.identity) continue;
-        const auto before = rb_blitz::shell_music::catalog::Identity(record.path);
-        auto prepared = PreparePackage(record.path, catalog_cursor);
+        if (record.identity || !record.songs.empty()) continue;
+        auto prepared = PreparePackage(record.path, catalog_cursor, true);
         ++reads;
-        if (prepared && before && before == rb_blitz::shell_music::catalog::Identity(record.path)) {
-          record.identity = before;
+        if (prepared) {
+          // Xbox picker-backed packages can mount through the SDK even when
+          // standard filesystem APIs cannot stat them for the disk cache.
+          record.identity = prepared->catalog_identity;
           record.songs = std::move(prepared->songs);
         }
       }
@@ -1741,7 +1759,9 @@ void StartQueuedPool() {
       if (slot >= g_native_paths.size() || g_native_paths[slot].empty()) return {};
       path = g_native_paths[slot];
     }
-    auto prepared = PreparePackage(path, index);
+    const bool fingerprint = catalog && index < catalog->size() && !(*catalog)[index].identity &&
+                             (*catalog)[index].songs.empty();
+    auto prepared = PreparePackage(path, index, fingerprint);
     if (prepared) return prepared;
     PreparedPackage failed;
     failed.index = index;
@@ -2119,16 +2139,21 @@ extern "C" REX_FUNC(sub_827586D8) {
       // A renderer preparation call can itself block longer than the watchdog,
       // after the loading poll's keepalive. Check the live gate here as well.
       if (rb_blitz::graphics::GraphicsLoadingPending()) g_playback.DeferWatchdog(NowMs());
-      const auto event = g_playback.Observe(NowMs(), stream, state == 3, state == 6, position);
+      const auto drain_blocks = stream && state == 3 ? ReceiverDrainBlocks(base, stream) : 0;
+      const auto event = g_playback.Observe(NowMs(), stream, state == 3, state == 6, position, drain_blocks);
       using Event = rb_blitz::shell_music::Playback::Event;
       if (event == Event::kEnded) {
-        NoteSeam(g_pos);
+        NoteSeam(std::max(position, g_playback.position()));
         if (g_nav_started)
           FinishNavigator(nav::CompletionStatus::kFailed, "replacement ended before becoming audible");
         if (!g_nav_request) StartNextTrack(base, ctx, music);
       } else if (event == Event::kFailed) {
-        REXLOG_WARN("shell_music: native failure snapshot: stream={:08X} state={} position={}",
-                    stream, state, position);
+        const char* reason = stream && stream != g_playback.stream() ? "stream replaced"
+            : g_playback.position() ? "no decoder or drain progress" : "startup timeout";
+        REXLOG_WARN("shell_music: native failure snapshot: {} stream={:08X} state={} position={} "
+                    "furthest_position={} drain_blocks={}",
+                    reason, stream, state, position, g_playback.position(), g_playback.drain_blocks());
+        g_seam_at = std::chrono::steady_clock::now();
         if (g_nav_request) FinishNavigator(nav::CompletionStatus::kFailed, "active or replacement stream failed");
         NoteFailedCandidate(base, ctx, music);
       } else {
@@ -2148,7 +2173,6 @@ extern "C" REX_FUNC(sub_827586D8) {
                       g_playing_name, MillisecondsSince(g_seam_at), stream,
                       rex::memory::GuestPtr<const char*>(base, LoadBe32(base, music + 68)));
         }
-        g_pos = position;
         if (MillisecondsSince(g_heartbeat_at) >= kHeartbeatMs) {
           g_heartbeat_at = std::chrono::steady_clock::now();
           REXLOG_INFO("shell_music: playing \"{}\" at {:.1f} s (position {}, stream {:08X}, "

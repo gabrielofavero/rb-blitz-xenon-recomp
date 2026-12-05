@@ -216,6 +216,34 @@ std::string JoinLibraryGroups(const std::vector<fs::LibraryItem>& items) {
   return text;
 }
 
+std::vector<std::filesystem::path> DesktopFallbackDlcRoots(
+    const std::filesystem::path& game_data_root, const std::filesystem::path& selected) {
+  std::vector<std::filesystem::path> roots;
+#if !defined(RB_BLITZ_XBOX_UWP) && !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
+  // The Windows installer offers Downloaded Content under the default save root.
+  // Keep it available when the game data itself is on read-only storage.
+  const auto user_root = REX_PATHS().user_root.Get();
+  for (const auto& root : {fs::ResolveDlcRoot({}, game_data_root),
+                           user_root.empty() ? std::filesystem::path{}
+                                             : user_root / "Downloaded Content"}) {
+    if (root.empty()) continue;
+    std::error_code ec;
+    const auto absolute = std::filesystem::absolute(root, ec).lexically_normal();
+    if (ec || fs::LibraryRootKey(absolute) == fs::LibraryRootKey(selected) ||
+        std::filesystem::equivalent(absolute, selected, ec)) continue;
+    roots.push_back(absolute);
+  }
+#endif
+  return fs::UniqueLibraryRoots(roots);
+}
+
+void AppendExistingDlcRoots(std::vector<std::filesystem::path>& roots,
+                            const std::vector<std::filesystem::path>& additional) {
+  for (const auto& root : additional) {
+    if (fs::IsDlcSourceDirectory(root)) roots.push_back(root);
+  }
+}
+
 // The library roots the boot path and the in-game refresh both read: the structured
 // root when it is *not* the layout (a dumped song folder), plus every configured
 // library. The same folder named twice - a `dlc_root` a `dlc_library` entry also names,
@@ -223,7 +251,8 @@ std::string JoinLibraryGroups(const std::vector<fs::LibraryItem>& items) {
 // the scan files every package twice under two names (fs::UniqueLibraryRoots).
 std::vector<std::filesystem::path> DiscoverLibraryRoots(const std::filesystem::path& game_data_root,
                                                         const std::filesystem::path& root,
-                                                        const bool root_is_library) {
+                                                        const bool root_is_library,
+                                                        const std::vector<std::filesystem::path>& fallback_roots) {
   std::vector<std::filesystem::path> roots;
   if (root_is_library) {
     roots.push_back(root);
@@ -233,6 +262,7 @@ std::vector<std::filesystem::path> DiscoverLibraryRoots(const std::filesystem::p
   const auto default_root = REX_PATHS().user_root.Get().parent_path() / "DLCs";
   if (default_root != root) roots.push_back(default_root);
 #endif
+  AppendExistingDlcRoots(roots, fallback_roots);
   for (const std::string& entry : fs::SplitPathList(rb_blitz::settings::title::dlc_library.Get())) {
     std::error_code ec;
     roots.push_back(std::filesystem::absolute(fs::ResolveDlcRoot(entry, game_data_root), ec));
@@ -510,6 +540,7 @@ bool PublishSources(rex::xam::IContentSources* service, std::vector<rex::xam::Co
 // src/hooks/content_progress.cpp capture their settings at boot), so nothing below reads a
 // cvar outside Configure().
 std::vector<std::filesystem::path> g_library_roots;
+std::vector<std::filesystem::path> g_optional_library_roots;
 std::filesystem::path g_extracted_root;
 NativeFolderScan g_native_folders;
 uint32_t g_force_content_type = 0;
@@ -603,9 +634,18 @@ struct RefreshScan {
 
 RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
   const std::lock_guard lock(g_library_io_mutex);
+  auto roots = g_library_roots;
+  auto native_folders = g_native_folders;
+  if (!g_optional_library_roots.empty()) {
+    // A store download may have created one of these directories since startup.
+    AppendExistingDlcRoots(roots, g_optional_library_roots);
+    AppendExistingDlcRoots(native_folders.roots, g_optional_library_roots);
+    roots = fs::UniqueLibraryRoots(roots);
+    native_folders.roots = fs::UniqueLibraryRoots(native_folders.roots);
+  }
   const fs::LibraryScanResult library =
-      ScanLibrary(g_library_roots, g_extracted_root, g_force_content_type, g_scan_threads,
-                  g_native_folders, stop, "the refresh", deep_refresh);
+      ScanLibrary(roots, g_extracted_root, g_force_content_type, g_scan_threads,
+                  native_folders, stop, "the refresh", deep_refresh);
 
   RefreshScan scan;
   scan.deletion = store::PendingDeletionRefresh();
@@ -674,7 +714,8 @@ void PrepareBootLibraryScan(const std::filesystem::path& game_data_root,
   const bool has_root = !ec && fs::IsDlcSourceDirectory(root);
   const bool structured = has_root && fs::HasStructuredLayout(root);
   const bool flat_root = has_root && !structured;
-  auto roots = DiscoverLibraryRoots(game_data_root, root, flat_root);
+  auto roots = DiscoverLibraryRoots(game_data_root, root, flat_root,
+                                     DesktopFallbackDlcRoots(game_data_root, root));
   auto native_folders = NativeFolderConfig(roots, root, has_root, identity_cache_path.parent_path());
   if (roots.empty() && !structured && native_folders.roots.empty()) return;
 
@@ -757,8 +798,9 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
 
   // A dlc_root that is not the structured layout is a library too, so pointing it at a
   // dumped song folder needs no other configuration; the configured libraries join it.
-  const std::vector<std::filesystem::path> library_roots =
-      DiscoverLibraryRoots(game_data_root, root, is_directory && !structured);
+  const auto fallback_roots = DesktopFallbackDlcRoots(game_data_root, root);
+  const auto library_roots =
+      DiscoverLibraryRoots(game_data_root, root, is_directory && !structured, fallback_roots);
 
   const uint32_t force_content_type = ForceContentTypeFromCvar();
 
@@ -768,6 +810,10 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   // the registry (see the comment on g_library_roots). The refresh therefore resolves the
   // same roots, content type and thread count this boot did, and cannot disagree with it.
   g_library_roots = library_roots;
+  g_optional_library_roots = fallback_roots;
+#if !defined(RB_BLITZ_XBOX_UWP) && !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
+  if (!is_directory && !root.empty()) g_optional_library_roots.push_back(root);
+#endif
   g_extracted_root = structured ? root : std::filesystem::path{};
   g_native_folders = NativeFolderConfig(library_roots, root, is_directory,
                                         REX_PATHS().cache_root.Get());
@@ -775,11 +821,8 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_force_content_type = force_content_type;
   g_scan_threads = rb_blitz::settings::title::dlc_scan_threads.Get();
 
-  // P5 of the RhythmVerse store plan: the store's download destination is this boot's resolved
-  // DLC root, and its layout is the one the boot measured - a structured root gets
-  // 45410914/00000002/, a flat one gets a loose container, and an absent root is created as a
-  // flat library (never with a title-ID level, which would reclassify it). Nothing is created
-  // here; the first install does that.
+  // The selected DLC root is the preferred install destination. A structured root gets
+  // 45410914/00000002/ and a flat or newly created root gets loose containers.
   {
     store::DownloadConfig downloads;
     downloads.initially_menu_safe = false;
@@ -796,6 +839,22 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
       downloads.protected_roots.push_back(root);
       REXLOG_INFO("xbox_dlc: store downloads use '{}' while '{}' is selected",
                   default_root.string(), root.string());
+    }
+#elif !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
+    downloads.install_roots = {root};
+    downloads.install_roots.insert(downloads.install_roots.end(), fallback_roots.begin(),
+                                   fallback_roots.end());
+    if (!fs::CanWriteDlcRoot(root, rex::platform::IsDirectoryWritable)) {
+      downloads.protected_roots.push_back(root);
+      for (const auto& fallback : fallback_roots) {
+        if (fs::CanWriteDlcRoot(fallback, rex::platform::IsDirectoryWritable)) {
+          downloads.layout = {fallback, fs::HasStructuredLayout(fallback)};
+          REXLOG_INFO("dlc: store downloads use '{}' while '{}' is read-only",
+                      fallback.string(), root.string());
+          break;
+        }
+        downloads.protected_roots.push_back(fallback);
+      }
     }
 #endif
     downloads.receipt_path = REX_PATHS().user_root.Get() / "store" / "downloads.tsv";
@@ -814,6 +873,8 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
       }
     };
     downloads.deletion_roots = library_roots;
+    downloads.deletion_roots.insert(downloads.deletion_roots.end(), fallback_roots.begin(),
+                                    fallback_roots.end());
     downloads.deletion_roots.push_back(root);
     downloads.library_io = &g_library_io_mutex;
     downloads.verify_package = [](const store::PackageDeleteRequest& request) {
@@ -1291,7 +1352,8 @@ void RefreshConfigured() {
     if (g_runtime == nullptr) {
       return;
     }
-    if (g_library_roots.empty() && g_structured_root.empty() && g_native_folders.roots.empty()) {
+    if (g_library_roots.empty() && g_optional_library_roots.empty() && g_structured_root.empty() &&
+        g_native_folders.roots.empty()) {
       REXLOG_WARN("dlc: a refresh was asked for but no DLC library is configured, nothing to scan");
       return;
     }
@@ -1316,7 +1378,8 @@ void RefreshAfterStoreInstall() {
   if (g_restarting || g_runtime == nullptr) {
     return;
   }
-  if (g_library_roots.empty() && g_structured_root.empty() && g_native_folders.roots.empty()) {
+  if (g_library_roots.empty() && g_optional_library_roots.empty() && g_structured_root.empty() &&
+      g_native_folders.roots.empty()) {
     REXLOG_INFO("dlc: the store installed a package outside the sources configured at boot");
     return;
   }

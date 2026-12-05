@@ -914,10 +914,15 @@ class StartupApp final : public rex::app::App {
     using rex::SettingLayer;
     const std::filesystem::path cache =
         winrt::Windows::Storage::ApplicationData::Current().LocalCacheFolder().Path().c_str();
-    REX_TRY_VOID(log_root.SetText(SettingLayer::kTitle, (cache / "Diagnostics").string()));
+    const auto diagnostics = cache / "Diagnostics";
+    REX_TRY_VOID(log_root.SetText(SettingLayer::kTitle, diagnostics.string()));
     REX_TRY_VOID(REX_PATHS().config_file.SetText(SettingLayer::kRuntime, ""));
-    const auto log = diag::PrepareSessionLog(cache);
-    if (!log.empty()) REX_TRY_VOID(settings.SetText(SettingLayer::kTitle, "log.file_name", log.string()));
+    REX_TRY_VOID(settings.SetText(SettingLayer::kTitle, "log.file_name",
+                                  (diagnostics / "setup.log").string()));
+    REX_TRY_VOID(settings.SetText(SettingLayer::kTitle, "log.max_file_size_bytes", "2097152"));
+    REX_TRY_VOID(settings.SetText(SettingLayer::kTitle, "log.max_files", "1"));
+    REXLOG_INFO("host_system: game_version={} xbox_setup\n{}", RBBLITZ_GAME_VERSION,
+                diag::DescribeHostSystem());
     return rex::Ok();
   }
 

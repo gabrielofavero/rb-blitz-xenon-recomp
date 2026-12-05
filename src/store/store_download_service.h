@@ -49,6 +49,8 @@ struct PackageDeleteRequest {
 
 struct DownloadConfig {
   InstallLayout layout;
+  // When installs can switch roots, the first entry anchors legacy relative paths.
+  std::vector<std::filesystem::path> install_roots;
   // `<user_data_root>/store/downloads.tsv`; empty disables receipts.
   std::filesystem::path receipt_path;
   TransferFn transfer;
@@ -167,7 +169,7 @@ void ResetDownloadsForTesting();
 struct Receipt {
   std::string file_id;
   std::string job;
-  std::string relative_path;  // relative to the resolved DLC root, '/'-separated
+  std::string package_path;  // '/'-separated, legacy entries are relative to the DLC root
   std::uint64_t bytes = 0;
   bool pending = true;
   std::int64_t stamp = 0;  // host clock ticks; ordering only

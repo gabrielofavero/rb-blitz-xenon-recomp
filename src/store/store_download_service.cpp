@@ -64,7 +64,7 @@ struct HistoryEntry {
   std::uint64_t id = 0;
   std::string file_id;
   DownloadQueueRow row;
-  std::string installed_relative;
+  std::string installed_path;
   bool discovery_pending = false;
   std::int64_t receipt_stamp = 0;
 };
@@ -136,20 +136,37 @@ std::int64_t Timestamp() {
       std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::string RelativePath(const std::filesystem::path& path, const InstallLayout& layout) {
-  const auto utf8 = path.lexically_relative(layout.destination_root).generic_u8string();
+bool ContainedBy(const std::filesystem::path& path, const std::filesystem::path& root) {
+  if (root.empty()) return false;
+  const auto relative = path.lexically_relative(root);
+  return !relative.empty() && *relative.begin() != "..";
+}
+
+std::string StoredPackagePath(const std::filesystem::path& path, const DownloadConfig& config) {
+  const auto utf8 = (config.install_roots.empty()
+      ? path.lexically_relative(config.layout.destination_root) : path).generic_u8string();
   return {utf8.begin(), utf8.end()};
 }
 
-// Persisted paths are relative to the install root and name a concrete package file.
-std::filesystem::path PackagePath(std::string_view relative, const InstallLayout& layout) {
-  if (relative.empty() || relative.find('\\') != relative.npos) return {};
-  const auto path = std::filesystem::path(std::u8string(relative.begin(), relative.end()));
+// Persisted paths name a concrete package under a configured install root.
+std::filesystem::path PackagePath(std::string_view stored, const DownloadConfig& config) {
+  if (stored.empty() || stored.find('\\') != stored.npos || stored.find('\0') != stored.npos)
+    return {};
+  const auto path = std::filesystem::path(std::u8string(stored.begin(), stored.end()));
   const auto name = path.filename().u8string();
-  if (path.has_root_path() || path.filename().empty() || path != path.lexically_normal() ||
+  if (path.filename().empty() || path != path.lexically_normal() ||
       !IsValidInstallName(std::string(name.begin(), name.end()))) return {};
   for (const auto& part : path) if (part == ".." || part == ".") return {};
-  return layout.destination_root / path;
+  if (!path.has_root_path()) {
+    const auto& root = config.install_roots.empty() ? config.layout.destination_root
+                                                   : config.install_roots.front();
+    return root / path;
+  }
+  if (!path.is_absolute()) return {};
+  for (const auto& root : config.install_roots) {
+    if (ContainedBy(path, root) && !ContainedBy(root, path)) return path;
+  }
+  return {};
 }
 
 bool SaveQueueLocked(std::string* error = nullptr) {
@@ -176,7 +193,7 @@ bool SaveQueueLocked(std::string* error = nullptr) {
                        {"title", row.title}, {"artist", row.artist}, {"stamp", row.stamp},
                        {"state", JobStateToken(row.status.state)}, {"bytes", row.status.received},
                        {"error", DownloadErrorToken(row.status.error)}, {"detail", row.status.detail},
-                       {"path", entry.installed_relative}, {"pending", entry.discovery_pending},
+                       {"path", entry.installed_path}, {"pending", entry.discovery_pending},
                        {"receipt_stamp", entry.receipt_stamp}});
   }
   return fs::WriteAtomic(S().queue_path,
@@ -224,7 +241,7 @@ void PostEventLocked(DownloadEvent event) {
 }
 
 void FinishDownloadLocked(const std::string& token, JobStatus status,
-                          std::string installed_relative = {}, std::int64_t receipt_stamp = 0) {
+                          std::string installed_path = {}, std::int64_t receipt_stamp = 0) {
   auto entry = S().entries.extract(token);
   if (!entry) return;
   const auto& job = entry.mapped();
@@ -232,7 +249,7 @@ void FinishDownloadLocked(const std::string& token, JobStatus status,
   const std::string title = QueueTitle(job.offer);
   S().history.push_back({job.id, job.offer.file_id,
       {token, title, job.offer.artist, status, Timestamp(), false, job.id},
-      std::move(installed_relative),
+      std::move(installed_path),
       installed, receipt_stamp});
   TrimHistoryLocked();
   S().jobs[token] = std::move(status);
@@ -366,7 +383,7 @@ void RunJob(const std::string& token, const TransferControl& control) {
           committed = CommitStagedInstall(*install, &final_path, &commit_error,
               [&](const auto& target) {
                 auto& entry = S().entries.at(token);
-                entry.install_target = RelativePath(target, config.layout);
+                entry.install_target = StoredPackagePath(target, config);
                 entry.digest = outcome.digest;
                 entry.bytes = outcome.bytes;
                 return SaveQueueLocked();
@@ -379,7 +396,7 @@ void RunJob(const std::string& token, const TransferControl& control) {
             status.total = outcome.bytes;
             S().installed[token] = final_path;
             receipt_stamp = Timestamp();
-            FinishDownloadLocked(token, status, RelativePath(final_path, config.layout),
+            FinishDownloadLocked(token, status, StoredPackagePath(final_path, config),
                                  receipt_stamp);
             SaveQueueLocked();
           }
@@ -409,7 +426,7 @@ void RunJob(const std::string& token, const TransferControl& control) {
         Receipt receipt;
         receipt.file_id = offer.file_id;
         receipt.job = token;
-        receipt.relative_path = RelativePath(final_path, config.layout);
+        receipt.package_path = StoredPackagePath(final_path, config);
         receipt.bytes = outcome.bytes;
         receipt.pending = true;
         receipt.stamp = receipt_stamp;
@@ -469,12 +486,6 @@ bool IsReparsePoint(const std::filesystem::path& path, std::error_code& ec) {
 #else
   return false;
 #endif
-}
-
-bool ContainedBy(const std::filesystem::path& path, const std::filesystem::path& root) {
-  if (root.empty()) return false;
-  const auto relative = path.lexically_relative(root);
-  return !relative.empty() && *relative.begin() != "..";
 }
 
 bool IsCandidatePath(const std::filesystem::path& path, const DownloadConfig& config) {
@@ -582,9 +593,8 @@ void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
           it = S().installed.erase(it);
         } else ++it;
       }
-      const auto deleted = RelativePath(path, config.layout);
       for (auto& entry : S().history)
-        if (entry.installed_relative == deleted) entry.discovery_pending = false;
+        if (PackagePath(entry.installed_path, config) == path) entry.discovery_pending = false;
       SaveQueueLocked();
     }
     if (config.forget_package) config.forget_package(request.path);
@@ -761,9 +771,10 @@ bool ReadQueueLocked() {
       row.status.error = DownloadErrorFromToken(item.value("error", "")).value_or(DownloadError::kNone);
       row.status.received = item.value("bytes", std::uint64_t{});
       row.status.detail = item.value("detail", std::string{});
-      entry.installed_relative = item.value("path", std::string{});
+      entry.installed_path = item.value("path", std::string{});
       entry.receipt_stamp = item.value("receipt_stamp", std::int64_t{});
-      const auto path = PackagePath(entry.installed_relative, S().config.layout);
+      const auto path = PackagePath(entry.installed_path, S().config);
+      if (!path.empty()) entry.installed_path = StoredPackagePath(path, S().config);
       const bool installed = !path.empty() && std::filesystem::is_regular_file(path, ec);
       entry.discovery_pending = installed && item.value("pending", false);
       if (installed) {
@@ -808,9 +819,11 @@ void ImportReceiptsLocked() {
   std::set<std::tuple<std::string, std::string, std::string, std::uint64_t, std::int64_t>> seen;
   for (const auto& receipt : ReadReceipts(S().config.receipt_path)) {
     if (!IsValidJobToken(receipt.job)) continue;
-    const auto path = PackagePath(receipt.relative_path, S().config.layout);
-    if (path.empty() || !seen.emplace(receipt.file_id, receipt.job, receipt.relative_path,
-                                     receipt.bytes, receipt.stamp).second) continue;
+    const auto path = PackagePath(receipt.package_path, S().config);
+    if (path.empty()) continue;
+    auto stored = StoredPackagePath(path, S().config);
+    if (!seen.emplace(receipt.file_id, receipt.job, stored, receipt.bytes, receipt.stamp).second)
+      continue;
     std::error_code ec;
     const bool installed = std::filesystem::is_regular_file(path, ec);
     const auto name = path.filename().u8string();
@@ -823,7 +836,7 @@ void ImportReceiptsLocked() {
     const auto id = ++S().next_id;
     S().history.push_back({id, receipt.file_id,
         {receipt.job, std::string(name.begin(), name.end()), {}, status, stamp, false, id},
-        receipt.relative_path, installed && receipt.pending, receipt.stamp});
+        std::move(stored), installed && receipt.pending, receipt.stamp});
     if (installed) {
       S().installed[receipt.job] = path;
       S().jobs[receipt.job] = status;
@@ -834,11 +847,10 @@ void ImportReceiptsLocked() {
 }
 
 void RecoverInterruptedLocked() {
-  const auto layout = S().config.layout;
   const auto jobs = S().queue;
   for (const auto& token : jobs) {
     auto& entry = S().entries.at(token);
-    const auto target = PackagePath(entry.install_target, layout);
+    const auto target = PackagePath(entry.install_target, S().config);
     std::error_code ec;
     if (!target.empty() && entry.digest.size() == util::kSha256HexSize &&
         std::filesystem::file_size(target, ec) == entry.bytes && !ec &&
@@ -847,7 +859,7 @@ void RecoverInterruptedLocked() {
       S().installed[token] = target;
       const JobStatus status{JobState::kInstalled, 100, DownloadError::kNone,
                              entry.bytes, entry.bytes};
-      FinishDownloadLocked(token, status, entry.install_target, stamp);
+      FinishDownloadLocked(token, status, StoredPackagePath(target, S().config), stamp);
     } else if (entry.cancelled) {
       FinishDownloadLocked(token, JobStatus{JobState::kCancelled, 0, DownloadError::kCancelled});
     } else {
@@ -1038,7 +1050,7 @@ std::vector<PendingDownload> PendingDownloads() {
   std::vector<PendingDownload> pending;
   for (const auto& entry : S().history) {
     if (entry.discovery_pending) {
-      auto path = PackagePath(entry.installed_relative, S().config.layout);
+      auto path = PackagePath(entry.installed_path, S().config);
       if (!path.empty()) pending.push_back({entry.id, std::move(path)});
     }
   }
@@ -1441,7 +1453,7 @@ bool AppendReceipt(const std::filesystem::path& path, const Receipt& receipt,
     file << kReceiptHeader << "\n";
   }
   file << SanitizeField(receipt.file_id) << '\t' << SanitizeField(receipt.job) << '\t'
-       << SanitizeField(receipt.relative_path) << '\t' << receipt.bytes << '\t'
+       << SanitizeField(receipt.package_path) << '\t' << receipt.bytes << '\t'
        << (receipt.pending ? "pending" : "installed") << '\t' << receipt.stamp << "\n";
   file.flush();
   if (!file.good()) {
@@ -1471,7 +1483,7 @@ std::vector<Receipt> ReadReceipts(const std::filesystem::path& path) {
     Receipt receipt;
     receipt.file_id = fields[0];
     receipt.job = fields[1];
-    receipt.relative_path = fields[2];
+    receipt.package_path = fields[2];
     try {
       receipt.bytes = static_cast<std::uint64_t>(std::stoull(fields[3]));
       receipt.pending = fields[4] == "pending";

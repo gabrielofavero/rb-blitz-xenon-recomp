@@ -31,6 +31,8 @@ bool native_resume_works = true;
 unsigned pause_calls = 0, resume_calls = 0;
 std::string loaded;
 std::function<void()> mount_gate;
+std::function<std::unique_ptr<rb_blitz::fs::PackageView>(
+    const std::string&, const std::filesystem::path&)> mount_fixture;
 void Store(uint8_t* base, uint32_t address, uint32_t value) {
   rex::memory::store_and_swap<uint32_t>(base + address, value);
 }
@@ -70,8 +72,9 @@ std::vector<std::filesystem::path> BootCandidatePackagePaths() { return {}; }
 }
 namespace rb_blitz::fs {
 std::unique_ptr<PackageView> MountPackage(
-    const std::string&, const std::filesystem::path&, std::error_code&) {
+    const std::string& path, const std::filesystem::path& source, std::error_code&) {
   if (mount_gate) mount_gate();
+  if (mount_fixture) return mount_fixture(path, source);
   return {};
 }
 std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView&, std::vector<uint8_t>*) {
@@ -125,12 +128,22 @@ extern "C" REX_FUNC(__imp__sub_82758998) {}
 extern "C" REX_FUNC(__imp__sub_82758490) {}
 extern "C" REX_FUNC(__imp__sub_823E5BE0) {}
 
-std::unique_ptr<rb_blitz::fs::PackageView> MakePreparedView(std::string path, const std::filesystem::path& root) {
+std::unique_ptr<rb_blitz::fs::PackageView> MakePreparedView(
+    std::string path, const std::filesystem::path& root, std::string song = {}) {
   auto files=REX_INTERFACE(rex::filesystem::IFileSystemFactory)->Create();
   rex::filesystem::MountEntry entry{std::move(path),rex::filesystem::ProviderType::kHostDirectory,root};
   CHECK_TRUE(files->Mount(entry).has_value());
+  auto nodes = std::make_shared<std::vector<rex::filesystem::MountValidationNode>>();
+  if (!song.empty()) {
+    nodes->resize(3);
+    (*nodes)[0].children = {1};
+    (*nodes)[1].info.name = "songs";
+    (*nodes)[1].children = {2};
+    (*nodes)[2].info.name = song + ".mogg";
+    (*nodes)[2].info.path = "songs\\" + (*nodes)[2].info.name;
+  }
   return std::make_unique<rb_blitz::fs::PackageView>(std::move(files),std::move(entry),
-      std::make_shared<std::vector<rex::filesystem::MountValidationNode>>());
+      std::move(nodes));
 }
 
 void TestNativeLibraryPublication() {
@@ -307,6 +320,35 @@ void TestLoadingPreservesBootSong() {
   CHECK_EQ(loads, 1u);
   CHECK_EQ(starts, 1u);
   CHECK_EQ(g_playback.position(), 200u);
+
+  rb_blitz::test::BeginCase("the menu preserves a regressing decoder sample and a draining tail");
+  Store(base, kNewStream + kPositionOffset, 199);
+  sub_827586D8(ctx, base);
+  CHECK_EQ(loads, 1u);
+  CHECK_EQ(g_playback.position(), 200u);
+  CHECK_TRUE(SelectedSongKey() == "BootSong");
+
+  constexpr uint32_t kReceivers = 0x1800, kReceiver = 0x2000;
+  Store(base, kNewStream + kReceiversBeginOffset, kReceivers);
+  Store(base, kNewStream + kReceiversEndOffset, kReceivers + 4);
+  Store(base, kReceivers, kReceiver);
+  Store(base, kReceiver + kReceiverDrainBlocksOffset, 1);
+  Store(base, kNewStream + kPositionOffset, 200);
+  g_playback.Begin(now - 10000);
+  CHECK_TRUE(g_playback.Observe(now - 10000, kNewStream, true, false, 200) == Playback::Event::kAudible);
+  sub_827586D8(ctx, base);
+  CHECK_EQ(loads, 1u);
+  CHECK_EQ(destroys, 0u);
+  CHECK_EQ(g_playback.drain_blocks(), 1u);
+  CHECK_TRUE(SelectedSongKey() == "BootSong");
+
+  Store(base, kNewStream, kVtable);
+  Store(base, kVtable, kDestroy);
+  Store(base, kNewStream + 20, 6);
+  sub_827586D8(ctx, base);
+  CHECK_EQ(destroys, 1u);
+  CHECK_EQ(loads, 2u);
+  CHECK_TRUE(loaded.starts_with("menumusic1:"));
 
   g_session = MusicSession{};
   g_cache = MusicMountCache<MountedPackage>{};
@@ -1102,6 +1144,92 @@ void TestColdCatalog() {
   std::filesystem::remove(root);
 }
 
+void TestUnfingerprintableCatalogRefills() {
+  using namespace rb_blitz::shell_music;
+  using namespace std::chrono_literals;
+  rb_blitz::test::BeginCase("cold playback keeps refilling from packages that mount without file stats");
+  constexpr size_t package_count = 16;
+  const auto root = std::filesystem::temp_directory_path() /
+      ("rbbz-music-brokered-" + std::to_string(NowMs()));
+  std::filesystem::create_directory(root);
+  auto vfs = REX_INTERFACE(rex::filesystem::IFileSystemFactory)->Create();
+  g_file_system = vfs.get();
+  g_enabled = g_menu_music_enabled = true;
+  g_buffers = {kPath};
+  g_catalog_path = root / "catalog.cache";
+  g_catalog_pending = std::make_shared<MusicCatalog>();
+  g_session.Discover(kBasePackage, {{"", "songs/base/a", "BaseA"},
+                                   {"", "songs/base/b", "BaseB"},
+                                   {"", "songs/base/c", "BaseC"}});
+  g_session.RequireCompleteDiscovery();
+  for (size_t index = 0; index < package_count; ++index) {
+    auto source = root / ("fixture" + std::to_string(index));
+    g_packages.push_back(source);
+    g_catalog_pending->push_back({std::move(source), {}, {}});
+    g_opening_packages.push_back(index);
+  }
+  std::shuffle(g_opening_packages.begin(), g_opening_packages.end(), g_rng);
+  CHECK_FALSE(catalog::Identity(g_packages.front()).has_value());
+  // Simulate a platform broker supplying a usable mount for a path that
+  // std::filesystem cannot stat. The guest audio calls are still test doubles.
+  mount_fixture = [&root](const std::string& path, const std::filesystem::path& source) {
+    return MakePreparedView(path, root, source.filename().string());
+  };
+  const auto cleanup = rex::ScopeGuard([&] {
+    DrainQueuedPool();
+    mount_fixture = {};
+    g_file_system = nullptr;
+    vfs.reset();
+    std::filesystem::remove(g_catalog_path);
+    std::filesystem::remove(root);
+  });
+  StartQueuedPool();
+  const auto wait_for = [](auto ready) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!ready() && std::chrono::steady_clock::now() < deadline) {
+      PublishQueuedPool(true);
+      std::this_thread::sleep_for(1ms);
+    }
+    return ready();
+  };
+  CHECK_TRUE(wait_for([] { return !g_catalog_pending; }));
+  CHECK_EQ(g_opening_cursor, 1 + MusicSession::kAhead);
+  CHECK_EQ(g_session.Sources().size(), package_count + 3);
+  CHECK_EQ(g_session.UpcomingCount(), 1 + MusicSession::kAhead);
+  std::ifstream cache(g_catalog_path, std::ios::binary);
+  const std::string bytes((std::istreambuf_iterator<char>(cache)), {});
+  cache.close();
+  MusicCatalog cached;
+  CHECK_TRUE(catalog::Decode(bytes, &cached));
+  CHECK_EQ(cached.size(), package_count);
+  for (const auto& record : cached) {
+    CHECK_FALSE(record.identity.has_value());
+    CHECK_TRUE(record.songs.empty());
+  }
+
+  std::array<uint8_t, 65536> memory{};
+  auto* base = memory.data();
+  PPCContext ctx{};
+  ctx.r1.u32 = 0xF000;
+  ctx.r3.u32 = g_music = kMusic;
+  ctx.r31.u64 = 0xABCDEF;
+  Store(base, kNewStream, kVtable);
+  Store(base, kVtable, kDestroy);
+  std::set<std::string> played;
+  g_waiting_for_pool = true;
+  for (size_t count = 0; count < package_count + 3; ++count) {
+    const bool ready = wait_for(HasReadyNext);
+    CHECK_TRUE(ready);
+    if (!ready) break;
+    sub_827586D8(ctx, base);
+    CHECK_EQ(loads, count + 1);
+    CHECK_TRUE(played.insert(loaded).second);
+    CHECK_TRUE(g_cache.Size() <= MusicSession::kResidentLimit);
+    Store(base, kNewStream + 20, 6);
+  }
+  CHECK_EQ(played.size(), package_count + 3);
+}
+
 int main(int argc, char** argv) {
   class MusicRuntimeApp final : public FileServiceApp {
    public:
@@ -1124,6 +1252,10 @@ int main(int argc, char** argv) {
 
   if (argc == 2 && std::string_view(argv[1]) == "--cold-catalog") {
     TestColdCatalog();
+    return rb_blitz::test::Finish();
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--cold-refill") {
+    TestUnfingerprintableCatalogRefills();
     return rb_blitz::test::Finish();
   }
   if (argc == 2 && (std::string_view(argv[1]) == "--startup-blocked" ||

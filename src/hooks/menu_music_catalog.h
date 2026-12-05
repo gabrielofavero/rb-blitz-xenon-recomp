@@ -10,8 +10,8 @@
 
 namespace rb_blitz::shell_music::catalog {
 
-// Only metadata, never audio or mounted devices. File stats validate containers;
-// extracted packages use a stat-only tree fingerprint (including their streams).
+// Live metadata can come from a mount even when the host cannot fingerprint its
+// path. Only records with an identity are reusable across launches.
 struct Package {
   std::filesystem::path path;
   std::optional<fs::TreeFingerprint> identity;
@@ -73,7 +73,8 @@ inline std::string Encode(const std::vector<Package>& packages) {
     const std::string path(reinterpret_cast<const char*>(utf8.data()), utf8.size());
     out << std::quoted(path) << ' ' << bool(package.identity) << ' '
         << identity.hash << ' ' << identity.file_count << ' ' << identity.total_size << ' '
-        << package.songs.size() << '\n';
+        << (package.identity ? package.songs.size() : 0) << '\n';
+    if (!package.identity) continue;
     for (const auto& song : package.songs)
       out << std::quoted(song.stream) << ' ' << std::quoted(song.song_key) << ' '
           << std::quoted(song.title) << ' ' << std::quoted(song.artist) << ' '

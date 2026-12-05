@@ -1828,6 +1828,8 @@ if(BUILD_TESTING)
     add_test(NAME menu_music_startup_blocked COMMAND rb_blitz_menu_music_runtime_tests --startup-blocked)
     add_test(NAME menu_music_startup_no_base COMMAND rb_blitz_menu_music_runtime_tests --startup-no-base)
     add_test(NAME menu_music_cold_catalog COMMAND rb_blitz_menu_music_runtime_tests --cold-catalog)
+    add_test(NAME menu_music_cold_refill COMMAND rb_blitz_menu_music_runtime_tests --cold-refill)
+    set_tests_properties(menu_music_cold_refill PROPERTIES TIMEOUT 30)
     set_tests_properties(menu_music_startup_blocked menu_music_startup_no_base PROPERTIES TIMEOUT 15)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game/gen/main_xbox.hdr")
         add_test(NAME menu_music_runtime_base_game COMMAND rb_blitz_menu_music_runtime_tests

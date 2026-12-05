@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-Creates a local ZIP of stutter diagnostics, ready to share after an occurrence.
+Creates a local ZIP of game diagnostics, ready to share after an issue.
 .DESCRIPTION
 Run before updating the game. Close the game first for the most complete logs.
-The default input is the standard Saved Games diagnostics folder; custom save
+The default input is the standard Rock Band Blitz diagnostics folder. Custom save
 locations must be supplied with -DiagnosticsDirectory. No upload is performed.
 #>
 [CmdletBinding()]
@@ -19,7 +19,13 @@ Add-Type -AssemblyName System.IO.Compression
 
 if (-not $DiagnosticsDirectory) {
     $documents = [Environment]::GetFolderPath('MyDocuments')
-    $DiagnosticsDirectory = Join-Path $documents 'Rock Band Blitz\Saved Games\Diagnostics'
+    $DiagnosticsDirectory = Join-Path $documents 'Rock Band Blitz\Diagnostics'
+    if (-not (Test-Path -LiteralPath $DiagnosticsDirectory -PathType Container)) {
+        $legacyDirectory = Join-Path $documents 'Rock Band Blitz\Saved Games\Diagnostics'
+        if (Test-Path -LiteralPath $legacyDirectory -PathType Container) {
+            $DiagnosticsDirectory = $legacyDirectory
+        }
+    }
 }
 $inputDirectory = (Get-Item -LiteralPath $DiagnosticsDirectory).FullName
 if (-not (Test-Path -LiteralPath $inputDirectory -PathType Container)) {

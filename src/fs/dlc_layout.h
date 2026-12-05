@@ -137,6 +137,24 @@ inline std::filesystem::path ResolveDlcRoot(const std::string_view configured,
   return root.lexically_normal();
 }
 
+// Downloads can create a new DLC directory if its nearest existing parent is writable.
+inline bool CanWriteDlcRoot(std::filesystem::path root,
+                            bool (*is_writable)(const std::filesystem::path&)) {
+  while (!root.empty()) {
+    std::error_code ec;
+    const auto status = std::filesystem::status(root, ec);
+    if (std::filesystem::is_directory(status)) return is_writable(root);
+    if (status.type() != std::filesystem::file_type::not_found || root == root.root_path())
+      return false;
+    // A dangling symlink is an existing entry that prevents directory creation.
+    if (std::filesystem::symlink_status(root, ec).type() !=
+        std::filesystem::file_type::not_found)
+      return false;
+    root = root.parent_path();
+  }
+  return false;
+}
+
 // The key two roots are compared by: the normalised UTF-8 spelling with any trailing
 // separator dropped. That last step is needed because lexically_normal() keeps a trailing
 // separator in some spellings ("foo/./bar/../" -> "foo/"), and a folder written with a slash

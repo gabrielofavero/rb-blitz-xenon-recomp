@@ -107,6 +107,19 @@ int main() {
     CHECK_TRUE(ResolveDlcRoot(elsewhere.string(), s.game) == elsewhere);
   }
 
+  BeginCase("missing DLC folders use the write access of their nearest existing directory");
+  {
+    Scratch s;
+    const auto writable = [](const fs::path& directory) { return directory.filename() == "dlc"; };
+    CHECK_TRUE(CanWriteDlcRoot(s.root, writable));
+    CHECK_TRUE(CanWriteDlcRoot(s.root / "missing" / "child", writable));
+    CHECK_FALSE(fs::exists(s.root / "missing"));
+    CHECK_FALSE(CanWriteDlcRoot(s.game / "other" / "dlc", writable));
+    WriteFile(s.root / "file", "not a directory");
+    CHECK_FALSE(CanWriteDlcRoot(s.root / "file", writable));
+    CHECK_FALSE(CanWriteDlcRoot(s.root / "file" / "child", writable));
+  }
+
   BeginCase("content root names are 8 upper-case hex digits");
   {
     CHECK_TRUE(IsContentRootName("5841122D"));

@@ -1141,6 +1141,58 @@ void TestInterruptedCommitRecovery() {
   PublishEnabled(false);
 }
 
+void TestFallbackDownloadHistory() {
+  BeginCase("fallback downloads retain their paths when the custom DLC root becomes writable");
+  Scratch scratch;
+  FakeServer server;
+  const auto custom = scratch.base / "custom";
+  const auto fallback = scratch.base / "default";
+  const auto body = StfsBody();
+  const auto older = JobTokenForFileId("older");
+  DownloadConfig config;
+  config.layout.destination_root = fallback;
+  config.install_roots = {custom, fallback};
+  config.protected_roots = {custom};
+  config.deletion_roots = {custom, fallback};
+  config.verify_package = [](const auto&) { return true; };
+  config.receipt_path = scratch.base / "store" / "downloads.tsv";
+  config.transfer = server.Fn();
+  WriteFile(custom / "Older package", body);
+  CHECK_TRUE(AppendReceipt(config.receipt_path,
+      {"older", older, "Older package", body.size(), true, 1785000000}, nullptr));
+
+  ResetDownloadsForTesting();
+  PublishEnabled(true);
+  ConfigureDownloads(config);
+  CHECK_TRUE(InstalledPath(older) == custom / "Older package");
+  CHECK_FALSE(CanDeletePackagePath(custom / "Older package"));
+
+  const std::string url = "https://rhythmverse.co/download_file/fallback";
+  ScriptedResponse response;
+  response.body = body;
+  server.Add(url, response);
+  const auto token = RegisterOffer({"fallback", url, {}, "Fallback song"}).value_or("");
+  HandleDownloadWrite("rbbz-store/download/start/" + token);
+  WaitForDownloadsIdle();
+  const auto path = InstalledPath(token);
+  CHECK_TRUE(path.parent_path() == fallback);
+  CHECK_TRUE(CanDeletePackagePath(path));
+  CHECK_TRUE(fs::is_regular_file(path));
+
+  ResetDownloadsForTesting();
+  config.layout.destination_root = custom;
+  config.protected_roots.clear();
+  ConfigureDownloads(config);
+  CHECK_TRUE(InstalledPath(token) == path);
+  CHECK_TRUE(InstalledPath(older) == custom / "Older package");
+  CHECK_TRUE(CanDeletePackagePath(custom / "Older package"));
+  const auto pending = PendingDownloads();
+  CHECK_EQ(pending.size(), 2);
+  CHECK_TRUE(std::ranges::any_of(pending, [&](const auto& entry) { return entry.path == path; }));
+  ResetDownloadsForTesting();
+  PublishEnabled(false);
+}
+
 void TestStagingExclusion() {
   BeginCase("the staging directory is invisible to both library scans and the fingerprint");
   Scratch scratch;
@@ -1397,6 +1449,7 @@ int main() {
   TestQueueCapacityAndRetry();
   TestLegacyReceiptImport();
   TestInterruptedCommitRecovery();
+  TestFallbackDownloadHistory();
   TestStagingExclusion();
   TestExactDeleteFlow();
   TestDeleteRefusalsAndPacks();

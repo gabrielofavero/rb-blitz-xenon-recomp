@@ -27,7 +27,11 @@ final class LocalData {
     private static final int MIB = 1024 * 1024;
     private static final int MAX_ENTRIES = 32;
     private static final String SETTINGS = "settings.toml";
-    private static final String[] LOGS = {"Diagnostics/game.log", "Diagnostics/game.1.log"};
+    private static final String[] LOGS = {
+        "Diagnostics/game.log", "Diagnostics/game.1.log", "Diagnostics/session-info.txt",
+        "Diagnostics/previous.log", "Diagnostics/previous.1.log",
+        "Diagnostics/previous-session-info.txt"
+    };
 
     private LocalData() {}
 

@@ -377,6 +377,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     selected_backend_ = graphics.driver.Get();
     REX_TRY_VOID(NormalizeInputDrivers());
     REX_TRY_VOID(EnforceWritablePaths());
+    REX_TRY_VOID(PrepareDiagnostics(registry));
     if (settings_boot_ && !settings_boot_->BeforeGraphicsSetup(selected_backend_))
       return rex::Err(rex::ErrorCategory::kConfig,
           std::string(rb_blitz::localization::Text("recomp.startup.render_profile_error")));
@@ -401,24 +402,6 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     // explicitly for a profiling run and keep ordinary logs buffered.
     REX_TRY_VOID(SetTitleDefault(registry, "diagnostics.shader_compile_trace", "false"));
 #endif
-    if (auto file_setting = registry.Find("log.file_name");
-        file_setting && CanSetTitleDefault(**file_setting) &&
-        ReadSdkSetting<std::string>("log.file_name").empty() &&
-        !rb_blitz::graphics::IsDevelopmentBuild(rex::platform::GetExecutablePath())) {
-      diagnostics_root_ = UserRoot();
-#if defined(RB_BLITZ_IOS)
-      diagnostics_root_ = ios_documents_root_;
-#elif defined(RB_BLITZ_XBOX_UWP)
-      diagnostics_root_ = xbox_cache_root_;
-#endif
-      const auto path = rb_blitz::diag::PrepareSessionLog(diagnostics_root_);
-      if (!path.empty()) {
-        diagnostics_log_file_ = path.string();
-        REX_TRY_VOID(SetTitleDefault(registry, "log.file_name", diagnostics_log_file_));
-        REX_TRY_VOID(SetTitleDefault(registry, "log.max_file_size_bytes", "2097152"));
-        REX_TRY_VOID(SetTitleDefault(registry, "log.max_files", "1"));
-      }
-    }
     std::string art_error;
     boot_icon_art_loaded_ = rb_blitz::ui::boot_loading_art::LoadBootLoadingFrames(
         GameRoot(), &boot_loading_frames_, &art_error);
@@ -441,6 +424,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     bool initialized = false;
     rex::ScopeGuard rollback([&] { if (!initialized) OnShutdown(); });
     selected_backend_ = GetGraphics().GetDriverName();
+    REXLOG_INFO("host_system: renderer_selected={}", selected_backend_);
 #if defined(_WIN32) && \
     (defined(_M_X64) || defined(__x86_64__))
 #if defined(RB_BLITZ_XBOX_UWP)
@@ -658,10 +642,6 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #else
     rb_blitz::diag::framerate_probe::StartFrameCapture(UserRoot());
 #endif
-    if (!diagnostics_log_file_.empty() &&
-        !rb_blitz::diag::WriteSessionInfo(diagnostics_root_, rex::GetBuildStamp(),
-            RBBLITZ_TOOLCHAIN_STAMP, rex::platform::GetExecutablePath()))
-      REXLOG_WARN("diagnostics: could not write session build identity");
     REXLOG_INFO("boot_timing: guest_launch_ready elapsed_ms={}",
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - started).count());
@@ -915,6 +895,38 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     if (normalized != value) REX_TRY_VOID(drivers.SetText(drivers.GetLayer(), normalized));
     return rex::Ok();
   }
+  rex::Result<void> PrepareDiagnostics(rex::SettingsRegistry& registry) {
+    using namespace rb_blitz::settings;
+    const auto host_system = rb_blitz::diag::DescribeHostSystem();
+    REXLOG_INFO("host_system: game_version={} renderer_requested={}\n{}", RBBLITZ_GAME_VERSION,
+                selected_backend_, host_system);
+    const auto executable = rex::platform::GetExecutablePath();
+    auto file_setting = registry.Find("log.file_name");
+    if (!file_setting || !CanSetTitleDefault(**file_setting) || !ReadSdkSetting<bool>("log.file") ||
+        !ReadSdkSetting<std::string>("log.file_name").empty() ||
+        rb_blitz::graphics::IsDevelopmentBuild(executable)) return rex::Ok();
+
+#if defined(RB_BLITZ_IOS)
+    const auto& diagnostics_root = ios_documents_root_;
+#elif defined(RB_BLITZ_XBOX_UWP)
+    const auto& diagnostics_root = xbox_cache_root_;
+#else
+    const auto diagnostics_root = UserRoot();
+#endif
+    const auto path = rb_blitz::diag::PrepareSessionLog(diagnostics_root);
+    if (path.empty()) {
+      REXLOG_WARN("diagnostics: could not prepare the session log in {}", diagnostics_root.string());
+      return rex::Ok();
+    }
+    REX_TRY_VOID(SetTitleDefault(registry, "log.file_name", path.string()));
+    REX_TRY_VOID(SetTitleDefault(registry, "log.max_file_size_bytes", "2097152"));
+    REX_TRY_VOID(SetTitleDefault(registry, "log.max_files", "1"));
+    if (!rb_blitz::diag::WriteSessionInfo(diagnostics_root, RBBLITZ_GAME_VERSION,
+        rex::GetBuildStamp(), RBBLITZ_TOOLCHAIN_STAMP, executable, selected_backend_, host_system))
+      REXLOG_WARN("diagnostics: could not write session summary");
+    return rex::Ok();
+  }
+
   rex::Result<void> EnforceWritablePaths() {
     const auto game = GameRoot();
 #if defined(RB_BLITZ_XBOX_UWP)
@@ -1054,8 +1066,6 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   std::shared_ptr<NativeWindowHost> native_host_;
 #endif
   std::unique_ptr<rb_blitz::graphics::CoverageRecorder> coverage_recorder_;
-  std::string diagnostics_log_file_;
-  std::filesystem::path diagnostics_root_;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   bool mobile_event_watch_ = false;
 #endif

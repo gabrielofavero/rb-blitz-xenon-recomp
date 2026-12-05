@@ -327,11 +327,34 @@ void TestPlaybackLifecycle() {
   CHECK_TRUE(playback.Observe(2, 20, true, false, 200) == Event::kFailed);
   playback.Begin(0);
   CHECK_TRUE(playback.Observe(1, 10, true, false, 100) == Event::kAudible);
+  CHECK_TRUE(playback.Observe(2, 20, false, true, 200) == Event::kFailed);
+  playback.Begin(0);
+  CHECK_TRUE(playback.Observe(1, 10, true, false, 100) == Event::kAudible);
   CHECK_TRUE(playback.Observe(3001, 10, true, false, 100) == Event::kFailed);
-  // Even a subsecond source must advance instead of replaying its prefix.
+
+  BeginCase("a backward decoder sample does not end a track or extend a real stall");
   playback.Begin(0);
   playback.Observe(1, 10, true, false, 2000);
-  CHECK_TRUE(playback.Observe(2, 10, true, false, 100) == Event::kEnded);
+  CHECK_TRUE(playback.Observe(2, 10, true, false, 100) == Event::kNone);
+  CHECK_EQ(playback.position(), 2000u);
+  CHECK_TRUE(playback.Observe(3000, 10, true, false, 2100) == Event::kNone);
+  CHECK_TRUE(playback.Observe(3001, 10, false, true, 2100) == Event::kEnded);
+  playback.Begin(0);
+  playback.Observe(1, 10, true, false, 2000);
+  CHECK_TRUE(playback.Observe(3000, 10, true, false, 100) == Event::kNone);
+  CHECK_TRUE(playback.Observe(3001, 10, true, false, 200) == Event::kFailed);
+
+  BeginCase("receiver padding progress preserves a buffered tail with a flat decoder cursor");
+  playback.Begin(0);
+  CHECK_TRUE(playback.Observe(1, 10, true, false, 1000) == Event::kAudible);
+  CHECK_TRUE(playback.Observe(2500, 10, true, false, 1000, 1) == Event::kNone);
+  CHECK_TRUE(playback.Observe(4999, 10, true, false, 1000, 2) == Event::kNone);
+  CHECK_TRUE(playback.Observe(6000, 10, false, true, 1000, 3) == Event::kEnded);
+  playback.Begin(0);
+  CHECK_TRUE(playback.Observe(1, 10, true, false, 1000) == Event::kAudible);
+  CHECK_TRUE(playback.Observe(2500, 10, true, false, 1000, 1) == Event::kNone);
+  CHECK_TRUE(playback.Observe(5499, 10, true, false, 1000, 1) == Event::kNone);
+  CHECK_TRUE(playback.Observe(5500, 10, true, false, 1000, 1) == Event::kFailed);
 
   BeginCase("loading defers stall deadlines without losing progress or masking EOF");
   playback.Begin(0);

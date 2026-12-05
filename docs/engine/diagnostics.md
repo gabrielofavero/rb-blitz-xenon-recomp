@@ -154,7 +154,8 @@ without a diagnostic launch flag. After a stutter:
    the collector does not send it anywhere.
 
 The default input is the system Documents folder's
-`Rock Band Blitz/Saved Games/diagnostics`. For a custom save location, run:
+`Rock Band Blitz/Diagnostics`, with a fallback to `Rock Band Blitz/Saved Games/Diagnostics` for
+older installs. For a custom save location, run:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\collect_diagnostics.ps1 `
@@ -170,8 +171,8 @@ installed session from the default folder.
 The fixed input set is `game.log`, `game.1.log`, `previous.log`,
 `previous.1.log`, `session-info.txt`, `previous-session-info.txt` and
 `unmapped-shaders.jsonl`. Current and previous session identities rotate with
-their logs, keeping the launched build and toolchain available after the boot
-lines rotate away. The collector copies these files verbatim and records
+their logs, keeping the launched build, toolchain, and host snapshot available
+after the boot lines rotate away. The collector copies these files verbatim and records
 their SHA-256 digests, source paths, missing/oversized files and any incomplete
 snapshot in `manifest.json`. It also records collection-time hashes of the executable, preparation catalogue
 and explicitly allowlisted Windows SDK modules and drivers. Both the monolithic
