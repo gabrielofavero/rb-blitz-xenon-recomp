@@ -92,6 +92,18 @@ Java_org_rbblitz_android_NativeSetup_validateSave(JNIEnv* env, jclass, jstring p
   }
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_rbblitz_android_NativeSetup_probe(JNIEnv* env, jclass, jstring source) {
+  try {
+    setup::ImportSession session({}, AndroidConfig());
+    std::string error;
+    if (session.ProbeSource(String(env, source), &error)) return nullptr;
+    return env->NewStringUTF(error.c_str());
+  } catch (const std::exception& error) {
+    return env->NewStringUTF(error.what());
+  }
+}
+
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_org_rbblitz_android_NativeSetup_prepare(JNIEnv* env, jclass, jstring destination,
     jstring source, jint operation, jobject worker) {

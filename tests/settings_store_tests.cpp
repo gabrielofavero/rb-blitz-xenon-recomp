@@ -275,6 +275,102 @@ void TestRecoveryReplacesSettings() {
   CHECK_TRUE(defaults.document.origins.empty());
 }
 
+void TestQueuedRecovery() {
+  BeginCase("queued Performance+ changes only the mode, including legacy 720p requests");
+  Scratch scratch;
+  const auto settings_file = scratch.base / "settings.toml";
+  const auto request = scratch.base / "settings-restore";
+  const auto claimed = scratch.base / "settings-restore.applying";
+  const std::string before = Sample() +
+      "mobile_render_scale_mode = 'manual'   # retained mode comment\n"
+      "interface_render_scale = 900\n"
+      "gameplay_render_scale = 810\n"
+      "\n[provenance]\n"
+      "'graphics.mobile_render_scale_mode' = 'manual'\n"
+      "\n[ultimate_overrides]\n"
+      "other = true\n";
+  std::string expected = before;
+  const auto mode_value = expected.find("'manual'");
+  expected.replace(mode_value, std::string_view("'manual'").size(), "'performance_plus'");
+  for (const auto* token : {"performance_plus\n", "720p\n"}) {
+    WriteFile(settings_file, before);
+    WriteFile(request, token);
+    CHECK_TRUE(ApplyQueuedSettingsRestore(request, settings_file).wrote);
+    CHECK_FALSE(fs::exists(request));
+    CHECK_FALSE(fs::exists(claimed));
+    CHECK_STR_EQ(ReadFile(settings_file), expected);
+  }
+  const auto performance = LoadSettingsDocument(settings_file);
+  CHECK_STR_EQ(performance.document.values.at(SettingId::kMobileRenderScaleMode).text,
+               "performance_plus");
+  CHECK_TRUE(performance.document.origins.at(SettingId::kMobileRenderScaleMode) == Origin::kManual);
+
+  BeginCase("a repeated Performance+ request is consumed without changing the settings file");
+  WriteFile(request, "performance_plus\n");
+  const auto duplicate = ApplyQueuedSettingsRestore(request, settings_file);
+  CHECK_TRUE(duplicate.status == CommitStatus::kNoChanges);
+  CHECK_FALSE(duplicate.wrote);
+  CHECK_FALSE(fs::exists(request));
+  CHECK_FALSE(fs::exists(claimed));
+  CHECK_STR_EQ(ReadFile(settings_file), expected);
+
+  BeginCase("a queued Performance+ request preserves an unreadable settings document");
+  WriteFile(settings_file, "schema_version = 2\n[future]\nfeature = true\n");
+  const auto future = ReadFile(settings_file);
+  WriteFile(request, "performance_plus\n");
+  CHECK_TRUE(ApplyQueuedSettingsRestore(request, settings_file).status == CommitStatus::kInvalid);
+  CHECK_TRUE(fs::exists(claimed));
+  CHECK_STR_EQ(ReadFile(settings_file), future);
+
+  BeginCase("queued recovery resumes a claimed defaults request");
+
+  WriteFile(claimed, "default\n");
+  CHECK_TRUE(ApplyQueuedSettingsRestore(request, settings_file).wrote);
+  CHECK_FALSE(fs::exists(claimed));
+  CHECK_TRUE(LoadSettingsDocument(settings_file).document.values.empty());
+
+  BeginCase("newly queued restore supersedes an interrupted claim");
+  WriteFile(claimed, "720p\n");
+  WriteFile(request, "default\n");
+  CHECK_TRUE(ApplyQueuedSettingsRestore(request, settings_file).wrote);
+  CHECK_FALSE(fs::exists(request));
+  CHECK_FALSE(fs::exists(claimed));
+  CHECK_TRUE(LoadSettingsDocument(settings_file).document.values.empty());
+
+  BeginCase("live Performance+ retries a refused application and delegates the settings write");
+  WriteFile(settings_file, before);
+  WriteFile(request, "performance_plus\n");
+  int live_requests = 0;
+  const auto refused = ApplyQueuedSettingsRestore(request, settings_file, [&] {
+    ++live_requests;
+    return SaveOutcome{.status = CommitStatus::kConflict};
+  });
+  CHECK_TRUE(refused.status == CommitStatus::kConflict);
+  CHECK_FALSE(fs::exists(request));
+  CHECK_TRUE(fs::exists(claimed));
+  CHECK_STR_EQ(ReadFile(settings_file), before);
+  ApplyQueuedSettingsRestore(request, settings_file, [&] {
+    ++live_requests;
+    return SaveOutcome{.status = CommitStatus::kNoChanges};
+  });
+  CHECK_EQ(live_requests, 2);
+  CHECK_FALSE(fs::exists(claimed));
+  CHECK_STR_EQ(ReadFile(settings_file), before);
+
+  BeginCase("live processing leaves a defaults request for startup");
+  WriteFile(request, "default\n");
+  ApplyQueuedSettingsRestore(request, settings_file, [&] {
+    ++live_requests;
+    return SaveOutcome{.status = CommitStatus::kSaved, .wrote = true};
+  });
+  CHECK_EQ(live_requests, 2);
+  CHECK_TRUE(fs::exists(claimed));
+  CHECK_STR_EQ(ReadFile(settings_file), before);
+  CHECK_TRUE(ApplyQueuedSettingsRestore(request, settings_file).wrote);
+  CHECK_FALSE(fs::exists(claimed));
+  CHECK_TRUE(LoadSettingsDocument(settings_file).document.values.empty());
+}
+
 void TestFailedWritePreservesBytes() {
   Scratch scratch;
   const fs::path file = scratch.base / "settings.toml";
@@ -602,6 +698,7 @@ int main() {
   TestLoadDocument();
   TestSaveMergeAndConflict();
   TestRecoveryReplacesSettings();
+  TestQueuedRecovery();
   TestFailedWritePreservesBytes();
   TestLockErrorsSayWhichFailure();
   TestStoreFacade();

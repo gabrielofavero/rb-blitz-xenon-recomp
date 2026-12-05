@@ -12,6 +12,9 @@ selecting their defaults. Shared implementation and replay history live in the
 [core performance plan](2026-11-29-cross-platform-performance-plan.md).
 The [Windows delivery](../finished/2026-12-02-windows-performance-plan.md)
 records the comparison and desktop defaults.
+The [iOS adaptive resize delivery](../finished/2026-12-04-ios-adaptive-resize-admission-plan.md)
+records Vulkan memory admission, promotion cadence and GPU-confirmed thermal
+settling. Signed-device verification remains part of this plan.
 
 ## 1. Requirements and acceptance
 
@@ -911,3 +914,118 @@ is pending. The documentation checker reported its existing 21 errors
 and 50 warnings. The Apple plan and the new patch links passed its
 reference checks. The plan remains in progress for the full 60 FPS gate,
 the Retail producer deadline investigation and device qualification.
+
+### 2026-12-04 · iPhone power and thermal investigation
+
+The iPhone 16 Pro importer reported a cool boot at a 3× renderer capacity,
+with planned interface and gameplay ceilings of 1710p and 1800p. It requested
+120 Hz with FPS Limit set to Unlocked. The title then waited about 42 seconds
+for input. The first logged serious thermal state arrived about 64 seconds
+after boot, just after loading the main menu and preparing 427 pipelines.
+The Display menu later showed 60 FPS at a 330×720 internal target. The
+swapchain was 1206×2622. This session used iPhone Mirroring and emitted 955
+shader trace lines in the first roughly 70 seconds with per-line flushing.
+The log establishes when thermal policy prevented a resolution increase.
+The relative contributions of the game, mirroring, and device conditions
+remain unmeasured.
+
+The same installed build returned from a roughly 14-minute suspension at
+20:15. After the thermal limit cleared, Quality applied eleven successive
+interface tiers in about 51 seconds, with 59.0–60.1 guest FPS recorded when it
+proposed those increases. The 1710p tier rendered an internal portrait target
+of 786×1710 at 3×. Serious thermal state returned about 20 seconds later.
+The old policy kept that tier for another 9 minutes 30 seconds, then stepped
+down at measured 29.0 and 29.3 FPS. The first twelve minutes of foreground use
+therefore establish a reachable menu tier and show why a short FPS sample
+alone cannot establish sustainability. The source excerpt is in
+`out/ios/diagnostics/ios-thermal-baseline-summary.log`.
+
+| Area | Decision |
+| --- | --- |
+| Frame pacing | Apply the selected FPS Limit throughout the game. For a matched 30 FPS power comparison, choose 30 FPS in Display. The iOS system can independently limit the display cadence. |
+| Adaptive resolution during heat | If iOS reports serious or critical thermal state, trial a lower tier even when the current tier meets its frame target. Apply the normal resize safety checks and wait ten seconds between thermal trials. |
+| Diagnostics | Keep shader tracing opt-in on iOS, with warnings flushed immediately and routine logs buffered. Sample process CPU, footprint, headroom, thermal state and the separate guest and UI presentation counters, including in Performance+. |
+| Native presentation | Measure drawable acquisition, GPU blits, UI composition, and display generation on the 1206×2622 surface. Its 3.16 million output pixels per present remain even when the internal render target is smaller. Measure this separately before testing a smaller drawable. |
+| Gameplay GPU and memory | Compare the same 720p source at 1×, 2×, and 3× before attributing the heat to adaptive resolution. Record real target sizes, Metal encoder time and allocation overlap. Compare fixed scenes at equal image quality before promoting the optional transfer-pitch specialization or changing boot capacity. |
+| Startup preparation | Profile a cold cache and then a warmed launch at the same cadence. Record total preparation CPU time, critical-path time, and thermal state. Preserve known-correct prepared draws while investigating work already present in persistent shader caches. |
+
+For device qualification, first compare ten minutes on the same menu with
+Performance+ to fix the internal tier. Keep orientation, brightness, power
+mode, charging, and mirroring consistent. Repeat with mirroring disconnected
+to isolate its contribution. Then run matching warm gameplay and calibration
+at the selected limit and exercise pause, Resume, loading, and foreground
+return. Use the `ios_power` intervals for process CPU and thermal transitions.
+Use Instruments Game Performance or Power Profiler for GPU time and energy.
+Guest mailbox and UI-present counts remain separate from distinct displayed
+frames. Promote timing or energy claims after repeating the comparable runs.
+[Apple ProMotion guidance](https://developer.apple.com/documentation/quartzcore/optimizing-iphone-and-ipad-apps-to-support-promotion-displays) ·
+[Apple Metal profiling guidance](https://developer.apple.com/documentation/xcode/analyzing-the-performance-of-your-metal-app)
+
+An initial signed thermal trial used a temporary 30 FPS menu cap. It reached
+786×1710 at about 30 guest frames/s while the phone reported fair thermal
+state. Switching to Performance+ returned the interface to 330×720. The
+delivered pacing policy uses FPS Limit uniformly across scenes. CoreDevice
+could retrieve the game log and screenshot. Instruments timed out with the
+same phone listed offline, leaving GPU time and energy unmeasured.
+
+### 2026-12-04 · iPhone live resize cadence
+
+The signed iPhone run raised Quality gameplay from 720p to 1170p at a
+selected 60 FPS. Each replacement used the Vulkan full-cache cleanup path.
+The startup setting bridge had skipped the resize retirement and transfer
+warmup keys before the Vulkan owner registered. The title now queues the
+canonical defaults at the title layer, and the game log records their active
+values. The existing iOS MoltenVK preparation path compiles the transfer
+pipelines during startup and the existing retirement path releases unused
+attachments behind submission fences. Resize acknowledgements report the
+guest-side installation time separately from CPU and presentation cadence.
+
+During the warmed run, serious thermal state arrived at 1170p. The controller
+proposed 1080p repeatedly and the active tier stayed at 1170p. With the observed
+3× capacity, 1710p interface tier and 1467 MiB of available app memory, the
+allocation model requires about 1107 MiB for the 1080p trial against a 1100 MiB
+allowance. A 990p trial estimates about 1095 MiB. On iOS a deferred downshift
+now continues to the nearest lower tier admitted by the same memory limits.
+The device excerpt is in `out/ios/diagnostics/ios-resize-gameplay-baseline.log`.
+
+Compare the largest frame intervals around the same resize in the signed
+before and after builds. An active retirement receipt establishes that the
+blocking cleanup path was avoided. Gameplay frame timing establishes whether
+the remaining first-use work fits the selected FPS budget.
+
+The same log also captures a live switch from Quality to Performance during
+the song. Performance inherited the 1170p gameplay tier and used a 60 FPS
+target. With serious thermal state and roughly 900 MiB of process headroom,
+the full-profile memory check deferred lower gameplay tiers, including the
+720p floor. Guest delivery was commonly 40–50 FPS after the switch. The
+live iOS downshift now rechecks memory for the current and smaller active
+targets when the whole profile pair exceeds app or GPU headroom. Startup,
+upgrades, and the hard resolve limits retain their existing checks. Use
+matched runs at the same thermal state to compare Performance and Quality.
+The captured mode change and cadence samples are in
+`out/ios/diagnostics/ios-performance-mode-switch.log`.
+
+The startup trace showed a 522×240 first logo followed by 1566×720 through
+the autosave warning. Quality and Performance now select a startup interface
+tier before allocating the first frame. The selection uses the full-width
+interface budget, the 720p gameplay target, and the existing backend capacity.
+It can reach the 1440p source tier on a cool iPhone 16 Pro with sufficient
+headroom. Performance+ and recovery start at 720p. The main menu resumes
+normal adaptation, and cadence across scenes follows FPS Limit.
+
+iOS prepares the guest replacement in eight steps while the current targets
+remain bound. Each step starts after a different guest swap. The next frame
+boundary commits the replacement and rebinds the native texture users.
+Normal song playback continues to admit both higher and lower tiers. The
+iOS Vulkan presenter can also retire replaced mailbox images behind their
+last write fences, with bounded overlap and its existing allocation fallback.
+The resize diagnostics report the longest guest preparation step, installation
+time, and five guest swap intervals following the switch. A signed device run
+must still compare those intervals and displayed cadence against the preceding
+frames in the same song.
+
+The importer and bundled iPhoneOS arm64 builds passed packaging and archive
+verification with the staged target and Vulkan mailbox changes. The macOS
+build, six focused CTest suites, 19 iOS packaging tests, and the 102-patch SDK
+replay passed. Windows, Linux, Android, and live iPhone timing for this revision
+remain unverified.

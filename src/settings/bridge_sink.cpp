@@ -351,6 +351,8 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
         response.message = "window mode changes require display preview and Keep";
         break;
       }
+      // Releases can replace the enum choices from the base schema.
+      const auto* descriptor = service_ ? service_->DescriptorFor(id) : &row->descriptor;
       Value value;
       if (member && (request.value.kind != bridge::ValueKind::kBool ||
                      request.setting.size() == member_prefix.size())) {
@@ -364,7 +366,7 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
         const std::string token = request.setting.substr(member_prefix.size());
         std::erase(value.list, token);
         if (request.value.boolean) value.list.push_back(token);
-      } else if (!ModelValueFromWire(row->descriptor, request.value, &value)) {
+      } else if (!descriptor || !ModelValueFromWire(*descriptor, request.value, &value)) {
         status = Status::kInvalid;
         response.message = "the value is not the kind this row takes";
         break;

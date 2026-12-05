@@ -2,9 +2,7 @@
 #pragma once
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -12,250 +10,208 @@
 
 namespace rb_blitz::settings {
 
-enum class MobileRenderScaleMode { kManual, kQuality, kPerformance };
+enum class MobileRenderScaleMode { kInactive, kQuality, kPerformance, kPerformancePlus };
 
 constexpr MobileRenderScaleMode ParseMobileRenderScaleMode(std::string_view token) {
   if (token == "quality") return MobileRenderScaleMode::kQuality;
   if (token == "performance") return MobileRenderScaleMode::kPerformance;
-  return MobileRenderScaleMode::kManual;
+  if (token == "performance_plus") return MobileRenderScaleMode::kPerformancePlus;
+  return MobileRenderScaleMode::kInactive;
+}
+
+constexpr bool IsAdaptiveMobileMode(MobileRenderScaleMode mode) {
+  return mode == MobileRenderScaleMode::kQuality || mode == MobileRenderScaleMode::kPerformance;
 }
 
 constexpr std::string_view MobileRenderScaleModeToken(MobileRenderScaleMode mode) {
   switch (mode) {
     case MobileRenderScaleMode::kQuality: return "quality";
     case MobileRenderScaleMode::kPerformance: return "performance";
-    case MobileRenderScaleMode::kManual: return "manual";
+    case MobileRenderScaleMode::kPerformancePlus: return "performance_plus";
+    case MobileRenderScaleMode::kInactive: return "manual";
   }
   return "manual";
 }
 
-enum class MobileScaleContext { kInterface, kGameplay };
-enum class MobileScaleThermal { kUnknown, kNominal, kFair, kSerious, kCritical };
-enum class MobileScaleMemory { kUnknown, kSufficient, kPressure };
-enum class MobileScaleReason { kHeadroom, kGpuPressure, kThermal, kMemoryPressure };
+constexpr int MobileModeFrameTarget(MobileRenderScaleMode mode, int frame_limit = 0) {
+  const int target = mode == MobileRenderScaleMode::kQuality ? 30 : 60;
+  return frame_limit > 0 ? std::min(target, frame_limit) : target;
+}
 
-struct MobileScaleSafety {
-  MobileScaleThermal thermal = MobileScaleThermal::kUnknown;
-  MobileScaleMemory memory = MobileScaleMemory::kUnknown;
-  bool transient_fits = false;
-};
+enum class MobileScaleCadence { kSlow, kNearTarget, kAtTarget };
 
-struct MobileScaleObservation {
-  uint64_t generation = 0;
-  int tier = 0;
-  unsigned active_samples = 0;
-  unsigned missed_deadlines = 0;
-  double gpu_p95_ms = 0;
-  double delivered_p95_ms = 0;
-  double delivered_p99_ms = 0;
-  bool completed = false;
-  // Set only for correlated, validated GPU timings and delivered frame intervals.
-  bool measurements_valid = false;
-};
+constexpr MobileScaleCadence ClassifyMobileScaleCadence(double fps, int target,
+                                                        double fps_per_frame) {
+  // Count-based samples have a one-frame boundary error. Also allow a small
+  // margin for a display or pacer delivering slightly below its nominal rate.
+  if (fps + fps_per_frame >= target || fps >= target * .98)
+    return MobileScaleCadence::kAtTarget;
+  if (fps >= target * .97) return MobileScaleCadence::kNearTarget;
+  return MobileScaleCadence::kSlow;
+}
 
-struct MobileScaleProposal {
-  int tier = 0;
-  MobileScaleReason reason = MobileScaleReason::kHeadroom;
-};
+constexpr bool IOSResizeCadenceAllowsPromotion(std::size_t sample_count, double p95_ms,
+    double longest_ms, double present_fps, int target, double fps_per_frame) {
+  if (sample_count < 8 || target <= 0) return false;
+  const double frame_ms = 1000.0 / target;
+  return p95_ms > 0 && p95_ms <= frame_ms * 1.20 &&
+      longest_ms >= p95_ms && longest_ms <= frame_ms * 3 &&
+      ClassifyMobileScaleCadence(present_fps, target, fps_per_frame) == MobileScaleCadence::kAtTarget;
+}
 
-// One controller per context and startup capacity. Offers are in increasing
-// quality order. The caller samples active frames, decides eligible native
-// boundaries, and acknowledges application after the backend/guest replacement.
+enum class MobileScaleHold { kSampling, kCadence, kThermal, kCooldown, kFloor, kCeiling, kRefused };
+
+constexpr std::string_view MobileScaleHoldToken(MobileScaleHold hold) {
+  switch (hold) {
+    case MobileScaleHold::kSampling: return "sampling";
+    case MobileScaleHold::kCadence: return "cadence";
+    case MobileScaleHold::kThermal: return "thermal";
+    case MobileScaleHold::kCooldown: return "cooldown";
+    case MobileScaleHold::kFloor: return "floor";
+    case MobileScaleHold::kCeiling: return "ceiling";
+    case MobileScaleHold::kRefused: return "renderer_refused";
+  }
+  return "unknown";
+}
+
+// A controller owns one context. It changes the running tier only after the
+// guest has installed its target. Sustained cadence drives the next trial.
 class MobileScaleController {
  public:
-  explicit MobileScaleController(MobileScaleContext context = MobileScaleContext::kInterface)
-      : context_(context) {}
-
-  MobileScaleController(MobileScaleContext context, std::vector<int> tiers,
-                        int current_tier, uint64_t generation)
-      : context_(context) {
-    Reset(std::move(tiers), current_tier, generation);
-  }
-
-  void Reset(std::vector<int> tiers, int current_tier, uint64_t generation) {
+  void Reset(MobileRenderScaleMode mode, std::vector<int> tiers, int initial_tier = 720) {
+    mode_ = mode;
     tiers_ = std::move(tiers);
     refused_.assign(tiers_.size(), false);
-    applied_tier_ = current_tier;
+    const auto initial = std::find(tiers_.begin(), tiers_.end(), initial_tier);
+    applied_ = initial != tiers_.end() ? std::size_t(initial - tiers_.begin()) : 0;
     pending_.reset();
     cooldown_ = 0;
-    evidence_mode_ = MobileRenderScaleMode::kManual;
-    generation_ = generation;
-    observation_closed_ = true;
-    ClearEvidence();
+    ClearCadence();
   }
 
-  // Pause and resume retain the same generation. A new attempt or menu window
-  // advances it, leaving evidence from earlier completed observations intact.
-  void BeginObservation(uint64_t generation) {
-    if (generation <= generation_) return;
-    generation_ = generation;
-    observation_closed_ = false;
+  void SetMode(MobileRenderScaleMode mode) {
+    if (mode == mode_) return;
+    mode_ = mode;
+    pending_.reset();
+    cooldown_ = 0;
+    ClearCadence();
   }
 
-  void ResetEvidence(uint64_t generation) {
-    generation_ = std::max(generation_, generation);
-    observation_closed_ = true;
-    ClearEvidence();
+  // Seed an inactive context from the frame it will replace. Keep known
+  // allocation refusals and let normal cadence govern future increases.
+  int LimitForContextEntry(int ceiling) {
+    while (applied_ > 0 && (tiers_[applied_] > ceiling || refused_[applied_]))
+      --applied_;
+    Defer();
+    return tiers_[applied_];
   }
 
-  void Observe(MobileRenderScaleMode mode, const MobileScaleObservation& observation,
-               MobileScaleSafety safety) {
-    if (observation_closed_ || observation.generation != generation_ ||
-        observation.tier != applied_tier_) return;
-    observation_closed_ = true;
-    UseMode(mode);
-    if (mode == MobileRenderScaleMode::kManual) return;
+  std::optional<int> EnforceFixedTier() {
+    if (mode_ != MobileRenderScaleMode::kPerformancePlus || !applied_ || pending_) return {};
+    return Propose(0);
+  }
 
-    const auto limits = TimingLimits(mode);
-    if (!observation.measurements_valid || observation.active_samples < limits.min_samples ||
-        observation.missed_deadlines > observation.active_samples ||
-        !std::isfinite(observation.gpu_p95_ms) || observation.gpu_p95_ms <= 0 ||
-        !std::isfinite(observation.delivered_p95_ms) || observation.delivered_p95_ms <= 0 ||
-        !std::isfinite(observation.delivered_p99_ms) ||
-        observation.delivered_p99_ms < observation.delivered_p95_ms) {
-      if (observation.completed) ClearEvidence();
-      return;
+  std::optional<int> ReduceForThermalPressure() {
+    if (!IsAdaptiveMobileMode(mode_) || pending_) return {};
+    return LowerTier(false);
+  }
+
+  std::optional<int> TryLowerTierAfterDeferral() {
+    if (!pending_ || *pending_ >= applied_) return {};
+    for (std::size_t i = *pending_; i > 0; --i) {
+      if (!refused_[i - 1]) return Propose(i - 1);
+    }
+    return {};
+  }
+
+  std::optional<int> Observe(double fps, bool pressure, double fps_per_frame = 0,
+                             int frame_limit = 0, bool can_raise = true, bool delivery_steady = true) {
+    if (!IsAdaptiveMobileMode(mode_) || tiers_.empty() || pending_) return {};
+    const int target = MobileModeFrameTarget(mode_, frame_limit);
+    const auto cadence = ClassifyMobileScaleCadence(fps, target, fps_per_frame);
+    hold_ = MobileScaleHold::kCadence;
+    if (pressure || cadence == MobileScaleCadence::kSlow) {
+      steady_windows_ = 0;
+      if (slow_windows_ < 2) ++slow_windows_;
+      if (!pressure && slow_windows_ < 2) return {};
+      return LowerTier(pressure || fps < target * .8);
     }
 
-    const double missed_fraction = double(observation.missed_deadlines) / observation.active_samples;
-    if (observation.gpu_p95_ms >= limits.gpu_pressure_ms && missed_fraction >= 0.03 &&
-        observation.delivered_p95_ms > 17.5) {
-      gpu_pressure_ = true;
-      headroom_run_ = 0;
-      return;
-    }
-    if (!observation.completed) return;
-    gpu_pressure_ = false;
-    if (!HasSafetyHeadroom(safety) || observation.gpu_p95_ms > limits.gpu_headroom_ms ||
-        observation.delivered_p95_ms > 17.5 ||
-        observation.delivered_p99_ms > limits.delivery_headroom_p99_ms ||
-        missed_fraction > limits.max_missed_fraction) {
-      headroom_run_ = 0;
-      return;
+    slow_windows_ = 0;
+    if (!can_raise) {
+      steady_windows_ = 0;
+      hold_ = MobileScaleHold::kThermal;
+      return {};
     }
     if (cooldown_ != 0) {
       --cooldown_;
-    } else if (headroom_run_ < limits.required_windows) {
-      ++headroom_run_;
+      hold_ = MobileScaleHold::kCooldown;
+      return {};
     }
-  }
-
-  // Call on entry to a stable route. The transient estimate must include the
-  // current and proposed allocations and resources awaiting GPU retirement.
-  std::optional<MobileScaleProposal> AtBoundary(MobileRenderScaleMode mode,
-                                               MobileScaleSafety safety) {
-    UseMode(mode);
-    if (mode == MobileRenderScaleMode::kManual || pending_) return {};
-    if (!HasSafetyHeadroom(safety)) headroom_run_ = 0;
-    if (!safety.transient_fits) return {};
-    const auto current = std::find(tiers_.begin(), tiers_.end(), applied_tier_);
-    if (current == tiers_.end()) return {};
-    const auto index = static_cast<std::size_t>(current - tiers_.begin());
-
-    if (safety.memory == MobileScaleMemory::kPressure)
-      return Lower(index, MobileScaleReason::kMemoryPressure);
-    if (safety.thermal >= MobileScaleThermal::kSerious)
-      return Lower(index, MobileScaleReason::kThermal);
-    if (gpu_pressure_) return Lower(index, MobileScaleReason::kGpuPressure);
-
-    if (HasConfirmedHeadroom() && index + 1 < tiers_.size() && !refused_[index + 1]) {
-      pending_ = MobileScaleProposal{tiers_[index + 1], MobileScaleReason::kHeadroom};
-      return pending_;
+    if (cadence == MobileScaleCadence::kNearTarget || !delivery_steady) {
+      steady_windows_ = 0;
+      return {};
     }
+    if (applied_ + 1 == tiers_.size()) {
+      hold_ = MobileScaleHold::kCeiling;
+      return {};
+    }
+    if (refused_[applied_ + 1]) {
+      hold_ = MobileScaleHold::kRefused;
+      return {};
+    }
+    hold_ = MobileScaleHold::kSampling;
+    if (steady_windows_ < 3) ++steady_windows_;
+    if (steady_windows_ >= 3) return Propose(applied_ + 1);
     return {};
   }
 
-  bool ConfirmApplied(int tier, uint64_t generation) {
-    if (!pending_ || pending_->tier != tier || generation < generation_) return false;
-    if (pending_->reason != MobileScaleReason::kHeadroom) cooldown_ = kCooldownWindows;
-    applied_tier_ = tier;
+  MobileScaleHold hold() const { return hold_; }
+
+  void Acknowledge(int tier, bool applied) {
+    if (!pending_ || tiers_[*pending_] != tier) return;
+    refused_[*pending_] = !applied;
+    if (!applied || *pending_ < applied_) cooldown_ = 8;
+    if (applied) applied_ = *pending_;
     pending_.reset();
-    ResetEvidence(generation);
-    return true;
+    ClearCadence();
   }
 
-  bool Reject(int tier) {
-    if (!pending_ || pending_->tier != tier) return false;
-    const auto index = static_cast<std::size_t>(std::find(tiers_.begin(), tiers_.end(), tier) -
-                                                tiers_.begin());
-    refused_[index] = true;
-    if (pending_->reason == MobileScaleReason::kHeadroom) {
-      cooldown_ = kCooldownWindows;
-      headroom_run_ = 0;
-    }
+  void Defer() {
     pending_.reset();
-    return true;
+    ClearCadence();
   }
 
-  void Defer(int tier) {
-    // A reservation can be released before submitting a replacement.
-    if (pending_ && pending_->tier == tier) pending_.reset();
-  }
-
-  int applied_tier() const { return applied_tier_; }
-
-  bool HasConfirmedHeadroom() const {
-    return evidence_mode_ != MobileRenderScaleMode::kManual && cooldown_ == 0 &&
-           headroom_run_ >= TimingLimits(evidence_mode_).required_windows;
+  void ClearCadence() {
+    slow_windows_ = 0;
+    steady_windows_ = 0;
+    hold_ = MobileScaleHold::kSampling;
   }
 
  private:
-  struct Limits {
-    unsigned min_samples;
-    unsigned required_windows;
-    double gpu_headroom_ms;
-    double gpu_pressure_ms;
-    double delivery_headroom_p99_ms;
-    double max_missed_fraction;
-  };
-
-  // The margins are provisional until deliveries and GPU attribution have been
-  // validated on the device/backend. Unvalidated observations cannot use them.
-  Limits TimingLimits(MobileRenderScaleMode mode) const {
-    if (context_ == MobileScaleContext::kInterface) return {120, 2, 12.5, 15.5, 20.0, 0.01};
-    if (mode == MobileRenderScaleMode::kPerformance) return {900, 3, 10.5, 14.25, 18.5, 0.005};
-    return {900, 2, 12.5, 15.0, 20.0, 0.01};
-  }
-
-  static bool HasSafetyHeadroom(MobileScaleSafety safety) {
-    return safety.thermal == MobileScaleThermal::kNominal &&
-           safety.memory == MobileScaleMemory::kSufficient;
-  }
-
-  std::optional<MobileScaleProposal> Lower(std::size_t index, MobileScaleReason reason) {
-    for (std::size_t lower = index; lower > 0; --lower) {
-      if (!refused_[lower - 1]) {
-        pending_ = MobileScaleProposal{tiers_[lower - 1], reason};
-        return pending_;
-      }
+  std::optional<int> LowerTier(bool floor_first) {
+    for (std::size_t step = 0; step < applied_; ++step) {
+      const std::size_t index = floor_first ? step : applied_ - step - 1;
+      if (!refused_[index]) return Propose(index);
     }
+    hold_ = applied_ ? MobileScaleHold::kRefused : MobileScaleHold::kFloor;
     return {};
   }
 
-  void ClearEvidence() {
-    headroom_run_ = 0;
-    gpu_pressure_ = false;
+  int Propose(std::size_t index) {
+    pending_ = index;
+    return tiers_[index];
   }
 
-  void UseMode(MobileRenderScaleMode mode) {
-    if (mode == evidence_mode_) return;
-    if (context_ == MobileScaleContext::kGameplay || mode == MobileRenderScaleMode::kManual ||
-        evidence_mode_ == MobileRenderScaleMode::kManual) ClearEvidence();
-    evidence_mode_ = mode;
-  }
-
-  static constexpr unsigned kCooldownWindows = 2;
-  MobileScaleContext context_;
+  MobileRenderScaleMode mode_ = MobileRenderScaleMode::kInactive;
   std::vector<int> tiers_;
   std::vector<bool> refused_;
-  int applied_tier_ = 0;
-  uint64_t generation_ = 0;
-  bool observation_closed_ = true;
-  MobileRenderScaleMode evidence_mode_ = MobileRenderScaleMode::kManual;
-  unsigned headroom_run_ = 0;
+  std::size_t applied_ = 0;
+  std::optional<std::size_t> pending_;
+  unsigned slow_windows_ = 0;
+  unsigned steady_windows_ = 0;
   unsigned cooldown_ = 0;
-  bool gpu_pressure_ = false;
-  std::optional<MobileScaleProposal> pending_;
+  MobileScaleHold hold_ = MobileScaleHold::kSampling;
 };
 
 }  // namespace rb_blitz::settings

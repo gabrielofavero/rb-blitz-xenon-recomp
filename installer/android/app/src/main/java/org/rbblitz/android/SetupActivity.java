@@ -1,6 +1,7 @@
 package org.rbblitz.android;
 
 import static org.rbblitz.android.NativeSetup.setupText;
+import static org.rbblitz.android.NativeSetup.text;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -10,13 +11,8 @@ import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.View;
-import android.view.WindowInsets;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.TextView;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,6 +24,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -41,22 +38,31 @@ public final class SetupActivity extends Activity {
     private static final int EXPORT_DIAGNOSTICS = 106;
     private static final String ASSET_MODE_KEY = "org.rbblitz.android.ASSET_MODE";
     private static final String MANAGE_DATA = "org.rbblitz.android.MANAGE_DATA";
+    private static final long START_DELAY_MS = 8_000;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static boolean transferringData;
 
     private Path files;
     private Path game;
-    private LinearLayout actions;
-    private TextView status;
-    private ProgressBar progress;
+    private Path importWork;
+    private StartupPanel panel;
+    private Runnable backAction;
     private ImportJob current;
     private boolean resumed;
     private boolean baseReady;
+    private boolean completedSetup;
     private boolean manageData;
+    private boolean launchRequested;
     private String readyVersion;
     private Selection pending;
+    private StagedRetail retailSource;
 
-    private record Selection(int request, Uri uri) {}
+    private record Selection(int request, Uri uri) {
+        boolean ultimate() { return request == PICK_ULTIMATE || request == PICK_ULTIMATE_FOLDER; }
+        boolean folder() { return request == PICK_RETAIL_FOLDER || request == PICK_ULTIMATE_FOLDER; }
+    }
+
+    private record StagedRetail(Path workspace, Path source) {}
 
     @Override
     protected void onCreate(Bundle savedState) {
@@ -64,35 +70,10 @@ public final class SetupActivity extends Activity {
         NativeSetup.setLocale(getResources().getConfiguration().getLocales().get(0).toLanguageTag());
         files = getFilesDir().toPath();
         game = files.resolve("game");
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
-        content.setPadding(padding, padding, padding, padding);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
-            var safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            content.setPadding(padding + safe.left, padding + safe.top,
-                               padding + safe.right, padding + safe.bottom);
-            return WindowInsets.CONSUMED;
-        });
-        scroll.addView(content);
-
-        TextView title = new TextView(this);
-        title.setText("Rock Band Blitz");
-        title.setTextSize(24);
-        content.addView(title);
-        status = new TextView(this);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        content.addView(status);
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(100);
-        content.addView(progress);
-        actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.VERTICAL);
-        content.addView(actions);
-        setContentView(scroll);
+        importWork = files.resolve(".import-work");
         manageData = MANAGE_DATA.equals(getIntent().getAction());
+        panel = new StartupPanel(this);
+        setContentView(panel.root);
         if (manageData) showDataActions("");
         else {
             addDataShortcut();
@@ -116,35 +97,90 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (current != null) current.cancel();
+        releaseRetailSource();
         super.onDestroy();
     }
 
-    private void addAction(String label, Runnable action) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setOnClickListener(view -> action.run());
-        actions.addView(button);
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (backAction != null) backAction.run();
+        else super.onBackPressed();
     }
 
-    private void showChoices(String message) {
-        actions.removeAllViews();
-        progress.setVisibility(View.GONE);
-        status.setText(message);
-        if (baseReady) {
-            addAction(setupText("skip_ultimate"), () -> prepare(NativeSetup.SKIP_ULTIMATE, null, false));
-            addAction(setupText("choose_ultimate_zip"), () -> pick(PICK_ULTIMATE, false));
-            addAction(setupText("choose_ultimate_folder"), () -> pick(PICK_ULTIMATE_FOLDER, true));
-            addAction(setupText("download_ultimate"), () -> prepare(NativeSetup.DOWNLOAD_ULTIMATE, null, false));
-        } else {
-            addAction(setupText("choose_game_file"), () -> pick(PICK_RETAIL, false));
-            addAction(setupText("choose_game_folder"), () -> pick(PICK_RETAIL_FOLDER, true));
+    private void addAction(String label, Runnable action) {
+        panel.addAction(label, action);
+    }
+
+    private void showPage(String message, String detail) {
+        backAction = null;
+        panel.clearActions();
+        panel.progress.setVisibility(View.GONE);
+        panel.heading.setText(manageData ? setupText("manage_data") : text("recomp.xbox.setup.title"));
+        panel.message.setText(message);
+        panel.message.setVisibility(SetupFiles.isBlank(message) ? View.GONE : View.VISIBLE);
+        panel.detail.setText(detail);
+        panel.detail.setVisibility(SetupFiles.isBlank(detail) ? View.GONE : View.VISIBLE);
+    }
+
+    private void releaseRetailSource() {
+        if (retailSource == null) return;
+        Path workspace = retailSource.workspace;
+        retailSource = null;
+        WORKER.execute(() -> removeSelection(workspace));
+    }
+
+    private static void removeSelection(Path workspace) {
+        try {
+            SetupFiles.removeTree(workspace);
+        } catch (IOException error) {
+            Log.w("BlitzSetup", "Could not clean up the temporary selection", error);
         }
     }
 
-    private void showBlocked(String message) {
-        actions.removeAllViews();
-        progress.setVisibility(View.GONE);
-        status.setText(message);
+    private void showSources() { showSources(""); }
+
+    private void showSources(String detail) {
+        releaseRetailSource();
+        showPage(setupText("choose_retail"), baseReady ? setupText("base_preserved") : detail);
+        if (baseReady) addAction(setupText("continue"), this::showOffer);
+        addAction(setupText("choose_game_file"), () -> pick(PICK_RETAIL, false));
+        addAction(setupText("choose_game_folder"), () -> pick(PICK_RETAIL_FOLDER, true));
+    }
+
+    private void addBack(Runnable action) {
+        backAction = action;
+        addAction(setupText("back"), action);
+    }
+
+    private void skipUltimate() { install(NativeSetup.SKIP_ULTIMATE, null); }
+
+    private void showOffer() {
+        showPage(setupText("offer_ultimate_mobile"), "");
+        addAction(setupText("download_ultimate"), () -> install(NativeSetup.DOWNLOAD_ULTIMATE, null));
+        addAction(setupText("skip_ultimate"), this::skipUltimate);
+        addAction(setupText("install_ultimate_manually"), this::showManual);
+        addBack(this::showSources);
+    }
+
+    private void showManual() {
+        showPage("", "");
+        panel.heading.setText(setupText("install_ultimate_manually"));
+        addAction(setupText("choose_ultimate_zip"), () -> pick(PICK_ULTIMATE, false));
+        addAction(setupText("choose_ultimate_folder"), () -> pick(PICK_ULTIMATE_FOLDER, true));
+        addBack(this::showOffer);
+    }
+
+    private void showFailure(String detail, boolean canceled, Runnable retry, boolean canSkip, boolean offer) {
+        showPage(setupText(canceled ? "game_setup_canceled" : "setup_failed"), canceled ? "" : detail);
+        if (retry != null) addAction(setupText("retry"), retry);
+        if (canSkip) addAction(setupText("skip_ultimate"), this::skipUltimate);
+        if (offer) addAction(setupText("mobile_options"), this::showOffer);
+        addBack(this::showSources);
+    }
+
+    private void showBlocked(String detail) {
+        showPage(setupText("setup_failed"), detail);
         addAction(setupText("retry"), this::openSetup);
     }
 
@@ -159,12 +195,10 @@ public final class SetupActivity extends Activity {
     }
 
     private void showDataActions(String message) {
-        actions.removeAllViews();
-        progress.setVisibility(View.GONE);
         if (BlitzActivity.running || transferringData) {
-            status.setText(setupText("close_before_managing"));
+            showPage(setupText("close_before_managing"), "");
         } else {
-            status.setText(SetupFiles.isBlank(message) ? setupText("manage_data") : message);
+            showPage(message, "");
             addAction(setupText("export_saves"), () -> pickTransfer(EXPORT_SAVE));
             addAction(setupText("restore_saves"), () -> new AlertDialog.Builder(this)
                 .setMessage(setupText("confirm_restore"))
@@ -197,10 +231,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         transferringData = true;
-        actions.removeAllViews();
-        progress.setVisibility(View.VISIBLE);
-        progress.setIndeterminate(true);
-        status.setText(request == IMPORT_SAVE ? setupText("restoring_backup") : setupText("writing_export"));
+        showWorking(setupText(request == IMPORT_SAVE ? "restoring_backup" : "writing_export"));
         WORKER.execute(() -> {
             String status;
             try {
@@ -225,7 +256,7 @@ public final class SetupActivity extends Activity {
 
     private void openSetup() {
         runJob(setupText("checking_setup"), false, job -> {
-            SetupFiles.removeTree(files.resolve(".import-work"));
+            SetupFiles.removeTree(importWork);
             Files.createDirectories(files.resolve("user/DLCs"));
             LocalData.recover(files);
             var app = getPackageManager().getApplicationInfo(getPackageName(), PackageManager.GET_META_DATA);
@@ -233,13 +264,27 @@ public final class SetupActivity extends Activity {
             String revision = Long.toString(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
             SetupFiles.prepareAssets(getAssets(), "runtime", files.resolve("resources"), revision, job::isCanceled);
             if (bundled) SetupFiles.prepareAssets(getAssets(), "game", game, revision, job::isCanceled);
-            String[] result = NativeSetup.open(game.toString());
+            String[] result = checkedResult(NativeSetup.open(game.toString()));
             if (bundled) {
                 if (result[0].equals("empty")) throw new IOException(result[2]);
                 return new String[]{"ready", "retail", "", ""};
             }
             return result;
-        });
+        }, (job, result) -> {
+            baseReady = !result[0].equals("empty");
+            if (result[0].equals("ready")) {
+                readyVersion = result[1];
+                requestLaunch();
+                return;
+            }
+            if (baseReady) showOffer();
+            else showSources(Files.exists(game) ? result[2] : "");
+            if (pending != null) {
+                Selection selection = pending;
+                pending = null;
+                acceptSelection(selection);
+            }
+        }, (job, error) -> showBlocked(error));
     }
 
     private void pick(int request, boolean folder) {
@@ -252,7 +297,8 @@ public final class SetupActivity extends Activity {
         try {
             startActivityForResult(intent, request);
         } catch (android.content.ActivityNotFoundException exception) {
-            showChoices(setupText("no_android_picker"));
+            panel.detail.setText(setupText("no_android_picker"));
+            panel.detail.setVisibility(View.VISIBLE);
         }
     }
 
@@ -268,103 +314,181 @@ public final class SetupActivity extends Activity {
                 data == null || data.getData() == null) return;
         Selection selection = new Selection(request, data.getData());
         if (current != null) pending = selection;
-        else importSelection(selection);
+        else acceptSelection(selection);
     }
 
-    private void importSelection(Selection selection) {
-        boolean retail = selection.request == PICK_RETAIL || selection.request == PICK_RETAIL_FOLDER;
-        boolean folder = selection.request == PICK_RETAIL_FOLDER || selection.request == PICK_ULTIMATE_FOLDER;
-        prepare(retail ? NativeSetup.RETAIL : NativeSetup.LOCAL_ULTIMATE, selection.uri, folder);
+    private void acceptSelection(Selection selection) {
+        if (!selection.ultimate()) {
+            probeRetail(selection);
+        } else if (baseReady || retailSource != null) {
+            install(NativeSetup.LOCAL_ULTIMATE, selection);
+        }
     }
 
-    private void prepare(int operation, Uri uri, boolean folder) {
-        runJob(uri == null ? setupText("preparing_game") : setupText("copying_selection"), true, job -> {
-            if (uri == null) return NativeSetup.prepare(game.toString(), null, operation, job);
-            Path staging = files.resolve(".import-work");
-            Files.createDirectory(staging);
+    private void probeRetail(Selection selection) {
+        runJob(setupText("copying_selection"), true, job -> {
+            Path workspace = newWorkspace("retail-");
+            boolean retained = false;
             try {
-                Path source = SetupFiles.stageSelection(getContentResolver(), uri, staging, folder,
-                                                        operation == NativeSetup.RETAIL, job::isCanceled);
-                return NativeSetup.prepare(game.toString(), source.toString(), operation, job);
+                Path source = stageSelection(selection, workspace, job);
+                job.onProgress(-1, setupText("checking_setup"));
+                String error = NativeSetup.probe(source.toString());
+                if (error != null) throw new IOException(error);
+                SetupFiles.checkCanceled(job::isCanceled);
+                job.pendingRetail = new StagedRetail(workspace, source);
+                retained = true;
+                return job.pendingRetail;
             } finally {
-                SetupFiles.removeTree(staging);
+                if (!retained) removeSelection(workspace);
             }
+        }, (job, source) -> {
+            if (job.isCanceled()) {
+                WORKER.execute(() -> removeSelection(source.workspace));
+                showFailure("", true, () -> probeRetail(selection), false, false);
+                return;
+            }
+            releaseRetailSource();
+            retailSource = source;
+            showOffer();
+        }, (job, error) -> showFailure(error, job.isCanceled(),
+                                      () -> probeRetail(selection), false, false));
+    }
+
+    private Path newWorkspace(String prefix) throws IOException {
+        Files.createDirectories(importWork);
+        return Files.createTempDirectory(importWork, prefix);
+    }
+
+    private Path stageSelection(Selection selection, Path workspace, ImportJob job) throws IOException {
+        return SetupFiles.stageSelection(getContentResolver(), selection.uri, workspace,
+                                         selection.folder(), !selection.ultimate(), job::isCanceled);
+    }
+
+    private String[] checkedResult(String[] result) throws IOException {
+        if (result == null || result.length != 4 || result[0] == null || result[1] == null ||
+                result[2] == null || result[3] == null) {
+            throw new IOException(setupText("cannot_read_setup"));
+        }
+        return result;
+    }
+
+    private void install(int operation, Selection ultimate) {
+        StagedRetail retail = retailSource;
+        if (retail == null && !baseReady) return;
+
+        runJob(setupText("installing_data"), true, job -> {
+            if (retail != null) {
+                String[] result = checkedResult(NativeSetup.prepare(game.toString(), retail.source.toString(),
+                                                                    NativeSetup.RETAIL, job));
+                if (!result[0].equals("base") || !SetupFiles.isBlank(result[2])) return result;
+                // The verified base is durable. Release its staging space before working on Ultimate.
+                job.committedRetail = true;
+                removeSelection(retail.workspace);
+            }
+            if (ultimate == null) {
+                job.onProgress(-1, setupText("verifying_import"));
+                return checkedResult(NativeSetup.prepare(game.toString(), null, operation, job));
+            }
+            Path workspace = newWorkspace("ultimate-");
+            try {
+                job.onProgress(-1, setupText("copying_selection"));
+                Path source = stageSelection(ultimate, workspace, job);
+                job.onProgress(-1, setupText("installing_ultimate"));
+                return checkedResult(NativeSetup.prepare(game.toString(), source.toString(), operation, job));
+            } finally {
+                removeSelection(workspace);
+            }
+        }, (job, result) -> {
+            if (job.committedRetail) retailSource = null;
+            baseReady = !result[0].equals("empty");
+            if (result[0].equals("ready") && SetupFiles.isBlank(result[2])) {
+                showReady(result[1], result[3]);
+            } else {
+                showInstallFailure(job, result[2], operation, ultimate);
+            }
+        }, (job, error) -> {
+            if (job.committedRetail) {
+                retailSource = null;
+                baseReady = true;
+            }
+            showInstallFailure(job, error, operation, ultimate);
         });
     }
 
+    private void showInstallFailure(ImportJob job, String detail, int operation, Selection ultimate) {
+        boolean retryable = baseReady || retailSource != null;
+        showFailure(detail, job.isCanceled(), retryable ? () -> install(operation, ultimate) : null,
+                    retryable && operation != NativeSetup.SKIP_ULTIMATE,
+                    retryable);
+    }
+
+    private void showReady(String version, String warning) {
+        readyVersion = version;
+        completedSetup = true;
+        showPage(setupText("mobile_installed"), warning);
+        addAction(text("recomp.xbox.setup.start_game"), this::requestLaunch);
+        if (SetupFiles.isBlank(warning)) panel.root.postDelayed(this::requestLaunch, START_DELAY_MS);
+    }
+
+    private void requestLaunch() {
+        launchRequested = true;
+        startReadyGame();
+    }
+
     private void startReadyGame() {
-        if (readyVersion == null || !resumed || isFinishing() || transferringData) return;
+        if (!launchRequested || readyVersion == null || !resumed || isFinishing() || transferringData) return;
         Intent launch = new Intent(this, BlitzActivity.class);
         launch.putExtra(BlitzActivity.INITIAL_VERSION, readyVersion);
+        launch.putExtra(BlitzActivity.COMPLETED_SETUP, completedSetup);
         startActivity(launch);
         finish();
     }
 
-    private void accept(String[] result) {
-        if (result == null || result.length != 4) {
-            showBlocked(setupText("cannot_read_setup"));
-            return;
-        }
-        baseReady = !result[0].equals("empty");
-        if (result[0].equals("ready")) {
-            if (!SetupFiles.isBlank(result[3])) {
-                new AlertDialog.Builder(this).setMessage(result[3])
-                    .setPositiveButton(setupText("continue"), (dialog, button) -> {
-                        readyVersion = result[1];
-                        startReadyGame();
-                    }).setCancelable(false).show();
-            } else {
-                readyVersion = result[1];
-                startReadyGame();
-            }
-            return;
-        }
-        String guide = baseReady ? setupText("choose_version") : setupText("choose_retail");
-        if (SetupFiles.isBlank(result[2])) showChoices(guide);
-        else showChoices(guide + '\n' + result[2]);
-        if (pending != null) {
-            Selection selection = pending;
-            pending = null;
-            importSelection(selection);
-        }
+    private void showWorking(String message) {
+        showPage(message, "");
+        panel.progress.setVisibility(View.VISIBLE);
+        panel.progress.setIndeterminate(true);
     }
 
-    private interface Work {
-        String[] run(ImportJob job) throws Exception;
+    private interface Work<T> {
+        T run(ImportJob job) throws Exception;
     }
 
-    private void runJob(String message, boolean cancelable, Work work) {
+    private <T> void runJob(String message, boolean cancelable, Work<T> work,
+                            BiConsumer<ImportJob, T> completed, BiConsumer<ImportJob, String> failed) {
         if (current != null) return;
         ImportJob job = new ImportJob();
         current = job;
-        status.setText(message);
-        progress.setVisibility(View.VISIBLE);
-        progress.setIndeterminate(true);
-        actions.removeAllViews();
-        if (cancelable) addAction(setupText("cancel"), () -> {
-            job.cancel();
-            actions.removeAllViews();
-            status.setText(setupText("canceling"));
-        });
+        showWorking(message);
+        if (cancelable) {
+            Runnable cancel = () -> {
+                job.cancel();
+                panel.clearActions();
+                panel.message.setText(setupText("canceling"));
+            };
+            backAction = cancel;
+            addAction(setupText("cancel"), cancel);
+        }
         WORKER.execute(() -> {
             try {
-                String[] result = work.run(job);
-                complete(job, () -> accept(result));
+                T result = work.run(job);
+                complete(job, () -> completed.accept(job, result));
             } catch (Exception | LinkageError exception) {
                 String detail = exception.getMessage();
-                String failure = detail == null || SetupFiles.isBlank(detail)
-                    ? setupText("setup_failed") : detail;
-                complete(job, () -> {
-                    if (cancelable) showChoices(failure);
-                    else showBlocked(failure);
-                });
+                complete(job, () -> failed.accept(job, detail == null ? "" : detail));
             }
         });
     }
 
     private void complete(ImportJob job, Runnable completed) {
         runOnUiThread(() -> {
-            if (current != job || isDestroyed() || isFinishing()) return;
+            if (current != job || isDestroyed() || isFinishing()) {
+                if (job.pendingRetail != null) {
+                    Path workspace = job.pendingRetail.workspace;
+                    WORKER.execute(() -> removeSelection(workspace));
+                }
+                return;
+            }
             current = null;
             completed.run();
         });
@@ -372,6 +496,8 @@ public final class SetupActivity extends Activity {
 
     final class ImportJob {
         private final AtomicBoolean canceled = new AtomicBoolean();
+        private boolean committedRetail;
+        private StagedRetail pendingRetail;
 
         void cancel() { canceled.set(true); }
 
@@ -381,9 +507,9 @@ public final class SetupActivity extends Activity {
         void onProgress(int percent, String detail) {
             runOnUiThread(() -> {
                 if (current != this || isFinishing() || isDestroyed() || isCanceled()) return;
-                progress.setIndeterminate(false);
-                progress.setProgress(percent);
-                status.setText(detail);
+                panel.progress.setIndeterminate(percent < 0);
+                if (percent >= 0) panel.progress.setProgress(percent);
+                panel.message.setText(detail);
             });
         }
 
@@ -392,13 +518,22 @@ public final class SetupActivity extends Activity {
             HttpsURLConnection connection = null;
             try {
                 SetupFiles.checkCanceled(this::isCanceled);
-                onProgress(0, setupText("downloading_ultimate"));
+                String downloading = setupText("downloading_ultimate");
+                onProgress(0, downloading);
                 connection = HttpsTransfers.open(url, "RockBandBlitz-Android");
                 long length = connection.getContentLengthLong();
                 if (length >= 0 && length != expectedBytes) return setupText("ultimate_size_mismatch");
                 try (InputStream input = connection.getInputStream();
                      OutputStream file = Files.newOutputStream(Paths.get(output))) {
-                    if (SetupFiles.copy(input, file, expectedBytes, this::isCanceled) != expectedBytes) {
+                    int[] previous = {0};
+                    long received = SetupFiles.copy(input, file, expectedBytes, this::isCanceled, bytes -> {
+                        int percent = (int) (bytes * 40 / expectedBytes);
+                        if (percent != previous[0]) {
+                            previous[0] = percent;
+                            onProgress(percent, downloading);
+                        }
+                    });
+                    if (received != expectedBytes) {
                         return setupText("ultimate_incomplete");
                     }
                 }

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "platform/ios_importer.h"
-#include "platform/ios_ultimate_download.h"
-#include "import_session.h"
-#include "localization/catalog.h"
+
 #include <atomic>
 #include <stdexcept>
-#import <UIKit/UIKit.h>
+
+#include "import_session.h"
+#include "localization/catalog.h"
+#include "platform/ios_startup.h"
+#include "platform/ios_ultimate_download.h"
+
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 // The packager checks this linked identity against the requested IPA mode.
@@ -17,33 +20,45 @@ namespace setup = rb_blitz::installer::ios;
 namespace portable = rb_blitz::installer::portable;
 std::atomic<bool> g_ultimate{false};
 bool g_completed_setup = false;  // UIKit thread only.
+
+enum class Work { kProbe, kInstall };
+
 struct ImportState {
   std::atomic<bool> alive{true}, cancelled{false};
   std::unique_ptr<setup::ImportSession> session;
   std::function<void()> ready;
 };
-NSString* Text(std::string_view text) {
-  return [[NSString alloc] initWithBytes:text.data() length:text.size() encoding:NSUTF8StringEncoding]
-      ?: @"";
-}
-NSString* SetupText(std::string_view key) {
-  return Text(rb_blitz::localization::Text(key));
+
+bool ReadSource(NSURL* source, NSFileCoordinator* coordinator, std::string* error,
+                const std::function<bool(const std::filesystem::path&)>& read) {
+  if (!source) return read({});
+  const BOOL scoped = [source startAccessingSecurityScopedResource];
+  @try {
+    __block bool success = false;
+    NSError* coordination_error = nil;
+    [coordinator coordinateReadingItemAtURL:source options:0 error:&coordination_error
+        byAccessor:^(NSURL* readable) {
+          if (const char* path = readable.fileSystemRepresentation) success = read(path);
+        }];
+    if (coordination_error) *error = coordination_error.localizedDescription.UTF8String;
+    return success && !coordination_error;
+  } @finally {
+    if (scoped) [source stopAccessingSecurityScopedResource];
+  }
 }
 }
 
-@interface RBBlitzImportController : UIViewController <UIDocumentPickerDelegate> {
+@interface RBBlitzImportController : RBBlitzStartupPanel <UIDocumentPickerDelegate> {
  @public
   std::shared_ptr<ImportState> state;
 }
 @property(nonatomic, strong) UIWindow* setupWindow;
-@property(nonatomic, strong) UIStackView* actions;
-@property(nonatomic, strong) UILabel* heading;
-@property(nonatomic, strong) UILabel* detail;
-@property(nonatomic, strong) UILabel* status;
-@property(nonatomic, strong) UIProgressView* progress;
-@property(nonatomic, strong) UIActivityIndicatorView* spinner;
 @property(nonatomic, strong) UIButton* cancel;
 @property(nonatomic, strong) NSFileCoordinator* sourceCoordinator;
+@property(nonatomic, strong) NSURL* retailSource;
+@property(nonatomic, strong) NSURL* ultimateSource;
+@property(nonatomic) Work lastWork;
+@property(nonatomic) setup::UltimateChoice choice;
 @property(nonatomic) BOOL busy;
 @property(nonatomic) BOOL baseReady;
 @property(nonatomic) BOOL pickingUltimate;
@@ -56,127 +71,111 @@ NSString* SetupText(std::string_view key) {
 @implementation RBBlitzImportController
 - (void)viewDidLoad {
   [super viewDidLoad];
-  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationBecameActive:)
-      name:UIApplicationDidBecomeActiveNotification object:nil];
-  self.backgroundTask = UIBackgroundTaskInvalid;
-  self.view.backgroundColor = [UIColor colorWithRed:0.035 green:0.05 blue:0.10 alpha:1];
-  UIScrollView* scroll = [UIScrollView new];
-  scroll.translatesAutoresizingMaskIntoConstraints = NO;
-  [self.view addSubview:scroll];
-  UIStackView* stack = [UIStackView new];
-  stack.axis = UILayoutConstraintAxisVertical;
-  stack.spacing = 14;
-  stack.translatesAutoresizingMaskIntoConstraints = NO;
-  [scroll addSubview:stack];
-  UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
-  [NSLayoutConstraint activateConstraints:@[
-    [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
-    [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-24],
-    [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
-    [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
-    [scroll.contentLayoutGuide.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
-    [stack.centerXAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.centerXAnchor],
-    [stack.widthAnchor constraintLessThanOrEqualToConstant:600],
-    [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
-    [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:8],
-    [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-8]
-  ]];
-  // The width equality yields to the readable width on larger iPads.
-  for (NSLayoutConstraint* constraint in scroll.constraints)
-    if (constraint.firstItem == stack && constraint.firstAttribute == NSLayoutAttributeWidth &&
-        constraint.secondItem) constraint.priority = 750;
-  self.heading = [self label:28];
-  self.heading.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle1];
-  self.heading.text = @"Rock Band Blitz";
-  [stack addArrangedSubview:self.heading];
-  self.detail = [self label:17];
-  self.detail.text = SetupText("recomp.setup.checking_setup");
-  [stack addArrangedSubview:self.detail];
-  self.status = [self label:15];
-  self.status.textColor = UIColor.lightGrayColor;
-  [stack addArrangedSubview:self.status];
-  self.progress = [UIProgressView new];
-  self.progress.progressTintColor = [UIColor colorWithRed:1 green:0.25 blue:0.5 alpha:1];
-  [stack addArrangedSubview:self.progress];
-  self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-  [stack addArrangedSubview:self.spinner];
-  self.actions = [UIStackView new];
-  self.actions.axis = UILayoutConstraintAxisVertical;
-  self.actions.spacing = 10;
-  [stack addArrangedSubview:self.actions];
-  self.cancel = [self button:SetupText("recomp.setup.cancel") action:@selector(cancelWork)];
-  [stack addArrangedSubview:self.cancel];
+  self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  self.heading.text = IOSStartupText("recomp.xbox.setup.title");
 }
-- (UILabel*)label:(CGFloat)size {
-  UILabel* label = [UILabel new];
-  label.textColor = UIColor.whiteColor;
-  label.font = [UIFont systemFontOfSize:size];
-  label.adjustsFontForContentSizeCategory = YES;
-  label.numberOfLines = 0;
-  return label;
+
+- (void)showSetupWindow {
+  UIWindowScene* windowScene = IOSStartupScene();
+  UIWindow* window = windowScene ? [[UIWindow alloc] initWithWindowScene:windowScene]
+                               : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  window.backgroundColor = UIColor.blackColor;
+  window.rootViewController = self;
+  self.setupWindow = window;
+  [window makeKeyAndVisible];
 }
-- (UIButton*)button:(NSString*)title action:(SEL)action {
-  UIButtonConfiguration* configuration = UIButtonConfiguration.filledButtonConfiguration;
-  configuration.title = title;
-  configuration.baseBackgroundColor = [UIColor colorWithRed:0.20 green:0.14 blue:0.40 alpha:1];
-  configuration.contentInsets = NSDirectionalEdgeInsetsMake(11, 18, 11, 18);
-  UIButton* button = [UIButton buttonWithConfiguration:configuration primaryAction:nil];
-  [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-  return button;
+
+- (void)setMessage:(NSString*)message detail:(NSString*)detail {
+  self.message.text = message;
+  self.message.hidden = !message.length;
+  self.detail.text = detail;
+  self.detail.hidden = !detail.length;
 }
-- (void)showChoices {
-  self.busy = NO;
-  self.cancel.hidden = YES;
-  self.progress.hidden = YES;
-  [self.spinner stopAnimating];
-  for (UIView* view in self.actions.arrangedSubviews) [view removeFromSuperview];
-  self.actions.hidden = NO;
-  if (self.baseReady) {
-    self.heading.text = SetupText("recomp.setup.ultimate_offer_title");
-    self.detail.text = SetupText("recomp.setup.ultimate_offer_detail");
-    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.skip_ultimate") action:@selector(skipUltimate)]];
-    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.choose_ultimate_zip") action:@selector(pickUltimateFile)]];
-    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.choose_ultimate_folder") action:@selector(pickUltimateFolder)]];
-    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.download_ultimate_github") action:@selector(downloadUltimate)]];
-  } else {
-    self.heading.text = SetupText("recomp.setup.welcome");
-    self.detail.text = SetupText("recomp.setup.ios_import_detail");
-    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.choose_game_file") action:@selector(pickGameFile)]];
-    [self.actions addArrangedSubview:[self button:SetupText("recomp.setup.choose_game_folder") action:@selector(pickGameFolder)]];
-  }
+
+- (void)showSources {
+  self.retailSource = nil;
+  self.ultimateSource = nil;
+  self.heading.text = IOSStartupText("recomp.xbox.setup.title");
+  [self hideProgress];
+  [self clearActions];
+  [self setMessage:IOSStartupText("recomp.setup.ios_import_detail")
+            detail:self.baseReady ? IOSStartupText("recomp.setup.base_preserved") : nil];
+  if (self.baseReady)
+    [self addAction:IOSStartupText("recomp.setup.continue") selector:@selector(showOffer)];
+  [self addAction:IOSStartupText("recomp.setup.choose_game_file") selector:@selector(pickGameFile)];
+  [self addAction:IOSStartupText("recomp.setup.choose_game_folder") selector:@selector(pickGameFolder)];
 }
-- (void)beginWork:(NSString*)detail {
+
+- (void)showOffer {
+  self.heading.text = IOSStartupText("recomp.xbox.setup.title");
+  [self hideProgress];
+  [self clearActions];
+  [self setMessage:IOSStartupText("recomp.setup.offer_ultimate_mobile") detail:nil];
+  [self addAction:IOSStartupText("recomp.setup.download_ultimate") selector:@selector(downloadUltimate)];
+  [self addAction:IOSStartupText("recomp.setup.skip_ultimate") selector:@selector(skipUltimate)];
+  [self addAction:IOSStartupText("recomp.setup.install_ultimate_manually") selector:@selector(showManualUltimate)];
+  [self addAction:IOSStartupText("recomp.setup.back") selector:@selector(showSources)];
+}
+
+- (void)showManualUltimate {
+  self.heading.text = IOSStartupText("recomp.setup.install_ultimate_manually");
+  [self hideProgress];
+  [self clearActions];
+  [self setMessage:nil detail:nil];
+  [self addAction:IOSStartupText("recomp.setup.choose_ultimate_zip") selector:@selector(pickUltimateFile)];
+  [self addAction:IOSStartupText("recomp.setup.choose_ultimate_folder") selector:@selector(pickUltimateFolder)];
+  [self addAction:IOSStartupText("recomp.setup.back") selector:@selector(showOffer)];
+}
+
+- (void)showFailure:(NSString*)error canceled:(BOOL)canceled {
+  [self hideProgress];
+  [self clearActions];
+  [self setMessage:IOSStartupText(canceled ? "recomp.setup.game_setup_canceled" : "recomp.setup.setup_failed")
+            detail:canceled ? nil : error];
+  const bool retryable = self.baseReady || self.retailSource;
+  if (retryable) [self addAction:IOSStartupText("recomp.setup.retry") selector:@selector(retry)];
+  if (retryable && self.lastWork == Work::kInstall && self.choice != setup::UltimateChoice::kSkip)
+    [self addAction:IOSStartupText("recomp.setup.skip_ultimate") selector:@selector(skipUltimate)];
+  if (retryable && self.lastWork == Work::kInstall)
+    [self addAction:IOSStartupText("recomp.setup.mobile_options") selector:@selector(showOffer)];
+  [self addAction:IOSStartupText("recomp.setup.back") selector:@selector(showSources)];
+}
+
+- (void)beginBackgroundWork {
   self.busy = YES;
   state->cancelled = false;
-  self.actions.hidden = YES;
-  self.cancel.hidden = NO;
-  self.cancel.enabled = YES;
-  self.status.text = detail;
-  self.progress.progress = 0;
-  self.progress.hidden = NO;
-  [self.spinner startAnimating];
   auto shared = state;
   __weak RBBlitzImportController* weakSelf = self;
   self.backgroundTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"Prepare Rock Band Blitz"
       expirationHandler:^{
         shared->cancelled = true;
         [weakSelf.sourceCoordinator cancel];
-        [weakSelf endWork];
+        [weakSelf endBackgroundTask];
       }];
 }
-- (void)endWork {
+
+- (void)endBackgroundTask {
   if (self.backgroundTask != UIBackgroundTaskInvalid) {
     const UIBackgroundTaskIdentifier task = self.backgroundTask;
     self.backgroundTask = UIBackgroundTaskInvalid;
     [UIApplication.sharedApplication endBackgroundTask:task];
   }
 }
+
+- (void)endWork {
+  [self endBackgroundTask];
+  self.busy = NO;
+  self.sourceCoordinator = nil;
+  self.cancel = nil;
+}
+
 - (void)cancelWork {
   state->cancelled = true;
   [self.sourceCoordinator cancel];
   self.cancel.enabled = NO;
-  self.status.text = SetupText("recomp.setup.canceling");
+  self.message.text = IOSStartupText("recomp.setup.canceling");
 }
+
 - (portable::ImportCallbacks)callbacks {
   auto shared = state;
   __weak RBBlitzImportController* weakSelf = self;
@@ -184,48 +183,61 @@ NSString* SetupText(std::string_view key) {
   callbacks.translate = rb_blitz::localization::Text;
   callbacks.cancelled = [shared] { return shared->cancelled.load() || !shared->alive.load(); };
   callbacks.progress = [weakSelf, shared](int percent, std::string_view detail) {
-    NSString* message = Text(std::string(detail));
+    NSString* message = IOSStartupString(detail);
     dispatch_async(dispatch_get_main_queue(), ^{
       RBBlitzImportController* controller = weakSelf;
-      if (!controller || !shared->alive || !controller.busy) return;
-      controller.progress.progress = float(percent) / 100;
-      controller.status.text = message;
+      if (!controller.busy || !shared->alive || shared->cancelled) return;
+      controller.message.text = message;
+      if (percent < 0) [controller showIndeterminateProgress];
+      else [controller showProgress:float(percent) / 100];
     });
   };
   return callbacks;
 }
+
 - (void)checkExisting {
-  [self beginWork:SetupText("recomp.setup.checking_import")];
-  self.cancel.hidden = YES;
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationBecameActive:)
+      name:UIApplicationDidBecomeActiveNotification object:nil];
+  [self beginBackgroundWork];
   auto shared = state;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     std::string error;
-    bool ready = false, base = false;
+    bool ready = false;
     try {
       ready = shared->session->Open(&error);
-      base = shared->session->BaseReady();
     } catch (const std::exception& exception) { error = exception.what(); }
+    const bool base = shared->session->BaseReady();
     dispatch_async(dispatch_get_main_queue(), ^{
       [self endWork];
       if (!shared->alive) return;
       self.baseReady = base;
-      if (ready) [self finishReady:@""];
-      else {
-        [self showChoices];
-        self.status.text = base ? SetupText("recomp.setup.base_preserved") : SetupText("recomp.setup.no_bundled_data");
-        // Fresh installs have no marker; an existing damaged import has a
-        // useful diagnostic. All errors remain recoverable through the picker.
-        if (!error.empty() && std::filesystem::exists(shared->session->GameRoot()))
-          self.status.text = Text(error);
+      if (ready) {
+        g_ultimate = shared->session->Choice() != setup::UltimateChoice::kSkip;
+        [self requestLaunch];
+        return;
       }
+
+      // Only create a setup window when the import needs user action.
+      [self loadViewIfNeeded];
+      if (base) {
+        [self showOffer];
+      } else {
+        [self showSources];
+        std::error_code ec;
+        if (!error.empty() && std::filesystem::exists(shared->session->GameRoot(), ec)) {
+          self.detail.text = IOSStartupString(error);
+          self.detail.hidden = NO;
+        }
+      }
+      [self showSetupWindow];
     });
   });
 }
+
 - (void)pick:(BOOL)ultimate folder:(BOOL)folder {
-  if (self.busy) return;
+  if (self.busy || self.presentedViewController) return;
   self.pickingUltimate = ultimate;
-  // Open in place and keep security-scoped access until the coordinated worker
-  // finishes copying. This also supports extensionless LIVE/STFS packages.
+  // Open in place so the worker can read cloud-backed and extensionless packages.
   UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc]
       initForOpeningContentTypes:@[folder ? UTTypeFolder : UTTypeItem] asCopy:NO];
   picker.delegate = self;
@@ -233,85 +245,123 @@ NSString* SetupText(std::string_view key) {
   picker.modalPresentationStyle = UIModalPresentationFormSheet;
   [self presentViewController:picker animated:YES completion:nil];
 }
+
 - (void)pickGameFile { [self pick:NO folder:NO]; }
 - (void)pickGameFolder { [self pick:NO folder:YES]; }
 - (void)pickUltimateFile { [self pick:YES folder:NO]; }
 - (void)pickUltimateFolder { [self pick:YES folder:YES]; }
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
-  self.status.text = SetupText("recomp.setup.selection_canceled");
-}
+
 - (void)documentPicker:(UIDocumentPickerViewController*)controller didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
   if (!urls.count || self.busy) return;
-  [self runChoice:setup::UltimateChoice::kLocal source:urls.firstObject ultimate:self.pickingUltimate];
+  if (self.pickingUltimate) {
+    self.ultimateSource = urls.firstObject;
+    self.choice = setup::UltimateChoice::kLocal;
+    [self runWork:Work::kInstall];
+  } else {
+    self.retailSource = urls.firstObject;
+    [self runWork:Work::kProbe];
+  }
 }
-- (void)skipUltimate { [self runChoice:setup::UltimateChoice::kSkip source:nil ultimate:YES]; }
-- (void)downloadUltimate { [self runChoice:setup::UltimateChoice::kDownload source:nil ultimate:YES]; }
-- (void)runChoice:(setup::UltimateChoice)choice source:(NSURL*)source ultimate:(BOOL)ultimate {
+
+- (void)skipUltimate {
+  self.choice = setup::UltimateChoice::kSkip;
+  self.ultimateSource = nil;
+  [self runWork:Work::kInstall];
+}
+- (void)downloadUltimate {
+  self.choice = setup::UltimateChoice::kDownload;
+  self.ultimateSource = nil;
+  [self runWork:Work::kInstall];
+}
+- (void)retry { [self runWork:self.lastWork]; }
+
+- (void)runWork:(Work)work {
   if (self.busy) return;
-  BOOL scoped = source ? [source startAccessingSecurityScopedResource] : NO;
-  NSFileCoordinator* coordinator = source ? [[NSFileCoordinator alloc] initWithFilePresenter:nil] : nil;
+  self.lastWork = work;
+  NSURL* retail = self.retailSource;
+  NSURL* ultimate = self.ultimateSource;
+  const auto choice = self.choice;
+  const bool needs_base = !self.baseReady || retail != nil;
+  NSFileCoordinator* coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
   self.sourceCoordinator = coordinator;
-  [self beginWork:ultimate ? SetupText("recomp.setup.preparing_game") : SetupText("recomp.setup.importing_game")];
+  [self beginBackgroundWork];
+  self.heading.text = IOSStartupText("recomp.xbox.setup.title");
+  [self setMessage:IOSStartupText(work == Work::kProbe ? "recomp.setup.checking_setup" : "recomp.setup.installing_data")
+            detail:nil];
+  [self clearActions];
+  [self showIndeterminateProgress];
+  self.cancel = [self addAction:IOSStartupText("recomp.setup.cancel") selector:@selector(cancelWork)];
   auto shared = state;
   const auto callbacks = [self callbacks];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     std::string error, warning;
-    bool success = false;
-    auto work = [&](const std::filesystem::path& path) {
-      if (ultimate) success = shared->session->Finish(choice, path, callbacks, &warning, &error);
-      else success = shared->session->ImportSource(path, callbacks, &error);
-    };
+    bool success = false, imported_base = false;
     try {
-      if (source) {
-        NSError* coordinationError = nil;
-        [coordinator coordinateReadingItemAtURL:source options:0 error:&coordinationError
-            byAccessor:^(NSURL* readable) { work(readable.fileSystemRepresentation); }];
-        if (coordinationError) error = coordinationError.localizedDescription.UTF8String;
-      } else work({});
+      if (work == Work::kProbe) {
+        success = ReadSource(retail, coordinator, &error, [&](const auto& path) {
+          return shared->session->ProbeSource(path, &error);
+        }) && !callbacks.cancelled();
+      } else {
+        if (needs_base) {
+          imported_base = ReadSource(retail, coordinator, &error, [&](const auto& path) {
+            return shared->session->ImportSource(path, callbacks, &error);
+          });
+        }
+        success = !needs_base || imported_base;
+        if (success) {
+          const auto phase = choice == setup::UltimateChoice::kSkip ? "recomp.setup.verifying_import" :
+              choice == setup::UltimateChoice::kLocal ? "recomp.setup.installing_ultimate" :
+                                                       "recomp.setup.downloading_ultimate";
+          callbacks.progress(-1, rb_blitz::localization::Text(phase));
+          success = ReadSource(ultimate, coordinator, &error, [&](const auto& path) {
+            return shared->session->Finish(choice, path, callbacks, &warning, &error);
+          });
+        }
+      }
     } catch (const std::exception& exception) { error = exception.what(); }
-    if (scoped) [source stopAccessingSecurityScopedResource];
     const bool base = shared->session->BaseReady();
     dispatch_async(dispatch_get_main_queue(), ^{
       [self endWork];
-      self.sourceCoordinator = nil;
       if (!shared->alive) return;
       self.baseReady = base;
-      if (success && ultimate) {
-        g_completed_setup = true;
-        [self finishReady:Text(warning)];
-      }
+      if (imported_base && base) self.retailSource = nil;
+      if (!success) [self showFailure:IOSStartupString(error) canceled:shared->cancelled.load()];
+      else if (work == Work::kProbe) [self showOffer];
       else {
-        [self showChoices];
-        self.status.text = success ? SetupText("recomp.setup.import_verified") : Text(error);
+        g_completed_setup = true;
+        g_ultimate = shared->session->Choice() != setup::UltimateChoice::kSkip;
+        [self showReady:IOSStartupString(warning)];
       }
     });
   });
 }
-- (void)finishReady:(NSString*)warning {
-  self.busy = NO;
-  self.actions.hidden = YES;
-  self.cancel.hidden = YES;
-  self.progress.progress = 1;
-  self.status.text = SetupText("recomp.setup.starting_game");
-  g_ultimate = state->session->Choice() != setup::UltimateChoice::kSkip;
-  if (warning.length) {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:SetupText("recomp.setup.ultimate_version")
-        message:warning preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:SetupText("recomp.setup.continue") style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction*) { [self requestLaunch]; }]];
-    [self presentViewController:alert animated:YES completion:nil];
-  } else [self requestLaunch];
+
+- (void)showReady:(NSString*)warning {
+  [self hideProgress];
+  [self clearActions];
+  [self setMessage:IOSStartupText("recomp.setup.mobile_installed") detail:warning];
+  [self addAction:IOSStartupText("recomp.xbox.setup.start_game") selector:@selector(requestLaunch)];
+  if (!warning.length) {
+    __weak RBBlitzImportController* weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      if (RBBlitzImportController* controller = weakSelf; controller && controller->state->alive)
+        [controller requestLaunch];
+    });
+  }
 }
+
 - (void)requestLaunch {
   self.waitingForActivation = YES;
   [self applicationBecameActive:nil];
 }
+
 - (void)applicationBecameActive:(NSNotification*)notification {
   if (!self.waitingForActivation || !state->alive ||
       UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
   self.waitingForActivation = NO;
   if (state->ready) state->ready();
 }
+
 - (void)close {
   [NSNotificationCenter.defaultCenter removeObserver:self];
   state->alive = false;
@@ -319,10 +369,12 @@ NSString* SetupText(std::string_view key) {
   [self.sourceCoordinator cancel];
   state->ready = {};
   [self endWork];
-  [self dismissViewControllerAnimated:NO completion:nil];
-  self.setupWindow.hidden = YES;
-  self.setupWindow.rootViewController = nil;
-  self.setupWindow = nil;
+  if (self.setupWindow) {
+    [self dismissViewControllerAnimated:NO completion:nil];
+    self.setupWindow.hidden = YES;
+    self.setupWindow.rootViewController = nil;
+    self.setupWindow = nil;
+  }
 }
 @end
 
@@ -362,18 +414,6 @@ std::unique_ptr<IOSImporter> StartIOSImporter(std::function<void()> ready) {
   shared->ready = std::move(ready);
   RBBlitzImportController* controller = [RBBlitzImportController new];
   controller->state = shared;
-  UIWindowScene* windowScene = nil;
-  for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
-    if ([scene isKindOfClass:UIWindowScene.class] && scene.activationState != UISceneActivationStateUnattached) {
-      windowScene = (UIWindowScene*)scene;
-      break;
-    }
-  }
-  UIWindow* window = windowScene ? [[UIWindow alloc] initWithWindowScene:windowScene]
-                               : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-  window.rootViewController = controller;
-  controller.setupWindow = window;
-  [window makeKeyAndVisible];
   [controller checkExisting];
   return std::make_unique<Importer>(controller);
 }

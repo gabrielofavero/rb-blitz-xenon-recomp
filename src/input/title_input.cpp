@@ -3,6 +3,10 @@
 
 #include <atomic>
 
+#if defined(RB_BLITZ_IOS)
+#include "platform/ios_startup.h"
+#endif
+
 namespace rb_blitz::input {
 namespace {
 std::atomic<rex::hid::ITitleInput*> g_input{nullptr};
@@ -11,6 +15,9 @@ void ConfigureTitleInput(rex::hid::ITitleInput* input) {
   g_input.store(input, std::memory_order_release);
 }
 bool SystemUIActive() {
+#if defined(RB_BLITZ_IOS)
+  if (platform::IOSAdvancedMenuActive()) return true;
+#endif
   auto* input = g_input.load(std::memory_order_acquire);
   return input && input->IsUIBlocked();
 }

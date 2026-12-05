@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
+#include "diag/ios_swap_cadence.h"
 #include "settings/mobile_render_budget.h"
 #include "settings/mobile_render_scale_policy.h"
 #include "settings/mobile_song_observation.h"
+#include "settings/render_profile_resources.h"
 
 #include <limits>
 
@@ -11,207 +13,229 @@ namespace {
 using namespace rb_blitz::settings;
 using rb_blitz::test::BeginCase;
 
-constexpr auto kManual = MobileRenderScaleMode::kManual;
 constexpr auto kQuality = MobileRenderScaleMode::kQuality;
 constexpr auto kPerformance = MobileRenderScaleMode::kPerformance;
-constexpr MobileScaleSafety kSafe{
-    MobileScaleThermal::kNominal, MobileScaleMemory::kSufficient, true};
-
-MobileScaleObservation Headroom(uint64_t generation, int tier, double gpu_p95_ms = 9) {
-  return {generation, tier, 1200, 0, gpu_p95_ms, 16.8, 17.4, true, true};
-}
-
-void Submit(MobileScaleController& controller, MobileRenderScaleMode mode,
-            MobileScaleObservation observation, MobileScaleSafety safety = kSafe) {
-  controller.BeginObservation(observation.generation);
-  controller.Observe(mode, observation, safety);
-}
-
-void ExpectProposal(MobileScaleController& controller, MobileRenderScaleMode mode,
-                    int tier, MobileScaleReason reason, MobileScaleSafety safety = kSafe) {
-  const auto proposal = controller.AtBoundary(mode, safety);
-  CHECK_TRUE(proposal);
-  if (proposal) {
-    CHECK_EQ(proposal->tier, tier);
-    CHECK_EQ(proposal->reason, reason);
-  }
-}
+constexpr auto kPerformancePlus = MobileRenderScaleMode::kPerformancePlus;
 
 void ModeTokens() {
-  BeginCase("persisted mobile scale tokens and Manual migration default");
-  CHECK_EQ(ParseMobileRenderScaleMode(""), kManual);
-  CHECK_EQ(ParseMobileRenderScaleMode("unknown"), kManual);
-  CHECK_EQ(ParseMobileRenderScaleMode("manual"), kManual);
+  BeginCase("mobile mode tokens and resolution targets respect lower FPS limits");
+  CHECK_EQ(ParseMobileRenderScaleMode(""), MobileRenderScaleMode::kInactive);
+  CHECK_EQ(ParseMobileRenderScaleMode("manual"), MobileRenderScaleMode::kInactive);
   CHECK_EQ(ParseMobileRenderScaleMode("quality"), kQuality);
   CHECK_EQ(ParseMobileRenderScaleMode("performance"), kPerformance);
-  CHECK_TRUE(MobileRenderScaleModeToken(kManual) == "manual");
-  CHECK_TRUE(MobileRenderScaleModeToken(kQuality) == "quality");
-  CHECK_TRUE(MobileRenderScaleModeToken(kPerformance) == "performance");
+  CHECK_EQ(ParseMobileRenderScaleMode("performance_plus"), kPerformancePlus);
+  CHECK_EQ(MobileModeFrameTarget(kQuality), 30);
+  CHECK_EQ(MobileModeFrameTarget(kQuality, 60), 30);
+  CHECK_EQ(MobileModeFrameTarget(kPerformance), 60);
+  CHECK_EQ(MobileModeFrameTarget(kPerformance, 30), 30);
+  CHECK_EQ(MobileModeFrameTarget(kPerformance, 120), 60);
+  CHECK_FALSE(IsAdaptiveMobileMode(kPerformancePlus));
 }
 
-void StableHeadroom() {
-  BeginCase("Quality applies one step after two completed songs and an acknowledgement");
-  MobileScaleController controller(MobileScaleContext::kGameplay, {720, 900, 10}, 720, 0);
-  Submit(controller, kQuality, Headroom(1, 720));
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-  Submit(controller, kQuality, Headroom(2, 720));
-  CHECK_TRUE(controller.HasConfirmedHeadroom());
-  ExpectProposal(controller, kQuality, 900, MobileScaleReason::kHeadroom);
-  CHECK_EQ(controller.applied_tier(), 720);
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-  CHECK_FALSE(controller.ConfirmApplied(10, 2));
-  CHECK_FALSE(controller.ConfirmApplied(900, 1));
-  CHECK_TRUE(controller.ConfirmApplied(900, 2));
-  CHECK_EQ(controller.applied_tier(), 900);
-  CHECK_FALSE(controller.HasConfirmedHeadroom());
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-
-  Submit(controller, kQuality, Headroom(3, 900));
-  Submit(controller, kQuality, Headroom(4, 900));
-  ExpectProposal(controller, kQuality, 10, MobileScaleReason::kHeadroom);
-  CHECK_TRUE(controller.ConfirmApplied(10, 4));
-  Submit(controller, kQuality, Headroom(5, 10));
-  Submit(controller, kQuality, Headroom(6, 10));
-  CHECK_TRUE(controller.HasConfirmedHeadroom());
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-}
-
-void ModeMargins() {
-  BeginCase("Performance requires more gameplay margin and shares the interface policy");
-  MobileScaleController quality(MobileScaleContext::kGameplay, {720, 900}, 720, 0);
-  MobileScaleController performance(MobileScaleContext::kGameplay, {720, 900}, 720, 0);
-  for (uint64_t generation = 1; generation <= 3; ++generation) {
-    const auto observation = Headroom(generation, 720, 11.5);
-    Submit(quality, kQuality, observation);
-    Submit(performance, kPerformance, observation);
+void AdaptiveCadence() {
+  BeginCase("quality and performance try higher tiers only at their own cadence");
+  MobileScaleController quality, performance;
+  quality.Reset(kQuality, {720, 810, 900});
+  performance.Reset(kPerformance, {720, 810, 900});
+  for (int step = 0; step < 2; ++step) {
+    CHECK_FALSE(quality.Observe(30, false));
+    CHECK_FALSE(performance.Observe(30, false));
   }
-  ExpectProposal(quality, kQuality, 900, MobileScaleReason::kHeadroom);
-  CHECK_FALSE(performance.AtBoundary(kPerformance, kSafe));
-  Submit(performance, kPerformance, Headroom(4, 720));
-  Submit(performance, kPerformance, Headroom(5, 720));
-  CHECK_FALSE(performance.AtBoundary(kPerformance, kSafe));
-  Submit(performance, kPerformance, Headroom(6, 720));
-  ExpectProposal(performance, kPerformance, 900, MobileScaleReason::kHeadroom);
-
-  MobileScaleController menu(MobileScaleContext::kInterface, {720, 900}, 720, 0);
-  Submit(menu, kQuality, Headroom(1, 720, 11.5));
-  Submit(menu, kPerformance, Headroom(2, 720, 11.5));
-  ExpectProposal(menu, kPerformance, 900, MobileScaleReason::kHeadroom);
-}
-
-void ObservationAttribution() {
-  BeginCase("missing results, retries, stale tiers, sparse windows and unverified data");
-  MobileScaleController controller(MobileScaleContext::kGameplay, {720, 900}, 720, 0);
-  Submit(controller, kQuality, Headroom(1, 720));
-
-  auto incomplete = Headroom(2, 720);
-  incomplete.completed = false;
-  Submit(controller, kQuality, incomplete);
-  controller.Observe(kQuality, Headroom(2, 720), kSafe);
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-
-  controller.BeginObservation(3);
-  controller.Observe(kQuality, Headroom(2, 720), kSafe);
-  controller.Observe(kQuality, Headroom(3, 900), kSafe);
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-
-  auto sparse = Headroom(3, 720);
-  sparse.active_samples = 20;
-  controller.Observe(kQuality, sparse, kSafe);
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-
-  auto unverified = Headroom(4, 720);
-  unverified.measurements_valid = false;
-  Submit(controller, kQuality, unverified);
-  Submit(controller, kQuality, Headroom(5, 720, std::numeric_limits<double>::infinity()));
-  Submit(controller, kQuality, Headroom(6, 720));
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-
-  controller.ResetEvidence(7);
-  controller.Observe(kQuality, Headroom(7, 720), kSafe);
-  Submit(controller, kQuality, Headroom(8, 720));
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-  Submit(controller, kQuality, Headroom(9, 720));
-  ExpectProposal(controller, kQuality, 900, MobileScaleReason::kHeadroom);
-}
-
-void GpuPressureAndCooldown() {
-  BeginCase("a downgrade needs sustained GPU pressure and delays the next trial");
-  MobileScaleController controller(MobileScaleContext::kGameplay, {720, 900, 10}, 900, 0);
-  auto slow = Headroom(1, 900);
-  slow.missed_deadlines = 180;
-  slow.delivered_p95_ms = 20;
-  slow.delivered_p99_ms = 31;
-  Submit(controller, kPerformance, slow);
-  CHECK_FALSE(controller.AtBoundary(kPerformance, kSafe));
-
-  auto isolated = Headroom(2, 900, 15.7);
-  isolated.missed_deadlines = 1;
-  Submit(controller, kPerformance, isolated);
-  CHECK_FALSE(controller.AtBoundary(kPerformance, kSafe));
-
-  slow.generation = 3;
-  slow.gpu_p95_ms = 15.7;
-  Submit(controller, kPerformance, slow);
-  ExpectProposal(controller, kPerformance, 720, MobileScaleReason::kGpuPressure);
-  CHECK_TRUE(controller.ConfirmApplied(720, 3));
-  for (uint64_t generation = 4; generation <= 7; ++generation) {
-    Submit(controller, kPerformance, Headroom(generation, 720));
-    CHECK_FALSE(controller.AtBoundary(kPerformance, kSafe));
+  CHECK_EQ(quality.Observe(30, false).value_or(0), 810);
+  CHECK_FALSE(quality.Observe(30, false));
+  CHECK_FALSE(performance.Observe(30, false));
+  quality.Acknowledge(810, true);
+  for (int step = 0; step < 2; ++step) {
+    CHECK_FALSE(quality.Observe(30, false));
+    CHECK_FALSE(performance.Observe(60, false));
   }
-  Submit(controller, kPerformance, Headroom(8, 720));
-  ExpectProposal(controller, kPerformance, 900, MobileScaleReason::kHeadroom);
+  CHECK_EQ(quality.Observe(30, false).value_or(0), 900);
+  CHECK_EQ(performance.Observe(60, false).value_or(0), 810);
+
+  BeginCase("missed cadence lowers the active tier and a cooldown delays retrial");
+  performance.Acknowledge(810, true);
+  CHECK_FALSE(performance.Observe(55, false));
+  CHECK_EQ(performance.Observe(55, false).value_or(0), 720);
+  performance.Acknowledge(720, true);
+  for (int step = 0; step < 10; ++step)
+    CHECK_FALSE(performance.Observe(60, false));
+  CHECK_EQ(performance.Observe(60, false).value_or(0), 810);
+
+  BeginCase("Quality tolerates one missed frame and downshifts below 30 FPS");
+  quality.Reset(kQuality, {720, 810, 900});
+  constexpr double seconds = 1.5;
+  for (int step = 0; step < 2; ++step)
+    CHECK_FALSE(quality.Observe(44 / seconds, false, 1 / seconds, 60));
+  CHECK_EQ(quality.Observe(44 / seconds, false, 1 / seconds, 60).value_or(0), 810);
+  quality.Acknowledge(810, true);
+  CHECK_FALSE(quality.Observe(43 / seconds, false, 1 / seconds, 60));
+  CHECK_EQ(quality.Observe(43 / seconds, false, 1 / seconds, 60).value_or(0), 720);
+
+  BeginCase("Performance can raise its tier when it meets a user-selected 30 FPS limit");
+  performance.Reset(kPerformance, {720, 810, 900});
+  for (int step = 0; step < 2; ++step)
+    CHECK_FALSE(performance.Observe(30, false, 0, 30));
+  CHECK_EQ(performance.Observe(30, false, 0, 30).value_or(0), 810);
+
+  BeginCase("a slightly short 60 FPS cadence can promote and a narrow deadband holds it");
+  performance.Reset(kPerformance, {720, 810, 900});
+  for (int step = 0; step < 2; ++step)
+    CHECK_FALSE(performance.Observe(59, false, 1 / seconds));
+  CHECK_EQ(performance.Observe(59, false, 1 / seconds).value_or(0), 810);
+  performance.Acknowledge(810, true);
+  for (int step = 0; step < 4; ++step) {
+    CHECK_FALSE(performance.Observe(58.5, false, 1 / seconds));
+    CHECK_EQ(performance.hold(), MobileScaleHold::kCadence);
+  }
+  CHECK_FALSE(performance.Observe(57, false, 1 / seconds));
+  CHECK_EQ(performance.Observe(57, false, 1 / seconds).value_or(0), 720);
+
+  BeginCase("severe sustained frame loss selects the floor in one resize");
+  quality.Reset(kQuality, {720, 810, 900});
+  for (const int tier : {810, 900}) {
+    for (int step = 0; step < 2; ++step) CHECK_FALSE(quality.Observe(30, false));
+    CHECK_EQ(quality.Observe(30, false).value_or(0), tier);
+    quality.Acknowledge(tier, true);
+  }
+  CHECK_FALSE(quality.Observe(20, false));
+  CHECK_EQ(quality.Observe(20, false).value_or(0), 720);
 }
 
-void SafetyAndRefusals() {
-  BeginCase("memory and thermal gates, recoverable refusals and fixed fallback");
-  MobileScaleController controller(MobileScaleContext::kInterface, {720, 900, 10}, 900, 0);
-  Submit(controller, kQuality, Headroom(1, 900));
-  Submit(controller, kQuality, Headroom(2, 900));
-  CHECK_FALSE(controller.AtBoundary(kQuality, {}));
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
+void AdaptiveSafety() {
+  BeginCase("stability resets at route boundaries and refused tiers are not retried");
+  MobileScaleController controller;
+  controller.Reset(kQuality, {720, 810, 900});
+  for (int step = 0; step < 2; ++step)
+    CHECK_FALSE(controller.Observe(30, false));
+  controller.ClearCadence();
+  for (int step = 0; step < 2; ++step)
+    CHECK_FALSE(controller.Observe(30, false));
+  CHECK_EQ(controller.Observe(30, false).value_or(0), 810);
+  controller.Defer();
+  for (int step = 0; step < 2; ++step)
+    CHECK_FALSE(controller.Observe(30, false));
+  CHECK_EQ(controller.Observe(30, false).value_or(0), 810);
+  controller.Acknowledge(810, false);
+  for (int step = 0; step < 20; ++step)
+    CHECK_FALSE(controller.Observe(30, false));
 
-  auto safety = kSafe;
-  safety.thermal = MobileScaleThermal::kFair;
-  Submit(controller, kQuality, Headroom(3, 900), safety);
-  Submit(controller, kQuality, Headroom(4, 900), safety);
-  CHECK_FALSE(controller.AtBoundary(kQuality, safety));
+  BeginCase("pressure steps down immediately and a fixed 720p mode never adapts");
+  controller.Reset(kQuality, {720, 810, 900});
+  for (int step = 0; step < 2; ++step)
+    CHECK_FALSE(controller.Observe(30, false));
+  CHECK_EQ(controller.Observe(30, false).value_or(0), 810);
+  controller.Acknowledge(810, true);
+  CHECK_EQ(controller.Observe(30, true).value_or(0), 720);
+  controller.Acknowledge(720, true);
+  CHECK_FALSE(controller.Observe(1, true));
+  controller.Reset(kPerformancePlus, {720, 810, 900});
+  for (int step = 0; step < 20; ++step)
+    CHECK_FALSE(controller.Observe(120, false));
+}
 
-  Submit(controller, kQuality, Headroom(5, 900));
-  Submit(controller, kQuality, Headroom(6, 900));
-  safety = kSafe;
-  safety.transient_fits = false;
-  CHECK_FALSE(controller.AtBoundary(kQuality, safety));
-  ExpectProposal(controller, kQuality, 10, MobileScaleReason::kHeadroom);
-  controller.Defer(10);
-  ExpectProposal(controller, kQuality, 10, MobileScaleReason::kHeadroom);
-  CHECK_FALSE(controller.Reject(720));
-  CHECK_TRUE(controller.Reject(10));
-  CHECK_EQ(controller.applied_tier(), 900);
-  for (uint64_t generation = 7; generation <= 12; ++generation) {
-    Submit(controller, kQuality, Headroom(generation, 900));
-    CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
+void LiveModeChanges() {
+  BeginCase("switching adaptive modes keeps the applied tier and starts a fresh cadence sample");
+  MobileScaleController controller;
+  controller.Reset(kPerformance, {720, 810, 900, 990});
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_EQ(controller.Observe(60, false).value_or(0), 810);
+  controller.Acknowledge(810, true);
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  controller.SetMode(kQuality);
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_EQ(controller.Observe(60, false).value_or(0), 900);
+  controller.Acknowledge(900, true);
+
+  BeginCase("thermal limits hold the current tier at target FPS and let slow frames lower it");
+  for (int step = 0; step < 3; ++step) {
+    CHECK_FALSE(controller.Observe(60, false, 0, 60, false));
+    CHECK_EQ(controller.hold(), MobileScaleHold::kThermal);
   }
+  CHECK_FALSE(controller.Observe(60, false, 0, 60));
+  CHECK_FALSE(controller.Observe(60, false, 0, 60));
+  CHECK_EQ(controller.Observe(60, false, 0, 60).value_or(0), 990);
+  controller.Defer();
+  CHECK_FALSE(controller.Observe(25, false, 0, 60, false));
+  CHECK_EQ(controller.Observe(25, false, 0, 60, false).value_or(0), 810);
+  controller.Acknowledge(810, true);
 
-  safety = kSafe;
-  safety.thermal = MobileScaleThermal::kSerious;
-  CHECK_FALSE(controller.AtBoundary(kManual, safety));
-  safety.transient_fits = false;
-  CHECK_FALSE(controller.AtBoundary(kQuality, safety));
-  safety.transient_fits = true;
-  ExpectProposal(controller, kQuality, 720, MobileScaleReason::kThermal, safety);
-  controller.Defer(720);
-  safety.memory = MobileScaleMemory::kPressure;
-  ExpectProposal(controller, kQuality, 720, MobileScaleReason::kMemoryPressure, safety);
-  CHECK_TRUE(controller.Reject(720));
-  CHECK_FALSE(controller.AtBoundary(kQuality, safety));
-  CHECK_EQ(controller.applied_tier(), 900);
+  BeginCase("Performance+ installs its 720p tier only when the renderer accepts it");
+  controller.SetMode(kPerformancePlus);
+  CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
+  CHECK_FALSE(controller.EnforceFixedTier());
+  controller.Acknowledge(720, false);
+  CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
+  controller.Acknowledge(720, true);
+  CHECK_FALSE(controller.EnforceFixedTier());
+  controller.SetMode(kQuality);
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_EQ(controller.Observe(60, false).value_or(0), 810);
+}
 
-  controller.Reset({720}, 720, 12);
-  Submit(controller, kQuality, Headroom(13, 720));
-  Submit(controller, kQuality, Headroom(14, 720));
-  CHECK_FALSE(controller.AtBoundary(kQuality, kSafe));
-  CHECK_FALSE(controller.AtBoundary(kQuality, safety));
+void ThermalReduction() {
+  BeginCase("thermal relief lowers an adaptive tier even while it meets its FPS target");
+  MobileScaleController controller;
+  controller.Reset(kQuality, {720, 810, 900});
+  CHECK_FALSE(controller.ReduceForThermalPressure());
+  for (const int tier : {810, 900}) {
+    CHECK_FALSE(controller.Observe(60, false));
+    CHECK_FALSE(controller.Observe(60, false));
+    CHECK_EQ(controller.Observe(60, false).value_or(0), tier);
+    controller.Acknowledge(tier, true);
+  }
+  CHECK_FALSE(controller.Observe(60, false, 0, 60, false));
+  CHECK_EQ(controller.ReduceForThermalPressure().value_or(0), 810);
+  CHECK_FALSE(controller.ReduceForThermalPressure());
+  CHECK_EQ(controller.TryLowerTierAfterDeferral().value_or(0), 720);
+  CHECK_FALSE(controller.TryLowerTierAfterDeferral());
+  controller.Acknowledge(720, true);
+  CHECK_FALSE(controller.ReduceForThermalPressure());
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.TryLowerTierAfterDeferral());
+
+  controller.Reset(kQuality, {720, 810});
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_EQ(controller.Observe(60, false).value_or(0), 810);
+  CHECK_FALSE(controller.TryLowerTierAfterDeferral());
+  controller.Acknowledge(810, true);
+  controller.SetMode(kPerformancePlus);
+  CHECK_FALSE(controller.ReduceForThermalPressure());
+  CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
+}
+
+void IOSInterfaceReturn() {
+  BeginCase("iOS enters results at the outgoing gameplay tier and recovers through cadence");
+  constexpr DisplayMode display{1206, 2622};
+  constexpr int scale = 3;
+  auto interface_tiers = MobileModeTiers(display, true, 1710);
+  MobileScaleController controller;
+  controller.Reset(kQuality, interface_tiers, 1620);
+  CHECK_EQ(controller.LimitForContextEntry(
+      IOSInterfaceEntryCeiling(display, true, true, scale, 1620, 720, {330, 720})), 720);
+  for (int step = 0; step < 4; ++step)
+    CHECK_FALSE(controller.Observe(60, false, 0, 60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_EQ(controller.Observe(60, false).value_or(0), 810);
+
+  BeginCase("iOS interface entry preserves a lower tier and uses the floor for a wider layout");
+  CHECK_EQ(IOSInterfaceEntryCeiling(display, true, true, scale, 810, 900, {414, 900}), 810);
+  controller.Reset(kQuality, interface_tiers, 1620);
+  CHECK_EQ(controller.LimitForContextEntry(
+      IOSInterfaceEntryCeiling(display, true, true, scale, 1620, 900, {372, 810})), 810);
+  CHECK_EQ(IOSInterfaceEntryCeiling(display, true, false, scale, 1620, 900, {414, 900}), 720);
+  CHECK_EQ(IOSInterfaceEntryCeiling(display, false, false, scale, 1620, 900, {414, 900}), 720);
+
+  BeginCase("iOS interface entry rounds down to a supported tier and skips a refused tier");
+  controller.Reset(kQuality, interface_tiers, 1620);
+  CHECK_EQ(controller.ReduceForThermalPressure().value_or(0), 1530);
+  controller.Acknowledge(1530, false);
+  CHECK_EQ(controller.LimitForContextEntry(1550), 1440);
 }
 
 void SongPauseAndCompletion() {
@@ -311,6 +335,134 @@ void SongForegroundInvalidation() {
 constexpr uint64_t kMiB = 1024 * 1024;
 constexpr MobileRenderBudget kRenderBudget{4096 * kMiB, 4096 * kMiB, 30'000'000'000, false};
 
+void MobileModeCapacity() {
+  BeginCase("mobile mode startup reserves enough scope for the live tiers");
+  const DisplayMode small = MobileModeDisplayBasis({960, 540});
+  CHECK_EQ(small.width, 1280);
+  CHECK_EQ(small.height, 720);
+  const auto constrained = PlanMobileModeCeiling(small, false, false, false, kRenderBudget, true);
+  CHECK_EQ(constrained.interface_tier, 720);
+  CHECK_EQ(constrained.gameplay_tier, 720);
+  CHECK_EQ(constrained.capacity, 1);
+
+  const DisplayMode phone{2622, 1206};
+  const auto adaptive = PlanMobileModeCeiling(phone, false, true, false, kRenderBudget, true);
+  CHECK_TRUE(adaptive.interface_tier > 720);
+  CHECK_TRUE(adaptive.gameplay_tier > 720);
+  const auto extents = PlanMobileRenderExtents(phone, false, true, adaptive.interface_tier,
+                                               adaptive.gameplay_tier, adaptive.capacity);
+  CHECK_EQ(extents.capacity, adaptive.capacity);
+  CHECK_FALSE(AssessMobileRenderRisk(extents.interface_pixels, extents.gameplay_pixels, false,
+                                    extents.capacity, kRenderBudget).high);
+  CHECK_EQ(MobileModeTiers(phone, true, adaptive.gameplay_tier).front(), 720);
+  CHECK_EQ(MobileModeTiers(phone, true, adaptive.gameplay_tier).back(), adaptive.gameplay_tier);
+  const auto unknown = PlanMobileModeCeiling(phone, false, true, false, {}, true);
+  CHECK_EQ(unknown.interface_tier, 720);
+  CHECK_EQ(unknown.gameplay_tier, 720);
+
+  BeginCase("temporary iPhone thermal and memory pressure preserves the boot capacity");
+  const MobileRenderBudget cool{4096 * kMiB, 4096 * kMiB, 0, false, 8192 * kMiB, 1024 * kMiB};
+  auto warm = cool;
+  warm.app_headroom_bytes = 400 * kMiB;
+  warm.gpu_headroom_bytes = 200 * kMiB;
+  warm.thermal_limited = true;
+  CHECK_EQ(PlanMobileModeCeiling(phone, true, true, false, warm, true).capacity, 1);
+  const auto cool_ceiling = PlanMobileModeCeiling(phone, true, true, false,
+                                                 IOSMobileCapacityBudget(cool), true);
+  const auto warm_ceiling = PlanMobileModeCeiling(phone, true, true, false,
+                                                 IOSMobileCapacityBudget(warm), true);
+  CHECK_EQ(warm_ceiling.capacity, cool_ceiling.capacity);
+  CHECK_EQ(warm_ceiling.interface_tier, cool_ceiling.interface_tier);
+  CHECK_EQ(warm_ceiling.gameplay_tier, cool_ceiling.gameplay_tier);
+  CHECK_TRUE(warm_ceiling.interface_tier >= 1440);
+  const auto proposal = PlanMobileRenderExtents(phone, true, true, 810, 720, warm_ceiling.capacity);
+  CHECK_TRUE(AssessMobileRenderRisk(proposal.interface_pixels, proposal.gameplay_pixels, false,
+                                   proposal.capacity, warm).high);
+}
+
+void IOSStartupTier() {
+  BeginCase("iOS adaptive startup picks a higher admitted tier before the first frame");
+  constexpr DisplayMode phone{2622, 1206};
+  constexpr MobileRenderBudget live{3357 * kMiB, 5461 * kMiB, 0, false, 7644 * kMiB};
+  constexpr MobileModeCeiling ceiling{1710, 1800, 3};
+  const int tier = IOSStartupInterfaceTier(phone, true, true, false, ceiling, live, true);
+  CHECK_EQ(tier, 1440);
+  CHECK_EQ(IOSStartupInterfaceTier(phone, true, true, false, ceiling, live, false), 720);
+  CHECK_EQ(IOSStartupInterfaceTier(phone, true, true, false, ceiling, {}, true), 720);
+  auto hot = live;
+  hot.thermal_limited = true;
+  CHECK_EQ(IOSStartupInterfaceTier(phone, true, true, false, ceiling, hot, true), 720);
+  CHECK_EQ(IOSStartupInterfaceTier(phone, true, true, false, {720, 720, 1}, live, true), 720);
+
+  BeginCase("the interface controller starts from the installed boot tier");
+  MobileScaleController controller;
+  controller.Reset(kQuality, MobileModeTiers(phone, true, ceiling.interface_tier), tier);
+  CHECK_FALSE(controller.Observe(27, false));
+  CHECK_EQ(controller.Observe(27, false).value_or(0), 1350);
+  controller.Acknowledge(1350, true);
+  controller.SetMode(kPerformancePlus);
+  CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
+}
+
+void IOSResizePreparation() {
+  BeginCase("iOS prepares one operation per guest swap and commits on a later frame");
+  ProfileFramePreparation preparation;
+  using Result = ProfileFramePreparation::Result;
+  size_t steps = 0;
+  const auto allocate = [&](size_t step) {
+    CHECK_EQ(step, steps);
+    ++steps;
+    return true;
+  };
+  for (size_t swap = 0; swap < ProfileFramePreparation::kStepCount; ++swap) {
+    CHECK_EQ(preparation.Advance(swap, allocate), Result::kWaiting);
+    CHECK_EQ(preparation.Advance(swap, allocate), Result::kWaiting);
+    CHECK_EQ(steps, swap + 1);
+  }
+  CHECK_EQ(preparation.Advance(ProfileFramePreparation::kStepCount, allocate), Result::kReady);
+  CHECK_EQ(steps, ProfileFramePreparation::kStepCount);
+
+  BeginCase("a failed preparation operation reports failure before any commit");
+  ProfileFramePreparation refused;
+  CHECK_EQ(refused.Advance(100, [](size_t) { return false; }), Result::kFailed);
+}
+
+void IOSPromotionCadence() {
+  BeginCase("iOS requires steady guest swaps and actual paints to promote");
+  CHECK_TRUE(IOSResizeCadenceAllowsPromotion(88, 17, 23, 59, 60, 1 / 1.5));
+  CHECK_TRUE(IOSResizeCadenceAllowsPromotion(43, 34, 56, 30, 30, 1 / 1.5));
+  CHECK_FALSE(IOSResizeCadenceAllowsPromotion(7, 17, 23, 60, 60, 1 / 1.5));
+  CHECK_FALSE(IOSResizeCadenceAllowsPromotion(88, 26, 33, 60, 60, 1 / 1.5));
+  CHECK_FALSE(IOSResizeCadenceAllowsPromotion(88, 17, 512, 60, 60, 1 / 1.5));
+  CHECK_FALSE(IOSResizeCadenceAllowsPromotion(88, 17, 23, 42, 60, 1 / 1.5));
+
+  MobileScaleController controller;
+  controller.Reset(kPerformance, {720, 810, 900});
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false, 0, 60, true, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_FALSE(controller.Observe(60, false));
+  CHECK_EQ(controller.Observe(60, false).value_or(0), 810);
+
+  BeginCase("a rare swap hitch survives percentile sampling and a reset starts a fresh window");
+  rb_blitz::diag::framerate_probe::IOSSwapCadenceHistory history;
+  history.Reset(500);
+  for (uint64_t sequence = 501; sequence <= 540; ++sequence)
+    history.Record(sequence, sequence == 520 ? 512'000 : 17'000);
+  const auto cadence = history.Read(500, 540);
+  CHECK_TRUE(cadence.continuous);
+  CHECK_EQ(cadence.sample_count, 39u);
+  CHECK_EQ(cadence.p95_ms, 17.0);
+  CHECK_EQ(cadence.longest_ms, 512.0);
+  CHECK_FALSE(history.Read(1, 540).continuous);
+  history.Reset(540);
+  CHECK_FALSE(history.Read(500, 540).continuous);
+  history.Record(541, 900'000);
+  history.Record(542, 17'000);
+  CHECK_EQ(history.Read(540, 542).longest_ms, 17.0);
+}
+
 void BudgetPlansSourceAndVisibleExtents() {
   BeginCase("budget sizes full-width interface and the widest active gameplay route");
   constexpr DisplayMode display{2622, 1206};
@@ -388,6 +540,75 @@ void BudgetMemoryAndResolveRisk() {
   CHECK_EQ(malformed.reason, MobileRenderRiskReason::kInvalidTarget);
 }
 
+void IOSDownshiftBudget() {
+  BeginCase("a hot gameplay downshift budgets the replacement while the menu target is idle");
+  constexpr DisplayMode display{2622, 1206};
+  constexpr DisplayMode current{537, 1170};
+  constexpr MobileRenderBudget live{897 * kMiB, 3047 * kMiB, 0, true, 7644 * kMiB};
+  const auto extents = PlanMobileRenderExtents(display, true, true, 1530, 1080, 3);
+  const auto profile_risk = AssessMobileRenderRisk(extents.interface_pixels, extents.gameplay_pixels,
+      false, extents.capacity, live, current);
+  CHECK_EQ(profile_risk.reason, MobileRenderRiskReason::kAppHeadroom);
+  CHECK_FALSE(AssessMobileDownshiftRisk(profile_risk, current, extents.gameplay_pixels,
+                                       false, 3, live).high);
+  CHECK_TRUE(AssessMobileDownshiftRisk(profile_risk, current, {579, 1260}, false, 3, live).high);
+
+  BeginCase("the active downshift still checks available memory and resolve limits");
+  auto constrained = live;
+  constrained.app_headroom_bytes = 128 * kMiB;
+  CHECK_EQ(AssessMobileDownshiftRisk(profile_risk, current, extents.gameplay_pixels,
+                                   false, 3, constrained).reason, MobileRenderRiskReason::kAppHeadroom);
+  auto resolve_limit = profile_risk;
+  resolve_limit.reason = MobileRenderRiskReason::kScaledResolveLimit;
+  CHECK_EQ(AssessMobileDownshiftRisk(resolve_limit, current, extents.gameplay_pixels,
+                                   false, 3, live).reason, MobileRenderRiskReason::kScaledResolveLimit);
+
+  BeginCase("iOS preserves app headroom when a hot resize needs another set of targets");
+  constexpr DisplayMode hot_current{621, 1350};
+  constexpr DisplayMode hot_next{579, 1260};
+  constexpr MobileRenderBudget nearly_full{582 * kMiB, 2688 * kMiB, 0, true, 7644 * kMiB};
+  CHECK_FALSE(AssessMobileRenderRisk(hot_current, hot_next, false, 3, nearly_full, hot_current).high);
+  CHECK_EQ(AssessMobileRenderRisk(hot_current, hot_next, false, 3, IOSLiveResizeBudget(nearly_full),
+                                 hot_current).reason, MobileRenderRiskReason::kAppHeadroom);
+  auto spacious = nearly_full;
+  spacious.app_headroom_bytes = 1133 * kMiB;
+  CHECK_FALSE(AssessMobileRenderRisk(hot_current, hot_next, false, 3, IOSLiveResizeBudget(spacious),
+                                    hot_current).high);
+}
+
+void IOSMeasuredResizeBudget() {
+  BeginCase("live iOS resize charges a replacement against free memory and protects the reserve");
+  constexpr DisplayMode current{621, 1350};
+  constexpr DisplayMode next{579, 1260};
+  constexpr MobileResizeAllocations live{.render_targets = 100 * kMiB,
+      .scaled_resolves = 48 * kMiB, .largest_scaled_resolve = 24 * kMiB,
+      .scaled_resolve_limit = 512 * kMiB, .mailbox = 18 * kMiB};
+  auto budget = IOSLiveResizeBudget({1131 * kMiB, 2688 * kMiB, 0, true, 7644 * kMiB});
+  const auto admitted = AssessMeasuredMobileResize(current, next, false, 3, budget, live);
+  CHECK_FALSE(admitted.high);
+  CHECK_TRUE(admitted.app_peak_bytes > admitted.gpu_peak_bytes);
+  CHECK_TRUE(AssessMeasuredMobileResize(next, current, false, 3, budget, live).gpu_peak_bytes >
+             admitted.gpu_peak_bytes);
+  budget.app_headroom_bytes = budget.app_headroom_reserve_bytes + admitted.app_peak_bytes - 1;
+  CHECK_EQ(AssessMeasuredMobileResize(current, next, false, 3, budget, live).reason,
+           MobileRenderRiskReason::kAppHeadroom);
+
+  BeginCase("retiring resolve allocations consume the observed pool cap");
+  auto resolving = live;
+  resolving.scaled_resolve_limit = admitted.scaled_resolve_peak_bytes + kMiB;
+  resolving.retiring_scaled_resolves = 2 * kMiB;
+  CHECK_EQ(AssessMeasuredMobileResize(current, next, false, 3, budget, resolving).reason,
+           MobileRenderRiskReason::kScaledResolveLimit);
+
+  BeginCase("fixed scaled resolve backing is already charged to live headroom");
+  auto fixed = live;
+  fixed.scaled_resolve_limit = 0;
+  fixed.scaled_resolves = 1024 * kMiB;
+  const auto reuse = AssessMeasuredMobileResize(current, next, false, 3, budget, fixed);
+  CHECK_FALSE(reuse.high);
+  CHECK_EQ(reuse.scaled_resolve_peak_bytes, 0u);
+}
+
 void BudgetPresetChoices() {
   BeginCase("startup presets use resource budgets and offer Quality only for a higher tier");
   constexpr DisplayMode display{2622, 1206};
@@ -426,17 +647,23 @@ void BudgetPresetChoices() {
 
 int main() {
   ModeTokens();
-  StableHeadroom();
-  ModeMargins();
-  ObservationAttribution();
-  GpuPressureAndCooldown();
-  SafetyAndRefusals();
+  AdaptiveCadence();
+  AdaptiveSafety();
+  LiveModeChanges();
+  ThermalReduction();
+  IOSInterfaceReturn();
   SongPauseAndCompletion();
   SongQuitAndFailedLoad();
   SongRestartAndReplay();
   SongForegroundInvalidation();
+  MobileModeCapacity();
+  IOSStartupTier();
+  IOSResizePreparation();
+  IOSPromotionCadence();
   BudgetPlansSourceAndVisibleExtents();
   BudgetMemoryAndResolveRisk();
+  IOSDownshiftBudget();
+  IOSMeasuredResizeBudget();
   BudgetPresetChoices();
   return rb_blitz::test::Finish();
 }

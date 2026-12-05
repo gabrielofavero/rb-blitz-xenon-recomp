@@ -118,8 +118,13 @@ void RequestFrameRateRestore(const char* why);
 // REXCVAR_GET would need a storage symbol this module does not define.
 bool PacingIsFree(const std::string& value) { return value == "false" || value == "0"; }
 
-// UI thread: bypass frame pacing while discovery runs.
+// UI thread: enter the discovery pacing phase.
 void FreeFrameRate() {
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  // Keep the discovery state for timing consumers and honor the saved FPS cap.
+  g_pacing.store(Pacing::kFreed);
+  if (g_restore_requested.load()) RequestFrameRateRestore("completion raced pacing startup");
+#else
   const std::string before = rb_blitz::settings::InspectRuntimeSetting("vsync").active_value;
   if (!PacingIsFree(before)) {
     if (before.empty() ||
@@ -139,6 +144,7 @@ void FreeFrameRate() {
   REXLOG_INFO("content_progress: the frame rate is free for the discovery (vsync false, was {}); "
               "the player's own value goes back when the usable menu is ready",
               before);
+#endif
 }
 
 // UI thread: put the player's value back.
@@ -189,17 +195,20 @@ void ScheduleAsyncCompilationRestore() {
   });
 }
 
-// The request side, always on the guest thread. Each is logged only when it is the one that won
-// the transition, so a boot says once why the frame rate moved and once why it went back.
+// The request side runs on the guest thread and logs each transition once.
 void RequestFrameRateFree(const char* why) {
   if (!g_active.load()) return;
   Pacing idle = Pacing::kIdle;
   if (!g_pacing.compare_exchange_strong(idle, Pacing::kFreeing)) {
     return;
   }
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  REXLOG_INFO("content_progress: {}; the selected FPS limit stays active", why);
+#else
   REXLOG_INFO("content_progress: {}; the host lets the frame rate run free for the discovery "
               "(temporary frame pacing)",
               why);
+#endif
   g_restore_requested.store(false);
   SchedulePacing(true);
 }
@@ -211,7 +220,11 @@ void RequestFrameRateRestore(const char* why) {
   if (!g_pacing.compare_exchange_strong(freed, Pacing::kRestoring)) {
     return;
   }
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  REXLOG_INFO("content_progress: {}; discovery pacing phase ended", why);
+#else
   REXLOG_INFO("content_progress: {}; the frame rate goes back to the player's own", why);
+#endif
   SchedulePacing(false);
 }
 

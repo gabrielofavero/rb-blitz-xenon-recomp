@@ -6,6 +6,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "settings/portrait_render_target.h"
 #include "settings/resolution_profiles.h"
@@ -19,6 +20,7 @@ struct MobileRenderBudget {
   bool thermal_limited = false;
   uint64_t physical_memory_bytes = 0;
   uint64_t gpu_max_buffer_bytes = 0;
+  uint64_t app_headroom_reserve_bytes = 0;
 };
 
 struct MobileRenderExtents {
@@ -58,6 +60,15 @@ struct MobileRenderRisk {
   uint64_t largest_scaled_resolve_block_bytes = 0;
 };
 
+struct MobileResizeAllocations {
+  uint64_t render_targets = 0;
+  uint64_t scaled_resolves = 0;
+  uint64_t retiring_scaled_resolves = 0;
+  uint64_t largest_scaled_resolve = 0;
+  uint64_t scaled_resolve_limit = 0;
+  uint64_t mailbox = 0;
+};
+
 struct MobileRenderPresets {
   int interface_tier = 720;
   int performance_tier = 720;
@@ -65,6 +76,23 @@ struct MobileRenderPresets {
 
   bool quality_offered() const { return quality_tier != performance_tier; }
 };
+
+struct MobileModeCeiling {
+  int interface_tier = 720;
+  int gameplay_tier = 720;
+  int capacity = 1;
+};
+
+// Sample available host memory on the mobile platform.
+MobileRenderBudget CurrentMobileRenderBudget();
+
+inline std::vector<int> MobileModeTiers(DisplayMode display, bool portrait, int ceiling) {
+  const int maximum = std::max(720, std::min(ceiling, DeviceProfileSource(display, portrait).height));
+  std::vector<int> tiers{720};
+  for (int tier = 810; tier < maximum; tier += 90) tiers.push_back(tier);
+  if (maximum > tiers.back()) tiers.push_back(maximum);
+  return tiers;
+}
 
 namespace mobile_render_budget {
 
@@ -96,6 +124,31 @@ inline uint64_t AlignedPixelCount(DisplayMode extent, int capacity) {
       extent.width > 1920 * capacity || extent.height > 720 * capacity) return 0;
   const uint64_t tile = 32 * capacity;
   return Align(extent.width, tile) * Align(extent.height, tile);
+}
+
+inline MobileRenderRisk CheckLimits(MobileRenderRisk risk, MobileRenderBudget budget,
+                                    uint64_t observed_resolve_limit = 0) {
+  // MoltenVK's scaled resolve cap includes live and retiring backing.
+  uint64_t resolve_limit = budget.physical_memory_bytes
+      ? std::min(kScaledResolveLimit, budget.physical_memory_bytes / 4) : kScaledResolveLimit;
+  if (observed_resolve_limit) resolve_limit = std::min(resolve_limit, observed_resolve_limit);
+  const uint64_t app_headroom_after_reserve = budget.app_headroom_bytes -
+      std::min(budget.app_headroom_bytes, budget.app_headroom_reserve_bytes);
+  if (risk.scaled_resolve_peak_bytes > resolve_limit ||
+      (budget.gpu_max_buffer_bytes &&
+       risk.largest_scaled_resolve_block_bytes > budget.gpu_max_buffer_bytes))
+    risk.reason = MobileRenderRiskReason::kScaledResolveLimit;
+  else if (!budget.app_headroom_bytes || !budget.gpu_headroom_bytes)
+    risk.reason = MobileRenderRiskReason::kMemoryUnavailable;
+  else if (risk.app_peak_bytes > std::min(app_headroom_after_reserve,
+                                          Percent(budget.app_headroom_bytes, kMemoryUsePercent)))
+    risk.reason = MobileRenderRiskReason::kAppHeadroom;
+  else if (risk.gpu_peak_bytes > Percent(budget.gpu_headroom_bytes, kMemoryUsePercent))
+    risk.reason = MobileRenderRiskReason::kGpuHeadroom;
+  else
+    risk.reason = MobileRenderRiskReason::kNone;
+  risk.high = risk.reason != MobileRenderRiskReason::kNone;
+  return risk;
 }
 
 }  // namespace mobile_render_budget
@@ -168,25 +221,58 @@ inline MobileRenderRisk AssessMobileRenderRisk(DisplayMode interface_pixels, Dis
   const uint64_t work_area = std::max(largest_area, scaled_work_area);
   const uint64_t per_pixel_traffic = (native_msaa ? 224 : 128) + 16 * (capacity - 1);
   risk.gpu_bytes_per_second = work_area * per_pixel_traffic * 60;
-  // MoltenVK reports system memory as its unified device-local heap. The
-  // backend reserves three quarters of that heap and independently caps iOS
-  // scaled resolve backing at 512 MiB.
-  const uint64_t resolve_limit = budget.physical_memory_bytes
-      ? std::min(kScaledResolveLimit, budget.physical_memory_bytes / 4) : kScaledResolveLimit;
-  if (risk.scaled_resolve_peak_bytes > resolve_limit ||
-      (budget.gpu_max_buffer_bytes &&
-       risk.largest_scaled_resolve_block_bytes > budget.gpu_max_buffer_bytes))
-    risk.reason = MobileRenderRiskReason::kScaledResolveLimit;
-  else if (!budget.app_headroom_bytes || !budget.gpu_headroom_bytes)
-    risk.reason = MobileRenderRiskReason::kMemoryUnavailable;
-  else if (risk.app_peak_bytes > Percent(budget.app_headroom_bytes, kMemoryUsePercent))
-    risk.reason = MobileRenderRiskReason::kAppHeadroom;
-  else if (risk.gpu_peak_bytes > Percent(budget.gpu_headroom_bytes, kMemoryUsePercent))
-    risk.reason = MobileRenderRiskReason::kGpuHeadroom;
-  else
-    risk.reason = MobileRenderRiskReason::kNone;
-  risk.high = risk.reason != MobileRenderRiskReason::kNone;
-  return risk;
+  return CheckLimits(risk, budget);
+}
+
+inline MobileRenderRisk AssessMeasuredMobileResize(DisplayMode current_pixels, DisplayMode next_pixels,
+    bool native_msaa, int capacity, MobileRenderBudget budget, const MobileResizeAllocations& live) {
+  using namespace mobile_render_budget;
+  if (capacity < 1 || capacity > 7) return {};
+  const uint64_t current_area = AlignedPixelCount(current_pixels, capacity);
+  const uint64_t next_area = AlignedPixelCount(next_pixels, capacity);
+  if (!current_area || !next_area) return {};
+
+  // The current working set gives an upper estimate of what a new target set
+  // needs. A downshift still builds a replacement and can retain old tile owners.
+  const auto project_bytes = [&](uint64_t bytes) {
+    return Align(bytes * std::max(current_area, next_area) / current_area, 64 * 1024);
+  };
+  const uint64_t target_peak = std::max(next_area * (native_msaa ? 48 : 24),
+                                       project_bytes(live.render_targets));
+  const uint64_t mailbox_peak = std::max(next_area * 12, project_bytes(live.mailbox));
+  const uint64_t next_resolve = live.scaled_resolve_limit ? Align(next_area * 20, 64 * 1024) : 0;
+  const uint64_t resolve_merge = next_resolve ? live.largest_scaled_resolve : 0;
+  const uint64_t resolve_additional = next_resolve * 2 + resolve_merge;
+
+  MobileRenderRisk risk;
+  // Non-segmented resolves reuse the backing reserved for the process's draw
+  // scale. The segmented path allocates and merges ranges as the frame grows.
+  if (live.scaled_resolve_limit)
+    risk.scaled_resolve_peak_bytes = live.scaled_resolves + live.retiring_scaled_resolves + resolve_additional;
+  risk.largest_scaled_resolve_block_bytes = next_resolve + resolve_merge;
+  // Free headroom already excludes resident and retiring allocations. Charge
+  // the replacement plus staging here and the entire resolve pool at its cap.
+  risk.gpu_peak_bytes = target_peak + mailbox_peak + resolve_additional + 64 * kMiB;
+  risk.app_peak_bytes = risk.gpu_peak_bytes + next_area * 16 + 64 * kMiB;
+  return CheckLimits(risk, budget, live.scaled_resolve_limit);
+}
+
+inline MobileRenderRisk AssessMobileDownshiftRisk(MobileRenderRisk profile_risk,
+    DisplayMode current_pixels, DisplayMode next_pixels, bool native_msaa,
+    int capacity, MobileRenderBudget budget) {
+  if (profile_risk.reason != MobileRenderRiskReason::kAppHeadroom &&
+      profile_risk.reason != MobileRenderRiskReason::kGpuHeadroom) return profile_risk;
+  if (next_pixels.width <= 0 || next_pixels.height <= 0 ||
+      next_pixels.width > current_pixels.width || next_pixels.height > current_pixels.height ||
+      (next_pixels.width == current_pixels.width && next_pixels.height == current_pixels.height))
+    return profile_risk;
+
+  // A live downshift builds one replacement before retiring the current
+  // frame. Cold targets from another route are charged at boot and on
+  // upgrades. Resident allocations already reduce the sampled headroom.
+  // Keep overlap and the resolve limits in the active replacement estimate.
+  return AssessMobileRenderRisk(current_pixels, next_pixels, native_msaa, capacity,
+                                budget, current_pixels);
 }
 
 inline MobileRenderPresets SelectMobileRenderPresets(DisplayMode display, bool interface_portrait,
@@ -216,6 +302,71 @@ inline MobileRenderPresets SelectMobileRenderPresets(DisplayMode display, bool i
       presets.performance_tier = tier;
   }
   return presets;
+}
+
+inline MobileModeCeiling PlanMobileModeCeiling(DisplayMode display, bool interface_portrait,
+    bool gameplay_portrait, bool native_msaa, MobileRenderBudget budget, bool adaptive) {
+  MobileModeCeiling ceiling;
+  const auto minimum = PlanMobileRenderExtents(display, interface_portrait, gameplay_portrait, 720, 720);
+  ceiling.capacity = std::max(1, minimum.capacity);
+  if (!adaptive || budget.thermal_limited || !budget.app_headroom_bytes || !budget.gpu_headroom_bytes)
+    return ceiling;
+  auto menu = MobileModeTiers(display, interface_portrait, 5040);
+  auto game = MobileModeTiers(display, gameplay_portrait, 5040);
+  while (menu.size() > 1 || game.size() > 1) {
+    const auto extents = PlanMobileRenderExtents(display, interface_portrait, gameplay_portrait,
+                                                  menu.back(), game.back(), ceiling.capacity);
+    if (!AssessMobileRenderRisk(extents.interface_pixels, extents.gameplay_pixels, native_msaa,
+                                extents.capacity, budget).high)
+      return {menu.back(), game.back(), extents.capacity};
+    if (menu.size() > 1 && (game.size() == 1 || menu.back() >= game.back())) menu.pop_back();
+    else game.pop_back();
+  }
+  return ceiling;
+}
+
+// Metal uses unified memory and MoltenVK backs scaled resolves on demand.
+// Reserve a bounded multiplier from device limits rather than today's free
+// memory. Live trials still check process and GPU headroom before resizing.
+inline MobileRenderBudget IOSMobileCapacityBudget(const MobileRenderBudget& device) {
+  return {.app_headroom_bytes = device.physical_memory_bytes / 3,
+          .gpu_headroom_bytes = device.physical_memory_bytes / 4,
+          .physical_memory_bytes = device.physical_memory_bytes,
+          .gpu_max_buffer_bytes = device.gpu_max_buffer_bytes};
+}
+
+inline MobileRenderBudget IOSLiveResizeBudget(MobileRenderBudget live) {
+  // A lower tier still needs a replacement and can retain prior EDRAM owners.
+  // Reserve process headroom through the first GPU submissions at the new tier.
+  live.app_headroom_reserve_bytes = 384ull << 20;
+  return live;
+}
+
+inline int IOSInterfaceEntryCeiling(DisplayMode display, bool portrait, bool compact, int scale,
+    int interface_tier, int gameplay_tier, DisplayMode current) {
+  const int ceiling = std::max(720, std::min({interface_tier, gameplay_tier,
+                                             current.height + scale / 2}));
+  const auto source = DeviceRenderScalePixels(display, portrait, ceiling);
+  const auto next = CompactPortraitRenderTarget(ProfileGuestFrame(source, scale), compact);
+  // A change of orientation or crop can widen the frame even at the same tier.
+  return next.supported && next.guest_size.width * scale <= current.width ? ceiling : 720;
+}
+
+inline int IOSStartupInterfaceTier(DisplayMode display, bool interface_portrait,
+    bool gameplay_portrait, bool native_msaa, MobileModeCeiling ceiling,
+    MobileRenderBudget live, bool adaptive) {
+  if (!adaptive || live.thermal_limited) return 720;
+  // Start the splash and full-width autosave warning with a bounded tier
+  // already allocated. Leave the higher interface tiers for live sampling.
+  const auto tiers = MobileModeTiers(display, interface_portrait, std::min(1440, ceiling.interface_tier));
+  for (auto it = tiers.rbegin(); it != tiers.rend() && *it > 720; ++it) {
+    const auto extents = PlanMobileRenderExtents(display, interface_portrait,
+        gameplay_portrait, *it, 720, ceiling.capacity);
+    if (extents.capacity == ceiling.capacity && !AssessMobileRenderRisk(
+        extents.interface_pixels, extents.gameplay_pixels, native_msaa, extents.capacity, live).high)
+      return *it;
+  }
+  return 720;
 }
 
 }  // namespace rb_blitz::settings

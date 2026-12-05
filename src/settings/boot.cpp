@@ -12,6 +12,7 @@
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_display.h"
 #include "platform/ios_render_budget.h"
+#include "platform/ios_startup.h"
 #endif
 #if defined(RB_BLITZ_IOS_IMPORTER)
 #include "platform/ios_importer.h"
@@ -34,6 +35,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -74,10 +76,38 @@
 #include "settings/cvars.h"
 #include "settings/hot_apply.h"
 #include "settings/schema.h"
+#if defined(RB_BLITZ_IOS)
+#include "settings/title_defaults.h"
+#endif
 #include "store/store_settings.h"
 #include "settings/window_policy.h"
 
 
+
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+rb_blitz::settings::MobileRenderBudget rb_blitz::settings::CurrentMobileRenderBudget() {
+#if defined(RB_BLITZ_IOS)
+  return platform::IOSRenderBudget(false);
+#else
+  MobileRenderBudget budget;
+  std::ifstream memory("/proc/meminfo");
+  for (std::string key; memory >> key;) {
+    if (key == "MemTotal:" || key == "MemAvailable:") {
+      uint64_t kib = 0;
+      if (!(memory >> kib)) return {};
+      if (key == "MemTotal:") budget.physical_memory_bytes = kib * 1024;
+      else budget.app_headroom_bytes = kib * 1024;
+    }
+    memory.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    if (budget.physical_memory_bytes && budget.app_headroom_bytes) break;
+  }
+  // Budget conservatively from the unified memory reported by Android.
+  budget.app_headroom_bytes = std::min(budget.app_headroom_bytes, budget.physical_memory_bytes / 3);
+  budget.gpu_headroom_bytes = std::min(budget.app_headroom_bytes, budget.physical_memory_bytes / 4);
+  return budget;
+#endif
+}
+#endif
 
 namespace rb_blitz::settings::boot {
 namespace {
@@ -259,6 +289,10 @@ void ProbeDisplay(CapabilityInputs& inputs) {
 #elif defined(__APPLE__)
   ProbeMacDisplay(inputs);
 #else
+#if defined(RB_BLITZ_ANDROID)
+  // SDLActivity supplies display metrics before starting the native thread.
+  if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
+#endif
   const SDL_DisplayID display = SDL_GetPrimaryDisplay();
   const SDL_DisplayMode* mode = display ? SDL_GetCurrentDisplayMode(display) : nullptr;
   if (mode) {
@@ -268,6 +302,9 @@ void ProbeDisplay(CapabilityInputs& inputs) {
     inputs.display_enumeration_available = true;
     inputs.display_modes.push_back(inputs.primary_display_size);
   }
+#if defined(RB_BLITZ_ANDROID)
+  SDL_QuitSubSystem(SDL_INIT_VIDEO);
+#endif
 #endif
 }
 
@@ -555,6 +592,16 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   paths_.settings_file = ResolveSettingsFile(inputs);
   paths_.paths_file = ResolvePathFile(executable_dir);
   paths_.legacy_profile = profile::ResolveProfilePath(inputs);
+#if defined(RB_BLITZ_IOS)
+  const auto restore_request = platform::IOSSettingsRestoreRequest();
+#elif defined(RB_BLITZ_ANDROID)
+  const auto restore_request = platform::AndroidAppPaths().user.parent_path() / "settings-restore";
+#endif
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  const auto restored = ApplyQueuedSettingsRestore(restore_request, paths_.settings_file);
+  if (restored.wrote) REXLOG_INFO("settings_recovery: applied mobile settings request");
+  for (const auto& error : restored.errors) REXLOG_ERROR("settings_recovery: {}", error);
+#endif
 
   path_file_ = LoadPathFile(paths_.paths_file);
   if (path_file_.status == PathFileResult::Status::kMalformed) {
@@ -670,16 +717,12 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     mobile_presets = {xbox_render_scale, xbox_render_scale, xbox_render_scale};
     REXLOG_INFO("render: Xbox default {}p, warn above {}p, expected memory limit {} MiB",
                 xbox_render_scale, xbox_unwarned_height_, cap_inputs.system_memory_mb);
-#else
+#elif !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
     const auto mobile_portrait = [&](SettingId orientation) {
       return schema::IsMobile(schema::CurrentReleaseSettings().platform) &&
              service_->EffectiveValue(orientation).text == "portrait";
     };
     MobileRenderBudget budget;
-#if defined(RB_BLITZ_IOS)
-    if (capability_snapshot_.primary_display_size.height > 0)
-      budget = platform::IOSRenderBudget(true);
-#endif
     if (device_render_scale) {
       // The early service display basis is populated by SetCapabilities below.
       const bool preview = schema::CurrentReleaseSettings().mobile_preview;
@@ -689,7 +732,6 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
           mobile_portrait(SettingId::kInterfaceOrientation),
           mobile_portrait(SettingId::kGameplayOrientation),
           service_->RequestedValue(SettingId::kAntiAliasing).text == "native", budget);
-      capability_snapshot_.mobile_quality_available = mobile_presets.quality_offered();
       REXLOG_INFO("render: device assessment app={} MiB GPU={} MiB copy={} MiB/s thermal_limited={} "
                   "interface={} performance={} quality={}",
                   budget.app_headroom_bytes >> 20, budget.gpu_headroom_bytes >> 20,
@@ -786,8 +828,9 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
         diagnostics_.push_back("iOS default Game Version upgraded to bundled Ultimate");
 #endif
 #elif defined(RB_BLITZ_ANDROID)
-      const auto& initial = rb_blitz::platform::AndroidAppPaths().initial_version;
-      if (!store.document().values.contains(SettingId::kTarget) &&
+      const auto& setup = rb_blitz::platform::AndroidAppPaths();
+      const auto& initial = setup.initial_version;
+      if ((setup.completed_setup || !store.document().values.contains(SettingId::kTarget)) &&
           (initial == "retail" || initial == "ultimate")) {
         Value target;
         target.kind = ValueKind::kEnum;
@@ -803,6 +846,35 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     }
     const auto render_mode = service_->EffectiveValue(SettingId::kMobileRenderScaleMode);
     if (device_render_scale) mobile_render_scale_mode_ = ParseMobileRenderScaleMode(render_mode.text);
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    if (mobile_render_scale_mode_ == MobileRenderScaleMode::kInactive)
+      mobile_render_scale_mode_ = MobileRenderScaleMode::kQuality;
+    const auto mobile_budget = CurrentMobileRenderBudget();
+#if defined(RB_BLITZ_IOS)
+    const auto capacity_budget = IOSMobileCapacityBudget(mobile_budget);
+#else
+    const auto& capacity_budget = mobile_budget;
+#endif
+    mobile_mode_ceiling_ = PlanMobileModeCeiling(service_->ResolutionProfileDisplay(),
+        service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
+        service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait",
+        service_->EffectiveValue(SettingId::kAntiAliasing).text == "native",
+        capacity_budget, true);
+    mobile_presets = {};
+#if defined(RB_BLITZ_IOS)
+    mobile_presets.interface_tier = IOSStartupInterfaceTier(service_->ResolutionProfileDisplay(),
+        service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
+        service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait",
+        service_->EffectiveValue(SettingId::kAntiAliasing).text == "native",
+        mobile_mode_ceiling_, mobile_budget, IsAdaptiveMobileMode(mobile_render_scale_mode_));
+#endif
+    REXLOG_INFO("render: mobile ceiling interface={}p gameplay={}p capacity={}x",
+                mobile_mode_ceiling_.interface_tier, mobile_mode_ceiling_.gameplay_tier,
+                mobile_mode_ceiling_.capacity);
+    REXLOG_INFO("render: mobile boot budget app={} MiB GPU={} MiB physical={} MiB thermal_limited={}",
+                mobile_budget.app_headroom_bytes >> 20, mobile_budget.gpu_headroom_bytes >> 20,
+                mobile_budget.physical_memory_bytes >> 20, mobile_budget.thermal_limited);
+#endif
     if (MobileRenderScaleAutomatic()) {
       for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale}) {
         const bool gameplay = id == SettingId::kGameplayRenderScale;
@@ -850,6 +922,9 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       // Reserve for the selected profiles on every platform. A conservative
       // first boot must not allocate native-sized caches behind its 720p frame.
       profile_draw_scale_ = SelectedResolutionProfileDrawScale(profile_pixels, gameplay_pixels);
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+      profile_draw_scale_ = std::max(profile_draw_scale_, mobile_mode_ceiling_.capacity);
+#endif
       const auto profile_plan = ProfileGuestFrame(profile_pixels, profile_draw_scale_);
       if (profile_plan.supported) plan = profile_plan;
       // Keep unsupported capacity visible to admission. Falling back with a
@@ -883,7 +958,13 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     }
     if (MobileRenderScaleAutomatic()) {
       // Keys for automatic allocation failures exclude saved Manual choices.
-      for (const auto& [id, value] : mobile_automatic_profiles_) wanted[id] = value;
+      for (const auto& [id, value] : mobile_automatic_profiles_) {
+        wanted[id] = value;
+#if defined(RB_BLITZ_IOS)
+        // A different live startup budget must not bypass a saved recovery.
+        wanted[id].integer = 720;
+#endif
+      }
       wanted[SettingId::kMobileRenderScaleMode] = render_mode;
       attempt[SettingId::kMobileRenderScaleMode] = render_mode;
       mobile_automatic_recovery_request_ = wanted;
@@ -956,6 +1037,10 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
             : ProfileResolution(selected.at(SettingId::kGameplayResolution).text,
                                 service_->ResolutionProfileDisplay());
         profile_draw_scale_ = SelectedResolutionProfileDrawScale(pixels, gameplay_pixels);
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+        // Keep a recovered boot at the minimum until the request changes.
+        mobile_mode_ceiling_ = {720, 720, profile_draw_scale_};
+#endif
         const auto recovered = ProfileGuestFrame(pixels, profile_draw_scale_);
         if (recovered.supported) {
           auto& value = selected[SettingId::kResolution];
@@ -1096,6 +1181,9 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
 }
 
 void SettingsBoot::ApplyRow(const SettingId id, const bool defer_unregistered) {
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  if (id == SettingId::kVsync) return;
+#endif
   if (!service_) {
     return;
   }
@@ -1526,6 +1614,11 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
   }
   deferred_writes_.clear();
 
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  // The guest FPS Limit is the mobile pacing control for all three modes.
+  WriteRuntimeSetting("vsync", "false", rex::SettingLayer::kTitle);
+#endif
+
   if (rb_blitz::settings::title::settings_safe_graphics.Get()) {
     const auto safe_draw_scale = std::to_string(profile_draw_scale_ ? profile_draw_scale_ : 1);
     for (const auto& [name, value] : std::map<std::string, std::string>{
@@ -1608,6 +1701,8 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
     if (service_) service_->SetOverrides(override_values_, overrides_);
   }
   if (screen_plan_.supported) {
+    ConfigureOrientations(service_ && service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
+                          service_ && service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
     if (profile_draw_scale_ && service_) {
       std::map<SettingId, Value> profiles;
       for (const auto id : {SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
@@ -1615,15 +1710,24 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
         profiles[id] = BootResolutionProfile(id);
       ConfigureResolutionProfiles(service_->ResolutionProfileDisplay(), screen_plan_.draw_scale,
           schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings()), profiles,
-          schema::IsMobile(schema::CurrentReleaseSettings().platform));
+          schema::IsMobile(schema::CurrentReleaseSettings().platform), mobile_render_scale_mode_,
+          mobile_mode_ceiling_, service_->EffectiveValue(SettingId::kAntiAliasing).text == "native");
       WriteRuntimeSetting("gpu.xenos.present_source_aspect", "true", rex::SettingLayer::kTitle);
       WriteRuntimeSetting("gpu.xenos.clear_caches_on_present_resize", "true", rex::SettingLayer::kTitle);
+#if defined(RB_BLITZ_IOS)
+      if (active_renderer_ == "vulkan") {
+        // Queue defaults before the Vulkan settings and attachment cache initialize.
+        for (const char* name : {"gpu.xenos.compact_rgba8_render_targets",
+                                 "gpu.vulkan.apple_warm_resize_transfer_pipelines"}) {
+          if (const auto result = SetTitleDefault(REX_SETTINGS(), name, "true"); !result)
+            REXLOG_WARN("render: cannot configure {}: {}", name, result.error().GetDescription());
+        }
+      }
+#endif
     }
     // Both halves of the guest size, because the title derives its width from its height and
     // the aspect the user picked is not one the title can compute (src/hooks/render_settings.h).
     SetBootRenderFrame(screen_plan_.guest_size.width, screen_plan_.guest_size.height);
-    ConfigureOrientations(service_ && service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
-                          service_ && service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
     const auto crop = PortraitCropSize(screen_plan_.guest_size);
     SetBootPortraitFrame(crop.width, crop.height);
     REXLOG_INFO("settings_boot: guest render base {}x{}, draw scale {} (before graphics setup)",
@@ -1874,6 +1978,18 @@ void SettingsBoot::FinishInit() {
   // at the same rank - the game's own rb_blitz.toml - beats this one. A row the player cannot change
   // has to say so instead of saving a value that never takes effect.
   if (!service_) return;
+#if defined(RB_BLITZ_IOS)
+  if (profile_draw_scale_ && active_renderer_ == "vulkan") {
+    for (const char* name : {"gpu.xenos.compact_rgba8_render_targets",
+                             "gpu.vulkan.retire_unused_targets_on_resize",
+                             "gpu.vulkan.apple_warm_resize_transfer_pipelines"}) {
+      if (const auto value = InspectRuntimeSetting(name); value.registered)
+        REXLOG_INFO("render: iOS resize {}={}", name, value.active_value);
+      else
+        REXLOG_WARN("render: iOS resize setting {} is unavailable", name);
+    }
+  }
+#endif
   size_t verified = 0;
   for (Applied& row : applied_) {
     const std::string actual = InspectRuntimeSetting(row.cvar).active_value;
@@ -2268,11 +2384,18 @@ bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value,
   std::lock_guard lock(graphics_marker_mutex_);
   std::string error;
   if (ObserveResolutionAllocationFailure()) return false;
+  auto running_mode = MobileRenderScaleMode::kInactive;
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  running_mode = CurrentMobileGraphicsMode();
+#endif
   // Arm actual allocation changes, not saves awaiting restart. Re-arming the
   // unchanged running frame against a newly saved high profile would mark that
   // request failed on an intentional restart before it has ever been attempted.
-  if (resolution_active_context_ == id && resolution_active_frame_ == dimensions) return true;
+  if (resolution_active_context_ == id && resolution_active_frame_ == dimensions &&
+      resolution_active_mode_ == running_mode) return true;
   GraphicsValues requested = mobile_automatic_recovery_request_;
+  if (!requested.empty() && running_mode != MobileRenderScaleMode::kInactive)
+    requested[SettingId::kMobileRenderScaleMode].text = MobileRenderScaleModeToken(running_mode);
   if (requested.empty()) {
     for (const auto setting : {SettingId::kRenderer, SettingId::kResolution,
                             SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
@@ -2300,17 +2423,20 @@ bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value,
       }
     }
   }
-  // If storage is unavailable, retain the conservative frame. An unrecorded
-  // native attempt could otherwise repeat indefinitely after a process kill.
+  // Mobile's backend reports a confirmed allocation refusal separately.
+  // Keep the active tier in memory and persist the refusal if it occurs.
+  // Synchronous file replacement during each adaptive resize stalls the draw.
   const auto fingerprint = ResolutionToken(pixels) + "/" + ResolutionToken(frame.guest_size) +
       "@" + std::to_string(frame.draw_scale);
   if (!resolution_profile_state_.active()) {
     if (pixels.height > 720) return false;
-  } else if (!resolution_profile_state_.Begin(requested, id, fingerprint, &error)) {
+  } else if (!resolution_profile_state_.Begin(requested, id, fingerprint, &error,
+                                             running_mode == MobileRenderScaleMode::kInactive)) {
     REXLOG_WARN("settings_boot: render profile attempt could not be recorded: {}", error);
     if (pixels.height > 720 || frame.draw_scale > 1) return false;
   }
   resolution_active_context_ = id;
+  resolution_active_mode_ = running_mode;
   resolution_active_frame_ = dimensions;
   return true;
 }

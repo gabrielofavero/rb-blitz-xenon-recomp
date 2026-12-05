@@ -10,6 +10,9 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/ui/ui_system.h>
 
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#include "hooks/render_settings.h"
+#endif
 #include "settings/runtime_settings.h"
 #include "ui/portrait_viewport.h"
 
@@ -30,6 +33,13 @@ class FpsOverlay final : public rex::ui::DialogBase {
     const auto stats = graphics->GetFrameStats();
     if (!stats.frame_count) return true;
 
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    const auto internal = settings::CurrentInternalRenderSize();
+    if (internal.width <= 0 || internal.height <= 0) return true;
+    char resolution[32];
+    std::snprintf(resolution, sizeof(resolution), "%d x %d", internal.width, internal.height);
+#endif
+
     ImVec2 safe_min(0, 0), safe_max = display;
     const auto viewport = CurrentPortraitViewport();
     if (viewport.width > 0 && viewport.height > 0 &&
@@ -48,7 +58,13 @@ class FpsOverlay final : public rex::ui::DialogBase {
     const ImVec2 padding(7.f * scale, 4.f * scale);
     const float font_size = 16.f * scale;
     ImFont* font = ImGui::GetFont();
-    const ImVec2 text = font->CalcTextSizeA(font_size, FLT_MAX, 0, label);
+    ImVec2 text = font->CalcTextSizeA(font_size, FLT_MAX, 0, label);
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    const auto resolution_text = font->CalcTextSizeA(font_size, FLT_MAX, 0, resolution);
+    const float second_line = text.y + 2.f * scale;
+    text.x = std::max(text.x, resolution_text.x);
+    text.y = second_line + resolution_text.y;
+#endif
     const ImVec2 size(text.x + padding.x * 2, text.y + padding.y * 2);
     if (size.x + margin * 2 > safe_max.x - safe_min.x ||
         size.y + margin * 2 > safe_max.y - safe_min.y) return true;
@@ -64,6 +80,10 @@ class FpsOverlay final : public rex::ui::DialogBase {
                         IM_COL32(0, 0, 0, 190), 4.f * scale);
     draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y},
                   IM_COL32_WHITE, label);
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y + second_line},
+                  IM_COL32_WHITE, resolution);
+#endif
     return true;
   }
 };

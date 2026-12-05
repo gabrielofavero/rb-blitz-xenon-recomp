@@ -4,12 +4,40 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace rb_blitz::settings {
 
 struct ProfileTextureLock {
   uint32_t pitch = 0;
   uint32_t data = 0;
+};
+
+struct ProfileRenderResources {
+  std::array<uint32_t, 9> handles{};
+  std::array<uint32_t, 2> tile_layout{};
+};
+
+// Keep the current frame bound through preparation. A later guest swap
+// boundary separates the last preparation step from the actual replacement.
+class ProfileFramePreparation {
+ public:
+  enum class Result { kWaiting, kReady, kFailed };
+  static constexpr size_t kStepCount = 8;
+
+  template <typename Prepare>
+  Result Advance(uint64_t completed_swaps, Prepare&& prepare) {
+    if (last_swap_ == completed_swaps) return Result::kWaiting;
+    if (next_step_ == kStepCount) return Result::kReady;
+    last_swap_ = completed_swaps;
+    if (!prepare(next_step_)) return Result::kFailed;
+    ++next_step_;
+    return Result::kWaiting;
+  }
+
+ private:
+  std::optional<uint64_t> last_swap_;
+  size_t next_step_ = 0;
 };
 
 // RndTex wrappers and Xbox sampler slots hold raw texture pointers. Rebind the

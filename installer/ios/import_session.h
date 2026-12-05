@@ -26,6 +26,7 @@ class ImportSession {
   // Opens a completed installation using the committed record and file sizes.
   // Full verification and transaction recovery remain part of Open and setup.
   bool OpenCached();
+  bool ProbeSource(const std::filesystem::path& source, std::string* error) const;
   bool ImportSource(const std::filesystem::path& source,
                     const portable::ImportCallbacks& callbacks, std::string* error);
   bool Finish(UltimateChoice choice, const std::filesystem::path& local_source,

@@ -53,6 +53,7 @@
 #include "settings/graphics_boot.h"
 #include "settings/hot_apply.h"
 #include "settings/migration.h"
+#include "settings/mobile_render_budget.h"
 #include "settings/mobile_render_scale_policy.h"
 #include "settings/model.h"
 #include "settings/paths.h"
@@ -119,7 +120,7 @@ class SettingsBoot {
   bool BeginResolutionProfileFrame(SettingId id, const Value& value, DisplayMode source_pixels,
                                    const GuestScreenPlan& frame);
   bool MobileRenderScaleAutomatic() const {
-    return mobile_render_scale_mode_ != MobileRenderScaleMode::kManual;
+    return mobile_render_scale_mode_ != MobileRenderScaleMode::kInactive;
   }
   void MenuFrame();
   // Restore the player's shader compilation preference after the native
@@ -237,7 +238,8 @@ class SettingsBoot {
   RenderPathLimits render_limits_;
   GuestScreenPlan screen_plan_;
   int profile_draw_scale_ = 0;
-  MobileRenderScaleMode mobile_render_scale_mode_ = MobileRenderScaleMode::kManual;
+  MobileRenderScaleMode mobile_render_scale_mode_ = MobileRenderScaleMode::kInactive;
+  MobileModeCeiling mobile_mode_ceiling_;
 #if defined(RB_BLITZ_XBOX_UWP)
   int xbox_unwarned_height_ = 720;
 #endif
@@ -251,6 +253,7 @@ class SettingsBoot {
   std::function<void()> resolution_failure_handler_;
   bool resolution_allocation_failed_ = false;
   SettingId resolution_active_context_ = SettingId::kUnknown;
+  MobileRenderScaleMode resolution_active_mode_ = MobileRenderScaleMode::kInactive;
   std::array<int32_t, 5> resolution_active_frame_{};
   std::function<bool()> presented_probe_;
   unsigned menu_frames_ = 0;

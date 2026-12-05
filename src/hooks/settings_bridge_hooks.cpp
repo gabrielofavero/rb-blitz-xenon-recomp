@@ -50,12 +50,15 @@
 #if defined(RB_BLITZ_IOS)
 #include "diag/shader_trace.h"
 #include "platform/ios_runtime.h"
+#include "platform/ios_startup.h"
 #elif defined(RB_BLITZ_ANDROID)
 #include "diag/shader_trace.h"
 #include "platform/android_lifecycle.h"
+#include "platform/android_paths.h"
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -136,6 +139,9 @@ REX_EXTERN(__imp__sub_8245C878);  // Symbol(out_slot, chars)
 
 namespace rb_blitz::settings::bridge {
 namespace {
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+std::atomic<bool> g_mobile_mode_requested{false};
+#endif
 
 // Set once in Configure() on a host thread; the hooks only read them.
 bool g_enabled = true;
@@ -693,6 +699,8 @@ void ApplyHotRows(bool force_restart) {
   if (tokens.empty()) {
     return;
   }
+  auto* boot = ::rb_blitz::settings::boot::SettingsBoot::Current();
+  const auto* service = boot ? boot->service() : nullptr;
   std::map<::rb_blitz::settings::SettingId, ModelValue> changed;
   std::map<::rb_blitz::settings::SettingId, std::string> tokens_by_id;
   for (const std::string& token : tokens) {
@@ -702,12 +710,13 @@ void ApplyHotRows(bool force_restart) {
     }
     const ::rb_blitz::settings::schema::SchemaRow* row =
         ::rb_blitz::settings::schema::FindRow(id);
+    const auto* descriptor = service ? service->DescriptorFor(id) : (row ? &row->descriptor : nullptr);
     WireValue wire;
-    if (row == nullptr || !g_queries->Get(token, &wire)) {
+    if (!descriptor || !g_queries->Get(token, &wire)) {
       continue;
     }
     ModelValue value;
-    if (!ModelValueFromWire(row->descriptor, wire, &value)) {
+    if (!ModelValueFromWire(*descriptor, wire, &value)) {
       REXLOG_WARN("settings_bridge: the committed value of '{}' is not the kind its row takes; it "
                   "is not applied live and the row keeps its restart",
                   token);
@@ -720,11 +729,17 @@ void ApplyHotRows(bool force_restart) {
     return;
   }
 
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale,
+                       SettingId::kVsync})
+    changed.erase(id);
+  if (changed.empty()) return;
+#endif
+
   if (!force_restart) PublishMenuVisibility(changed);
 
-  auto* boot = ::rb_blitz::settings::boot::SettingsBoot::Current();
-  ::rb_blitz::settings::HotApplyPlan plan = boot && boot->service()
-      ? ::rb_blitz::settings::PlanHotApply(changed, boot->service()->descriptors())
+  ::rb_blitz::settings::HotApplyPlan plan = service
+      ? ::rb_blitz::settings::PlanHotApply(changed, service->descriptors())
       : ::rb_blitz::settings::PlanHotApply(changed, {});
   if (boot && boot->MobileRenderScaleAutomatic()) {
     using ::rb_blitz::settings::SettingId;
@@ -1179,7 +1194,7 @@ void ReturnTextRows(PPCContext& ctx, uint8_t* base, const std::vector<std::strin
   const int percent = row.status.total > 0 ? row.status.bucket :
       row.status.state == JobState::kQueued ? 0 : -1;
   return {row.id, clean(row.title), clean(row.artist), std::move(status), std::move(timestamp),
-          percent, active};
+          percent, active, row.status.state == JobState::kDownloading};
 }
 
 bool TakeRead(PPCContext& ctx, uint8_t* base) {
@@ -1507,6 +1522,39 @@ void InstallSink(RequestSink* sink, SinkQueries* queries) {
   g_queries = queries != nullptr ? queries : static_cast<SinkQueries*>(&g_memory);
   g_dispatcher.SetSink(g_sink);
 }
+
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+void RequestMobilePerformanceApply() { g_mobile_mode_requested = true; }
+
+void ApplyPendingMobilePerformancePlus() {
+  if (!g_mobile_mode_requested.exchange(false)) return;
+  auto* runtime = boot::SettingsBoot::Current();
+  auto* service = runtime ? runtime->service() : nullptr;
+  if (!service) return;
+#if defined(RB_BLITZ_IOS)
+  const auto request = platform::IOSSettingsRestoreRequest();
+#else
+  const auto request = platform::AndroidAppPaths().user.parent_path() / "settings-restore";
+#endif
+  const auto result = ApplyQueuedSettingsRestore(request, runtime->paths().settings_file, [&] {
+    const auto committed = service->SelectMobilePerformancePlus();
+    if (committed.status != CommitStatus::kSaved && committed.status != CommitStatus::kNoChanges)
+      return SaveOutcome{.status = committed.status, .errors = committed.errors};
+
+    constexpr auto id = SettingId::kMobileRenderScaleMode;
+    const std::map<SettingId, Value> changed{{id, service->RequestedValue(id)}};
+    const auto plan = PlanHotApply(changed, service->descriptors());
+    const auto generation = runtime->NoteCommittedRows(changed, plan, service->revision());
+    const auto outcomes = ApplyHotPlan(plan, RuntimeHotApplier());
+    runtime->NoteAppliedRows(plan.live, outcomes, generation);
+    if (outcomes.empty() || outcomes.front().status != HotApplyStatus::kApplied)
+      return SaveOutcome{.status = CommitStatus::kIoError,
+                         .errors = {"could not apply Performance+ to the running game"}};
+    return SaveOutcome{.status = committed.status, .wrote = committed.status == CommitStatus::kSaved};
+  });
+  for (const auto& error : result.errors) REXLOG_ERROR("settings_recovery: {}", error);
+}
+#endif
 
 }  // namespace rb_blitz::settings::bridge
 

@@ -505,11 +505,11 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
   };
   const Node paused_all = FileExistsCommand("rbbz-store/queue/paused-all");
   const Node paused_one = cmd({sym("file_exists"), token_path("rbbz-store/queue/paused/%s")});
-  const Node rebuild_actions = cmd({sym("do"),
+  const Node rebuild_actions = portrait ? cmd({sym("do"),
+      show("download_queue_pause_all_icon.mesh", cmd({sym("!"), paused_all})),
+      show("download_queue_pause_all_resume.mesh", paused_all)}) :
       action_label("download_queue_pause_all.lbl", 4, cmd({sym("if_else"), paused_all,
-          sym("rbbz_store_download_resume_all"), sym("rbbz_store_download_pause_all")})),
-      portrait ? show("download_queue_pause_all_icon.mesh", cmd({sym("!"), paused_all})) : Node::Int(0),
-      portrait ? show("download_queue_pause_all_resume.mesh", paused_all) : Node::Int(0)});
+          sym("rbbz_store_download_resume_all"), sym("rbbz_store_download_pause_all")}));
   const Node rows = Node::Var("queue_rows");
   const Node index = Node::Var("queue_index");
   const Node restore = Node::Var("queue_restore");
@@ -520,26 +520,34 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
     return cmd({sym("do"), show("rail.mesh", visible), show("scroller.mesh", visible)});
   };
   const auto draw_rows = [&](bool history) {
-    return cmd({sym("do"),
-        Node::Array({token, token_at_selection}),
-        Node::Array({rows, localized_queue_read(history ? "history" : "rows")}),
-        Node::Array({restore, cmd({sym("max"), Node::Int(0),
-            cmd({sym("min"), selection, cmd({sym("-"), size(rows), Node::Int(1)})})})}),
-        set(rows_visible, cmd({sym(">"), size(rows), Node::Int(0)})),
-        cmd({sym("if"), cmd({sym("!="), structure, read_structure}),
-            set(structure, read_structure),
-            history ? Node::Int(0) : set(token_list, queue_read("tokens")),
-            cmd({sym("if"), rows_visible,
-                history ? Node::Int(0) : cmd({sym("foreach_int"), index, Node::Int(0), size(token_list),
-                    cmd({sym("if"), cmd({sym("=="), token, elem(token_list, index)}),
-                        set(restore, index)})}),
-                cmd({list, sym("set_data"), rows}),
-                cmd({list, sym("set_selected"), history ? Node::Int(0) : restore}),
-                history ? Node::Int(0) : set(selection, restore)}),
-            call("layout")}),
-        history ? Node::Int(0) : rebuild_actions,
-        show("buttons.lst", rows_visible), show("drm.lbl", cmd({sym("!"), rows_visible})),
-        scroll_bar(cmd({sym(">"), size(rows), visible_count}))});
+    // The guest executes each statement in an if body as a command array.
+    // Include queue-only statements only when building the queue branch.
+    std::vector<Node> body{sym("do")};
+    if (!history) body.push_back(Node::Array({token, token_at_selection}));
+    body.push_back(Node::Array({rows, localized_queue_read(history ? "history" : "rows")}));
+    if (!history) body.push_back(Node::Array({restore, cmd({sym("max"), Node::Int(0),
+        cmd({sym("min"), selection, cmd({sym("-"), size(rows), Node::Int(1)})})})}));
+    body.push_back(set(rows_visible, cmd({sym(">"), size(rows), Node::Int(0)})));
+
+    std::vector<Node> update{sym("if"), cmd({sym("!="), structure, read_structure}),
+                             set(structure, read_structure)};
+    std::vector<Node> select_row{sym("if"), rows_visible};
+    if (!history) {
+      update.push_back(set(token_list, queue_read("tokens")));
+      select_row.push_back(cmd({sym("foreach_int"), index, Node::Int(0), size(token_list),
+          cmd({sym("if"), cmd({sym("=="), token, elem(token_list, index)}), set(restore, index)})}));
+    }
+    select_row.push_back(cmd({list, sym("set_data"), rows}));
+    select_row.push_back(cmd({list, sym("set_selected"), history ? Node::Int(0) : restore}));
+    if (!history) select_row.push_back(set(selection, restore));
+    update.push_back(Node::Command(std::move(select_row)));
+    update.push_back(call("layout"));
+    body.push_back(Node::Command(std::move(update)));
+    if (!history) body.push_back(rebuild_actions);
+    body.push_back(show("buttons.lst", rows_visible));
+    body.push_back(show("drm.lbl", cmd({sym("!"), rows_visible})));
+    body.push_back(scroll_bar(cmd({sym(">"), size(rows), visible_count})));
+    return Node::Command(std::move(body));
   };
   const auto layout_token = [&](const char* jobs, const char* past, const char* prompt) {
     return cmd({sym("if_else"), jobs_mode, sym(jobs),
@@ -553,10 +561,6 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
       label("drm.lbl", layout_token("rbbz_store_download_queue_empty",
                                     "rbbz_store_download_history_empty", "rbbz_store_download_cancel_all_prompt")),
       action_label("download_queue_back.lbl", 2, sym("rbbz_store_download_back")),
-      action_label("download_queue_cancel_all.lbl", 5, sym("rbbz_store_download_cancel_all")),
-      icon("download_queue_history.lbl", cmd({sym("sprintf"),
-          Node::String(portrait ? "%s" : "%s  " + shortcut(3)),
-          cmd({sym("localize"), sym("rbbz_store_download_history_short")})})),
       show("drm.lbl", confirm_mode),
       show("buttons.lst", cmd({sym("&&"), rows_visible, cmd({sym("!"), confirm_mode})})),
       show("download_queue_viewport.mesh", cmd({sym("!"), confirm_mode})),
@@ -566,6 +570,12 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
       show("download_queue_back_focus.mesh", cmd({sym("!"), jobs_mode})),
       show("download_queue_back_focus_border.mesh", cmd({sym("!"), jobs_mode})),
       show("download_queue_history.grp", jobs_mode)};
+  if (!portrait) {
+    layout.push_back(action_label("download_queue_cancel_all.lbl", 5,
+                                  sym("rbbz_store_download_cancel_all")));
+    layout.push_back(icon("download_queue_history.lbl", cmd({sym("sprintf"),
+        Node::String("%s  " + shortcut(3)), cmd({sym("localize"), sym("rbbz_store_download_history_short")})})));
+  }
   const Node show_jobs = cmd({sym("&&"), jobs_mode, queue_available});
   layout.push_back(show("download_queue_pause_all.grp", show_jobs));
   layout.push_back(show("download_queue_cancel_all.grp", cmd({sym("||"), confirm_mode, show_jobs})));

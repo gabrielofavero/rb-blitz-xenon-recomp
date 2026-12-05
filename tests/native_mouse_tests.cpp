@@ -8,6 +8,8 @@
 #include "input/dialog_target.h"
 #include "input/menu_marquee.h"
 #include "ui/portrait_dialog_state.h"
+#include "ui/portrait_menu.h"
+#include "ui/text_marquee.h"
 #include <atomic>
 #include <thread>
 #include "input/pad_packet.h"
@@ -370,6 +372,22 @@ int main() {
       CHECK_EQ(visible[i].position, glyph[i].position - 10);
       CHECK_EQ(visible[i].texture, glyph[i].texture);
     }
+  }
+  BeginCase("prompt buttons hold, scroll and clip long labels at the authored slot edges");
+  for (bool portrait : {false, true}) {
+    const float width = rb_blitz::ui::ConfirmationPromptButtonTextWidth(portrait);
+    rb_blitz::ui::TextMarquee animation;
+    CHECK_TRUE(animation.Offset(width - 1, width, 1, 0) == 0);
+    constexpr float ink_width = 400;
+    CHECK_TRUE(animation.Offset(ink_width, width, 1, 1) == 0);
+    CHECK_TRUE(animation.Offset(ink_width, width, 1, 2) == 0);
+    const float offset = animation.Offset(ink_width, width, 1, 4);
+    CHECK_TRUE(offset > 0 && offset < ink_width - width);
+    CHECK_TRUE(animation.Offset(ink_width, width, 1, 6.25) == ink_width - width);
+    const std::array<GlyphEdgeVertex, 4> first{{{0, 0}, {0, 0}, {20, 1}, {20, 1}}};
+    const auto clipped = ClipMenuGlyph(first, -offset, 0, width);
+    CHECK_TRUE(clipped[0].position == 0 && clipped[0].texture > 0);
+    CHECK_TRUE(clipped[2].position <= width);
   }
   BeginCase("dialog marquee clips the top and bottom of glyphs with matching texture coordinates");
   {

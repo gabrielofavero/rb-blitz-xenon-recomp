@@ -585,6 +585,14 @@ std::vector<Choice> Choices(std::initializer_list<const char*> tokensAndLabels) 
   return out;
 }
 
+Row FpsLimitRow(bool mobile = false) {
+  return SelectRow("settings_fps_limit", "graphics.fps_limit", "FPS Limit",
+                   mobile ? "Set the FPS cap in any mode"
+                          : "Turn off V-Sync to exceed 60 FPS",
+                   Choices({"30", "30 FPS", "60", "60 FPS",
+                            "120", "120 FPS", "uncapped", "Unlocked"}));
+}
+
 std::string UpperAscii(std::string text) {
   for (char& c : text) {
     if (c >= 'a' && c <= 'z') {
@@ -1084,8 +1092,15 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       SubmenuRow("settings_display_menu", "settings_display_screen", "Display", "Set screen size and rotation"),
       SubmenuRow("settings_graphics_menu", "settings_graphics_screen", "Graphics", "Set smoothing, textures, and effects")
   }});
+  if (g_configuration.mobile_video_modes) {
+    auto& rows = out.back().rows;
+    rows.insert(rows.begin(),
+        SelectRow("settings_video_mode", kRenderScaleMode, "Mode",
+                  "Choose how render resolution adapts",
+                  Choices({"quality", "Quality", "performance", "Performance",
+                           "performance_plus", "Performance+"})));
+  }
 
-  // Display keeps one profile entry followed by the window and presentation controls.
   out.push_back(PanelSpec{"settings_display_panel", "settings_display_screen",
                           "settings_video_screen", MenuPanels(),
                           {
@@ -1102,6 +1117,17 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                               BoolRow("settings_overscan", "guest.overscan", "Overscan",
                                       "Fill the screen to its edges"),
                           }});
+  if (g_configuration.mobile_video_modes) {
+    auto& rows = out.back().rows;
+    std::erase_if(rows, [](const Row& row) {
+      return row.screen == "settings_resolution_screen" || row.screen == "settings_scale_screen";
+    });
+    rows.push_back(FpsLimitRow(true));
+    rows.push_back(SelectRow("settings_performance_overlay", "graphics.fps_counter",
+                             "Overlay", "Show FPS and render size",
+                             Choices({"off", "Off", "top_right", "Upper R", "top_left", "Upper L",
+                                      "bottom_right", "Lower R", "bottom_left", "Lower L"})));
+  }
 
   out.push_back(PanelSpec{"settings_orientation_panel", "settings_orientation_screen",
       "settings_display_screen", MenuPanels(), {
@@ -1113,40 +1139,41 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                 Choices({"landscape", "Landscape", "portrait", "Portrait"})),
   }});
 
-  out.push_back(PanelSpec{"settings_resolution_panel", "settings_resolution_screen",
-      "settings_display_screen", MenuPanels(), {
-      SelectRow("settings_interface_resolution", "graphics.interface_resolution", "Interface",
-                "Set menu detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
-      SelectRow("settings_gameplay_resolution", "graphics.gameplay_resolution", "Gameplay",
-                "Set gameplay detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
-      BoolRow("settings_force_16_by_9", "graphics.force_16_by_9", "Force 16:9",
-              "Use 16:9 resolutions (restart required)")}});
-  PanelSpec scale_panel{"settings_scale_panel", "settings_scale_screen",
-      "settings_display_screen", MenuPanels(), {
-      SelectRow(kScaleModeRow, kRenderScaleMode, "Mode",
-                "Choose a render scale policy",
-                Choices({"manual", "Manual", "quality", "Quality", "performance", "Performance"})),
-      SelectRow(kInterfaceScale, "graphics.interface_render_scale", "Interface",
-                "Set menu render detail",
-                Choices({"720", "720p", "760", "760p", "800", "800p", "840", "840p", "880", "880p", "920", "920p", "960", "960p", "1000", "1000p", "1040", "1040p", "10", "1.0 (1080p)"}), false, "i:"),
-      SelectRow(kGameplayScale, "graphics.gameplay_render_scale", "Gameplay",
-                "Set in-song render detail",
-                Choices({"720", "720p", "760", "760p", "800", "800p", "840", "840p", "880", "880p", "920", "920p", "960", "960p", "1000", "1000p", "1040", "1040p", "10", "1.0 (1080p)"}), false, "i:")},
-      "../av_options/settings_scale.milo"};
-  if (g_configuration.render_scales_in_display) {
-    scale_panel.rows[1].label = "Interface Scale";
-    scale_panel.rows[2].label = "Gameplay Scale";
-    auto& display = *std::find_if(out.begin(), out.end(), [](const PanelSpec& panel) {
-      return panel.screen == "settings_display_screen";
-    });
-    const auto submenu = std::find_if(display.rows.begin(), display.rows.end(), [](const Row& row) {
-      return row.screen == "settings_scale_screen";
-    });
-    const auto position = display.rows.erase(submenu);
-    display.rows.insert(position, scale_panel.rows.begin() + 1, scale_panel.rows.end());
-    display.scene = std::move(scale_panel.scene);
-  } else {
-    out.push_back(std::move(scale_panel));
+  if (!g_configuration.mobile_video_modes) {
+    out.push_back(PanelSpec{"settings_resolution_panel", "settings_resolution_screen",
+        "settings_display_screen", MenuPanels(), {
+        SelectRow("settings_interface_resolution", "graphics.interface_resolution", "Interface",
+                  "Set menu detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
+        SelectRow("settings_gameplay_resolution", "graphics.gameplay_resolution", "Gameplay",
+                  "Set gameplay detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
+        BoolRow("settings_force_16_by_9", "graphics.force_16_by_9", "Force 16:9",
+                "Use 16:9 resolutions (restart required)")}});
+    PanelSpec scale_panel{"settings_scale_panel", "settings_scale_screen",
+        "settings_display_screen", MenuPanels(), {
+        SelectRow(kScaleModeRow, kRenderScaleMode, "Mode", "Choose a render scale policy",
+                  Choices({"manual", "Manual", "quality", "Quality", "performance", "Performance"})),
+        SelectRow(kInterfaceScale, "graphics.interface_render_scale", "Interface",
+                  "Set menu render detail",
+                  Choices({"720", "720p", "760", "760p", "800", "800p", "840", "840p", "880", "880p", "920", "920p", "960", "960p", "1000", "1000p", "1040", "1040p", "10", "1.0 (1080p)"}), false, "i:"),
+        SelectRow(kGameplayScale, "graphics.gameplay_render_scale", "Gameplay",
+                  "Set in-song render detail",
+                  Choices({"720", "720p", "760", "760p", "800", "800p", "840", "840p", "880", "880p", "920", "920p", "960", "960p", "1000", "1000p", "1040", "1040p", "10", "1.0 (1080p)"}), false, "i:")},
+        "../av_options/settings_scale.milo"};
+    if (g_configuration.render_scales_in_display) {
+      scale_panel.rows[1].label = "Interface Scale";
+      scale_panel.rows[2].label = "Gameplay Scale";
+      auto& display = *std::find_if(out.begin(), out.end(), [](const PanelSpec& panel) {
+        return panel.screen == "settings_display_screen";
+      });
+      const auto submenu = std::find_if(display.rows.begin(), display.rows.end(), [](const Row& row) {
+        return row.screen == "settings_scale_screen";
+      });
+      const auto position = display.rows.erase(submenu);
+      display.rows.insert(position, scale_panel.rows.begin() + 1, scale_panel.rows.end());
+      display.scene = std::move(scale_panel.scene);
+    } else {
+      out.push_back(std::move(scale_panel));
+    }
   }
 
   // 3a-ii. Graphics: the render-path rows, with Depth of Field moved here from Gameplay and drawn
@@ -1170,22 +1197,21 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                                               "Blur distant scenery",
                                               true),
                               SelectRow("settings_renderer", "graphics.renderer", "Renderer", "Set graphics backend (restart required)", Choices({"d3d12", "D3D12", "vulkan", "Vulkan"})),
-                              SubmenuRow("settings_framerate_menu", "settings_framerate_screen",
-                                         "Framerate", "Adjust frame pacing"),
                           }});
 
-  out.push_back(PanelSpec{"settings_framerate_panel", "settings_framerate_screen",
-                          "settings_graphics_screen", MenuPanels(), {
-      SelectRow("settings_fps_limit", "graphics.fps_limit", "FPS Limit",
-                "Turn off V-Sync to exceed 60 FPS",
-                Choices({"30", "30 FPS", "60", "60 (Recommended)",
-                         "120", "120 FPS", "uncapped", "Unlocked"})),
-      BoolRow("settings_vsync", "graphics.vsync", "V-Sync", "Prevent screen tearing"),
-      SelectRow("settings_fps_counter", "graphics.fps_counter", "FPS Counter",
-                "Show the frame rate in a screen corner",
-                Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",
-                         "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})),
-  }});
+  if (!g_configuration.mobile_video_modes) {
+    out.back().rows.push_back(SubmenuRow("settings_framerate_menu", "settings_framerate_screen",
+                                       "Framerate", "Adjust frame pacing"));
+    out.push_back(PanelSpec{"settings_framerate_panel", "settings_framerate_screen",
+        "settings_graphics_screen", MenuPanels(), {
+        FpsLimitRow(),
+        BoolRow("settings_vsync", "graphics.vsync", "V-Sync", "Prevent screen tearing"),
+        SelectRow("settings_fps_counter", "graphics.fps_counter", "FPS Counter",
+                  "Show the frame rate in a screen corner",
+                  Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",
+                           "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})),
+    }});
+  }
 
   // Gameplay exposes the native HUD control in both versions; Ultimate adds
   // camera, speed, track and scenery controls on the same page.
@@ -1391,7 +1417,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   out.push_back(PanelSpec{"settings_unhide_songs_error_panel", kUnhideSongsErrorScreen,
                          kHiddenSongsScreen, MenuPanels(), {close},
                          "../pause/settings_confirmation.milo", "settings_unhide_songs_error"});
-  if (!g_configuration.hidden.contains("graphics.interface_render_scale")) {
+  if (!g_configuration.mobile_video_modes &&
+      !g_configuration.hidden.contains("graphics.interface_render_scale")) {
     Row cancel = InfoRow("settings_render_scale_cancel", "Cancel", "");
     cancel.kind = Kind::kClose;
     Row apply = InfoRow("settings_render_scale_confirm", "Continue", "");
@@ -1449,7 +1476,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                            "splash_screen", MenuPanels(), {close},
                            "../pause/settings_confirmation.milo", "settings_play_unavailable"});
   }
-  Row achievements = InfoRow("settings_earn_achievements", "Unlock Online Achievements",
+  Row achievements = InfoRow("settings_earn_achievements", "Unlock",
                              "Grant online awards permanently");
   achievements.kind = Kind::kAchievements;
   out.push_back(PanelSpec{"settings_achievements_confirm_panel", "settings_achievements_confirm_screen", "settings_achievements_screen",
@@ -1477,7 +1504,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       if (g_configuration.hidden.contains(row.setting)) return true;
       if (row.setting == "general.unlock_powerups" && !g_configuration.offline_powerups_eligible)
         return true;
-      if (row.setting == kRenderScaleMode &&
+      if (row.symbol == kScaleModeRow &&
           g_configuration.hidden.contains("graphics.interface_render_scale")) return true;
       if (const auto available = g_configuration.availability.find(row.setting);
           available != g_configuration.availability.end()) {
@@ -2784,7 +2811,7 @@ std::vector<std::string> RequestPaths() {
   }
   for (const PanelSpec& panel : AllPanels()) {
     const bool adaptive_scale = std::any_of(panel.rows.begin(), panel.rows.end(), [](const Row& row) {
-      return row.setting == kRenderScaleMode && row.kind == Kind::kSelect;
+      return row.symbol == kScaleModeRow && row.kind == Kind::kSelect;
     });
     for (const Row& row : panel.rows) {
       if (adaptive_scale && row.setting == kRenderScaleMode) {
@@ -2875,10 +2902,12 @@ std::string HelpTextFor(std::string_view symbol) {
         const auto* binding = settings::ultimate_adapter::BindingForToken(row.setting);
         if (!binding || !settings::ultimate_runtime::IsSongEntryBinding(*binding)) return {};
       }
-      const auto key = row.setting == "general.language" &&
-                               g_configuration.disabled.contains(row.setting)
-                           ? "recomp.settings.caption.language_override"
-                           : "recomp.settings.caption." + row.symbol;
+      auto key = "recomp.settings.caption." + row.symbol;
+      if (row.setting == "general.language" && g_configuration.disabled.contains(row.setting)) {
+        key = "recomp.settings.caption.language_override";
+      } else if (row.symbol == "settings_fps_limit" && g_configuration.mobile_video_modes) {
+        key = "recomp.settings.caption.settings_mobile_fps_limit";
+      }
       const auto translated = g_configuration.availability.contains(row.setting)
                                   ? std::string_view{}
                                   : localization::Find(localization::ActiveLocale(), key);
@@ -3966,9 +3995,10 @@ bool OrderMainMenuRows(std::vector<dtb::Node>* nodes, std::string* reason) {
 const MenuConfiguration& CurrentMenuConfiguration() { return g_configuration; }
 
 bool UsesRenderScaleWheel(std::string_view panel) {
-  return panel == "settings_scale_panel" || panel == "settings_scale_pause_panel" ||
+  return !g_configuration.mobile_video_modes &&
+      (panel == "settings_scale_panel" || panel == "settings_scale_pause_panel" ||
       (g_configuration.render_scales_in_display &&
-       (panel == "settings_display_panel" || panel == "settings_display_pause_panel"));
+       (panel == "settings_display_panel" || panel == "settings_display_pause_panel")));
 }
 bool AddLocaleEntry(std::vector<dtb::Node>* nodes, const std::string_view key,
                     const std::string_view text, std::string* reason) {

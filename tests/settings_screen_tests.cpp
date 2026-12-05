@@ -3886,11 +3886,8 @@ void TestSettingsLabelsRow() {
   CHECK_EQ(scroll.Offset(resized, fit + 3, 2, 42), 0);
 }
 
-// R7: the visible action wording is exactly "Unlock Online Achievements" - the achievement grant the
-// owner asked to see renamed. Both surfaces that name it are ours: the action row on the
-// Achievements & Unlocks page, and the confirmation button the row opens.
 void TestAchievementActionWording() {
-  BeginCase("the achievement action reads exactly 'Unlock Online Achievements'");
+  BeginCase("the achievement settings row names the grant and its confirmation button says Unlock");
 
   const std::vector<std::pair<std::string, std::string>> labels = Labels();
   const auto label_for = [&labels](const std::string& key) {
@@ -3902,7 +3899,7 @@ void TestAchievementActionWording() {
     return std::string();
   };
   CHECK_TRUE(label_for("settings_unlock_online") == "Unlock Online Achievements");
-  CHECK_TRUE(label_for("settings_earn_achievements") == "Unlock Online Achievements");
+  CHECK_TRUE(label_for("settings_earn_achievements") == "Unlock");
   CHECK_TRUE(label_for("settings_hide_achievements_on") == "Achievement Alerts: Hidden");
   CHECK_TRUE(label_for("settings_hide_achievements_off") == "Achievement Alerts: Visible");
   CHECK_TRUE(HelpTextFor("settings_hide_achievements").find("notification") !=
@@ -3913,6 +3910,66 @@ void TestAchievementActionWording() {
   for (const auto& item : labels) {
     CHECK_TRUE(item.second.find("Unlock Online Only") == std::string::npos);
   }
+}
+
+void TestMobileVideoModeRows() {
+  BeginCase("mobile Video and its pause twin offer FPS Limit and Overlay in Display");
+  MenuConfiguration mobile;
+  mobile.mobile_video_modes = true;
+  mobile.hidden = {"graphics.interface_render_scale", "graphics.gameplay_render_scale",
+                   "graphics.display", "guest.overscan"};
+  ConfigureMenu(std::move(mobile));
+  for (const bool pause : {false, true}) {
+    const auto panel = [&](const char* name) { return pause ? PausePanel(name) : std::string(name); };
+    CHECK_TRUE(PanelRowSymbols(panel("settings_video_panel")) == std::vector<std::string>({
+        "settings_video_mode", "settings_display_menu", "settings_graphics_menu"}));
+    CHECK_TRUE(PanelRowSymbols(panel("settings_display_panel")) == std::vector<std::string>({
+        "settings_orientation_menu", "settings_fps_limit", "settings_performance_overlay"}));
+    const auto graphics = PanelRowSymbols(panel("settings_graphics_panel"));
+    CHECK_TRUE(std::find(graphics.begin(), graphics.end(), "settings_framerate_menu") == graphics.end());
+    CHECK_TRUE(PanelRowSymbols(panel("settings_framerate_panel")).empty());
+    CHECK_TRUE(PanelRowSymbols(panel("settings_scale_panel")).empty());
+    CHECK_FALSE(UsesRenderScaleWheel(panel("settings_display_panel")));
+  }
+
+  const auto paths = RequestPaths();
+  const auto definitions = DefinitionRoots();
+  for (const auto& [current, next] : {
+           std::pair{"quality", "performance"}, std::pair{"performance", "performance_plus"},
+           std::pair{"performance_plus", "quality"}}) {
+    const auto path = std::string("rbbz-settings/set/graphics.mobile_render_scale_mode/t:") + next;
+    CHECK_TRUE(std::find(paths.begin(), paths.end(), path) != paths.end());
+    const auto action = CaseWords(definitions, std::string("settings_video_mode_") + current);
+    const auto write = std::find(action.begin(), action.end(), path);
+    const auto commit = std::find(write, action.end(), "rbbz-settings/commit/-/-");
+    CHECK_TRUE(write != action.end() && commit != action.end());
+  }
+  for (const char* position : {"off", "top_right", "top_left", "bottom_right", "bottom_left"}) {
+    const auto path = std::string("rbbz-settings/set/graphics.fps_counter/t:") + position;
+    CHECK_TRUE(std::find(paths.begin(), paths.end(), path) != paths.end());
+  }
+  for (const char* limit : {"30", "60", "120", "uncapped"}) {
+    const auto path = std::string("rbbz-settings/set/graphics.fps_limit/t:") + limit;
+    CHECK_TRUE(std::find(paths.begin(), paths.end(), path) != paths.end());
+  }
+  CHECK_TRUE(std::none_of(paths.begin(), paths.end(), [](const auto& path) {
+    return path == "rbbz-settings/set/graphics.mobile_render_scale_mode/t:manual" ||
+           path.starts_with("rbbz-settings/set/graphics.vsync/");
+  }));
+  for (const auto& [key, label] : Labels("eng")) {
+    if (key.starts_with("settings_video_mode_") || key.starts_with("settings_fps_limit_") ||
+        key.starts_with("settings_performance_overlay_"))
+      CHECK_TRUE(label.size() <= 28);
+    if (key == "settings_fps_limit_60") CHECK_TRUE(label == "FPS Limit: 60 FPS");
+    if (key == "settings_performance_overlay_bottom_right") CHECK_TRUE(label == "Overlay: Lower R");
+  }
+  const auto mode_caption = HelpTextFor("settings_video_mode");
+  CHECK_TRUE(!mode_caption.empty() && mode_caption.size() <= 96);
+  CHECK_TRUE(mode_caption.find("Reopen") == std::string::npos &&
+             mode_caption.find("restart") == std::string::npos);
+  CHECK_TRUE(HelpTextFor("settings_fps_limit") == "Set the FPS cap in any mode");
+  CHECK_TRUE(HelpTextFor("settings_performance_overlay").size() <= 96);
+  ConfigureMenu({});
 }
 
 void TestResolutionProfileRows() {
@@ -5486,6 +5543,7 @@ int main(int argc, char** argv) {
   TestRendererRowVisibility();
   TestHiddenDisplayGroup();
   TestAntiAliasingSelect();
+  TestMobileVideoModeRows();
   TestResolutionProfileRows();
   TestScreenBindingRows();
   TestLiveBindingText();

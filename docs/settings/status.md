@@ -2,9 +2,11 @@
 
 ## Framerate (2026-12-03)
 
-Video → Graphics → Framerate offers live 30, 60, 120 and Unlocked limits for
-menus and gameplay. Recommended Settings restores 60 FPS. V-Sync is on the same
-page, including on Xbox and iOS. The [framerate record](../plans/finished/2026-10-25-framerate-expansion-plan.md)
+FPS Limit offers live 30, 60, 120 and Unlocked limits for menus and gameplay.
+Recommended Settings restores 60 FPS. On desktop and Xbox, the limit is in
+Video → Graphics → Framerate with V-Sync. On iOS and Android, it is in
+Video → Display with Overlay.
+The [framerate record](../plans/finished/2026-10-25-framerate-expansion-plan.md)
 documents the Xbox uncapped trial and the remaining measurement limits.
 
 ## Startup language (2026-12-03)
@@ -65,15 +67,19 @@ Signed-device high-resolution boot, visuals, touch and memory/performance remain
 unverified. Build/package and platform details are in the
 [delivery record](../plans/finished/2026-11-26-interface-render-memory.md).
 
-## Mobile Render Scale modes (2026-11-28)
+## Mobile performance modes (2026-12-04)
 
-[tree] iOS assesses memory limits, thermal state and measured Metal transfer
-throughput when picking Performance and Quality tiers. It offers Quality
-when its Gameplay tier exceeds Performance. A native confirmation precedes
-Manual edits or restoration when the current memory assessment flags a risk.
-Existing wheels migrate to Manual and the presets show their running tiers.
-See the [adaptive scale plan](../plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md)
-for the iPhone 16 Pro capture, comparison points and pending rollout gates.
+[tree] Native iOS and Android use Quality, Performance, and Performance+ in
+Video. See [graphics](graphics.md) for frame targets, mode changes and the
+Overlay. The
+[earlier scale plan](../plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md)
+preserves the original iPhone 16 Pro measurements.
+
+[tree] iOS adaptive resize trials use Vulkan allocation totals, guest swap
+cadence and successful UI presents. The next thermal trial waits for the new
+size to complete on the GPU and for retired allocations to drain. Both iOS
+release packages and focused tests passed. Signed-device acceptance remains
+open. [Delivery record](../plans/finished/2026-12-04-ios-adaptive-resize-admission-plan.md)
 
 ## Native render scale and recovery (2026-11-26)
 

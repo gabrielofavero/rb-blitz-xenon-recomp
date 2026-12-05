@@ -2,7 +2,7 @@
 
 Android uses a pinned NDK build of the ReXGlue title, an SDL3 activity, and a separate native setup
 library. The public APK uses ARM64 and imports retail assets on first launch. The development-only
-x86-64 build runs on a matching emulator image. See the [release plan](../../docs/plans/in-progress/2026-11-29-android-release-plan.md)
+x86-64 build runs on a matching emulator image. See the [release plan](../../docs/plans/finished/2026-11-29-android-release-plan.md)
 for the currently verified gates.
 
 ## Build a development APK
@@ -36,11 +36,20 @@ adb logcat -d
 ```
 
 Open the application and use the Android document picker to select the supported retail package or
-extracted folder. The importer verifies the selected data and offers retail, local Ultimate, or
-an optional download. Saves and imported content reside in the application data directory. Use
-the app's storage tools before uninstalling. Capture the device model, OS, GPU driver, page size,
-APK digest and logs for release evidence. An x86-64 emulator can verify setup and functional
-regressions. The release support list also needs ARM64 hardware with Adreno and Mali drivers.
+extracted folder. After setup recognizes the source, choose **Download Ultimate**,
+**Play without Ultimate**, or **Install Ultimate manually**. The manual menu opens the document
+picker for an Ultimate ZIP or extracted folder. **Back** returns to the previous setup screen.
+Setup installs and verifies the data, then offers **Start Game**. Later launches use the saved import.
+
+Touch and hold the app icon and select **Advanced** to restore default settings or enable
+**Performance+**. Enabling Performance+ changes only the graphics mode when
+returning to an open game or starting it. Restore default settings applies on reopen.
+
+Saves and imported content reside in the application data directory. Use the app's storage tools
+before uninstalling. **Save Screenshot** on the results screen adds a PNG to the device's
+Screenshots album. Capture the device model, OS, GPU driver, page size, APK digest and logs for
+release evidence. An x86-64 emulator can verify setup and functional regressions. The release
+support list also needs ARM64 hardware with Adreno and Mali drivers.
 
 ## Prepare a release candidate
 

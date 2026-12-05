@@ -13,6 +13,14 @@
 #include <rex/settings_registry.h>
 
 namespace rb_blitz::settings {
+
+inline constexpr int FrameRateLimit(std::string_view value) {
+  if (value == "uncapped") return 0;
+  if (value == "30") return 30;
+  if (value == "120") return 120;
+  return 60;
+}
+
 namespace detail {
 inline auto& TitleSettingOwners() {
   static std::map<std::string, std::unique_ptr<rex::SettingOwner>> owners;

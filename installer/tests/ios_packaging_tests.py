@@ -91,14 +91,25 @@ class PackagingTests(unittest.TestCase):
             with zipfile.ZipFile(archives[0]) as archive:
                 self.assertFalse(any("/game/" in path for path in archive.namelist()))
 
-    def test_documents_are_shared_with_files(self):
+    def test_documents_and_advanced_action_are_available_in_both_modes(self):
         with tempfile.TemporaryDirectory() as name:
             app = Path(name)
-            with patch.object(package, "run"):
-                package.write_info(app, "example.blitz", "0.1.0", "17.0")
-            info = plistlib.loads((app / "Info.plist").read_bytes())
-            self.assertTrue(info["UIFileSharingEnabled"])
-            self.assertTrue(info["LSSupportsOpeningDocumentsInPlace"])
+            for mode in ("bundled", "importer"):
+                with self.subTest(mode=mode), patch.object(package, "run"):
+                    package.write_info(app, "example.blitz", "0.1.0", "17.0", mode)
+                    info = plistlib.loads((app / "Info.plist").read_bytes())
+                    self.assertIs(info["CADisableMinimumFrameDurationOnPhone"], True)
+                    self.assertTrue(info["UIFileSharingEnabled"])
+                    self.assertTrue(info["LSSupportsOpeningDocumentsInPlace"])
+                    self.assertTrue(info["NSPhotoLibraryAddUsageDescription"])
+                    self.assertNotIn("NSPhotoLibraryUsageDescription", info)
+                    [action] = info["UIApplicationShortcutItems"]
+                    self.assertEqual(action["UIApplicationShortcutItemType"],
+                                     "io.github.gabrielofavero.rbblitz.advanced")
+                    for language in ("en", "de", "es", "fr", "it", "pt-BR"):
+                        strings = plistlib.loads((app / f"{language}.lproj/InfoPlist.strings").read_bytes())
+                        self.assertTrue(strings[action["UIApplicationShortcutItemTitle"]])
+                        self.assertTrue(strings["NSPhotoLibraryAddUsageDescription"])
 
     def test_game_contract_verifies_all_files_and_rejects_links(self):
         with tempfile.TemporaryDirectory() as name:

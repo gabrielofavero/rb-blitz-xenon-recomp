@@ -1136,6 +1136,61 @@ SaveOutcome RestoreSettingsDocument(const fs::path& file,
   return WriteSettingsDocument(file, doc, request);
 }
 
+SaveOutcome ApplyQueuedSettingsRestore(const fs::path& request, const fs::path& settings_file,
+                                       const std::function<SaveOutcome()>& apply_live_performance_plus) {
+  if (request.empty() || settings_file.empty()) return {};
+
+  // Claim the request separately so a new confirmation during boot survives.
+  // Renaming over an interrupted claim gives the newer request precedence.
+  auto claimed = request;
+  claimed += ".applying";
+  std::error_code error;
+  fs::rename(request, claimed, error);
+  if (error && error != std::errc::no_such_file_or_directory) {
+    return {.status = CommitStatus::kIoError,
+            .errors = {"cannot claim settings restore request: " + error.message()}};
+  }
+
+  std::string preset;
+  bool exists = false;
+  if (!ReadFileText(claimed, &preset, &exists)) {
+    return {.status = CommitStatus::kIoError, .errors = {"cannot read settings restore request"}};
+  }
+  if (!exists) return {};
+  preset = Trim(preset);
+  SaveOutcome outcome;
+  if (preset == "default") {
+    if (apply_live_performance_plus) return {};
+    outcome = RestoreSettingsDocument(settings_file, {});
+  } else if (preset == "performance_plus" || preset == "720p") {
+    // The old 720p shortcut requested the same render tier. Apply it as a mode
+    // selection when an upgrade encounters an outstanding request.
+    if (apply_live_performance_plus) {
+      outcome = apply_live_performance_plus();
+    } else {
+      const auto current = LoadSettingsDocument(settings_file);
+      if (!current.usable()) {
+        return {.status = CommitStatus::kInvalid, .errors = {current.error}};
+      }
+      constexpr auto mode = SettingId::kMobileRenderScaleMode;
+      SaveRequest change;
+      if (const auto existing = current.document.values.find(mode); existing != current.document.values.end()) {
+        change.base.emplace(mode, existing->second);
+      }
+      change.changed[mode] = Value{.kind = ValueKind::kEnum, .text = "performance_plus"};
+      change.origins[mode] = Origin::kManual;
+      outcome = SaveSettingsDocument(settings_file, change);
+    }
+  } else {
+    return {.status = CommitStatus::kInvalid, .errors = {"invalid mobile settings request"}};
+  }
+  if (outcome.status == CommitStatus::kSaved || outcome.status == CommitStatus::kNoChanges) {
+    fs::remove(claimed, error);
+    if (error) outcome.errors.push_back("cannot remove applied mobile settings request: " + error.message());
+  }
+  return outcome;
+}
+
 static SaveOutcome WriteSettingsDocument(const fs::path& file, toml::Document& doc,
                                          const SaveRequest& request) {
   SaveOutcome outcome;

@@ -1011,9 +1011,41 @@ void TestDisplayPreviewPersistsOnlyOnKeep() {
   CHECK_TRUE(h.service.EffectiveValue(SettingId::kDisplay).text == requested);
 }
 
+void TestMobileVideoModeCommit() {
+  BeginCase("mobile graphics modes and the FPS limit save independently through the guest bridge");
+  constexpr char setting[] = "graphics.mobile_render_scale_mode";
+  constexpr auto id = SettingId::kMobileRenderScaleMode;
+  for (const auto platform : {schema::HostPlatform::kIOS, schema::HostPlatform::kAndroid}) {
+    const auto release = schema::SettingsForRelease(platform, "test");
+    Harness h(release);
+    CHECK_TRUE(h.Holds(setting, WireValue::Text("quality")));
+    CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text("60")));
+    CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_limit/t:30").status == Status::kOk);
+    CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+    CHECK_TRUE(h.Holds("commit.ok", WireValue::Bool(true)));
+    CHECK_FALSE(h.sink.last_commit_requires_restart());
+    for (const char* mode : {"performance", "performance_plus", "quality"}) {
+      const auto path = std::string("rbbz-settings/set/") + setting + "/t:" + mode;
+      CHECK_TRUE(h.Send(path).status == Status::kOk);
+      CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+      CHECK_TRUE(h.Holds("commit.ok", WireValue::Bool(true)));
+      CHECK_TRUE(h.sink.last_commit_durable());
+      CHECK_FALSE(h.sink.last_commit_requires_restart());
+      CHECK_TRUE(h.sink.last_commit_changes() == std::vector<std::string>{setting});
+      CHECK_TRUE(h.Holds(setting, WireValue::Text(mode)));
+      CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text("30")));
+
+      Service reloaded(h.paths, release);
+      CHECK_TRUE(reloaded.Boot(nullptr, PathEntry{}, nullptr) == DocumentStatus::kOk);
+      CHECK_TRUE(reloaded.RequestedValue(id).text == mode);
+      CHECK_TRUE(reloaded.RequestedValue(SettingId::kFpsLimit).text == "30");
+    }
+  }
+}
+
 void TestRenderScaleRiskQuery() {
   BeginCase("render risk asks about the typed candidate without staging a preference");
-  Harness h(schema::SettingsForRelease(schema::HostPlatform::kIOS, "test"));
+  Harness h(schema::SettingsForRelease(schema::HostPlatform::kWindows, "test", {}, true));
   unsigned queries = 0;
   h.sink.SetRenderScaleRiskQuery([&](SettingId id, const Value& value) {
     ++queries;
@@ -1033,6 +1065,7 @@ void TestRenderScaleRiskQuery() {
 
 int main() {
   TestSongManagementSettings();
+  TestMobileVideoModeCommit();
   TestRenderScaleRiskQuery();
   TestRestoreDefaultsConfirmationAction();
   TestNamedRestoreProfiles();

@@ -2,7 +2,7 @@
 
 ## Framerate (2026-12-03)
 
-**Video → Graphics → Framerate** contains FPS Limit, V-Sync and FPS Counter.
+On desktop and Xbox, **Video → Graphics → Framerate** contains FPS Limit, V-Sync and FPS Counter.
 The limit applies live to complete menu and gameplay frames. Choose **30 FPS**,
 **60 FPS** (default and Recommended Settings), **120 FPS** or **Unlocked**.
 V-Sync is independent and defaults on. Turn it off to exceed the standard 60 Hz
@@ -132,40 +132,58 @@ setup and that saved preferences remain available in Help & Options. The notice
 is consumed once per recovery boot, including render-profile allocation recovery.
 Song-load crash recovery also uses Fast startup and retains its existing message.
 
-Mobile hides Resolution and offers Manual and Performance on Render Scale.
-At startup, iOS reports app memory headroom, Metal working-set limits and
-thermal state. A bounded Metal copy test estimates transfer throughput.
-Quality appears when the assessment permits a higher Gameplay tier than
-Performance. Both preserve the 720p Interface source floor. Presets display
-their running tiers and mode changes apply on reopen. The copy measurement
-screens tiers for available GPU bandwidth. Game cadence still requires
-full-song device measurements.
+On iOS and Android, Video starts with **Mode**. The selection applies live.
+**Quality** is the default and reduces resolution when frame delivery stays
+below 30 FPS. **Performance** targets 60 FPS. Both adapt the active interface
+or gameplay resolution within available graphics capacity. **Performance+**
+stays at the 720p source tier. All three modes keep the 720p source floor.
 
-Manual preserves its two saved tiers across mode changes. Candidate changes
-and restoring Manual check the current memory budget, planned capacity and
-estimated allocation overlap. High-risk selections open a native crash
-confirmation with Cancel focused. Continue saves the selection. The two
-Manual buttons open a native ten-dot wheel with evenly spaced source heights
-from 720 to the device source height. Each label shows the scale ratio and
-pixel height. Displays at or below
-720 have one native stop. Click selects a stop, drag clamps at endpoints,
-mouse-wheel detents adjust the value, and touch hit height is at least 44 window
-units. Confirm/Cancel from the wheel returns to the buttons; Back from the
-buttons leaves the page. Both menu and pause settings use their own scene copy.
+**Video → Display** contains **FPS Limit**, which applies live in every mode.
+It defaults to **60 FPS**, with **30 FPS**, **120 FPS** and **Unlocked** also
+available. Adaptive modes lower their target to match a lower selected limit.
+The selected limit applies to menus and gameplay. On ProMotion devices, 120 FPS
+and Unlocked request high refresh, subject to iOS display policy.
 
-**1.0 means device NATIVE pixel density, never the Xbox 360 720p base.**
-The display probe uses backing pixels rather than logical UI points. Landscape
-uses the native display dimensions; portrait expands the landscape source so
-its full-height crop retains the display's long-edge pixel count. New lower
-choices store exact source pixel heights. Saved token `10` preserves native
-intent across devices/orientations; legacy `5` through `9` tenths reconcile to
-the nearest lower calculated tier. Guest integer multiplier rounding can change
-the resulting dimensions by a few physical pixels. Desktop `--mobile` uses its
-fitted preview window as the basis.
+The display probe uses backing pixels. Landscape follows the display aspect,
+and portrait uses a compact target where the scene supports it. The Display
+**Overlay** shows measured FPS and the active internal frame
+dimensions, including the portrait crop and backend multiplier. The earlier
+manual wheel remains available in the desktop `--mobile` preview.
 
-Backend capacity remains fixed for a process. It is selected from BOTH
-chosen profiles on every platform, so a first 720p boot does not reserve
-native-sized scaled resolve backing. Profile edits apply live when they fit that capacity; larger allocations
+Backend capacity remains fixed for a process. Native mobile admits a
+memory-bounded ceiling for both contexts at startup, including a startup in
+Performance+. On iOS the ceiling uses device memory limits. Live memory and
+thermal conditions govern individual increases, so heat at launch cannot lock
+the process to 720p. Switching between Quality and Performance keeps the
+current tiers and starts a new cadence sample. Performance+ returns each active
+context to 720p at a render boundary.
+
+Quality and Performance on iOS select an interface tier of up to 1440p for
+the startup screens using the available memory and thermal state. The main
+menu then adapts from that tier. During gameplay, iOS prepares replacement
+targets over successive frames and switches the bindings at a frame boundary.
+Vulkan bounds supported single-sample attachments to the required rows. Live
+resize admission uses Vulkan's live and retiring attachment, scaled resolve,
+and mailbox allocation counts alongside process memory headroom. The budget
+reserves memory for the first frames at the new size. A deferred trial keeps
+the current frame installed.
+
+On iOS, the `render: mobile scale` lines in `Diagnostics/game.log` record the
+active context, source tier, internal dimensions, ceiling, target, and measured
+cadence. An upward trial requires steady guest swap p95 and longest intervals,
+and successful UI presents at the target cadence. The `iOS mobile scale cadence`
+lines record those measures. The `iOS resize cadence` lines record the first and
+longest guest swap intervals over the five frames following a switch. Logs also
+record Vulkan allocation bytes and the matching GPU submission. At serious
+thermal state, iOS holds upward trials and waits for the resized frame's GPU
+submission and retired allocations before reassessing cadence and heat. Use a
+stable menu or the same song section at the same FPS limit when comparing modes.
+The `ios_power` lines record the selected FPS limit, thermal state, Low Power Mode,
+process CPU time, memory footprint, and app memory headroom. Guest output and
+UI presentation rates are also sampled in Performance+.
+
+Other platforms plan capacity from their chosen profiles. Profile edits apply
+live when they fit that capacity; larger allocations
 remain pending restart. Non-sparse MoltenVK uses compact range-backed scaled
 resolves (SDK 0102): 512 MiB times both axes remains the logical address space,
 but only accessed ranges receive storage, aligned to 64 KiB. Overlapping ranges

@@ -1,0 +1,74 @@
+# Opt-in startup preparation of the measured live-resize transfer variants on iOS MoltenVK.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -51,6 +51,8 @@
+ #if REX_PLATFORM_MAC
+   REX_SETTING(bool, apple_name_fragment_shaders, false,
+               "Name MoltenVK guest fragment shaders by microcode and translation key", kRestart);
++  REX_SETTING(bool, apple_warm_resize_transfer_pipelines, false,
++              "Prepare RGBA8 and depth ownership transfers used during live resize", kRestart);
+   REX_SETTING(bool, apple_static_transfer_pitch, false,
+               "Specialize MoltenVK ownership transfer shaders for the source tile pitch", kRestart);
+   REX_SETTING(bool, apple_time_draw_passes, false,
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -971,6 +971,15 @@
+   }
+ 
+   InitializeCommon(!vulkan_device->GetExtensions().ext_EXT_shader_stencil_export);
++#if REX_PLATFORM_IOS
++  const auto& settings = command_processor_.GetVulkanSettings();
++  if (path_ == Path::kHostRenderTargets &&
++      device_properties.driverID == VK_DRIVER_ID_MOLTENVK &&
++      settings.apple_warm_resize_transfer_pipelines.Get() &&
++      !settings.apple_static_transfer_pitch.Get()) {
++    WarmResizeTransferPipelines();
++  }
++#endif
+   return true;
+ }
+ 
+@@ -4139,6 +4148,28 @@
+   return shader_module;
+ }
+ 
++#if REX_PLATFORM_IOS
++void VulkanRenderTargetCache::WarmResizeTransferPipelines() {
++  // Measured color, depth and stencil transfer pairs when Rock Band Blitz
++  // changes attachment extents mid-song. The source pitch is supplied dynamically.
++  constexpr std::pair<u32, u32> keys[] = {
++      {0x08, 0x00010000}, {0x84, 0x00021010}, {0x84, 0x00060810},
++      {0x85, 0x00060811}, {0x09, 0x00031201}, {0x84, 0x00060410},
++      {0x85, 0x00060411}, {0x09, 0x00010101}, {0x08, 0x00031000},
++      {0x85, 0x00060011},
++  };
++  size_t prepared = 0;
++  for (const auto& [pass, shader] : keys) {
++    RenderPassKey pass_key;
++    pass_key.key = pass;
++    TransferShaderKey shader_key;
++    shader_key.key = shader;
++    prepared += GetTransferPipelines({pass_key, shader_key}) != nullptr;
++  }
++  REXGPU_INFO("Vulkan resize transfer pipeline warmup: {}/{} prepared", prepared, std::size(keys));
++}
++#endif
++
+ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(TransferPipelineKey key) {
+   auto pipeline_it = transfer_pipelines_.find(key);
+   if (pipeline_it != transfer_pipelines_.end()) {
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+--- a/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -758,6 +758,9 @@
+    * @return Pointer to the pipelines, or null if failed to create a pipeline.
+    */
+   VkPipeline const* GetTransferPipelines(TransferPipelineKey key);
++#if REX_PLATFORM_IOS
++  void WarmResizeTransferPipelines();
++#endif
+ 
+   /**
+    * Performs ownership transfers for render targets. Each render target and vector may be null

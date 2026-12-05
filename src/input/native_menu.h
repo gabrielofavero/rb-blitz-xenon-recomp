@@ -732,6 +732,7 @@ bool TakeSongSearchShortcut();
 bool MainMenuMusicInputAvailable();
 // Portrait title/main menu, loading panels, and native confirmation/error prompts.
 bool PortraitSplashActive();
+bool PortraitInterfaceCropActive(bool compact, bool already_cropped);
 bool PortraitLibraryActive();
 bool PortraitSettingsActive();
 bool PortraitConnectionActive();

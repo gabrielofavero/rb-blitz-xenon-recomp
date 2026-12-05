@@ -118,6 +118,8 @@ struct MenuConfiguration {
   bool trial_mode = false;
   bool offline_powerups_eligible = false;
   bool manual_restart = false;
+  bool mobile_video_modes = false;
+  bool native_results_screenshots = false;
   bool render_scales_in_display = false;
   bool controller_layout_enabled = false;
   // The refresh shortcut's visibility. Its control stays reachable under Main Menu / Extra Items.

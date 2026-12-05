@@ -66,7 +66,7 @@ for byte, when no payload is present.
 The existing **Save Screenshot** button calls `Rnd::ScreenDumpUnique`
 (`0x82205C88`). The recomp hooks this boundary and captures the latest guest
 image through the renderer's presenter, supported by both Direct3D 12 and Vulkan.
-It saves standard, uncompressed **24-bit BMP** files named
+Desktop builds save uncompressed **24-bit BMP** files named
 `<song-short-name>_000001.bmp`, incrementing the number without replacing files.
 Captures contain the guest image at its rendered dimensions, without desktop
 contents, window borders or host overlays.
@@ -76,20 +76,20 @@ For older configurations whose root ends in `Saved Games` (case-insensitive),
 it is instead the sibling `Pictures` folder. For example, both
 `Documents/Rock Band Blitz` and `Documents/Rock Band Blitz/Saved Games` put images
 in `Documents/Rock Band Blitz/Pictures`. Explicit custom user roots are honored.
-On iOS, the destination is the Files-visible `Documents/Pictures` folder,
-created at first launch. Private iOS IPAs include Ultimate 2.11 and start with it
-by default; the first upgrade from the former retail default switches once.
-Subsequent Game Version choices remain available and are preserved.
+Mobile builds publish PNG captures through the system media library. iOS uses
+add-only Photos access, and Android uses MediaStore under `Pictures/Screenshots`.
+The results action remains available for another capture or a retry. The game
+reports success after the library accepts the image.
 
 The guest's `screenshots/_keepme` still makes Ultimate's authored capture button
 available, and the private IPA supplies that placeholder. It and the relative
 fallback no longer determine the host destination; game data stays read-only.
+Private iOS IPAs include Ultimate 2.11 and start with it by default. The first
+upgrade from the former retail default switches once and saves subsequent Game
+Version choices.
 
-The log records each successful filename and capture/write errors. Ultimate's
-authored footer still changes to `Screenshot Saved` without checking success;
-that label alone is not proof that a file was written. Host tests cover the BMP
-pixels, dimensions, row padding, destination selection and collision/error paths;
-visual verification of the results button remains a gameplay check.
+Host tests cover the BMP and PNG pixel layouts, dimensions, row padding,
+desktop destination selection and file collisions.
 
 ## 3. The evidence: the mod's executable differs from retail in 12 bytes
 

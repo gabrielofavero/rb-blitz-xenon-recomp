@@ -85,6 +85,15 @@ int main() {
   CHECK_EQ(snapshot.directory, 0u);
   CHECK_FALSE(snapshot.active);
   CHECK_TRUE(snapshot.screen == "game_screen");
+  BeginCase("autosave stays cropped when the guest switches to the compact startup target");
+  const bool warning = PortraitSplashScreen("autosave_warning_screen", "autosave_warning_panel");
+  CHECK_TRUE(CropPortraitInterface("autosave_warning_screen", warning, false, false));
+  const bool splash = PortraitSplashScreen("splash_screen", "splash_panel");
+  CHECK_TRUE(CropPortraitInterface("splash_screen", splash, false, true));
+  CHECK_TRUE(CropPortraitInterface("splash_screen", splash, true, true));
+  CHECK_FALSE(CropPortraitInterface("splash_screen", splash, true, false));
+  CHECK_FALSE(CropPortraitInterface("settings_screen", true, true, true));
+  CHECK_FALSE(CropPortraitInterface("unknown_screen", false, false, true));
   BeginCase("portrait pause fits all nine native actions inside its panel");
   CHECK_TRUE(PortraitSplashScreen("game_screen", "pause_panel"));
   CHECK_FALSE(PortraitSplashScreen("game_screen", "game_panel"));

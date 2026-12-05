@@ -15,12 +15,17 @@ final class NativeSetup {
     private NativeSetup() {}
 
     static String setupText(String key) {
-        return new String(translation("recomp.setup." + key), StandardCharsets.UTF_8);
+        return text("recomp.setup." + key);
+    }
+
+    static String text(String key) {
+        return new String(translation(key), StandardCharsets.UTF_8);
     }
 
     static native void setLocale(String languageTag);
     private static native byte[] translation(String key);
     static native String[] open(String destination);
+    static native String probe(String source);
     static native boolean validateSave(String path);
     static native String[] prepare(String destination, String source, int operation,
                                    SetupActivity.ImportJob job);

@@ -1265,7 +1265,8 @@ void TestResolutionProfileCrashRecovery() {
       ResolutionProfileState journal;
       CHECK_TRUE(journal.Open(refused, &error));
       CHECK_FALSE(journal.Recover(requested, &error));
-      CHECK_TRUE(journal.Begin(requested, gameplay, "native-game", &error));
+      // A live mobile attempt can stay in memory until a backend refusal.
+      CHECK_TRUE(journal.Begin(requested, gameplay, "native-game", &error, false));
       CHECK_TRUE(journal.Rejected(&error));
       if (clean_close) CHECK_TRUE(journal.Closed(&error));
     }
@@ -1548,7 +1549,7 @@ int main() {
       }
       if (row.id == SettingId::kInterfaceRenderScale || row.id == SettingId::kGameplayRenderScale) {
         CHECK_EQ(row.compiled_default.integer,720);
-        CHECK_EQ(row.availability == Availability::kHidden, !schema::IsMobile(platform));
+        CHECK_TRUE(row.availability == Availability::kHidden);
       }
     }
   }

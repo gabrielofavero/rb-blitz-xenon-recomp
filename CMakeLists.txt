@@ -428,12 +428,15 @@ else()
         src/messages/messages_update_runtime.cpp)
     if(RBBLITZ_IOS)
         list(APPEND RBBLITZ_SOURCES src/store/store_apple.mm src/platform/ios_runtime.mm
-            src/platform/ios_display.mm src/platform/ios_render_budget.mm)
+            src/platform/ios_display.mm src/platform/ios_render_budget.mm src/platform/ios_startup.mm
+            src/platform/ios_screenshot_library.mm)
         set_source_files_properties(src/store/store_apple.mm src/platform/ios_runtime.mm
-            src/platform/ios_display.mm src/platform/ios_render_budget.mm
+            src/platform/ios_display.mm src/platform/ios_render_budget.mm src/platform/ios_startup.mm
+            src/platform/ios_screenshot_library.mm
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     elseif(ANDROID)
-        list(APPEND RBBLITZ_SOURCES src/platform/android_lifecycle.cpp src/store/store_android.cpp)
+        list(APPEND RBBLITZ_SOURCES src/platform/android_lifecycle.cpp
+            src/platform/android_screenshot_library.cpp src/store/store_android.cpp)
     else()
         list(APPEND RBBLITZ_SOURCES src/store/store_curl.cpp)
     endif()
@@ -551,7 +554,7 @@ if(ANDROID)
 endif()
 if(RBBLITZ_IOS)
     target_link_libraries(rb_blitz PRIVATE "-framework UIKit" "-framework Foundation"
-        "-framework Metal" "-framework QuartzCore")
+        "-framework Metal" "-framework QuartzCore" "-framework CoreGraphics" "-framework Photos")
     set_target_properties(rb_blitz PROPERTIES
         MACOSX_BUNDLE FALSE
         OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED ON
@@ -643,6 +646,9 @@ set_source_files_properties(src/graphics/development_coverage.cpp PROPERTIES COM
 target_link_libraries(rb_blitz PRIVATE xxhash ${RBBLITZ_SONG_CRYPTO} rb_blitz_native_song_codecs)
 if(NOT RBBLITZ_XBOX_UWP)
     target_link_libraries(rb_blitz PRIVATE SDL3::SDL3)
+endif()
+if(RBBLITZ_IOS OR ANDROID)
+    target_sources(rb_blitz PRIVATE src/fs/screenshot_png.cpp)
 endif()
 if(RBBLITZ_XBOX_UWP)
     target_link_libraries(rb_blitz PRIVATE winhttp windowscodecs WindowsApp)
@@ -1399,8 +1405,10 @@ if(BUILD_TESTING)
     target_include_directories(rb_blitz_local_save_tests PRIVATE src)
     add_test(NAME local_save COMMAND rb_blitz_local_save_tests)
 
-    add_executable(rb_blitz_screenshots_tests tests/screenshots_tests.cpp src/fs/screenshots.cpp)
+    add_executable(rb_blitz_screenshots_tests tests/screenshots_tests.cpp src/fs/screenshots.cpp
+        src/fs/screenshot_png.cpp)
     target_include_directories(rb_blitz_screenshots_tests PRIVATE src)
+    target_link_libraries(rb_blitz_screenshots_tests PRIVATE SDL3::SDL3)
     add_test(NAME screenshots COMMAND rb_blitz_screenshots_tests)
 
     add_executable(rb_blitz_crypto_keytable_tests
@@ -1995,6 +2003,9 @@ if(BUILD_TESTING)
     add_executable(rb_blitz_mobile_render_scale_policy_tests tests/mobile_render_scale_policy_tests.cpp)
     target_include_directories(rb_blitz_mobile_render_scale_policy_tests PRIVATE src tests)
     add_test(NAME mobile_render_scale_policy COMMAND rb_blitz_mobile_render_scale_policy_tests)
+    add_executable(rb_blitz_ios_resize_settling_tests tests/ios_resize_settling_tests.cpp)
+    target_include_directories(rb_blitz_ios_resize_settling_tests PRIVATE src)
+    add_test(NAME ios_resize_settling COMMAND rb_blitz_ios_resize_settling_tests)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game/ultimate/gen/patch_xbox.hdr")
         add_test(NAME settings_restore_payload
                  COMMAND rb_blitz_settings_service_tests

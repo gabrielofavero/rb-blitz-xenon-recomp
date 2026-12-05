@@ -31,4 +31,9 @@ void Configure();
 // at link time and never change.
 void InstallSink(RequestSink* sink, SinkQueries* queries);
 
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+void RequestMobilePerformanceApply();
+void ApplyPendingMobilePerformancePlus();
+#endif
+
 }  // namespace rb_blitz::settings::bridge

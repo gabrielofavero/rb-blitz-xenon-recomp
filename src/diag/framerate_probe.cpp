@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "diag/framerate_probe.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -8,10 +9,14 @@
 #include <fstream>
 #include <mutex>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "hooks/content_progress.h"
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#include "hooks/settings_bridge_hooks.h"
+#endif
 #include "settings/runtime_settings.h"
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_runtime.h"
@@ -28,6 +33,64 @@ namespace rb_blitz::diag::framerate_probe {
 namespace {
 using Clock = std::chrono::steady_clock;
 namespace trace = rex::diagnostics::compile_trace;
+
+#if defined(RB_BLITZ_IOS)
+struct ResizeSwaps {
+  int tier = 0;
+  bool gameplay = false;
+};
+std::atomic<uint64_t> g_ios_guest_swaps{0};
+std::atomic<ResizeSwaps> g_ios_resize_capture{ResizeSwaps{}};
+std::mutex g_ios_cadence_mutex;
+IOSSwapCadenceHistory g_ios_cadence;
+Clock::time_point g_ios_previous_swap;
+std::thread::id g_ios_previous_swap_thread;
+
+void ObserveIOSResizeSwap() {
+  struct Window {
+    ResizeSwaps resize;
+    unsigned remaining = 0;
+    double first_ms = 0;
+    double max_ms = 0;
+  };
+  constexpr unsigned kIntervals = 5;
+  thread_local Window window;
+  thread_local Clock::time_point previous;
+  const auto now = Clock::now();
+  if (const auto resize = g_ios_resize_capture.exchange({}, std::memory_order_relaxed); resize.tier) {
+    window = {resize, kIntervals};
+    REXLOG_INFO("render: iOS resize first guest swap context={} tier={}p",
+                resize.gameplay ? "gameplay" : "interface", resize.tier);
+    rex::log::Flush();
+  }
+  const auto elapsed = now - previous;
+  if (window.remaining && previous != Clock::time_point{} && elapsed <= std::chrono::seconds(2)) {
+    const double ms = std::chrono::duration<double, std::milli>(elapsed).count();
+    if (window.remaining == kIntervals) window.first_ms = ms;
+    window.max_ms = std::max(window.max_ms, ms);
+    if (--window.remaining == 0)
+      REXLOG_INFO("render: iOS resize cadence context={} tier={}p first_swap_ms={:.2f} max_swap_ms={:.2f} intervals={}",
+                  window.resize.gameplay ? "gameplay" : "interface", window.resize.tier,
+                  window.first_ms, window.max_ms, kIntervals);
+  } else if (elapsed > std::chrono::seconds(2)) {
+    window = {};
+  }
+  previous = now;
+
+  const auto thread = std::this_thread::get_id();
+  std::lock_guard lock(g_ios_cadence_mutex);
+  const auto sequence = g_ios_guest_swaps.fetch_add(1, std::memory_order_relaxed) + 1;
+  const auto interval = std::chrono::duration_cast<std::chrono::microseconds>(now - g_ios_previous_swap);
+  if (g_ios_previous_swap == Clock::time_point{} || thread != g_ios_previous_swap_thread ||
+      interval.count() <= 0 || interval > std::chrono::seconds(2)) {
+    g_ios_cadence.Reset(sequence);
+  } else {
+    g_ios_cadence.Record(sequence, static_cast<uint32_t>(interval.count()));
+  }
+  g_ios_previous_swap = now;
+  g_ios_previous_swap_thread = thread;
+}
+#endif
 
 rex::Setting<bool> probe_frame_timing{
     &rb_blitz::settings::TitleSettingOwner("blitz.diagnostics"), "probe_frame_timing", false,
@@ -258,6 +321,9 @@ void ObserveFrameRoute(FrameRoute route, uint64_t attempt_id) {
 }
 
 void CompleteGuestPresent() {
+#if defined(RB_BLITZ_IOS)
+  ObserveIOSResizeSwap();
+#endif
   if (rb_blitz::settings::title::probe_framerate.Get()) {
     g_guest_presents.fetch_add(1, std::memory_order_relaxed);
   }
@@ -268,6 +334,28 @@ void CompleteGuestPresent() {
                                    point, point});
   }
 }
+
+#if defined(RB_BLITZ_IOS)
+uint64_t IOSGuestPresentSequence() {
+  return g_ios_guest_swaps.load(std::memory_order_relaxed);
+}
+
+void CaptureIOSResizeSwaps(int source_height, bool gameplay) {
+  g_ios_resize_capture.store({source_height, gameplay}, std::memory_order_relaxed);
+}
+
+IOSSwapCadence ReadIOSSwapCadence(uint64_t& cursor) {
+  std::lock_guard lock(g_ios_cadence_mutex);
+  const auto sequence = IOSGuestPresentSequence();
+  return g_ios_cadence.Read(std::exchange(cursor, sequence), sequence);
+}
+
+void ResetIOSSwapCadence() {
+  std::lock_guard lock(g_ios_cadence_mutex);
+  g_ios_previous_swap = {};
+  g_ios_cadence.Reset(IOSGuestPresentSequence());
+}
+#endif
 
 void ObserveSongClock(double raw, double filtered) {
   if (!rb_blitz::settings::title::probe_framerate.Get() || !std::isfinite(raw) ||
@@ -310,17 +398,18 @@ namespace {
 void PaceGuestFrame() {
   using Clock = std::chrono::steady_clock;
   thread_local auto last_frame = Clock::time_point::min();
+  const int fps = rb_blitz::settings::FrameRateLimit(rb_blitz::settings::title::fps_limit.Get());
+#if defined(RB_BLITZ_IOS)
+  rb_blitz::platform::SampleIOSPerformance(fps);
+#endif
   const auto now = Clock::now();
-  const auto limit = rb_blitz::settings::title::fps_limit.Get();
-  if (limit == "uncapped" || rb_blitz::content_progress::IsFramerateUncapped()) {
+  if (!fps
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
+      || rb_blitz::content_progress::IsFramerateUncapped()
+#endif
+  ) {
     last_frame = now;
     return;
-  }
-  int fps = 60;
-  if (limit == "30") {
-    fps = 30;
-  } else if (limit == "120") {
-    fps = 120;
   }
   const auto period = std::chrono::ceil<std::chrono::microseconds>(
       std::chrono::duration<double>(1.0 / fps));
@@ -328,8 +417,14 @@ void PaceGuestFrame() {
   if (now < deadline) {
     rex::platform::SleepFor(std::chrono::ceil<std::chrono::microseconds>(deadline - now));
   }
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  // Preserve the selected cadence across small timer overshoots.
+  const auto woke = Clock::now();
+  last_frame = woke < deadline + period / 2 ? deadline : woke;
+#else
   // Rebase after stalls and sleep overshoot so later frames do not bunch up.
   last_frame = Clock::now();
+#endif
 }
 
 }  // namespace
@@ -339,6 +434,9 @@ void PaceGuestFrame() {
 REX_HOOK_RAW(sub_82190218) {
 #if defined(RB_BLITZ_IOS)
   rb_blitz::platform::WaitForIOSForeground();
+#endif
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+  rb_blitz::settings::bridge::ApplyPendingMobilePerformancePlus();
 #endif
   {
     const rb_blitz::diag::framerate_probe::ScopedDrawTiming frame_timing;

@@ -43,8 +43,9 @@ by per-buffer limits and peak budgets. Authored portrait Interface routes use
 compact targets, now including portrait gameplay and matching camera culling.
 EDRAM attachment sizing retains guest-visible address ownership; necessary effects
 and historical resolved data still consume memory. There is no blanket removal
-of all offscreen work or a proportional whole-process-memory saving. iOS chooses capacity from selected profiles and starts at 720p without
-verified performance evidence. Allocation refusal latches conservative recovery
+of all offscreen work or a proportional whole-process-memory saving. The initial
+profile-based iOS rollout used a 720p startup while device performance was
+unverified. Allocation refusal latches conservative recovery
 and cannot be confirmed by later incomplete frames. High-resolution device boot,
 resident footprint and sustained performance remain unverified pending the signed
 install. Full live capacity growth remains unsupported. See
@@ -62,6 +63,14 @@ specialization reduced whole-frame GPU time by 10–12% across two
 instrumented 1080p comparisons. Sustained 60 FPS and signed iOS runs remain
 unqualified.
 [Current captures](../plans/in-progress/2026-11-26-apple-performance-plan.md#8-implementation-record)
+
+**iOS adaptive resize stability (2026-12-04):** iPhone logs recorded a
+512.96 ms guest swap gap after installing a higher interface tier and falling
+process memory headroom during successive thermal downshifts. Live resize
+admission now uses Vulkan allocation totals, swap cadence, and GPU retirement
+progress. Signed-device validation of stability, peak memory, and promotion
+cadence remains open.
+[Implementation and device acceptance](../plans/finished/2026-12-04-ios-adaptive-resize-admission-plan.md)
 
 The 2026-11-26 720p captures recorded 46.0 versus 43.1 guest iterations/s
 with and without guest register localization. SDK 0100 and its 61 explicit

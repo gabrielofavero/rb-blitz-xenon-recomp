@@ -7,8 +7,8 @@ and leaves for [`../finished/`](../finished/) when it is delivered — one `git 
 The [translation plan](2026-11-29-translation-plan.md) tracks six source catalogs,
 native guest locale records, the Startup language selector, and outstanding acceptance checks.
 
-The [Android release plan](2026-11-29-android-release-plan.md) tracks native bring-up, first-launch
-setup, emulator checks, physical-device acceptance, and the public ARM64 APK.
+The [Android release record](../finished/2026-11-29-android-release-plan.md) covers native
+bring-up, emulator checks, physical-device acceptance, and the public ARM64 APK.
 
 The [core game performance plan](2026-11-29-cross-platform-performance-plan.md)
 tracks shared renderer and guest work and remaining platform qualification.

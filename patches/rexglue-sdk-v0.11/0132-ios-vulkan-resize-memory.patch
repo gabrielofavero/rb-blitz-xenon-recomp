@@ -1,0 +1,684 @@
+diff --git a/include/rex/gpu/graphics_resize_memory.h b/include/rex/gpu/graphics_resize_memory.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/gpu/graphics_resize_memory.h
+@@ -0,0 +1,37 @@
++#pragma once
++
++#include <rex/module.h>
++#include <rex/types.h>
++
++namespace rex::gpu {
++
++/** Dedicated Vulkan backing owned by the iOS renderer, in allocation bytes.
++ * Each live total excludes its retired total. Mailbox images are counted once
++ * through the last GPU and paint reference. OS swapchain memory is separate.
++ */
++struct ResizeMemoryState {
++  bool available = false;
++  u64 render_target_bytes = 0;
++  u64 retired_render_target_bytes = 0;
++  u64 scaled_resolve_bytes = 0;
++  u64 retired_scaled_resolve_bytes = 0;
++  u64 mailbox_bytes = 0;
++  u64 retired_mailbox_bytes = 0;
++  u64 largest_active_scaled_resolve_bytes = 0;
++  u64 scaled_resolve_limit_bytes = 0; /**< Zero without a segmented backing limit. */
++  u64 retirement_sequence = 0;        /**< Increases as retired allocations are freed. */
++  u64 submitted_submission = 0;
++  u64 completed_submission = 0;
++  u32 guest_frontbuffer_width = 0;    /**< Raw dimensions of the current guest swap size. */
++  u32 guest_frontbuffer_height = 0;
++  u64 frontbuffer_size_submission = 0; /**< First submitted mailbox write for this size. */
++};
++
++/** Optional iOS Vulkan observation. Reads return a synchronized snapshot without GPU waits.
++ * Sequence and submission values are scoped to the active Vulkan device.
++ */
++REX_DECLARE_INTERFACE(IGraphicsResizeMemory, 1)
++  [[nodiscard]] virtual ResizeMemoryState GetResizeMemoryState() const = 0;
++};
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -19,6 +19,9 @@
+ 
+ #include "gpu/xenos/host/vulkan/vulkan_instance.h"
+ #include "gpu/xenos/host/vulkan/vulkan_settings.h"
++#if REX_PLATFORM_IOS
++#include "gpu/xenos/host/vulkan/vulkan_resize_memory.h"
++#endif
+ #include <rex/types.h>
+ #include <rex/gpu/queue_lifecycle.h>
+ #include <rex/result.h>
+@@ -340,6 +343,10 @@
+ 
+   const MemoryTypes& GetMemoryTypes() const { return memory_types_; }
+ 
++#if REX_PLATFORM_IOS
++  const std::shared_ptr<VulkanResizeMemory>& GetResizeMemory() const { return resize_memory_; }
++#endif
++
+   /** Reports whether vulkan.require_geometry_shader was set at creation. */
+   bool IsGeometryShaderRequired() const { return requires_geometry_shader_; }
+   /** Reports whether vulkan.require_fill_mode_non_solid was set at creation. */
+@@ -366,6 +373,9 @@
+   u32 queue_family_sparse_binding_ = UINT32_MAX;
+ 
+   MemoryTypes memory_types_;
++#if REX_PLATFORM_IOS
++  std::shared_ptr<VulkanResizeMemory> resize_memory_ = std::make_shared<VulkanResizeMemory>();
++#endif
+ };
+ 
+ }  // namespace vulkan
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -802,6 +802,9 @@
+     {
+       guest_output_image_refresher_submission_tracker_.AwaitSubmissionCompletion(
+           image_instance.last_refresher_submission);
++#if REX_PLATFORM_IOS
++      image_instance.image->TrackRetirement();
++#endif
+       image_instance.image.reset();
+     }
+   }
+@@ -852,6 +855,7 @@
+   // Fall back to the normal wait and reclaim path if the new image cannot
+   // coexist with the old one.
+   if (!next) return false;
++  image_instance.image->TrackRetirement();
+   *slot = std::move(image_instance);
+   image_instance.SetToNewImage(std::move(next), guest_output_image_next_version_++);
+   return true;
+@@ -1246,8 +1250,20 @@
+   }
+   if (memory_ != VK_NULL_HANDLE) {
+     dfn.vkFreeMemory(device, memory_, nullptr);
+-  }
+-}
++#if REX_PLATFORM_IOS
++    vulkan_device_->GetResizeMemory()->Free(VulkanResizeMemory::Allocation::kMailbox,
++                                           allocation_bytes_, allocation_retired_);
++#endif
++  }
++}
++
++#if REX_PLATFORM_IOS
++void VulkanPresenter::GuestOutputImage::TrackRetirement() {
++  allocation_retired_ = true;
++  vulkan_device_->GetResizeMemory()->Retire(VulkanResizeMemory::Allocation::kMailbox,
++                                           allocation_bytes_);
++}
++#endif
+ 
+ bool VulkanPresenter::GuestOutputImage::Initialize() {
+   VkImageCreateInfo image_create_info;
+@@ -1269,11 +1285,17 @@
+   image_create_info.queueFamilyIndexCount = 0;
+   image_create_info.pQueueFamilyIndices = nullptr;
+   image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++  VkDeviceSize allocation_bytes = 0;
+   if (!gpu::vulkan::objects::CreateDedicatedAllocationImage(
+           vulkan_device_, image_create_info, gpu::vulkan::objects::MemoryPurpose::kDeviceLocal,
+-          image_, memory_)) {
++          image_, memory_, nullptr, &allocation_bytes)) {
+     REXUI_FAIL(false, "VulkanPresenter: Failed to create a guest output image");
+   }
++#if REX_PLATFORM_IOS
++  allocation_bytes_ = allocation_bytes;
++  vulkan_device_->GetResizeMemory()->Allocate(VulkanResizeMemory::Allocation::kMailbox,
++                                              allocation_bytes_);
++#endif
+ 
+   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+   const VkDevice device = vulkan_device_->GetDevice();
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -203,6 +203,9 @@
+     VkImage GetImage() const { return image_; }
+     VkDeviceMemory GetMemory() const { return memory_; }
+     VkImageView GetView() const { return view_; }
++#if REX_PLATFORM_IOS
++    void TrackRetirement();
++#endif
+ 
+    private:
+     bool Initialize();
+@@ -213,6 +216,10 @@
+     VkImage image_ = VK_NULL_HANDLE;
+     VkDeviceMemory memory_ = VK_NULL_HANDLE;
+     VkImageView view_ = VK_NULL_HANDLE;
++#if REX_PLATFORM_IOS
++    VkDeviceSize allocation_bytes_ = 0;
++    bool allocation_retired_ = false;
++#endif
+   };
+ 
+   struct GuestOutputImageInstance {
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_resize_memory.h b/src/gpu/xenos/host/vulkan/vulkan_resize_memory.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/host/vulkan/vulkan_resize_memory.h
+@@ -0,0 +1,115 @@
++#pragma once
++
++#include <algorithm>
++#include <memory>
++#include <mutex>
++#include <utility>
++
++#include <rex/gpu/graphics_resize_memory.h>
++
++namespace rex::gpu::vulkan {
++
++class VulkanResizeMemory {
++ public:
++  enum class Allocation {
++    kRenderTarget,
++    kScaledResolve,
++    kMailbox,
++  };
++
++  ResizeMemoryState Snapshot() const {
++    std::lock_guard lock(mutex_);
++    return state_;
++  }
++
++  void Allocate(Allocation kind, u64 bytes) {
++    std::lock_guard lock(mutex_);
++    auto [live, retired] = GetTotals(kind);
++    live += bytes;
++    if (kind == Allocation::kScaledResolve) {
++      state_.largest_active_scaled_resolve_bytes =
++          std::max(state_.largest_active_scaled_resolve_bytes, bytes);
++    }
++  }
++
++  void Retire(Allocation kind, u64 bytes, u64 largest_active_scaled_resolve = 0) {
++    std::lock_guard lock(mutex_);
++    auto [live, retired] = GetTotals(kind);
++    live -= bytes;
++    retired += bytes;
++    if (kind == Allocation::kScaledResolve) {
++      state_.largest_active_scaled_resolve_bytes = largest_active_scaled_resolve;
++    }
++  }
++
++  void Free(Allocation kind, u64 bytes, bool was_retired) {
++    if (!bytes) return;
++    std::lock_guard lock(mutex_);
++    auto [live, retired] = GetTotals(kind);
++    if (was_retired) {
++      retired -= bytes;
++      ++state_.retirement_sequence;
++    } else {
++      live -= bytes;
++      if (kind == Allocation::kScaledResolve && !live) {
++        state_.largest_active_scaled_resolve_bytes = 0;
++      }
++    }
++  }
++
++  void SetScaledResolveLimit(u64 bytes) {
++    std::lock_guard lock(mutex_);
++    state_.scaled_resolve_limit_bytes = bytes;
++  }
++
++  void BeginCommandProcessor() {
++    std::lock_guard lock(mutex_);
++    submission_base_ = state_.submitted_submission;
++    state_.guest_frontbuffer_width = 0;
++    state_.guest_frontbuffer_height = 0;
++    state_.frontbuffer_size_submission = 0;
++  }
++
++  void Submitted(u64 submission) {
++    std::lock_guard lock(mutex_);
++    state_.submitted_submission = submission_base_ + submission;
++  }
++
++  void Completed(u64 submission) {
++    std::lock_guard lock(mutex_);
++    state_.completed_submission = submission_base_ + submission;
++  }
++
++  void SubmitFrontbufferSize(u32 width, u32 height, u64 submission) {
++    if (!width || !height) return;
++    std::lock_guard lock(mutex_);
++    if (state_.guest_frontbuffer_width == width && state_.guest_frontbuffer_height == height) {
++      return;
++    }
++    state_.guest_frontbuffer_width = width;
++    state_.guest_frontbuffer_height = height;
++    state_.frontbuffer_size_submission = submission_base_ + submission;
++  }
++
++ private:
++  std::pair<u64&, u64&> GetTotals(Allocation kind) {
++    switch (kind) {
++      case Allocation::kRenderTarget:
++        return {state_.render_target_bytes, state_.retired_render_target_bytes};
++      case Allocation::kScaledResolve:
++        return {state_.scaled_resolve_bytes, state_.retired_scaled_resolve_bytes};
++      case Allocation::kMailbox:
++        return {state_.mailbox_bytes, state_.retired_mailbox_bytes};
++    }
++    std::unreachable();
++  }
++
++  mutable std::mutex mutex_;
++  ResizeMemoryState state_{.available = true};
++  u64 submission_base_ = 0;
++};
++
++/** Publishes the selected device to the Vulkan provider's optional module interface. */
++void SetActiveVulkanResizeMemory(const std::shared_ptr<VulkanResizeMemory>& memory);
++
++}  // namespace rex::gpu::vulkan
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -1059,6 +1059,9 @@
+   InvalidateAllVertexBufferResidency();
+ 
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++#if REX_PLATFORM_IOS
++  vulkan_device->GetResizeMemory()->BeginCommandProcessor();
++#endif
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+   const gpu::vulkan::VulkanDevice::Properties& device_properties = vulkan_device->GetProperties();
+@@ -2820,6 +2823,9 @@
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
+        swap_post_effect,
++#if REX_PLATFORM_IOS
++       frontbuffer_width, frontbuffer_height,
++#endif
+        swap_source_needs_rb_swap](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
+         // Opens a submission when the swap is the only command in the frame.
+         if (!BeginSubmission(true)) {
+@@ -3299,7 +3305,15 @@
+ 
+         // Everything submits before the image returns to the presenter, release barrier included.
+         timing.End();
++#if REX_PLATFORM_IOS
++        const u64 submission = GetCurrentSubmission();
++        if (EndSubmission(true) && GetCurrentSubmission() > submission) {
++          vulkan_device->GetResizeMemory()->SubmitFrontbufferSize(
++              frontbuffer_width, frontbuffer_height, submission);
++        }
++#else
+         EndSubmission(true);
++#endif
+         return true;
+       },
+       observed_swap_id);
+@@ -5365,6 +5379,9 @@
+     dfn.vkFreeMemory(device, destroy_pair.second, nullptr);
+     destroy_memory_.pop_front();
+   }
++#if REX_PLATFORM_IOS
++  vulkan_device->GetResizeMemory()->Completed(submission_completed_);
++#endif
+ }
+ 
+ bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {
+@@ -5745,6 +5762,9 @@
+     command_buffers_writable_.pop_back();
+     submissions_in_flight_fences_.push_back(fence);
+     fences_free_.pop_back();
++#if REX_PLATFORM_IOS
++    vulkan_device->GetResizeMemory()->Submitted(submission_current);
++#endif
+ 
+     submission_open_ = false;
+   }
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -1883,7 +1883,25 @@
+   dfn.vkDestroyImageView(device, view_depth_color_, nullptr);
+   dfn.vkDestroyImage(device, image_, nullptr);
+   dfn.vkFreeMemory(device, memory_, nullptr);
++#if REX_PLATFORM_IOS
++  vulkan_device->GetResizeMemory()->Free(VulkanResizeMemory::Allocation::kRenderTarget,
++                                        allocation_bytes_, allocation_retired_);
++#endif
+ }
++
++#if REX_PLATFORM_IOS
++void VulkanRenderTargetCache::VulkanRenderTarget::TrackAllocation(VkDeviceSize bytes) {
++  allocation_bytes_ = bytes;
++  render_target_cache_.command_processor_.GetVulkanDevice()->GetResizeMemory()->Allocate(
++      VulkanResizeMemory::Allocation::kRenderTarget, bytes);
++}
++
++void VulkanRenderTargetCache::VulkanRenderTarget::TrackRetirement() {
++  allocation_retired_ = true;
++  render_target_cache_.command_processor_.GetVulkanDevice()->GetResizeMemory()->Retire(
++      VulkanResizeMemory::Allocation::kRenderTarget, allocation_bytes_);
++}
++#endif
+ 
+ u32 VulkanRenderTargetCache::GetMaxRenderTargetWidth() const {
+   const gpu::vulkan::VulkanDevice::Properties& device_properties =
+@@ -1950,9 +1968,10 @@
+   }
+   VkImage image;
+   VkDeviceMemory memory;
++  VkDeviceSize allocation_bytes = 0;
+   if (!gpu::vulkan::objects::CreateDedicatedAllocationImage(
+           vulkan_device, image_create_info, gpu::vulkan::objects::MemoryPurpose::kDeviceLocal,
+-          image, memory)) {
++          image, memory, nullptr, &allocation_bytes)) {
+     if (IsDrawResolutionScaled() &&
+         physical_height == GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples)) {
+       command_processor_.ReportResolutionAllocationFailure();
+@@ -2116,16 +2135,18 @@
+   dfn.vkUpdateDescriptorSets(device, key.is_depth ? 2 : 1, descriptor_set_write, 0, nullptr);
+ 
+   if (CanBoundRenderTarget(key)) {
+-    VkMemoryRequirements requirements;
+-    dfn.vkGetImageMemoryRequirements(device, image, &requirements);
+     REXGPU_INFO("Vulkan {} render target allocation: EDRAM base {}, {}x{}, {} bytes",
+                 key.is_depth ? "depth/stencil" : "RGBA8", u32(key.base_tiles), image_create_info.extent.width,
+-                image_create_info.extent.height, requirements.size);
+-  }
+-
+-  return std::make_unique<VulkanRenderTarget>(
++                image_create_info.extent.height, allocation_bytes);
++  }
++
++  auto target = std::make_unique<VulkanRenderTarget>(
+       key, physical_height, *this, image, memory, view_depth_color, view_depth_stencil,
+       view_stencil, view_srgb, view_color_transfer_separate, descriptor_set_index_transfer_source);
++#if REX_PLATFORM_IOS
++  target->TrackAllocation(allocation_bytes);
++#endif
++  return target;
+ }
+ 
+ void VulkanRenderTargetCache::CopyRenderTargetPrefix(RenderTarget& source,
+@@ -2182,10 +2203,14 @@
+ 
+ void VulkanRenderTargetCache::RetireRenderTarget(std::unique_ptr<RenderTarget> target) {
+   REX_ASSERT(target);
+-  const auto image = static_cast<VulkanRenderTarget&>(*target).GetImage();
++  auto& vulkan_target = static_cast<VulkanRenderTarget&>(*target);
++  const auto image = vulkan_target.GetImage();
+   command_processor_.EndRenderPass(VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+   auto& retired = retired_render_targets_.emplace_back(
+       command_processor_.GetCurrentSubmission(), std::move(target), std::vector<VkFramebuffer>());
++#if REX_PLATFORM_IOS
++  vulkan_target.TrackRetirement();
++#endif
+   for (auto it = framebuffers_.begin(); it != framebuffers_.end();) {
+     const auto& framebuffer = it->second;
+     if (std::ranges::find(framebuffer.attachment_images, image) ==
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+--- a/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -322,6 +322,11 @@
+           descriptor_set_index_transfer_source_(descriptor_set_index_transfer_source) {}
+     ~VulkanRenderTarget();
+ 
++#if REX_PLATFORM_IOS
++    void TrackAllocation(VkDeviceSize bytes);
++    void TrackRetirement();
++#endif
++
+     VkImage GetImage() const { return image_; }
+ 
+     VkImageView GetViewDepthColor() const { return view_depth_color_; }
+@@ -382,6 +387,10 @@
+ 
+     /** Two sampled images for depth and stencil, one for color. */
+     size_t descriptor_set_index_transfer_source_;
++#if REX_PLATFORM_IOS
++    VkDeviceSize allocation_bytes_ = 0;
++    bool allocation_retired_ = false;
++#endif
+ 
+     VkPipelineStageFlags current_stage_mask_ = 0;
+     VkAccessFlags current_access_mask_ = 0;
+diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/texture_cache.cpp
+--- a/src/gpu/xenos/vulkan/texture_cache.cpp
++++ b/src/gpu/xenos/vulkan/texture_cache.cpp
+@@ -2541,6 +2541,9 @@
+     // textures and uploads. Count old in-flight buffers during migrations too.
+     scaled_resolve_segment_budget_ = std::min<u64>(scaled_resolve_segment_budget_,
+         u64(REX_PLATFORM_IOS ? 512 : 1024) << 20);
++#if REX_PLATFORM_IOS
++    vulkan_device->GetResizeMemory()->SetScaledResolveLimit(scaled_resolve_segment_budget_);
++#endif
+     REXGPU_INFO("VulkanTextureCache: range-backed scaled resolves, {} MiB logical, {} MiB peak budget",
+                 scaled_resolve_buffer_size_ >> 20, scaled_resolve_segment_budget_ >> 20);
+     return scaled_resolve_segment_budget_ != 0;
+@@ -2615,20 +2618,28 @@
+   if (scaled_resolve_buffer_ == VK_NULL_HANDLE) {
+     buffer_create_info.flags = 0;
+     VkDeviceMemory imported_memory;
++    VkDeviceSize allocation_bytes = 0;
+     if (command_processor_.GetVulkanSettings().host_memory_backing.Get() &&
+         scaled_resolve_host_backing_.CreateBuffer(vulkan_device, scaled_resolve_buffer_size_,
+             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, scaled_resolve_buffer_, imported_memory,
+             &scaled_resolve_buffer_memory_type_)) {
+       scaled_resolve_buffer_memory_.push_back(imported_memory);
++      allocation_bytes = scaled_resolve_host_backing_.allocation_size();
+     } else if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+             vulkan_device, scaled_resolve_buffer_size_, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+             gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, scaled_resolve_buffer_,
+-            scaled_resolve_buffer_memory_.emplace_back(), &scaled_resolve_buffer_memory_type_)) {
++            scaled_resolve_buffer_memory_.emplace_back(), &scaled_resolve_buffer_memory_type_,
++            &allocation_bytes)) {
+       REXGPU_FAIL(false,
+                   "VulkanTextureCache: Failed to create a scaled resolve buffer with "
+                   "{} MB address space",
+                   scaled_resolve_buffer_size_ >> 20);
+     }
++#if REX_PLATFORM_IOS
++    scaled_resolve_non_segmented_bytes_ = allocation_bytes;
++    vulkan_device->GetResizeMemory()->Allocate(VulkanResizeMemory::Allocation::kScaledResolve,
++                                              allocation_bytes);
++#endif
+     scaled_resolve_buffer_sparse_ = false;
+     scaled_resolve_sparse_granularity_log2_ = UINT32_MAX;
+     scaled_resolve_sparse_allocated_.clear();
+@@ -2653,6 +2664,12 @@
+   }
+   scaled_resolve_buffer_memory_.clear();
+   scaled_resolve_host_backing_.Reset();
++#if REX_PLATFORM_IOS
++  vulkan_device->GetResizeMemory()->Free(VulkanResizeMemory::Allocation::kScaledResolve,
++                                        scaled_resolve_non_segmented_bytes_, false);
++  scaled_resolve_non_segmented_bytes_ = 0;
++  vulkan_device->GetResizeMemory()->SetScaledResolveLimit(0);
++#endif
+   scaled_resolve_sparse_allocated_.clear();
+   scaled_resolve_buffer_size_ = 0;
+   scaled_resolve_buffer_sparse_ = false;
+@@ -2678,6 +2695,11 @@
+     dfn.vkFreeMemory(device->GetDevice(), segment->memory, nullptr);
+     scaled_resolve_segment_bytes_ -= segment->size;
+     // Imported host pages are released by the record after Vulkan releases its memory.
++#if REX_PLATFORM_IOS
++    segment->host_backing.Reset();
++    device->GetResizeMemory()->Free(VulkanResizeMemory::Allocation::kScaledResolve, segment->size,
++                                    segment->retired_submission != 0);
++#endif
+     return true;
+   });
+ }
+@@ -2727,6 +2749,10 @@
+   const auto handle = segment->handle;
+   scaled_resolve_segment_bytes_ += accounted_size;
+   scaled_resolve_segment_buffers_.push_back(std::move(segment));
++#if REX_PLATFORM_IOS
++  device->GetResizeMemory()->Allocate(VulkanResizeMemory::Allocation::kScaledResolve,
++                                      accounted_size);
++#endif
+   REXGPU_INFO("VulkanTextureCache: scaled resolve block {} KiB, {} MiB backing in flight",
+               size >> 10, scaled_resolve_segment_bytes_ >> 20);
+   return handle;
+@@ -2755,6 +2781,19 @@
+                                                        VkDescriptorBufferInfo& binding_out) {
+   return MaterializeDeferredScaledResolves(start_scaled, length_scaled) &&
+          GetScaledResolveBinding(start_scaled, length_scaled, binding_out);
++}
++
++void VulkanTextureCache::RetireScaledResolveSegment(ScaledResolveSegment& segment) {
++  if (segment.retired_submission) return;
++  segment.retired_submission = command_processor_.GetCurrentSubmission();
++#if REX_PLATFORM_IOS
++  u64 largest_active = 0;
++  for (const auto& active : scaled_resolve_segment_buffers_) {
++    if (!active->retired_submission) largest_active = std::max(largest_active, active->size);
++  }
++  command_processor_.GetVulkanDevice()->GetResizeMemory()->Retire(
++      VulkanResizeMemory::Allocation::kScaledResolve, segment.size, largest_active);
++#endif
+ }
+ 
+ void VulkanTextureCache::UseScaledResolveSegments(bool write) {
+@@ -2833,12 +2872,12 @@
+                 VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
+           },
+           [this](u64 handle) {
+-            FindScaledResolveSegment(handle)->retired_submission = command_processor_.GetCurrentSubmission();
++            RetireScaledResolveSegment(*FindScaledResolveSegment(handle));
+           }, binding);
+       if (acquired) return true;
+     } catch (const std::bad_alloc&) {
+       if (auto* candidate = FindScaledResolveSegment(candidate_handle))
+-        candidate->retired_submission = command_processor_.GetCurrentSubmission();
++        RetireScaledResolveSegment(*candidate);
+       REXGPU_ERROR("VulkanTextureCache: scaled resolve range metadata allocation failed");
+     }
+     command_processor_.ReportResolutionAllocationFailure();
+@@ -2876,6 +2915,11 @@
+                   "scaled resolve buffer");
+     }
+     scaled_resolve_buffer_memory_.push_back(allocation_memory);
++#if REX_PLATFORM_IOS
++    scaled_resolve_non_segmented_bytes_ += memory_allocate_info.allocationSize;
++    vulkan_device->GetResizeMemory()->Allocate(VulkanResizeMemory::Allocation::kScaledResolve,
++                                              memory_allocate_info.allocationSize);
++#endif
+ 
+     VkSparseMemoryBind bind;
+     bind.resourceOffset = static_cast<VkDeviceSize>(allocation_range.first)
+diff --git a/src/gpu/xenos/vulkan/texture_cache.h b/src/gpu/xenos/vulkan/texture_cache.h
+--- a/src/gpu/xenos/vulkan/texture_cache.h
++++ b/src/gpu/xenos/vulkan/texture_cache.h
+@@ -477,12 +477,16 @@
+   u64 scaled_resolve_segment_budget_ = 0;
+   ScaledResolveSegment* FindScaledResolveSegment(u64 handle) const;
+   u64 CreateScaledResolveSegment(u64 size);
++  void RetireScaledResolveSegment(ScaledResolveSegment& segment);
+   void ReclaimScaledResolveSegments(bool all = false);
+   void UseScaledResolveSegments(bool write);
+ 
+   objects::HostMemoryBacking scaled_resolve_host_backing_;
+   VkBuffer scaled_resolve_buffer_ = VK_NULL_HANDLE;
+   u64 scaled_resolve_buffer_size_ = 0;
++#if REX_PLATFORM_IOS
++  u64 scaled_resolve_non_segmented_bytes_ = 0;
++#endif
+   bool scaled_resolve_buffer_sparse_ = false;
+   u32 scaled_resolve_buffer_memory_type_ = UINT32_MAX;
+   std::vector<VkDeviceMemory> scaled_resolve_buffer_memory_;
+diff --git a/src/gpu/xenos/vulkan/vulkan_xenos_graphics_driver.cpp b/src/gpu/xenos/vulkan/vulkan_xenos_graphics_driver.cpp
+--- a/src/gpu/xenos/vulkan/vulkan_xenos_graphics_driver.cpp
++++ b/src/gpu/xenos/vulkan/vulkan_xenos_graphics_driver.cpp
+@@ -73,6 +73,12 @@
+ void VulkanXenosGraphicsDriver::CreateProvider(bool with_presentation) {
+   provider_ = rex::gpu::vulkan::VulkanProvider::Create(
+       true, with_presentation, vulkan_settings_.device.Get(), vulkan_settings_);
++#if REX_PLATFORM_IOS
++  if (provider_) {
++    SetActiveVulkanResizeMemory(
++        static_cast<VulkanProvider*>(provider_.get())->GetVulkanDevice()->GetResizeMemory());
++  }
++#endif
+ }
+ 
+ std::unique_ptr<CommandProcessor> VulkanXenosGraphicsDriver::CreateCommandProcessor() {
+diff --git a/src/gpu/xenos/vulkan/vulkan_xenos_provider.cpp b/src/gpu/xenos/vulkan/vulkan_xenos_provider.cpp
+--- a/src/gpu/xenos/vulkan/vulkan_xenos_provider.cpp
++++ b/src/gpu/xenos/vulkan/vulkan_xenos_provider.cpp
+@@ -18,6 +18,9 @@
+ #include <rex/gpu/graphics_driver.h>
+ #include <rex/gpu/graphics_system.h>
+ 
++#if REX_PLATFORM_IOS
++#include "gpu/xenos/host/vulkan/vulkan_resize_memory.h"
++#endif
+ #include "gpu/xenos/xenos_counters.h"
+ #include "gpu/xenos/xenos_graphics_driver_base.h"
+ #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
+@@ -25,6 +28,11 @@
+ namespace rex::gpu::vulkan {
+ 
+ namespace {
++
++#if REX_PLATFORM_IOS
++std::mutex active_resize_memory_mutex;
++std::weak_ptr<VulkanResizeMemory> active_resize_memory;
++#endif
+ 
+ std::unique_ptr<IDriver> CreateDriver() {
+   return std::make_unique<VulkanXenosGraphicsDriver>();
+@@ -37,9 +45,33 @@
+ 
+ }  // namespace
+ 
+-class VulkanXenosProvider final : public IModule, public IDriverModule {
++#if REX_PLATFORM_IOS
++void SetActiveVulkanResizeMemory(const std::shared_ptr<VulkanResizeMemory>& memory) {
++  std::lock_guard lock(active_resize_memory_mutex);
++  active_resize_memory = memory;
++}
++#endif
++
++class VulkanXenosProvider final : public IModule, public IDriverModule
++#if REX_PLATFORM_IOS
++                                  , public IGraphicsResizeMemory
++#endif
++{
+  public:
++#if REX_PLATFORM_IOS
++  REX_MODULE_SERVES(::rex::IDriverModule, IGraphicsResizeMemory)
++
++  ResizeMemoryState GetResizeMemoryState() const override {
++    std::shared_ptr<VulkanResizeMemory> memory;
++    {
++      std::lock_guard lock(active_resize_memory_mutex);
++      memory = active_resize_memory.lock();
++    }
++    return memory ? memory->Snapshot() : ResizeMemoryState{};
++  }
++#else
+   REX_MODULE_SERVES(::rex::IDriverModule)
++#endif
+ 
+   std::string_view GetName() const override { return "rexgpu-xenos-vulkan"; }
+   std::span<const InterfaceType> GetRequiredInterfaces() const override { return kRequired; }
+@@ -55,7 +87,11 @@
+   [[nodiscard]] Result<void> Init() override { return {}; }
+   void Shutdown() override {}
+   IInterface* QueryInterface(std::string_view name, u32 version) override {
++#if REX_PLATFORM_IOS
++    return FindModuleInterface<IDriverModule, IGraphicsResizeMemory>(*this, name, version);
++#else
+     return FindModuleInterface<IDriverModule>(*this, name, version);
++#endif
+   }
+   std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
+ };

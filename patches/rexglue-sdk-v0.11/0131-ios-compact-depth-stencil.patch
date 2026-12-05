@@ -1,0 +1,221 @@
+# Bound iOS Vulkan depth/stencil storage and grow compact images in row classes.
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.cpp b/src/gpu/xenos/pipeline/render_target/cache.cpp
+--- a/src/gpu/xenos/pipeline/render_target/cache.cpp
++++ b/src/gpu/xenos/pipeline/render_target/cache.cpp
+@@ -1008,7 +1008,13 @@
+     depth_render_target_key.msaa_samples = msaa_samples;
+     depth_render_target_key.is_depth = 1;
+     depth_render_target_key.resource_format = resolve_info.depth_edram_info.format;
+-    depth_render_target = GetOrCreateRenderTarget(depth_render_target_key, render_target_height_pixels);
++    const u32 required_height = CanBoundRenderTarget(depth_render_target_key)
++        ? std::max(clear_rectangle.y_pixels + clear_rectangle.height_pixels,
++                   CompactAttachmentOwnerHeight(depth_clear_start_tiles_base_relative +
++                                                    depth_clear_length_tiles,
++                                                depth_render_target_key.GetPitchTiles()))
++        : render_target_height_pixels;
++    depth_render_target = GetOrCreateRenderTarget(depth_render_target_key, required_height);
+     if (!depth_render_target) {
+       depth_render_target_key = RenderTargetKey();
+       depth_clear_length_tiles = 0;
+@@ -1192,6 +1198,12 @@
+ }
+ 
+ bool RenderTargetCache::CanBoundRenderTarget(RenderTargetKey key) const {
++#if REX_PLATFORM_IOS
++  if (key.is_depth) {
++    return key.msaa_samples == xenos::MSAASamples::k1X &&
++           settings_.compact_rgba8_render_targets.Get() && SupportsCompactDepthStencil();
++  }
++#endif
+   return !key.is_depth && key.msaa_samples == xenos::MSAASamples::k1X &&
+          key.GetColorFormat() == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
+          settings_.compact_rgba8_render_targets.Get() && SupportsCompactRenderTargets();
+@@ -1225,11 +1237,13 @@
+     if (previous_height == logical_height) {
+       return current.get();
+     }
+-    const u32 new_height = CompactAttachmentHeight(logical_height, required_height, previous_height);
++    const u32 new_height = CompactAttachmentHeight(logical_height, required_height, previous_height,
++                                                   !REX_PLATFORM_IOS);
+     auto replacement = CreateRenderTarget(key, new_height);
+     if (!replacement) {
+-      REXGPU_ERROR("Failed to grow RGBA8 render target at EDRAM base {} from {} to {} rows",
+-                   static_cast<u32>(key.base_tiles), previous_height, new_height);
++      REXGPU_ERROR("Failed to grow {} render target at EDRAM base {} from {} to {} rows",
++                   key.is_depth ? "depth/stencil" : "RGBA8", static_cast<u32>(key.base_tiles),
++                   previous_height, new_height);
+       return nullptr;
+     }
+     CopyRenderTargetPrefix(*current, *replacement);
+@@ -1238,8 +1252,9 @@
+     std::ranges::fill(last_update_accumulated_render_targets_, nullptr);
+     ResetAccumulatedRenderTargets();
+     RetireRenderTarget(std::move(retired));
+-    REXGPU_INFO("Grew RGBA8 render target at EDRAM base {} from {} to {} rows for {} required rows",
+-                static_cast<u32>(key.base_tiles), previous_height, new_height, required_height);
++    REXGPU_INFO("Grew {} render target at EDRAM base {} from {} to {} rows for {} required rows",
++                key.is_depth ? "depth/stencil" : "RGBA8", static_cast<u32>(key.base_tiles),
++                previous_height, new_height, required_height);
+     return current.get();
+   }
+ 
+@@ -1259,7 +1274,7 @@
+         width, height, static_cast<u32>(1) << static_cast<u32>(key.msaa_samples),
+         key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format),
+         static_cast<u32>(key.base_tiles));
+-    if (height < logical_height) {
++    if (height < logical_height && !key.is_depth) {
+       const u64 row_bytes = u64(width) * GetDrawResolutionScaleX() * GetDrawResolutionScaleY() * 4;
+       REXGPU_INFO("Compact RGBA8 render target at EDRAM base {}: {} of {} rows, {} raw bytes saved",
+                   static_cast<u32>(key.base_tiles), height, logical_height,
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
+--- a/src/gpu/xenos/pipeline/render_target/cache.h
++++ b/src/gpu/xenos/pipeline/render_target/cache.h
+@@ -452,6 +452,9 @@
+ 
+   bool CanBoundRenderTarget(RenderTargetKey key) const;
+   virtual bool SupportsCompactRenderTargets() const { return true; }
++#if REX_PLATFORM_IOS
++  virtual bool SupportsCompactDepthStencil() const { return false; }
++#endif
+   virtual std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key,
+                                                            u32 physical_height) = 0;
+   // A promotion replaces a single-sample RGBA8 image. The native prefix copy
+diff --git a/src/gpu/xenos/pipeline/render_target/compact_height.h b/src/gpu/xenos/pipeline/render_target/compact_height.h
+--- a/src/gpu/xenos/pipeline/render_target/compact_height.h
++++ b/src/gpu/xenos/pipeline/render_target/compact_height.h
+@@ -15,10 +15,10 @@
+ }
+ 
+ // Initial 128-row classes avoid allocation changes for small extent variations.
+-// A compact target may promote once, after which it keeps the original full height.
++// Backends may promote to full height or grow in the same row classes.
+ constexpr u32 CompactAttachmentHeight(u32 logical_height, u32 required_height,
+-                                      u32 current_height = 0) {
+-  if (current_height) {
++                                      u32 current_height = 0, bool promote_to_full = true) {
++  if (current_height && (promote_to_full || required_height <= current_height)) {
+     return required_height > current_height ? logical_height : current_height;
+   }
+   constexpr u32 kRowClass = 128;
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -968,6 +968,25 @@
+         properties.maxExtent.height >= GetMaxRenderTargetHeight();
+     REXGPU_INFO("Vulkan compact RGBA8 render target image copy support: {}",
+                 compact_rgba8_supported_);
++#if REX_PLATFORM_IOS
++    constexpr VkImageUsageFlags depth_usage = VK_IMAGE_USAGE_SAMPLED_BIT |
++        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++        VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++    const std::array depth_formats{GetDepthVulkanFormat(xenos::DepthRenderTargetFormat::kD24S8),
++                                   GetDepthVulkanFormat(xenos::DepthRenderTargetFormat::kD24FS8)};
++    compact_depth_stencil_supported_ = compact_rgba8_supported_ &&
++        std::ranges::all_of(depth_formats, [&](VkFormat depth_format) {
++          VkImageFormatProperties depth_properties;
++          return query_image_format(physical_device, depth_format, VK_IMAGE_TYPE_2D,
++                                   VK_IMAGE_TILING_OPTIMAL, depth_usage, 0, &depth_properties) ==
++                     VK_SUCCESS &&
++                 (depth_properties.sampleCounts & VK_SAMPLE_COUNT_1_BIT) &&
++                 depth_properties.maxExtent.width >= GetMaxRenderTargetWidth() &&
++                 depth_properties.maxExtent.height >= GetMaxRenderTargetHeight();
++        });
++    REXGPU_INFO("Vulkan compact depth/stencil render target image copy support: {}",
++                compact_depth_stencil_supported_);
++#endif
+   }
+ 
+   InitializeCommon(!vulkan_device->GetExtensions().ext_EXT_shader_stencil_export);
+@@ -1921,9 +1940,9 @@
+       image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+     }
+     image_create_info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+-    if (CanBoundRenderTarget(key)) {
+-      image_create_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+-    }
++  }
++  if (CanBoundRenderTarget(key)) {
++    image_create_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+   }
+   if (image_create_info.format == VK_FORMAT_UNDEFINED) {
+     REXGPU_FAIL(nullptr, "VulkanRenderTargetCache: Unknown {} render target format {}",
+@@ -2099,8 +2118,8 @@
+   if (CanBoundRenderTarget(key)) {
+     VkMemoryRequirements requirements;
+     dfn.vkGetImageMemoryRequirements(device, image, &requirements);
+-    REXGPU_INFO("Vulkan RGBA8 render target allocation: EDRAM base {}, {}x{}, {} bytes",
+-                u32(key.base_tiles), image_create_info.extent.width,
++    REXGPU_INFO("Vulkan {} render target allocation: EDRAM base {}, {}x{}, {} bytes",
++                key.is_depth ? "depth/stencil" : "RGBA8", u32(key.base_tiles), image_create_info.extent.width,
+                 image_create_info.extent.height, requirements.size);
+   }
+ 
+@@ -2134,7 +2153,9 @@
+   constexpr auto dst_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+   constexpr auto src_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+   constexpr auto dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+-  const auto range = gpu::vulkan::objects::BuildSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT);
++  const VkImageAspectFlags aspects = key.is_depth
++      ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
++  const auto range = gpu::vulkan::objects::BuildSubresourceRange(aspects);
+   command_processor_.PushImageMemoryBarrier(
+       src.GetImage(), range, src.GetCurrentStageMask(), stage, src.GetCurrentAccessMask(),
+       src_access, src.GetCurrentLayout(), src_layout);
+@@ -2144,13 +2165,19 @@
+   src.SetUsage(stage, src_access, src_layout);
+   dst.SetUsage(stage, dst_access, dst_layout);
+   VkImageCopy region = {};
+-  region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++  region.srcSubresource = region.dstSubresource = {
++      key.is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+   region.extent = {src.GetKey().GetWidth() * GetDrawResolutionScaleX(),
+                    src.GetPhysicalHeight() * GetDrawResolutionScaleY(), 1};
+   command_processor_.SubmitBarriers(
+       true, VulkanCommandProcessor::RenderPassEndReason::kAttachment);
+   command_processor_.GetDeferredCommandBuffer().CmdVkCopyImage(
+       src.GetImage(), src_layout, dst.GetImage(), dst_layout, region);
++  if (key.is_depth) {
++    region.srcSubresource.aspectMask = region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
++    command_processor_.GetDeferredCommandBuffer().CmdVkCopyImage(
++        src.GetImage(), src_layout, dst.GetImage(), dst_layout, region);
++  }
+ }
+ 
+ void VulkanRenderTargetCache::RetireRenderTarget(std::unique_ptr<RenderTarget> target) {
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+--- a/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -188,6 +188,9 @@
+   u32 GetMaxRenderTargetHeight() const override;
+ 
+   bool SupportsCompactRenderTargets() const override { return compact_rgba8_supported_; }
++#if REX_PLATFORM_IOS
++  bool SupportsCompactDepthStencil() const override { return compact_depth_stencil_supported_; }
++#endif
+   std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key,
+                                                    u32 physical_height) override;
+   void CopyRenderTargetPrefix(RenderTarget& source, RenderTarget& destination) override;
+@@ -828,6 +831,9 @@
+   };
+   std::deque<RetiredRenderTarget> retired_render_targets_;
+   bool compact_rgba8_supported_ = false;
++#if REX_PLATFORM_IOS
++  bool compact_depth_stencil_supported_ = false;
++#endif
+ 
+   /**
+    * Set 0 is the EDRAM storage buffer, set 1 is the source depth sampled image (and unused
+diff --git a/tests/unit/gpu/xenos_base_test.cpp b/tests/unit/gpu/xenos_base_test.cpp
+--- a/tests/unit/gpu/xenos_base_test.cpp
++++ b/tests/unit/gpu/xenos_base_test.cpp
+@@ -451,6 +451,9 @@
+   CHECK(compact_height == 640);
+   CHECK(CompactAttachmentHeight(logical_height, 640, compact_height) == 640);
+   CHECK(CompactAttachmentHeight(logical_height, 641, compact_height) == logical_height);
++  CHECK(CompactAttachmentHeight(logical_height, 640, compact_height, false) == 640);
++  CHECK(CompactAttachmentHeight(logical_height, 641, compact_height, false) == 768);
++  CHECK(CompactAttachmentHeight(720, 704, compact_height, false) == 720);
+   CHECK(CompactAttachmentHeight(logical_height, clear_height, logical_height) == logical_height);
+ 
+   // Nonzero scissor, full-height fallback, and a partial wrapped EDRAM row.

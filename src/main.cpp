@@ -22,6 +22,7 @@
 #endif
 #elif defined(RB_BLITZ_IOS)
 #include "platform/ios_runtime.h"
+#include "platform/ios_startup.h"
 #elif defined(__APPLE__)
 #include <crt_externs.h>
 #endif
@@ -46,6 +47,9 @@
 #include "platform/android_paths.h"
 #endif
 
+#if defined(RB_BLITZ_IOS)
+#define SDL_MAIN_HANDLED
+#endif
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
 #include <SDL3/SDL_main.h>
 #endif
@@ -138,6 +142,10 @@ int main(int argc, char** argv) {
         paths.initial_version = argument.substr(version_prefix.size());
         continue;
       }
+      if (argument == "--android-completed-setup=true") {
+        paths.completed_setup = true;
+        continue;
+      }
       for (const auto& option : options) {
         if (argument.starts_with(option.prefix)) {
           paths.*option.field = argument.substr(option.prefix.size());
@@ -156,6 +164,16 @@ int main(int argc, char** argv) {
     RbBlitzApp app;
     return app.RunEntry(rex::CLIArgList::Parse(std::span<const std::string>{}));
   });
+}
+#elif defined(RB_BLITZ_IOS)
+int main(int argc, char** argv) {
+  rb_blitz::platform::InstallIOSQuickActions();
+  return SDL_RunApp(argc, argv, [](int count, char** arguments) {
+    return rex::app::detail::RunGuarded([&] {
+      RbBlitzApp app;
+      return app.RunEntry(rex::CLIArgList::Parse(count, arguments));
+    });
+  }, nullptr);
 }
 #else
 int RunRbBlitz(RbBlitzApp& app, const rex::CLIArgList& args) { return app.RunEntry(args); }

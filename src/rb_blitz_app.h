@@ -19,6 +19,7 @@
 #endif
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_runtime.h"
+#include "platform/ios_startup.h"
 #endif
 #include "input/touch_controls.h"
 #include "ui/gameplay_presentation.h"
@@ -154,6 +155,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   int RunEntry(const rex::CLIArgList& args) {
     InitializeEarlyLocale();
     startup_args_ = rb_blitz::platform::NormalizeBootstrapArguments(args);
+#if defined(RB_BLITZ_IOS)
+    if (!rb_blitz::platform::RunIOSStartupAdvancedMenu()) return 1;
+#endif
 #if defined(RB_BLITZ_IOS_IMPORTER)
     {
       // The importer owns UIKit until assets are ready, before any runtime mounts or drivers exist.
@@ -163,7 +167,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       auto importer = rb_blitz::platform::StartIOSImporter([&ready] { ready.store(true); });
       if (!importer) return 1;
       for (;;) {
-        while (!ready.load()) {
+        while (!ready.load() || rb_blitz::platform::IOSAdvancedMenuActive()) {
           SDL_PumpEvents();
           SDL_Delay(8);
         }
@@ -387,7 +391,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #endif
     ApplyContentLicense();
 #if defined(RB_BLITZ_IOS)
-    REX_TRY_VOID(SetTitleDefault(registry, "log.flush_level", "trace"));
+    // Detailed timings take locks on the guest and GPU threads. Enable them
+    // explicitly for a profiling run and keep ordinary logs buffered.
+    REX_TRY_VOID(SetTitleDefault(registry, "diagnostics.shader_compile_trace", "false"));
 #endif
     if (auto file_setting = registry.Find("log.file_name");
         file_setting && CanSetTitleDefault(**file_setting) &&
@@ -537,11 +543,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::enhancements::LogToggles();
     rb_blitz::menu_filter::Configure(settings_restart_boot_);
     rb_blitz::local_save::Configure(&title);
-#if defined(RB_BLITZ_IOS)
-    rb_blitz::screenshots::Configure(&title, ios_documents_root_);
-#else
     rb_blitz::screenshots::Configure(&title);
-#endif
     rb_blitz::ultimate::Configure(&title, GameRoot());
     log_stage("identity_and_ultimate");
     if (!rb_blitz::dlc::Configure(&title, GameRoot()))
@@ -778,14 +780,19 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     }
 #if defined(RB_BLITZ_ANDROID)
     rb_blitz::platform::SetAndroidActive(active);
+    if (active) rb_blitz::settings::bridge::RequestMobilePerformanceApply();
 #else
     rb_blitz::platform::SetIOSApplicationActive(active);
+    rb_blitz::diag::framerate_probe::ResetIOSSwapCadence();
 #endif
     if (!active) {
       rb_blitz::diag::shader_trace::InvalidateFrameCaptureRoute();
       rb_blitz::input::InvalidateGameplayInput();
       if (checkpoint_frame_timing)
         rb_blitz::diag::framerate_probe::CheckpointFrameCapture();
+#if defined(RB_BLITZ_IOS)
+      if (checkpoint_frame_timing) rex::log::Flush();
+#endif
     }
 #if defined(RB_BLITZ_IOS)
     else {

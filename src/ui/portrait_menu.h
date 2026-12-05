@@ -129,6 +129,8 @@ inline PortraitCareerLeaderboardLayout PortraitCareerLeaderboard(float aspect) {
 
 inline constexpr float kPortraitSongRowHeight = 55;
 inline constexpr float kPortraitSongRowStep = 60;
+// Match the landscape gap between a group heading and its neighboring songs.
+inline constexpr float kPortraitSongHeadingHeight = 46;
 inline constexpr float kPortraitSongArrowScale = .9f;
 inline constexpr float kPortraitSongArrowInset = 22;
 
@@ -265,6 +267,12 @@ inline float PortraitPromptScale(float aspect) {
 
 // Centered within pause.lbl, above the first action in both layouts.
 inline constexpr float kConfirmationPromptBodyHeight = 120;
+
+inline constexpr float ConfirmationPromptButtonTextWidth(bool portrait) {
+  // The authored portrait button has 16 units of padding per side.
+  // Landscape uses the stock list_popup label's 335-unit slot.
+  return portrait ? kPortraitMenuButtonWidth - 32.f : 335.f;
+}
 
 struct PortraitSongLoadingLayout {
   float scene_scale;
@@ -537,6 +545,13 @@ inline bool PortraitSplashScreen(std::string_view screen, std::string_view panel
          PortraitControlsScene(scene) ||
          PortraitControlsPanel(panel) ||
          PortraitPromptScene(scene);
+}
+
+inline bool CropPortraitInterface(std::string_view screen, bool authored, bool compact,
+                                  bool already_cropped) {
+  // The presenter can repaint the last wide autosave output while the guest
+  // builds the first compact splash frame. Keep both at full viewport height.
+  return authored && (!compact || (already_cropped && screen == "splash_screen"));
 }
 
 }  // namespace rb_blitz::ui

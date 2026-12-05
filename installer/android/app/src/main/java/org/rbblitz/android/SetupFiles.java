@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongConsumer;
 import java.util.stream.Stream;
 
 final class SetupFiles {
@@ -53,6 +54,11 @@ final class SetupFiles {
 
     static long copy(InputStream input, OutputStream output, long limit,
                      BooleanSupplier canceled) throws IOException {
+        return copy(input, output, limit, canceled, null);
+    }
+
+    static long copy(InputStream input, OutputStream output, long limit,
+                     BooleanSupplier canceled, LongConsumer progress) throws IOException {
         byte[] buffer = new byte[128 * 1024];
         long copied = 0;
         while (true) {
@@ -62,6 +68,7 @@ final class SetupFiles {
             if (length > limit - copied) throw new IOException(setupText("source_too_large"));
             output.write(buffer, 0, length);
             copied += length;
+            if (progress != null) progress.accept(copied);
         }
     }
 

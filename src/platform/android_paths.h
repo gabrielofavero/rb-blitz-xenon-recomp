@@ -12,6 +12,7 @@ struct AndroidPaths {
   std::filesystem::path cache;
   std::filesystem::path resources;
   std::string initial_version;
+  bool completed_setup = false;
 };
 
 // Set by the SDL entry point before the title starts and valid until it shuts down.

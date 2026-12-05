@@ -51,11 +51,11 @@ class GameplayPresentation final : public rex::ui::DialogBase {
     PortraitViewport viewport{float(width), float(height), float(safe.x), float(safe.y),
                               float(safe.w), float(safe.h)};
 #if defined(RB_BLITZ_IOS)
-    if (window) {
-      const auto native_viewport = platform::IOSWindowViewport(SDL_GetPointerProperty(
-          SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr));
-      if (native_viewport.width > 0 && native_viewport.height > 0) viewport = native_viewport;
-    }
+    void* native_window = window ? SDL_GetPointerProperty(
+        SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr) : nullptr;
+    const auto native_viewport = platform::IOSWindowViewport(native_window);
+    if (native_viewport.width > 0 && native_viewport.height > 0) viewport = native_viewport;
+    refresh_rate_.Update(native_window, settings::FrameRateLimit(settings::title::fps_limit.Get()));
 #endif
 #endif
     const auto previous = CurrentPortraitViewport();
@@ -74,8 +74,8 @@ class GameplayPresentation final : public rex::ui::DialogBase {
       if (ApplyOrientation(portrait)) orientation_ = portrait;
     }
 #endif
-    const bool crop = portrait && !settings::CompactPortraitRenderTargetActive() && (game ||
-        (settings::InterfacePortraitEnabled() && input::PortraitSplashActive()));
+    const bool compact = settings::CompactPortraitRenderTargetActive();
+    const bool crop = portrait && (game ? !compact : input::PortraitInterfaceCropActive(compact, cropped_));
     const bool render_cutoff = crop && game && rb_blitz::settings::title::portrait_render_cutoff.Get();
     const auto source_width = settings::BootRenderWidth();
     const auto source_height = settings::BootRenderHeight();
@@ -121,7 +121,7 @@ class GameplayPresentation final : public rex::ui::DialogBase {
     visible_width_ = visible_width;
     if (entering_crop && preview_notification_) preview_notification_();
     REXLOG_INFO("portrait: {} {} source, preserving both axes", crop ? "cropping" : "fitting",
-                settings::CompactPortraitRenderTargetActive() ? "compact portrait" : "landscape");
+                compact ? "compact portrait" : "landscape");
     return true;
   }
 #if !defined(RB_BLITZ_XBOX_UWP)
@@ -167,6 +167,9 @@ class GameplayPresentation final : public rex::ui::DialogBase {
   }
 #endif
   rex::ui::IUISystem& context_;
+#if defined(RB_BLITZ_IOS)
+  platform::IOSRefreshRateHint refresh_rate_;
+#endif
 #if !defined(RB_BLITZ_XBOX_UWP)
   std::optional<bool> orientation_;
   std::array<SDL_Point, 2> window_sizes_{};

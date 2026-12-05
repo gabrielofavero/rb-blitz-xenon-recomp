@@ -89,6 +89,13 @@ inline DisplayMode DeviceProfileSource(DisplayMode native, bool portrait) {
           native.width};
 }
 
+inline DisplayMode MobileModeDisplayBasis(DisplayMode native) {
+  const auto source = DeviceProfileSource(native, false);
+  if (source.height <= 0) return {1280, 720};
+  if (source.height >= 720) return source;
+  return {int32_t((int64_t(source.width) * 720 + source.height / 2) / source.height), 720};
+}
+
 inline int ResolutionProfileDrawScale(DisplayMode native, bool device,
                                       bool interface_portrait, bool gameplay_portrait) {
   if (native.width <= 0 || native.height <= 0) native = {1280, 720};

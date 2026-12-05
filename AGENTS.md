@@ -1,5 +1,7 @@
 # User preferences
 
+- Preserve dynamic resolution on iOS when fixing rendering crashes. Never force
+  a 720p fallback as a crash fix. A user-selected fixed mode remains valid.
 - Keep documentation, code comments, and other project text focused on functionality,
   behavior, and technical rationale. Do not quote user prompts, reference prompt
   identifiers such as P1 or P2, attribute changes to owner requests, or mention AI

@@ -36,24 +36,23 @@ filename and records its mode and asset inventory in the audit sidecar.
 
 On first launch:
 
-1. The welcome screen offers **Choose game file** (including extensionless
+1. Rock Band Blitz Setup offers **Choose game file** (including extensionless
    Xbox LIVE/STFS packages) or **Choose extracted game folder** in Files.
-2. Setup copies and fingerprints the three required retail files off the UI
-   thread. The original source remains untouched.
-3. Choose **Play without Ultimate**, import a local Ultimate ZIP/folder, or
-   explicitly download the pinned Ultimate release from GitHub. No retail game
-   download is offered. Downloads must match the pinned size and SHA-256.
-4. Setup prepares the data once, saves completion, then starts the game in the
-   same process. Native engine/game code already ships compiled in the IPA;
-   the device performs asset extraction and verification. Graphics shaders keep
-   their existing runtime compilation/cache behavior.
+2. Once setup recognizes the retail source, choose **Download Ultimate**,
+   **Play without Ultimate**, or **Install Ultimate manually**. The manual
+   menu opens Files for an Ultimate ZIP or extracted folder. **Back** returns
+   to the previous setup screen. Downloads must match the pinned size and SHA-256.
+3. Setup copies and verifies the game data in the background. Failed or canceled
+   installs offer a retry. The original source remains untouched.
+4. Select **Start Game** once installation finishes. Setup starts the game
+   automatically after a short wait when no compatibility warning is present.
 
 Game assets and setup state live in Application Support, outside Documents and
 separate from saves/settings/caches. Imported assets are excluded from cloud
-backup. On later launches, setup verifies and reuses the import without another
-picker or download. A failed or canceled Ultimate step retains the base game;
-reopening resumes at the optional choice. A corrupt base import requires
-selecting the source again. File access is security scoped and coordinated,
+backup. On later launches, the app verifies the import silently and opens the
+game directly when the data is valid. A failed or canceled Ultimate step retains
+the base game. Reopening resumes at the optional choice. A corrupt base import
+requires selecting the source again. File access is security scoped and coordinated,
 including cloud-backed Files providers. Cancel stops preparation safely;
 provider operations and a hash already in progress can take time to return.
 If preparation finishes while backgrounded, game startup waits for activation.
@@ -87,6 +86,14 @@ then verifies the portrait canvas and complete logo against the window safe area
 The test does not require game assets, signing credentials, or a simulator game
 target.
 
+## Advanced Home Screen action
+
+Touch and hold the Rock Band Blitz icon, then choose **Advanced**. Both iOS
+packages offer **Restore default settings** and **Enable Performance+** with
+confirmation. **Enable Performance+** changes only the graphics mode when
+returning to an open game or starting it. Restore default settings applies on
+reopen and preserves saves and DLC.
+
 ## Bundled-assets IPA
 
 The original `sh scripts/ios/build.sh` flow is unchanged. The paragraphs below
@@ -113,17 +120,14 @@ addressing entitlement when signing: the guest reserves several GiB of virtual
 address space. This is address space, not a claim about physical memory use.
 The profile used for signing must permit that entitlement.
 
-Render Scale uses Audio-style Interface and Gameplay buttons with one bottom
-native ten-stop wheel. **1.0 is device native pixel density, not the Xbox 360
-720p base.** Landscape uses display backing pixels; portrait expands the landscape
-source so its full-height crop keeps native density. The ten stops are calculated
-from exact 720 source-height pixels through native, with a ratio and pixel-height
-label. A display at or below 720 has a single native value.
+Video starts with **Mode**. **Quality** reduces render resolution below 30 FPS
+and **Performance** targets 60 FPS. **Performance+** fixes resolution at the
+720p source tier. Selecting a different mode takes effect immediately. In
+**Video → Display**, **FPS Limit** applies in every mode and defaults to 60 FPS.
+**Overlay** shows FPS and internal frame dimensions on the same page.
 
-First boot probes the device and applies a conservative 720p recommendation
-before graphics allocation when no sustainable resolution has been verified.
-The backend multiplier is selected from both chosen profiles. Edits within that
-capacity apply live; larger capacity requires closing/reopening the app.
+Startup plans a backend capacity for both interface and gameplay. Automatic
+changes apply within that capacity.
 Vulkan strictly refuses an unsupported multiplier or an unsafe dense allocation
 instead of silently calling a reduced image native. Non-sparse MoltenVK now
 allocates scaled resolve storage for accessed ranges rather than the complete
@@ -173,16 +177,21 @@ After the first launch, Files shows **On My iPhone > Rock Band Blitz** (or
 
 - `DLCs`: the default DLC library; copy your DLC packages or extracted songs here
   while the game is closed, then reopen it to scan them.
-- `Pictures`: Ultimate's results-screen captures, saved as numbered BMP images.
-  Captures contain the game image, without host overlays. The folder exists from
-  first launch. Empty old `Import`/`Imports` placeholders are removed; folders
-  containing files are preserved. Asset import will use a file picker.
 - `Diagnostics`: `game.log` holds the latest session and `game.1.log` its rotated
   portion; the preceding session is retained as `previous.log` and
   `previous.1.log`. Build details are saved beside them in `session-info.txt`.
-  Logs are bounded to 2 MiB per file and flushed after every emitted line.
+
+**Save Screenshot** on the results screen adds a PNG to Photos. iOS asks for
+permission to add photos on the first capture. Earlier BMP captures remain in
+the game's `Pictures` folder in Files. Empty old `Import` and `Imports`
+placeholders are removed. Folders containing files are preserved. Setup and
+song imports use the file picker.
+  Logs are bounded to 2 MiB per file. Warnings and errors flush immediately,
+  and routine messages flush periodically and when entering the background.
   The `ios_view` and `ios_present` log lines record UIKit visibility and final
-  swapchain painting.
+  swapchain painting. The `ios_power` lines record thermal and Low Power Mode
+  state, frame rates, process CPU usage, and memory. For detailed profiling,
+  launch with `--diagnostics.shader_compile_trace=true`.
 
 Settings, saves and caches use the app's writable sandbox under `Library`;
 the game mount remains read-only (bundled or imported). Restart-required settings currently require

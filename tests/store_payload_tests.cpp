@@ -1571,6 +1571,42 @@ void TestDownloadQueuePanel() {
   CHECK_TRUE(footer && HasSymbol(*footer, "InlineHelp.ihp") && HasSymbol(*footer, "set_showing"));
   const auto* layout = queue ? FindMethod(*queue, "layout") : nullptr;
   CHECK_TRUE(layout && HasSymbol(*layout, "download_queue_history_title.lbl"));
+  CHECK_TRUE(layout && HasSymbol(*layout, "rbbz_store_download_back"));
+  CHECK_TRUE(layout && !HasSymbol(*layout, "download_queue_history.lbl"));
+  CHECK_TRUE(layout && !HasSymbol(*layout, "download_queue_cancel_all.lbl"));
+  const auto* reload = queue ? FindMethod(*queue, "reload") : nullptr;
+  CHECK_TRUE(reload && HasSymbol(*reload, "download_queue_pause_all_icon.mesh"));
+  CHECK_TRUE(reload && HasSymbol(*reload, "download_queue_pause_all_resume.mesh"));
+  CHECK_TRUE(reload && !HasSymbol(*reload, "download_queue_pause_all.lbl"));
+  BeginCase("queue and history reloads execute only commands in guest if bodies");
+  const auto check_statements = [&](const auto& self, const Node& node) -> void {
+    if (node.tag == rb_blitz::ui::dtb::kCommand && !node.kids.empty()) {
+      const auto& head = node.kids.front().text;
+      if (head == "if") {
+        for (size_t i = 2; i < node.kids.size(); ++i)
+          CHECK_EQ(node.kids[i].tag, rb_blitz::ui::dtb::kCommand);
+      } else if (head == "do") {
+        for (size_t i = 1; i + 1 < node.kids.size(); ++i)
+          CHECK_TRUE(node.kids[i].tag == rb_blitz::ui::dtb::kArray ||
+                     node.kids[i].tag == rb_blitz::ui::dtb::kCommand);
+      }
+    }
+    for (const auto& child : node.kids) self(self, child);
+  };
+  if (reload) check_statements(check_statements, *reload);
+  auto landscape = StoreMenuScreenRecord();
+  CHECK_TRUE(rb_blitz::store::AddSearchKeyboard(&landscape, &why));
+  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(&landscape, 1, "open_store_search", &why));
+  CHECK_TRUE(rb_blitz::store::AddDownloadQueue(&landscape, &why, false, false));
+  const auto landscape_queue = std::ranges::find_if(landscape, [](const Node& node) {
+    return node.kids.size() >= 3 && node.kids[2].text == rb_blitz::store::kDownloadQueuePanel;
+  });
+  CHECK_TRUE(landscape_queue != landscape.end());
+  if (landscape_queue != landscape.end()) {
+    const auto* landscape_reload = FindMethod(*landscape_queue, "reload");
+    CHECK_TRUE(landscape_reload != nullptr);
+    if (landscape_reload) check_statements(check_statements, *landscape_reload);
+  }
   CHECK_TRUE(layout && std::any_of(layout->kids.begin(), layout->kids.end(), [](const Node& node) {
     return node.tag == rb_blitz::ui::dtb::kCommand && node.kids.size() == 3 &&
            node.kids[0].text == "download_queue_back.grp" && node.kids[1].text == "set_showing" &&

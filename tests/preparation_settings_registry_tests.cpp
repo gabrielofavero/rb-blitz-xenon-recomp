@@ -86,7 +86,18 @@ class RegistryApp final : public rex::app::App {
     REX_TRY_VOID(registry.SetText(SettingLayer::kFile, "gpu.vulkan.resolution_scale_strict", "false"));
     REX_TRY_VOID(registry.SetText(SettingLayer::kRuntime, "gpu.vulkan.resolution_scale_strict", "true"));
     CHECK_FALSE(InspectRuntimeSetting("gpu.vulkan.resolution_scale_strict").registered);
+    BeginCase("canonical driver defaults reach late settings without aliases");
+    CHECK_FALSE(registry.Find("gpu.vulkan.prefer_geometry_shader"));
+    REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.prefer_geometry_shader", "true"));
+    REX_TRY_VOID(registry.SetText(SettingLayer::kFile, "gpu.vulkan.dynamic_rendering", "false"));
+    REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.dynamic_rendering", "true"));
     REX_TRY_VOID(registry.Register(vulkan));
+    CHECK_TRUE(vulkan.prefer_geometry_shader.Get());
+    CHECK_TRUE(vulkan.prefer_geometry_shader.GetLayer() == SettingLayer::kTitle);
+    CHECK_FALSE(vulkan.dynamic_rendering.Get());
+    CHECK_TRUE(vulkan.dynamic_rendering.GetLayer() == SettingLayer::kFile);
+    REX_TRY_VOID(registry.Reset("gpu.vulkan.dynamic_rendering"));
+    REX_TRY_VOID(registry.Reset("gpu.vulkan.prefer_geometry_shader"));
     CHECK_TRUE(vulkan.resolution_scale_strict.Get());
     CHECK_TRUE(vulkan.resolution_scale_strict.GetLayer() == SettingLayer::kRuntime);
     CHECK_FALSE(InspectRuntimeSetting("gpu.vulkan.resolution_scale_strict").restart_pending);

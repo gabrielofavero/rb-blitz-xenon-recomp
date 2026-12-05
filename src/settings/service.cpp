@@ -179,16 +179,17 @@ DocumentStatus Service::Boot(const Profile* legacy, const PathEntry& existing_pa
       *migration = result;
     }
   }
-  // A profile with saved wheels predates the selector. Keep both requests and
-  // make their ownership explicit so a later first-run policy cannot replace it.
-  if (schema::IsMobile(release_) && load_status_ == DocumentStatus::kOk &&
-      !store_.document().values.contains(SettingId::kMobileRenderScaleMode) &&
-      (store_.document().values.contains(SettingId::kInterfaceRenderScale) ||
-       store_.document().values.contains(SettingId::kGameplayRenderScale))) {
-    Value mode;
-    mode.kind = ValueKind::kEnum;
-    mode.text = "manual";
-    store_.MarkChanged(SettingId::kMobileRenderScaleMode, mode, Origin::kManual);
+  if (load_status_ == DocumentStatus::kOk) {
+    constexpr auto mode_id = SettingId::kMobileRenderScaleMode;
+    const auto& values = store_.document().values;
+    const auto mode = values.find(mode_id);
+    if (schema::IsMobile(release_.platform) && mode != values.end() && mode->second.text == "manual") {
+      store_.MarkChanged(mode_id, DescriptorFor(mode_id)->compiled_default, Origin::kAutomatic);
+    } else if (release_.mobile_preview && mode == values.end() &&
+               (values.contains(SettingId::kInterfaceRenderScale) ||
+                values.contains(SettingId::kGameplayRenderScale))) {
+      store_.MarkChanged(mode_id, DescriptorFor(mode_id)->compiled_default, Origin::kManual);
+    }
   }
   const auto force = store_.document().values.find(SettingId::kForce16By9);
   force_16_by_9_at_boot_ = !schema::UsesDeviceRenderScale(release_) &&
@@ -201,6 +202,7 @@ DocumentStatus Service::Boot(const Profile* legacy, const PathEntry& existing_pa
 DisplayMode Service::ResolutionProfileDisplay() const {
   if (release_.platform == schema::HostPlatform::kXbox) return kXboxRenderScaleBasis;
   if (release_.mobile_preview) return MobilePreviewDisplayBasis(capabilities_.primary_display_size);
+  if (schema::IsMobile(release_.platform)) return MobileModeDisplayBasis(capabilities_.primary_display_size);
   return ProfileDisplayBasis(capabilities_.primary_display_size, force_16_by_9_at_boot_);
 }
 
@@ -567,6 +569,26 @@ uint64_t Service::BeginEdit(uint64_t base_revision) {
   pending_capability_revision_ = 0;
   txn_ = ++txn_seq_;
   return txn_;
+}
+
+CommitResult Service::SelectMobilePerformancePlus() {
+  // The icon shortcut may be used while a guest settings page holds a draft.
+  // Run an independent transaction and give the draft back to that page.
+  const auto draft_txn = txn_;
+  const auto draft_capabilities = pending_capability_revision_;
+  const auto draft_defaults = pending_defaults_;
+  auto draft = std::move(pending_);
+
+  const auto txn = BeginEdit(revision_);
+  const Value mode{.kind = ValueKind::kEnum, .text = "performance_plus"};
+  const auto valid = Set(txn, SettingId::kMobileRenderScaleMode, mode, capability_revision_);
+  auto result = valid.ok ? Commit(txn)
+                         : CommitResult{.status = CommitStatus::kInvalid, .errors = {valid.reason_key}};
+  pending_ = std::move(draft);
+  pending_defaults_ = draft_defaults;
+  pending_capability_revision_ = draft_capabilities;
+  txn_ = draft_txn;
+  return result;
 }
 
 ValidationResult Service::Set(uint64_t txn, SettingId id, const Value& value,

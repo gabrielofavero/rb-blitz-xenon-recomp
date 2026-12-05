@@ -1,0 +1,76 @@
+# Retire resized iOS Vulkan mailbox images without waiting for their last GPU write.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -783,12 +783,27 @@
+     return false;
+   }
+ 
++#if REX_PLATFORM_IOS
++  if (std::any_of(retired_guest_output_images_.begin(), retired_guest_output_images_.end(),
++                  [](const auto& retired) { return bool(retired.image); })) {
++    const u64 completed =
++        guest_output_image_refresher_submission_tracker_.UpdateAndGetCompletedSubmission();
++    for (auto& retired : retired_guest_output_images_) {
++      if (retired.image && retired.last_refresher_submission <= completed) retired = {};
++    }
++  }
++#endif
+   GuestOutputImageInstance& image_instance = guest_output_images_[mailbox_index];
+   if (image_instance.image && (image_instance.image->GetExtent().width != frontbuffer_width ||
+                                image_instance.image->GetExtent().height != frontbuffer_height)) {
+-    guest_output_image_refresher_submission_tracker_.AwaitSubmissionCompletion(
+-        image_instance.last_refresher_submission);
+-    image_instance.image.reset();
++#if REX_PLATFORM_IOS
++    if (!ReplaceResizedGuestOutput(image_instance, frontbuffer_width, frontbuffer_height))
++#endif
++    {
++      guest_output_image_refresher_submission_tracker_.AwaitSubmissionCompletion(
++          image_instance.last_refresher_submission);
++      image_instance.image.reset();
++    }
+   }
+   if (!image_instance.image) {
+     std::unique_ptr<GuestOutputImage> new_image =
+@@ -824,6 +839,24 @@
+ 
+   return refresher_succeeded;
+ }
++
++#if REX_PLATFORM_IOS
++bool VulkanPresenter::ReplaceResizedGuestOutput(GuestOutputImageInstance& image_instance,
++                                               u32 width, u32 height) {
++  if (!settings_.retire_unused_targets_on_resize.Get()) return false;
++  const auto slot = std::find_if(retired_guest_output_images_.begin(),
++                                 retired_guest_output_images_.end(),
++                                 [](const auto& retired) { return !retired.image; });
++  if (slot == retired_guest_output_images_.end()) return false;
++  auto next = GuestOutputImage::Create(vulkan_device_, width, height);
++  // Fall back to the normal wait and reclaim path if the new image cannot
++  // coexist with the old one.
++  if (!next) return false;
++  *slot = std::move(image_instance);
++  image_instance.SetToNewImage(std::move(next), guest_output_image_next_version_++);
++  return true;
++}
++#endif
+ 
+ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+     const VulkanDevice* vulkan_device, const VulkanSettings& settings, VkSurfaceKHR surface,
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -462,6 +462,12 @@
+   u64 guest_output_image_next_version_ = 0;
+   std::array<GuestOutputImageInstance, kGuestOutputMailboxSize> guest_output_images_;
+   VulkanSubmissionTracker guest_output_image_refresher_submission_tracker_;
++#if REX_PLATFORM_IOS
++  // Replacing an output keeps its last GPU write alive. Painting submissions
++  // keep separate references until they are done sampling it.
++  std::array<GuestOutputImageInstance, kGuestOutputMailboxSize> retired_guest_output_images_;
++  bool ReplaceResizedGuestOutput(GuestOutputImageInstance& image_instance, u32 width, u32 height);
++#endif
+ 
+   /** UI submission tracker whose submission index may be given to UI drawers. UI thread only. */
+   VulkanSubmissionTracker ui_submission_tracker_;

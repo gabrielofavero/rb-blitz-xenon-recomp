@@ -13,6 +13,12 @@ namespace rb_blitz::ui::download_queue {
 
 inline constexpr int kVisibleRows = 4;
 inline constexpr int kRingSteps = 20;
+inline constexpr float kPortraitContentInset = 12;
+inline constexpr float kPortraitActionSize = 34;
+inline constexpr float kPortraitRowTitleTop = 25;
+inline constexpr float kPortraitRowTitleHeight = 28;
+inline constexpr float kPortraitArtistGap = 3;
+inline constexpr float kPortraitArtistLine = 13;
 
 struct Layout {
   bool portrait;
@@ -20,20 +26,23 @@ struct Layout {
   float top;
   float row_height;
 
+  float FrameWidth() const { return width + 2 * kPortraitContentInset + 2; }
   float Left() const { return -width / 2; }
   float Bottom() const { return top - kVisibleRows * row_height; }
   float RailHeight() const { return top - Bottom() - 6; }
   float RowWidth() const { return width - 10; }
-  float ToggleX() const { return portrait ? Left() + 25 : width / 2 - 99; }
-  float CancelX() const { return width / 2 - (portrait ? 29 : 37); }
-  float TitleX() const { return Left() + (portrait ? 48 : 19); }
-  float TitleWidth() const { return portrait ? CancelX() - TitleX() - 19 : width * .39f; }
+  float RowActionSize() const { return std::clamp(width * .18f, 28.f, kPortraitActionSize); }
+  float ToggleX() const { return portrait ? Left() + 7 + RowActionSize() / 2 : width / 2 - 99; }
+  float CancelX() const { return width / 2 - (portrait ? 12 + RowActionSize() / 2 : 37); }
+  float TitleX() const { return portrait ? ToggleX() + RowActionSize() / 2 + 7 : Left() + 19; }
+  float TitleWidth() const { return portrait ? CancelX() - RowActionSize() / 2 - 8 - TitleX() : width * .39f; }
   float ProgressX() const { return Left() + width * .43f; }
   float ProgressWidth() const { return ToggleX() - ProgressX() - 72; }
 };
 
 inline Layout Geometry(bool portrait, float aspect) {
-  return {portrait, portrait ? std::min(PortraitLibraryWidth(aspect), 270.f) : 752.f,
+  const float width = std::min(PortraitLibraryWidth(aspect), 270.f) - 2 * kPortraitContentInset;
+  return {portrait, portrait ? width : 752.f,
           portrait ? 140.f : 134.f, portrait ? 63.f : 62.f};
 }
 
@@ -45,6 +54,7 @@ struct Row {
   std::string timestamp;
   int percent;
   bool active;
+  bool downloading;
 };
 
 struct View {

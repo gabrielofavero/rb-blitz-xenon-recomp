@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-12-04. **98 SDK patches** target exact
+Status: registered production stack, 2026-12-04. **104 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0127**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0132**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -45,6 +45,40 @@ MoltenVK), independent of host architecture. Windows AMD64 compilation and
 full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
+
+[0128](0128-vulkan-resize-target-retirement.patch) adds an optional submission-fence
+retirement path for unused attachments after a Vulkan frontbuffer resize. The
+iOS title uses 0095's waited cache cleanup. This also selects the waited
+mailbox replacement in 0130.
+
+[0129](0129-ios-resize-transfer-warmup.patch) prepares the measured resize
+transfer variants before gameplay on iOS MoltenVK with dynamic source pitch.
+The title opts in independently of Vulkan resize retirement.
+
+[0130](0130-ios-vulkan-output-retirement.patch) owns the Vulkan presenter's
+mailbox image lifetime on iOS arm64. When resize retirement is enabled, it
+retains outgoing output images until their write fences complete. The bounded
+retirement slots and allocation fallback preserve the prior lifetime guarantees.
+0128 retains ownership of EDRAM attachment retirement and 0126 retains display
+timing ownership. D3D12 and non-iOS Vulkan paths keep their existing behavior.
+
+[0131](0131-ios-compact-depth-stencil.patch) extends 0115 to supported iOS
+MoltenVK depth/stencil images at one sample per pixel. The physical height
+covers both the draw or clear and the rows it owns. Growth copies the depth
+and stencil aspects and retires the former image and framebuffers behind the
+submission fence. iOS compact targets grow in row classes. Other Vulkan and
+D3D12 backends keep 0115's existing growth policy.
+
+[0132](0132-ios-vulkan-resize-memory.patch) observes dedicated iOS Vulkan
+render target, scaled resolve and mailbox allocations from creation through
+free. Its optional Xenos interface reports active and retired bytes and the
+submission of the first mailbox write at the current guest size. Lifecycle and
+allocation policies remain in 0102, 0128, 0130 and 0131. The implementation is
+guarded to iOS, and existing graphics interfaces retain their versions.
+
+The complete patch stack replays cleanly, and arm64 macOS and iOS release
+builds pass. Device playback, other architectures, Windows, Linux and Android
+runtime validation remain open for these changes.
 
 [0127](0127-moltenvk-ownership-transfer-pitch.patch) owns opt-in MoltenVK
 ownership transfer source address lowering on macOS and iOS. It binds the

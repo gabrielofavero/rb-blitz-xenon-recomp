@@ -359,6 +359,10 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     configuration.manual_restart = true;
 #endif
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    configuration.mobile_video_modes = true;
+    configuration.native_results_screenshots = true;
+#endif
 #if defined(RB_BLITZ_XBOX_UWP)
     configuration.render_scales_in_display = true;
 #endif
@@ -370,7 +374,8 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, bool settings_restar
                                 std::string(SettingIdToken(descriptor.id));
       if (descriptor.availability == Availability::kHidden)
         configuration.hidden.insert(token);
-      if (!descriptor.choices.empty()) {
+      if (!descriptor.choices.empty() &&
+          !(configuration.mobile_video_modes && descriptor.id == SettingId::kFpsCounter)) {
         for (const auto& choice : descriptor.choices)
           configuration.choices[token].emplace_back(choice.token, choice.label);
       }

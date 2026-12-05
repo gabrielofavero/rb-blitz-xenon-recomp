@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="rb-blitz-advanced"
+        android:icon="@android:drawable/ic_menu_preferences"
+        android:shortcutShortLabel="@string/advanced_shortcut">
+        <intent
+            android:action="android.intent.action.MAIN"
+            android:targetPackage="@BLITZ_APPLICATION_ID@"
+            android:targetClass="org.rbblitz.android.AdvancedActivity" />
+    </shortcut>
+</shortcuts>

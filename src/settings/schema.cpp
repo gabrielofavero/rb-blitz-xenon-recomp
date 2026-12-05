@@ -301,7 +301,7 @@ std::vector<SchemaRow> BuildTable() {
   {
     Descriptor d = Make(SettingId::kFpsLimit, Category::kGraphics, Provider::kNative,
                         WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("60"));
-    d.choices = Choices({{"30", "30 FPS"}, {"60", "60 (Recommended)"},
+    d.choices = Choices({{"30", "30 FPS"}, {"60", "60 FPS"},
                          {"120", "120 FPS"}, {"uncapped", "Unlocked"}});
     rows.push_back(Row(std::move(d), {"graphics", "fps_limit"}, "", "FPS Limit",
                        "Turn off V-Sync to exceed 60 FPS."));
@@ -922,6 +922,15 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     release.rules.emplace(SettingId::kHideExitGame, exit);
     release.rules.emplace(SettingId::kHidePauseExitGame, std::move(exit));
   }
+  if (IsMobile(platform)) {
+    auto& mode = release.rules[SettingId::kMobileRenderScaleMode];
+    mode.default_value = EnumValue("quality");
+    mode.choices = Choices({{"quality", "Quality"}, {"performance", "Performance"},
+                            {"performance_plus", "Performance+"}});
+    for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale,
+                          SettingId::kVsync})
+      release.rules[id].hidden = true;
+  }
   if (release.mobile_preview) {
     // Match the mobile menu without changing the host's window or graphics backend.
     for (const auto id : {SettingId::kRenderer, SettingId::kDisplay, SettingId::kResolution})
@@ -1012,9 +1021,13 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
   for (const SchemaRow& row : Rows()) {
     Descriptor descriptor = row.descriptor;
     FillChoiceSource(descriptor, caps);
-    if (descriptor.id == SettingId::kMobileRenderScaleMode &&
-        (release.platform != HostPlatform::kIOS || !caps.mobile_quality_available))
-      std::erase_if(descriptor.choices, [](const Choice& choice) { return choice.token == "quality"; });
+    if (descriptor.id == SettingId::kMobileRenderScaleMode) {
+      if (IsMobile(release.platform)) {
+        descriptor.strategy = ApplicationStrategy::kHot;
+      } else {
+        std::erase_if(descriptor.choices, [](const Choice& choice) { return choice.token == "quality"; });
+      }
+    }
     if (descriptor.id == SettingId::kInterfaceRenderScale || descriptor.id == SettingId::kGameplayRenderScale) {
       const auto orientation_id = descriptor.id == SettingId::kGameplayRenderScale
           ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;

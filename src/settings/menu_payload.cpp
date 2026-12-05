@@ -2166,6 +2166,26 @@ bool AddPortraitResultsAccuracy(std::vector<Node>* roots, std::string* why) {
   return true;
 }
 
+void AllowResultsScreenshotRetry(std::vector<Node>& roots, std::string_view panel) {
+  auto* buttons = PanelMethod(&roots, panel, "BUTTON_DOWN_MSG");
+  if (!buttons) return;
+  const auto rewrite = [&](const auto& self, Node& node) -> void {
+    if (node.tag == ui::dtb::kCommand && node.kids.size() == 5 &&
+        node.kids[0].text == "unless" && node.kids[2].kids.size() == 3 &&
+        node.kids[2].kids[0].text == "set" && node.kids[3].tag == ui::dtb::kCommand &&
+        node.kids[3].kids.size() == 3 && node.kids[3].kids[0].text == "rnd" &&
+        node.kids[3].kids[1].text == "screen_dump_unique" && node.kids[4].kids.size() == 4 &&
+        node.kids[4].kids[1].text == "set_action_token") {
+      // The mobile library reports completion after the guest action returns.
+      Node capture = std::move(node.kids[3]);
+      node = std::move(capture);
+      return;
+    }
+    for (auto& child : node.kids) self(self, child);
+  };
+  rewrite(rewrite, *buttons);
+}
+
 bool PreparePortraitCalibrationFlow(std::vector<ui::dtb::Node>* roots, std::string* why) {
   if (!roots) return false;
   auto staged = *roots;
@@ -2496,9 +2516,9 @@ bool AddPortraitStoreLayout(std::vector<Node>* roots, float aspect, bool info, s
         {"store_menu_panel", "new_provider", "filter.lst", "portrait_store_menu"},
         {"store_browser_panel", "refresh_list", "song.lst", "portrait_store_browser"}}) {
       const bool menu = std::string_view(name) == "filter.lst";
-      const float top = menu ? ui::kPortraitLibraryContentTop : layout.list_top;
+      const float top = ui::kPortraitLibraryContentTop;
       const float bottom = menu ? ui::kPortraitLibraryFooterTop + ui::kPortraitLibraryGap : layout.list_bottom;
-      const int rows = layout.Rows(top, bottom, menu ? ui::kPortraitMenuRowStep : ui::kPortraitSongRowStep);
+      const int rows = layout.Rows(top, bottom, ui::kPortraitMenuRowStep);
       auto commands = list(name, rows, resource, layout.FirstRowZ(top));
       if (!menu)
         commands.push_back(c({s("store_details_panel"), s("rbbz_portrait_offer_layout"), s("FALSE")}));
@@ -3410,24 +3430,35 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         })) return false;
   }
   const bool show_results_currency = screen::CurrentMenuConfiguration().show_currency;
-  if (!show_results_currency || portrait_interface) {
+  const bool native_screenshots = screen::CurrentMenuConfiguration().native_results_screenshots;
+  const auto edit_results = [&](std::string_view screen_name, auto transform) {
+    const std::string name(screen_name);
+    return edit("ui/results_hub/gen/" + name + ".dtb", [&](auto& roots) {
+      if (!transform(roots)) return false;
+      if (native_screenshots) AllowResultsScreenshotRetry(roots, name + "_panel");
+      return true;
+    });
+  };
+  if (!show_results_currency || portrait_interface || native_screenshots) {
     const auto leaderboard = Node::Command(
         {Node::Symbol("transition_to"), Node::Symbol("leaderboard_results_screen")});
-    if (!edit("ui/results_hub/gen/song_results.dtb", [&](auto& roots) {
+    if (!edit_results("song_results", [&](auto& roots) {
           return (show_results_currency || HideResultsCurrency(&roots, error)) &&
               (!portrait_interface || ReplacePortraitResultsTransition(&roots, "song_results_panel",
                   "career_results_screen", leaderboard, error));
         })) return false;
-    if (portrait_interface && (!edit("ui/results_hub/gen/results_breakdown.dtb", [&](auto& roots) {
-          return AddPortraitResultsAccuracy(&roots, error);
-        }) || !edit("ui/results_hub/gen/results_unlock.dtb", [&](auto& roots) {
-          return ReplacePortraitResultsTransition(&roots, "results_unlock_panel",
-              "career_results_screen", leaderboard, error);
-        }) || !edit("ui/results_hub/gen/leaderboard_results.dtb", [&](auto& roots) {
-          return ReplacePortraitResultsTransition(&roots, "leaderboard_results_panel",
+    if ((portrait_interface || native_screenshots) && (!edit_results("results_breakdown", [&](auto& roots) {
+          return !portrait_interface || AddPortraitResultsAccuracy(&roots, error);
+        }) || !edit_results("leaderboard_results", [&](auto& roots) {
+          return !portrait_interface || ReplacePortraitResultsTransition(&roots, "leaderboard_results_panel",
               "career_results_screen", Node::Command(
                   {Node::Symbol("transition_to"), Node::Symbol("results_breakdown_screen")}), error);
         }))) return false;
+    if (portrait_interface && !edit_results("results_unlock", [&](auto& roots) {
+          return ReplacePortraitResultsTransition(&roots, "results_unlock_panel",
+              "career_results_screen", leaderboard, error);
+        })) return false;
+    if (native_screenshots && !edit_results("career_results", [](auto&) { return true; })) return false;
   }
   if (!edit(screen::kDefinitionRecord, [&](auto& roots) {
         const auto added = screen::EarlyDefinitionRoots();
@@ -3815,7 +3846,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                  std::pair{"rbbz_store_downloads", "recomp.store.download.downloads"},
                  std::pair{"rbbz_store_download_history", "recomp.store.download.history"},
                  std::pair{"rbbz_store_download_history_short", "recomp.store.download.history_short"},
-                 std::pair{"rbbz_store_download_back", "recomp.input.interface.back"},
+                 std::pair{"rbbz_store_download_back",
+                           portrait_interface ? "recomp.setup.back" : "recomp.input.interface.back"},
                  std::pair{"rbbz_store_download_queue_empty", "recomp.store.download.queue_empty"},
                  std::pair{"rbbz_store_download_history_empty", "recomp.store.download.history_empty"},
                  std::pair{"rbbz_store_download_pause_all", "recomp.store.download.pause_all"},
@@ -4280,15 +4312,19 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     constexpr char audio_path[] = "ui/av_options/gen/av_options.milo_xbox";
     constexpr char scale_path[] = "ui/av_options/gen/settings_scale.milo_xbox";
     std::vector<uint8_t> buttons, source, audio;
-    const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
-    const bool four_stop_wheel = screen::CurrentMenuConfiguration().render_scales_in_display;
+    const auto& menu = screen::CurrentMenuConfiguration();
+    const auto aspect = menu.portrait_aspect;
+    const bool four_stop_wheel = menu.render_scales_in_display;
     if (!read(audio_path, &source, error) ||
         (portrait_interface && !read(ui::input_font::kListRecord, &buttons, error)) ||
-        !ui::input_font::PrepareAudioScene(source, buttons, aspect, portrait_interface, &audio, error) ||
-        !ui::input_font::PrepareRenderScaleScene(audio, aspect, portrait_interface, four_stop_wheel,
-                                                &built[scale_path], error)) return false;
+        !ui::input_font::PrepareAudioScene(source, buttons, aspect, portrait_interface, &audio, error))
+      return false;
+    if (!menu.mobile_video_modes) {
+      if (!ui::input_font::PrepareRenderScaleScene(audio, aspect, portrait_interface, four_stop_wheel,
+                                                  &built[scale_path], error)) return false;
+      built["ui/av_options/gen/settings_scale_pause.milo_xbox"] = built[scale_path];
+    }
     built[audio_path] = std::move(audio);
-    built["ui/av_options/gen/settings_scale_pause.milo_xbox"] = built[scale_path];
     if (four_stop_wheel &&
         (!read(ui::input_font::kFourStopWheelSource, &source, error) ||
          !ui::input_font::PrepareFourStopWheel(source,

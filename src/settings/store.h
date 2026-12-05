@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -160,6 +161,12 @@ SaveOutcome SaveSettingsDocument(const std::filesystem::path& file, const SaveRe
 // recovery may replace a malformed file, and legacy preferences are not imported again.
 SaveOutcome RestoreSettingsDocument(const std::filesystem::path& file,
                                     const std::map<SettingId, Value>& overrides);
+
+// Applies an atomically published mobile defaults or Performance+ request. A live callback
+// handles Performance+ through the running settings service and leaves defaults queued for boot.
+SaveOutcome ApplyQueuedSettingsRestore(const std::filesystem::path& request,
+                                       const std::filesystem::path& settings_file,
+                                       const std::function<SaveOutcome()>& apply_live_performance_plus = {});
 
 // --- the Store facade ------------------------------------------------------
 

@@ -216,7 +216,7 @@ bool ResolutionProfileState::Recover(const GraphicsValues& requested, std::strin
 }
 
 bool ResolutionProfileState::Begin(const GraphicsValues& requested, SettingId context,
-                                   std::string fingerprint, std::string* error) {
+                                   std::string fingerprint, std::string* error, bool record_on_disk) {
   if (!active_) return false;
   const auto signature = Signature(requested);
   if (pending_.contains(context) && pending_.at(context) == fingerprint && request_ == signature)
@@ -227,7 +227,7 @@ bool ResolutionProfileState::Begin(const GraphicsValues& requested, SettingId co
   // Only Recover compares a new saved request with the failure latch. Safe
   // running frames and changes still awaiting restart must not clear it.
   pending_[context] = std::move(fingerprint);
-  if (Save(error)) return true;
+  if (!record_on_disk || Save(error)) return true;
   request_ = previous_request;
   pending_ = previous_pending;
   return false;

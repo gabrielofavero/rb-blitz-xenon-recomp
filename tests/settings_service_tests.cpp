@@ -1711,7 +1711,10 @@ void TestMobilePreviewSettings() {
     service.Boot(nullptr, {}, nullptr);
     for (const auto& row : mobile_rows) {
       const auto* preview = service.DescriptorFor(row.id);
-      CHECK_TRUE(preview && preview->availability == row.availability);
+      const bool device_mode_only = row.id == SettingId::kVsync ||
+          row.id == SettingId::kInterfaceRenderScale || row.id == SettingId::kGameplayRenderScale;
+      CHECK_TRUE(preview && preview->availability ==
+          (device_mode_only ? Availability::kVisible : row.availability));
     }
     CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait");
     CHECK_TRUE(service.EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
@@ -1855,7 +1858,7 @@ void TestIOSReleaseSettings() {
     CHECK_TRUE(ValueEquals(service.EffectiveValue(id), row->compiled_default));
   }
   for (const auto id : {SettingId::kAntiAliasing, SettingId::kFiltering, SettingId::kButtonScheme,
-                        SettingId::kFpsLimit, SettingId::kVsync}) {
+                        SettingId::kFpsCounter}) {
     const auto* row = service.DescriptorFor(id);
     CHECK_TRUE(row != nullptr && row->availability == Availability::kVisible);
   }
@@ -2114,64 +2117,75 @@ void TestResolutionProfileAspectBootPolicy() {
 }
 
 void TestMobileRenderScaleModeMigration() {
-  BeginCase("mobile wheel preferences migrate to Manual and survive switching modes");
-  Scratch scratch;
-  const auto paths = Paths(scratch);
-  WriteFile(paths.settings_file,
-            "schema_version = 1\n[graphics]\ninterface_render_scale = 1988\n"
-            "gameplay_render_scale = 1565\ninterface_orientation = \"portrait\"\n"
-            "gameplay_orientation = \"landscape\"\n");
+  BeginCase("mobile defaults to Quality and replaces Manual without losing other settings");
   auto caps = Capabilities();
   caps.primary_display_size = {2622, 1206};
-  caps.mobile_quality_available = true;
-  const auto release = schema::SettingsForRelease(schema::HostPlatform::kIOS, "test");
-  {
+  constexpr auto mode_id = SettingId::kMobileRenderScaleMode;
+  for (const auto platform : {schema::HostPlatform::kIOS, schema::HostPlatform::kAndroid}) {
+    Scratch scratch;
+    const auto paths = Paths(scratch);
+    const auto release = schema::SettingsForRelease(platform, "test");
+    Service fresh(paths, release);
+    CHECK_TRUE(fresh.Boot(nullptr, {}, nullptr) == DocumentStatus::kMissing);
+    CHECK_TRUE(fresh.EffectiveValue(mode_id).text == "quality");
+    CHECK_TRUE(fresh.EffectiveValue(SettingId::kFpsLimit).text == "60");
+    WriteFile(paths.settings_file,
+              "schema_version = 1\n[graphics]\ninterface_render_scale = 1988\n"
+              "gameplay_render_scale = 1565\nmobile_render_scale_mode = 'manual'\n"
+              "fps_counter = 'bottom_left'\n");
     Service service(paths, release);
     CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
     service.SetCapabilities(caps);
-    CHECK_TRUE(service.RequestedValue(SettingId::kMobileRenderScaleMode).text == "manual");
-    CHECK_TRUE(service.store().document().origins.at(SettingId::kMobileRenderScaleMode) ==
-               Origin::kManual);
-    for (const char* mode : {"quality", "performance", "manual", "performance"}) {
+    CHECK_TRUE(service.RequestedValue(mode_id).text == "quality");
+    CHECK_TRUE(service.EffectiveValue(mode_id).text == "quality");
+    CHECK_TRUE(service.store().document().origins.at(mode_id) == Origin::kAutomatic);
+    CHECK_TRUE(service.EffectiveValue(SettingId::kFpsCounter).text == "bottom_left");
+    CHECK_TRUE(service.DescriptorFor(SettingId::kFpsLimit)->availability == Availability::kVisible);
+    for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale,
+                          SettingId::kVsync}) {
+      CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kHidden);
+    }
+    CHECK_EQ(service.DescriptorFor(mode_id)->choices.size(), 3u);
+    for (const char* mode : {"performance", "quality", "performance_plus"}) {
       const auto txn = service.BeginEdit(service.revision());
-      CHECK_TRUE(service.Set(txn, SettingId::kMobileRenderScaleMode, EnumV(mode),
-                             service.capability_revision()).ok);
+      CHECK_FALSE(service.Set(txn, mode_id, EnumV("manual"), service.capability_revision()).ok);
+      CHECK_TRUE(service.Set(txn, mode_id, EnumV(mode), service.capability_revision()).ok);
       const auto result = service.Commit(txn);
       CHECK_TRUE(result.status == CommitStatus::kSaved);
-      CHECK_TRUE(result.restart_required);
-      CHECK_TRUE(service.RequestedValue(SettingId::kMobileRenderScaleMode).text == mode);
-      CHECK_EQ(service.RequestedValue(SettingId::kInterfaceRenderScale).integer, 1988);
-      CHECK_EQ(service.RequestedValue(SettingId::kGameplayRenderScale).integer, 1565);
+      CHECK_FALSE(result.restart_required);
+      CHECK_TRUE(service.RequestedValue(mode_id).text == mode);
     }
-  }
-  {
-    Service service(paths, release);
-    CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
-    service.SetCapabilities(caps);
-    CHECK_TRUE(service.RequestedValue(SettingId::kMobileRenderScaleMode).text == "performance");
-    CHECK_EQ(service.RequestedValue(SettingId::kInterfaceRenderScale).integer, 1988);
-    CHECK_EQ(service.RequestedValue(SettingId::kGameplayRenderScale).integer, 1565);
-    CHECK_EQ(service.DescriptorFor(SettingId::kInterfaceRenderScale)->compiled_default.integer, 720);
-    CHECK_EQ(service.DescriptorFor(SettingId::kGameplayRenderScale)->compiled_default.integer, 720);
-    const auto edit = service.BeginEdit(service.revision());
-    CHECK_TRUE(service.Set(edit, SettingId::kMobileRenderScaleMode, EnumV("quality"),
-                           service.capability_revision()).ok);
-    CHECK_TRUE(service.Commit(edit).status == CommitStatus::kSaved);
-    caps.mobile_quality_available = false;
-    service.SetCapabilities(caps);
-    CHECK_TRUE(service.RequestedValue(SettingId::kMobileRenderScaleMode).text == "quality");
-    CHECK_TRUE(service.EffectiveValue(SettingId::kMobileRenderScaleMode).text == "performance");
-    const auto unsupported_edit = service.BeginEdit(service.revision());
-    CHECK_FALSE(service.Set(unsupported_edit, SettingId::kMobileRenderScaleMode, EnumV("quality"),
-                            service.capability_revision()).ok);
-    CHECK_EQ(service.RequestedValue(SettingId::kInterfaceRenderScale).integer, 1988);
-    CHECK_EQ(service.RequestedValue(SettingId::kGameplayRenderScale).integer, 1565);
+    Service reloaded(paths, release);
+    CHECK_TRUE(reloaded.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+    CHECK_TRUE(reloaded.RequestedValue(mode_id).text == "performance_plus");
+    CHECK_TRUE(reloaded.EffectiveValue(SettingId::kFpsCounter).text == "bottom_left");
+    CHECK_EQ(reloaded.RequestedValue(SettingId::kInterfaceRenderScale).integer, 1988);
+    CHECK_EQ(reloaded.RequestedValue(SettingId::kGameplayRenderScale).integer, 1565);
+
+    auto compact = caps;
+    compact.primary_display_size = {1024, 600};
+    reloaded.SetCapabilities(compact);
+    for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
+      CHECK_EQ(reloaded.RenderScalePixels(id, 720).height, 720);
   }
   const auto desktop = schema::BuildDescriptors(caps, schema::SettingsForRelease(
       schema::HostPlatform::kMacOS, "test"));
   for (const auto& descriptor : desktop)
     if (descriptor.id == SettingId::kMobileRenderScaleMode)
       CHECK_TRUE(descriptor.availability == Availability::kHidden);
+
+  BeginCase("the mobile icon shortcut applies Performance+ without committing a guest draft");
+  Scratch scratch;
+  Service service(Paths(scratch), schema::SettingsForRelease(schema::HostPlatform::kIOS, "test"));
+  service.Boot(nullptr, {}, nullptr);
+  const auto draft = service.BeginEdit(service.revision());
+  CHECK_TRUE(service.Set(draft, SettingId::kFpsCounter, EnumV("top_left"), service.capability_revision()).ok);
+  const auto shortcut = service.SelectMobilePerformancePlus();
+  CHECK_TRUE(shortcut.status == CommitStatus::kSaved && !shortcut.restart_required);
+  CHECK_TRUE(service.RequestedValue(mode_id).text == "performance_plus");
+  CHECK_TRUE(service.RequestedValue(SettingId::kFpsCounter).text == "off");
+  CHECK_TRUE(service.Commit(draft).status == CommitStatus::kSaved);
+  CHECK_TRUE(service.RequestedValue(SettingId::kFpsCounter).text == "top_left");
 }
 
 }  // namespace

@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include "settings/mobile_render_budget.h"
+#include "settings/mobile_render_scale_policy.h"
 #include "settings/model.h"
 
 struct PPCContext;
@@ -62,7 +64,14 @@ void RefreshPortraitRenderTargetCamera(PPCContext& ctx, uint8_t* base, uint32_t 
 // Legacy frame overrides still derive the ratio from their active dimensions.
 void WriteGuestLayoutAspect(uint8_t* base);
 void ConfigureResolutionProfiles(DisplayMode native, int draw_scale, bool mobile,
-                                 const std::map<SettingId, Value>& values, bool device);
+                                 const std::map<SettingId, Value>& values, bool device,
+                                 MobileRenderScaleMode mode, MobileModeCeiling ceiling,
+                                 bool native_msaa);
+DisplayMode CurrentInternalRenderSize();
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+bool ApplyMobileGraphicsMode(MobileRenderScaleMode mode, std::string* error);
+MobileRenderScaleMode CurrentMobileGraphicsMode();
+#endif
 bool QueueResolutionProfile(SettingId id, const Value& value, std::string* error);
 void UpdateResolutionProfile(PPCContext& ctx, uint8_t* base, uint32_t renderer);
 }

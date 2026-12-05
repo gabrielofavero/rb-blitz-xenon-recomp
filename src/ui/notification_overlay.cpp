@@ -9,9 +9,13 @@
 #include <numbers>
 
 #include "assets/texture_override.h"
+#include "hooks/render_settings.h"
 #include "input/input_icons.h"
 #include "input/last_device.h"
+#include "input/native_menu.h"
 #include "localization/format.h"
+#include "settings/portrait_render_target.h"
+#include "settings/runtime_settings.h"
 #include "store/store_download_service.h"
 
 #include <imgui.h>
@@ -138,8 +142,20 @@ class NotificationDialog final : public rex::ui::DialogBase {
     const float action_height = action ? std::max(44.f, 44.f * scale) : 0.f;
     const float height = pad * 2 + title_height + 5.0f * scale + body_height + action_height;
     const float alpha = frame->visibility;
+    using settings::ReadSdkSetting;
+    const auto source = settings::PresentationPointerSource(
+        {int32_t(settings::BootRenderWidth()), int32_t(settings::BootRenderHeight())},
+        {ReadSdkSetting<int32_t>("ui.video_mode_width"), ReadSdkSetting<int32_t>("ui.video_mode_height")},
+        ReadSdkSetting<bool>("gpu.xenos.present_source_aspect"));
+    const auto rect = input::MenuPresentedRect(int(io.DisplaySize.x), int(io.DisplaySize.y),
+        source.width, source.height, ReadSdkSetting<bool>("gpu.xenos.present_letterbox"),
+        ReadSdkSetting<bool>("gpu.xenos.present_allow_overscan_cutoff"),
+        ReadSdkSetting<int32_t>("gpu.xenos.present_safe_area_x"),
+        ReadSdkSetting<int32_t>("gpu.xenos.present_safe_area_y"));
+    const float top = BannerTop(io.DisplaySize.x, io.DisplaySize.y, float(rect.height), height,
+                               8 * scale, CurrentPortraitViewport());
     // Slide from beyond the right edge, with a smooth pop/fade at both ends.
-    const ImVec2 pos(io.DisplaySize.x - margin - width + (1 - alpha) * (width + margin), margin);
+    const ImVec2 pos(io.DisplaySize.x - margin - width + (1 - alpha) * (width + margin), top);
     if (action) {
       hold.Visible(download_prompt::Bounds{pos.x / io.DisplaySize.x,
           (pos.y + height - action_height) / io.DisplaySize.y,

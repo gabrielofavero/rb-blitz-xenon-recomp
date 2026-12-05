@@ -22,7 +22,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/blitz_shortcuts" />
         </activity>
+        <!-- Static shortcuts clear their task. Keep Advanced outside the game task. -->
+        <activity
+            android:name=".AdvancedActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:taskAffinity="${applicationId}.advanced" />
         <activity
             android:name=".BlitzActivity"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"

@@ -401,14 +401,31 @@ def write_info(app: Path, bundle_id: str, version: str, minimum: str, mode: str 
             "CFBundleVersion": version, "MinimumOSVersion": minimum,
             "CFBundleSupportedPlatforms": ["iPhoneOS"], "LSRequiresIPhoneOS": True,
             "UIDeviceFamily": [1, 2], "UIRequiresFullScreen": True,
+            "CADisableMinimumFrameDurationOnPhone": True,
             "UIFileSharingEnabled": True, "LSSupportsOpeningDocumentsInPlace": True,
             "UIRequiredDeviceCapabilities": ["arm64", "metal"],
             "NSMotionUsageDescription": "Rapid shakes deploy your ready power-up when Shake to Deploy is on.",
+            "NSPhotoLibraryAddUsageDescription": "Save game results screenshots to your photo library.",
             "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait",
                                                    "UIInterfaceOrientationLandscapeLeft",
                                                    "UIInterfaceOrientationLandscapeRight"],
             "UIViewControllerBasedStatusBarAppearance": False, "UIStatusBarHidden": True,
+            "UIApplicationShortcutItems": [{
+                "UIApplicationShortcutItemType": "io.github.gabrielofavero.rbblitz.advanced",
+                "UIApplicationShortcutItemTitle": "Advanced",
+                "UIApplicationShortcutItemIconSymbolName": "gearshape",
+            }],
             "UILaunchScreen": {}, "CFBundleIcons": icon_data, "CFBundleIcons~ipad": icon_data}
+    for language, catalog in {"en": "eng", "de": "deu", "es": "esl",
+                              "fr": "fre", "it": "ita", "pt-BR": "ptb"}.items():
+        with (ROOT / f"assets/translations/{catalog}.toml").open("rb") as source:
+            strings = tomllib.load(source)
+        localized = app / f"{language}.lproj"
+        localized.mkdir(exist_ok=True)
+        (localized / "InfoPlist.strings").write_bytes(plistlib.dumps({
+            "Advanced": strings["recomp.xbox.app_mode.advanced"],
+            "NSPhotoLibraryAddUsageDescription": strings["recomp.results.screenshot_photos_usage"],
+        }))
     (app / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML))
     (app / "PkgInfo").write_bytes(b"APPL????")
 

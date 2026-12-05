@@ -16,6 +16,9 @@
 #include "input/calibration_text.h"
 #include "diag/shader_trace.h"
 #include "input/remap.h"
+#if defined(RB_BLITZ_IOS)
+#include "platform/ios_runtime.h"
+#endif
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
 #include "input/touch_controls.h"
 #endif
@@ -43,6 +46,7 @@
 #include "ui/settings_screen.h"
 #include "ui/download_prompt.h"
 #include "ui/download_queue_view.h"
+#include "ui/help_layout.h"
 #include "ui/text_marquee.h"
 #include "loading/load_trace.h"
 #include "loading/crash_recovery.h"
@@ -457,6 +461,10 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   observed_menu_frame = frame_number;
   if (current_screen_name != name) current_screen_name = name;
   game_screen_active = in_song;
+#if defined(RB_BLITZ_IOS)
+  // Start a fresh power sample when entering or leaving timing-sensitive play.
+  platform::SetIOSFrameTimingSensitive(in_song || name.starts_with("cal_"));
+#endif
   gameplay_resolution_active = GameplayResolutionScreen(name, panel_name, focus_name);
   portrait_splash_active = ui::PortraitSplashScreen(name, panel_name, current_panel_scene) &&
       (!ui::PortraitStoreScreen(name) || ui::screen::CurrentMenuConfiguration().rhythmverse_row);
@@ -837,6 +845,11 @@ bool GameplayResolutionActive() {
 bool PortraitSplashActive() {
   std::lock_guard lock(mutex);
   return portrait_splash_active;
+}
+bool PortraitInterfaceCropActive(bool compact, bool already_cropped) {
+  std::lock_guard lock(mutex);
+  return ui::CropPortraitInterface(current_screen_name, portrait_splash_active, compact,
+                                   already_cropped);
 }
 bool PortraitLibraryActive() {
   if (!settings::InterfacePortraitEnabled()) return false;
@@ -1318,7 +1331,14 @@ bool SettingsMenuPanel() {
          current_panel_name == "tutorials_panel";
 }
 
-float MenuRowMarqueeWidth(std::string_view list_name, bool portrait) {
+float MenuRowMarqueeWidth(uint8_t* base, uint32_t list, uint32_t list_header,
+                          std::string_view list_name, bool portrait) {
+  if (list_name == "options.lst" && list_header) {
+    const auto directory = U32(base, list_header + 36);
+    if ((list == current_focus && ui::ConfirmationPromptScene(current_panel_scene)) ||
+        ui::ConfirmationPromptScene(ObjectName(base, ObjectBase(base, directory))))
+      return ui::ConfirmationPromptButtonTextWidth(portrait);
+  }
   const bool main_menu = DrawScreenName() == "splash_screen" &&
       current_panel_name == "splash_panel" && list_name == "start.lst";
   const bool settings = (SettingsMenuPanel() || current_panel_name == "pause_panel") &&
@@ -1834,19 +1854,19 @@ void CaptureRow(uint8_t* base, MenuBounds bounds) {
 }
 
 void DrawPortraitSongRow(PPCContext& ctx, uint8_t* base) {
+  const auto screen = DrawScreenName();
   if (!drawing || !drawing->row || ctx.r7.u32 ||
       !settings::InterfacePortraitEnabled() ||
-      (DrawScreenName() != "song_select_screen" && DrawScreenName() != "inbox_screen" && !PortraitStoreActive())) return;
+      (screen != "song_select_screen" && screen != "inbox_screen" && !PortraitStoreActive())) return;
   const auto label = U32(base, ctx.r3.u32 + 8);
-  const bool messages = DrawScreenName() == "inbox_screen";
-  const bool store_menu = DrawScreenName() == "store_menu_screen";
+  const bool messages = screen == "inbox_screen";
   const auto inbox = ui::PortraitMessages(ui::screen::CurrentMenuConfiguration().portrait_aspect);
   // The authored store lists draw title fields before their ownership and
   // count fields. Their UIListLabel instances do not expose a provider name.
   if (!drawing->store_rows) {
     const auto widget = U32(base, ctx.r3.u32 + 4);
-    if (!PortraitListRowField(DrawScreenName(), ObjectName(base, widget)) &&
-        !PortraitListRowField(DrawScreenName(), ObjectName(base, ObjectBase(base, widget)))) return;
+    if (!PortraitListRowField(screen, ObjectName(base, widget)) &&
+        !PortraitListRowField(screen, ObjectName(base, ObjectBase(base, widget)))) return;
   }
   if (!label || drawing->painted_rows.contains(drawing->row)) return;
   const auto text = U32(base, label + 80);
@@ -1885,7 +1905,12 @@ void DrawPortraitSongRow(PPCContext& ctx, uint8_t* base) {
   std::array<float, 16> matrix{};
   for (size_t i = 0; i < matrix.size(); ++i) matrix[i] = F32(base, ctx.r4.u32 + uint32_t(i * 4));
   GuestCall call(ctx, base);
-  const float height = heading ? 30.f : messages ? inbox.row_height : ui::kPortraitSongRowHeight;
+  float height = messages ? inbox.row_height : ui::kPortraitSongRowHeight;
+  if (heading) {
+    const bool grouped_songs = screen == "song_select_screen" &&
+        ObjectName(base, ObjectBase(base, drawing->result.list)) == "songs.lst";
+    height = grouped_songs ? ui::kPortraitSongHeadingHeight : 30.f;
+  }
   const float row_width = messages ? inbox.width : 420.f;
   const float text_inset = messages ? inbox.text_inset : 14.f;
   const auto paint = [&](uint32_t surface, float rim) {
@@ -1917,7 +1942,7 @@ void DrawPortraitSongRow(PPCContext& ctx, uint8_t* base) {
     if (rim == 0)
       if (const auto bounds = ProjectMesh(call.ctx, base, surface)) CaptureRow(base, *bounds);
   };
-  if (store_menu && !heading)
+  if (drawing->store_rows && !heading)
     if (const auto border = SceneMesh(ctx, base, dir, "portrait_row_border.mesh")) paint(border, 1.25f);
   paint(mesh, 0);
 }
@@ -2018,23 +2043,48 @@ bool DrawDownloadQueueRow(PPCContext& ctx, uint8_t* base) {
     if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, part) + 24)))
       rex::ppc::Call<void>(call.ctx, base, *draw, part);
   };
-  const auto label = [&](std::string_view field, const std::string& content, float x, float z) {
-    if (content.empty()) return;
+  const auto label = [&](std::string_view field, const std::string& content, float x, float z,
+                         float max_width = 0, float max_height = 0) {
+    if (content.empty()) return 0.f;
     const auto anchor = U32(base, ctx.r3.u32 + 8);
-    if (!anchor) return;
+    if (!anchor) return 0.f;
     const auto name = "queue_row_" + std::string(field) + "_" +
                       std::to_string(index % kVisibleRows) + ".lbl";
     const auto object = SceneObject(ctx, base, dir, name.c_str());
-    if (!object) return;
+    if (!object) return 0.f;
     const auto widget = object - (ObjectBase(base, anchor) - anchor);
-    const auto prior_text = U32(base, widget + 80);
-    if (!prior_text || content != reinterpret_cast<const char*>(base + prior_text)) {
-      GuestCall update(ctx, base, uint32_t(256 + content.size()));
-      std::memcpy(base + update.scratch, content.c_str(), content.size() + 1);
-      rex::ppc::Call<void>(update.ctx, base, __imp__sub_824BC7D0, widget, update.scratch, uint32_t(0));
+    const auto set_text = [&](const std::string& text) {
+      const auto prior_text = U32(base, widget + 80);
+      if (!prior_text || text != reinterpret_cast<const char*>(base + prior_text)) {
+        GuestCall update(ctx, base, uint32_t(256 + text.size()));
+        std::memcpy(base + update.scratch, text.c_str(), text.size() + 1);
+        rex::ppc::Call<void>(update.ctx, base, __imp__sub_824BC7D0, widget, update.scratch, uint32_t(0));
+      }
+      if (base[widget + 178])
+        rex::ppc::Call<void>(call.ctx, base, sub_824BAF98, widget, uint32_t(0));
+    };
+    const auto text_height = [&] { return std::abs(F32(base, widget + 156)); };
+    if (max_height > 0) {
+      struct FittedText {
+        std::string source;
+        std::string text;
+        float width = 0;
+        float height = 0;
+      };
+      static thread_local std::unordered_map<uint32_t, FittedText> fitted_labels;
+      if (fitted_labels.size() >= 64 && !fitted_labels.contains(widget)) fitted_labels.clear();
+      auto& fitted = fitted_labels[widget];
+      if (fitted.source != content || fitted.width != max_width || fitted.height != max_height) {
+        fitted = {content, ui::help::FitCaption(content, [&](const std::string& candidate) {
+          set_text(candidate);
+          return F32(base, widget + 152) <= max_width && text_height() <= max_height;
+        }), max_width, max_height};
+      }
+      if (fitted.text.empty()) return 0.f;
+      set_text(fitted.text);
+    } else {
+      set_text(content);
     }
-    if (base[widget + 178])
-      rex::ppc::Call<void>(call.ctx, base, sub_824BAF98, widget, uint32_t(0));
     const auto transform = widget + 72 + U32(base, U32(base, widget + 72) + 16);
     const auto world = WorldTransformForDraw(transform, [base](uint32_t at) { return base[at]; },
         [&](uint32_t at) { return rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, at); });
@@ -2044,6 +2094,7 @@ bool DrawDownloadQueueRow(PPCContext& ctx, uint8_t* base) {
     offset(world, x, z);
     rex::ScopeGuard restore([&] { std::memcpy(base + world, prior.data(), prior.size()); });
     rex::ppc::Call<void>(call.ctx, base, __imp__sub_824BC668, widget + 260);
+    return text_height();
   };
 
   if (!drawing->suppress && drawing->selected == int(index)) mesh("queue_row_selected.mesh");
@@ -2052,11 +2103,14 @@ bool DrawDownloadQueueRow(PPCContext& ctx, uint8_t* base) {
   std::string caption = row.status;
   if (view.history) {
     const float x = layout.Left() + 15;
-    label("history_title", row.title, x, layout.portrait ? 15 : 10);
+    const float width = layout.RowWidth() - 28;
+    label("history_title", row.title, x, layout.portrait ? 15 : 10, width,
+          layout.portrait ? 18.f : 0.f);
     if (!layout.portrait && !row.timestamp.empty()) caption += "  ·  " + row.timestamp;
     if (!row.artist.empty()) caption += "  ·  " + row.artist;
-    label("history_status", caption, x, layout.portrait ? -5 : -13);
-    if (layout.portrait) label("history_time", row.timestamp, x, -21);
+    label("history_status", caption, x, layout.portrait ? -5 : -13, width,
+          layout.portrait ? 15.f : 0.f);
+    if (layout.portrait) label("history_time", row.timestamp, x, -21, width, 14.f);
     return true;
   }
 
@@ -2069,12 +2123,18 @@ bool DrawDownloadQueueRow(PPCContext& ctx, uint8_t* base) {
       const auto name = "queue_row_arc_" + std::to_string(step) + ".mesh";
       mesh(name.c_str(), 0, 1, row.active);
     }
-    if (row.percent > 0 || (row.active && row.percent == 0)) caption = percent + " · " + caption;
+    if (row.downloading && !percent.empty()) caption = percent;
     mesh("queue_row_cancel_rim.mesh");
     mesh("queue_row_cancel_face.mesh");
-    label("title", row.title, text_x, 25);
-    label("status", caption, text_x, -11);
-    label("artist", row.artist, text_x, -24);
+    const float width = layout.TitleWidth();
+    const float title_height = label("title", row.title, text_x, kPortraitRowTitleTop,
+                                     width, kPortraitRowTitleHeight);
+    const float detail_top = kPortraitRowTitleTop -
+        std::clamp(title_height, 10.f, kPortraitRowTitleHeight) - kPortraitArtistGap;
+    const float artist_height = label("artist", row.artist, text_x, detail_top,
+                                      width, kPortraitArtistLine);
+    label("status", caption, text_x, detail_top - (artist_height > 0 ? kPortraitArtistLine : 0),
+          width, kPortraitArtistLine);
   } else {
     if (row.percent > 0) mesh("queue_row_fill.mesh", layout.ProgressX(), row.percent / 100.f, row.active);
     mesh("queue_row_separator_one.mesh");
@@ -2089,8 +2149,8 @@ bool DrawDownloadQueueRow(PPCContext& ctx, uint8_t* base) {
 
   const std::string id = std::to_string(row.id);
   const auto action = [&](float x, DownloadQueueRowAction kind) {
-    const float width = layout.portrait ? 38.f : 60.f;
-    const float height = layout.portrait ? 40.f : 49.f;
+    const float width = layout.portrait ? layout.RowActionSize() : 60.f;
+    const float height = layout.portrait ? layout.RowActionSize() : 49.f;
     if (const auto hit = ProjectMenuBox(ctx, base, x - width / 2, 0, -height / 2,
                                        width, height, ctx.r4.u32))
       CaptureDownloadQueueRowAction(*hit, int(index), kind, id);
@@ -2965,16 +3025,29 @@ void CaptureDialogPrompt(PPCContext& ctx, uint8_t* base, uint32_t label) {
   if (!header || U32(base, header + 36) != context.directory) return;
   const auto name = ObjectName(base, header);
   if (current_panel_name == kDownloadQueuePanel) {
+    const bool portrait = settings::InterfacePortraitEnabled();
+    if (portrait && name != "song.lbl" && name != "download_queue_history_title.lbl") return;
     constexpr std::pair<std::string_view, uint32_t> actions[] = {
-        {"download_queue_pause_all.lbl", 4}, {"download_queue_cancel_all.lbl", 5},
-        {"download_queue_history.lbl", 3}, {"download_queue_back.lbl", 2}};
-    for (const auto& [id, action] : actions) {
-      if (name != id) continue;
-      const std::string mesh_name = std::string(id.substr(0, id.size() - 4)) + ".mesh";
+        {"download_queue_pause_all", 4}, {"download_queue_cancel_all", 5},
+        {"download_queue_history", 3}, {"download_queue_back", 2}};
+    for (const auto& [stem, action] : actions) {
+      const std::string id(stem);
+      if (portrait) {
+        // Both titles draw with the panel's camera. Use the visible guest groups
+        // to capture their controls even when an action has only a mesh icon.
+        const auto group = SceneObject(ctx, base, context.directory, (id + ".grp").c_str());
+        constexpr uint32_t kGroupDrawable = 0x148, kShowing = 8;
+        if (!group || U32(base, group) != 0x82024C4C || !base[group - kGroupDrawable + kShowing])
+          continue;
+      } else if (name != id + ".lbl") {
+        continue;
+      }
+      const std::string mesh_name = id + (portrait ? "_border.mesh" : ".mesh");
       const auto mesh = SceneMesh(ctx, base, context.directory, mesh_name.c_str());
-      if (const auto bounds = mesh ? ProjectMesh(ctx, base, mesh) : ProjectLabel(ctx, base, label))
+      if (const auto bounds = mesh ? ProjectMesh(ctx, base, mesh) :
+                                      portrait ? std::nullopt : ProjectLabel(ctx, base, label))
         dialog_target_state.Capture(context, *bounds, MenuHintButton(action));
-      break;
+      if (!portrait) break;
     }
     return;
   }
@@ -3281,7 +3354,8 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
       (DrawScreenName() == "song_select_screen" || DrawScreenName() == "inbox_screen" ||
        DrawScreenName() == "recommendation_screen" || PortraitStoreActive());
   const bool portrait_powerups = portrait && DrawScreenName() == "powerup_select_screen";
-  const float marquee_width = belongs ? MenuRowMarqueeWidth(list_name, portrait) : 0;
+  const float marquee_width = belongs
+      ? MenuRowMarqueeWidth(base, list, list_header, list_name, portrait) : 0;
   if (ctx.r9.u32 || !list ||
       (!focused && !download_rows && !scale_buttons && !touch && !portrait_songs && !portrait_powerups &&
        !marquee_width)) {
@@ -3534,6 +3608,8 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
   drawing_panel_translation = {};
   // Use the native local transforms for this draw only. The same header and
   // frame are reused by the other results pages, and Flow owns their animation.
+  constexpr uint32_t kLocalMatrix = 8;
+  constexpr uint32_t kMatrixScaleZ = 40;
   struct SavedTransform { uint32_t object; std::array<uint8_t, 64> local; };
   std::array<SavedTransform, 3> saved;
   size_t changed = 0;
@@ -3544,7 +3620,7 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
       base[visibility[i].first] = visibility[i].second;
     while (changed) {
       const auto& entry = saved[--changed];
-      std::memcpy(base + entry.object + 8, entry.local.data(), entry.local.size());
+      std::memcpy(base + entry.object + kLocalMatrix, entry.local.data(), entry.local.size());
       rex::ppc::Call<void>(ctx, base, sub_821F0300, entry.object);
     }
   });
@@ -3552,10 +3628,10 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
     if (!transform) return;
     auto& entry = saved[changed++];
     entry.object = transform;
-    auto* local = base + transform + 8;
+    auto* local = base + transform + kLocalMatrix;
     std::memcpy(entry.local.data(), local, entry.local.size());
     for (uint32_t row = 0; row < 3; ++row) {
-      const auto address = transform + 8 + row * 16;
+      const auto address = transform + kLocalMatrix + row * 16;
       Float(base, address, F32(base, address) * sx);
       Float(base, address + 8, F32(base, address + 8) * sz);
     }
@@ -3591,21 +3667,25 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
     const auto stars = group("Stars.grp");
     if (song && stars) {
       const auto parent = rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, song);
-      const float parent_scale = F32(base, parent + 40);
+      const float parent_scale = F32(base, parent + kMatrixScaleZ);
       if (std::abs(parent_scale) > .001f) {
-        // The five star directories have a native Z pivot about 99.2 units
-        // above Stars.grp. Position their artwork, including that offset.
-        const float pivot = 99.2f * F32(base, stars + 40) * layout.StarsScale();
+        // The star proxies sit about 76.5 units above Stars.grp in local space.
+        const float scale = layout.StarsScale();
+        const float pivot = 76.4968f * F32(base, stars + kLocalMatrix + kMatrixScaleZ) * scale;
         const float z = (fit.Z(layout.stars_z) - F32(base, parent + 56)) / parent_scale - pivot;
-        place(stars, 0, z, layout.StarsScale(), layout.StarsScale());
+        place(stars, 0, z, scale, scale);
       }
     }
-    // The native frame fills the space between the cropped lamp strips.
+    // Keep the native frame's gradient and extend its edges behind the lamps.
     if (const auto frame = mesh_transform("neon_panel.mesh")) {
-      const float height = layout.rail_top - layout.rail_bottom;
-      place(frame, 0, (layout.rail_top + layout.rail_bottom) / 2,
-            layout.width / (545 * std::abs(F32(base, frame + 8))),
-            height / (203 * std::abs(F32(base, frame + 40))));
+      const float sx = std::abs(F32(base, frame + kLocalMatrix));
+      const float sz = std::abs(F32(base, frame + kLocalMatrix + kMatrixScaleZ));
+      if (sx > 0 && sz > 0) {
+        constexpr float lamp_half_height = 13;
+        const float height = layout.rail_top - layout.rail_bottom + 2 * lamp_half_height;
+        place(frame, 0, (layout.rail_top + layout.rail_bottom) / 2,
+              layout.width / (545 * sx), height / (203 * sz));
+      }
     }
   } else if (results_accuracy_visible) {
     const auto accuracy = group("portrait_accuracy.grp");

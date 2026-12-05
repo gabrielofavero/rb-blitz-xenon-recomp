@@ -126,6 +126,7 @@ class Service {
   // --- the frozen bridge API ---------------------------------------------
   Snapshot GetSnapshot() const;
   uint64_t BeginEdit(uint64_t base_revision);
+  CommitResult SelectMobilePerformancePlus();
   ValidationResult Set(uint64_t txn, SettingId id, const Value& value,
                        uint64_t capability_revision);
   enum class RestoreProfile { kRecommended, kVanilla };

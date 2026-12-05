@@ -2,6 +2,26 @@ plugins {
     id 'com.android.application' version '8.12.0'
 }
 
+abstract class GenerateAdvancedShortcut extends DefaultTask {
+    @InputFile
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract RegularFileProperty getTemplateFile()
+
+    @Input
+    abstract Property<String> getTargetApplicationId()
+
+    @OutputDirectory
+    abstract DirectoryProperty getResourceDirectory()
+
+    @TaskAction
+    void generate() {
+        def output = resourceDirectory.file('xml/blitz_shortcuts.xml').get().asFile
+        output.parentFile.mkdirs()
+        def template = templateFile.get().asFile.getText('UTF-8')
+        output.setText(template.replace('@BLITZ_APPLICATION_ID@', targetApplicationId.get()), 'UTF-8')
+    }
+}
+
 def nativeDir = providers.gradleProperty('blitzNativeDir')
 def assetsDir = providers.gradleProperty('blitzAssetsDir')
 def outputDir = providers.gradleProperty('blitzBuildDir')
@@ -57,6 +77,18 @@ android {
         java.srcDir rootProject.file('../../rexglue-sdk/thirdparty/sdl3/android-project/app/src/main/java')
         if (nativeDir.isPresent()) jniLibs.srcDir file(nativeDir.get())
         if (assetsDir.isPresent()) assets.srcDir file(assetsDir.get())
+    }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        // Launcher shortcut intents require the final package name as a literal.
+        def shortcut = tasks.register("generate${variant.name.capitalize()}AdvancedShortcut",
+                                      GenerateAdvancedShortcut) {
+            templateFile.set(layout.projectDirectory.file('src/main/shortcuts.xml'))
+            targetApplicationId.set(variant.applicationId)
+        }
+        variant.sources.res.addGeneratedSourceDirectory(shortcut, { it.resourceDirectory })
     }
 }
 

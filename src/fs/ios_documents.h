@@ -5,7 +5,6 @@
 namespace rb_blitz::fs {
 inline void PrepareIOSDocumentsFolders(const std::filesystem::path& root) {
   std::filesystem::create_directories(root / "DLCs");
-  std::filesystem::create_directories(root / "Pictures");
   // Retire the old placeholder only when empty. Never remove imported files.
   for (const auto* name : {"Import", "Imports"}) {
     std::error_code ec;

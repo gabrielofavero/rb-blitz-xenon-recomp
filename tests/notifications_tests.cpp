@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "ui/download_prompt.h"
+#include "ui/notification_overlay.h"
 #include "ui/notifications.h"
 #include "store/store_catalogue_status.h"
 #include "store/store_search.h"
@@ -12,6 +13,19 @@
 namespace n = rb_blitz::ui::notifications;
 namespace s = rb_blitz::store;
 using namespace std::chrono_literals;
+
+void TestBannerPlacement() {
+  rb_blitz::test::BeginCase("notification banners follow the menu header in both orientations");
+  const rb_blitz::ui::PortraitViewport phone{804, 1748, 0, 118, 804, 1562};
+  const rb_blitz::ui::PortraitViewport tall_inset{804, 1748, 0, 320, 804, 1360};
+  CHECK_TRUE(std::abs(n::BannerTop(402, 874, 874, 90, 8, phone) - 150.40f) < .01f);
+  CHECK_TRUE(std::abs(n::BannerTop(1280, 900, 720, 90, 8, {}) - 215.31f) < .01f);
+  CHECK_TRUE(std::abs(n::BannerTop(1280, 720, 720, 90, 8, tall_inset) - 125.31f) < .01f);
+
+  rb_blitz::test::BeginCase("notification banners clear the safe inset and fit short windows");
+  CHECK_EQ(n::BannerTop(402, 874, 874, 90, 8, tall_inset), 168.f);
+  CHECK_EQ(n::BannerTop(320, 180, 180, 160, 8, {}), 12.f);
+}
 
 void TestTiming() {
   rb_blitz::test::BeginCase("presentation clock, pop animation, duplicate suppression, cooldown");
@@ -202,6 +216,7 @@ void TestDownloadReminder() {
 }
 
 int main() {
+  TestBannerPlacement();
   TestTiming();
   TestQueue();
   TestThreads();

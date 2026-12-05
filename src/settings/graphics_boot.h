@@ -62,7 +62,7 @@ class ResolutionProfileState {
   bool Open(const std::filesystem::path& settings_file, std::string* error);
   bool Recover(const GraphicsValues& requested, std::string* error);
   bool Begin(const GraphicsValues& requested, SettingId context, std::string fingerprint,
-             std::string* error);
+             std::string* error, bool record_on_disk = true);
   // Preserve backend allocation refusals across clean shutdown and restart.
   bool Rejected(std::string* error);
   bool Closed(std::string* error);

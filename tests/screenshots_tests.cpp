@@ -3,10 +3,13 @@
 #include "fs/screenshots.h"
 #include "fs/ios_documents.h"
 
+#include <SDL3/SDL.h>
+
 #include <array>
 #include <chrono>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -32,9 +35,6 @@ int main() {
   CHECK_TRUE(PicturesDirectory("Blitz/saved games/") == std::filesystem::path("Blitz/Pictures"));
   CHECK_TRUE(PicturesDirectory("custom-data") == std::filesystem::path("custom-data/Pictures"));
   CHECK_TRUE(PicturesDirectory({}).empty());
-  CHECK_TRUE(PicturesDirectory("Library/rb_blitz", "Documents") ==
-             std::filesystem::path("Documents/Pictures"));
-  CHECK_TRUE(PicturesDirectory({}, "Documents") == std::filesystem::path("Documents/Pictures"));
 
   const auto root = std::filesystem::temp_directory_path() /
       ("rb-blitz-screenshots-" + std::to_string(
@@ -47,12 +47,15 @@ int main() {
   std::ofstream(documents / "Imports/keep.dat") << "keep";
   rb_blitz::fs::PrepareIOSDocumentsFolders(documents);
   CHECK_TRUE(std::filesystem::is_directory(documents / "DLCs"));
-  CHECK_TRUE(std::filesystem::is_directory(documents / "Pictures"));
+  CHECK_FALSE(std::filesystem::exists(documents / "Pictures"));
+  std::filesystem::create_directories(documents / "Pictures");
+  std::ofstream(documents / "Pictures/old.bmp") << "keep";
   CHECK_FALSE(std::filesystem::exists(documents / "Import"));
   CHECK_TRUE(Read(documents / "Imports/keep.dat") == std::vector<uint8_t>({'k','e','e','p'}));
   std::filesystem::remove(documents / "Imports/keep.dat");
   rb_blitz::fs::PrepareIOSDocumentsFolders(documents);
   CHECK_FALSE(std::filesystem::exists(documents / "Imports"));
+  CHECK_TRUE(Read(documents / "Pictures/old.bmp") == std::vector<uint8_t>({'k','e','e','p'}));
   std::ofstream(documents / "Imports") << "keep";
   std::filesystem::create_directories(root / "another-folder");
   std::error_code symlink_error;
@@ -72,7 +75,7 @@ int main() {
 
   // Top row red, green, blue; bottom row white, black, yellow. Source padding
   // has sentinel bytes and the final row omits padding, per RawImage's contract.
-  const std::array<uint8_t, 28> rgba = {
+  std::array<uint8_t, 28> rgba = {
       255,0,0,7, 0,255,0,8, 0,0,255,9, 99,99,99,99,
       255,255,255,10, 0,0,0,11, 255,255,0,12};
   std::filesystem::path saved;
@@ -92,6 +95,27 @@ int main() {
       255,255,255, 0,0,0, 0,255,255, 0,0,0,
       0,0,255, 0,255,0, 255,0,0, 0,0,0};
   CHECK_TRUE(std::vector<uint8_t>(bytes.begin() + 54, bytes.end()) == expected);
+
+  BeginCase("mobile PNG preserves top-down RGB and discards the unused alpha channel");
+  const auto png = EncodeScreenshotPng(3, 2, 16, rgba, error);
+  CHECK_TRUE(!png.empty() && error.empty());
+  if (!png.empty()) {
+    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> decoded(
+        SDL_LoadPNG_IO(SDL_IOFromConstMem(png.data(), png.size()), true), SDL_DestroySurface);
+    CHECK_TRUE(decoded && decoded->w == 3 && decoded->h == 2);
+    if (decoded && decoded->w == 3 && decoded->h == 2) {
+      for (int y = 0; y < decoded->h; ++y) {
+        for (int x = 0; x < decoded->w; ++x) {
+          uint8_t r, g, b, a;
+          CHECK_TRUE(SDL_ReadSurfacePixel(decoded.get(), x, y, &r, &g, &b, &a));
+          const auto offset = size_t(y * 16 + x * 4);
+          CHECK_TRUE(r == rgba[offset] && g == rgba[offset + 1] && b == rgba[offset + 2] && a == 255);
+        }
+      }
+    }
+  }
+  CHECK_TRUE(EncodeScreenshotPng(3, 2, 20, rgba, error).empty());
+  CHECK_TRUE(!error.empty());
 
   BeginCase("numbered captures never replace an existing file, including concurrent saves");
   CHECK_TRUE(SaveBitmap(directory, "GAME:\\screenshots\\song", 3, 2, 16, rgba, saved, error));

@@ -4,12 +4,24 @@
 #include <cstdint>
 #include <filesystem>
 
+#if defined(RB_BLITZ_IOS)
+#include "diag/ios_swap_cadence.h"
+#endif
+
 namespace rb_blitz::diag::framerate_probe {
 
 // Diagnostic counters for the guest's complete main-loop draw and present routine.
 // Both are off unless probe_framerate is enabled at boot.
 void CompleteIteration();
 void CompleteGuestPresent();
+#if defined(RB_BLITZ_IOS)
+uint64_t IOSGuestPresentSequence();
+void CaptureIOSResizeSwaps(int source_height, bool gameplay);
+// Advances the cursor to the latest guest swap. Start a new sample window at
+// IOSGuestPresentSequence() when changing routes or resuming tier observations.
+IOSSwapCadence ReadIOSSwapCadence(uint64_t& cursor);
+void ResetIOSSwapCadence();
+#endif
 
 // Opt-in timing for completed guest draws and swap calls. A checkpoint saves
 // the latest 65,536 records while keeping the capture open across suspension.

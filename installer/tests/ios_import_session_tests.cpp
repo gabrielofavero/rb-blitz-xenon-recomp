@@ -190,6 +190,9 @@ int main() {
     std::string error, warning;
     i::ImportSession session(game, config);
     Check(!session.Open(&error) && !session.BaseReady() && !session.Ready(), "empty app requires import");
+    Check(!session.ProbeSource(scratch / "missing-game", &error), "missing source cannot reach the Ultimate offer");
+    Check(session.ProbeSource(source, &error), "a retail source can be recognized before installation");
+    Check(!session.BaseReady() && !fs::exists(game), "probing leaves the destination and session untouched");
     Check(!session.Finish(i::UltimateChoice::kSkip, {}, {}, &warning, &error), "cannot skip required retail files");
     Check(session.ImportSource(source, {}, &error), error);
     Check(session.BaseReady() && !session.Ready(), "base import waits for optional choice");

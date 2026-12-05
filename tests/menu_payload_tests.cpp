@@ -23,6 +23,7 @@
 #include "hooks/offline_powerups.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
+#include "ui/download_queue_view.h"
 #include "ui/menu_options.h"
 #include "ui/input_font_scene.h"
 #include "ui/milo_object_boundaries.h"
@@ -1002,6 +1003,18 @@ std::map<std::string, std::vector<uint8_t>> StoredPortraitObjects(const std::vec
   return objects;
 }
 
+void CheckPortraitRhythmVerseRows(const rb_blitz::settings::MenuRecords& records) {
+  const auto menu_scene = StoredPortraitObjects(records.at("ui/store/gen/store_menu.milo_xbox"));
+  const auto browser_scene = StoredPortraitObjects(records.at("ui/store/gen/store_browser.milo_xbox"));
+  CHECK_EQ(PortraitSceneWord(menu_scene.at("filter.lst").data() + 0x19 + 44),
+           PortraitSceneWord(browser_scene.at("song.lst").data() + 0x19 + 44));
+  const auto menu_rows = StoredPortraitObjects(records.at("ui/resource/lists/gen/portrait_store_menu.milo_xbox"));
+  const auto browser_rows = StoredPortraitObjects(records.at("ui/resource/lists/gen/portrait_store_browser.milo_xbox"));
+  CHECK_TRUE(browser_rows.contains("portrait_row_border.mesh"));
+  for (const char* material : {"portrait_row.mat", "portrait_selected.mat", "portrait_row_border.mat"})
+    CHECK_TRUE(menu_rows.at(material) == browser_rows.at(material));
+}
+
 int CheckInstalledShortcutsButtons(const std::filesystem::path& game) {
   namespace adapter = rb_blitz::settings::ultimate_adapter;
   namespace ui = rb_blitz::ui;
@@ -1203,6 +1216,32 @@ int CheckInstalledDownloadQueue(const std::filesystem::path& game) {
     CHECK_TRUE(has(scene, "queue_row_arc_20.mesh") == portrait);
     CHECK_TRUE(has(scene, "queue_row_fill.mesh") != portrait);
     CHECK_TRUE(has(scene, "download_queue_unused_frame.grp") != portrait);
+    CHECK_EQ(has(scene, "download_queue_history.lbl"), !portrait);
+    CHECK_EQ(has(scene, "download_queue_pause_all.lbl"), !portrait);
+    CHECK_EQ(has(scene, "download_queue_cancel_all.lbl"), !portrait);
+    CHECK_FALSE(has(scene, "download_queue_back_icon.mesh"));
+    if (portrait && !scene.empty()) {
+      const auto objects = StoredPortraitObjects(scene);
+      for (const bool border : {false, true}) {
+        const auto& material = objects.at(border ? "download_queue_back_border.mat" :
+                                                    "download_queue_back.mat");
+        const auto color = rb_blitz::ui::FooterButtonColor(border);
+        for (size_t c = 0; c < color.size(); ++c)
+          CHECK_EQ(PortraitSceneWord(material.data() + 0x19 + c * 4),
+                   std::bit_cast<uint32_t>(color[c]));
+      }
+    }
+  }
+  BeginCase("portrait queue gutters separate the frame, text and row actions");
+  for (float aspect : {.3f, 320.f / 693, 402.f / 874, .75f}) {
+    const auto layout = rb_blitz::ui::download_queue::Geometry(true, aspect);
+    const float action_half = layout.RowActionSize() / 2;
+    CHECK_TRUE(layout.FrameWidth() / 2 - layout.width / 2 >= 12);
+    CHECK_TRUE(layout.ToggleX() - action_half > layout.Left());
+    CHECK_TRUE(layout.TitleX() - (layout.ToggleX() + action_half) >= 6.9f);
+    CHECK_TRUE(layout.TitleWidth() > 0);
+    CHECK_TRUE(layout.CancelX() - action_half - (layout.TitleX() + layout.TitleWidth()) >= 7.9f);
+    CHECK_TRUE(layout.CancelX() + action_half < -layout.Left() - 6);
   }
   return Finish();
 }
@@ -2675,6 +2714,8 @@ void TestPortraitSplash() {
       if (info != (std::string_view(panel) == "store_info_panel")) continue;
       bool populated = true;
       int native_binds = 0, rebuilt = 0;
+      float list_z = 0;
+      int display_rows = 0;
       const auto run = [&](const Node& command) {
         const auto& kids = command.kids;
         if (command.tag != dtb::kCommand || kids.empty()) return;
@@ -2683,7 +2724,11 @@ void TestPortraitSplash() {
         // remains attached, but only a subsequent refresh fills those elements.
         if (kids.size() == 4 && kids[1].text == "set" && kids[2].text == "display_num") {
           populated = false; ++rebuilt;
+          display_rows = int(kids[3].scalar);
         }
+        if (kids.size() == 5 && kids[1].text == "set_local_pos" &&
+            (kids[0].text == "filter.lst" || kids[0].text == "song.lst"))
+          list_z = std::bit_cast<float>(kids[4].scalar);
         if (kids.size() == 2 && kids[1].text == "refresh") populated = true;
       };
       const auto* edited = Method(store, panel, callback);
@@ -2692,6 +2737,13 @@ void TestPortraitSplash() {
       CHECK_EQ(native_binds, 1);
       CHECK_EQ(rebuilt, 1);
       CHECK_TRUE(populated);
+      if (!info) {
+        const auto layout = rb_blitz::ui::PortraitSongs(.5f);
+        const float top = rb_blitz::ui::kPortraitLibraryContentTop;
+        CHECK_EQ(list_z, layout.FirstRowZ(top));
+        if (std::string_view(panel) == "store_browser_panel")
+          CHECK_EQ(display_rows, layout.Rows(top, layout.list_bottom, rb_blitz::ui::kPortraitMenuRowStep));
+      }
     }
   }
 
@@ -3979,7 +4031,56 @@ int main(int argc, char** argv) {
   if (argc == 4 && std::string(argv[1]) == "check-p10-records") {
     return CheckInstalledHeaderRecords(argv[2], argv[3], true);
   }
-  if (argc == 4 && std::string(argv[1]) == "check-portrait-records") {
+  if (argc == 3 && std::string_view(argv[1]) == "check-native-results-screenshots") {
+    namespace settings = rb_blitz::settings;
+    namespace dtb = rb_blitz::ui::dtb;
+    const std::filesystem::path input(argv[2]);
+    const settings::RecordReader read = [&](const std::string& name, std::vector<uint8_t>* bytes,
+                                            std::string* why) {
+      std::ifstream file(input / name, std::ios::binary);
+      if (!file) { *why = "missing " + name; return false; }
+      bytes->assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+      return true;
+    };
+    BeginCase("mobile results keep the capture action retryable in both orientations");
+    rb_blitz::ui::screen::MenuConfiguration config;
+    config.native_results_screenshots = true;
+    rb_blitz::ui::screen::ConfigureMenu(std::move(config));
+    for (const bool portrait : {false, true}) {
+      std::string why;
+      settings::MenuRecords records;
+      if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"}, &records,
+            &why, false, false, nullptr, {}, false, nullptr, {}, portrait)) {
+        std::printf("mobile results records refused: %s\n", why.c_str());
+        return 1;
+      }
+      for (const std::string name : {"song_results", "career_results", "leaderboard_results", "results_breakdown"}) {
+        const auto path = "ui/results_hub/gen/" + name + ".dtb";
+        auto decode = [&](const std::vector<uint8_t>& bytes) {
+          std::vector<dtb::Node> roots;
+          CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &roots, nullptr, &why));
+          return roots;
+        };
+        std::vector<uint8_t> original;
+        CHECK_TRUE(read(path, &original, &why));
+        const auto before = decode(original);
+        const auto after = decode(records.at(path));
+        const auto panel = name + "_panel";
+        const auto* old_buttons = header_test::Method(before, panel.c_str(), "BUTTON_DOWN_MSG");
+        const auto* buttons = header_test::Method(after, panel.c_str(), "BUTTON_DOWN_MSG");
+        CHECK_TRUE(old_buttons && buttons);
+        if (!old_buttons || !buttons) continue;
+        const bool can_capture = header_test::Has(*old_buttons, "screen_dump_unique") ||
+                                 (portrait && name == "results_breakdown");
+        CHECK_EQ(header_test::Has(*buttons, "screen_dump_unique"), can_capture);
+        CHECK_FALSE(header_test::Has(*buttons, "screenshot_taken"));
+        CHECK_FALSE(header_test::Has(*buttons, "rbbz_results_screenshot_saved"));
+      }
+    }
+    return Finish();
+  }
+  if ((argc == 4 && std::string_view(argv[1]) == "check-portrait-records") ||
+      (argc == 3 && std::string_view(argv[1]) == "check-portrait-rhythmverse")) {
     namespace settings = rb_blitz::settings;
     namespace dtb = rb_blitz::ui::dtb;
     namespace screen = rb_blitz::ui::screen;
@@ -3991,6 +4092,23 @@ int main(int argc, char** argv) {
       return true;
     };
     screen::MenuConfiguration config;
+    if (std::string_view(argv[1]) == "check-portrait-rhythmverse") {
+      BeginCase("RhythmVerse results share the storefront's row alignment and materials");
+      config.rhythmverse_row = true;
+      for (const float aspect : {.3f, 201.f / 437, .75f, .9f}) {
+        config.portrait_aspect = aspect;
+        screen::ConfigureMenu(config);
+        settings::MenuRecords records;
+        std::string why;
+        if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"},
+                &records, &why, false, false, nullptr, {}, false, nullptr, {}, true)) {
+          std::printf("RhythmVerse records refused: %s\n", why.c_str());
+          return 1;
+        }
+        CheckPortraitRhythmVerseRows(records);
+      }
+      return Finish();
+    }
     config.controller_layout_enabled = true;
     screen::ConfigureMenu(config);
     settings::MenuRecords landscape, portrait;
@@ -4638,7 +4756,7 @@ int main(int argc, char** argv) {
         CHECK_TRUE(objects.contains(field));
         CHECK_TRUE(objects.contains("portrait_row.mesh") && objects.contains("portrait_selected.mesh"));
         CHECK_TRUE(objects.contains("portrait_caption_black.color"));
-        if (std::string_view(kind) == "menu") CHECK_TRUE(objects.contains("portrait_row_border.mesh"));
+        if (std::string_view(kind) != "info") CHECK_TRUE(objects.contains("portrait_row_border.mesh"));
         if (std::string_view(kind) == "browser") {
           // The measured native Flow includes its own directory and FlowAnimate.
           // Losing those boundaries makes the guest read texture pixels as names.
@@ -4648,6 +4766,7 @@ int main(int argc, char** argv) {
           CHECK_EQ(u32(flow.data() + 0x193), 32u);
         }
       }
+      CheckPortraitRhythmVerseRows(records);
       const auto details = stored_objects(records.at("ui/store/gen/store_details.milo_xbox"));
       const auto& album = details.at("album.mesh");
       const auto offer = rb_blitz::ui::PortraitStoreOffer(aspect);
@@ -4886,7 +5005,9 @@ int main(int argc, char** argv) {
         const auto value = [&](size_t offset) { return std::bit_cast<float>(u32(mesh.data() + 0x15 + offset)); };
         // The button's XY quad must face the list's XZ camera plane.
         CHECK_TRUE(std::abs(300 * value(0) - 420) < .001f);
-        CHECK_TRUE(std::abs(30 * value(20) - (std::string_view(name) == "portrait_header.mesh" ? 30 : rb_blitz::ui::kPortraitSongRowHeight)) < .001f);
+        const float height = std::string_view(name) == "portrait_header.mesh"
+            ? rb_blitz::ui::kPortraitSongHeadingHeight : rb_blitz::ui::kPortraitSongRowHeight;
+        CHECK_TRUE(std::abs(30 * value(20) - height) < .001f);
         CHECK_TRUE(std::abs(value(16)) < .001f && std::abs(value(32)) < .001f);
       }
       CHECK_TRUE(stored_objects(portrait.at(font::kPortraitSongSearchRecord)).contains("list"));

@@ -14,13 +14,40 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **99 registered production SDK patches** for exact release commit
+contains the **104 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0127**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0132**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+[0128](rexglue-sdk-v0.11/0128-vulkan-resize-target-retirement.patch) adds a Vulkan
+resize opt-in that retires unused attachments through submission fences and
+keeps the live texture and upload caches. The title uses the full cleanup from
+0095 for iOS live resizes, including the wait for outstanding GPU submissions.
+
+[0129](rexglue-sdk-v0.11/0129-ios-resize-transfer-warmup.patch) prepares the
+color, depth and stencil transfer pipelines observed during mobile resolution
+changes. It runs at startup on iOS MoltenVK when the title opts in and the
+transfer shaders use dynamic source pitch. It does not change 0127's optional
+pitch specialization.
+
+[0130](rexglue-sdk-v0.11/0130-ios-vulkan-output-retirement.patch) covers the
+iOS Vulkan mailbox images used to present a resized guest frame. The writer
+retains outgoing images behind their fences in bounded slots. The existing
+paint references still retain images until the UI finishes sampling them.
+
+[0131](rexglue-sdk-v0.11/0131-ios-compact-depth-stencil.patch) extends iOS Vulkan
+attachment compaction to supported single-sample depth/stencil images. Compact
+images on iOS grow in row classes and copy both depth and stencil before the
+old image and its framebuffers retire. Patch 0115 owns shared RGBA8 compaction.
+
+[0132](rexglue-sdk-v0.11/0132-ios-vulkan-resize-memory.patch) publishes iOS Vulkan
+allocation and submission counters through an optional module interface. It
+observes the ownership and retirement paths from 0128, 0130 and 0131 and the
+scaled resolve backing from 0102. The title uses the snapshot for adaptive
+resize admission and to recognize a completed resize.
 
 [0127](rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch) specializes
 the ownership shader's primary EDRAM source pitch on macOS and iOS MoltenVK.

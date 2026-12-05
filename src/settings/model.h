@@ -284,7 +284,6 @@ struct CapabilitySnapshot {
   // Populated only by a measured performance profile for this device/backend.
   // Display size or CPU count alone is never performance evidence.
   DisplayMode verified_sustainable_resolution;
-  bool mobile_quality_available = false;
   std::vector<int32_t> supported_render_scales = {1, 2, 3};
   int32_t recommended_render_scale = 1;
   rb_blitz::profile::LaunchTarget active_target = rb_blitz::profile::LaunchTarget::kCommon;

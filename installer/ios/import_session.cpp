@@ -257,6 +257,11 @@ bool ImportSession::Open(std::string* error) {
   return true;
 }
 
+bool ImportSession::ProbeSource(const fs::path& source, std::string* error) const {
+  GameSourcePlan plan;
+  return ProbePickedSource([&] { return source; }, config_.game, kGameRoles, {}, &plan, error);
+}
+
 bool ImportSession::ImportSource(const fs::path& source, const ImportCallbacks& callbacks,
                                  std::string* error) {
   GameSourcePlan plan;

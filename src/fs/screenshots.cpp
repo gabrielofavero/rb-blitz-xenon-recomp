@@ -8,9 +8,8 @@
 #include <vector>
 
 namespace rb_blitz::screenshots {
-namespace {
 
-std::string FileStem(std::string_view prefix) {
+std::string ScreenshotStem(std::string_view prefix) {
   const auto separator = prefix.find_last_of("/\\");
   if (separator != std::string_view::npos) prefix.remove_prefix(separator + 1);
   std::string result;
@@ -21,15 +20,14 @@ std::string FileStem(std::string_view prefix) {
   return result.empty() ? "screenshot" : result;
 }
 
+namespace {
 void Put32(std::array<uint8_t, 54>& header, size_t offset, uint32_t value) {
   for (unsigned i = 0; i < 4; ++i) header[offset + i] = uint8_t(value >> (i * 8));
 }
 
 }  // namespace
 
-std::filesystem::path PicturesDirectory(const std::filesystem::path& user_data_root,
-                                       const std::filesystem::path& shared_documents) {
-  if (!shared_documents.empty()) return shared_documents / "Pictures";
+std::filesystem::path PicturesDirectory(const std::filesystem::path& user_data_root) {
   if (user_data_root.empty()) return {};
   auto root = user_data_root.lexically_normal();
   if (root.filename().empty()) root = root.parent_path();
@@ -71,7 +69,7 @@ bool SaveBitmap(const std::filesystem::path& directory, std::string_view guest_p
   std::error_code ec;
   std::filesystem::create_directories(directory, ec);
   if (ec) { error = ec.message(); return false; }
-  const auto stem = FileStem(guest_prefix);
+  const auto stem = ScreenshotStem(guest_prefix);
   for (uint32_t number = 1; number <= 999999; ++number) {
     char suffix[16];
     std::snprintf(suffix, sizeof(suffix), "_%06u.bmp", number);

@@ -1,0 +1,88 @@
+# Optionally retire resize attachments through the existing Vulkan submission fences.
+# The full cache cleanup from 0095 remains the default.
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -56,6 +56,8 @@
+   REX_SETTING(bool, apple_time_draw_passes, false,
+               "Time guest draw passes in detailed GPU captures", kRestart);
+ #endif
++  REX_SETTING(bool, retire_unused_targets_on_resize, false,
++              "Retire unused resize attachments behind submission fences", kRestart);
+   REX_SETTING(bool, bounded_transfer_render_area, false,
+               "Bound render areas for EDRAM transfers and resolve clears", kRestart);
+   REX_SETTING(i32, pipeline_creation_threads, -1,
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
+--- a/src/gpu/xenos/pipeline/render_target/cache.h
++++ b/src/gpu/xenos/pipeline/render_target/cache.h
+@@ -121,6 +121,9 @@
+ 
+   /** Destroys the render targets that no EDRAM ownership range references. */
+   virtual void ClearCache();
++
++  /** Fence-retire unowned attachments at the end of a live resize frame. */
++  void RetireUnusedRenderTargets();
+ 
+   virtual void BeginFrame();
+ 
+@@ -455,6 +458,7 @@
+   // and the earlier commands can keep the old image and views in flight.
+   virtual void CopyRenderTargetPrefix(RenderTarget& source, RenderTarget& destination) = 0;
+   virtual void RetireRenderTarget(std::unique_ptr<RenderTarget> target) = 0;
++  void RemoveUnusedRenderTargets(bool defer_destruction);
+ 
+   /**
+    * Reports whether the depth buffer is encoded differently on the host, so naive aliasing may lose
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.cpp b/src/gpu/xenos/pipeline/render_target/cache.cpp
+--- a/src/gpu/xenos/pipeline/render_target/cache.cpp
++++ b/src/gpu/xenos/pipeline/render_target/cache.cpp
+@@ -310,6 +310,15 @@
+ 
+ void RenderTargetCache::ClearCache() {
+   known_zero_stencil_tiles_.reset();
++  RemoveUnusedRenderTargets(false);
++}
++
++void RenderTargetCache::RetireUnusedRenderTargets() {
++  ResetAccumulatedRenderTargets();
++  RemoveUnusedRenderTargets(true);
++}
++
++void RenderTargetCache::RemoveUnusedRenderTargets(bool defer_destruction) {
+   const size_t previous_count = render_targets_.size();
+   if (!render_targets_.empty()) {
+     std::unordered_set<RenderTargetKey, RenderTargetKey::Hasher> used_render_targets;
+@@ -334,6 +343,7 @@
+           continue;
+         }
+         if (used_render_targets.find(it->second->GetKey()) == used_render_targets.end()) {
++          if (defer_destruction) RetireRenderTarget(std::move(it->second));
+           render_targets_.erase(it);
+         }
+       }
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -2636,7 +2636,8 @@
+ 
+ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
+                                        u32 frontbuffer_height) {
+-  CheckPresentResize(frontbuffer_width, frontbuffer_height);
++  const bool retire_targets = GetVulkanSettings().retire_unused_targets_on_resize.Get();
++  if (!retire_targets) CheckPresentResize(frontbuffer_width, frontbuffer_height);
+   visible_region_ = draw_state::ReadVisibleRegion(GetXenosSettings());
+   REX_PROFILE_SCOPE("gpu");
+   vertex_buffers_in_sync_[0] = 0;
+@@ -3304,7 +3305,11 @@
+       observed_swap_id);
+ 
+   // The frame ends even without presenting, otherwise per frame resources leak.
+-  EndSubmission(true);
++  if (EndSubmission(true) && retire_targets && present_resize_tracker_.Observe(
++          frontbuffer_width, frontbuffer_height,
++          GetXenosSettings().clear_caches_on_present_resize.Get())) {
++    render_target_cache_->RetireUnusedRenderTargets();
++  }
+ }
+ 
+ bool VulkanCommandProcessor::PushBufferMemoryBarrier(

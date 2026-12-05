@@ -191,6 +191,9 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Knows(SettingId id) const override {
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    if (id == SettingId::kMobileRenderScaleMode) return true;
+#endif
     if (IsResolutionProfile(id)) return true;
     if (id == SettingId::kButtonScheme) return true;
     if (FindStoreRow(id) != nullptr) {
@@ -205,6 +208,15 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Apply(SettingId id, const Value& value, std::string* error) override {
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    if (id == SettingId::kMobileRenderScaleMode) {
+      if (value.kind != ValueKind::kEnum) {
+        *error = "unsupported mobile graphics mode";
+        return false;
+      }
+      return ApplyMobileGraphicsMode(ParseMobileRenderScaleMode(value.text), error);
+    }
+#endif
     if (IsResolutionProfile(id)) return QueueResolutionProfile(id, value, error);
     if (id == SettingId::kButtonScheme) {
       uint64_t ticket = 0;

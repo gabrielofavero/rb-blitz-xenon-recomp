@@ -90,11 +90,11 @@ Settings captions use compact wording for portrait screens, with a 48-character
 budget including deferred-apply notes. Font measurement still controls wrapping
 and ellipsis within the reserved caption strip at each text size.
 
-On iOS, Window Mode, Aspect Ratio, V-Sync, Overscan and Renderer remain
-hidden/fixed by device policy. Render Scale and Orientation stay available.
-Render Scale uses native confirmation before switching to Manual or increasing
-a Manual tier. Linux/macOS
-use Vulkan and hide Renderer. Empty authored groups are pruned. Edition rules
+On iOS and Android, Video starts with Mode and Display contains Performance
+Overlay and Orientation. The overlay can be off or use any of the four screen
+corners. Mode applies live. On iOS, Window Mode, Aspect Ratio, Overscan
+and Renderer remain hidden by device policy. Linux/macOS use Vulkan and hide
+Renderer. Empty authored groups are pruned. Edition rules
 still mark Download Content unavailable in Demo and Unlock Full Game unavailable
 in full. Live game/UI navigation of this reorganization is unverified.
 
