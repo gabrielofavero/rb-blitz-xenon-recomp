@@ -166,6 +166,7 @@ IPA build; the original bundled-assets route remains available.
 
 | Document | Status |
 | --- | --- |
+| [Portable desktop packages](plans/todo/2026-12-05-portable-desktop-plan.md) | Planning. Windows ZIP, Linux tarball, macOS DMG, portable data, first-launch import, and Advanced recovery. |
 | [Windows x64 performance](plans/finished/2026-12-02-windows-performance-plan.md) | Delivered. Automatic upload cache and stencil settings, matched D3D12 and Vulkan measurements, rollback, and Retail validation. |
 | [Core game performance](plans/in-progress/2026-11-29-cross-platform-performance-plan.md) | Shared Vulkan/D3D12 refactors, renderer experiments, and remaining platform qualification. |
 | [RhythmVerse download queue](plans/in-progress/2026-12-03-rhythmverse-download-queue-plan.md) | Planned concurrent downloads, persistent queue and history, deferred song refresh, and gameplay scheduling. |

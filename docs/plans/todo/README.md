@@ -4,6 +4,7 @@ Plans awaiting work, including plans paused after an initial investigation. Each
 
 | Plan | What it covers |
 | --- | --- |
+| [`2026-12-05-portable-desktop-plan.md`](2026-12-05-portable-desktop-plan.md) | Windows ZIP, Linux tarball, and macOS DMG with portable data, first-launch import, and an Advanced launcher. |
 | [`2026-12-05-mobile-auto-orientation-plan.md`](2026-12-05-mobile-auto-orientation-plan.md) | Live iOS and Android rotation, render-target lifetime, in-place interface relayout, and removal of mobile orientation settings. |
 | [`2026-10-31-engine-compatibility-closeout-plan.md`](2026-10-31-engine-compatibility-closeout-plan.md) | Ultimate scripted acceptance, shader preparation, compile-trace counts, selective RB3 porting and first-release evidence. Planning only (E1–E6, with E3/E5 split into prompts). |
 | [`2026-10-31-content-and-music-closeout-plan.md`](2026-10-31-content-and-music-closeout-plan.md) | Current-build DLC list fault, same-session store refresh, Search header, and menu-music listening routes. Planning only (C1a–C5). |
