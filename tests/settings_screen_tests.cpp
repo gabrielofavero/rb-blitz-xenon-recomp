@@ -3961,7 +3961,10 @@ void TestMobileVideoModeRows() {
         key.starts_with("settings_performance_overlay_"))
       CHECK_TRUE(label.size() <= 28);
     if (key == "settings_fps_limit_60") CHECK_TRUE(label == "FPS Limit: 60 FPS");
-    if (key == "settings_performance_overlay_bottom_right") CHECK_TRUE(label == "Overlay: Lower R");
+    if (key == "settings_performance_overlay_top_right") CHECK_TRUE(label == "Overlay: Top Right");
+    if (key == "settings_performance_overlay_top_left") CHECK_TRUE(label == "Overlay: Top Left");
+    if (key == "settings_performance_overlay_bottom_right") CHECK_TRUE(label == "Overlay: Bottom Right");
+    if (key == "settings_performance_overlay_bottom_left") CHECK_TRUE(label == "Overlay: Bottom Left");
   }
   const auto mode_caption = HelpTextFor("settings_video_mode");
   CHECK_TRUE(!mode_caption.empty() && mode_caption.size() <= 96);

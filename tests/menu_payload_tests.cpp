@@ -4337,7 +4337,7 @@ int main(int argc, char** argv) {
       const auto layout = rb_blitz::ui::PortraitResults(config.portrait_aspect);
       CHECK_EQ(u32(vertex(original)), std::bit_cast<uint32_t>(512.f));
       CHECK_TRUE(std::abs(2 * .8421055f * std::bit_cast<float>(u32(vertex(crop))) -
-                           layout.RailWidth()) < .001f);
+                           layout.canvas_width) < .001f);
       const auto right_uv = uint16_t(vertex(crop)[16] << 8 | vertex(crop)[17]);
       CHECK_TRUE(right_uv > 0x3800 && right_uv < 0x3c00);
       for (const char* slot : {"portrait_confirm", "portrait_back", "portrait_score_page", "portrait_accuracy_page"})

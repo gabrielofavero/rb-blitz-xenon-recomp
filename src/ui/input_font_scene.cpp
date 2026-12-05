@@ -1004,7 +1004,12 @@ bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
       !DecodeStream(buttons, &button_bytes, error)) return false;
   PortraitScene edited(bytes), templates(button_bytes);
   const auto layout = ui::PortraitResults(aspect);
-  const float half_width = layout.RailWidth() / 2;
+  const float half_width = layout.canvas_width / 2;
+  auto* title = edited.Find("song_title.lbl");
+  if (!title) return Fail(error, "results title label changed");
+  // The title and artist are supplied together by the results panel. Wrap
+  // both at a fixed text size so the draw can scroll tall blocks as a unit.
+  PortraitText(*title, 18, layout.width - 16, 0x22, 0);
   // Each rail is a native 1024 x 32 quad. Trim its X bounds and its U
   // coordinates together to retain the bulb size, spacing and animated material.
   constexpr float native_scale = .8421055f;

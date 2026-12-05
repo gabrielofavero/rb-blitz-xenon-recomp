@@ -55,6 +55,7 @@ class FpsOverlay final : public rex::ui::DialogBase {
     std::snprintf(label, sizeof(label), "%.0f FPS", stats.fps);
     const float scale = std::clamp(std::min(display.x, display.y) / 720.f, .8f, 1.5f);
     const float margin = 12.f * scale;
+    const float top_margin = 4.f * scale;
     const ImVec2 padding(7.f * scale, 4.f * scale);
     const float font_size = 16.f * scale;
     ImFont* font = ImGui::GetFont();
@@ -71,8 +72,11 @@ class FpsOverlay final : public rex::ui::DialogBase {
 
     const bool right = position == "top_right" || position == "bottom_right";
     const bool bottom = position == "bottom_left" || position == "bottom_right";
+    // In portrait, a centered camera cutout leaves the upper corners clear.
+    // Keep the landscape safe insets for cutouts and desktop menu bars.
+    const float top = display.x < display.y ? top_margin : safe_min.y + margin;
     const ImVec2 origin(right ? safe_max.x - margin - size.x : safe_min.x + margin,
-                        bottom ? safe_max.y - margin - size.y : safe_min.y + margin);
+                        bottom ? safe_max.y - margin - size.y : top);
 
     // Keep the counter behind other host UI and outside ImGui's input handling.
     auto* draw = ImGui::GetBackgroundDrawList();

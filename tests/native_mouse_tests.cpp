@@ -1100,6 +1100,22 @@ int main() {
   CHECK_EQ(delayed.SamplePad(), 0);
   CHECK_TRUE(delayed.NextFrame()->action == MouseAction::kAccept);
 
+  BeginCase("a power-up category switch waits for Cancel release after focus returns");
+  MenuMouseQueue category_switch;
+  category_switch.Context(1, 2, true);
+  CHECK_TRUE(category_switch.CanPulse());
+  category_switch.Pulse(MouseAction::kBack);
+  CHECK_FALSE(category_switch.CanPulse());
+  CHECK_EQ(category_switch.SamplePad(), 0x2000);
+  category_switch.Context(1, 3, true);
+  CHECK_FALSE(category_switch.NextFrame());
+  CHECK_FALSE(category_switch.CanPulse());
+  CHECK_EQ(category_switch.SamplePad(), 0);
+  CHECK_FALSE(category_switch.NextFrame());
+  CHECK_TRUE(category_switch.CanPulse());
+  category_switch.Pulse(MouseAction::kAccept);
+  CHECK_EQ(category_switch.SamplePad(), 0x1000);
+
   BeginCase("gameplay, focus loss and transitions discard pulses and pending input");
   for (int boundary = 0; boundary < 3; ++boundary) {
     q.Context(1, 2, true);

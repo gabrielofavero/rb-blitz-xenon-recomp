@@ -607,6 +607,7 @@ class MenuMouseQueue {
   // Whether anything the user queued is still waiting: the scroll-aware hover's catch waits for
   // the drain (a detent applied after a catch would re-anchor on the row it left behind).
   bool Pending() const { return !events_.empty() || !scrollbar_.empty(); }
+  bool CanPulse() const { return enabled_ && !pulse_ && !release_pending_; }
   std::optional<MenuMouseEvent> NextFrame(bool can_scroll = true) {
     if (!enabled_) return {};
     // Scrollbar traffic bypasses the pad pulse gates: it drives the list directly

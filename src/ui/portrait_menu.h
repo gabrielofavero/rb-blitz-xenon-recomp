@@ -129,6 +129,8 @@ inline PortraitCareerLeaderboardLayout PortraitCareerLeaderboard(float aspect) {
 
 inline constexpr float kPortraitSongRowHeight = 55;
 inline constexpr float kPortraitSongRowStep = 60;
+inline constexpr float kPortraitLibraryMaxRowHeight = 90;
+inline constexpr float kPortraitLibraryRowPadding = 10;
 // Match the landscape gap between a group heading and its neighboring songs.
 inline constexpr float kPortraitSongHeadingHeight = 46;
 inline constexpr float kPortraitSongArrowScale = .9f;
@@ -481,12 +483,12 @@ inline constexpr std::array kResultsInstruments{
     std::pair{"K", "key"}, std::pair{"V", "vocals"}};
 
 struct PortraitResultsLayout {
-  float width;
-  static constexpr float top = 226, bottom = -219;
-  static constexpr float title_z = 180, score_z = 123, stars_z = 77;
-  static constexpr float rail_top = 43, rail_bottom = -172;
+  float width, canvas_width;
+  static constexpr float top = 226, bottom = -226;
+  static constexpr float title_z = 180, title_height = 46, score_z = 123, stars_z = 77;
+  static constexpr float rail_top = 43, rail_bottom = -178;
   static constexpr float powerup_icon_z = -94, powerup_name_z = -132, powerup_score_z = -153;
-  static constexpr float footer_z = -199, footer_height = 36, footer_gap = 6;
+  static constexpr float footer_z = -206, footer_height = 36, footer_gap = 6;
   static constexpr float accuracy_title_z = 15, accuracy_value_x = 16;
   static constexpr float accuracy_icon_x = -23, accuracy_icon_scale = 1.24f;
 
@@ -495,9 +497,8 @@ struct PortraitResultsLayout {
   float StarsScale() const { return std::min(.80f, (width - 8) / 280); }
   float RowZ(size_t index) const { return 24 - 26 * float(index); }
   float AccuracyZ(size_t index) const { return -16 - 29 * float(index); }
-  float RailWidth() const { return width - 5; }
   PortraitCalibrationAction Indicator(size_t index) const {
-    return {index ? 15.f : -15.f, -163, 22, 3};
+    return {index ? 15.f : -15.f, -166, 22, 3};
   }
   PortraitCalibrationAction Footer(size_t index, size_t count) const {
     const float cell = (width - footer_gap * float(count - 1)) / float(count);
@@ -507,7 +508,7 @@ struct PortraitResultsLayout {
 };
 
 inline PortraitResultsLayout PortraitResults(float aspect) {
-  return {std::min(PortraitLibraryWidth(aspect), 320.f)};
+  return {std::min(PortraitLibraryWidth(aspect), 320.f), PortraitSplash(aspect).width};
 }
 
 inline std::string_view PortraitLibraryPanelScreen(std::string_view panel, bool store_browser = false) {

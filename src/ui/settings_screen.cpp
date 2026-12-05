@@ -1125,8 +1125,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
     rows.push_back(FpsLimitRow(true));
     rows.push_back(SelectRow("settings_performance_overlay", "graphics.fps_counter",
                              "Overlay", "Show FPS and render size",
-                             Choices({"off", "Off", "top_right", "Upper R", "top_left", "Upper L",
-                                      "bottom_right", "Lower R", "bottom_left", "Lower L"})));
+                             Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",
+                                      "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})));
   }
 
   out.push_back(PanelSpec{"settings_orientation_panel", "settings_orientation_screen",
@@ -1801,14 +1801,16 @@ Node UltimateTrialMember(const PanelSpec& panel) {
 }
 
 Node UltimateTrialSuccess(const Row& row) {
+  const auto keep_selection = Cmd({Sym("set"), Var("rbbz_settings_index"),
+                                   Cmd({Sym(kList), Sym("selected_pos")})});
   const auto* binding = settings::ultimate_adapter::BindingForToken(row.setting);
   if (binding == nullptr ||
       (g_emitting_pause && !settings::ultimate_runtime::CanTrialDuringSong(*binding))) {
-    return Cmd({Sym("do"), Cmd({Var("this"), Sym("populate_menu")}),
+    return Cmd({Sym("do"), keep_selection, Cmd({Var("this"), Sym("populate_menu")}),
                 HelpWrite(row.symbol)});
   }
   return Cmd({Sym("do"), Cmd({Var("this"), Sym("apply_ultimate_value")}),
-              Cmd({Var("this"), Sym("populate_menu")}), HelpWrite(row.symbol)});
+              keep_selection, Cmd({Var("this"), Sym("populate_menu")}), HelpWrite(row.symbol)});
 }
 
 // `populate_menu`: build the row array, drop what does not apply, then fill the list.
@@ -1880,6 +1882,24 @@ Node PopulateMenu(const PanelSpec& panel) {
     if (row.kind == Kind::kBool || row.kind == Kind::kStateAction) {
       body.push_back(FilterBooleanRow(row));
     } else if (row.kind == Kind::kSelect) {
+      if (row.symbol == "settings_fps_limit" || row.symbol == "settings_performance_overlay" ||
+          row.symbol == "settings_fps_counter" || row.symbol == "settings_video_mode") {
+        const auto symbols = RowSymbols(row);
+        if (symbols.size() <= 1) continue;
+        const auto keep = [&](size_t index) {
+          auto others = symbols;
+          others.erase(others.begin() + index);
+          return DropAll(others);
+        };
+        // Keep exactly one row even if the settings snapshot changes while
+        // the guest queries the choices. Read each choice at most once.
+        auto select = keep(0);
+        for (size_t i = symbols.size() - 1; i > 0; --i)
+          select = Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(ChoiceQuery(row, row.choices[i]))}),
+                        keep(i), std::move(select)});
+        body.push_back(std::move(select));
+        continue;
+      }
       for (size_t i = 1; i < row.choices.size(); ++i) {
         body.push_back(Cmd({Sym("if"), Cmd({Sym("!"), Cmd({Sym("file_exists"),
                                                            Str(ChoiceQuery(row, row.choices[i]))})}),
@@ -2633,7 +2653,6 @@ Node PanelDefinition(const PanelSpec& panel) {
     members.push_back(UltimateTrialMember(panel));
   }
   if (!SuppressesHelp(panel)) {
-    // `ScrollHelpCases` is the whole `{switch {options.lst selected_sym} ...}` body.
     members.push_back(Arr({Sym("SCROLL_MSG"), Cmd(ScrollHelpCases(panel))}));
   }
   members.push_back(SelectRowCases(panel));

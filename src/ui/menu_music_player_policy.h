@@ -169,16 +169,17 @@ class PointerRouter {
       swallowed_ &= ~bit;
       passed_ &= ~bit;
       if (button == 0) {
-        if (armed_ >= 0 && hit && enabled_[armed_] && Controls()[armed_].Contains(p))
+        if (dragging_) Drag(p.y);
+        if (armed_ >= 0 && (!dragging_ || !drag_moved_) && hit &&
+            enabled_[armed_] && Controls()[armed_].Contains(p))
           result.clicked = armed_;
         if (dragging_ && std::isfinite(p.y)) {
-          Drag(p.y);
           if (drag_moved_) {
             const float travel = layout_.panel.top - layout_.expanded_top;
             const float threshold = std::min(.18f, 50 * layout_.scale / travel);
             open_ = drag_expansion_ >= (open_ ? 1 - threshold : threshold);
           }
-          else if (hit) open_ = !open_;
+          else if (hit && drag_tap_toggles_) open_ = !open_;
         }
         if (dismissing_ && hit && !layout_.Panel(expansion_).Contains(p)) open_ = false;
         armed_ = -1;
@@ -210,16 +211,21 @@ class PointerRouter {
       dismissing_ = true;
       return;
     }
+    const bool header = layout_.Header(expansion_).Contains(p);
     if (active_transport()) {
       for (int i = 0; i < 3; ++i) {
         if (!Controls()[i].Contains(p)) continue;
         if (enabled_[i]) armed_ = i;
-        return;
+        if (!open_) return;
+        break;
       }
     }
-    if (layout_.compact && (layout_.Header(expansion_).Contains(p) || expansion_ == 0)) {
+    // Once expanded, let a downward swipe begin anywhere on the sheet. A tap
+    // still activates a transport control, while only the header tap toggles.
+    if (layout_.compact && (open_ || header || expansion_ == 0)) {
       dragging_ = true;
       drag_moved_ = false;
+      drag_tap_toggles_ = header || expansion_ == 0;
       drag_start_y_ = p.y;
       drag_start_expansion_ = drag_expansion_ = expansion_;
     }
@@ -230,9 +236,11 @@ class PointerRouter {
     // Ignore normal tap jitter. Once it turns into a drag, reversing direction
     // moves the sheet back without changing the gesture into a tap.
     drag_moved_ |= std::abs(travel) > 6 * layout_.scale;
-    if (drag_moved_)
+    if (drag_moved_) {
+      armed_ = -1;
       drag_expansion_ = std::clamp(drag_start_expansion_ +
           travel / (layout_.panel.top - layout_.expanded_top), 0.f, 1.f);
+    }
   }
 
   Layout layout_{};
@@ -243,6 +251,7 @@ class PointerRouter {
   int armed_ = -1;
   unsigned swallowed_ = 0, passed_ = 0;
   bool open_ = false, dragging_ = false, dismissing_ = false, drag_moved_ = false;
+  bool drag_tap_toggles_ = false;
   float expansion_ = 0, drag_expansion_ = 0, drag_start_y_ = 0, drag_start_expansion_ = 0;
 };
 }  // namespace rb_blitz::ui::music

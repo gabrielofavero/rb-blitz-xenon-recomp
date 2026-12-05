@@ -153,6 +153,12 @@ std::string_view DrawScreenName() {
 bool ControllerPresetScreen(std::string_view screen) {
   return screen == "controller_config_screen" || screen == "controller_config_pause_screen";
 }
+int PowerupChoiceCategory(std::string_view name) {
+  if (name == "active_powerups.lst") return 0;
+  if (name == "passive_powerups_a.lst") return 1;
+  if (name == "passive_powerups_b.lst") return 2;
+  return -1;
+}
 bool PortraitStoreActive() {
   return ui::screen::CurrentMenuConfiguration().rhythmverse_row && ui::PortraitStoreScreen(DrawScreenName());
 }
@@ -180,6 +186,37 @@ struct Geometry {
   int selected = -1;
 };
 thread_local Geometry geometry;
+// Power-up categories remain directly selectable while an inner choice list
+// owns native focus. Only the projected targets cross to the touch thread.
+struct PowerupCategoryTargets {
+  struct Caption {
+    uint32_t frame = 0;
+    MenuBounds bounds;
+  };
+  uint32_t frame = 0;
+  bool inner_open = false;
+  MenuBounds bounds;
+  std::vector<MenuRow> rows;
+  std::array<Caption, 3> captions;
+
+  int Hit(MenuPoint point) const {
+    const int row = HitMenuRow(point, bounds, rows);
+    if (row >= 0 && row < int(captions.size())) return row;
+    for (const auto& target : rows) {
+      if (!target.enabled || target.index < 0 || target.index >= int(captions.size())) continue;
+      const auto& caption = captions[target.index];
+      if (caption.frame == frame && caption.bounds.Contains(point)) return target.index;
+    }
+    return -1;
+  }
+};
+PowerupCategoryTargets powerup_categories;
+struct PowerupCategorySwitch {
+  uint32_t screen, panel, source_list, first_frame;
+  uint64_t focus_revision;
+  int row;
+};
+thread_local std::optional<PowerupCategorySwitch> powerup_switch;
 // Shared gesture state is protected by mutex; guest draw state stays thread local.
 struct TouchTarget {
   uint32_t list = 0, frame = 0;
@@ -195,6 +232,12 @@ struct TouchTarget {
 TouchTarget touch_target;
 TouchListScroll touch_scroll;
 bool touch_captured = false;
+struct PowerupCategoryTouch {
+  int row;
+  float x, y;
+  bool moved = false;
+};
+std::optional<PowerupCategoryTouch> powerup_category_touch;
 struct ReadingTarget {
   uint32_t screen = 0, focus = 0, frame = 0;
   int selection = -1;
@@ -243,6 +286,7 @@ void ResetTouchScroll() {
   audio_slider_touch.Reset();
   results_target = {};
   results_press.reset();
+  powerup_category_touch.reset();
 }
 struct PowerupInfoTarget {
   uint32_t screen = 0, focus = 0, frame = 0;
@@ -429,7 +473,10 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
                   name, panel_name, current_panel_scene, focus, allowed);
   }
   std::lock_guard lock(mutex);
-  if (changed_context) ResetTouchScroll();
+  if (changed_context) {
+    ResetTouchScroll();
+    powerup_categories = {};
+  }
   if (scope != dialog_scope && (graphics_preparing || dialog_scope == MenuDialogScope::kGraphicsPreparation))
     queue.Reset();
   if (screen != current_screen) {
@@ -657,6 +704,7 @@ void CancelMenuTouch() {
   audio_slider_target = {};
   audio_slider_touch.Reset();
   results_press.reset();
+  powerup_category_touch.reset();
 }
 bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, double age_seconds) {
   std::lock_guard lock(mutex);
@@ -664,7 +712,8 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
   if (phase == MenuTouchPhase::kCancel || !queue.enabled()) {
     const bool slider_captured = audio_slider_touch.Reset();
     const bool consumed = touch_captured || reading_target.captured || slider_captured ||
-                          results_press.has_value();
+                          results_press.has_value() || powerup_category_touch.has_value();
+    powerup_category_touch.reset();
     touch_scroll.Reset(); touch_captured = false;
     reading_target.scroll.Reset(); reading_target.captured = false;
     results_press.reset();
@@ -705,6 +754,33 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
           }
         }
       }
+    }
+    return true;
+  }
+  // The category selector is a separate native list from the focused inner
+  // choices. Treat a short touch on it as a direct category selection in either
+  // orientation; leave horizontal drags to the focused choice carousel.
+  const int category = powerup_categories.inner_open && powerup_categories.frame + 1 >= observed_menu_frame
+      ? powerup_categories.Hit(point) : -1;
+  if (phase == MenuTouchPhase::kDown) {
+    powerup_category_touch.reset();
+    if (category >= 0) {
+      touch_scroll.Reset();
+      touch_captured = false;
+      powerup_category_touch = PowerupCategoryTouch{category, x, y};
+      menu_pointer = point;
+      return true;
+    }
+  }
+  if (powerup_category_touch) {
+    const float dx = x - powerup_category_touch->x, dy = y - powerup_category_touch->y;
+    powerup_category_touch->moved |= std::max(std::abs(dx), std::abs(dy)) > 12;
+    menu_pointer = point;
+    if (phase == MenuTouchPhase::kUp) {
+      const auto press = *powerup_category_touch;
+      powerup_category_touch.reset();
+      if (!press.moved && press.row == category)
+        queue.Push(MouseAction::kAccept, point);
     }
     return true;
   }
@@ -896,6 +972,9 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   const int touch_row = touch_highlight.list == current_focus && current_focus
       ? SelectedRow(ctx, base, current_focus) : -1;
   bool idle = false, enabled = false;
+  bool can_pulse = false;
+  uint64_t focus_revision = 0;
+  int clicked_category = -1;
   bool touching_view = false;
   int stick_step = 0;
   std::optional<float> touch_position;
@@ -949,6 +1028,11 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     event = queue.NextFrame(can_scroll);
     idle = !queue.Pending();
     enabled = queue.enabled();
+    can_pulse = queue.CanPulse();
+    focus_revision = window_focus_revision;
+    if (event && event->action == MouseAction::kAccept && powerup_categories.inner_open &&
+        powerup_categories.frame + 1 == frame_number)
+      clicked_category = powerup_categories.Hit(event->point);
     if (enabled) audio_slider_step = audio_slider_touch.TakeStep();
     else audio_slider_touch.Reset();
   }
@@ -998,6 +1082,37 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     // against their new draw instead of keeping a guest pointer across focus.
     event = MenuMouseEvent{MouseAction::kAccept, *slider_button_click};
     slider_button_click.reset();
+  }
+  if (!event && !powerup_switch) return;
+  const bool powerup_panel = !current_input_scope && dialog_scope == MenuDialogScope::kNone &&
+      current_screen_name == "powerup_select_screen" && current_panel_name == "powerup_select_panel";
+  const auto focus_name = ObjectName(base, ObjectBase(base, current_focus));
+  const auto open_category = powerup_panel ? PowerupChoiceCategory(focus_name) : -1;
+  if (powerup_switch) {
+    const auto pending = *powerup_switch;
+    if (!enabled || !powerup_panel || pending.screen != current_screen || pending.panel != current_panel ||
+        pending.focus_revision != focus_revision || frame_number - pending.first_frame > 60 ||
+        (current_focus != pending.source_list && focus_name != "powerup_select.lst") ||
+        (event && event->action != MouseAction::kMove)) {
+      powerup_switch.reset();
+    } else if (focus_name == "powerup_select.lst" && fresh && can_pulse) {
+      // Cancel has restored the equipped items and focus. Confirm only once
+      // the pad filter has delivered its release and the category list is drawn.
+      powerup_switch.reset();
+      if (std::ranges::any_of(geometry.rows, [&](const MenuRow& row) {
+            return row.index == pending.row && row.enabled;
+          })) {
+        const auto category_list = current_focus;
+        SelectMenuRow(ctx, base, category_list, pending.row);
+        Context(ctx, base, manager);
+        std::lock_guard lock(mutex);
+        if (current_screen == pending.screen && current_panel == pending.panel &&
+            current_focus == category_list &&
+            window_focus_revision == pending.focus_revision && queue.CanPulse())
+          queue.Pulse(MouseAction::kAccept);
+      }
+      return;
+    }
   }
   if (!event) return;
   if (dialog_scope == MenuDialogScope::kGraphicsPreparation) {
@@ -1094,8 +1209,20 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
                   hint_targets.empty() ? 0 : hint_targets.back().frame, frame_number);
   }
   if (powerup_info) return;
+  if (clicked_category >= 0 && open_category >= 0) {
+    if (clicked_category != open_category) {
+      touch_highlight.Reset();
+      scroll_follow.Reset();
+      std::lock_guard lock(mutex);
+      if (window_focus_revision == focus_revision && queue.CanPulse()) {
+        powerup_switch = PowerupCategorySwitch{current_screen, current_panel, current_focus, frame_number,
+                                               focus_revision, clicked_category};
+        queue.Pulse(MouseAction::kBack);
+      }
+    }
+    return;
+  }
   // Sliders are UIComponents, with no UIListState to select or scroll.
-  const auto focus_name = ObjectName(base, ObjectBase(base, current_focus));
   const bool scale_page = ui::screen::UsesRenderScaleWheel(current_panel_name);
   if (scale_page && (event->action == MouseAction::kAccept ||
       event->action == MouseAction::kUp || event->action == MouseAction::kDown ||
@@ -1303,8 +1430,13 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
 }
 
 struct DrawCapture {
+  struct SongRow { float height, offset = 0; };
   uint32_t resource = 0, widget = 0;
   uint32_t download_queue_directory = 0;
+  uint32_t song_widgets = 0;
+  uint32_t song_display_rows = 0;
+  std::vector<SongRow> song_rows;
+  bool song_rows_measured = false;
   std::unordered_set<uint32_t> painted_rows;
   Geometry result;
   uint32_t first = 0, end = 0, row = 0;
@@ -1853,6 +1985,87 @@ void CaptureRow(uint8_t* base, MenuBounds bounds) {
   }
 }
 
+void PrepareWrappedSongLabel(PPCContext& ctx, uint8_t* base, uint32_t label, float height) {
+  if (U32(base, label + 96) != 0 || F32(base, label + 88) != height) {
+    rex::memory::store_and_swap<uint32_t>(base + label + 96, 0);
+    Float(base, label + 88, height);
+    base[label + 178] = 1;
+  }
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, false);
+}
+
+void MeasurePortraitSongRows(PPCContext& ctx, uint8_t* base, DrawCapture& capture) {
+  capture.song_rows_measured = true;
+  if (!capture.first || capture.end <= capture.first || (capture.end - capture.first) % 44) return;
+  const auto count = (capture.end - capture.first) / 44;
+  const auto widgets = U32(base, capture.song_widgets);
+  const auto end = U32(base, capture.song_widgets + 4);
+  if (!widgets || end <= widgets || end - widgets > 256 || (end - widgets) % 4 || count > 32) return;
+
+  const bool grouped = ObjectName(base, ObjectBase(base, capture.result.list)) == "songs.lst";
+  constexpr float maximum = ui::kPortraitLibraryMaxRowHeight;
+  constexpr float padding = ui::kPortraitLibraryRowPadding;
+  constexpr float base_height = ui::kPortraitSongRowHeight;
+  constexpr float step = ui::kPortraitSongRowStep;
+  const auto layout = ui::PortraitSongs(ui::screen::CurrentMenuConfiguration().portrait_aspect);
+  const float viewport_height = (layout.list_top - layout.list_bottom) / layout.list_scale;
+  capture.song_rows.resize(count, {base_height});
+  std::array<float, 32> minimums{};
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto row = capture.first + 44 * i;
+    const bool heading = U32(base, row + 24) == 2 || U32(base, row + 28) == 2;
+    auto& height = capture.song_rows[i].height;
+    if (heading) height = grouped ? ui::kPortraitSongHeadingHeight : 30.f;
+    minimums[i] = height;
+    if (!base[row]) continue;
+    for (auto at = widgets; at < end; at += 4) {
+      const auto widget = U32(base, at);
+      if (!widget || U32(base, U32(base, widget) + 100) != 0x824EA558) continue;
+      // UIListLabel's Draw visits its UILabel elements in the draw-state
+      // order, with the native spare already attached during a scroll.
+      const auto elements = U32(base, widget + 92), limit = U32(base, widget + 96);
+      if (!elements || limit < elements || (limit - elements) / 4 <= i) continue;
+      const auto element = U32(base, elements + 4 * i);
+      if (!element || U32(base, U32(base, element) + 8) != 0x824E9A90) continue;
+      const auto label = U32(base, element + 8);
+      if (!label || MarqueeLabelText(base, label).empty()) continue;
+      PrepareWrappedSongLabel(ctx, base, label, 0);
+      const float measured = std::abs(F32(base, label + 156));
+      if (std::isfinite(measured)) height = std::max(height, std::min(maximum, measured + padding));
+    }
+  }
+  // The native list owns its display count and scroll state. Allocate
+  // remaining viewport space to wrapped titles, including during a scroll
+  // when either edge row can become part of the settled viewport.
+  const auto display = std::clamp(capture.song_display_rows, 1u, count);
+  float expansion = 1.f;
+  for (uint32_t start = 0; start + display <= count; ++start) {
+    float reserved = (display - 1) * (step - base_height), extra = 0;
+    for (uint32_t i = start; i < start + display; ++i) {
+      reserved += minimums[i];
+      extra += capture.song_rows[i].height - minimums[i];
+    }
+    if (extra > 0) expansion = std::min(expansion, std::clamp((viewport_height - reserved) / extra, 0.f, 1.f));
+  }
+  for (uint32_t i = 0; i < count; ++i)
+    capture.song_rows[i].height = std::lerp(minimums[i], capture.song_rows[i].height, expansion);
+
+  // Convert the native fractional slot motion to the first row's actual
+  // travel, then apply the measured height difference at each slot.
+  const float fraction = std::clamp(F32(base, capture.first + 12) / step, 0.f, 1.f);
+  float removed = -fraction * (base_height - capture.song_rows.front().height);
+  for (auto& row : capture.song_rows) {
+    row.offset = removed + (base_height - row.height) / 2;
+    removed += base_height - row.height;
+  }
+}
+
+const DrawCapture::SongRow* CurrentPortraitSongRow() {
+  if (!drawing || !drawing->row) return nullptr;
+  const auto index = (drawing->row - drawing->first) / 44;
+  return index < drawing->song_rows.size() ? &drawing->song_rows[index] : nullptr;
+}
+
 void DrawPortraitSongRow(PPCContext& ctx, uint8_t* base) {
   const auto screen = DrawScreenName();
   if (!drawing || !drawing->row || ctx.r7.u32 ||
@@ -1883,21 +2096,13 @@ void DrawPortraitSongRow(PPCContext& ctx, uint8_t* base) {
                   dir, drawing->widget, label);
     return;
   }
-  // Providers copy their own fit settings onto label instances. Restore wrapping
-  // on the live label as well as the authored template before measuring/drawing.
-  if (U32(base, label + 96) != 0) {
-    rex::memory::store_and_swap<uint32_t>(base + label + 96, 0);
-    base[label + 178] = 1;
-  }
-  const float label_height = messages ? inbox.row_height - 2 : ui::kPortraitSongRowHeight - 5;
-  if (F32(base, label + 88) != label_height) {
-    Float(base, label + 88, label_height);
-    base[label + 178] = 1;
-  }
-  if (base[label + 178]) {
-    GuestCall update(ctx, base);
-    rex::ppc::Call<void>(update.ctx, base, sub_824BAF98, label, uint32_t(0));
-  }
+  const bool grouped_songs = screen == "song_select_screen" &&
+      ObjectName(base, ObjectBase(base, drawing->result.list)) == "songs.lst";
+  const auto* song = CurrentPortraitSongRow();
+  const float height = song ? song->height : heading ? (grouped_songs ? ui::kPortraitSongHeadingHeight : 30.f)
+      : messages ? inbox.row_height : ui::kPortraitSongRowHeight;
+  PrepareWrappedSongLabel(ctx, base, label, song ? 0 : messages ? inbox.row_height - 2 :
+                                      ui::kPortraitSongRowHeight - 5);
   drawing->painted_rows.insert(drawing->row);
   // UIListLabelElement receives the label's final transform after provider
   // spacing, animation and portrait fitting. Derive the row rectangle from
@@ -1905,12 +2110,6 @@ void DrawPortraitSongRow(PPCContext& ctx, uint8_t* base) {
   std::array<float, 16> matrix{};
   for (size_t i = 0; i < matrix.size(); ++i) matrix[i] = F32(base, ctx.r4.u32 + uint32_t(i * 4));
   GuestCall call(ctx, base);
-  float height = messages ? inbox.row_height : ui::kPortraitSongRowHeight;
-  if (heading) {
-    const bool grouped_songs = screen == "song_select_screen" &&
-        ObjectName(base, ObjectBase(base, drawing->result.list)) == "songs.lst";
-    height = grouped_songs ? ui::kPortraitSongHeadingHeight : 30.f;
-  }
   const float row_width = messages ? inbox.width : 420.f;
   const float text_inset = messages ? inbox.text_inset : 14.f;
   const auto paint = [&](uint32_t surface, float rim) {
@@ -2164,6 +2363,19 @@ void DrawListLabel(PPCContext& ctx, uint8_t* base) {
   if (DrawDownloadQueueRow(ctx, base)) return;
   const float width = drawing && drawing->row && !ctx.r7.u32 ? drawing->marquee_width : 0;
   const auto label = !ctx.r7.u32 ? U32(base, ctx.r3.u32 + 8) : 0;
+  const auto* song = CurrentPortraitSongRow();
+  if (label && song) {
+    const float height = song->height - ui::kPortraitLibraryRowPadding;
+    if (std::abs(F32(base, label + 156)) > height) {
+      RetainMarqueeGlyphs(ctx, base, label);
+      const auto ink = InlineHelpGlyphBounds(label,
+          [base](uint32_t at) { return U32(base, at); },
+          [base](uint32_t at) { return F32(base, at); });
+      if (ink && DrawMarqueeLabel(ctx, base, label, MarqueeLabelText(base, label), *ink, 0,
+          height, drawing->result.list, U32(base, drawing->row + 36), __imp__sub_824E9A90,
+          GlyphScrollAxis::kVertical)) return;
+    }
+  }
   const auto text = label && width > 0 ? PrepareMarqueeLabel(ctx, base, label, width) : std::string_view{};
   CaptureLabel(ctx, base, text.empty() ? 0 : width);
   if (!text.empty()) {
@@ -2174,7 +2386,7 @@ void DrawListLabel(PPCContext& ctx, uint8_t* base) {
                                 drawing->result.list, U32(base, drawing->row + 36),
                                 __imp__sub_824E9A90)) return;
   }
-  RestoreMenuGlyphUpload(ctx, base, label, width > 0);
+  RestoreMenuGlyphUpload(ctx, base, label, width > 0 || song);
   __imp__sub_824E9A90(ctx, base);
 }
 
@@ -2215,6 +2427,21 @@ std::optional<MenuBounds> ProjectLabel(PPCContext& ctx, uint8_t* base, uint32_t 
   return ProjectMenuBox(ctx, base, F32(base, label + 144), 0, F32(base, label + 148),
                         F32(base, label + 152), F32(base, label + 156), transform);
 }
+
+void CapturePowerupCategoryCaption(PPCContext& ctx, uint8_t* base, uint32_t label) {
+  if (current_screen_name != "powerup_select_screen" || current_panel_name != "powerup_select_panel" ||
+      current_input_scope || !menu_available) return;
+  constexpr std::array<std::string_view, 3> names{
+      "title_deployed.lbl", "title_seeded.lbl", "title_automatic.lbl"};
+  const auto name = ObjectName(base, ObjectBase(base, label));
+  const auto category = std::ranges::find(names, name);
+  if (category == names.end()) return;
+  if (const auto bounds = ProjectLabel(ctx, base, label)) {
+    std::lock_guard lock(mutex);
+    powerup_categories.captions[category - names.begin()] = {frame_number, *bounds};
+  }
+}
+
 void DrawBlackMenuCaption(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t black_color) {
   const auto styles = U32(base, label + 180), styles_end = U32(base, label + 184);
   if (!black_color || !styles || styles_end < styles || styles_end - styles < 44) {
@@ -2531,7 +2758,7 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
       width = action_slot->width - 12; height = 16;
       button = MenuHintButton(drawing_footer->entries.front().action);
     } else if (name == "song_title.lbl") {
-      z = layout.title_z; height = 46;
+      z = layout.title_z; height = layout.title_height;
     } else if (name == "song_score.lbl") {
       z = layout.score_z; height = 34;
     } else if (name == "challenge_title.lbl") {
@@ -2565,8 +2792,10 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
   }
   if (!height) return false;
 
-  if (base[label + 178])
-    rex::ppc::Call<void>(ctx, base, sub_824BAF98, label, uint32_t(0));
+  const bool scrolling_title = drawing_results_panel == ResultsPanel::kShared &&
+      name == "song_title.lbl";
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, false);
+  if (scrolling_title) RetainMarqueeGlyphs(ctx, base, label);
   const auto ink = InlineHelpGlyphBounds(label,
       [base](uint32_t at) { return U32(base, at); },
       [base](uint32_t at) { return F32(base, at); });
@@ -2585,18 +2814,27 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
   std::memcpy(prior.data(), base + world, prior.size());
   rex::ScopeGuard restore([&] { std::memcpy(base + world, prior.data(), prior.size()); });
   const auto fit = hooks::PortraitDrawFit();
-  const float scale = std::min({1.5f, width * fit.scale / std::max(1.f, std::abs(F32(base, world)) * ink_width),
-                                height * fit.scale / std::max(1.f, std::abs(F32(base, world + 40)) * ink_height)});
+  const float scale = scrolling_title ? 1.f : std::min({1.5f,
+      width * fit.scale / std::max(1.f, std::abs(F32(base, world)) * ink_width),
+      height * fit.scale / std::max(1.f, std::abs(F32(base, world + 40)) * ink_height)});
   for (uint32_t row = 0; row < 3; ++row)
     for (uint32_t column = 0; column < 3; ++column) {
       const auto address = world + row * 16 + column * 4;
       Float(base, address, F32(base, address) * scale);
     }
   const auto position = PortraitDrawPoint(x, z);
-  const float ink_x = left + anchor * ink_width;
+  const float ink_x = scrolling_title ? 0.f : left + anchor * ink_width;
   const float ink_z = bottom + ink_height / 2;
   Float(base, world + 48, position.x - F32(base, world) * ink_x - F32(base, world + 32) * ink_z);
   Float(base, world + 56, position.y - F32(base, world + 8) * ink_x - F32(base, world + 40) * ink_z);
+  if (scrolling_title) {
+    const float z_scale = std::abs(F32(base, world + 40));
+    const float visible_height = z_scale > 0 ? height * fit.scale / z_scale : 0;
+    const auto directory = U32(base, ObjectBase(base, label) + 36);
+    if (ink && DrawMarqueeLabel(ctx, base, label, MarqueeLabelText(base, label), *ink, ink_z,
+        visible_height, directory, 0, __imp__sub_824BC668, GlyphScrollAxis::kVertical)) return true;
+    RestoreMenuGlyphUpload(ctx, base, label, true);
+  }
   if (action_slot) {
     const auto header = ObjectBase(base, drawing_footer->owner);
     const auto dir = U32(base, header + 36);
@@ -3354,15 +3592,24 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
       (DrawScreenName() == "song_select_screen" || DrawScreenName() == "inbox_screen" ||
        DrawScreenName() == "recommendation_screen" || PortraitStoreActive());
   const bool portrait_powerups = portrait && DrawScreenName() == "powerup_select_screen";
+  const bool powerup_category_list = menu_available && !current_input_scope &&
+      current_panel_name == "powerup_select_panel" && current_screen_name == "powerup_select_screen" &&
+      list_name == "powerup_select.lst";
   const float marquee_width = belongs
       ? MenuRowMarqueeWidth(base, list, list_header, list_name, portrait) : 0;
   if (ctx.r9.u32 || !list ||
       (!focused && !download_rows && !scale_buttons && !touch && !portrait_songs && !portrait_powerups &&
+       !powerup_category_list &&
        !marquee_width)) {
     DrawNativeList(ctx, base); return;
   }
   DrawCapture capture;
   capture.resource = ctx.r3.u32;
+  if (portrait && DrawScreenName() == "song_select_screen" &&
+      (list_name == "songs.lst" || list_name == "song_search.lst")) {
+    capture.song_widgets = ctx.r6.u32;
+    capture.song_display_rows = U32(base, ctx.r5.u32 + 4);
+  }
   if (download_rows) {
     capture.download_queue_directory = U32(base, list_header + 36);
     if (const auto window = SceneMesh(ctx, base, capture.download_queue_directory,
@@ -3388,8 +3635,9 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   // Touch uses the same draw-only suppression without inheriting mouse hover;
   // only the row pressed on this page may light, until its release.
   if (touch) mouse_highlight.Reset();
-  bool suppress = !focused || !touch_highlight.Draw(touch, list, SelectedRow(ctx, base, list),
-                                       (HostMouseButtons() & 1) != 0);
+  bool suppress = focused ? !touch_highlight.Draw(touch, list, SelectedRow(ctx, base, list),
+                                                 (HostMouseButtons() & 1) != 0)
+                          : !powerup_category_list;
   if (!touch && mouse_highlight.lifted_list == list) {
     if (!mouse_highlight.Lifted(list, SelectedRow(ctx, base, list))) {
       if (rb_blitz::settings::title::mouse_native_trace.Get())
@@ -3410,7 +3658,7 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   auto previous = drawing; drawing = &capture;
   DrawNativeList(ctx, base);
   drawing = previous;
-  if (!focused && !scale_buttons) return;
+  if (!focused && !scale_buttons && !powerup_category_list) return;
   auto& result = capture.result;
   // The native highlight supplies the full button width, even when its text is
   // short. Translate its cell along the row axis; no screen-specific pitches.
@@ -3474,6 +3722,14 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   // remapping cannot infer its axis from two row centers in this layout.
   if (settings::InterfacePortraitEnabled() && DrawScreenName() == "recommendation_screen" &&
       ObjectName(base, list_header) == "recommendations.lst") result.horizontal = true;
+  if (powerup_category_list && !focused &&
+      PowerupChoiceCategory(ObjectName(base, ObjectBase(base, current_focus))) >= 0) {
+    std::lock_guard lock(mutex);
+    powerup_categories.frame = frame_number;
+    powerup_categories.inner_open = true;
+    powerup_categories.bounds = result.bounds;
+    powerup_categories.rows = std::move(result.rows);
+  }
   if (scale_buttons) {
     slider_buttons_geometry = result;
     slider_buttons_geometry.selected = capture.selected;
@@ -3486,13 +3742,8 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   const bool download_queue = current_panel_name == kDownloadQueuePanel && list_name == "buttons.lst";
   PublishRail(MeasureRail(ctx, base, list, geometry));
   // Library, RhythmVerse and power-up choices scroll the viewport of the focused list.
-  bool powerup_choices = false;
-  if (geometry.horizontal && dialog_scope == MenuDialogScope::kNone &&
-      DrawScreenName() == "powerup_select_screen") {
-    const auto name = ObjectName(base, list_header);
-    powerup_choices = name == "active_powerups.lst" || name == "passive_powerups_a.lst" ||
-                      name == "passive_powerups_b.lst";
-  }
+  const bool powerup_choices = geometry.horizontal && dialog_scope == MenuDialogScope::kNone &&
+      DrawScreenName() == "powerup_select_screen" && PowerupChoiceCategory(list_name) >= 0;
   const bool touch_list = MenuTouchScrollEligible(DrawScreenName(), dialog_scope, geometry.horizontal) ||
       download_queue;
   TouchTarget target;
@@ -3682,9 +3933,11 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
       const float sz = std::abs(F32(base, frame + kLocalMatrix + kMatrixScaleZ));
       if (sx > 0 && sz > 0) {
         constexpr float lamp_half_height = 13;
-        const float height = layout.rail_top - layout.rail_bottom + 2 * lamp_half_height;
-        place(frame, 0, (layout.rail_top + layout.rail_bottom) / 2,
-              layout.width / (545 * sx), height / (203 * sz));
+        const float top = layout.rail_top + lamp_half_height;
+        const float bottom = layout.rail_bottom - lamp_half_height;
+        // Keep the backdrop edge to edge even when the content uses a safe-area fit.
+        place(frame, -fit.x / fit.scale, (top + bottom) / 2,
+              layout.canvas_width / (545 * sx * fit.scale), (top - bottom) / (203 * sz));
       }
     }
   } else if (results_accuracy_visible) {
@@ -3872,6 +4125,17 @@ REX_HOOK_RAW(sub_824E07A8) {
     drawing->widget = ctx.r3.u32;
     const auto row = ctx.r5.u32 - 4;
     drawing->row = row >= drawing->first && row < drawing->end && (row - drawing->first) % 44 == 0 ? row : 0;
+    if (drawing->song_widgets && drawing->row) {
+      if (!drawing->song_rows_measured) MeasurePortraitSongRows(ctx, base, *drawing);
+      if (const auto* song = CurrentPortraitSongRow()) {
+        const auto z = row + 12;
+        const float prior = F32(base, z);
+        Float(base, z, prior + song->offset);
+        __imp__sub_824E07A8(ctx, base);
+        Float(base, z, prior);
+        return;
+      }
+    }
   }
   __imp__sub_824E07A8(ctx, base);
 }
@@ -3895,6 +4159,7 @@ REX_HOOK_RAW(sub_824BC668) {
   rb_blitz::input::DrawAlignedMenuLabel(ctx, base, label);
   rb_blitz::input::CaptureDialogPrompt(ctx, base, label);
   rb_blitz::input::CaptureHeader(ctx, base, label);
+  rb_blitz::input::CapturePowerupCategoryCaption(ctx, base, label);
 }
 
 REX_HOOK_RAW(sub_824BC7D0) {
