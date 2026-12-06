@@ -38,6 +38,7 @@
 #include "store/store_probe.h"
 #include "ui/settings_screen.h"
 #include "platform/game_restart.h"
+#include "platform/mobile_window_geometry.h"
 #include "ui/menu_options.h"
 
 
@@ -367,6 +368,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
 #if defined(RB_BLITZ_XBOX_UWP)
     configuration.render_scales_in_display = true;
 #endif
+    configuration.mobile_window_orientation = schema::CurrentReleaseUsesMobileWindowOrientation();
     configuration.controller_layout_enabled =
         rb_blitz::settings::InspectRuntimeSetting("enhancements_icon_schemes").active_value == "true";
     const auto& provider = ultimate::Provider();
@@ -494,7 +496,11 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     configuration.menu_refresh_trial = true;
     configuration.four_by_three = uint64_t(BootRenderWidth()) * 3 ==
                                   uint64_t(BootRenderHeight()) * 4;
-    if (InterfacePortraitEnabled() && BootPortraitHeight())
+    const auto geometry = platform::CurrentMobileWindowGeometry();
+    if (configuration.mobile_window_orientation && geometry.active) {
+      const auto [short_side, long_side] = std::minmax(geometry.drawable_width, geometry.drawable_height);
+      configuration.portrait_aspect = float(short_side) / long_side;
+    } else if (InterfacePortraitEnabled() && BootPortraitHeight())
       configuration.portrait_aspect = float(BootPortraitWidth()) / BootPortraitHeight();
     else if (GameplayPortraitEnabled() && GameplayPortraitHeight())
       configuration.portrait_aspect = float(GameplayPortraitWidth()) / GameplayPortraitHeight();

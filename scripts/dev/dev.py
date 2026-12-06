@@ -17,7 +17,7 @@ Or load commands in Bash/zsh: source ./dev.sh
 
   build-game [--configure] [build arguments]
   build-ios [builder arguments]    Bundled iOS IPA on a Mac; --importer for the importer
-  run-game [--mobile] [--touch] [--window] [--normal] [--no-dlc] [engine arguments]
+  run-game [--mobile | --mobile-rotation] [--touch] [--window] [--normal] [--no-dlc] [engine arguments]
   run-game-quick                 Windowed, empty DLC, skip offline dialogs
   build-installer [packager arguments]
   dev-help
@@ -116,15 +116,16 @@ def set_scalars(text: str, section: str, values: dict[str, str]) -> str:
     return text[:table.start()] + replacement + text[table.end():] if table else text.rstrip() + "\n\n" + replacement
 
 
-def mobile_profile(source: Path) -> Path:
+def mobile_profile(source: Path, fixed_portrait: bool = True) -> Path:
     settings_name = "settings.toml" if source.name == "launcher.toml" else source.stem + ".game-settings.toml"
     settings = source.with_name(settings_name)
     text = settings.read_text(encoding="utf-8") if settings.is_file() else "schema_version = 1\n"
     tomllib.loads(text)  # Refuse malformed input before creating a session.
-    text = set_scalars(text, "graphics", {"interface_orientation": "'portrait'",
-                                          "gameplay_orientation": "'portrait'"})
-    text = set_scalars(text, "provenance", {f"graphics.{key}": "'manual'" for key in
-                                          ("interface_orientation", "gameplay_orientation")})
+    if fixed_portrait:
+        text = set_scalars(text, "graphics", {"interface_orientation": "'portrait'",
+                                              "gameplay_orientation": "'portrait'"})
+        text = set_scalars(text, "provenance", {f"graphics.{key}": "'manual'" for key in
+                                              ("interface_orientation", "gameplay_orientation")})
     parent = ROOT / "out/dev-mobile"
     parent.mkdir(parents=True, exist_ok=True)
     session = Path(tempfile.mkdtemp(dir=parent))
@@ -185,9 +186,14 @@ def build_game(target: str, args: list[str]) -> int:
 
 
 def run_game(target: str, args: list[str]) -> int:
-    tags = {"--mobile", "--touch", "--window", "--windowed", "--normal", "--no-dlc", "--quick"}
+    tags = {"--mobile", "--mobile-rotation", "--touch", "--window", "--windowed", "--normal", "--no-dlc", "--quick"}
     selected = set(args) & tags
     forward = [arg for arg in args if arg not in tags]
+    rotation_preview = "--mobile-rotation" in selected
+    if rotation_preview:
+        if target != "mac":
+            raise ValueError("--mobile-rotation requires a macOS desktop build.")
+        selected.add("--mobile")
     if target == "ios":
         if selected & {"--mobile", "--window", "--windowed", "--quick"}:
             raise ValueError("Desktop window/mobile/quick tags are unavailable on iOS; use on-device display settings.")
@@ -225,7 +231,10 @@ def run_game(target: str, args: list[str]) -> int:
     defaults += dlc_arguments(target, build, source, defaults + forward)
     if "--mobile" in selected:
         defaults += ["--blitz.diagnostics.mobile_preview=true"]
-        forward = [f"--blitz.runtime.launcher_profile={mobile_profile(source)}", *remaining]
+        if rotation_preview:
+            defaults += ["--blitz.diagnostics.mobile_rotation_preview=true"]
+        profile_copy = mobile_profile(source, fixed_portrait=not rotation_preview)
+        forward = [f"--blitz.runtime.launcher_profile={profile_copy}", *remaining]
     return execute([str(binary), *defaults, *forward], build)
 
 

@@ -1,5 +1,11 @@
 # In-game settings — the surfaces (menu, rows, Controller Settings, installer)
 
+On mobile, generated settings and native calibration panels apply their
+landscape or portrait layout while the current page stays open. Choice lists
+keep the selected row. Calibration keeps its current stage and measured
+offsets. The mobile rotation plan records the tested routes and the remaining
+device checks. [Mobile auto-orientation](../plans/in-progress/2026-12-05-mobile-auto-orientation-plan.md)
+
 Four per-package records of what a player sees and presses: the merged Help & Options screen (P5b), the
 menu-compatibility decisions behind it (P10), the Controller Settings Controller Settings surface and the Guide
 prohibition (P8), and the two installer folders the game reads (P7). Each part keeps its source's own
@@ -69,9 +75,9 @@ same tree in main-menu and in-song contexts.
 | Touch (mobile) | Pause Button; Lane Swipe (Inverted / Normal); Motion Deploy (Tilt / Shake / None) |
 | Audio / Video | Audio; Video |
 | Audio | Active Track Boost; Sound Effects Volume; Bass Boost; Background Music |
-| Video | Display; Graphics |
-| Display | Resolution (desktop) / Render Scale (mobile); Window Mode; Orientation; V-Sync; Overscan |
-| Render Scale (mobile) | Mode; Interface; Gameplay; apply or recommended-tier status when needed |
+| Video | Display; Graphics; Mode on iOS and Android |
+| Display (desktop) | Resolution; Window Mode; Orientation and other controls where supported |
+| Display (iOS and Android) | FPS Limit; Overlay; other controls where supported |
 | Graphics | Anti-Aliasing; Texture Filtering; Depth of Field (Ultimate); Renderer (Windows with multiple backends) |
 | Anti-Aliasing | Cycle None, Native (2x), FXAA and FXAA Extreme on the Graphics row, subject to backend capabilities. Changes apply after restarting. |
 | How to Play | Basic Tutorial; Advanced Tutorial |
@@ -90,11 +96,12 @@ Settings captions use compact wording for portrait screens, with a 48-character
 budget including deferred-apply notes. Font measurement still controls wrapping
 and ellipsis within the reserved caption strip at each text size.
 
-On iOS and Android, Video starts with Mode and Display contains Performance
-Overlay and Orientation. The overlay can be off or use any of the four screen
-corners. Mode applies live. On iOS, Window Mode, Aspect Ratio, Overscan
-and Renderer remain hidden by device policy. Linux/macOS use Vulkan and hide
-Renderer. Empty authored groups are pruned. Edition rules
+On iOS and Android, Video starts with Mode and Display contains FPS Limit and
+Overlay. The overlay can be off or use any of the four screen corners. Mode
+applies live. The OS controls mobile window orientation. Orientation rows are
+available on desktop and in its fixed mobile preview. On iOS, Window Mode,
+Aspect Ratio, Overscan and Renderer are hidden by device policy. Linux/macOS use
+Vulkan and hide Renderer. Empty authored groups are pruned. Edition rules
 still mark Download Content unavailable in Demo and Unlock Full Game unavailable
 in full. Live game/UI navigation of this reorganization is unverified.
 

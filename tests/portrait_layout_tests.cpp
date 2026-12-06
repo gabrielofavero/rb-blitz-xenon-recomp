@@ -44,6 +44,8 @@ void rb_blitz::input::DrawDownloadQueuePanel(PPCContext& ctx, uint8_t* base,
                                             void (*draw)(PPCContext&, uint8_t*)) {
   draw(ctx, base);
 }
+bool rb_blitz::input::DrawMobileDialogPanel(PPCContext&, uint8_t*, uint32_t,
+                                           void (*)(PPCContext&, uint8_t*)) { return false; }
 rb_blitz::input::MenuPoint rb_blitz::input::PortraitPanelTranslation() { return {}; }
 rb_blitz::input::LoadingPanelDrawScope::LoadingPanelDrawScope(uint8_t*, uint32_t)
     : previous_(0) {}

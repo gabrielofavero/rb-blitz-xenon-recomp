@@ -320,6 +320,14 @@ inline float PortraitPromptScale(float aspect) {
 // Centered within pause.lbl, above the first action in both layouts.
 inline constexpr float kConfirmationPromptBodyHeight = 120;
 
+inline float PortraitConfirmationPromptWidth(float aspect) {
+  return PortraitSplash(aspect).width * .84f;
+}
+
+inline PortraitStoreDialogLayout PortraitConfirmationFrame(float aspect) {
+  return {PortraitConfirmationPromptWidth(aspect) + 16.f, 272.f};
+}
+
 inline constexpr float ConfirmationPromptButtonTextWidth(bool portrait) {
   // The authored portrait button has 16 units of padding per side.
   // Landscape uses the stock list_popup label's 335-unit slot.
@@ -482,7 +490,9 @@ inline bool PortraitControlsPanel(std::string_view panel) {
 // Confirmation scenes are also used by settings under private file aliases.
 // Recognize the authored scene so new prompts using that scene inherit portrait.
 inline bool ConfirmationPromptScene(std::string_view scene) {
-  return scene == "confirmation_message" || scene == "settings_confirmation" ||
+  return scene == "confirmation_message" || scene == "confirmation_message_mobile" ||
+         scene == "confirmation_message_mobile.milo" ||
+         scene == "../pause/confirmation_message_mobile.milo" || scene == "settings_confirmation" ||
          scene == "settings_confirmation_pause" ||
          scene == "../pause/settings_confirmation.milo" ||
          scene == "../pause/settings_confirmation_pause.milo";

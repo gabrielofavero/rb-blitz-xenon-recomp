@@ -10,7 +10,7 @@
 #include <rex/ui/ui_system.h>
 
 namespace { bool portrait = true; }
-namespace rb_blitz::settings { bool InterfacePortraitEnabled() { return portrait; } }
+namespace rb_blitz::settings { bool AuthoredInterfacePortraitEnabled() { return portrait; } }
 namespace rb_blitz::input {
 bool HostInputFocused() { return true; }
 bool SamplePhysicalPad(rex::hid::IInputSystem::PadReading*, bool, ExtraButtons*) { return false; }

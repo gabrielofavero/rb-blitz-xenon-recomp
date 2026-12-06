@@ -151,8 +151,9 @@ bool RouteSearchRowToKeyboard(std::vector<ui::dtb::Node>* store_ui_roots, int se
 inline constexpr char kDownloadQueuePanel[] = "rbbz_download_queue_panel";
 inline constexpr char kDownloadQueueScene[] = "ui/store/gen/download_queue.milo_xbox";
 inline constexpr char kDownloadQueueList[] = "ui/resource/lists/gen/download_queue_list.milo_xbox";
+inline constexpr char kCompactDownloadQueueList[] = "ui/resource/lists/gen/compact_download_queue_list.milo_xbox";
 bool AddDownloadQueue(std::vector<ui::dtb::Node>* roots, std::string* why, bool portrait,
-                      bool four_by_three);
+                      bool four_by_three, bool mobile = false);
 
 // P9-11: the title's own keyboard, as the store's search field. Measured in the retail image
 // (2026-10-23): `.?AVVirtualKeyboard@@` is a native class whose vtable slot 5 (`sub_8237AD10`)
@@ -454,7 +455,8 @@ bool AddDownloadPopup(std::vector<ui::dtb::Node>* store_info_roots, std::string*
 // Live ownership queries, package deletion and the leave-without-refresh confirmation.
 // Uses the title's own error dialog scene and widgets.
 bool AddLibraryManagement(std::vector<ui::dtb::Node>* store_info_roots, std::string* why,
-                          bool management_panel = false, std::optional<float> portrait = {});
+                          bool management_panel = false, std::optional<float> portrait = {},
+                          bool mobile = false);
 
 // The details page's Preview Audio row is built from `refresh_buttons`' own preview block, and its
 // gate is `{&& is_song {offer has_data preview_audio} {is_allowed_to_preview_offer offer}}`. The

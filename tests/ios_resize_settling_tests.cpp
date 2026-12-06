@@ -63,5 +63,21 @@ int main() {
   WaitForMatchingRetirement();
   RequireContinuousWindow();
   RestartForNewMatchingSubmission();
+  rb_blitz::test::BeginCase("rapid reversal requires the newer geometry even at the same size");
+  IOSResizeSettling settle;
+  settle.Commit(235, 510, 6, 101);
+  settle.Retag(235, 510, 103);
+  settle.Retag(235, 510, 102);
+  settle.Retag(260, 510, 104);
+  CHECK_EQ(settle.Observe(zero, IOSResizeGPUProgress{7, 235, 510, true, 101}, true, false),
+           IOSResizeHold::kGPU);
+  CHECK_EQ(settle.Observe(zero + 1s, IOSResizeGPUProgress{6, 235, 510, true, 103}, true, false),
+           IOSResizeHold::kGPU);
+  CHECK_EQ(settle.Observe(zero + 1s, IOSResizeGPUProgress{8, 235, 510, false, 103}, true, false),
+           IOSResizeHold::kGPU);
+  CHECK_EQ(settle.Observe(zero + 2s, IOSResizeGPUProgress{8, 235, 510, true, 103}, true, false),
+           IOSResizeHold::kReady);
+  settle.Retag(235, 510, 104);
+  CHECK_EQ(settle.Observe(zero + 3s, std::nullopt, true, false), IOSResizeHold::kReady);
   return rb_blitz::test::Finish();
 }

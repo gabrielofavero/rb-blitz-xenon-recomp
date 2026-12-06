@@ -38,6 +38,7 @@ uint32_t BootRenderHeight();
 // The visible portrait frame; zero outside portrait mode. Compact routes render it directly.
 void ConfigureOrientations(bool interface_portrait, bool gameplay_portrait);
 bool InterfacePortraitEnabled();
+bool AuthoredInterfacePortraitEnabled();
 bool GameplayPortraitEnabled();
 void SetBootPortraitFrame(uint32_t width, uint32_t height);
 uint32_t BootPortraitWidth();

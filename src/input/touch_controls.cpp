@@ -26,6 +26,7 @@ bool ConsumeMouse(bool, Phase, bool) { return false; }
 bool ConsumeLanePointer(Phase, float, float) { return false; }
 bool LanePowerupAvailable() { return false; }
 Layout CurrentLayout() { return {}; }
+Layout GuestLayout() { return {}; }
 bool ControlsVisible() { return false; }
 bool TouchInputActive() { return false; }
 bool MotionAvailable() { return false; }
@@ -62,8 +63,10 @@ bool PreviewEnabled() { return rb_blitz::settings::title::touch_preview.Get(); }
 #include "input/last_device.h"
 #include "input/input_capture.h"
 #include "input/native_menu.h"
+#include "platform/mobile_window_geometry.h"
 #include "hooks/render_settings.h"
 #include "settings/portrait_render_target.h"
+#include "settings/schema.h"
 #include "input/touch_timing.h"
 #include "input/remap.h"
 #include "ui/achievements_overlay.h"
@@ -86,6 +89,7 @@ MouseGate g_mouse_gate;
 std::atomic<bool> g_foreground{true};
 std::atomic<bool> g_visible{false};
 Layout g_layout;
+std::optional<uint64_t> g_layout_geometry{0};
 bool Available() {
   return g_foreground && GameScreenActive() && HostInputFocused() &&
          !SystemUIActive() && !ui::achievements::Active() && !capture::Armed();
@@ -96,11 +100,18 @@ MenuPoint LanePointToWindow(float x, float y) {
       {int32_t(BootRenderWidth()), int32_t(BootRenderHeight())},
       {ReadSdkSetting<int32_t>("ui.video_mode_width"), ReadSdkSetting<int32_t>("ui.video_mode_height")},
       ReadSdkSetting<bool>("gpu.xenos.present_source_aspect"));
-  return MenuPointToWindow({x, y}, int(g_layout.width), int(g_layout.height), source.width, source.height,
+  const auto geometry = g_layout_geometry.value_or(0) ? platform::CurrentPresentedMobileGeometry()
+                                                       : platform::MobileWindowGeometry{};
+  const int width = geometry.version ? geometry.drawable_width : int(g_layout.width);
+  const int height = geometry.version ? geometry.drawable_height : int(g_layout.height);
+  const auto point = MenuPointToWindow({x, y}, width, height,
+      geometry.version ? width : source.width, geometry.version ? height : source.height,
       ReadSdkSetting<bool>("gpu.xenos.present_letterbox"),
       ReadSdkSetting<bool>("gpu.xenos.present_allow_overscan_cutoff"),
       ReadSdkSetting<int32_t>("gpu.xenos.present_safe_area_x"),
       ReadSdkSetting<int32_t>("gpu.xenos.present_safe_area_y"));
+  if (!geometry.version) return point;
+  return {point.x * g_layout.width / width, point.y * g_layout.height / height};
 }
 
 void UpdateGestures(bool active) {
@@ -162,6 +173,22 @@ class Controls final : public rex::ui::DialogBase {
     CancelGameplay();
   }
  private:
+  // Keep physical contacts in the set across a geometry change, but clear
+  // their primary/gesture ownership so their release cannot act on a new seam.
+  void SyncPointerGeometry(std::optional<uint64_t> version) {
+    if (std::exchange(observed_geometry_, version) == version) return;
+    menu_primary_.reset();
+    CancelMenuTouch();
+    ui::download_prompt::RefreshHold().Pointer(ui::download_prompt::PointerPhase::kCancel, 0, 0);
+    ui::music::CancelPlayerPointer();
+    std::lock_guard lock(g_mutex);
+    g_gestures.Cancel();
+    g_calibration.Cancel();
+    g_powerup_target.Cancel();
+    g_lane_powerup = {};
+    g_lane_timestamp = 0;
+  }
+
   static bool SDLCALL Watch(void* data, SDL_Event* event) {
     auto& self = *static_cast<Controls*>(data);
     if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND || event->type == SDL_EVENT_DID_ENTER_BACKGROUND) {
@@ -208,6 +235,26 @@ class Controls final : public rex::ui::DialogBase {
     {
       std::lock_guard menu_lock(self.menu_mutex_);
       const auto key = std::pair<uint64_t, uint64_t>{finger.touchID, finger.fingerID};
+      const auto version = MobilePointerGeometryVersion();
+      self.SyncPointerGeometry(version);
+      if (!version || *version != 0) {
+        bool layout_ready;
+        {
+          std::lock_guard lock(g_mutex);
+          layout_ready = version.has_value() && version == g_layout_geometry;
+        }
+        // If this down was reported against a transitioning surface, consume
+        // the entire contact. An up without a new down never becomes a tap.
+        if (!layout_ready || (phase == Phase::kDown && self.menu_fingers_.contains(key)) ||
+            (phase != Phase::kDown && !self.menu_fingers_.contains(key))) {
+          if (phase == Phase::kDown && self.menu_fingers_.insert(key).second && self.menu_fingers_.size() == 1) {
+            std::lock_guard lock(g_mutex);
+            g_mouse_gate.MenuBegin(true);
+          }
+          if (phase == Phase::kUp || phase == Phase::kCancel) self.menu_fingers_.erase(key);
+          return true;
+        }
+      }
       if (phase == Phase::kDown) {
         if (self.menu_fingers_.empty()) {
           self.menu_primary_ = key;
@@ -263,7 +310,8 @@ class Controls final : public rex::ui::DialogBase {
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
       const bool touch_gameplay = true;
 #else
-      const bool touch_gameplay = PreviewEnabled();
+      const bool touch_gameplay = PreviewEnabled() ||
+          rb_blitz::settings::schema::CurrentReleaseUsesMobileWindowOrientation();
 #endif
       if (active && phase == Phase::kDown && (target || touch_gameplay)) g_mouse_gate.Capture();
       if (!target && touch_gameplay)
@@ -277,7 +325,13 @@ class Controls final : public rex::ui::DialogBase {
     auto* sdl_window = native ? static_cast<SDL_Window*>(native->sdl) : nullptr;
     int width = 0, height = 0;
     SDL_Rect safe{};
-    if (sdl_window) {
+    const auto version = MobilePointerGeometryVersion();
+    const auto geometry = platform::CurrentPresentedMobileGeometry();
+    if (geometry.version) {
+      width = geometry.logical_width;
+      height = geometry.logical_height;
+      safe = {geometry.safe_x, geometry.safe_y, geometry.safe_width, geometry.safe_height};
+    } else if (sdl_window) {
       SDL_GetWindowSize(sdl_window, &width, &height);
       SDL_GetWindowSafeArea(sdl_window, &safe);
     }
@@ -285,15 +339,18 @@ class Controls final : public rex::ui::DialogBase {
     const Layout layout = MakeLayout(float(width), float(height),
         {float(safe.x), float(safe.y), float(safe.w), float(safe.h)});
     const bool active = ui_.IsFocused() && Available() && window_id_;
+    std::lock_guard menu_lock(menu_mutex_);
+    SyncPointerGeometry(version);
     if (CurrentLayout() != layout) CancelMenuTouch();
     {
       std::lock_guard lock(g_mutex);
       if (g_layout != layout) g_powerup_target.Cancel();
       g_layout = layout;
+      g_layout_geometry = version == geometry.version ? version : std::nullopt;
       auto hit_layout = layout;
       if (!ButtonsEnabled()) hit_layout.pause = {};
       g_gestures.SetLayout(hit_layout);
-      UpdateGestures(active);
+      UpdateGestures(active && g_layout_geometry.has_value());
       if (!active || !TouchInputActive() || ParseMotionMode(rb_blitz::settings::title::touch_motion_deploy.Get()) == MotionMode::kNone)
         g_motion.Reset();
     }
@@ -306,6 +363,7 @@ class Controls final : public rex::ui::DialogBase {
   SDL_SensorID sensor_id_ = 0;
   bool sensor_initialized_ = false;
   std::mutex menu_mutex_;
+  std::optional<uint64_t> observed_geometry_{0};
   std::set<std::pair<uint64_t, uint64_t>> menu_fingers_;
   std::optional<std::pair<uint64_t, uint64_t>> menu_primary_;
   bool menu_touch_on_player_ = false;
@@ -313,7 +371,8 @@ class Controls final : public rex::ui::DialogBase {
 }
 Actions SampleGameplay(bool active) {
   std::lock_guard lock(g_mutex);
-  g_gestures.SetActive(active && g_foreground);
+  const auto version = MobilePointerGeometryVersion();
+  g_gestures.SetActive(active && g_foreground && version && version == g_layout_geometry);
   return g_gestures.Sample();
 }
 void CancelGameplay() {
@@ -330,6 +389,12 @@ void PublishLanePowerup(Rect rect) {
   g_lane_timestamp = SDL_GetTicksNS();
 }
 Layout CurrentLayout() { std::lock_guard lock(g_mutex); return g_layout; }
+Layout GuestLayout() {
+  const auto viewport = ui::CurrentPortraitViewport();
+  if (!viewport.geometry_version) return CurrentLayout();
+  return MakeLayout(viewport.width, viewport.height,
+      {viewport.safe_x, viewport.safe_y, viewport.safe_width, viewport.safe_height});
+}
 bool TouchInputActive() {
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   return PreviewEnabled() || last_device::Current().using_touch;
@@ -353,6 +418,8 @@ void PublishPowerupReady(bool ready) {
 bool LanePowerupAvailable() {
   if (!Available() || !g_powerup_ready) return false;
   std::lock_guard lock(g_mutex);
+  const auto version = MobilePointerGeometryVersion();
+  if (!version || version != g_layout_geometry) return false;
   const auto now = SDL_GetTicksNS();
   return g_lane_timestamp && now - g_lane_timestamp < 100'000'000 &&
       g_layout.width > 0 && g_layout.height > 0;
@@ -360,6 +427,11 @@ bool LanePowerupAvailable() {
 bool ConsumeLanePointer(Phase phase, float x, float y) {
   const bool active = Available();
   std::lock_guard lock(g_mutex);
+  const auto version = MobilePointerGeometryVersion();
+  if (phase == Phase::kCancel) {
+    return ObserveLanePointer({UINT64_MAX, 0, phase, 0, 0}).consumed;
+  }
+  if (!version || version != g_layout_geometry) return false;
   UpdateGestures(active);
   const auto point = LanePointToWindow(x, y);
   return ObserveLanePointer({UINT64_MAX, 0, phase, point.x, point.y}).consumed;
@@ -367,6 +439,8 @@ bool ConsumeLanePointer(Phase phase, float x, float y) {
 bool ControlsVisible() { return g_visible && g_foreground && TouchInputActive() && ButtonsEnabled(); }
 std::vector<GameplayEvent> DrainGameplay() {
   std::lock_guard lock(g_mutex);
+  const auto version = MobilePointerGeometryVersion();
+  if (!version || version != g_layout_geometry) g_gestures.SetActive(false);
   return g_gestures.DrainGameplay();
 }
 void PublishCalibrationTarget(uint32_t target) {
@@ -376,6 +450,11 @@ void PublishCalibrationTarget(uint32_t target) {
 }
 std::vector<uint64_t> DrainCalibrationTaps(uint32_t target) {
   std::lock_guard lock(g_mutex);
+  const auto version = MobilePointerGeometryVersion();
+  if (!version || version != g_layout_geometry) {
+    g_calibration.Cancel();
+    return {};
+  }
   return g_calibration.Drain(target);
 }
 bool ConsumeMouse(bool is_touch, Phase phase, bool gameplay) {

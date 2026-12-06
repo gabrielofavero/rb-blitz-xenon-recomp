@@ -9,6 +9,23 @@ entries, disables RhythmVerse/library music, and restores offline prompts. Nativ
 saves are preserved. See [the settings tree](../settings/menu.md#current-organization-2026-11-17).
 Live navigation of the new tree is unverified.
 
+2026-12-05 [measured]: mobile Start and Main Menu select their portrait and
+landscape layouts from the same native `splash_panel` while the panel is open.
+The panel applies the layout on entry or when the guest geometry version
+changes. It switches the visual resource on `start.lst`, refreshes the rows
+from the existing provider, and preserves the selected action. Native draw
+captures supply the updated hit regions. A Mac preview run kept Play Current
+Song selected across both landscape cutout sides and the return to portrait.
+The Start prompt also rotated live and accepted a tap after the return to
+portrait. Captures are in `out/_swap/mobile-auto-orientation-live/title-refresh/`
+and `out/_swap/mobile-auto-orientation-live/start-prompt/`. Physical mobile
+retesting is pending.
+
+The autosave warning reflows its existing label and spinner while the warning
+is visible. Portrait wraps the localized text below the spinner. Landscape
+restores the original positions and line width. The Mac preview covered
+both directions before the warning advanced to Start.
+
 Portrait Start and connection/loading share the larger title logo at 95% of
 its original scale; the main menu uses 85% of its original, smaller pose.
 The Start prompt is also reduced by 5%. The city extends below the viewport to

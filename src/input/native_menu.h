@@ -24,6 +24,10 @@ void CaptureLanePowerup(PPCContext& ctx, uint8_t* base, uint32_t dir);
 
 struct MenuPoint { float x = 0, y = 0; };
 MenuPoint MenuWindowPointer(float x, float y, int width, int height);
+// Zero denotes the desktop mapping. No value means that the window has yet to
+// present a complete frame for its current geometry.
+std::optional<uint64_t> MobilePointerGeometryVersion();
+void PreserveMobileList(PPCContext& ctx, uint8_t* base, bool capture);
 // Absolute guest UI positions authored by draw hooks share the panel's safe fit.
 MenuPoint PortraitDrawPoint(float x, float z);
 MenuPoint PortraitPanelTranslation();
@@ -32,6 +36,8 @@ std::optional<ui::PortraitFit> PortraitPanelDrawFit(PPCContext& ctx, uint8_t* ba
 void DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t drawable,
                        void (*draw)(PPCContext&, uint8_t*));
 void DrawDownloadQueuePanel(PPCContext& ctx, uint8_t* base, void (*draw)(PPCContext&, uint8_t*));
+bool DrawMobileDialogPanel(PPCContext& ctx, uint8_t* base, uint32_t directory,
+                           void (*draw)(PPCContext&, uint8_t*));
 class LoadingPanelDrawScope {
  public:
   LoadingPanelDrawScope(uint8_t* base, uint32_t directory);
@@ -730,6 +736,7 @@ bool SongSearchShortcutAvailable();
 bool QueueSongSearchShortcut();
 bool TakeSongSearchShortcut();
 // One coherent view of the splash option list; pre-press title has no drawn list.
+bool MobileListReady();
 bool MainMenuMusicInputAvailable();
 // Portrait title/main menu, loading panels, and native confirmation/error prompts.
 bool PortraitSplashActive();

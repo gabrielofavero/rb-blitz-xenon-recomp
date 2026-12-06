@@ -3,6 +3,8 @@
 #include "settings/schema.h"
 #include "settings/store.h"
 
+#include <algorithm>
+
 namespace rb_blitz::settings {
 namespace {
 constexpr SettingId kRows[] = {SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation, SettingId::kAspectRatio, SettingId::kRenderScale,
@@ -12,9 +14,10 @@ constexpr SettingId kRows[] = {SettingId::kInterfaceOrientation, SettingId::kGam
                                SettingId::kMobileRenderScaleMode,
                                SettingId::kRenderer, SettingId::kResolution,
                                SettingId::kAntiAliasing, SettingId::kFiltering};
-std::string Signature(const GraphicsValues& values) {
+std::string Signature(const GraphicsValues& values, bool use_window_orientation) {
   std::string result;
   for (const auto id : kRows) {
+    if (use_window_orientation && schema::IsOrientationPreference(id)) continue;
     const auto found = values.find(id);
     if (found == values.end()) continue;
     std::string text;
@@ -40,9 +43,27 @@ GraphicsValues ReadValues(const toml::Document& doc, const char* section) {
   }
   return result;
 }
+
+void RemoveOrientation(GraphicsValues& values) {
+  std::erase_if(values, [](const auto& entry) { return schema::IsOrientationPreference(entry.first); });
+}
+
+std::string RemoveOrientationFromSignature(std::string_view signature) {
+  std::string result;
+  while (!signature.empty()) {
+    const auto boundary = signature.find(';');
+    const auto next = boundary == std::string_view::npos ? signature.size() : boundary + 1;
+    const auto entry = signature.substr(0, next);
+    const auto key = entry.substr(0, entry.find('='));
+    if (!schema::IsOrientationPreference(schema::IdForToken(key))) result += entry;
+    signature.remove_prefix(next);
+  }
+  return result;
+}
 }
 
 void ApplyReleaseGraphicsRules(GraphicsValues& values, const schema::ReleaseSettings& release) {
+  if (schema::UsesMobileWindowOrientation(release)) RemoveOrientation(values);
   for (auto& [id, value] : values) {
     const auto rule = release.rules.find(id);
     if (rule != release.rules.end() && rule->second.fixed_default && rule->second.default_value)
@@ -50,8 +71,10 @@ void ApplyReleaseGraphicsRules(GraphicsValues& values, const schema::ReleaseSett
   }
 }
 
-bool GraphicsBootState::Open(const std::filesystem::path& settings_file, std::string* error) {
+bool GraphicsBootState::Open(const std::filesystem::path& settings_file, std::string* error,
+                             bool use_window_orientation) {
   if (settings_file.empty()) return false;
+  use_window_orientation_ = use_window_orientation;
   file_ = settings_file;
   file_ += ".graphics-boot.toml";
   if (!lock_.Acquire(file_, error, false)) return false;
@@ -80,6 +103,12 @@ bool GraphicsBootState::Open(const std::filesystem::path& settings_file, std::st
     }
     attempted_ = ReadValues(doc, "attempted");
     good_ = ReadValues(doc, "last_good");
+    if (use_window_orientation_) {
+      requested_ = RemoveOrientationFromSignature(requested_);
+      recovery_for_ = RemoveOrientationFromSignature(recovery_for_);
+      RemoveOrientation(attempted_);
+      RemoveOrientation(good_);
+    }
   }
   active_ = true;
   return true;
@@ -91,8 +120,10 @@ GraphicsValues GraphicsBootState::Select(const GraphicsValues& requested,
   // What the player chose keys the journal; what the boot would apply decides whether the
   // recovery choice is already the attempt again (then recovering would loop, so the safe
   // floor is used instead).
-  const auto signature = Signature(requested);
-  const auto attempt = Signature(effective);
+  const auto signature = Signature(requested, use_window_orientation_);
+  auto applicable = effective;
+  if (use_window_orientation_) RemoveOrientation(applicable);
+  const auto attempt = Signature(applicable, use_window_orientation_);
   recovered_ = false;
   retrying_ = false;
   if (active_ && pending_ && rejected_ && requested_ == signature) {
@@ -116,18 +147,21 @@ GraphicsValues GraphicsBootState::Select(const GraphicsValues& requested,
   requested_ = signature;
   if (force_safe) {
     retrying_ = false;  // the forced route attempted nothing, so nothing was retried
-    return safe;
-  }
-  if (!recovered_) {
+  } else if (!recovered_) {
     if (retrying_) retried_ = true;
-    return effective;
+    return applicable;
+  } else if (good_.size() == applicable.size() && Signature(good_, use_window_orientation_) != attempt) {
+    return good_;
   }
-  return good_.size() == effective.size() && Signature(good_) != attempt ? good_ : safe;
+  auto fallback = safe;
+  if (use_window_orientation_) RemoveOrientation(fallback);
+  return fallback;
 }
 
 bool GraphicsBootState::Begin(const GraphicsValues& effective, std::string* error) {
   if (!active_) return false;
   attempted_ = effective;
+  if (use_window_orientation_) RemoveOrientation(attempted_);
   pending_ = true;
   rejected_ = false;
   return Save(error);
@@ -180,8 +214,10 @@ bool GraphicsBootState::Save(std::string* error) {
   return WriteFileAtomic(file_, doc.Render(), error);
 }
 
-bool ResolutionProfileState::Open(const std::filesystem::path& settings_file, std::string* error) {
+bool ResolutionProfileState::Open(const std::filesystem::path& settings_file, std::string* error,
+                                   bool use_window_orientation) {
   if (settings_file.empty()) return false;
+  use_window_orientation_ = use_window_orientation;
   file_ = settings_file; file_ += ".render-profiles.toml";
   if (!lock_.Acquire(file_, error, false)) return false;
   std::string text; bool exists = false;
@@ -199,7 +235,10 @@ bool ResolutionProfileState::Open(const std::filesystem::path& settings_file, st
     }
     // Version 1 also latched generic crashes and process kills. Its failed
     // signatures carry no evidence that a graphics allocation was refused.
-    if (version == "2") failed_ = doc.Get("", "failed").value;
+    if (version == "2") {
+      failed_ = doc.Get("", "failed").value;
+      if (use_window_orientation_) failed_ = RemoveOrientationFromSignature(failed_);
+    }
   }
   active_ = true;
   return true;
@@ -207,7 +246,7 @@ bool ResolutionProfileState::Open(const std::filesystem::path& settings_file, st
 
 bool ResolutionProfileState::Recover(const GraphicsValues& requested, std::string* error) {
   if (!active_) return false;
-  const auto signature = Signature(requested);
+  const auto signature = Signature(requested, use_window_orientation_);
   if (failed_ != signature) failed_.clear();
   request_ = signature;
   pending_.clear();
@@ -218,7 +257,7 @@ bool ResolutionProfileState::Recover(const GraphicsValues& requested, std::strin
 bool ResolutionProfileState::Begin(const GraphicsValues& requested, SettingId context,
                                    std::string fingerprint, std::string* error, bool record_on_disk) {
   if (!active_) return false;
-  const auto signature = Signature(requested);
+  const auto signature = Signature(requested, use_window_orientation_);
   if (pending_.contains(context) && pending_.at(context) == fingerprint && request_ == signature)
     return true;
   const auto previous_request = request_;

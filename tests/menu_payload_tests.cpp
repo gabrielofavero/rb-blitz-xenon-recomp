@@ -23,6 +23,7 @@
 #include "hooks/offline_powerups.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
+#include "store/store_payload.h"
 #include "ui/download_queue_view.h"
 #include "ui/menu_options.h"
 #include "ui/input_font_scene.h"
@@ -4164,6 +4165,400 @@ int main(int argc, char** argv) {
     }
     return Finish();
   }
+  if (argc == 3 && std::string_view(argv[1]) == "check-mobile-store-records") {
+    namespace settings = rb_blitz::settings;
+    namespace dtb = rb_blitz::ui::dtb;
+    namespace screen = rb_blitz::ui::screen;
+    namespace store = rb_blitz::store;
+    namespace font = rb_blitz::ui::input_font;
+    const auto input = std::filesystem::path(argv[2]);
+    settings::RecordReader read = [&](const std::string& name, std::vector<uint8_t>* bytes, std::string* why) {
+      std::ifstream file(input / name, std::ios::binary);
+      if (!file) { if (why) *why = "missing " + name; return false; }
+      bytes->assign(std::istreambuf_iterator<char>(file), {});
+      return true;
+    };
+    screen::MenuConfiguration config;
+    config.mobile_window_orientation = true;
+    config.rhythmverse_row = true;
+    screen::ConfigureMenu(config);
+    std::string why;
+    settings::MenuRecords wide, compact;
+    BeginCase("mobile store compiles the two layouts without replacing live screen routes");
+    for (auto* records : {&wide, &compact}) {
+      if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"},
+          records, &why, false, false, nullptr, {}, false, nullptr, {}, records == &compact)) {
+        std::printf("mobile store records refused: %s\n", why.c_str());
+        return 1;
+      }
+    }
+    for (const auto* path : {"ui/store/gen/store_menu.milo_xbox", "ui/store/gen/store_browser.milo_xbox",
+         "ui/store/gen/store_info.milo_xbox", "ui/store/gen/store_details.milo_xbox",
+         store::kDownloadQueueScene, store::kDownloadQueueList, store::kCompactDownloadQueueList,
+         font::kMobileStoreDialogRecord}) {
+      CHECK_TRUE(wide.contains(path) && compact.contains(path));
+      if (wide.contains(path) && compact.contains(path)) CHECK_TRUE(wide.at(path) == compact.at(path));
+    }
+    const auto menu = StoredPortraitObjects(wide.at("ui/store/gen/store_menu.milo_xbox"));
+    const auto browser = StoredPortraitObjects(wide.at("ui/store/gen/store_browser.milo_xbox"));
+    const auto offer = StoredPortraitObjects(wide.at("ui/store/gen/store_info.milo_xbox"));
+    const auto details = StoredPortraitObjects(wide.at("ui/store/gen/store_details.milo_xbox"));
+    const auto queue = StoredPortraitObjects(wide.at(store::kDownloadQueueScene));
+    CHECK_TRUE(menu.contains("filter.lst") && menu.contains("portrait_tab_store.lbl"));
+    CHECK_TRUE(browser.contains("song.lst") && browser.contains("portrait_song_viewport.mesh"));
+    CHECK_TRUE(offer.contains("buttons.lst") && offer.contains("portrait_store_info.mesh"));
+    CHECK_TRUE(details.contains("album.mesh") && details.contains("portrait_store_album.mesh"));
+    CHECK_TRUE(queue.contains("buttons.lst") && queue.contains("queue_row_fill.mesh") &&
+               queue.contains("queue_row_arc_1.mesh") && queue.contains("rbbz_portrait_rail.mesh"));
+    CHECK_TRUE(queue.contains("error_panel") && queue.contains("portrait_queue_frame_panel.mesh") &&
+               queue.contains("portrait_queue_frame_rail_0.mesh"));
+    for (const auto& [record, panels] : {
+         std::pair{"ui/store/gen/store.dtb", std::vector<std::string_view>{"store_menu_panel", "store_browser_panel",
+             "store_details_panel", "store_panel", store::kSearchLoadingPanel, store::kDownloadQueuePanel}},
+         {"ui/store/gen/store_info.dtb", {"store_info_panel"}}}) {
+      std::vector<dtb::Node> roots;
+      const auto& bytes = wide.at(record);
+      CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &roots, nullptr, &why));
+      for (const auto panel : panels) {
+        const auto* reflow = header_test::Method(roots, panel.data(), "rbbz_mobile_store_update");
+        const auto* poll = header_test::Method(roots, panel.data(), "poll");
+        CHECK_TRUE(reflow && header_test::Has(*reflow, "rbbz-mobile-layout/revision") &&
+                   header_test::Has(*reflow, "rbbz-mobile-layout/portrait"));
+        CHECK_TRUE(poll && header_test::Has(*poll, "rbbz_mobile_store_update"));
+        for (const auto* action : {"set_data", "set_provider", "goto_screen", "read","show_keyboard"})
+          CHECK_TRUE(reflow && !header_test::Has(*reflow, action));
+        if (panel == "store_browser_panel")
+          CHECK_TRUE(reflow && header_test::Has(*reflow, "jump_to_header"));
+        if (panel == "store_info_panel") {
+          const auto* action = header_test::Method(roots, panel.data(), "rbbz_mobile_store_offer_actions");
+          CHECK_TRUE(action && header_test::Has(*action, "selected_sym") &&
+                     header_test::Has(*action, "kAction_Confirm"));
+        }
+      }
+    }
+    return Finish();
+  }
+  if (argc == 3 && std::string_view(argv[1]) == "check-mobile-splash-records") {
+    namespace settings = rb_blitz::settings;
+    namespace dtb = rb_blitz::ui::dtb;
+    namespace screen = rb_blitz::ui::screen;
+    namespace font = rb_blitz::ui::input_font;
+    const auto input = std::filesystem::path(argv[2]);
+    settings::RecordReader read = [&](const std::string& name, std::vector<uint8_t>* bytes, std::string* why) {
+      std::ifstream file(input / name, std::ios::binary);
+      if (!file) { if (why) *why = "missing " + name; return false; }
+      bytes->assign(std::istreambuf_iterator<char>(file), {});
+      return true;
+    };
+    const auto stored_objects = StoredPortraitObjects;
+    const auto u32 = [](const uint8_t* data) {
+      return uint32_t(data[0]) << 24 | uint32_t(data[1]) << 16 | uint32_t(data[2]) << 8 | data[3];
+    };
+    BeginCase("mobile title ships both list styles and keeps one native panel in either starting orientation");
+    screen::MenuConfiguration mobile_config;
+    mobile_config.controller_layout_enabled = true;
+    mobile_config.mobile_window_orientation = true;
+    screen::ConfigureMenu(mobile_config);
+    std::string why;
+    std::vector<uint8_t> retail_list;
+    CHECK_TRUE(read(font::kSplashListRecord, &retail_list, &why));
+    std::vector<uint8_t> shared_splash;
+    std::array<std::vector<uint8_t>, 3> shared_startup;
+    for (const bool boot_portrait : {false, true}) {
+      settings::MenuRecords mobile;
+      if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"},
+          &mobile, &why, false, false, nullptr, {}, false, nullptr, {}, boot_portrait)) {
+        std::printf("mobile splash records refused: %s\n", why.c_str());
+        return 1;
+      }
+      CHECK_TRUE(mobile.at(font::kMobileLandscapeSplashListRecord) == retail_list);
+      const auto portrait_style = stored_objects(mobile.at(font::kMobilePortraitSplashListRecord));
+      CHECK_TRUE(portrait_style.contains("portrait_button.mesh"));
+      const auto& scene = mobile.at(font::kSplashRecord);
+      if (shared_splash.empty()) shared_splash = scene;
+      else CHECK_TRUE(scene == shared_splash);
+      const auto objects = stored_objects(scene);
+      CHECK_TRUE(objects.contains("portrait_shade.mesh"));
+      CHECK_FALSE(objects.contains("portrait_continue.mesh"));
+      CHECK_FALSE(objects.contains("portrait_back.mesh"));
+      const auto& list = objects.at("start.lst");
+      constexpr std::string_view resource = "../resource/lists/list_mobile_splash_landscape.milo";
+      CHECK_TRUE(std::search(list.begin(), list.end(), resource.begin(), resource.end()) != list.end());
+      const auto& native_sky = objects.at("splash_skybox.mesh");
+      CHECK_EQ(u32(native_sky.data() + 0x15), std::bit_cast<uint32_t>(1.0f));
+      const auto& record = mobile.at("ui/splash/gen/splash.dtb");
+      std::vector<dtb::Node> roots;
+      dtb::RootHeader header;
+      CHECK_TRUE(dtb::Parse(record.data(), record.size(), &roots, &header, &why));
+      const auto* update = header_test::Method(roots, "splash_panel", "rbbz_mobile_layout");
+      const auto* enter = header_test::Method(roots, "splash_panel", "enter");
+      const auto* poll = header_test::Method(roots, "splash_panel", "poll");
+      CHECK_TRUE(enter && header_test::Has(*enter, "rbbz_mobile_layout"));
+      CHECK_TRUE(poll && header_test::Has(*poll, "rbbz_mobile_layout"));
+      CHECK_TRUE(update && header_test::Has(*update, "rbbz-mobile-layout/splash/revision"));
+      CHECK_TRUE(update && header_test::Has(*update, "list_mobile_splash_portrait"));
+      CHECK_TRUE(update && header_test::Has(*update, "list_mobile_splash_landscape"));
+      CHECK_TRUE(update && header_test::Has(*update, "selected_pos"));
+      CHECK_TRUE(update && header_test::Has(*update, "refresh"));
+      CHECK_TRUE(update && !header_test::Has(*update, "set_data") && !header_test::Has(*update, "goto_screen"));
+      CHECK_TRUE(!header_test::Method(roots, "splash_panel", "rbbz_portrait_layout"));
+
+      BeginCase("mobile settings and calibration keep their panels and providers in both orientations");
+      const auto layouts = [&](const char* path) {
+        std::vector<dtb::Node> result;
+        const auto& bytes = mobile.at(path);
+        CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &result, nullptr, &why));
+        return result;
+      };
+      const auto check_layout = [&](const dtb::Node* node) {
+        CHECK_TRUE(node && header_test::Has(*node, "rbbz-mobile-layout/revision"));
+        CHECK_TRUE(node && header_test::Has(*node, "rbbz-mobile-layout/portrait"));
+        for (const auto* method : {"goto_screen", "set_data", "set_provider", "set_focus",
+                                   "set_state", "clear_tasks", "start_countdown"}) {
+          CHECK_TRUE(node && !header_test::Has(*node, method));
+        }
+      };
+      const auto check_panel = [&](const std::vector<dtb::Node>& owner, const char* name) {
+        for (const auto* lifecycle : {"enter", "poll"}) {
+          const auto* method = header_test::Method(owner, name, lifecycle);
+          CHECK_TRUE(method && header_test::Has(*method, "rbbz_update_scene_layout"));
+        }
+        const auto* update = header_test::Method(owner, name, "rbbz_update_scene_layout");
+        check_layout(update);
+        return update;
+      };
+      const auto pages = layouts(screen::kDefinitionRecord);
+      for (const auto* panel : {"settings_panel", "settings_pause_panel", "settings_av_panel",
+                                "settings_av_pause_panel", "settings_rhythmverse_filter_panel",
+                                "settings_restore_recommended_panel",
+                                "settings_restore_recommended_pause_panel"}) {
+        const auto* method = check_panel(pages, panel);
+        CHECK_TRUE(method && header_test::Has(*method, "selected_pos") && header_test::Has(*method, "refresh"));
+      }
+      const auto settings_scene = stored_objects(mobile.at(screen::kSceneRecord));
+      CHECK_TRUE(settings_scene.contains("options.lst") && settings_scene.contains("portrait_back.mesh"));
+      const auto prompt = stored_objects(mobile.at("ui/pause/gen/settings_confirmation.milo_xbox"));
+      CHECK_TRUE(prompt.contains("Shade.mesh") && prompt.contains("popup_neon") &&
+                 prompt.contains("portrait_mobile_pause.grp") && !prompt.contains("portrait_confirmation_bg.mesh"));
+      for (const auto& [path, panel] : {
+          std::pair{"ui/av_options/gen/av_options.dtb", "av_options_panel"},
+          {"ui/controller_config/gen/controller_config.dtb", "controller_config_panel"},
+          {"ui/credits/gen/credits.dtb", "credits_panel"}, {"ui/tutorials/gen/tutorials.dtb", "tutorials_panel"}}) {
+        check_panel(layouts(path), panel);
+      }
+      const auto calibration = layouts("ui/calibration/gen/calibration.dtb");
+      const auto* welcome_update = check_panel(calibration, "cal_welcome_panel");
+      CHECK_TRUE(welcome_update && header_test::Has(*welcome_update, "list_calibration_mode") &&
+                 header_test::Has(*welcome_update, "portrait_calibration") &&
+                 header_test::Has(*welcome_update, "loaded_dir"));
+      const auto welcome_scene = stored_objects(mobile.at("ui/calibration/gen/cal_welcome.milo_xbox"));
+      const auto& welcome_help = welcome_scene.at("InlineHelp.ihp");
+      size_t help_matrix = 0;
+      for (size_t offset = 9; offset + 117 <= welcome_help.size(); ++offset) {
+        if (u32(welcome_help.data() + offset) != 9) continue;
+        help_matrix = offset + 4;
+        break;
+      }
+      CHECK_TRUE(help_matrix != 0);
+      if (help_matrix) {
+        CHECK_EQ(u32(welcome_help.data() + help_matrix + 105), 0u);
+        CHECK_EQ(u32(welcome_help.data() + help_matrix + 44), std::bit_cast<uint32_t>(-190.f));
+      }
+      for (const char* panel : {"cal_complete_panel", "cal_quick_panel", "cal_failed_panel"})
+        check_panel(calibration, panel);
+      for (const auto* name : {"CAL_AUTO_PANEL", "CAL_MANUAL_PANEL_CONTENTS"}) {
+        const auto macro = std::find_if(calibration.begin(), calibration.end(),
+                                        [&](const auto& node) { return node.text == name; });
+        CHECK_TRUE(macro != calibration.end() && macro + 1 != calibration.end());
+        if (macro == calibration.end() || macro + 1 == calibration.end()) continue;
+        const auto method = [&](std::string_view name) -> const dtb::Node* {
+          const auto& members = (macro + 1)->kids;
+          const auto found = std::find_if(members.begin(), members.end(), [&](const auto& item) {
+            return !item.kids.empty() && item.kids.front().text == name;
+          });
+          return found == members.end() ? nullptr : &*found;
+        };
+        for (const auto* lifecycle : {"enter", "poll"}) {
+          const auto* original = method(lifecycle);
+          CHECK_TRUE(original && header_test::Has(*original, "rbbz_update_scene_layout"));
+        }
+        check_layout(method("rbbz_update_scene_layout"));
+        if (std::string_view(name) == "CAL_AUTO_PANEL") {
+          const auto* state = method("set_state");
+          CHECK_TRUE(state && header_test::Has(*state, "success") && header_test::Has(*state, "init"));
+        }
+      }
+
+      const auto powerup_scene = stored_objects(mobile.at(font::kPowerupSelectRecord));
+      for (const char* name : {"help.ihp", "portrait_powerup_help.ihp", "powerup_select.lst",
+                               "retained_powerup_select.lst", "retained_active_powerups.lst",
+                               "portrait_powerup_info.grp", "portrait_powerup_choices_surface.grp"})
+        CHECK_TRUE(powerup_scene.contains(name));
+      CHECK_TRUE(mobile.contains(font::kPortraitPowerupCategoriesRecord));
+      CHECK_TRUE(mobile.contains(font::kPortraitPowerupChoicesRecord));
+      const auto& powerup_record = mobile.at("ui/powerup_select/gen/powerup_select.dtb");
+      std::vector<dtb::Node> powerups;
+      CHECK_TRUE(dtb::Parse(powerup_record.data(), powerup_record.size(), &powerups, nullptr, &why));
+      const auto* powerup_poll = header_test::Method(powerups, "powerup_select_panel", "poll");
+      const auto* powerup_layout = header_test::Method(powerups, "powerup_select_panel", "rbbz_mobile_powerups_layout");
+      const auto* powerup_restore = header_test::Method(powerups, "powerup_select_panel", "rbbz_restore_powerups_layout");
+      CHECK_TRUE(powerup_poll && header_test::Has(*powerup_poll, "rbbz_mobile_powerups_layout"));
+      CHECK_TRUE(powerup_layout && header_test::Has(*powerup_layout, "rbbz-mobile-layout/lists/ready"));
+      CHECK_TRUE(powerup_layout && header_test::Has(*powerup_layout, "portrait_powerup_choices"));
+      CHECK_TRUE(powerup_layout && !header_test::Has(*powerup_layout, "set_provider"));
+      CHECK_TRUE(powerup_restore && header_test::Has(*powerup_restore, "list_powerup_left_to_right_temp"));
+
+      const auto song_scene = stored_objects(mobile.at(font::kSongSelectRecord));
+      for (const auto* name : {"songs.lst", "right_col.grp", "side_panel.mesh", "mini_leaders.lst",
+                               "shortcuts.lst", "sorting.lbl", "portrait_search.lbl",
+                               "portrait_tab_songs.lbl", "mobile_songs_landscape_0.grp",
+                               "mobile_songs_portrait_0.grp"})
+        CHECK_TRUE(song_scene.contains(name));
+      CHECK_FALSE(song_scene.contains("portrait_landscape_art.grp"));
+      CHECK_TRUE(mobile.contains(font::kPortraitSongListRecord));
+      CHECK_TRUE(mobile.contains(font::kPortraitSongSearchRecord));
+      CHECK_TRUE(mobile.contains(font::kPortraitShortcutsRecord));
+      const auto& song_script = mobile.at("ui/song_select/gen/song_select.dtb");
+      roots.clear();
+      CHECK_TRUE(dtb::Parse(song_script.data(), song_script.size(), &roots, &header, &why));
+      const auto* layout = header_test::Method(roots, "song_select_panel", "rbbz_mobile_songs_layout");
+      const auto* songs_poll = header_test::Method(roots, "song_select_panel", "poll");
+      const auto* songs_load = header_test::Method(roots, "song_select_panel", "finish_load");
+      CHECK_TRUE(songs_poll && header_test::Has(*songs_poll, "rbbz_mobile_songs_layout"));
+      CHECK_TRUE(songs_load && !header_test::Has(*songs_load, "rbbz_mobile_songs_layout"));
+      for (const auto* retained : {"rbbz_retained_mysongs.lst", "rbbz_retained_song_search.lst",
+                                   "rbbz_retained_shortcuts.lst"})
+        CHECK_TRUE(songs_load && header_test::Has(*songs_load, retained));
+      for (const auto* action : {"rbbz-mobile-layout/songs/ready",
+                                 "rbbz-mobile-layout/songs/capture", "rbbz-mobile-layout/songs/restore",
+                                 "portrait_mysongs", "portrait_song_search", "portrait_shortcuts",
+                                 "list_mysongs", "list_store_songpage", "list_popup", "album_black_bg.mesh",
+                                 "refresh", "get_local_scale", "get_local_pos"})
+        CHECK_TRUE(layout && header_test::Has(*layout, action));
+      for (const auto* action : {"goto_screen", "set_data", "search_for", "set_focus", "update_search_mode"})
+        CHECK_TRUE(layout && !header_test::Has(*layout, action));
+      const auto* song_update = header_test::Method(roots, "song_select_panel", "update_current_song");
+      CHECK_TRUE(song_update && header_test::Has(*song_update, "portrait_manage_entry.lbl") &&
+                 header_test::Has(*song_update, "kAction_ShellOption") &&
+                 header_test::Has(*song_update, "scroller.grp"));
+
+      for (const auto& [scene_path, script_path, panel, route, list, stock, compact] : {
+           std::tuple{font::kMessagesRecord, "ui/inbox/gen/inbox.dtb", "inbox_panel", "inbox",
+                      "songs.lst", "list_inbox", "portrait_inbox"},
+           std::tuple{font::kRecommendationsRecord, "ui/recommendations/gen/recommendations.dtb",
+                      "recommendation_panel", "recommendations", "recommendations.lst",
+                      "list_recommendations_albums", "portrait_recommendations"}}) {
+        const auto objects = stored_objects(mobile.at(scene_path));
+        CHECK_TRUE(objects.contains(list));
+        const auto gate = "mobile_" + std::string(route);
+        CHECK_TRUE(objects.contains(gate + "_landscape_0.grp"));
+        CHECK_TRUE(objects.contains(gate + "_portrait_0.grp"));
+        const auto& script = mobile.at(script_path);
+        roots.clear();
+        CHECK_TRUE(dtb::Parse(script.data(), script.size(), &roots, &header, &why));
+        const auto update_name = "rbbz_mobile_" + std::string(route) + "_update";
+        const auto* panel_poll = header_test::Method(roots, panel, "poll");
+        const auto* panel_finish = header_test::Method(roots, panel, "finish_load");
+        const auto* hub_update = header_test::Method(roots, panel, update_name.c_str());
+        CHECK_TRUE(panel_poll && header_test::Has(*panel_poll, update_name.c_str()));
+        CHECK_TRUE(panel_finish && header_test::Has(*panel_finish, "copy") &&
+                   !header_test::Has(*panel_finish, update_name.c_str()));
+        for (const auto* symbol : {stock, compact, "refresh", "rbbz-mobile-layout/lists/ready",
+                                   "rbbz-mobile-layout/lists/capture", "rbbz-mobile-layout/lists/restore"})
+          CHECK_TRUE(hub_update && header_test::Has(*hub_update, symbol));
+        for (const auto* symbol : {"goto_screen", "set_data", "set_provider", "set_focus"})
+          CHECK_TRUE(hub_update && !header_test::Has(*hub_update, symbol));
+        if (std::string_view(route) == "inbox") {
+          CHECK_TRUE(objects.contains("message.lbl") && objects.contains("portrait_messages_reading.mesh"));
+          const auto* prompt = header_test::Method(roots, "messages_update_panel", "enter");
+          CHECK_TRUE(prompt && header_test::Has(*prompt, "rbbz_update_pause_layout"));
+        } else {
+          CHECK_TRUE(objects.contains("portrait_rec_board_state.grp") &&
+                     objects.contains("portrait_rec_empty.lbl"));
+          CHECK_TRUE(hub_update && header_test::Has(*hub_update, "list_home_lb") &&
+                     header_test::Has(*hub_update, "portrait_rec_leaders"));
+        }
+      }
+
+      const std::array startup_panels{std::tuple{"ui/startup/gen/autosave_icon_startup.dtb", "autosave_warning_panel",
+                                                "autosave_warning_panel", "autosave.lbl"},
+          std::tuple{"ui/net/gen/server_connect.dtb", "server_connect_panel", "server_connect_panel", "progress_bar.grp"},
+          std::tuple{"ui/loading/gen/loading.dtb", "loading_panel", "loading_screen", "loading.lbl"}};
+      size_t index = 0;
+      for (const auto& [path, panel, enter_owner, object] : startup_panels) {
+        const auto& bytes = mobile.at(path);
+        auto& shared = shared_startup[index++];
+        if (shared.empty()) shared = bytes;
+        else CHECK_TRUE(bytes == shared);
+        std::vector<dtb::Node> startup;
+        CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &startup, &header, &why));
+        const auto* boot_enter = header_test::Method(startup, enter_owner, "enter");
+        const auto* boot_poll = header_test::Method(startup, panel, "poll");
+        const auto* apply = header_test::Method(startup, panel, "rbbz_mobile_startup_update");
+        const auto* restore = header_test::Method(startup, panel, "rbbz_mobile_startup_restore");
+        CHECK_TRUE(boot_enter && header_test::Has(*boot_enter, "rbbz_mobile_startup_update"));
+        CHECK_TRUE(boot_poll && header_test::Has(*boot_poll, "rbbz_mobile_startup_update"));
+        CHECK_TRUE(apply && header_test::Has(*apply, "rbbz-mobile-layout/revision") &&
+                   header_test::Has(*apply, "rbbz-mobile-layout/portrait") && header_test::Has(*apply, object));
+        CHECK_TRUE(restore && header_test::Has(*restore, object));
+        CHECK_TRUE(apply && !header_test::Has(*apply, "goto_screen") && !header_test::Has(*apply, "set_song"));
+        if (std::string_view(panel) == "loading_panel") {
+          const auto* screen_poll = header_test::Method(startup, enter_owner, "poll");
+          CHECK_TRUE(screen_poll && header_test::Has(*screen_poll, "rbbz_mobile_startup_update"));
+          CHECK_TRUE(restore && header_test::Has(*restore, "load_vert.grp") &&
+                     header_test::Has(*restore, "name_active_powerup.lbl"));
+        }
+      }
+      CHECK_FALSE(mobile.contains(font::kAutosaveRecord));
+      const auto connection = stored_objects(mobile.at(font::kConnectionRecord));
+      CHECK_TRUE(connection.contains("portrait_continue.mesh") && connection.contains("portrait_back.mesh") &&
+                 connection.contains("portrait_skip.mesh") && connection.contains("status_pulse.anim"));
+    }
+    BeginCase("mobile Pause and confirmation keep native controls and route handlers during rotation");
+    std::array<std::vector<uint8_t>, 2> shared_pause_scenes;
+    for (const bool boot_portrait : {false, true}) {
+      settings::MenuRecords mobile;
+      if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"},
+          &mobile, &why, false, false, nullptr, {}, false, nullptr, {}, boot_portrait)) {
+        std::printf("mobile pause records refused: %s\n", why.c_str());
+        return 1;
+      }
+      CHECK_TRUE(stored_objects(mobile.at(font::kPortraitPromptListRecord)).contains("list"));
+      for (const bool confirmation : {false, true}) {
+        const auto& scene = mobile.at(confirmation ? font::kMobilePauseConfirmationRecord
+                                                   : font::kMobilePauseRecord);
+        auto& shared_scene = shared_pause_scenes[confirmation];
+        if (!boot_portrait) shared_scene = scene;
+        else CHECK_TRUE(scene == shared_scene);
+        const auto objects = stored_objects(scene);
+        CHECK_TRUE(objects.contains("popup_neon"));
+        CHECK_TRUE(objects.contains("portrait_mobile_pause.grp"));
+        CHECK_TRUE(objects.contains("options.lst"));
+        CHECK_EQ(objects.contains("pause.lst"), !confirmation);
+        const auto& group = objects.at("Group.grp");
+        const auto member = [&](std::string_view name) {
+          return std::search(group.begin(), group.end(), name.begin(), name.end());
+        };
+        CHECK_TRUE(member("portrait_mobile_pause.grp") < member(confirmation ? "options.lst" : "pause.lst"));
+        const auto& record = mobile.at(confirmation ? "ui/pause/gen/exit_game_confirmation.dtb"
+                                                    : "ui/pause/gen/pause.dtb");
+        const char* panel = confirmation ? "pause_exit_game_panel" : "pause_panel";
+        std::vector<dtb::Node> roots;
+        CHECK_TRUE(dtb::Parse(record.data(), record.size(), &roots, nullptr, &why));
+        const auto* file = header_test::Method(roots, panel, "file");
+        const auto* poll = header_test::Method(roots, panel, "poll");
+        const auto* update = header_test::Method(roots, panel, "rbbz_update_pause_layout");
+        CHECK_TRUE(file && header_test::Has(*file, confirmation ? "confirmation_message_mobile.milo"
+                                                               : "pause_mobile.milo"));
+        CHECK_TRUE(poll && header_test::Has(*poll, "rbbz_update_pause_layout"));
+        for (const char* token : {"rbbz-mobile-layout/revision", "list_popup", "portrait_prompt",
+                                  "selected_pos", "set_selected", "refresh"})
+          CHECK_TRUE(update && header_test::Has(*update, token));
+        CHECK_TRUE(update && !header_test::Has(*update, "set_data") && !header_test::Has(*update, "goto_screen"));
+      }
+    }
+    return Finish();
+  }
   if ((argc == 4 && std::string_view(argv[1]) == "check-portrait-records") ||
       (argc == 3 && std::string_view(argv[1]) == "check-portrait-rhythmverse")) {
     namespace settings = rb_blitz::settings;
@@ -4363,8 +4758,8 @@ int main(int argc, char** argv) {
     const auto& settings_scene = portrait.at(screen::kSceneRecord);
     CHECK_TRUE(settings_scene.size() > 0x810 + 17455);
     const auto stored_objects = StoredPortraitObjects;
-    BeginCase("portrait settings labels render binding icons in their own font style");
     namespace font = rb_blitz::ui::input_font;
+    BeginCase("portrait settings labels render binding icons in their own font style");
     const auto list_objects = stored_objects(portrait.at(font::kSplashListRecord));
     const auto& binding_label = list_objects.at("button.lbl");
     CHECK_EQ(binding_label.at(0xCC), uint8_t(1));  // markup
@@ -5694,10 +6089,19 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> prompt_source;
     CHECK_TRUE(read("ui/pause/gen/confirmation_message.milo_xbox", &prompt_source, &why));
     CHECK_TRUE(landscape.at("ui/pause/gen/settings_confirmation.milo_xbox") == prompt_source);
+    std::vector<uint8_t> prompt_frame_template;
+    CHECK_TRUE(read(font::kListRecord, &prompt_frame_template, &why));
     for (const float aspect : {402.f / 874, 447.f / 982, 9.f / 16, .75f}) {
       std::vector<uint8_t> fitted;
-      CHECK_TRUE(font::PreparePortraitPrompt(prompt_source, aspect, &fitted, &why));
+      CHECK_TRUE(font::PreparePortraitPrompt(prompt_source, prompt_frame_template, aspect, &fitted, &why));
       const auto objects = stored_objects(fitted);
+      CHECK_TRUE(objects.contains("portrait_confirmation_panel.mesh"));
+      CHECK_TRUE(objects.contains("portrait_confirmation_rail_0.mesh"));
+      const auto& group = objects.at("Group.grp");
+      const auto member = [&](std::string_view name) {
+        return std::search(group.begin(), group.end(), name.begin(), name.end());
+      };
+      CHECK_TRUE(member("portrait_confirmation_panel.mesh") < member("options.lst"));
       const auto& list = objects.at("options.lst");
       const float scale = std::bit_cast<float>(u32(list.data() + 0x19));
       const float width = rb_blitz::ui::PortraitSplash(aspect).width;

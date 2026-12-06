@@ -675,6 +675,21 @@ void IOSMeasuredResizeBudget() {
   iPhone.app_headroom_bytes = 582 * kMiB;
   CHECK_EQ(AssessMeasuredMobileResize(current, next, false, 3, iPhone, live).reason,
            MobileRenderRiskReason::kAppHeadroom);
+
+  BeginCase("rotating the recorded iPhone targets fits at the running adaptive tier");
+  auto rotation_budget = IOSLiveResizeBudget({1381 * kMiB, 3510 * kMiB, 0, true, 7644 * kMiB});
+  constexpr MobileResizeAllocations rotation{.scaled_resolves = 146 * kMiB,
+      .largest_scaled_resolve = 62 * kMiB, .scaled_resolve_limit = 512 * kMiB,
+      .mailbox = 8 * kMiB};
+  const auto landscape_song =
+      AssessMeasuredMobileResize({538, 1170}, {2544, 1170}, false, 2, rotation_budget, rotation);
+  CHECK_FALSE(landscape_song.high);
+  rotation_budget.app_headroom_bytes = 1281 * kMiB;
+  CHECK_FALSE(AssessMeasuredMobileResize({456, 990}, {2152, 990}, false, 2, rotation_budget, rotation).high);
+  rotation_budget.app_headroom_bytes = rotation_budget.app_headroom_reserve_bytes +
+      landscape_song.app_peak_bytes - 1;
+  CHECK_EQ(AssessMeasuredMobileResize({538, 1170}, {2544, 1170}, false, 2, rotation_budget, rotation).reason,
+           MobileRenderRiskReason::kAppHeadroom);
 }
 
 void BudgetPresetChoices() {

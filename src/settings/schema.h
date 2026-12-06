@@ -56,12 +56,20 @@ struct ReleaseSettings {
   std::string version;
   std::map<SettingId, RowRule> rules;
   bool mobile_preview = false;
+  bool rotation_mobile_preview = false;
 };
 inline bool IsMobile(const ReleaseSettings& release) {
   return release.mobile_preview || IsMobile(release.platform);
 }
 inline bool UsesDeviceRenderScale(const ReleaseSettings& release) {
   return IsMobile(release) || release.platform == HostPlatform::kXbox;
+}
+inline bool UsesMobileWindowOrientation(const ReleaseSettings& release) {
+  return IsMobile(release.platform) || release.rotation_mobile_preview;
+}
+constexpr bool IsOrientationPreference(SettingId id) {
+  return id == SettingId::kOrientation || id == SettingId::kInterfaceOrientation ||
+         id == SettingId::kGameplayOrientation;
 }
 
 struct VersionRule {
@@ -73,10 +81,11 @@ struct VersionRule {
 
 ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view version,
                                    std::span<const VersionRule> version_rules = {},
-                                   bool mobile_preview = false);
+                                   bool mobile_preview = false, bool rotation_mobile_preview = false);
 // Select before boot creates the settings service; desktop preview keeps native backend rules.
-void SetMobilePreviewEnabled(bool enabled);
+void SetMobilePreviewEnabled(bool enabled, bool rotation_enabled = false);
 ReleaseSettings CurrentReleaseSettings();
+bool CurrentReleaseUsesMobileWindowOrientation();
 
 // Every row, in the parent plan §3 presentation order. Static for the process lifetime.
 const std::vector<SchemaRow>& Rows();

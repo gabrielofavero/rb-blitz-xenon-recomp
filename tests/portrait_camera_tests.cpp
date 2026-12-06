@@ -5,6 +5,7 @@
 #include "settings/portrait_render_target.h"
 #include "settings/resolution_profiles.h"
 #include "input/native_menu.h"
+#include "platform/mobile_window_geometry.h"
 
 #include <array>
 #include <cmath>
@@ -138,6 +139,78 @@ int main() {
   CHECK_FALSE(CompactPortraitRenderTarget({}, true).supported);
   Close(PortraitTargetProjectionScale(0, 100), 1);
   Close(PortraitTargetProjectionScale(100, 0), 1);
+
+  BeginCase("mobile phone and tablet targets follow the drawable across both axes");
+  const auto wide = PlanMobileWindowFrame({2622, 1206}, 720, 1);
+  const auto narrow = PlanMobileWindowFrame({1206, 2622}, 720, 1);
+  CHECK_TRUE(wide.target.supported && narrow.target.supported);
+  CHECK_EQ(wide.target.guest_size.width, 1565);
+  CHECK_EQ(narrow.target.guest_size.width, 331);
+  CHECK_EQ(narrow.target.guest_size.height, wide.target.guest_size.height);
+  CHECK_TRUE(narrow.projection_source_width > uint32_t(narrow.target.guest_size.width));
+  const auto tablet = PlanMobileWindowFrame({2048, 2732}, 10, 4);
+  CHECK_TRUE(tablet.target.supported);
+  CHECK_EQ(tablet.target.guest_size.width * 4, 2048);
+  CHECK_EQ(tablet.target.guest_size.height * 4, 2732);
+  CHECK_FALSE(PlanMobileWindowFrame({0, 0}, 720, 1).target.supported);
+
+  BeginCase("mobile geometry coalesces flips and rejects old presentations and surfaces");
+  using namespace rb_blitz::platform;
+  MobileWindowGeometryState window;
+  MobileWindowSample sample{.window = 1, .surface = 1, .logical_width = 874, .logical_height = 402,
+      .drawable_width = 2622, .drawable_height = 1206, .safe_x = 30, .safe_width = 844,
+      .safe_height = 402, .orientation = MobileOrientation::kLandscapeLeft, .active = true};
+  const auto left = window.Publish(sample);
+  CHECK_EQ(window.Publish(sample).version, left.version);
+  CHECK_TRUE(window.ConfirmPresentation(left.version));
+  sample.orientation = MobileOrientation::kLandscapeRight;
+  sample.safe_x = 0;
+  const auto right = window.Publish(sample);
+  CHECK_TRUE(right.version > left.version);
+  CHECK_EQ(right.drawable_width, left.drawable_width);
+  CHECK_FALSE(window.ConfirmPresentation(left.version));
+  const auto retired_surface = sample;
+  sample.surface = 2;
+  sample.drawable_width = 0;
+  CHECK_FALSE(window.Publish(sample).active);
+  CHECK_FALSE(window.ConfirmPresentation(right.version));
+  CHECK_FALSE(window.Publish(retired_surface).active);
+  sample.drawable_width = 2622;
+  const auto resumed = window.Publish(sample);
+  CHECK_TRUE(resumed.version > right.version);
+  CHECK_FALSE(window.ConfirmPresentation(right.version));
+  CHECK_TRUE(window.ConfirmPresentation(resumed.version));
+  CHECK_EQ(window.Presented().safe_x, 0);
+  window.BeginTitle();
+  CHECK_FALSE(window.ConfirmPresentation(resumed.version));
+  CHECK_EQ(window.Presented().version, 0u);
+
+  BeginCase("transient geometry holds input and preserves the last version on an unchanged live surface");
+  MobileWindowGeometryState transition;
+  const auto ready = transition.Publish(sample);
+  auto unsettled = sample;
+  unsettled.orientation = MobileOrientation::kUnknown;
+  unsettled.transitioning = true;
+  unsettled.drawable_width = 1206;
+  unsettled.drawable_height = 2622;
+  const auto held = transition.Publish(unsettled);
+  CHECK_EQ(held.version, ready.version);
+  CHECK_EQ(held.drawable_width, ready.drawable_width);
+  CHECK_FALSE(held.active);
+  CHECK_FALSE(transition.Latest().active);
+  CHECK_FALSE(transition.ConfirmPresentation(ready.version));
+  const auto returned = transition.Publish(sample);
+  CHECK_TRUE(returned.active);
+  CHECK_EQ(returned.version, ready.version);
+  CHECK_TRUE(transition.ConfirmPresentation(returned.version));
+  transition.Publish(unsettled);
+  unsettled.orientation = MobileOrientation::kPortrait;
+  unsettled.transitioning = false;
+  std::swap(unsettled.logical_width, unsettled.logical_height);
+  const auto rotated = transition.Publish(unsettled);
+  CHECK_TRUE(rotated.active && rotated.IsPortrait());
+  CHECK_EQ(rotated.version, ready.version + 1);
+  CHECK_EQ(transition.Presented().version, ready.version);
 
   BeginCase("lane pointer coordinates follow the actual compact frontbuffer aspect");
   const auto portrait_source = PresentationPointerSource({332, 720}, {1565, 720}, true);

@@ -142,7 +142,7 @@ std::vector<Row> Rows(const View& view) {
   switch (view.page) {
     case Page::kSong: {
       const auto& source = view.sources.front();
-      const bool portrait = settings::InterfacePortraitEnabled();
+      const bool portrait = settings::AuthoredInterfacePortraitEnabled();
       const bool has_contents = source.package && source.package->songs.size() > 1;
       const bool can_delete = source.package && CanDelete(*source.package);
       std::vector<Row> rows;
@@ -228,7 +228,7 @@ std::vector<std::string> Text(const View& view) {
     if (!date.empty()) body += "\n" + date;
     if (!CanDelete(*source.package))
       body += std::string(LocalizedText("recomp.library.manage.cannot_delete"));
-  } else if (!settings::InterfacePortraitEnabled() && !source.song.identity.empty()) {
+  } else if (!settings::AuthoredInterfacePortraitEnabled() && !source.song.identity.empty()) {
     body += std::string(LocalizedText("recomp.library.manage.builtin_hint"));
   }
   if (IsHidden(source.song.identity)) body += std::string(LocalizedText("recomp.library.manage.hidden"));
@@ -239,7 +239,7 @@ void Push(Page page, std::vector<SongSource> sources = {}, size_t focus = 0,
           std::string message = {}) {
   if (g_stack.size() >= kMaxDepth) return;
   auto& view = g_stack.emplace_back(View{page, std::move(sources), focus, std::move(message)});
-  if (page == Page::kSong && settings::InterfacePortraitEnabled()) {
+  if (page == Page::kSong && settings::AuthoredInterfacePortraitEnabled()) {
     view.focus = ui::kPortraitManageBack;
     view.portrait_hidden = IsHidden(view.sources.front().song.identity);
     const auto rows = Rows(view);

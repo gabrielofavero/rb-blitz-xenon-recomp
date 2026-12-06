@@ -1698,7 +1698,7 @@ void TestIOSImporterDefault() {
 }
 
 void TestMobilePreviewSettings() {
-  BeginCase("desktop mobile preview matches mobile rows and keeps the native graphics backend");
+  BeginCase("fixed desktop mobile preview keeps desktop orientation rows and the native graphics backend");
   const auto mobile_rows = schema::BuildDescriptors(CapabilitySnapshot{},
       schema::SettingsForRelease(schema::HostPlatform::kIOS, "test"));
   for (const auto platform : {schema::HostPlatform::kWindows, schema::HostPlatform::kLinux,
@@ -1712,7 +1712,8 @@ void TestMobilePreviewSettings() {
     for (const auto& row : mobile_rows) {
       const auto* preview = service.DescriptorFor(row.id);
       const bool device_mode_only = row.id == SettingId::kVsync ||
-          row.id == SettingId::kInterfaceRenderScale || row.id == SettingId::kGameplayRenderScale;
+          row.id == SettingId::kInterfaceRenderScale || row.id == SettingId::kGameplayRenderScale ||
+          row.id == SettingId::kInterfaceOrientation || row.id == SettingId::kGameplayOrientation;
       CHECK_TRUE(preview && preview->availability ==
           (device_mode_only ? Availability::kVisible : row.availability));
     }
@@ -1865,14 +1866,13 @@ void TestIOSReleaseSettings() {
 }
 
 void TestOrientationProfiles() {
-  BeginCase("orientation profiles persist mixed choices and restore platform defaults");
+  BeginCase("desktop orientation profiles persist mixed choices and restore platform defaults");
   for (const auto platform : {schema::HostPlatform::kWindows, schema::HostPlatform::kLinux,
-                              schema::HostPlatform::kMacOS, schema::HostPlatform::kIOS,
-                              schema::HostPlatform::kAndroid}) {
+                              schema::HostPlatform::kMacOS}) {
     Scratch scratch;
     const auto paths = Paths(scratch);
     const auto release = schema::SettingsForRelease(platform, "test");
-    const auto expected = schema::IsMobile(platform) ? "portrait" : "landscape";
+    const auto expected = "landscape";
     Service service(paths, release);
     service.Boot(nullptr, {}, nullptr);
     service.SetCapabilities(Capabilities());
@@ -1902,6 +1902,105 @@ void TestOrientationProfiles() {
     restored.Boot(nullptr, {}, nullptr);
     CHECK_TRUE(restored.RequestedValue(SettingId::kInterfaceOrientation).text == expected);
     CHECK_TRUE(restored.RequestedValue(SettingId::kGameplayOrientation).text == expected);
+  }
+}
+
+void TestMobileWindowOrientationPreferences() {
+  BeginCase("iOS and Android use drawable orientation even when legacy settings and overrides disagree");
+  for (const auto platform : {schema::HostPlatform::kIOS, schema::HostPlatform::kAndroid}) {
+    const auto release = schema::SettingsForRelease(platform, "test");
+    for (const bool upgraded : {false, true}) {
+      Scratch scratch;
+      const auto paths = Paths(scratch);
+      if (upgraded) {
+        WriteFile(paths.settings_file,
+                  "schema_version = 1\n[graphics]\norientation = 'portrait'\n"
+                  "interface_orientation = 'landscape'\ngameplay_orientation = 'portrait'\n"
+                  "[provenance]\n'graphics.orientation' = 'manual'\n"
+                  "'graphics.interface_orientation' = 'automatic'\n"
+                  "'graphics.gameplay_orientation' = 'manual'\n");
+      }
+      Service service(paths, release);
+      service.Boot(nullptr, {}, nullptr);
+      auto caps = Capabilities();
+      caps.mobile_drawable_size = {1206, 2622};
+      service.SetCapabilities(caps);
+      constexpr SettingId orientation_ids[]{SettingId::kOrientation, SettingId::kInterfaceOrientation,
+                                            SettingId::kGameplayOrientation};
+      for (const auto id : orientation_ids) {
+        CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kHidden);
+        service.SetOverrides({{id, EnumV("landscape")}}, {{id, Source::kCommandLine}});
+        service.SetBootValues({{id, EnumV("landscape")}}, "test");
+        CHECK_FALSE(service.IsOverridden(id));
+        CHECK_TRUE(service.EffectiveValue(id).kind == ValueKind::kNone);
+      }
+      for (const auto& field : service.GetSnapshot().fields) {
+        if (schema::IsOrientationPreference(field.id))
+          CHECK_FALSE(field.restart_required);
+      }
+      for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
+        CHECK_EQ(service.RenderScalePixels(id, 10).height, 2622);
+      service.SetMobileDrawableSize({0, 0});
+      CHECK_TRUE(service.MobileWindowPortrait());
+      service.SetMobileDrawableSize({2622, 1206});
+      CHECK_FALSE(service.MobileWindowPortrait());
+      for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
+        CHECK_EQ(service.RenderScalePixels(id, 10).height, 1206);
+
+      const auto original = service.store().document();
+      const auto edit = service.BeginEdit(service.revision());
+      CHECK_FALSE(service.Set(edit, SettingId::kInterfaceOrientation, EnumV("portrait"),
+                              service.capability_revision()).ok);
+      CHECK_TRUE(service.Set(edit, SettingId::kFpsCounter, EnumV("bottom_right"),
+                             service.capability_revision()).ok);
+      CHECK_TRUE(service.Commit(edit).status == CommitStatus::kSaved);
+      const auto restore = service.BeginEdit(service.revision());
+      CHECK_TRUE(service.StageDefaults(restore).ok);
+      CHECK_TRUE(service.Commit(restore).status == CommitStatus::kSaved);
+
+      const auto saved = LoadSettingsDocument(paths.settings_file).document;
+      for (const auto id : orientation_ids) {
+        CHECK_EQ(saved.values.contains(id), upgraded);
+        CHECK_EQ(saved.origins.contains(id), upgraded);
+        if (!upgraded) continue;
+        CHECK_TRUE(ValueEquals(saved.values.at(id), original.values.at(id)));
+        CHECK_TRUE(saved.origins.at(id) == original.origins.at(id));
+      }
+      if (upgraded) {
+        Service copied_to_desktop(paths, schema::SettingsForRelease(schema::HostPlatform::kMacOS, "test"));
+        copied_to_desktop.Boot(nullptr, {}, nullptr);
+        CHECK_TRUE(copied_to_desktop.EffectiveValue(SettingId::kInterfaceOrientation).text == "landscape");
+        CHECK_TRUE(copied_to_desktop.EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
+      }
+    }
+
+    Scratch scratch;
+    const auto paths = Paths(scratch);
+    WriteFile(paths.settings_file, "schema_version = 1\n[graphics]\norientation = 'portrait'\n"
+                                  "[provenance]\n'graphics.orientation' = 'manual'\n");
+    Service service(paths, release);
+    service.Boot(nullptr, {}, nullptr);
+    const auto edit = service.BeginEdit(service.revision());
+    CHECK_TRUE(service.Set(edit, SettingId::kFpsCounter, EnumV("top_right"),
+                           service.capability_revision()).ok);
+    CHECK_TRUE(service.Commit(edit).status == CommitStatus::kSaved);
+    std::ifstream saved_file(paths.settings_file);
+    const std::string saved{std::istreambuf_iterator<char>(saved_file), {}};
+    CHECK_TRUE(saved.find("orientation = 'portrait'") != std::string::npos);
+    CHECK_TRUE(saved.find("'graphics.orientation' = 'manual'") != std::string::npos);
+    CHECK_TRUE(saved.find("interface_orientation") == std::string::npos);
+    CHECK_TRUE(saved.find("gameplay_orientation") == std::string::npos);
+    CHECK_TRUE(service.EffectiveValue(SettingId::kGameplayOrientation).kind == ValueKind::kNone);
+  }
+
+  BeginCase("normal desktop mobile preview keeps fixed controls and the rotation preview uses geometry");
+  for (const bool rotation : {false, true}) {
+    const auto release = schema::SettingsForRelease(schema::HostPlatform::kMacOS, "test", {}, true, rotation);
+    Service service({}, release);
+    CHECK_EQ(schema::UsesMobileWindowOrientation(release), rotation);
+    CHECK_EQ(service.DescriptorFor(SettingId::kInterfaceOrientation)->availability == Availability::kHidden,
+             rotation);
+    CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).text == (rotation ? "" : "portrait"));
   }
 }
 
@@ -2195,6 +2294,7 @@ int main(int argc, char** argv) {
   TestVanillaResolutionProfilesAfterRestart();
   TestResolutionProfileAspectBootPolicy();
   TestOrientationProfiles();
+  TestMobileWindowOrientationPreferences();
   TestRestoreProfilesRoundTrip();
   TestVanillaRespectsOverridesAndRelease();
   TestControllerSchemeRoundTrip();

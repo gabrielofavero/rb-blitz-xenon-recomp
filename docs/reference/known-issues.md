@@ -21,6 +21,16 @@ identified in their text. The Button Layout route audit was updated with a
 
 ## Open
 
+**Mobile rotation and open panels (2026-12-05).** The guest renderer and
+input follow versioned OS window geometry. The title, main menu, autosave
+warning, Pause, Your Songs and Ready switch their native layouts live. Messages,
+Recommended, Power-Ups, Settings, Calibration, and the main RhythmVerse routes
+also switch layouts in place. The installed-song Manage dialog still uses its
+startup layout. The iOS landscape admission and stale-swapchain corrections
+await physical-device retesting.
+See the
+[mobile auto-orientation plan](../plans/in-progress/2026-12-05-mobile-auto-orientation-plan.md).
+
 **Retail offline powerups (2026-11-28):** zero-balance selection, song launch,
 Restart, Back and the Off fallback passed in a 1280×720 Windows window. Full-song
 effects, score and star reload, Demo and connected baselines remain open.

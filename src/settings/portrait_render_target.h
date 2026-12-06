@@ -5,7 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include "settings/capabilities.h"
+#include "settings/resolution_profiles.h"
 
 namespace rb_blitz::settings {
 
@@ -31,6 +31,27 @@ inline GuestScreenPlan CompactPortraitRenderTarget(GuestScreenPlan source, bool 
   source.guest_size.width = std::max(1, int32_t(
       (int64_t(height) * height + width / 2) / width));
   return source;
+}
+
+struct MobileWindowFrame {
+  DisplayMode source_pixels;
+  GuestScreenPlan target;
+  uint32_t projection_source_width = 0;
+};
+
+// The existing tier keeps its vertical pixel density. Apply the drawable
+// aspect before checking the target's limits, since the portrait projection's
+// virtual full-width image never needs backing storage.
+inline MobileWindowFrame PlanMobileWindowFrame(DisplayMode drawable, int tier, int scale) {
+  if (drawable.width <= 0 || drawable.height <= 0 || scale < 1 || scale > 7) return {};
+  const bool portrait = drawable.width < drawable.height;
+  const auto pixels = DeviceRenderScalePixels(drawable, portrait, tier);
+  const int height = (pixels.height + scale / 2) / scale;
+  const int source_width = (pixels.width + scale / 2) / scale;
+  const int width = std::max(1, int((int64_t(height) * drawable.width +
+                                   drawable.height / 2) / drawable.height));
+  if (width > 1920 || height <= 0 || height > 720) return {};
+  return {pixels, {true, {width, height}, scale}, uint32_t(source_width)};
 }
 
 inline float PortraitTargetProjectionScale(uint32_t source_width, uint32_t target_width) {

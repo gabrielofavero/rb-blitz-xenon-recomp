@@ -99,7 +99,7 @@ class Overlay final : public rex::ui::DialogBase {
 }
 
 void Observe(uint32_t screen, uint32_t panel, uint32_t directory, bool eligible) {
-  state.Observe(screen, panel, directory, eligible && settings::InterfacePortraitEnabled());
+  state.Observe(screen, panel, directory, eligible && settings::AuthoredInterfacePortraitEnabled());
 }
 void PublishLabel(uint32_t directory, bool body, std::string_view text) {
   state.Label(directory, body, text);
@@ -107,7 +107,7 @@ void PublishLabel(uint32_t directory, bool body, std::string_view text) {
 bool AnswerQuery(std::string_view path, bool* answer) {
   if (!path.starts_with("rbbz-portrait-dialog/")) return false;
   *answer = false;
-  if (!settings::InterfacePortraitEnabled()) { state.Close(); return true; }
+  if (!settings::AuthoredInterfacePortraitEnabled()) { state.Close(); return true; }
   if (path == "rbbz-portrait-dialog/open") state.Open();
   else if (path == "rbbz-portrait-dialog/close") state.Close();
   else if (path == "rbbz-portrait-dialog/confirm") *answer = state.TakeConfirm();

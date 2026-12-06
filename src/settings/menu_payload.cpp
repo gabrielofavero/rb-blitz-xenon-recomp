@@ -17,6 +17,7 @@
 #include "store/store_payload.h"
 #include "ui/settings_screen.h"
 #include "ui/input_font_scene.h"
+#include "ui/download_queue_view.h"
 #include "ui/menu_options.h"
 #include "ui/portrait_menu.h"
 #include "ui/portrait_dialog_payload.h"
@@ -202,6 +203,113 @@ bool RefreshPauseMenuOnEntry(std::vector<Node>* roots, std::string* error) {
   return true;
 }
 
+bool AddMobilePauseLayout(std::vector<Node>* roots, float aspect, bool confirmation,
+                          std::string* error, bool messages_update = false) {
+  const char* panel_name = messages_update ? "messages_update_panel" :
+      confirmation ? "pause_exit_game_panel" : "pause_panel";
+  const char* original_file = messages_update ? "../pause/settings_confirmation.milo" :
+      confirmation ? "confirmation_message.milo" : "pause.milo";
+  auto* file = PanelMethod(roots, panel_name, "file");
+  auto* enter = PanelMethod(roots, panel_name, "enter");
+  if (!file || !enter || file->kids.size() != 2 || file->kids[1].text != original_file) {
+    if (error) *error = "mobile pause panel lifecycle changed";
+    return false;
+  }
+  file->kids[1].text = messages_update ? "../pause/confirmation_message_mobile.milo" :
+      confirmation ? "confirmation_message_mobile.milo" : "pause_mobile.milo";
+  const auto s = Node::Symbol;
+  const auto c = [](std::vector<Node> nodes) { return Node::Command(std::move(nodes)); };
+  const auto f = [](float value) {
+    Node node;
+    node.tag = ui::dtb::kFloat;
+    node.scalar = std::bit_cast<uint32_t>(value);
+    return node;
+  };
+  const auto self = [&](std::string_view name) { return c({Node::Var("this"), s(name)}); };
+  const auto read = [&](std::string_view path) { return c({s("read_file"), Node::String(path)}); };
+  const auto property = [&](std::string_view name) { return Node::Property({s(name)}); };
+  const auto set = [&](std::string_view object, Node field, Node value) {
+    return c({s(object), s("set"), std::move(field), std::move(value)});
+  };
+  const auto show = [&](std::string_view object, Node value) {
+    return c({s(object), s("set_showing"), std::move(value)});
+  };
+  const auto pose = [&](std::string_view object, float scale, float x, float z) {
+    return c({s("do"), c({s(object), s("set_local_scale"), f(scale), f(scale), f(scale)}),
+                      c({s(object), s("set_local_pos"), f(x), f(0), f(z)})});
+  };
+  const auto style_list = [&](std::string_view name, bool portrait) {
+    const auto row = Node::Var("rbbz_pause_row");
+    const auto selected = c({s(name), s("selected_pos")});
+    std::vector<Node> body{s("do"), Node::Array({row, selected})};
+    if (name == "pause.lst")
+      body.push_back(set(name, s("display_num"), Node::Int(portrait ? ui::PortraitPauseLayout::rows : 8)));
+    body.push_back(set(name, s("list_resource"), s(portrait ? "portrait_prompt" : "list_popup")));
+    body.push_back(c({s(name), s("refresh")}));
+    body.push_back(c({s("if"), c({s("&&"), c({s(">="), row, Node::Int(0)}), c({s("!="), row, selected})}),
+                      c({s(name), s("set_selected"), row})}));
+    return c(std::move(body));
+  };
+  const auto pause = ui::PortraitPause(aspect);
+  const float prompt_width = ui::PortraitConfirmationPromptWidth(aspect);
+  const auto title_size = Node::Array({s("styles"), Node::Int(0), s("text_size")});
+  constexpr std::string_view frame = "portrait_mobile_pause.grp";
+  constexpr std::string_view revision = "rbbz_pause_layout_revision";
+  constexpr std::string_view portrait_mode = "rbbz_pause_layout_portrait";
+  const auto portrait = read("rbbz-mobile-layout/portrait");
+  const auto new_revision = Node::Var("rbbz_new_pause_revision");
+  std::vector<Node> compact{s("do"), show(frame, s("TRUE")), show("popup_neon", s("FALSE"))};
+  std::vector<Node> wide{s("do"), show(frame, s("FALSE")), show("popup_neon", s("TRUE"))};
+  // The wide poses and label styles come from the stock Pause and confirmation scenes.
+  for (const auto list : {"pause.lst", "options.lst"}) {
+    if (confirmation && std::string_view(list) == "pause.lst") continue;
+    compact.push_back(style_list(list, true));
+    compact.push_back(pose(list, confirmation ? prompt_width / ui::kPortraitMenuButtonWidth : pause.list_scale,
+                           0, confirmation ? -26.f : pause.list_z));
+    wide.push_back(style_list(list, false));
+    wide.push_back(pose(list, 1, 0, confirmation ? -38.4226f : 82.92822f));
+  }
+  compact.push_back(pose("pause.lbl", 1, 0, confirmation ? 66.f : pause.title_z));
+  compact.push_back(set("pause.lbl", s("width"), f(confirmation ? prompt_width : pause.width - 24.f)));
+  compact.push_back(set("pause.lbl", title_size, f(confirmation ? 16.f : pause.title_size)));
+  wide.push_back(pose("pause.lbl", 1, 2.17735f, confirmation ? 40.99837f : 120.94664f));
+  wide.push_back(set("pause.lbl", s("width"), f(confirmation ? 350.f : 0.f)));
+  wide.push_back(set("pause.lbl", title_size, f(confirmation ? 19.087036f : 28.63057f)));
+  std::vector<Node> bookmarks;
+  if (!confirmation) {
+    for (const auto& [object, saved] : {std::pair{"main_bg1.mesh", "rbbz_pause_background"},
+                                       {"select.ihp", "rbbz_pause_hint"}}) {
+      bookmarks.push_back(Node::Array({s(saved), Node::Int(0)}));
+      compact.push_back(c({s("set"), property(saved), c({s(object), s("get"), s("showing")})}));
+      compact.push_back(show(object, s("FALSE")));
+      wide.push_back(show(object, property(saved)));
+    }
+  }
+  const auto update = self("rbbz_update_pause_layout");
+  const auto change_layout = c({s("unless"), c({s("=="), portrait, property(portrait_mode)}),
+      c({s("do"), c({s("if_else"), portrait, c(std::move(compact)), c(std::move(wide))}),
+          c({s("set"), property(portrait_mode), portrait})})});
+  const auto poll_layout = c({s("do"), Node::Array({new_revision, read("rbbz-mobile-layout/revision")}),
+      c({s("unless"), c({s("=="), new_revision, property(revision)}),
+          c({s("do"), c({s("set"), property(revision), new_revision}), change_layout})})});
+  enter->kids.push_back(c({s("set"), property(revision), Node::Int(uint32_t(-1))}));
+  enter->kids.push_back(update);
+  auto* poll = PanelMethod(roots, panel_name, "poll");
+  if (poll) poll->kids.push_back(update);
+  for (auto& root : *roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 || root.kids[0].text != "new" ||
+        root.kids[2].text != panel_name) continue;
+    if (!poll) root.kids.push_back(Node::Array({s("poll"), update}));
+    root.kids.push_back(Node::Array({s(revision), Node::Int(uint32_t(-1))}));
+    root.kids.push_back(Node::Array({s(portrait_mode), Node::Int(0)}));
+    root.kids.insert(root.kids.end(), bookmarks.begin(), bookmarks.end());
+    root.kids.push_back(Node::Array({s("rbbz_update_pause_layout"), poll_layout}));
+    return true;
+  }
+  if (error) *error = "mobile pause panel definition changed";
+  return false;
+}
+
 bool FitFourByThreePanel(std::vector<Node>* roots, std::string_view panel,
                           std::string* error) {
   Node* enter = PanelMethod(roots, panel, "enter");
@@ -306,6 +414,81 @@ bool FitPortraitLibraryHeader(std::vector<Node>* roots, float aspect, std::strin
         f(-1), f(layout.tabs_z)}));
   }
   return true;
+}
+
+bool FitMobileLibraryHeader(std::vector<Node>* roots, float aspect, std::string* error) {
+  auto* enter = PanelMethod(roots, "background_panel", "enter");
+  if (!enter) {
+    if (error) *error = "mobile library background entry changed";
+    return false;
+  }
+  const auto s = [](std::string_view value) { return Node::Symbol(value); };
+  const auto c = [](std::vector<Node> kids) { return Node::Command(std::move(kids)); };
+  const auto f = [](float value) {
+    Node node;
+    node.tag = ui::dtb::kFloat;
+    node.scalar = std::bit_cast<uint32_t>(value);
+    return node;
+  };
+  const auto property = [&](std::string_view name) { return Node::Property({s(name)}); };
+  const auto set = [&](std::string_view name, Node value) {
+    return c({Node::Var("this"), s("set"), s(name), std::move(value)});
+  };
+  const auto update = c({Node::Var("this"), s("rbbz_mobile_library_header")});
+  enter->kids.push_back(update);
+  auto* poll = PanelMethod(roots, "background_panel", "poll");
+  if (poll) poll->kids.push_back(update);
+  constexpr char kMode[] = "rbbz_mobile_header_mode";
+  const auto mode = property(kMode);
+  const auto layout = ui::PortraitSongs(aspect);
+  std::vector<Node> compact{s("do")};
+  std::vector<Node> restore{s("do")};
+  std::vector<Node> bookmarks;
+  for (const bool right : {false, true}) {
+    const auto arrow = c({Node::Var("this"), s("find"), s(right ? "Rt_arrow.grp" : "Left_arrow.grp")});
+    const std::string stem = right ? "rbbz_mobile_header_r_" : "rbbz_mobile_header_l_";
+    for (const auto& [getter, setter, part] : {
+        std::tuple{"get_local_pos", "set_local_pos", "pos"},
+        std::tuple{"get_local_scale", "set_local_scale", "scale"}}) {
+      std::vector<Node> snapshot{s("do")};
+      std::vector<Node> get{arrow, s(getter)};
+      std::vector<Node> put{arrow, s(setter)};
+      std::vector<Node> values;
+      for (const char axis : {'x', 'y', 'z'}) {
+        const auto key = stem + part + axis;
+        const auto var = Node::Var(key);
+        bookmarks.push_back(Node::Array({s(key), Node::Int(0)}));
+        snapshot.push_back(Node::Array({var, f(0)}));
+        get.push_back(var);
+        put.push_back(property(key));
+        values.push_back(set(key, var));
+      }
+      snapshot.push_back(c(std::move(get)));
+      snapshot.insert(snapshot.end(), values.begin(), values.end());
+      compact.push_back(c(std::move(snapshot)));
+      restore.push_back(c(std::move(put)));
+    }
+    const auto scale = f(ui::kPortraitSongArrowScale);
+    compact.push_back(c({arrow, s("set_local_scale"), scale, scale, scale}));
+    compact.push_back(c({arrow, s("set_local_pos"),
+        f((right ? 1.f : -1.f) * (layout.width / 2 - ui::kPortraitSongArrowInset)),
+        f(-1), f(layout.tabs_z)}));
+  }
+  compact.push_back(set(kMode, Node::Int(1)));
+  restore.push_back(set(kMode, Node::Int(0)));
+  for (auto& root : *roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 ||
+        root.kids[0].text != "new" || root.kids[2].text != "background_panel") continue;
+    if (!poll) root.kids.push_back(Node::Array({s("poll"), update}));
+    root.kids.push_back(Node::Array({s(kMode), Node::Int(0)}));
+    root.kids.insert(root.kids.end(), bookmarks.begin(), bookmarks.end());
+    root.kids.push_back(Node::Array({s("rbbz_mobile_library_header"), c({s("if_else"),
+        c({s("read_file"), Node::String("rbbz-mobile-layout/songs/header")}),
+        c({s("unless"), mode, c(std::move(compact))}), c({s("if"), mode, c(std::move(restore))})})}));
+    return true;
+  }
+  if (error) *error = "mobile library background definition changed";
+  return false;
 }
 }  // namespace
 
@@ -821,6 +1004,9 @@ bool ConfigureLibraryHeaderRuntimeBar(std::vector<Node>* roots, std::string* why
   // authored Flow choice only at the refresh boundary; a label-only poll would
   // leave LT/RT and offline styling in their previous state.
   const Node refresh_flow = *flow;
+  // Store entry can reactivate the retail online Flow without changing the
+  // enabled tabs. Apply the same visibility mask after that Flow runs.
+  *flow = Node::Command({Node::Var("this"), Node::Symbol("rbbz_refresh_headers")});
   // The badge's retail callback remains authoritative for the new-message count.
   // Remember its most recent count so an Off -> On change can invoke the same
   // callback and restore the badge only when retail would have drawn it.
@@ -2315,7 +2501,8 @@ bool AddTouchHudAnimation(std::vector<ui::dtb::Node>* roots, std::string* why) {
   return true;
 }
 
-bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string* why) {
+bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string* why,
+                            const ui::input_font::MobileSongSceneGroups* mobile) {
   if (!roots) return false;
   auto staged = *roots;
   if (PanelMethod(&staged, "song_select_panel", "rbbz_portrait_layout")) return true;
@@ -2413,9 +2600,8 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
   apply.push_back(c({s("diff_meter_rnd"), s("set_local_pos"), f(layout.width / 2 - 35), Node::Int(0),
                      f(layout.card_z - 20)}));
   apply.push_back(c({s("songs.lst"), s("refresh")}));
-  // Size and refresh the list once as it loads. The native enter handler can
-  // then restore the saved song with the final list geometry in place.
-  PanelMethod(&staged, "song_select_panel", "finish_load")->kids.push_back(
+  // Fixed previews apply the portrait layout before native entry restores the song.
+  if (!mobile) PanelMethod(&staged, "song_select_panel", "finish_load")->kids.push_back(
       c({Node::Var("this"), s("rbbz_portrait_layout")}));
   const auto details = c({s("do"), Node::Array({Node::Var("portrait_song"), current_song}),
       c({s("portrait_song_title.lbl"), s("set_display_text_string"),
@@ -2430,13 +2616,199 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
         node.kids[2] = s("FALSE");
       for (auto& child : node.kids) self(self, child);
     };
-    hide_rail(hide_rail, root);
+    if (!mobile) hide_rail(hide_rail, root);
     if (root.tag == ui::dtb::kCommand && root.kids.size() > 2 &&
-        root.kids[0].text == "new" && root.kids[2].text == "song_select_panel")
-      root.kids.push_back(Node::Array(apply));
+        root.kids[0].text == "new" && root.kids[2].text == "song_select_panel") {
+      if (!mobile) {
+        root.kids.push_back(Node::Array(apply));
+        continue;
+      }
+      constexpr char kMode[] = "rbbz_mobile_songs_mode";
+      constexpr char kRevision[] = "rbbz_mobile_songs_revision";
+      constexpr char kReady[] = "rbbz_mobile_songs_ready";
+      const auto set = [&](std::string_view key, Node value) {
+        return c({Node::Var("this"), s("set"), s(key), std::move(value)});
+      };
+      const auto property = [&](std::string_view key) { return Node::Property({s(key)}); };
+      const auto read = [&](std::string_view key) {
+        return c({s("read_file"), Node::String("rbbz-mobile-layout/songs/" + std::string(key))});
+      };
+      const auto write = [&](std::string_view key) {
+        return c({s("write_file"), Node::String("rbbz-mobile-layout/songs/" + std::string(key)), Node::Int(0)});
+      };
+      const auto showing = [&](std::string_view name, bool light) {
+        return c({s(name), s("set_showing"), s(light ? "TRUE" : "FALSE")});
+      };
+      const auto poll_layout = c({Node::Var("this"), s("rbbz_mobile_songs_layout")});
+      if (auto* poll = PanelMethod(&staged, "song_select_panel", "poll")) poll->kids.push_back(poll_layout);
+      else root.kids.push_back(Node::Array({s("poll"), poll_layout}));
+      auto* load = PanelMethod(&staged, "song_select_panel", "finish_load");
+      for (const auto& [list, retained] : {std::pair{"songs.lst", "rbbz_retained_mysongs.lst"},
+           std::pair{"song_search.lst", "rbbz_retained_song_search.lst"},
+           std::pair{"shortcuts.lst", "rbbz_retained_shortcuts.lst"}}) {
+        // Keep the resident retail art alive while the same visible list uses
+        // compact rows. The owner directory releases both on unload.
+        load->kids.push_back(c({s("new"), s("UIList"), s(retained)}));
+        load->kids.push_back(c({s(retained), s("copy"), s(list), Node::Int(0)}));
+        load->kids.push_back(showing(retained, false));
+      }
+      load->kids.push_back(set(kMode, Node::Int(0)));
+      load->kids.push_back(set(kRevision, Node::Int(uint32_t(-1))));
+      load->kids.push_back(set(kReady, Node::Int(0)));
+      root.kids.push_back(Node::Array({s(kMode), Node::Int(0)}));
+      root.kids.push_back(Node::Array({s(kRevision), Node::Int(uint32_t(-1))}));
+      root.kids.push_back(Node::Array({s(kReady), Node::Int(0)}));
+      std::vector<Node> record{s("do")};
+      std::vector<Node> restore{s("do")};
+      std::vector<Node> compact{s("do")};
+      const auto bookmark = [&](Node object, Node key) {
+        const std::string name = "rbbz_mobile_songs_saved_" + std::to_string(root.kids.size());
+        root.kids.push_back(Node::Array({s(name), Node::Int(0)}));
+        record.push_back(set(name, c({object, s("get"), key})));
+        restore.push_back(c({std::move(object), s("set"), std::move(key), property(name)}));
+      };
+      const auto rail_insets = ui::PortraitSongTool(aspect, false);
+      const auto text_size = Node::Array({s("styles"), Node::Int(0), s("text_size")});
+      const auto label = [&](std::string_view name, float width, float size) {
+        for (const auto& [key, value] : {std::pair{Node::Symbol("width"), f(width)},
+             std::pair{text_size, f(size)}}) {
+          bookmark(s(name), key);
+          compact.push_back(c({s(name), s("set"), key, value}));
+        }
+      };
+      label("sorting.lbl", rail_insets.width - 8, 12);
+      label("artist.lbl", layout.width - 60, 10);
+      label("album.lbl", layout.width - 60, 9);
+      label("genre_year.lbl", layout.width - 60, 9);
+      for (const char* text : {"artist.lbl", "album.lbl", "genre_year.lbl"}) {
+        bookmark(s(text), s("alignment"));
+        compact.push_back(c({s(text), s("set"), s("alignment"), Node::Int(0x21)}));
+      }
+      label("popup_header.lbl", 350, 28);
+
+      // These controls stay in their retail parent graph. The shared groups
+      // move to identity in portrait, so child positions match the compact scene.
+      const auto pose = [&](std::string_view object, float x, float z, float sx = 1, float sz = 1) {
+        const std::string stem = "rbbz_mobile_songs_xfm_" + std::to_string(root.kids.size());
+        for (const auto& [getter, setter, part] : {
+            std::tuple{"get_local_pos", "set_local_pos", "pos"},
+            std::tuple{"get_local_scale", "set_local_scale", "scale"}}) {
+          std::vector<Node> capture{s("do")};
+          std::vector<Node> get{s(object), s(getter)};
+          std::vector<Node> put{s(object), s(setter)};
+          std::vector<Node> variables;
+          for (const char axis : {'x', 'y', 'z'}) {
+            const auto key = stem + part + axis;
+            const auto var = Node::Var(key);
+            root.kids.push_back(Node::Array({s(key), Node::Int(0)}));
+            capture.push_back(Node::Array({var, f(0)}));
+            get.push_back(var);
+            put.push_back(property(key));
+            variables.push_back(set(key, var));
+          }
+          capture.push_back(c(std::move(get)));
+          capture.insert(capture.end(), variables.begin(), variables.end());
+          record.push_back(c(std::move(capture)));
+          restore.push_back(c(std::move(put)));
+        }
+        compact.push_back(c({s(object), s("set_local_scale"), f(sx), f(1), f(sz)}));
+        compact.push_back(c({s(object), s("set_local_pos"), f(x), f(0), f(z)}));
+      };
+      for (const char* group : {"songlist.grp", "songselect.grp", "right_col.grp"}) pose(group, 0, 0);
+      pose("songs.lst", 0, layout.FirstRowZ(layout.list_top), layout.list_scale, layout.list_scale);
+      pose("song_search.lst", 0, layout.FirstRowZ(layout.list_top), layout.list_scale, layout.list_scale);
+      pose("artist.lbl", -layout.width / 2 + 54, layout.card_z + 4);
+      pose("album.lbl", -layout.width / 2 + 54, layout.card_z - 8);
+      pose("genre_year.lbl", -layout.width / 2 + 54, layout.card_z - 20);
+      pose("sorting.lbl", rail_insets.x, rail_insets.z);
+      pose("album_art", -layout.width / 2 + 27, layout.card_z, .24f, .24f);
+      const auto album_background = c({s("album_art"), s("find"), s("album_black_bg.mesh")});
+      bookmark(album_background, s("showing"));
+      compact.push_back(c({album_background, s("set"), s("showing"), s("FALSE")}));
+      pose("diff_meter_rnd", layout.width / 2 - 35, layout.card_z - 20, .32f, .32f);
+      pose("InlineHelp.ihp", 0, -197);
+      pose("shortcuts.grp", 0, 0, layout.width / 420, layout.width / 420);
+      pose("shortcuts.lst", 0, 135);
+      pose("popup_header.lbl", 0, 190);
+      pose("pop_up_help.ihp", 0, -176, 1.4f, 1.4f);
+      pose("popup_neon", 0, 0, 1, 1.75f);
+
+      for (const auto& [name, landscape_style, portrait_style] : {
+           std::tuple{"songs.lst", "list_mysongs", "portrait_mysongs"},
+           std::tuple{"song_search.lst", "list_store_songpage", "portrait_song_search"},
+           std::tuple{"shortcuts.lst", "list_popup", "portrait_shortcuts"}}) {
+        for (const auto& key : {"display_num", "max_display"}) bookmark(s(name), s(key));
+        restore.push_back(c({s(name), s("set"), s("list_resource"), s(landscape_style)}));
+        if (std::string_view(name) != "shortcuts.lst") {
+          compact.push_back(c({s(name), s("set"), s("display_num"), Node::Int(rows)}));
+          compact.push_back(c({s(name), s("set"), s("max_display"), Node::Int(rows - 1)}));
+        }
+        compact.push_back(c({s(name), s("set"), s("list_resource"), s(portrait_style)}));
+        compact.push_back(c({s(name), s("refresh")}));
+        restore.push_back(c({s(name), s("refresh")}));
+      }
+      for (const auto& group : mobile->portrait) {
+        compact.push_back(showing(group, true));
+        restore.push_back(showing(group, false));
+      }
+      for (const auto& group : mobile->landscape) {
+        compact.push_back(showing(group, false));
+        restore.push_back(showing(group, true));
+      }
+      for (const auto& [name, token] : {std::pair{"portrait_tab_songs.lbl", "my_songs"},
+           std::pair{"portrait_tab_store.lbl", "store"}, std::pair{"portrait_tab_messages.lbl", "header_inbox"},
+           std::pair{"portrait_tab_recs.lbl", "recs"}, std::pair{"portrait_search.lbl", "search"},
+           std::pair{"portrait_manage_entry.lbl", "rbbz_manage_songs"}}) {
+        compact.push_back(c({s(name), s("set_token_fmt"), s(token)}));
+      }
+      compact.push_back(set(kMode, Node::Int(1)));
+      restore.push_back(set(kMode, Node::Int(0)));
+      const auto version = Node::Var("rbbz_mobile_songs_next_revision");
+      // Let the retail provider construct its custom rows before loading the
+      // compact resource, including on a cold portrait boot.
+      root.kids.push_back(Node::Array({s("rbbz_mobile_songs_layout"), c({s("if"),
+          c({s("||"), property(kReady), read("ready")}), c({s("do"),
+          Node::Array({version, read("revision")}),
+          c({s("unless"), c({s("=="), property(kRevision), version}), c({s("do"),
+              set(kReady, Node::Int(1)), set(kRevision, version),
+              c({s("if_else"), read("portrait"),
+                  c({s("unless"), property(kMode), c({s("do"), write("capture"),
+                      c(std::move(record)), c(std::move(compact)), write("restore")})}),
+                  c({s("if"), property(kMode), c({s("do"), write("capture"),
+                      c(std::move(restore)), write("restore")})})})})})})})}));
+    }
   }
   *roots = std::move(staged);
   return true;
+}
+
+std::optional<Node> PortraitStoreDialogAction(const Node& node) {
+  if (node.tag != ui::dtb::kCommand || node.kids.size() != 3 || node.kids[0].text != "continue.lbl" ||
+      (node.kids[1].text != "set_token_fmt" && node.kids[1].text != "set_display_text_string")) return {};
+  const auto s = [](std::string_view value) { return Node::Symbol(value); };
+  const auto c = [](std::vector<Node> values) { return Node::Command(std::move(values)); };
+  const bool token = node.kids[1].text == "set_token_fmt";
+  const auto& value = node.kids[2].text;
+  const bool refresh = token && value == store::kDownloadRefreshToken;
+  const bool cancel = token && (value == store::kDownloadCancelToken || value == store::kSearchCancelToken);
+  std::string caption, close_caption;
+  if (!token) {
+    constexpr std::string_view confirm = "<alt1>A</alt1> ";
+    constexpr std::string_view dismiss = "<alt1>B</alt1> ";
+    const auto back = value.find(dismiss);
+    if (value.starts_with(confirm)) {
+      caption = value.substr(confirm.size(), back - confirm.size());
+      while (!caption.empty() && caption.back() == ' ') caption.pop_back();
+    }
+    if (back != std::string::npos) close_caption = value.substr(back + dismiss.size());
+  }
+  return c({s("do"),
+      c({s("continue.lbl"), s(refresh ? "set_token_fmt" : "set_display_text_string"),
+          refresh ? s("rbbz_portrait_refresh") : Node::String(caption)}),
+      c({s("continue.lbl"), s("set_showing"), s(refresh || !caption.empty() ? "TRUE" : "FALSE")}),
+      c({s("portrait_dialog_close.lbl"), s(token ? "set_token_fmt" : "set_display_text_string"),
+          token ? s(cancel ? "cancel" : "rbbz_portrait_close") : Node::String(close_caption)}),
+      c({s("portrait_dialog_close.lbl"), s("set_showing"), s(token || !close_caption.empty() ? "TRUE" : "FALSE")})});
 }
 
 bool AddPortraitStoreLayout(std::vector<Node>* roots, float aspect, bool info, std::string* why) {
@@ -2579,33 +2951,8 @@ bool AddPortraitStoreLayout(std::vector<Node>* roots, float aspect, bool info, s
       if (member.tag == ui::dtb::kArray && member.kids.size() == 2 && member.kids[0].text == "file")
         member.kids[1] = Node::String("../error/portrait_store_dialog.milo");
     const auto actions = [&](const auto& self, Node& node) -> void {
-      if (node.tag == ui::dtb::kCommand && node.kids.size() == 3 &&
-          node.kids[0].text == "continue.lbl" &&
-          (node.kids[1].text == "set_token_fmt" || node.kids[1].text == "set_display_text_string")) {
-        const bool token = node.kids[1].text == "set_token_fmt";
-        const auto value = node.kids[2].text;
-        const bool refresh = token && value == store::kDownloadRefreshToken;
-        const bool cancel = token && (value == store::kDownloadCancelToken || value == store::kSearchCancelToken);
-        std::string caption, close_caption;
-        if (!token) {
-          constexpr std::string_view confirm = "<alt1>A</alt1> ";
-          constexpr std::string_view dismiss = "<alt1>B</alt1> ";
-          const auto back = value.find(dismiss);
-          if (value.starts_with(confirm)) {
-            caption = value.substr(confirm.size(), back - confirm.size());
-            while (!caption.empty() && caption.back() == ' ') caption.pop_back();
-          }
-          if (back != std::string::npos) close_caption = value.substr(back + dismiss.size());
-        }
-        const bool primary = refresh || !caption.empty();
-        const bool close = token || !close_caption.empty();
-        node = c({s("do"),
-            c({s("continue.lbl"), s(refresh ? "set_token_fmt" : "set_display_text_string"),
-                refresh ? s("rbbz_portrait_refresh") : Node::String(caption)}),
-            c({s("continue.lbl"), s("set_showing"), s(primary ? "TRUE" : "FALSE")}),
-            c({s("portrait_dialog_close.lbl"), s(token ? "set_token_fmt" : "set_display_text_string"),
-                token ? s(cancel ? "cancel" : "rbbz_portrait_close") : Node::String(close_caption)}),
-            c({s("portrait_dialog_close.lbl"), s("set_showing"), s(close ? "TRUE" : "FALSE")})});
+      if (auto action = PortraitStoreDialogAction(node)) {
+        node = std::move(*action);
         return;
       }
       for (auto& kid : node.kids) self(self, kid);
@@ -2616,7 +2963,172 @@ bool AddPortraitStoreLayout(std::vector<Node>* roots, float aspect, bool info, s
   return true;
 }
 
-bool AddPortraitMessagesLayout(std::vector<Node>* roots, float aspect, std::string* why) {
+bool AddMobileHubLayout(std::vector<Node>* roots, float aspect, bool inbox,
+                        const ui::input_font::MobileSceneGroups& groups, std::string* error) {
+  const std::string panel = inbox ? "inbox_panel" : "recommendation_panel";
+  const std::string route = inbox ? "inbox" : "recommendations";
+  const std::string prefix = "rbbz_mobile_" + route + "_";
+  const std::string mode = prefix + "portrait";
+  const std::string revision = prefix + "revision";
+  const std::string ready = prefix + "ready";
+  const std::string update = prefix + "update";
+  const auto s = Node::Symbol;
+  const auto c = [](std::vector<Node> nodes) { return Node::Command(std::move(nodes)); };
+  const auto f = [](float value) {
+    Node node; node.tag = ui::dtb::kFloat; node.scalar = std::bit_cast<uint32_t>(value); return node;
+  };
+  const auto property = [&](std::string_view name) { return Node::Property({s(name)}); };
+  const auto set = [&](std::string_view name, Node value) {
+    return c({s("set"), property(name), std::move(value)});
+  };
+  const auto self = [&](std::string_view name) { return c({Node::Var("this"), s(name)}); };
+  const auto show = [&](std::string_view object, bool visible) {
+    return c({s(object), s("set_showing"), s(visible ? "TRUE" : "FALSE")});
+  };
+  const auto read = [&](std::string_view action) {
+    return c({s("read_file"), Node::String("rbbz-mobile-layout/" + std::string(action))});
+  };
+  const auto write = [&](std::string_view action) {
+    return c({s("write_file"), Node::String("rbbz-mobile-layout/lists/" + std::string(action)), Node::Int(0)});
+  };
+  auto* load = PanelMethod(roots, panel, "finish_load");
+  const bool has_load = load != nullptr;
+  auto* poll = PanelMethod(roots, panel, "poll");
+  for (auto& root : *roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 ||
+        root.kids[0].text != "new" || root.kids[2].text != panel) continue;
+    if (poll) poll->kids.push_back(self(update));
+    if (load) {
+      // The owner vector can move when its new methods are appended below.
+      for (const auto& name : {mode, ready}) load->kids.push_back(set(name, Node::Int(0)));
+      load->kids.push_back(set(revision, Node::Int(uint32_t(-1))));
+    }
+    if (!poll) root.kids.push_back(Node::Array({s("poll"), self(update)}));
+    for (const auto& name : {mode, ready}) root.kids.push_back(Node::Array({s(name), Node::Int(0)}));
+    root.kids.push_back(Node::Array({s(revision), Node::Int(uint32_t(-1))}));
+    std::vector<Node> initialize{s("finish_load")};
+    if (!has_load) {
+      initialize.push_back(set(mode, Node::Int(0)));
+      initialize.push_back(set(ready, Node::Int(0)));
+      initialize.push_back(set(revision, Node::Int(uint32_t(-1))));
+    }
+    std::vector<Node> snapshot{s("do")}, compact{s("do")}, wide{s("do")};
+    const auto assign = [&](std::string_view object, Node field, std::optional<Node> value) {
+      const auto saved = prefix + "property_" + std::to_string(root.kids.size());
+      root.kids.push_back(Node::Array({s(saved), Node::Int(0)}));
+      snapshot.push_back(set(saved, c({s(object), s("get"), field})));
+      if (value) compact.push_back(c({s(object), s("set"), field, std::move(*value)}));
+      wide.push_back(c({s(object), s("set"), std::move(field), property(saved)}));
+    };
+    const auto pose = [&](std::string_view object, float x, float z, float scale = 1.f) {
+      for (const auto& [getter, setter] : {std::pair{"get_local_scale", "set_local_scale"},
+                                         std::pair{"get_local_pos", "set_local_pos"}}) {
+        const auto pose_name = prefix + "pose_" + std::to_string(root.kids.size());
+        std::vector<Node> get{s(object), s(getter)}, put{s(object), s(setter)};
+        std::array<std::string, 3> saved{pose_name + "x", pose_name + "y", pose_name + "z"};
+        for (const auto& field : saved) {
+          root.kids.push_back(Node::Array({s(field), Node::Int(0)}));
+          const auto var = Node::Var(field);
+          snapshot.push_back(Node::Array({var, f(0)}));
+          get.push_back(var);
+          put.push_back(property(field));
+        }
+        snapshot.push_back(c(std::move(get)));
+        for (const auto& field : saved) snapshot.push_back(set(field, Node::Var(field)));
+        wide.push_back(c(std::move(put)));
+        const bool sizing = std::string_view(setter) == "set_local_scale";
+        compact.push_back(c({s(object), s(setter), f(sizing ? scale : x),
+                             f(sizing ? scale : 0), f(sizing ? scale : z)}));
+      }
+    };
+    const auto label = [&](const char* name, float x, float z, float width, float size) {
+      pose(name, x, z);
+      assign(name, s("width"), f(width));
+      assign(name, s("alignment"), Node::Int(0x11));
+      assign(name, s("fit_type"), Node::Int(0));
+      assign(name, Node::Array({s("styles"), Node::Int(0), s("text_size")}), f(size));
+      assign(name, s("height"), std::nullopt);
+    };
+    const auto list = [&](const char* name, const char* retail, const char* portrait, int rows) {
+      const auto hold = prefix + name;
+      initialize.push_back(c({s("new"), s("UIList"), s(hold)}));
+      initialize.push_back(c({s(hold), s("copy"), s(name), Node::Int(0)}));
+      initialize.push_back(show(hold, false));
+      assign(name, s("display_num"), Node::Int(rows));
+      assign(name, s("min_display"), Node::Int(0));
+      assign(name, s("max_display"), Node::Int(rows - 1));
+      for (const auto& [commands, resource] : {std::pair{&compact, portrait}, std::pair{&wide, retail}}) {
+        commands->push_back(c({s(name), s("set"), s("list_resource"), s(resource)}));
+        commands->push_back(c({s(name), s("refresh")}));
+      }
+    };
+    pose("InlineHelp.ihp", 0, -197);
+    if (inbox) {
+      const auto layout = ui::PortraitMessages(aspect);
+      const float left = -layout.width / 2 + ui::kPortraitLibraryInset;
+      const float width = layout.width - 2 * ui::kPortraitLibraryInset;
+      pose("songs.lst", 0, layout.list_z);
+      pose("loading.grp", 0, 70, .7f);
+      label("subject.lbl", left, layout.subject_top, width, 16.f);
+      label("message.lbl", left, layout.body_top, width, 13.f);
+      for (const char* name : {"waiting_txt.lbl", "challenge_txt.lbl"}) label(name, left, 35, width, 14.f);
+      list("songs.lst", "list_inbox", "portrait_inbox", layout.rows);
+    } else {
+      const auto layout = ui::PortraitRecommendations(aspect);
+      for (const char* name : {"home.grp", "info.grp", "mini_leaders.grp", "no_board.grp", "unavailable.grp"})
+        pose(name, 0, 0);
+      pose("recommendations.lst", 0, layout.carousel_z);
+      pose("mini_leaders.lst", 0, layout.leaderboard_z);
+      pose("loading_audio.grp", layout.width / 2 - 12, -152, .25f);
+      for (const auto& [name, z, size] : {std::tuple{"song_title.lbl", layout.TitleTop(), 18.f},
+            {"song_artist.lbl", layout.ArtistTop(), 13.f}, {"song_info.lbl", layout.InfoTop(), 11.f},
+            {"description.lbl", layout.ReasonTop(), 13.f},
+            {"lb_title.lbl", layout.leaderboard_title_top, 11.f},
+            {"rank_first.lbl", -136.f, 12.f}, {"unavailablel.lbl", -136.f, 12.f}})
+        label(name, layout.Left(), z, layout.TextWidth(), size);
+      for (const char* name : {"spinner_hoz", "spinner_vert", "spinner_hoz1"}) pose(name, 0, 0);
+      for (const char* setting : {"circular", "scroll_past_min_display", "scroll_past_max_display"})
+        assign("recommendations.lst", s(setting), s("FALSE"));
+      list("recommendations.lst", "list_recommendations_albums", "portrait_recommendations", 1);
+      list("mini_leaders.lst", "list_home_lb", "portrait_rec_leaders", 2);
+    }
+    for (const auto& group : groups.portrait) {
+      compact.push_back(show(group, true)); wide.push_back(show(group, false));
+    }
+    for (const auto& group : groups.landscape) {
+      compact.push_back(show(group, false)); wide.push_back(show(group, true));
+    }
+    for (const auto* name : inbox ? std::initializer_list<const char*>{"subject.lbl", "message.lbl"}
+                                  : std::initializer_list<const char*>{"song_title.lbl", "song_artist.lbl",
+                                                                        "song_info.lbl", "description.lbl"})
+      compact.push_back(c({s(name), s("set_height_from_text")}));
+    if (auto* finish = PanelMethod(roots, panel, "finish_load"))
+      finish->kids.insert(finish->kids.end(), initialize.begin() + 1, initialize.end());
+    else
+      root.kids.push_back(Node::Array(std::move(initialize)));
+    const auto next = Node::Var(prefix + "next_revision");
+    const auto change = c({s("if_else"), read("portrait"),
+        c({s("unless"), property(mode), c({s("do"), write("capture"), c(std::move(snapshot)),
+            c(std::move(compact)), write("restore"), set(mode, Node::Int(1))})}),
+        c({s("if"), property(mode), c({s("do"), write("capture"), c(std::move(wide)),
+            write("restore"), set(mode, Node::Int(0))})})});
+    const char* focus_list = inbox ? "songs.lst" : "recommendations.lst";
+    const auto empty = c({s("=="), c({s(focus_list), s("num_data")}), Node::Int(0)});
+    const auto settled = c({s("!"), c({s("ui"), s("in_transition")})});
+    root.kids.push_back(Node::Array({s(update), c({s("if"),
+        c({s("||"), property(ready), read("lists/ready"),
+            c({s("&&"), self("is_up"), settled, empty})}),
+        c({s("do"), Node::Array({next, read("revision")}),
+            c({s("unless"), c({s("=="), property(revision), next}), c({s("do"),
+                set(ready, Node::Int(1)), set(revision, next), change})})})})}));
+    return true;
+  }
+  if (error) *error = "mobile library panel definition changed: " + panel;
+  return false;
+}
+
+bool AddPortraitMessagesLayout(std::vector<Node>* roots, float aspect, std::string* why,
+                               bool live) {
   if (!roots) return false;
   auto staged = *roots;
   auto* enter = PanelMethod(&staged, "inbox_panel", "enter");
@@ -2634,24 +3146,29 @@ bool AddPortraitMessagesLayout(std::vector<Node>* roots, float aspect, std::stri
     Node n; n.tag = ui::dtb::kFloat; n.scalar = std::bit_cast<uint32_t>(v); return n;
   };
   const auto layout = ui::PortraitMessages(aspect);
-  enter->kids.insert(enter->kids.begin() + 1, {
-      c({s("songs.lst"), s("set"), s("display_num"), Node::Int(layout.rows)}),
-      c({s("songs.lst"), s("set"), s("min_display"), Node::Int(0)}),
-      c({s("songs.lst"), s("set"), s("max_display"), Node::Int(layout.rows - 1)})});
-  for (const char* action : {"kAction_Confirm", "kAction_Start", "kAction_Option", "kAction_ShellOption"})
-    help->kids.push_back(c({s("InlineHelp.ihp"), s("clear_action_token"), s(action)}));
-  enter->kids.push_back(c({s("songs.lst"), s("refresh")}));
+  if (!live) {
+    enter->kids.insert(enter->kids.begin() + 1, {
+        c({s("songs.lst"), s("set"), s("display_num"), Node::Int(layout.rows)}),
+        c({s("songs.lst"), s("set"), s("min_display"), Node::Int(0)}),
+        c({s("songs.lst"), s("set"), s("max_display"), Node::Int(layout.rows - 1)})});
+    for (const char* action : {"kAction_Confirm", "kAction_Start", "kAction_Option", "kAction_ShellOption"})
+      help->kids.push_back(c({s("InlineHelp.ihp"), s("clear_action_token"), s(action)}));
+    enter->kids.push_back(c({s("songs.lst"), s("refresh")}));
+  }
   enter->kids.push_back(c({s("portrait_tab_messages.lbl"), s("set_token_fmt"), s("header_inbox")}));
   for (auto* callback : {enter, updated, scroll})
-    for (const char* label : {"subject.lbl", "message.lbl"})
-      callback->kids.push_back(c({s(label), s("set_height_from_text")}));
+    for (const char* label : {"subject.lbl", "message.lbl"}) {
+      const auto measure = c({s(label), s("set_height_from_text")});
+      callback->kids.push_back(live
+          ? c({s("if"), Node::Property({s("rbbz_mobile_inbox_portrait")}), measure}) : measure);
+    }
   const auto hide_rail = [&](auto&& self, Node& node) -> void {
     if (node.tag == ui::dtb::kCommand && node.kids.size() == 3 &&
         node.kids[0].text == "scroller.grp" && node.kids[1].text == "set_showing")
       node.kids[2] = s("FALSE");
     for (auto& kid : node.kids) self(self, kid);
   };
-  for (auto& root : staged) hide_rail(hide_rail, root);
+  if (!live) for (auto& root : staged) hide_rail(hide_rail, root);
   *roots = std::move(staged);
   return true;
 }
@@ -2688,7 +3205,8 @@ bool AddPortraitCareerLeaderboardLayout(std::vector<Node>* roots, std::string* e
   return true;
 }
 
-bool AddPortraitRecommendationsLayout(std::vector<Node>* roots, float /*aspect*/, std::string* why) {
+bool AddPortraitRecommendationsLayout(std::vector<Node>* roots, float /*aspect*/, std::string* why,
+                                      bool live) {
   if (!roots) return false;
   auto staged = *roots;
   auto* enter = PanelMethod(&staged, "recommendation_panel", "enter");
@@ -2708,7 +3226,7 @@ bool AddPortraitRecommendationsLayout(std::vector<Node>* roots, float /*aspect*/
   };
   // Size before the native provider bindings, preserving saved selection and
   // avoiding empty elements when SetNumDisplay recreates the widgets.
-  enter->kids.insert(enter->kids.begin() + 1, {
+  if (!live) enter->kids.insert(enter->kids.begin() + 1, {
       c({s("recommendations.lst"), s("set"), s("display_num"), Node::Int(1)}),
       c({s("recommendations.lst"), s("set"), s("min_display"), Node::Int(0)}),
       c({s("recommendations.lst"), s("set"), s("max_display"), Node::Int(0)}),
@@ -2723,19 +3241,21 @@ bool AddPortraitRecommendationsLayout(std::vector<Node>* roots, float /*aspect*/
     enter->kids.push_back(c({s(label), s("set_token_fmt"), s(token)}));
   enter->kids.push_back(c({s("portrait_tab_recs.lbl"), s("set_showing"), s("TRUE")}));
   enter->kids.push_back(c({s("portrait_rec_empty.lbl"), s("set_height_from_text")}));
-  for (const char* spinner : {"spinner_hoz", "spinner_vert", "spinner_hoz1"})
+  if (!live) for (const char* spinner : {"spinner_hoz", "spinner_vert", "spinner_hoz1"})
     enter->kids.push_back(c({s(spinner), s("set_local_pos"), f(0), f(0), f(0)}));
   const auto count = c({s("recommendations.lst"), s("num_data")});
   const auto selected = c({s("recommendations.lst"), s("selected_pos")});
   const auto has = c({s(">"), count, Node::Int(0)});
   const auto showing = [&](const char* name, Node value) { return c({s(name), s("set_showing"), std::move(value)}); };
-  for (const char* name : {"recommendations.lst", "song_title.lbl", "song_artist.lbl", "song_info.lbl",
-                           "description.lbl", "portrait_rec_position.lbl",
+  if (!live) for (const char* name : {"recommendations.lst", "song_title.lbl", "song_artist.lbl",
+                                     "song_info.lbl", "description.lbl"})
+    update->kids.push_back(showing(name, has));
+  for (const char* name : {"portrait_rec_position.lbl",
                            "portrait_rec_hero.mesh", "portrait_rec_hero_border.mesh",
                            "portrait_rec_details.mesh", "portrait_rec_details_border.mesh"})
     update->kids.push_back(showing(name, has));
-  update->kids.push_back(showing("rec_icon", s("FALSE")));
-  update->kids.push_back(c({s("if"), has,
+  if (!live) update->kids.push_back(showing("rec_icon", s("FALSE")));
+  if (!live) update->kids.push_back(c({s("if"), has,
       c({s("InlineHelp.ihp"), s("set_action_token"), s("kAction_Confirm"), s("select")})}));
   update->kids.push_back(showing("portrait_rec_empty.lbl", c({s("!"), has})));
   update->kids.push_back(showing("portrait_rec_previous.lbl", c({s("&&"), has,
@@ -2744,9 +3264,12 @@ bool AddPortraitRecommendationsLayout(std::vector<Node>* roots, float /*aspect*/
       c({s("<"), selected, c({s("-"), count, Node::Int(1)})})})));
   update->kids.push_back(c({s("portrait_rec_position.lbl"), s("set_token_fmt"), s("rbbz_rec_position"),
       c({s("+"), selected, Node::Int(1)}), count}));
-  for (const char* name : {"song_title.lbl", "song_artist.lbl", "song_info.lbl", "description.lbl"})
-    update->kids.push_back(c({s(name), s("set_height_from_text")}));
-  update->kids.push_back(c({s("unless"), has,
+  for (const char* name : {"song_title.lbl", "song_artist.lbl", "song_info.lbl", "description.lbl"}) {
+    const auto measure = c({s(name), s("set_height_from_text")});
+    update->kids.push_back(live
+        ? c({s("if"), Node::Property({s("rbbz_mobile_recommendations_portrait")}), measure}) : measure);
+  }
+  if (!live) update->kids.push_back(c({s("unless"), has,
       c({s("InlineHelp.ihp"), s("clear_action_token"), s("kAction_Confirm")}),
       c({s("InlineHelp.ihp"), s("clear_action_token"), s("kAction_Option")}),
       c({s("InlineHelp.ihp"), s("clear_action_token"), s("kAction_ShellOption")})}));
@@ -2759,7 +3282,8 @@ bool AddPortraitRecommendationsLayout(std::vector<Node>* roots, float /*aspect*/
   return true;
 }
 
-bool AddPortraitPowerupsLayout(std::vector<Node>* roots, float aspect, std::string* why) {
+bool AddPortraitPowerupsLayout(std::vector<Node>* roots, float aspect, std::string* why,
+                              bool mobile) {
   if (!roots) return false;
   auto staged = *roots;
   auto* enter = PanelMethod(&staged, "powerup_select_panel", "enter");
@@ -2790,31 +3314,41 @@ bool AddPortraitPowerupsLayout(std::vector<Node>* roots, float aspect, std::stri
     if (why) *why = "portrait powerup launch handler changed";
     return false;
   }
+  const auto portrait = mobile
+      ? Node::Property({s("rbbz_mobile_powerups_portrait")}) : Node::Int(1);
   auto start = *launch.front(); start.kids[0] = s("kAction_Start");
+  if (mobile) {
+    std::vector<Node> actions{s("do")};
+    actions.insert(actions.end(), start.kids.begin() + 1, start.kids.end());
+    start.kids.resize(1);
+    start.kids.push_back(c({s("if"), portrait, c(std::move(actions))}));
+  }
   buttons->kids[1].kids.push_back(std::move(start));
   const auto layout = ui::PortraitPowerups(aspect);
-  for (const char* name : {"active_powerups.lst", "passive_powerups_a.lst", "passive_powerups_b.lst"}) {
-    // Apply before set_provider/refresh and set_selected_simulate_scroll run.
-    enter->kids.insert(enter->kids.begin() + 1, c({s(name), s("set"), s("max_display"), Node::Int(2)}));
-    enter->kids.insert(enter->kids.begin() + 1, c({s(name), s("set"), s("display_num"), Node::Int(layout.choices)}));
-  }
-  // Two columns keep all five instrument meters below the title and artist.
-  const float meter_scale = layout.width / 480;
-  enter->kids.push_back(c({s("difficulty"), s("set_local_scale"),
-                           f(meter_scale), f(meter_scale), f(meter_scale)}));
-  enter->kids.push_back(c({s("difficulty"), s("set_local_pos"),
-      f(-layout.width / 2 + 64 * layout.width / 249), f(0), f(118)}));
-  int instrument = 0;
-  for (const char* name : {"diff_bass", "diff_drum", "diff_guitar", "diff_keys", "diff_vocals"}) {
-    const int column = instrument / 3, row = instrument % 3;
-    enter->kids.push_back(c({c({s("difficulty"), s("find"), s(name)}), s("set_local_pos"),
-        f(55 + column * 170.f), f(0), f((1 - row) * 20.f)}));
-    ++instrument;
+  if (!mobile) {
+    for (const char* name : {"active_powerups.lst", "passive_powerups_a.lst", "passive_powerups_b.lst"}) {
+      // Apply before set_provider/refresh and set_selected_simulate_scroll run.
+      enter->kids.insert(enter->kids.begin() + 1, c({s(name), s("set"), s("max_display"), Node::Int(2)}));
+      enter->kids.insert(enter->kids.begin() + 1, c({s(name), s("set"), s("display_num"), Node::Int(layout.choices)}));
+    }
+    // Two columns keep all five instrument meters below the title and artist.
+    const float meter_scale = layout.width / 480;
+    enter->kids.push_back(c({s("difficulty"), s("set_local_scale"),
+                             f(meter_scale), f(meter_scale), f(meter_scale)}));
+    enter->kids.push_back(c({s("difficulty"), s("set_local_pos"),
+        f(-layout.width / 2 + 64 * layout.width / 249), f(0), f(118)}));
+    int instrument = 0;
+    for (const char* name : {"diff_bass", "diff_drum", "diff_guitar", "diff_keys", "diff_vocals"}) {
+      const int column = instrument / 3, row = instrument % 3;
+      enter->kids.push_back(c({c({s("difficulty"), s("find"), s(name)}), s("set_local_pos"),
+          f(55 + column * 170.f), f(0), f((1 - row) * 20.f)}));
+      ++instrument;
+    }
   }
   enter->kids.push_back(c({s("selection_artist.lbl"), s("set_display_text_string"),
       c({c({Node::Var("this"), s("get_song")}), s("artist")})}));
   const auto shared_title = c({s("background_panel"), s("find"), s("PowerupSelection.lbl")});
-  enter->kids.push_back(c({shared_title, s("set_showing"), s("FALSE")}));
+  if (!mobile) enter->kids.push_back(c({shared_title, s("set_showing"), s("FALSE")}));
   exit->kids.push_back(c({shared_title, s("set_showing"), s("TRUE")}));
   const auto info = Node::Property({s("rbbz_powerup_info")});
   const auto call = [&](const char* method) { return c({Node::Var("this"), s(method)}); };
@@ -2823,13 +3357,25 @@ bool AddPortraitPowerupsLayout(std::vector<Node>* roots, float aspect, std::stri
   };
   const auto choices = c({s("||"), c({s("||"), c({s("active_powerups.lst"), s("showing")}),
       c({s("passive_powerups_a.lst"), s("showing")})}), c({s("passive_powerups_b.lst"), s("showing")})});
-  const auto controls = c({s("&&"), c({s("!"), info}), choices});
+  const auto content = c({s("!"), info});
+  const auto compact = c({s("&&"), portrait, content});
+  const auto controls = c({s("&&"), compact, choices});
   std::vector<Node> update{s("do")};
-  for (const char* name : {"Selected_Song.grp", "Lists.grp", "portrait_powerup_captions.grp",
-                           "cred_column.grp", "help.ihp"})
-    update.push_back(showing(name, c({s("!"), info})));
-  update.push_back(showing("portrait_currency_surface.grp", c({s("||"),
-      c({s("your_monies_text.lbl"), s("showing")}), c({s("your_cred.lbl"), s("showing")})})));
+  for (const char* name : {"Selected_Song.grp", "Lists.grp", "cred_column.grp"})
+    update.push_back(showing(name, content));
+  if (mobile) {
+    for (const char* name : {"description.grp", "title_deployed.lbl", "title_seeded.lbl",
+                             "title_automatic.lbl", "title_playsong.lbl"})
+      update.push_back(showing(name, content));
+  }
+  update.push_back(showing("portrait_powerup_captions.grp", compact));
+  update.push_back(showing("help.ihp", mobile ? c({s("&&"), c({s("!"), portrait}), content}) : content));
+  if (mobile) {
+    update.push_back(showing("portrait_powerup_help.ihp", compact));
+    update.push_back(c({shared_title, s("set_showing"), c({s("!"), portrait})}));
+  }
+  update.push_back(showing("portrait_currency_surface.grp", c({s("&&"), compact, c({s("||"),
+      c({s("your_monies_text.lbl"), s("showing")}), c({s("your_cred.lbl"), s("showing")})})})));
   for (const char* name : {"portrait_powerup_controls.grp", "portrait_powerup_choices_surface.grp"})
     update.push_back(showing(name, controls));
   update.push_back(showing("portrait_powerup_info.grp", info));
@@ -2844,7 +3390,7 @@ bool AddPortraitPowerupsLayout(std::vector<Node>* roots, float aspect, std::stri
     method->kids.push_back(c({s("if_else"), info, std::move(when_open), c(std::move(original))}));
   };
   buttons->kids[1].kids.push_back(Node::Array({s("kAction_Option"),
-      c({s("if"), choices, call("rbbz_open_powerup_info")})}));
+      c({s("if"), c({s("&&"), portrait, choices}), call("rbbz_open_powerup_info")})}));
   gate(buttons, c({s("switch"), Node::Var("action"),
       Node::Array({s("kAction_Cancel"), close}), Node::Array({s("kAction_Confirm"), close}),
       Node::Array({s("kAction_Option"), close}), Node::Array({s("default"), Node::Int(0)})}));
@@ -2859,7 +3405,10 @@ bool AddPortraitPowerupsLayout(std::vector<Node>* roots, float aspect, std::stri
     root.kids.push_back(Node::Array({s("rbbz_open_powerup_info"),
         c({Node::Var("this"), s("update_powerup_desc"), c({Node::Var("this"), s("focus_name")})}),
         c({s("set"), info, Node::Int(1)}), refresh}));
-    root.kids.push_back(Node::Array({s("rbbz_close_powerup_info"), c({s("set"), info, Node::Int(0)}), refresh}));
+    std::vector<Node> dismiss{s("rbbz_close_powerup_info"), c({s("set"), info, Node::Int(0)})};
+    if (mobile) dismiss.push_back(c({s("unless"), portrait, call("rbbz_restore_powerup_description")}));
+    dismiss.push_back(refresh);
+    root.kids.push_back(Node::Array(std::move(dismiss)));
     root.kids.push_back(Node::Array({s("poll"), refresh}));
   }
   *roots = std::move(staged);
@@ -2953,6 +3502,753 @@ bool AddPortraitSplashLayout(std::vector<Node>* roots, float aspect, std::string
     }
   *roots = std::move(staged);
   return true;
+}
+
+bool AddMobileSplashLayout(std::vector<Node>* roots, std::string* error) {
+  auto* enter = PanelMethod(roots, "splash_panel", "enter");
+  if (!enter || !PanelMethod(roots, "splash_panel", "BUTTON_DOWN_MSG")) {
+    if (error) *error = "mobile splash lifecycle changed";
+    return false;
+  }
+  const auto s = [](std::string_view value) { return Node::Symbol(value); };
+  const auto c = [](std::vector<Node> kids) { return Node::Command(std::move(kids)); };
+  const auto f = [](float value) {
+    Node node;
+    node.tag = ui::dtb::kFloat;
+    node.scalar = std::bit_cast<uint32_t>(value);
+    return node;
+  };
+  const auto read_layout = [&](std::string_view field) {
+    return c({s("read_file"), Node::String("rbbz-mobile-layout/splash/" + std::string(field))});
+  };
+  const auto property = [&](std::string_view name) { return Node::Property({s(name)}); };
+  const auto set_property = [&](std::string_view name, Node value) {
+    return c({Node::Var("this"), s("set"), s(name), std::move(value)});
+  };
+  const auto place = [&](std::string_view object, Node sx, Node sy, Node sz, Node x, Node y, Node z) {
+    return c({s("do"),
+        c({s(object), s("set_local_scale"), std::move(sx), std::move(sy), std::move(sz)}),
+        c({s(object), s("set_local_pos"), std::move(x), std::move(y), std::move(z)})});
+  };
+  const auto uniform = [&](std::string_view object, std::string_view scale, Node x, Node y, Node z) {
+    const auto scale_var = Node::Var("rbbz_splash_scale");
+    return c({s("do"), Node::Array({scale_var, read_layout(scale)}),
+        place(object, scale_var, scale_var, scale_var, std::move(x), std::move(y), std::move(z))});
+  };
+  const auto retail_pose = [&](std::string_view object, float sx, float sy, float sz,
+                               float x, float y, float z) {
+    return place(object, f(sx), f(sy), f(sz), f(x), f(y), f(z));
+  };
+  const auto showing = [&](std::string_view object, Node value) {
+    return c({s(object), s("set_showing"), std::move(value)});
+  };
+  const auto list_style = [&](std::string_view style) {
+    const auto row = Node::Var("rbbz_splash_selected");
+    const auto selected = c({s("start.lst"), s("selected_pos")});
+    return c({s("unless"), c({s("=="), c({s("start.lst"), s("get"), s("list_resource")}), s(style)}),
+        c({s("do"), Node::Array({row, selected}),
+            c({s("start.lst"), s("set"), s("list_resource"), s(style)}),
+            // The style setter recreates its label and mesh elements. Refill
+            // them from the same provider, as the Store list does on a style change.
+            c({s("start.lst"), s("refresh")}),
+            c({s("if"), c({s("&&"), c({s(">="), row, Node::Int(0)}), c({s("!="), selected, row})}),
+                c({s("start.lst"), s("set_selected"), row})})})});
+  };
+
+  constexpr std::string_view kRevision = "rbbz_splash_layout_revision";
+  constexpr std::string_view kMode = "rbbz_splash_portrait";
+  constexpr std::string_view kNativeState = "rbbz_splash_native_state";
+  const auto portrait = property(kMode);
+  const auto next_revision = Node::Var("rbbz_next_splash_revision");
+  const auto native_state = c({c({Node::Var("this"), s("loaded_dir")}), s("get"), s("state")});
+  const auto update = c({Node::Var("this"), s("rbbz_mobile_layout")});
+  std::vector<Node> portrait_layout{s("do")};
+  std::vector<Node> landscape_layout{s("do")};
+  std::vector<Node> snapshot{s("do")};
+  std::vector<Node> bookmarks;
+  for (const auto& [object, bookmark] : {
+      std::pair{"continue.ihp", "rbbz_splash_continue"}, std::pair{"back.ihp", "rbbz_splash_back"},
+      std::pair{"start_inner_neon.mesh", "rbbz_splash_inner"},
+      std::pair{"start_outer_neon.mesh", "rbbz_splash_outer"}}) {
+    bookmarks.push_back(Node::Array({s(bookmark), Node::Int(0)}));
+    snapshot.push_back(set_property(bookmark, c({s(object), s("get"), s("showing")})));
+    portrait_layout.push_back(showing(object, s("FALSE")));
+    landscape_layout.push_back(showing(object, property(bookmark)));
+  }
+  portrait_layout.insert(portrait_layout.begin() + 1, c({s("unless"), portrait, c(std::move(snapshot))}));
+  portrait_layout.push_back(list_style("list_mobile_splash_portrait"));
+  portrait_layout.push_back(uniform("anim_logo.grp", "logo_scale", read_layout("center_x"), f(0),
+                                    read_layout("logo_z")));
+  portrait_layout.push_back(uniform("start_panel.grp", "start_scale", read_layout("center_x"), f(8),
+                                    read_layout("start_z")));
+  portrait_layout.push_back(uniform("list.grp", "list_fit", read_layout("center_x"), f(-15.76387f),
+                                    read_layout("center_z")));
+  portrait_layout.push_back(uniform("start.lst", "list_scale", f(0), f(0), read_layout("list_z")));
+  portrait_layout.push_back(uniform("splash_city.mesh", "city_scale", f(0), f(82.353714f), read_layout("city_z")));
+  portrait_layout.push_back(place("splash_skybox.mesh", read_layout("backdrop_scale"), f(1), f(1),
+                                  read_layout("backdrop_x"), f(129.481384f), f(-39.720917f)));
+  portrait_layout.push_back(c({s("portrait_shade.mesh"), s("set_local_scale"), read_layout("shade_scale"), f(1), f(1)}));
+  portrait_layout.push_back(showing("portrait_shade.mesh", s("TRUE")));
+  portrait_layout.push_back(set_property(kMode, Node::Int(1)));
+
+  // These are the original local poses in the checksum-checked splash.milo.
+  // The logo animation remains on the native child meshes in both layouts.
+  landscape_layout.push_back(list_style("list_mobile_splash_landscape"));
+  landscape_layout.push_back(retail_pose("anim_logo.grp", .85f, .85f, .85f, 0, 0, 46.2087975f));
+  landscape_layout.push_back(retail_pose("start_panel.grp", .6946877f, 1, .6946878f, 0, 8.1422195f, -156.702454f));
+  landscape_layout.push_back(retail_pose("list.grp", .9954351f, 1, .9954351f, 0, -15.7638702f, -126.911957f));
+  landscape_layout.push_back(retail_pose("start.lst", .9210529f, 1, .9210529f, 0, 0, 38.0632401f));
+  landscape_layout.push_back(retail_pose("splash_city.mesh", .5880915f, .5880915f, .5880915f,
+                                        2.00185204f, 82.353714f, -196.817932f));
+  landscape_layout.push_back(retail_pose("splash_skybox.mesh", 1, 1, 1, 7.18688965f, 129.481384f, -39.720917f));
+  landscape_layout.push_back(showing("portrait_shade.mesh", s("FALSE")));
+  landscape_layout.push_back(set_property(kMode, Node::Int(0)));
+
+  enter->kids.push_back(set_property(kRevision, Node::Int(uint32_t(-1))));
+  enter->kids.push_back(update);
+  auto* poll = PanelMethod(roots, "splash_panel", "poll");
+  if (poll) poll->kids.push_back(update);
+  for (auto& root : *roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 || root.kids[0].text != "new" ||
+        root.kids[2].text != "splash_panel") continue;
+    if (!poll) root.kids.push_back(Node::Array({s("poll"), update}));
+    root.kids.push_back(Node::Array({s(kRevision), Node::Int(uint32_t(-1))}));
+    root.kids.push_back(Node::Array({s(kMode), Node::Int(0)}));
+    root.kids.push_back(Node::Array({s(kNativeState), Node::Int(0)}));
+    root.kids.insert(root.kids.end(), bookmarks.begin(), bookmarks.end());
+    root.kids.push_back(Node::Array({s("rbbz_mobile_layout"), c({s("do"),
+        Node::Array({next_revision, read_layout("revision")}),
+        c({s("unless"), c({s("&&"), c({s("=="), property(kRevision), next_revision}),
+                                   c({s("=="), property(kNativeState), native_state})}),
+            c({s("do"), set_property(kRevision, next_revision), set_property(kNativeState, native_state),
+                c({s("if_else"), read_layout("portrait"), c(std::move(portrait_layout)),
+                    c({s("if"), portrait, c(std::move(landscape_layout))})})})})})}));
+    return true;
+  }
+  if (error) *error = "mobile splash definition changed";
+  return false;
+}
+
+namespace {
+struct MobileStartupLayout {
+  static Node S(std::string_view name) { return Node::Symbol(name); }
+  static Node C(std::vector<Node> nodes) { return Node::Command(std::move(nodes)); }
+  static Node F(float value) {
+    Node node;
+    node.tag = ui::dtb::kFloat;
+    node.scalar = std::bit_cast<uint32_t>(value);
+    return node;
+  }
+  static Node Read(std::string_view field) {
+    if (field == "revision" || field == "portrait")
+      return C({S("read_file"), Node::String("rbbz-mobile-layout/" + std::string(field))});
+    return C({S("read_file"), Node::String("rbbz-mobile-layout/startup/" + std::string(field))});
+  }
+  static Node Property(std::string_view name) { return Node::Property({S(name)}); }
+  static Node Set(std::string_view name, Node value) {
+    return C({Node::Var("this"), S("set"), S(name), std::move(value)});
+  }
+  void Save(Node native, Node* bookmark) {
+    const auto name = "rbbz_mobile_startup_saved_" + std::to_string(bookmarks.size());
+    bookmarks.push_back(Node::Array({S(name), Node::Int(0)}));
+    capture.push_back(Set(name, std::move(native)));
+    *bookmark = Property(name);
+  }
+  void Field(Node object, Node property, Node value, std::optional<Node> stock = {}) {
+    if (!stock) {
+      stock.emplace();
+      Save(C({object, S("get"), property}), &*stock);
+    }
+    restore.push_back(C({object, S("set"), property, std::move(*stock)}));
+    apply.push_back(C({std::move(object), S("set"), std::move(property), std::move(value)}));
+  }
+  void Vector(Node object, std::string_view setter, std::string_view getter,
+              Node x, Node y, Node z, const std::optional<std::array<float, 3>>& stock = {}) {
+    std::array<Node, 3> old;
+    if (stock) {
+      for (size_t i = 0; i < old.size(); ++i) old[i] = F((*stock)[i]);
+    } else {
+      const std::array scratch{Node::Var("rbbz_startup_x"), Node::Var("rbbz_startup_y"),
+                               Node::Var("rbbz_startup_z")};
+      capture.push_back(Node::Array({scratch[0], F(0)}));
+      capture.push_back(Node::Array({scratch[1], F(0)}));
+      capture.push_back(Node::Array({scratch[2], F(0)}));
+      capture.push_back(C({object, S(getter), scratch[0], scratch[1], scratch[2]}));
+      for (size_t i = 0; i < old.size(); ++i) Save(scratch[i], &old[i]);
+    }
+    restore.push_back(C({object, S(setter), old[0], old[1], old[2]}));
+    apply.push_back(C({std::move(object), S(setter), std::move(x), std::move(y), std::move(z)}));
+  }
+  void Pos(std::string_view object, Node x, Node z, std::optional<std::array<float, 3>> stock = {}) {
+    Vector(S(object), "set_local_pos", "get_local_pos", std::move(x), F(0), std::move(z), stock);
+  }
+  void Scale(std::string_view object, Node x, Node z, std::optional<std::array<float, 3>> stock = {}) {
+    Vector(S(object), "set_local_scale", "get_local_scale", std::move(x), F(1), std::move(z), stock);
+  }
+  struct TextStyle {
+    float width, size;
+    std::optional<float> height;
+    uint32_t alignment, fit;
+  };
+  void Text(std::string_view object, Node width, Node size, uint32_t alignment, float height,
+            std::optional<TextStyle> stock = {}) {
+    Field(S(object), S("width"), std::move(width), stock ? std::optional{F(stock->width)} : std::nullopt);
+    Field(S(object), S("height"), F(height), stock && stock->height ? std::optional{F(*stock->height)} : std::nullopt);
+    Field(S(object), S("alignment"), Node::Int(alignment), stock ? std::optional{Node::Int(stock->alignment)} : std::nullopt);
+    Field(S(object), S("fit_type"), Node::Int(0), stock ? std::optional{Node::Int(stock->fit)} : std::nullopt);
+    Field(S(object), Node::Array({S("styles"), Node::Int(0), S("text_size")}), std::move(size),
+          stock ? std::optional{F(stock->size)} : std::nullopt);
+  }
+  std::vector<Node> bookmarks, capture{S("do")}, restore{S("do")}, apply{S("do")}, refresh{S("do")};
+};
+}  // namespace
+
+bool AddMobileStorePanelLayout(std::vector<Node>* roots, std::string_view panel, std::string_view kind,
+                               const ui::input_font::MobileSceneGroups& groups, float aspect,
+                               std::string* error) {
+  using Layout = MobileStartupLayout;
+  const auto s = Layout::S;
+  const auto c = Layout::C;
+  const auto f = Layout::F;
+  const auto prop = Layout::Property;
+  const auto set = Layout::Set;
+  auto owner = std::find_if(roots->begin(), roots->end(), [&](const auto& root) {
+    return root.tag == ui::dtb::kCommand && root.kids.size() >= 3 && root.kids[0].text == "new" &&
+        root.kids[2].text == panel;
+  });
+  if (owner == roots->end()) {
+    if (error) *error = "mobile store panel missing: " + std::string(panel);
+    return false;
+  }
+  const auto extend = [&](std::string_view method, std::vector<Node> nodes, bool before = false) {
+    if (auto* body = PanelMethod(roots, panel, method)) {
+      const auto where = before ? std::next(body->kids.begin()) : body->kids.end();
+      body->kids.insert(where, nodes.begin(), nodes.end());
+    } else {
+      nodes.insert(nodes.begin(), s(method));
+      owner->kids.push_back(Node::Array(std::move(nodes)));
+    }
+  };
+  const auto write = [&](std::string_view value) {
+    return c({s("write_file"), Node::String("rbbz-mobile-layout/lists/" + std::string(value)), Node::Int(0)});
+  };
+  const auto show = [&](std::string_view name, bool visible) {
+    return c({s(name), s("set_showing"), s(visible ? "TRUE" : "FALSE")});
+  };
+  const auto position = [&](std::string_view name, float x, float z) {
+    return c({s(name), s("set_local_pos"), f(x), f(0), f(z)});
+  };
+  const auto call = [&](std::string_view method) { return c({Node::Var("this"), s(method)}); };
+  const auto layout = ui::PortraitSongs(aspect);
+  const auto offer = ui::PortraitStoreOffer(aspect);
+  constexpr std::string_view kMode = "rbbz_mobile_store_portrait", kRevision = "rbbz_mobile_store_revision";
+  constexpr std::string_view kReady = "rbbz_mobile_store_list_ready";
+  constexpr std::string_view kUpdate = "rbbz_mobile_store_update";
+  Layout state;
+  const auto pose = [&](std::string_view object, float x, float z, float scale = 1) {
+    state.Pos(object, f(x), f(z));
+    if (scale != 1) state.Vector(s(object), "set_local_scale", "get_local_scale", f(scale), f(scale), f(scale));
+  };
+  const auto label = [&](std::string_view name, float x, float z, float width, float size,
+                         uint32_t alignment = 0x21, float height = 40) {
+    pose(name, x, z);
+    state.Text(name, f(width), f(size), alignment, height);
+  };
+  const auto list = [&](const char* name, int rows, const char* retail, const char* compact,
+                        float z, float scale) {
+    const std::string retained = "rbbz_retained_store_" + std::string(name);
+    extend("finish_load", {c({s("new"), s("UIList"), s(retained)}),
+        c({s(retained), s("copy"), s(name), Node::Int(0)}), show(retained, false),
+        set(kMode, Node::Int(0)), set(kReady, Node::Int(0)), set(kRevision, Node::Int(uint32_t(-1)))});
+    state.Field(s(name), s("display_num"), Node::Int(rows));
+    state.Field(s(name), s("max_display"), Node::Int(rows - 1));
+    pose(name, 0, z, scale);
+    state.apply.push_back(c({s(name), s("set"), s("list_resource"), s(compact)}));
+    state.restore.push_back(c({s(name), s("set"), s("list_resource"), s(retail)}));
+    state.apply.push_back(c({s(name), s("refresh")}));
+    state.restore.push_back(c({s(name), s("refresh")}));
+  };
+  if (kind == "menu" || kind == "browser" || kind == "info") {
+    const bool menu = kind == "menu", info = kind == "info";
+    const float top = ui::kPortraitLibraryContentTop;
+    const float bottom = menu ? ui::kPortraitLibraryFooterTop + ui::kPortraitLibraryGap : layout.list_bottom;
+    if (menu) {
+      list("filter.lst", layout.Rows(top, bottom, ui::kPortraitMenuRowStep), "list_store_frontmenu",
+           "portrait_store_menu", layout.FirstRowZ(top), layout.list_scale);
+      label("store_unavailable.lbl", -layout.width * .43f, 30, layout.width * .86f, 17);
+    } else if (info) {
+      list("buttons.lst", 2, "list_store_songpage", "portrait_store_info", -45, layout.list_scale);
+      pose("rating.grp", 0, 0);
+      const auto selected = c({s("buttons.lst"), s("selected_sym")});
+      constexpr std::string_view kOfferActions = "rbbz_mobile_store_offer_actions";
+      owner->kids.push_back(Node::Array({s(kOfferActions),
+          c({s("if_else"), selected,
+              c({s("store_info.ihp"), s("set_action_token"), s("kAction_Confirm"), selected}),
+              c({s("store_info.ihp"), s("clear_action_token"), s("kAction_Confirm")})})}));
+      const auto update_action = c({s("if"), prop(kMode), call(kOfferActions)});
+      extend("SCROLL_MSG", {update_action});
+      extend("refresh_buttons", {update_action});
+      state.refresh.push_back(call(kOfferActions));
+      state.restore.push_back(c({s("store_info.ihp"), s("set_action_token"), s("kAction_Confirm"), s("select")}));
+      for (const auto& text : ui::PortraitStoreOfferLabels(offer))
+        label(text.name, offer.Left(), text.top, offer.TextWidth(), text.size, 0x21, text.height);
+      std::vector<Node> reflow{s("do")};
+      for (const auto& text : ui::PortraitStoreOfferLabels(offer)) {
+        reflow.push_back(position(text.name, offer.Left(), text.top));
+        for (const auto& [field, value] : {std::pair{"width", offer.TextWidth()}, {"height", text.height}})
+          reflow.push_back(c({s(text.name), s("set"), s(field), f(value)}));
+      }
+      extend("refresh_panel", {c({s("if"), prop(kMode), c(std::move(reflow))})});
+    } else {
+      list("song.lst", layout.Rows(top, bottom, ui::kPortraitMenuRowStep), "list_held_button",
+           "portrait_store_browser", layout.FirstRowZ(top), layout.list_scale);
+      const auto header = c({s("store_browser_screen"), s("get"), s("header_index")});
+      const auto snap = c({s("background_panel"), s("jump_to_header"), header});
+      if (auto* enter = PanelMethod(roots, "store_browser_screen", "enter")) enter->kids.push_back(snap);
+      state.restore.push_back(snap);
+    }
+    state.apply.push_back(c({s("portrait_tab_store.lbl"), s("set_token_fmt"), s("store")}));
+  } else if (kind == "chrome") {
+    const float z = ui::kPortraitLibraryContentTop - ui::kPortraitLibraryButtonHeight / 2;
+    label("crumb.lbl", -layout.width / 2 + 6, z, layout.width - 12, 12);
+    pose("wait.grp", layout.width / 2 - 10, z, .4f);
+  } else if (kind == "details") {
+    const float left = -layout.width / 2 + 54;
+    label("artist.lbl", left, layout.card_z + 19, layout.width - 64, 10);
+    label("album.lbl", left, layout.card_z + 7, layout.width - 64, 10);
+    label("genre.lbl", left, layout.card_z - 5, layout.width - 64, 10);
+    label("year.lbl", left, layout.card_z - 17, std::max(20.f, layout.width - 120), 10);
+    pose("difficulty", layout.width / 2 - 30, layout.card_z - 20, .28f);
+    state.Field(s("artist.lbl"), s("showing"), s("TRUE"));
+    const auto adjust = [&](bool expanded) {
+      const float x = expanded ? offer.Left() : left;
+      const float z = expanded ? offer.ExtrasTop() : layout.card_z + 7;
+      const float scale = expanded ? offer.art_size / 40 : 1;
+      return c({s("do"), show("artist.lbl", !expanded),
+          show("portrait_store_card.mesh", !expanded), show("portrait_store_card_border.mesh", !expanded),
+          show("portrait_store_cover.mesh", expanded), show("portrait_store_cover_border.mesh", expanded),
+          c({s("portrait_store_album.mesh"), s("set_local_scale"), f(scale), f(scale), f(scale)}),
+          position("portrait_store_album.mesh", expanded ? 0.f : -layout.width / 2 + 27,
+                   expanded ? offer.ArtZ() : layout.card_z),
+          position("album.lbl", x, z), position("genre.lbl", x, z - (expanded ? 10 : 12)),
+          position("year.lbl", x, z - (expanded ? 23 : 24)),
+          position("difficulty", layout.width / 2 - 30, expanded ? z - 24 : layout.card_z - 20)});
+    };
+    constexpr std::string_view kExpanded = "rbbz_mobile_store_expanded";
+    const auto expanded = Node::Var("rbbz_mobile_store_next_expanded");
+    owner->kids.push_back(Node::Array({s(kExpanded), Node::Int(uint32_t(-1))}));
+    owner->kids.push_back(Node::Array({s("rbbz_mobile_store_details"), c({s("do"),
+        Node::Array({expanded, c({s("=="), c({s("ui"), s("current_screen")}), s("store_info_screen")})}),
+        c({s("unless"), c({s("=="), prop(kExpanded), expanded}), Layout::Set(kExpanded, expanded),
+            c({s("if_else"), expanded, adjust(true), adjust(false)})})})}));
+    extend("refresh", {c({s("if"), prop(kMode), Layout::Set(kExpanded, Node::Int(uint32_t(-1))),
+                          call("rbbz_mobile_store_details")})});
+    extend("poll", {c({s("if"), prop(kMode), call("rbbz_mobile_store_details")})});
+    state.apply.push_back(Layout::Set(kExpanded, Node::Int(uint32_t(-1))));
+    state.refresh.push_back(call("rbbz_mobile_store_details"));
+  } else if (kind == "queue") {
+    const auto queue = ui::download_queue::Geometry(true, aspect);
+    const float title_width = queue.width - ui::download_queue::kPortraitActionSize - 6;
+    list("buttons.lst", ui::download_queue::kVisibleRows, "download_queue_list", "compact_download_queue_list",
+         queue.top - queue.row_height / 2, 1);
+    label("song.lbl", queue.Left(), queue.TitleZ(), title_width, std::min(23.f, title_width / 6.8f));
+    label("download_queue_history_title.lbl", queue.Left(), queue.TitleZ(), queue.width,
+          std::min(23.f, queue.width / 8.f));
+    label("drm.lbl", 0, 25, queue.width - 14, 17, 0x22, 95);
+    label("download_queue_back.lbl", 0, ui::download_queue::Layout::kBackZ,
+          queue.width - 12, 14, 0x22, 32);
+    const auto refill = c({s("if"), prop("queue_open"), call("layout"), call("reload")});
+    state.refresh.push_back(refill);
+    state.restore.push_back(refill);
+  } else if (kind == "dialog") {
+    const auto dialog = ui::PortraitStoreDialog(aspect);
+    pose("all.grp", 0, 0);
+    label("error.lbl", 0, dialog.text_top, dialog.TextWidth(), 16, 0x12, dialog.text_height);
+    label("continue.lbl", dialog.ActionX(), dialog.action_z, dialog.ActionWidth() - 8, 14, 0x22, 44);
+    for (auto& member : owner->kids)
+      if (member.tag == ui::dtb::kArray && member.kids.size() == 2 && member.kids[0].text == "file")
+        member.kids[1] = Node::String("../error/mobile_store_dialog.milo");
+    constexpr std::string_view kCaption = "rbbz_mobile_store_caption";
+    constexpr std::string_view kCaptionId = "rbbz_mobile_store_caption_id";
+    std::vector<Node> captions{s("switch"), prop(kCaptionId)};
+    const auto replace = [&](const auto& self, Node& node) -> void {
+      if (auto compact = PortraitStoreDialogAction(node)) {
+        const auto id = Node::Int(uint32_t(captions.size() - 1));
+        const auto retail = c({s("do"), node, show("continue.lbl", true), show("portrait_dialog_close.lbl", false)});
+        captions.push_back(Node::Array({id, c({s("if_else"), prop(kMode), std::move(*compact), retail})}));
+        node = c({s("do"), set(kCaptionId, id), call(kCaption)});
+        return;
+      }
+      for (auto& child : node.kids) self(self, child);
+    };
+    for (auto& member : owner->kids) replace(replace, member);
+    owner->kids.push_back(Node::Array({s(kCaptionId), Node::Int(0)}));
+    owner->kids.push_back(Node::Array({s(kCaption), c(std::move(captions))}));
+    state.refresh.push_back(call(kCaption));
+    state.restore.push_back(set(kMode, Node::Int(0)));
+    state.restore.push_back(call(kCaption));
+  }
+
+  for (const auto& name : groups.portrait) {
+    state.apply.push_back(show(name, true));
+    state.restore.push_back(show(name, false));
+  }
+  for (const auto& name : groups.landscape) {
+    state.apply.push_back(show(name, false));
+    state.restore.push_back(show(name, true));
+  }
+  extend("enter", {set(kRevision, Node::Int(uint32_t(-1)))});
+  extend("poll", {call(kUpdate)});
+  owner->kids.push_back(Node::Array({s(kMode), Node::Int(0)}));
+  owner->kids.push_back(Node::Array({s(kRevision), Node::Int(uint32_t(-1))}));
+  owner->kids.push_back(Node::Array({s(kReady), Node::Int(0)}));
+  owner->kids.insert(owner->kids.end(), state.bookmarks.begin(), state.bookmarks.end());
+  const auto version = Node::Var("rbbz_mobile_store_next_revision");
+  const auto portrait = Layout::Read("portrait");
+  const bool needs_ready = kind == "menu" || kind == "browser" || kind == "info";
+  const auto geometry_ready = needs_ready ? c({s("||"), prop(kReady),
+      c({s("read_file"), Node::String("rbbz-mobile-layout/lists/ready")})}) :
+      kind == "queue" ? prop("queue_open") : s("TRUE");
+  const auto refresh = state.refresh.size() > 1 ? c(std::move(state.refresh)) : Node::Int(0);
+  owner->kids.push_back(Node::Array({s(kUpdate), c({s("if"), c({s("&&"), geometry_ready, call("loaded_dir")}), c({s("do"),
+      Node::Array({version, Layout::Read("revision")}),
+      c({s("unless"), c({s("=="), prop(kRevision), version}), c({s("do"),
+          set(kReady, Node::Int(1)), set(kRevision, version), c({s("if_else"), portrait,
+              c({s("do"), c({s("unless"), prop(kMode), c({s("do"), write("capture"),
+                  c(std::move(state.capture)), c(std::move(state.apply)), set(kMode, Node::Int(1)),
+                  write("restore")})}), refresh}),
+              c({s("if"), prop(kMode), c({s("do"), write("capture"), c(std::move(state.restore)),
+                  set(kMode, Node::Int(0)), write("restore")})})})})})})})}));
+  return true;
+}
+
+bool AddMobileStoreBanner(std::vector<Node>* roots, std::string* error) {
+  using Layout = MobileStartupLayout;
+  const auto s = Layout::S;
+  const auto c = Layout::C;
+  constexpr std::string_view panel = "store_banner_panel", visibility = "rbbz_store_banner_requested";
+  auto* change = PanelMethod(roots, panel, "set_album_visibility");
+  if (!change || change->kids.size() != 3) {
+    if (error) *error = "mobile store banner lifecycle changed";
+    return false;
+  }
+  const auto adjust = c({s("album_art.grp"), s("set_showing"),
+      c({s("&&"), Layout::Property(visibility), c({s("!"), Layout::Read("portrait")})})});
+  change->kids[2] = c({s("do"), Layout::Set(visibility, Node::Var("bVisible")), adjust});
+  const auto next = Node::Var("rbbz_store_banner_next_revision");
+  constexpr std::string_view revision = "rbbz_store_banner_revision";
+  for (auto& root : *roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 || root.kids[0].text != "new" ||
+        root.kids[2].text != panel) continue;
+    root.kids.push_back(Node::Array({s(visibility), s("TRUE")}));
+    root.kids.push_back(Node::Array({s(revision), Node::Int(uint32_t(-1))}));
+    root.kids.push_back(Node::Array({s("poll"), c({s("do"), Node::Array({next, Layout::Read("revision")}),
+        c({s("unless"), c({s("=="), next, Layout::Property(revision)}),
+            c({s("do"), Layout::Set(revision, next), adjust})})})}));
+    return true;
+  }
+  return false;
+}
+
+bool AddMobileStartupLayout(std::vector<Node>* roots, std::string_view panel, std::string* error) {
+  using Layout = MobileStartupLayout;
+  const auto s = Layout::S;
+  const auto f = Layout::F;
+  const auto c = Layout::C;
+  const auto read = Layout::Read;
+  const bool song = panel == "loading_panel";
+  const std::string_view owner = song ? "loading_screen" : panel;
+  auto* enter = PanelMethod(roots, owner, "enter");
+  auto* screen_poll = song ? PanelMethod(roots, owner, "poll") : nullptr;
+  auto* poll = PanelMethod(roots, panel, "poll");
+  auto* exit = PanelMethod(roots, panel, "exit");
+  if (!enter || PanelMethod(roots, panel, "rbbz_mobile_startup_update")) {
+    if (error) *error = "mobile startup panel lifecycle changed: " + std::string(panel);
+    return false;
+  }
+  Layout layout;
+  if (panel == "autosave_warning_panel") {
+    layout.Text("autosave.lbl", read("warning_width"), read("warning_text"), 0x22, 180);
+    layout.Pos("autosave.lbl", read("center_x"), read("warning_text_z"));
+    for (const auto* object : {"wedges.grp", "spinner.trans"}) {
+      layout.Scale(object, read("warning_spinner"), read("warning_spinner"));
+      layout.Pos(object, read("center_x"), read("warning_spinner_z"));
+    }
+  } else if (panel == "server_connect_panel") {
+    layout.Scale("status.lbl", f(1), f(1));
+    layout.Text("status.lbl", read("connection_width"), read("connection_text"), 0x42, 180);
+    layout.Pos("status.lbl", read("center_x"), read("connection_status_z"));
+    layout.Scale("progress_bar.grp", read("connection_bar_scale"), read("connection_bar_scale"));
+    layout.Pos("progress_bar.grp", read("center_x"), read("connection_status_z"));
+    layout.Scale("content_percent.lbl", f(.467f), f(.467f));
+    layout.Pos("content_percent.lbl", read("center_x"), read("connection_percent_z"));
+    layout.refresh.push_back(c({s("status.lbl"), s("set_height_from_text")}));
+    const auto bar_z = c({s("+"), c({s("+"), read("connection_status_z"),
+        c({s("status.lbl"), s("get"), s("height")})}), read("connection_bar_offset")});
+    layout.refresh.push_back(c({s("progress_bar.grp"), s("set_local_pos"), read("center_x"), f(0), bar_z}));
+    for (const auto* hint : {"continue.ihp", "back.ihp", "skip.ihp"}) {
+      layout.Scale(hint, read("connection_button_width_scale"), read("connection_button_scale"));
+      layout.Pos(hint, read("center_x"), read("connection_footer_z"));
+    }
+    const auto showing = [&](const char* target) { return c({s(target), s("get"), s("showing")}); };
+    const auto footer_x = [&](const char* other, Node offset) {
+      return c({s("+"), read("center_x"), c({s("if_else"), showing(other), std::move(offset), f(0)})});
+    };
+    const auto right_hint = c({s("||"), showing("back.ihp"), showing("skip.ihp")});
+    const auto left = c({s("-"), read("center_x"),
+                        c({s("if_else"), right_hint, read("connection_button_x"), f(0)})});
+    layout.refresh.push_back(c({s("continue.ihp"), s("set_local_pos"), left, f(0), read("connection_footer_z")}));
+    layout.refresh.push_back(c({s("back.ihp"), s("set_local_pos"), footer_x("continue.ihp", read("connection_button_x")),
+                                f(0), read("connection_footer_z")}));
+    layout.refresh.push_back(c({s("skip.ihp"), s("set_local_pos"), footer_x("continue.ihp", read("connection_button_x")),
+                                f(0), read("connection_footer_z")}));
+  } else if (panel == "loading_panel") {
+    // Restore the installed loading.milo's authored offsets and label styles.
+    // Power-up Flow chooses the native tip height at runtime.
+    const auto position = [](float x, float z) { return std::array{x, 0.f, z}; };
+    layout.Text("tip.lbl", read("song_tip_width"), read("song_tip_text"), 0x22, 188,
+                Layout::TextStyle{550, 22.90444946f, {}, 0x12, 2});
+    layout.Pos("tip.lbl", read("center_x"), read("song_tip_z"), position(0, 183.93681335f));
+    layout.Pos("Powerups.grp", read("center_x"), read("song_powerups_z"), position(0, 2.78208923f));
+    layout.Pos("active.grp", c({s("-"), f(0), read("song_powerup_step")}), f(0), position(-165, -4.46530533f));
+    layout.Pos("Passive_b.grp", read("song_powerup_step"), f(0), position(165, 0));
+    struct Powerup {
+      const char* icon;
+      const char* label;
+      float x, icon_z, label_z;
+    };
+    for (const auto& [icon, label, x, icon_z, label_z] : {
+         Powerup{"active_pup.mesh", "name_active_powerup.lbl", .77243042f, 10.43485069f, -83.32235718f},
+         Powerup{"passive_a_pup.mesh", "name_passive_powerup_a.lbl", 0, 5.72141838f, -87.78208923f},
+         Powerup{"passive_b_pup.mesh", "name_passive_powerup_b.lbl", .51144409f, 5.72141838f, -87.78208923f}}) {
+      layout.Scale(icon, read("song_powerup_scale"), read("song_powerup_scale"), std::array{1.2f, 1.2f, 1.2f});
+      layout.Pos(icon, f(0), f(0), position(x, icon_z));
+      layout.Text(label, read("song_powerup_width"), read("song_powerup_text"), 0x12, 54,
+                  Layout::TextStyle{130, 19.08703613f, 50, 0x22, 2});
+      layout.Pos(label, f(0), read("song_powerup_name_z"), position(x, label_z));
+    }
+    layout.Pos("splash.grp", read("center_x"), read("center_z"), position(0, -14.61904144f));
+    layout.Pos("load_vert.grp", f(0), f(-138), position(0, -137.84986877f));
+    layout.Text("wait.lbl", read("song_status_width"), read("song_status_text"), 0x22, 60,
+                Layout::TextStyle{0, 42.94583130f, 0, 0x22, 0});
+    layout.Pos("wait.lbl", f(0), f(-25), position(-.00334167f, -37.39764023f));
+    layout.Text("loading.lbl", read("song_ready_width"), read("song_ready_text"), 0x22, 80,
+                Layout::TextStyle{0, 23.85881042f, 0, 0x22, 0});
+    layout.Pos("loading.lbl", f(0), f(-165), position(-.66381454f, -155.40658569f));
+  } else {
+    if (error) *error = "unknown mobile startup panel";
+    return false;
+  }
+
+  constexpr std::string_view kMode = "rbbz_mobile_startup_portrait", kRevision = "rbbz_mobile_startup_revision";
+  const auto portrait = Layout::Property(kMode);
+  const auto revision = Node::Var("rbbz_mobile_startup_revision_next");
+  const auto update = c({Node::Var("this"), s("rbbz_mobile_startup_update")});
+  const auto reset = c({Node::Var("this"), s("rbbz_mobile_startup_restore")});
+  if (song) {
+    const auto song_update = c({s(panel), s("rbbz_mobile_startup_update")});
+    enter->kids.push_back(c({s(panel), s("set"), s(kRevision), Node::Int(uint32_t(-1))}));
+    enter->kids.push_back(song_update);
+    if (screen_poll) screen_poll->kids.push_back(song_update);
+    else for (auto& root : *roots) {
+      if (root.tag == ui::dtb::kCommand && root.kids.size() >= 3 && root.kids[0].text == "new" &&
+          root.kids[2].text == owner) {
+        root.kids.push_back(Node::Array({s("poll"), song_update}));
+        break;
+      }
+    }
+  } else {
+    enter->kids.push_back(Layout::Set(kRevision, Node::Int(uint32_t(-1))));
+    enter->kids.push_back(update);
+  }
+  if (poll) poll->kids.push_back(update);
+  if (exit) exit->kids.insert(exit->kids.begin() + 1, reset);
+  for (auto& root : *roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 || root.kids[0].text != "new" ||
+        root.kids[2].text != panel) continue;
+    if (!poll) root.kids.push_back(Node::Array({s("poll"), update}));
+    if (!exit) root.kids.push_back(Node::Array({s("exit"), reset}));
+    root.kids.push_back(Node::Array({s(kMode), Node::Int(0)}));
+    root.kids.push_back(Node::Array({s(kRevision), Node::Int(uint32_t(-1))}));
+    root.kids.insert(root.kids.end(), layout.bookmarks.begin(), layout.bookmarks.end());
+    root.kids.push_back(Node::Array({s("rbbz_mobile_startup_restore"), c({s("if"), portrait,
+        c(std::move(layout.restore)), Layout::Set(kMode, Node::Int(0)),
+        Layout::Set(kRevision, Node::Int(uint32_t(-1)))})}));
+    const auto refresh = layout.refresh.size() > 1 ? c(std::move(layout.refresh)) : Node::Int(0);
+    root.kids.push_back(Node::Array({s("rbbz_mobile_startup_update"), c({s("do"),
+        Node::Array({revision, read("revision")}),
+        c({s("if_else"), read("portrait"), c({s("do"),
+            c({s("unless"), portrait, c(std::move(layout.capture)), Layout::Set(kMode, Node::Int(1))}),
+            c({s("unless"), c({s("=="), Layout::Property(kRevision), revision}),
+                c(std::move(layout.apply)), Layout::Set(kRevision, revision)}),
+            refresh}), reset}), Node::Int(1)})}));
+    return true;
+  }
+  return false;
+}
+
+bool AddMobilePowerupsLayout(std::vector<Node>* roots, float aspect,
+                             const ui::input_font::MobileSceneGroups& groups, std::string* error) {
+  if (!AddPortraitPowerupsLayout(roots, aspect, error, true)) return false;
+  using Layout = MobileStartupLayout;
+  const auto s = Layout::S;
+  const auto c = Layout::C;
+  const auto f = Layout::F;
+  const auto read = [](std::string_view field) {
+    return Layout::C({Layout::S("read_file"), Node::String("rbbz-mobile-layout/" + std::string(field))});
+  };
+  const auto write = [](std::string_view field) {
+    return Layout::C({Layout::S("write_file"), Node::String("rbbz-mobile-layout/lists/" + std::string(field)),
+                      Node::Int(0)});
+  };
+  const auto showing = [&](std::string_view object, bool enabled) {
+    return c({s(object), s("set_showing"), s(enabled ? "TRUE" : "FALSE")});
+  };
+  const auto call = [&](const char* method) { return c({Node::Var("this"), s(method)}); };
+  constexpr char kPanel[] = "powerup_select_panel";
+  constexpr char kMode[] = "rbbz_mobile_powerups_portrait";
+  constexpr char kVersion[] = "rbbz_mobile_powerups_revision";
+  const auto portrait = Layout::Property(kMode), revision = Layout::Property(kVersion);
+  const auto details = Layout::Property("rbbz_powerup_info");
+  const auto geometry = Node::Var("rbbz_powerups_geometry");
+  auto* enter = PanelMethod(roots, kPanel, "enter");
+  auto* exit = PanelMethod(roots, kPanel, "exit");
+  auto* poll = PanelMethod(roots, kPanel, "poll");
+  if (!enter || !exit || !poll) return false;
+  enter->kids.push_back(Layout::Set(kVersion, Node::Int(uint32_t(-1))));
+  poll->kids.insert(poll->kids.begin() + 1, call("rbbz_mobile_powerups_layout"));
+  exit->kids.push_back(c({s("if"), details, call("rbbz_close_powerup_info")}));
+  exit->kids.push_back(c({s("if"), portrait, call("rbbz_restore_powerups_layout")}));
+
+  Layout change;
+  const auto layout = ui::PortraitPowerups(aspect);
+  const auto pose = [&](std::string_view name, float x, float z, float scale = 1) {
+    change.Pos(name, f(x), f(z));
+    change.Scale(name, f(scale), f(scale));
+  };
+  const auto text = [&](std::string_view name, float width, float size, uint32_t alignment = 0x22) {
+    change.Field(s(name), s("width"), f(width));
+    change.Field(s(name), s("alignment"), Node::Int(alignment));
+    change.Field(s(name), Node::Array({s("styles"), Node::Int(0), s("text_size")}), f(size));
+  };
+  for (const char* name : {"powerup_panel.grp", "Lists.grp", "Selected_Song.grp", "description.grp",
+                           "type_1.grp", "type_2.grp", "type_3.grp", "cred_column.grp"})
+    pose(name, 0, 0);
+  pose("powerup_select.lst", -120 * layout.category_scale, layout.categories_z, layout.category_scale);
+  static constexpr std::array choices{"active_powerups.lst", "passive_powerups_a.lst",
+                                      "passive_powerups_b.lst"};
+  for (const char* name : choices) {
+    // The Overdrive strip inherits sub_in.trans, even after its native
+    // entrance settles. Keep that animation and offset its authored endpoint.
+    const bool overdrive = name == std::string_view("active_powerups.lst");
+    pose(name, -64 * layout.choices_scale + (overdrive ? 107.59846f : 0.f),
+         layout.choices_z + (overdrive ? 31.57781f : 0.f), layout.choices_scale);
+    change.Field(s(name), s("display_num"), Node::Int(layout.choices));
+    change.Field(s(name), s("max_display"), Node::Int(layout.choices - 1));
+  }
+  for (const char* name : {"powerup_select.lst", choices[0], choices[1], choices[2]}) {
+    const bool categories = name == std::string_view("powerup_select.lst");
+    // Symbol aliases resolve the loaded list resources. The property getter
+    // can return the directory object rather than its alias.
+    change.Field(s(name), s("list_resource"),
+                 s(categories ? "portrait_powerup_categories" : "portrait_powerup_choices"),
+                 s(categories ? "list_powerup_main_select" : "list_powerup_left_to_right_temp"));
+    change.apply.push_back(c({s(name), s("refresh")}));
+    change.restore.push_back(c({s(name), s("refresh")}));
+  }
+  const auto width_scale = layout.width / 249;
+  const auto left = -layout.width / 2;
+  const float album_scale = 44.f / 165 * width_scale;
+  pose("album_art_panel.mesh", left + 6, layout.card_z + 165 * album_scale / 2, album_scale);
+  for (const auto& [name, z, size] : {std::tuple{"selection_title.lbl", 149.f, 12.f},
+                                      {"selection_artist.lbl", 139.f, 10.f}}) {
+    pose(name, left + 58 * width_scale, z);
+    text(name, layout.width - 64 * width_scale, size * width_scale, 0x21);
+  }
+  const float meter_scale = layout.width / 480;
+  change.Vector(s("difficulty"), "set_local_scale", "get_local_scale",
+                f(meter_scale), f(meter_scale), f(meter_scale));
+  change.Pos("difficulty", f(left + 64 * width_scale), f(118));
+  size_t i = 0;
+  for (const char* name : {"diff_bass", "diff_drum", "diff_guitar", "diff_keys", "diff_vocals"}) {
+    change.Vector(c({s("difficulty"), s("find"), s(name)}), "set_local_pos", "get_local_pos",
+                  f(55 + (i / 3) * 170.f), f(0), f((1 - int(i % 3)) * 20.f));
+    ++i;
+  }
+  for (const auto& [name, x] : {std::pair{"your_monies_text.lbl", -layout.width / 4},
+                                {"your_cred.lbl", layout.width / 4}}) {
+    // The coins label is the child of coins.trans. Its settled transform
+    // remains separate from the zeroed credit column to keep the pulse.
+    const bool coins = name == std::string_view("your_monies_text.lbl");
+    pose(name, x - (coins ? 860.52344f : 0.f), layout.currency_z - (coins ? 185.84744f : 0.f));
+    text(name, layout.width / 2 - 4, 9);
+  }
+  for (const auto& [name, token, x] : {std::tuple{"title_deployed.lbl", "rbbz_powerup_overdrive", -layout.width / 3},
+       {"title_seeded.lbl", "rbbz_powerup_note", 0.f}, {"title_automatic.lbl", "rbbz_powerup_track", layout.width / 3}}) {
+    pose(name, x, layout.CategoryCaptionZ());
+    text(name, layout.width / 3 - 4, 10 * width_scale);
+    change.Field(s(name), s("text_token"), s(token));
+  }
+  const auto detail_apply_at = change.apply.size(), detail_restore_at = change.restore.size();
+  change.Text("name.lbl", f(layout.width - 20), f(18 * width_scale), 0x22, 30);
+  change.Pos("name.lbl", f(0), f(layout.name_z));
+  change.Text("powerup_desc.lbl", f(layout.width - 20), f(14 * width_scale), 0x22, layout.description_height);
+  change.Pos("powerup_desc.lbl", f(0), f(layout.description_z));
+  std::vector<Node> restore_description{s("do")};
+  restore_description.insert(restore_description.end(),
+      std::make_move_iterator(change.restore.begin() + detail_restore_at),
+      std::make_move_iterator(change.restore.end()));
+  change.restore.resize(detail_restore_at);
+  std::vector<Node> wide_description{s("do")};
+  wide_description.insert(wide_description.end(), change.apply.begin() + detail_apply_at, change.apply.end());
+  // Both UILabels inherit the landscape description group's native offset.
+  // While Details is open, align them with the modal frame at the center.
+  for (auto& command : wide_description) {
+    if (command.kids.size() != 5 || command.kids[1].text != "set_local_pos") continue;
+    command.kids[2] = f(339.47223f);
+    command.kids[4] = f(60.73837f + (command.kids[0].text == "name.lbl" ? layout.name_z : layout.description_z));
+  }
+  change.capture.insert(change.capture.begin() + 1,
+      c({s("if"), details, call("rbbz_restore_powerup_description")}));
+  change.restore.push_back(c({s("if_else"), details, c(std::move(wide_description)),
+                                                   call("rbbz_restore_powerup_description")}));
+  pose("confirm.grp", 0, 0, ui::PortraitPromptScale(aspect));
+  pose("purchasing_text.lbl", -7.16908f, -165.82331f);
+  text("purchasing_text.lbl", layout.width, 11);
+
+  for (const auto& group : groups.portrait) {
+    change.apply.push_back(showing(group, true));
+    change.restore.push_back(showing(group, false));
+  }
+  for (const auto& group : groups.landscape) {
+    change.apply.push_back(showing(group, false));
+    change.restore.push_back(showing(group, true));
+  }
+  change.apply.insert(change.apply.begin() + 1, write("capture"));
+  change.apply.push_back(write("restore"));
+  change.restore.insert(change.restore.begin() + 1, write("capture"));
+  change.restore.push_back(write("restore"));
+  for (auto& root : *roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 || root.kids[2].text != kPanel) continue;
+    root.kids.insert(root.kids.end(), change.bookmarks.begin(), change.bookmarks.end());
+    root.kids.push_back(Node::Array({s(kMode), Node::Int(0)}));
+    root.kids.push_back(Node::Array({s(kVersion), Node::Int(uint32_t(-1))}));
+    root.kids.push_back(Node::Array({s("rbbz_restore_powerup_description"), c(std::move(restore_description))}));
+    root.kids.push_back(Node::Array({s("rbbz_restore_powerups_layout"),
+        c(std::move(change.restore)), Layout::Set(kMode, Node::Int(0))}));
+    root.kids.push_back(Node::Array({s("rbbz_mobile_powerups_layout"),
+        c({s("do"), Node::Array({geometry, read("revision")}),
+            c({s("unless"), c({s("=="), geometry, revision}),
+                c({s("if_else"), read("portrait"),
+                    c({s("if"), c({s("||"), portrait, read("lists/ready")}),
+                        c({s("unless"), portrait, c(std::move(change.capture)),
+                            c(std::move(change.apply)), Layout::Set(kMode, Node::Int(1))}),
+                        Layout::Set(kVersion, geometry)}),
+                    c({s("do"), c({s("if"), portrait, call("rbbz_restore_powerups_layout")}),
+                        Layout::Set(kVersion, geometry)})})})})}));
+    return true;
+  }
+  return false;
 }
 
 bool AddPortraitLoadingLayout(std::vector<Node>* roots, bool song_loading,
@@ -3307,9 +4603,12 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                       bool rename_ultimate_settings) {
   const bool portrait_hud = portrait_gameplay.value_or(portrait_interface);
   namespace screen = ui::screen;
+  namespace font = ui::input_font;
+  const bool mobile_splash = screen::CurrentMenuConfiguration().mobile_window_orientation;
   const bool download_prompt = screen::CurrentMenuConfiguration().rhythmverse_row ||
                                screen::CurrentMenuConfiguration().menu_refresh_trial;
   MenuRecords built;
+  std::map<std::string, font::MobileSceneLayout> mobile_panel_layouts;
   MenuRefreshRoutes installed_routes;
   if (refresh_routes) *refresh_routes = {};
   auto note = [notes](std::string line) {
@@ -3368,7 +4667,29 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     if (pump_startup_window) pump_startup_window();
     return true;
   };
-  {
+  if (mobile_splash) {
+    const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
+    std::vector<uint8_t> buttons, welcome;
+    if (!read(font::kListRecord, &buttons, error) ||
+        !read("ui/calibration/gen/cal_welcome.milo_xbox", &welcome, error)) return false;
+    for (const auto* path : {font::kCalibrationRecord, "ui/calibration/gen/cal_welcome.milo_xbox",
+                             "ui/calibration/gen/cal_manual.milo_xbox", "ui/calibration/gen/cal_quick.milo_xbox",
+                             "ui/calibration/gen/cal_complete.milo_xbox", "ui/calibration/gen/cal_failed.milo_xbox",
+                             font::kControllerSceneRecord}) {
+      std::vector<uint8_t> native, wide, compact;
+      if (!read(path, &native, error) ||
+          !font::PreparePortraitControls(native, buttons, welcome, aspect, &compact, error)) return false;
+      if (path == std::string_view(font::kCalibrationRecord)) {
+        if (!font::PrepareCalibrationLayout(native, &wide, error)) return false;
+      } else {
+        wide = std::move(native);
+      }
+      const auto file = std::filesystem::path(path).filename().string();
+      const auto key = file.substr(0, file.size() - 5);  // guest file token omits "_xbox"
+      if (!font::PrepareMobileScene(wide, compact, &built[path], &mobile_panel_layouts[key], error))
+        return false;
+    }
+  } else {
     std::vector<uint8_t> source, buttons, welcome;
     if (!read(ui::input_font::kCalibrationRecord, &source, error) ||
         (portrait_interface && !read(ui::input_font::kListRecord, &buttons, error)) ||
@@ -3379,7 +4700,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           ui::input_font::PrepareCalibrationLayout(
             source, &built[ui::input_font::kCalibrationRecord], error))) return false;
   }
-  if (portrait_interface) {
+  if (portrait_interface && !mobile_splash) {
     std::vector<uint8_t> buttons, welcome;
     if (!read(ui::input_font::kListRecord, &buttons, error) ||
         !read("ui/calibration/gen/cal_welcome.milo_xbox", &welcome, error)) return false;
@@ -3397,7 +4718,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   if (!edit("ui/calibration/gen/calibration.dtb", [&](auto& roots) {
         return FadeCalibrationButtonAfterCountdown(&roots, error) &&
-            (!portrait_interface || PreparePortraitCalibrationFlow(&roots, error));
+            (!(portrait_interface || mobile_splash) || PreparePortraitCalibrationFlow(&roots, error));
       })) return false;
   if (screen::CurrentMenuConfiguration().controller_layout_enabled &&
       !edit("config/gen/beatmatch_controller.dtb", [&](auto& roots) {
@@ -3423,11 +4744,31 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     }
     if (pump_startup_window) pump_startup_window();
   }
-  if (!screen::CurrentMenuConfiguration().show_currency || portrait_interface) {
+  ui::input_font::MobileSceneGroups mobile_powerup_groups;
+  if (mobile_splash) {
+    namespace font = ui::input_font;
+    const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
+    std::vector<uint8_t> source, buttons;
+    if (!read(font::kPowerupSelectRecord, &source, error) ||
+        !read(font::kListRecord, &buttons, error) ||
+        !font::PrepareMobilePowerups(source, buttons, aspect, &built[font::kPowerupSelectRecord],
+                                      &mobile_powerup_groups, error)) return false;
+    for (const bool categories : {true, false}) {
+      const auto path = categories ? font::kPortraitPowerupCategoriesRecord
+                                   : font::kPortraitPowerupChoicesRecord;
+      if (!read(categories ? "ui/resource/lists/gen/list_powerup_main_select.milo_xbox" :
+                             "ui/resource/lists/gen/list_powerup_left_to_right_temp.milo_xbox",
+                &source, error) ||
+          !font::PreparePortraitPowerupList(source, categories, &built[path], error)) return false;
+    }
+  }
+  if (!screen::CurrentMenuConfiguration().show_currency || portrait_interface || mobile_splash) {
     if (!edit("ui/powerup_select/gen/powerup_select.dtb", [&](auto& roots) {
-          return (screen::CurrentMenuConfiguration().show_currency || HidePowerupCurrency(&roots, error)) &&
-              (!portrait_interface || AddPortraitPowerupsLayout(
-                  &roots, screen::CurrentMenuConfiguration().portrait_aspect, error));
+          if (!screen::CurrentMenuConfiguration().show_currency && !HidePowerupCurrency(&roots, error))
+            return false;
+          const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
+          return mobile_splash ? AddMobilePowerupsLayout(&roots, aspect, mobile_powerup_groups, error)
+                               : !portrait_interface || AddPortraitPowerupsLayout(&roots, aspect, error);
         })) return false;
   }
   const bool show_results_currency = screen::CurrentMenuConfiguration().show_currency;
@@ -3484,7 +4825,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           RouteDownloadPromptFromPlay(&roots);
           PollDownloadPrompt(&roots, "splash_panel");
         }
-        if (portrait_interface && !AddPortraitSplashLayout(
+        if (mobile_splash && !AddMobileSplashLayout(&roots, error)) return false;
+        if (!mobile_splash && portrait_interface && !AddPortraitSplashLayout(
             &roots, screen::CurrentMenuConfiguration().portrait_aspect, error)) return false;
         if (merge_provider) {
           // A compatible provider's own settings entry is *removed*: its pages are all reachable
@@ -3588,6 +4930,9 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             !screen::RerouteRow(&roots, screen::kPauseMenuRow,
             {Node::Command({Node::Symbol("ui"), Node::Symbol("goto_screen"),
                              Node::Symbol(screen::kRootPauseScreen)})}, error)) return false;
+        if (screen::CurrentMenuConfiguration().mobile_window_orientation &&
+            !AddMobilePauseLayout(&roots, screen::CurrentMenuConfiguration().portrait_aspect,
+                                  false, error)) return false;
         // P7: the in-song list's Controls row is retail's own `pause_controls` case, which opened
         // retail's controller page. It now opens our Controls page (the same jump shape retail's
         // case already used, so the measured in-song transition is unchanged); Default Presets
@@ -3597,6 +4942,11 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                              Node::Symbol("settings_controls_pause_screen")})}, error);
       }) || !edit("ui/av_options/gen/av_options.dtb", [&](auto& roots) {
         return screen::ReorganizeAudioPage(&roots, error) && RetargetAudioBassBoost(&roots, error);
+      })) return false;
+  if (screen::CurrentMenuConfiguration().mobile_window_orientation &&
+      !edit("ui/pause/gen/exit_game_confirmation.dtb", [&](auto& roots) {
+        return AddMobilePauseLayout(&roots, screen::CurrentMenuConfiguration().portrait_aspect,
+                                    true, error);
       })) return false;
   constexpr char kUltimateSharedLocale[] = "ulti/locale/gen/locale_mod.dtb";
   constexpr char kUltimateSharedSources[] = "ulti/locale/gen/locale_sources.dtb";
@@ -3757,7 +5107,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           }
         }
       }
-      if (portrait_interface) {
+      if (portrait_interface || mobile_splash) {
         for (const auto& [key, value] : {
                  std::pair{"rbbz_rec_previous", std::string_view("<")},
                  std::pair{"rbbz_rec_next", std::string_view(">")},
@@ -3775,7 +5125,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             return false;
           }
         }
-        if (!ReplaceRequiredLocaleValue(roots, "song_sort_str",
+        if (portrait_interface && !ReplaceRequiredLocaleValue(roots, "song_sort_str",
                                         text("recomp.library.sort_caption"))) {
           if (error) *error = "song sort locale entry changed";
           return false;
@@ -4057,6 +5407,28 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   // Independently enabled tabs share one cyclic route and one header appearance.
   const auto& menu_config = screen::CurrentMenuConfiguration();
+  const bool mobile_songs = menu_config.mobile_window_orientation;
+  ui::input_font::MobileSongSceneGroups mobile_song_groups;
+  if (mobile_songs) {
+    namespace font = ui::input_font;
+    std::vector<uint8_t> source, buttons, scene;
+    if (!read(font::kSongSelectRecord, &source, error) || !read(font::kListRecord, &buttons, error) ||
+        !font::PrepareMobileSongs(source, buttons, menu_config.portrait_aspect, &scene, &mobile_song_groups, error) ||
+        !font::PreparePortraitCanvas(scene, &built[font::kSongSelectRecord], error)) return false;
+    if (!portrait_interface) {
+      // The shared song panel can enter portrait during a landscape launch.
+      // Its new list resources must be in the mounted archive from boot.
+      for (const bool grouped : {true, false}) {
+        if (!read(grouped ? "ui/resource/lists/gen/list_mysongs.milo_xbox" :
+                            "ui/resource/lists/gen/list_popup.milo_xbox", &source, error) ||
+            !font::PreparePortraitSongList(source, buttons, grouped,
+                &built[grouped ? font::kPortraitSongListRecord : font::kPortraitSongSearchRecord], error))
+          return false;
+      }
+      if (!read("ui/resource/lists/gen/list_popup.milo_xbox", &source, error) ||
+          !font::PreparePortraitShortcuts(source, &built[font::kPortraitShortcutsRecord], error)) return false;
+    }
+  }
   const auto management_portrait = portrait_interface ? std::optional{menu_config.portrait_aspect} : std::nullopt;
   bool song_management_available = false;
   {
@@ -4092,6 +5464,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             : ConfigureLibraryHeaderBar(&roots, headers, error))) return false;
         if (four_by_three && !FitFourByThreeHeader(&roots, error)) return false;
         if (download_prompt) PollDownloadPrompt(&roots, "background_panel");
+        if (mobile_songs) return FitMobileLibraryHeader(&roots, menu_config.portrait_aspect, error);
         return !portrait_interface || FitPortraitLibraryHeader(&roots, menu_config.portrait_aspect, error);
       })) return false;
   if (!edit("ui/gen/transition_screens.dtb", [&](auto& roots) {
@@ -4110,13 +5483,16 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
               : RouteLibraryHeaderNavigation(&roots, tab, headers, error))) return false;
           if (tab == LibraryHeader::kMessages &&
               !ConfigureMessagesUpdateInbox(&roots, error)) return false;
+          if (tab == LibraryHeader::kMessages && mobile_songs &&
+              !AddMobilePauseLayout(&roots, menu_config.portrait_aspect, true, error, true)) return false;
           if (tab == LibraryHeader::kSongs) {
             // The portrait rewrite updates the title's selection branch before the
             // library routes wrap that branch with refresh and launch guards.
-            if (portrait_interface &&
-                !AddPortraitSongsLayout(&roots, menu_config.portrait_aspect, error)) return false;
+            if ((portrait_interface || mobile_songs) && !AddPortraitSongsLayout(
+                &roots, menu_config.portrait_aspect, error, mobile_songs ? &mobile_song_groups : nullptr)) return false;
             std::string why;
-            if (!ui::song_management::AddLibraryRoutes(&roots, song_management_available, &why, management_portrait))
+            if (!ui::song_management::AddLibraryRoutes(&roots, song_management_available, &why,
+                                                       management_portrait, mobile_songs))
               note("the My Songs management route was refused: " + why);
             else if (song_management_available && four_by_three &&
                      !FitFourByThreePanel(&roots, ui::song_management::kLibraryPanel, error))
@@ -4148,18 +5524,27 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   // the reason is reported. The P2 spike's netcache rewrite above stays gated on its own cvar and
   // is independent of these.
   if (screen::CurrentMenuConfiguration().rhythmverse_row) {
+    ui::input_font::MobileSceneGroups mobile_queue_groups;
     {
       std::vector<uint8_t> popup, info, buttons, list;
       const float aspect = menu_config.portrait_aspect;
       if (!read("ui/error/gen/error_general.milo_xbox", &popup, error) ||
           !read("ui/store/gen/store_info.milo_xbox", &info, error) ||
           !read(ui::input_font::kListRecord, &buttons, error) ||
-          !ui::input_font::PrepareDownloadQueue(popup, info, buttons, portrait_interface, aspect,
-                                               &built[store::kDownloadQueueScene], error) ||
-          !read("ui/resource/lists/gen/list_store_songpage.milo_xbox", &list, error) ||
-          !ui::input_font::PrepareDownloadQueueList(list, portrait_interface,
-                                                   &built[store::kDownloadQueueList], error))
+          !read("ui/resource/lists/gen/list_store_songpage.milo_xbox", &list, error))
         return false;
+      if (mobile_splash) {
+        if (!ui::input_font::PrepareMobileDownloadQueue(popup, info, buttons, aspect,
+              &built[store::kDownloadQueueScene], &mobile_queue_groups, error) ||
+            !ui::input_font::PrepareDownloadQueueList(list, false, &built[store::kDownloadQueueList], error) ||
+            !ui::input_font::PrepareDownloadQueueList(list, true, &built[store::kCompactDownloadQueueList], error))
+          return false;
+      } else if (!ui::input_font::PrepareDownloadQueue(popup, info, buttons, portrait_interface, aspect,
+                     &built[store::kDownloadQueueScene], error) ||
+                 !ui::input_font::PrepareDownloadQueueList(list, portrait_interface,
+                                                          &built[store::kDownloadQueueList], error)) {
+        return false;
+      }
     }
     std::vector<uint8_t> store_ui_bytes;
     std::vector<Node> store_ui_roots;
@@ -4207,10 +5592,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         note("routing the store's Search row to the keyboard was refused: " + why);
       }
       why.clear();
-      if (!store::AddDownloadQueue(&store_ui_roots, &why, portrait_interface, four_by_three)) {
+      if (!store::AddDownloadQueue(&store_ui_roots, &why, portrait_interface, four_by_three, mobile_splash)) {
         if (error) *error = "the Downloads panel could not be authored: " + why;
         return false;
       }
+      if (mobile_splash && !AddMobileStorePanelLayout(&store_ui_roots, store::kDownloadQueuePanel, "queue",
+                                                   mobile_queue_groups, menu_config.portrait_aspect, error))
+        return false;
       // P9-7: the store's Start button opens the Search Song Filter page, and Back from there
       // returns to the store front menu - the shipped case's own back target, re-pointed at a page
       // whose Back reads its current screen (store_payload.h).
@@ -4285,7 +5673,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         note("routing the details page's Download rows was refused: " + why);
       }
       why.clear();
-      if (!store::AddLibraryManagement(&info_roots, &why, song_management_available, management_portrait)) {
+      if (!store::AddLibraryManagement(&info_roots, &why, song_management_available,
+                                       management_portrait, mobile_splash)) {
         note("adding the details page's library management was refused: " + why);
       } else if (song_management_available && four_by_three &&
                  !FitFourByThreePanel(&info_roots, ui::song_management::kStorePanel, &why)) {
@@ -4303,7 +5692,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     }
   }
   if (!read(screen::kSceneSourceRecord, &built[screen::kSceneRecord], error)) return false;
-  if (portrait_interface) {
+  if (portrait_interface || mobile_splash) {
     std::vector<uint8_t> buttons, scene, tutorials_scene;
     const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
     if (!read(ui::input_font::kListRecord, &buttons, error) ||
@@ -4318,8 +5707,22 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             return false;
           }
           file->kids[1].text = "../options_menu/settings_tutorials.milo";
+          if (mobile_splash) {
+            auto* enter = PanelMethod(&roots, "tutorials_panel", "enter");
+            if (!enter) return false;
+            enter->kids.push_back(Node::Command({Node::Symbol("header.lbl"), Node::Symbol("set"),
+                                                 Node::Symbol("text_token"), Node::Symbol("tutorial")}));
+          }
           return true;
         })) return false;
+    if (mobile_splash) {
+      std::vector<uint8_t> stock = built[screen::kSceneRecord];
+      if (!font::PrepareMobileScene(stock, scene, &scene,
+              &mobile_panel_layouts["settings_menu.milo"], error) ||
+          !font::PrepareMobileScene(stock, tutorials_scene, &tutorials_scene,
+              &mobile_panel_layouts["settings_tutorials.milo"], error)) return false;
+      mobile_panel_layouts["settings_menu_pause.milo"] = mobile_panel_layouts.at("settings_menu.milo");
+    }
     built[screen::kSceneRecord] = std::move(scene);
     built["ui/options_menu/gen/settings_tutorials.milo_xbox"] = std::move(tutorials_scene);
   }
@@ -4332,28 +5735,49 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     const auto aspect = menu.portrait_aspect;
     const bool four_stop_wheel = menu.render_scales_in_display;
     if (!read(audio_path, &source, error) ||
-        (portrait_interface && !read(ui::input_font::kListRecord, &buttons, error)) ||
-        !ui::input_font::PrepareAudioScene(source, buttons, aspect, portrait_interface, &audio, error))
+        ((portrait_interface || mobile_splash) && !read(font::kListRecord, &buttons, error)) ||
+        !font::PrepareAudioScene(source, buttons, aspect, portrait_interface && !mobile_splash, &audio, error))
+      return false;
+    std::vector<uint8_t> compact_audio;
+    if (mobile_splash && !font::PrepareAudioScene(source, buttons, aspect, true, &compact_audio, error))
       return false;
     if (!menu.mobile_video_modes) {
-      if (!ui::input_font::PrepareRenderScaleScene(audio, aspect, portrait_interface, four_stop_wheel,
+      if (!ui::input_font::PrepareRenderScaleScene(audio, aspect, portrait_interface && !mobile_splash, four_stop_wheel,
                                                   &built[scale_path], error)) return false;
+      if (mobile_splash) {
+        std::vector<uint8_t> compact_scale;
+        if (!font::PrepareRenderScaleScene(compact_audio, aspect, true, four_stop_wheel,
+                                          &compact_scale, error) ||
+            !font::PrepareMobileScene(built.at(scale_path), compact_scale, &built.at(scale_path),
+                                      &mobile_panel_layouts["settings_scale.milo"], error)) return false;
+        mobile_panel_layouts["settings_scale_pause.milo"] = mobile_panel_layouts.at("settings_scale.milo");
+      }
       built["ui/av_options/gen/settings_scale_pause.milo_xbox"] = built[scale_path];
     }
+    if (mobile_splash && !font::PrepareMobileScene(audio, compact_audio, &audio,
+                            &mobile_panel_layouts["av_options.milo"], error)) return false;
     built[audio_path] = std::move(audio);
     if (four_stop_wheel &&
         (!read(ui::input_font::kFourStopWheelSource, &source, error) ||
          !ui::input_font::PrepareFourStopWheel(source,
              &built[ui::input_font::kFourStopWheelRecord], error))) return false;
 
-    if (portrait_interface) {
+    if (portrait_interface || mobile_splash) {
       constexpr char credits_path[] = "ui/credits/gen/credits.milo_xbox";
       constexpr char credits_list_path[] = "ui/resource/lists/gen/list_credits.milo_xbox";
+      std::vector<uint8_t> compact;
       if (!read(credits_path, &source, error) ||
-          !ui::input_font::PreparePortraitCredits(source, buttons, aspect, &built[credits_path], error) ||
-          !read(credits_list_path, &source, error) ||
-          !ui::input_font::PreparePortraitCreditsList(source, aspect,
-                                                     &built[credits_list_path], error)) return false;
+          !font::PreparePortraitCredits(source, buttons, aspect, &compact, error)) return false;
+      if (mobile_splash) {
+        if (!font::PrepareMobileScene(source, compact, &built[credits_path],
+                                      &mobile_panel_layouts["credits.milo"], error)) return false;
+      } else {
+        built[credits_path] = std::move(compact);
+      }
+      const char* target = mobile_splash ?
+          "ui/resource/lists/gen/list_mobile_credits_portrait.milo_xbox" : credits_list_path;
+      if (!read(credits_list_path, &source, error) ||
+          !font::PreparePortraitCreditsList(source, aspect, &built[target], error)) return false;
     }
   }
   {
@@ -4520,19 +5944,122 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     }
   }
   std::string initial_loading_tip;
-  if (portrait_interface || loading::kHiddenTips.size() != 0) {
+  if (mobile_splash || portrait_interface || loading::kHiddenTips.size() != 0) {
     if (!edit("ui/loading/gen/loading.dtb", [&](auto& roots) {
-          return (loading::kHiddenTips.size() == 0 ||
-                  FilterLoadingTipPool(roots, &initial_loading_tip, error)) &&
-                 (!portrait_interface || AddPortraitLoadingLayout(&roots, true,
-                    screen::CurrentMenuConfiguration().portrait_aspect, error));
+          if (loading::kHiddenTips.size() != 0 &&
+              !FilterLoadingTipPool(roots, &initial_loading_tip, error)) return false;
+          if (mobile_splash) return AddMobileStartupLayout(&roots, "loading_panel", error);
+          return !portrait_interface || AddPortraitLoadingLayout(&roots, true,
+              screen::CurrentMenuConfiguration().portrait_aspect, error);
         })) return false;
   }
-  if (portrait_interface) {
+  if (portrait_interface || mobile_splash) {
     if (!edit("ui/startup/gen/autosave_icon_startup.dtb", [&](auto& roots) {
+          if (mobile_splash) return AddMobileStartupLayout(&roots, "autosave_warning_panel", error);
           return AddPortraitAutosaveLayout(&roots, error,
               screen::CurrentMenuConfiguration().portrait_aspect);
         })) return false;
+  }
+  if (portrait_interface || mobile_songs) {
+    namespace font = ui::input_font;
+    const auto aspect = menu_config.portrait_aspect;
+    std::vector<uint8_t> source, buttons, background, scene;
+    font::MobileSceneGroups inbox_groups, recommendation_groups;
+    const auto compose = [&](const char* path, const auto& transform) {
+      const auto found = built.find(path);
+      if (found == built.end()) {
+        if (error) *error = "library routing record missing: " + std::string(path);
+        return false;
+      }
+      std::vector<Node> roots;
+      ui::dtb::RootHeader header;
+      const auto& record = found->second;
+      if (!ui::dtb::Parse(record.data(), record.size(), &roots, &header, error) || !transform(roots))
+        return false;
+      found->second = ui::dtb::Compile(roots, header);
+      return true;
+    };
+    if (!read(font::kListRecord, &buttons, error) ||
+        !read(font::kMessagesRecord, &source, error) ||
+        !(mobile_songs ? font::PrepareMobileMessages(source, buttons, aspect, &scene, &inbox_groups, error)
+                       : font::PreparePortraitMessages(source, buttons, aspect, &scene, error))) return false;
+    built[font::kMessagesRecord] = std::move(scene);
+    if (!compose("ui/inbox/gen/inbox.dtb", [&](auto& roots) {
+          return AddPortraitMessagesLayout(&roots, aspect, error, mobile_songs) &&
+                 (!mobile_songs || AddMobileHubLayout(&roots, aspect, true, inbox_groups, error));
+        })) return false;
+    if (!read("ui/resource/lists/gen/list_inbox.milo_xbox", &source, error) ||
+        !font::PreparePortraitMessagesList(source, buttons, aspect, &scene, error)) return false;
+    built[font::kPortraitMessagesListRecord] = std::move(scene);
+    if (!read("ui/background/gen/background.milo_xbox", &background, error) ||
+        !read(font::kRecommendationsRecord, &source, error) ||
+        !(mobile_songs ? font::PrepareMobileRecommendations(source, buttons, background, aspect, &scene,
+                                                            &recommendation_groups, error)
+                       : font::PreparePortraitRecommendations(source, buttons, background, aspect, &scene, error)))
+      return false;
+    built[font::kRecommendationsRecord] = std::move(scene);
+    if (!compose("ui/recommendations/gen/recommendations.dtb", [&](auto& roots) {
+          return AddPortraitRecommendationsLayout(&roots, aspect, error, mobile_songs) &&
+                 (!mobile_songs || AddMobileHubLayout(&roots, aspect, false, recommendation_groups, error));
+        })) return false;
+    if (!read("ui/resource/lists/gen/list_recommendations_albums.milo_xbox", &source, error) ||
+        !font::PreparePortraitRecommendationList(source, aspect, &scene, error)) return false;
+    built[font::kPortraitRecommendationListRecord] = std::move(scene);
+    if (!read("ui/resource/lists/gen/list_home_lb.milo_xbox", &source, error) ||
+        !font::PreparePortraitRecommendationLeaderboard(source, aspect, &scene, error)) return false;
+    built[font::kPortraitRecommendationLeaderboardRecord] = std::move(scene);
+  }
+  if (mobile_splash && menu_config.rhythmverse_row) {
+    namespace font = ui::input_font;
+    std::vector<uint8_t> source, buttons;
+    if (!read(font::kListRecord, &buttons, error)) return false;
+    std::map<std::string_view, font::MobileSceneGroups> groups;
+    for (const auto kind : {"menu", "browser", "details", "info", "chrome", "dialog"}) {
+      const bool dialog = std::string_view(kind) == "dialog";
+      const auto path = dialog ? std::string("ui/error/gen/error_general.milo_xbox") :
+          std::string_view(kind) == "chrome" ? std::string("ui/store/gen/store.milo_xbox") :
+          std::string("ui/store/gen/store_") + kind + ".milo_xbox";
+      if (!read(path, &source, error) ||
+          !font::PrepareMobileStore(source, buttons, kind, menu_config.portrait_aspect,
+                                    &built[dialog ? font::kMobileStoreDialogRecord : path],
+                                    &groups[kind], error)) return false;
+    }
+    for (const auto& [kind, original] : {std::pair{"menu", "list_store_frontmenu"},
+          {"browser", "list_held_button"}, {"info", "list_store_songpage"}}) {
+      if (!read(std::string("ui/resource/lists/gen/") + original + ".milo_xbox", &source, error) ||
+          !font::PreparePortraitStoreList(source, buttons, kind,
+              &built[std::string("ui/resource/lists/gen/portrait_store_") + kind + ".milo_xbox"], error))
+        return false;
+    }
+    for (const bool info : {false, true}) {
+      const auto path = info ? "ui/store/gen/store_info.dtb" : "ui/store/gen/store.dtb";
+      auto record = built.find(path);
+      if (record == built.end()) {
+        if (error) *error = "mobile store requires its generated screen records";
+        return false;
+      }
+      std::vector<Node> roots;
+      ui::dtb::RootHeader header;
+      if (!ui::dtb::Parse(record->second.data(), record->second.size(), &roots, &header, error)) return false;
+      if (!info && !AddMobileStoreBanner(&roots, error)) return false;
+      for (const auto& [panel, kind] : {std::pair{"store_menu_panel", "menu"},
+           {"store_browser_panel", "browser"}, {"store_info_panel", "info"},
+           {"store_details_panel", "details"}, {"store_panel", "chrome"}}) {
+        if ((std::string_view(kind) == "info") == info &&
+            !AddMobileStorePanelLayout(&roots, panel, kind, groups.at(kind),
+                                       menu_config.portrait_aspect, error)) return false;
+      }
+      const std::string_view dialog = info ? store::kDownloadPanelName : store::kSearchLoadingPanel;
+      const bool has_dialog = std::ranges::any_of(roots, [&](const auto& root) {
+        return root.tag == ui::dtb::kCommand && root.kids.size() >= 3 &&
+            root.kids[0].text == "new" && root.kids[2].text == dialog;
+      });
+      if (has_dialog && !AddMobileStorePanelLayout(&roots, dialog, "dialog", groups.at("dialog"),
+                                                 menu_config.portrait_aspect, error)) return false;
+      record->second = ui::dtb::Compile(roots, header);
+    }
+  }
+  if (portrait_interface) {
     std::vector<uint8_t> source, buttons, scene;
     const auto songs_aspect = screen::CurrentMenuConfiguration().portrait_aspect;
     namespace font = ui::input_font;
@@ -4546,37 +6073,16 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         !font::PreparePortraitResultsBreakdown(source, career, accuracy, buttons, songs_aspect, &scene, error))
       return false;
     built[font::kResultsBreakdownRecord] = std::move(scene);
-    if (!edit("ui/inbox/gen/inbox.dtb", [&](auto& roots) {
-          return AddPortraitMessagesLayout(&roots, songs_aspect, error);
-        })) return false;
-    if (!read(ui::input_font::kMessagesRecord, &source, error) ||
-        !ui::input_font::PreparePortraitMessages(source, buttons, songs_aspect, &scene, error)) return false;
-    built[ui::input_font::kMessagesRecord] = std::move(scene);
-    if (!read("ui/resource/lists/gen/list_inbox.milo_xbox", &source, error) ||
-        !ui::input_font::PreparePortraitMessagesList(source, buttons, songs_aspect, &scene, error)) return false;
-    built[ui::input_font::kPortraitMessagesListRecord] = std::move(scene);
-    if (!edit("ui/recommendations/gen/recommendations.dtb", [&](auto& roots) {
-          return AddPortraitRecommendationsLayout(&roots, songs_aspect, error);
-        })) return false;
     std::vector<uint8_t> background;
     if (!read("ui/background/gen/background.milo_xbox", &background, error) ||
-        !read(ui::input_font::kRecommendationsRecord, &source, error) ||
-        !ui::input_font::PreparePortraitRecommendations(source, buttons, background, songs_aspect, &scene, error)) return false;
-    built[ui::input_font::kRecommendationsRecord] = std::move(scene);
-    if (!read("ui/resource/lists/gen/list_recommendations_albums.milo_xbox", &source, error) ||
-        !ui::input_font::PreparePortraitRecommendationList(source, songs_aspect, &scene, error)) return false;
-    built[ui::input_font::kPortraitRecommendationListRecord] = std::move(scene);
-    if (!read("ui/resource/lists/gen/list_home_lb.milo_xbox", &source, error) ||
-        !ui::input_font::PreparePortraitRecommendationLeaderboard(source, songs_aspect, &scene, error)) return false;
-    built[ui::input_font::kPortraitRecommendationLeaderboardRecord] = std::move(scene);
-    if (!edit("ui/song_leaderboard/gen/career_leaderboard.dtb", [&](auto& roots) {
+        !edit("ui/song_leaderboard/gen/career_leaderboard.dtb", [&](auto& roots) {
           return AddPortraitCareerLeaderboardLayout(&roots, error);
         }) ||
         !read(ui::input_font::kCareerLeaderboardRecord, &source, error) ||
         !ui::input_font::PreparePortraitCareerLeaderboard(
             source, buttons, background, songs_aspect, &scene, error)) return false;
     built[ui::input_font::kCareerLeaderboardRecord] = std::move(scene);
-    if (screen::CurrentMenuConfiguration().rhythmverse_row) {
+    if (!mobile_splash && screen::CurrentMenuConfiguration().rhythmverse_row) {
       for (const bool info : {false, true}) {
         const auto found = built.find(info ? "ui/store/gen/store_info.dtb" : "ui/store/gen/store.dtb");
         if (found == built.end()) {
@@ -4606,29 +6112,33 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       }
     }
 
-    if (!read(ui::input_font::kPowerupSelectRecord, &source, error) ||
-        !read(ui::input_font::kListRecord, &buttons, error) ||
-        !ui::input_font::PreparePortraitPowerups(source, buttons, songs_aspect, &scene, error)) return false;
-    if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
-      source = std::move(scene);
-      if (!ui::input_font::PreparePowerupSelect(source, &scene, error)) return false;
+    if (!mobile_splash) {
+      if (!read(ui::input_font::kPowerupSelectRecord, &source, error) ||
+          !read(ui::input_font::kListRecord, &buttons, error) ||
+          !ui::input_font::PreparePortraitPowerups(source, buttons, songs_aspect, &scene, error)) return false;
+      if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
+        source = std::move(scene);
+        if (!ui::input_font::PreparePowerupSelect(source, &scene, error)) return false;
+      }
+      built[ui::input_font::kPowerupSelectRecord] = std::move(scene);
+      for (const bool categories : {true, false}) {
+        if (!read(categories ? "ui/resource/lists/gen/list_powerup_main_select.milo_xbox" :
+                               "ui/resource/lists/gen/list_powerup_left_to_right_temp.milo_xbox", &source, error) ||
+            !ui::input_font::PreparePortraitPowerupList(source, categories, &scene, error)) return false;
+        built[categories ? ui::input_font::kPortraitPowerupCategoriesRecord :
+                           ui::input_font::kPortraitPowerupChoicesRecord] = std::move(scene);
+      }
     }
-    built[ui::input_font::kPowerupSelectRecord] = std::move(scene);
-    for (const bool categories : {true, false}) {
-      if (!read(categories ? "ui/resource/lists/gen/list_powerup_main_select.milo_xbox" :
-                             "ui/resource/lists/gen/list_powerup_left_to_right_temp.milo_xbox", &source, error) ||
-          !ui::input_font::PreparePortraitPowerupList(source, categories, &scene, error)) return false;
-      built[categories ? ui::input_font::kPortraitPowerupCategoriesRecord :
-                         ui::input_font::kPortraitPowerupChoicesRecord] = std::move(scene);
+    if (!mobile_songs) {
+      if (!read(ui::input_font::kSongSelectRecord, &source, error) ||
+          !read(ui::input_font::kListRecord, &buttons, error) ||
+          !ui::input_font::PreparePortraitSongs(source, buttons, songs_aspect, &scene, error)) return false;
+      if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
+        source = std::move(scene);
+        if (!ui::input_font::PrepareSongSelect(source, &scene, error)) return false;
+      }
+      built[ui::input_font::kSongSelectRecord] = std::move(scene);
     }
-    if (!read(ui::input_font::kSongSelectRecord, &source, error) ||
-        !read(ui::input_font::kListRecord, &buttons, error) ||
-        !ui::input_font::PreparePortraitSongs(source, buttons, songs_aspect, &scene, error)) return false;
-    if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
-      source = std::move(scene);
-      if (!ui::input_font::PrepareSongSelect(source, &scene, error)) return false;
-    }
-    built[ui::input_font::kSongSelectRecord] = std::move(scene);
     for (const bool grouped : {true, false}) {
       if (!read(grouped ? "ui/resource/lists/gen/list_mysongs.milo_xbox" :
                           "ui/resource/lists/gen/list_popup.milo_xbox", &source, error) ||
@@ -4642,22 +6152,24 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         !ui::input_font::PreparePortraitActions(source,
             screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
     built[ui::input_font::kPortraitActionsRecord] = std::move(scene);
-    if (!read(ui::input_font::kLoadingRecord, &source, error) ||
-        !ui::input_font::PreparePortraitSongLoading(source, songs_aspect, &scene, error)) return false;
-    if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
-      if (!ui::input_font::PrepareLoading(scene, &source, error)) return false;
-      scene = std::move(source);
+    if (!mobile_splash) {
+      if (!read(ui::input_font::kLoadingRecord, &source, error) ||
+          !ui::input_font::PreparePortraitSongLoading(source, songs_aspect, &scene, error)) return false;
+      if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
+        if (!ui::input_font::PrepareLoading(scene, &source, error)) return false;
+        scene = std::move(source);
+      }
+      built[ui::input_font::kLoadingRecord] = std::move(scene);
+      if (!read(ui::input_font::kAutosaveRecord, &source, error) ||
+          !ui::input_font::PreparePortraitAutosave(source,
+              screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
+      built[ui::input_font::kAutosaveRecord] = std::move(scene);
+      if (!read(ui::input_font::kConnectionRecord, &source, error) ||
+          !read(ui::input_font::kListRecord, &buttons, error) ||
+          !ui::input_font::PreparePortraitConnection(source, buttons,
+              screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
+      built[ui::input_font::kConnectionRecord] = std::move(scene);
     }
-    built[ui::input_font::kLoadingRecord] = std::move(scene);
-    if (!read(ui::input_font::kAutosaveRecord, &source, error) ||
-        !ui::input_font::PreparePortraitAutosave(source,
-            screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
-    built[ui::input_font::kAutosaveRecord] = std::move(scene);
-    if (!read(ui::input_font::kConnectionRecord, &source, error) ||
-        !read(ui::input_font::kListRecord, &buttons, error) ||
-        !ui::input_font::PreparePortraitConnection(source, buttons,
-            screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
-    built[ui::input_font::kConnectionRecord] = std::move(scene);
     if (!read(ui::input_font::kSplashListRecord, &source, error) ||
         !read(ui::input_font::kListRecord, &buttons, error) ||
         !ui::input_font::PreparePortraitSplashList(source, buttons, &scene, error,
@@ -4668,18 +6180,76 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     if (!read(ui::input_font::kSceneRecord, &source, error) ||
         !ui::input_font::PreparePortraitSplashFont(source, &scene, error)) return false;
     built[ui::input_font::kPortraitSplashFontRecord] = std::move(scene);
-    std::vector<uint8_t> splash, themed;
-    if (!read(ui::input_font::kSplashRecord, &splash, error) ||
-        !ui::input_font::PreparePortraitSplash(splash, buttons,
-            screen::CurrentMenuConfiguration().portrait_aspect, &themed, error)) return false;
-    if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
-      if (!ui::input_font::PrepareSplash(themed, &splash, error)) return false;
-      themed = std::move(splash);
+    if (!mobile_splash) {
+      std::vector<uint8_t> splash, themed;
+      if (!read(ui::input_font::kSplashRecord, &splash, error) ||
+          !ui::input_font::PreparePortraitSplash(splash, buttons,
+              screen::CurrentMenuConfiguration().portrait_aspect, &themed, error)) return false;
+      if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
+        if (!ui::input_font::PrepareSplash(themed, &splash, error)) return false;
+        themed = std::move(splash);
+      }
+      built[ui::input_font::kSplashRecord] = std::move(themed);
     }
-    built[ui::input_font::kSplashRecord] = std::move(themed);
+  }
+  if (mobile_splash) {
+    namespace font = ui::input_font;
+    std::vector<uint8_t> source, buttons, scene;
+    if (!read(font::kListRecord, &buttons, error) ||
+        !read(font::kSplashListRecord, &built[font::kMobileLandscapeSplashListRecord], error)) return false;
+    if (!portrait_interface &&
+        (!font::PreparePortraitCalibrationList(built.at(font::kMobileLandscapeSplashListRecord), buttons,
+                                              &built[font::kPortraitCalibrationListRecord], error)))
+      return false;
+    if (!read(font::kConnectionRecord, &source, error) ||
+        !font::PreparePortraitConnection(source, buttons, screen::CurrentMenuConfiguration().portrait_aspect,
+                                         &built[font::kConnectionRecord], error, true)) return false;
+    if (portrait_interface) {
+      built[font::kMobilePortraitSplashListRecord] = built.at(font::kSplashListRecord);
+    } else {
+      if (!font::PreparePortraitSplashList(built.at(font::kMobileLandscapeSplashListRecord), buttons,
+              &built[font::kMobilePortraitSplashListRecord], error, built.contains(font::kIconSceneRecord)) ||
+          !read(font::kSceneRecord, &source, error) ||
+          !font::PreparePortraitSplashFont(source, &built[font::kPortraitSplashFontRecord], error))
+        return false;
+    }
+    if (!read(font::kSplashRecord, &source, error) ||
+        !font::PreparePortraitSplash(source, buttons, screen::CurrentMenuConfiguration().portrait_aspect,
+                                    &scene, error, true)) return false;
+    if (screen::CurrentMenuConfiguration().controller_layout_enabled) {
+      if (!font::PrepareSplash(scene, &source, error)) return false;
+      scene = std::move(source);
+    }
+    built[font::kSplashRecord] = std::move(scene);
   }
   if (!read("ui/pause/gen/confirmation_message.milo_xbox",
             &built["ui/pause/gen/settings_confirmation.milo_xbox"], error)) return false;
+  if (screen::CurrentMenuConfiguration().mobile_window_orientation) {
+    namespace font = ui::input_font;
+    std::vector<uint8_t> pause, buttons;
+    const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
+    if (!read(font::kPauseRecord, &pause, error) || !read(font::kListRecord, &buttons, error) ||
+        !font::PrepareMobilePause(pause, buttons, aspect, false, &built[font::kMobilePauseRecord],
+                                  error) ||
+        !font::PrepareMobilePause(built.at("ui/pause/gen/settings_confirmation.milo_xbox"),
+                                  buttons, aspect, true, &built[font::kMobilePauseConfirmationRecord],
+                                  error)) return false;
+    if (!portrait_interface) {
+      std::vector<uint8_t> source;
+      if (!read(font::kSplashListRecord, &source, error) ||
+          !font::PreparePortraitPromptList(source, buttons, &built[font::kPortraitPromptListRecord],
+                                           error)) return false;
+    }
+    constexpr char settings_prompt[] = "ui/pause/gen/settings_confirmation.milo_xbox";
+    std::vector<uint8_t> compact;
+    auto& layout = mobile_panel_layouts["settings_confirmation.milo"];
+    if (!font::PreparePortraitPrompt(built.at(settings_prompt), buttons, aspect, &compact, error) ||
+        !font::PrepareMobileScene(built.at(font::kMobilePauseConfirmationRecord), compact,
+                                  &built.at(settings_prompt), &layout, error)) return false;
+    layout.push_back({.name = "portrait_mobile_pause.grp", .wide_showing = false, .portrait_showing = true});
+    layout.push_back({.name = "popup_neon", .wide_showing = true, .portrait_showing = false});
+    mobile_panel_layouts["settings_confirmation_pause.milo"] = layout;
+  }
   if (portrait_interface) {
     std::vector<uint8_t> scene, source, buttons;
     if (!read(ui::input_font::kPauseRecord, &source, error) ||
@@ -4687,11 +6257,12 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         !ui::input_font::PreparePortraitPause(source, buttons,
           screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
     built[ui::input_font::kPauseRecord] = std::move(scene);
-    if (!ui::input_font::PreparePortraitPrompt(
-          built["ui/pause/gen/settings_confirmation.milo_xbox"],
+    if (!read("ui/pause/gen/confirmation_message.milo_xbox", &source, error) ||
+        !ui::input_font::PreparePortraitPrompt(source, buttons,
           screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
     built["ui/pause/gen/confirmation_message.milo_xbox"] = scene;
-    built["ui/pause/gen/settings_confirmation.milo_xbox"] = std::move(scene);
+    if (!mobile_splash)
+      built["ui/pause/gen/settings_confirmation.milo_xbox"] = std::move(scene);
     if (!read(ui::input_font::kSplashListRecord, &source, error) ||
         !read(ui::input_font::kListRecord, &buttons, error) ||
         !ui::input_font::PreparePortraitPromptList(source, buttons, &scene, error)) return false;
@@ -4710,9 +6281,10 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     std::string why;
     if (read(path, &bytes, &why) &&
         ui::dtb::Parse(bytes.data(), bytes.size(), &roots, &header, &why) &&
-        SetDiscoveryStartLabel(&roots) && AddGraphicsLoadingGate(&roots, &why, portrait_interface) &&
-        (!portrait_interface || AddPortraitLoadingLayout(&roots, false,
-            screen::CurrentMenuConfiguration().portrait_aspect, &why))) {
+        SetDiscoveryStartLabel(&roots) && AddGraphicsLoadingGate(&roots, &why, portrait_interface && !mobile_splash) &&
+        (mobile_splash ? AddMobileStartupLayout(&roots, "server_connect_panel", &why)
+                       : !portrait_interface || AddPortraitLoadingLayout(&roots, false,
+                            screen::CurrentMenuConfiguration().portrait_aspect, &why))) {
       if (download_prompt) {
         const Node prompt = Node::Symbol(screen::kDownloadRefreshScreen);
         if (auto* finish = PanelMethod(&roots, "server_connect_panel", "rbbz_finish_graphics")) {
@@ -4745,7 +6317,27 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   if (portrait_interface) {
     for (auto& [path, bytes] : built) {
-      if (!path.starts_with("ui/") || !path.ends_with(".milo_xbox")) continue;
+      const bool mobile_store_scene = mobile_splash && menu_config.rhythmverse_row &&
+          (path == ui::input_font::kMobileStoreDialogRecord || path == store::kDownloadQueueScene ||
+           path == "ui/store/gen/store.milo_xbox" || path.starts_with("ui/store/gen/store_"));
+      if (!path.starts_with("ui/") || !path.ends_with(".milo_xbox") ||
+          mobile_store_scene ||
+          (mobile_splash && (path == ui::input_font::kSplashRecord ||
+                             path == ui::input_font::kLoadingRecord ||
+                             path == ui::input_font::kAutosaveRecord ||
+                             path == ui::input_font::kConnectionRecord ||
+                             path == ui::input_font::kPowerupSelectRecord ||
+                             path == ui::input_font::kMobilePauseRecord ||
+                             path == ui::input_font::kMobilePauseConfirmationRecord)) ||
+          (mobile_songs && (path == ui::input_font::kSongSelectRecord ||
+                            path == ui::input_font::kMessagesRecord ||
+                            path == ui::input_font::kRecommendationsRecord))) continue;
+      // These hybrid scenes already fit portrait and retain their native
+      // landscape footer's screen-space transform.
+      if (mobile_splash) {
+        const auto name = std::filesystem::path(path).stem().string();
+        if (mobile_panel_layouts.contains(name + ".milo")) continue;
+      }
       std::vector<uint8_t> fitted;
       if (!ui::input_font::PreparePortraitCanvas(bytes, &fitted, error)) return false;
       bytes = std::move(fitted);
@@ -4779,6 +6371,44 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             staged == built.end() ? source : staged->second, loading::kInitialTip,
             initial_loading_tip, &scene, error)) return false;
     built.insert_or_assign(path, std::move(scene));
+  }
+  if (mobile_splash) {
+    for (const char* path : {screen::kDefinitionRecord, "ui/av_options/gen/av_options.dtb",
+                            "ui/controller_config/gen/controller_config.dtb", "ui/credits/gen/credits.dtb",
+                            "ui/tutorials/gen/tutorials.dtb", "ui/calibration/gen/calibration.dtb"}) {
+      std::vector<uint8_t> source;
+      std::vector<Node> roots;
+      ui::dtb::RootHeader header;
+      const auto staged = built.find(path);
+      if (staged != built.end()) source = staged->second;
+      else if (!read(path, &source, error)) return false;
+      if (!ui::dtb::Parse(source.data(), source.size(), &roots, &header, error)) return false;
+      size_t attached = 0;
+      for (size_t index = 0; index < roots.size(); ++index) {
+        auto& root = roots[index];
+        std::string scene;
+        if (root.tag == ui::dtb::kArray && index && roots[index - 1].text == "CAL_AUTO_PANEL") {
+          scene = "cal_auto.milo";
+        } else {
+          const auto file = std::find_if(root.kids.begin(), root.kids.end(), [](const Node& child) {
+            return child.tag == ui::dtb::kArray && child.kids.size() == 2 && child.kids[0].text == "file";
+          });
+          if (file == root.kids.end()) continue;
+          // The four auto steps share their lifecycle through CAL_AUTO_PANEL.
+          scene = std::filesystem::path(file->kids[1].text).filename().string();
+          if (scene == "cal_auto.milo") continue;
+        }
+        const auto layout = mobile_panel_layouts.find(scene);
+        if (layout == mobile_panel_layouts.end() || layout->second.empty()) continue;
+        screen::AddMobileSceneLayout(root, layout->second);
+        ++attached;
+      }
+      if (!attached) {
+        if (error) *error = "mobile settings or calibration panel definitions changed: " + std::string(path);
+        return false;
+      }
+      built.insert_or_assign(path, ui::dtb::Compile(roots, header));
+    }
   }
   *records = std::move(built);
   if (refresh_routes) *refresh_routes = installed_routes;

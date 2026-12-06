@@ -304,6 +304,7 @@
 "recomp.settings.caption.settings_display" = "Fensterdarstellung auf dem Bildschirm wählen"
 "recomp.settings.caption.settings_display_keep" = "Diesen Fenstermodus speichern"
 "recomp.settings.caption.settings_display_menu" = "Größe und Drehung einstellen"
+"recomp.settings.caption.settings_window_display_options" = "Anzeigeoptionen auswählen"
 "recomp.settings.caption.settings_display_revert" = "Vorherigen Fenstermodus wiederherstellen"
 "recomp.settings.caption.settings_dlc_menu_songs" = "Spiele im Menü Musik aus deiner Bibliothek"
 "recomp.settings.caption.settings_dlc_refresh" = "Durchsuche die DLCs erneut aus dem Hauptmenü"

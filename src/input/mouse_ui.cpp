@@ -433,6 +433,19 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
     if (cancel) QueueMenuScrollbar(MouseAction::kScrollbarUp, {NAN, NAN});
     SDL_CaptureMouse(false);
   }
+  bool PointerGeometryReady() {
+    const auto version = MobilePointerGeometryVersion();
+    if (std::exchange(pointer_geometry_, version) == version) return version.has_value();
+    suppressed_mouse_buttons_ |= g_mouse_buttons.exchange(0, std::memory_order_relaxed);
+    g_wheel_detents = 0;
+    EndDrag(false);
+    EndLanePointer();
+    CancelMenuTouch();
+    ui::music::CancelPlayerPointer();
+    ui::download_prompt::RefreshHold().Pointer(ui::download_prompt::PointerPhase::kCancel, 0, 0);
+    last_x_ = last_y_ = -1;
+    return version.has_value();
+  }
   void Detach() {
     EndLanePointer();
     EndDrag();
@@ -498,6 +511,7 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
     // A lost window has no held buttons or keys from the host's point of view: the releases that
     // happen outside it never reach this listener, so the latches must not stay pressed.
     g_mouse_buttons = 0;
+    suppressed_mouse_buttons_ = 0;
     g_window_focused = false;
     last_device::Focus(false);
     song_search_.Reset();
@@ -511,6 +525,7 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
   }
   bool Draw(ImGuiIO& io) override {
     if (!ui_.HasWindow()) return true;
+    PointerGeometryReady();
     MouseMenuFocus(ui_.IsFocused() && !io.WantCaptureMouse && !ui::music::PlayerPointerOver());
     if (lane_pointer_captured_ && (!touch::LanePowerupAvailable() || io.WantCaptureMouse)) EndLanePointer();
     if (!MouseMenuAvailable() || io.WantCaptureMouse ||
@@ -562,6 +577,10 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
       e.handled = true;
       return;
     }
+    if (!PointerGeometryReady() || suppressed_mouse_buttons_) {
+      e.handled = true;
+      return;
+    }
     if (auto changed = e.is_touch ? last_device::Touch() : last_device::MouseMove(e.x, e.y))
       REXLOG_INFO("button_schemes: active {} (device {})", changed->scheme,
                   changed->using_touch ? "touch" : "mouse");
@@ -587,6 +606,12 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
   void OnMouseDown(rex::InputEvent& e) {
     g_pointer_is_touch.store(e.is_touch, std::memory_order_relaxed);
     if (touch::ConsumeMouse(e.is_touch, touch::Phase::kDown, GameScreenActive())) {
+      e.handled = true;
+      return;
+    }
+    const auto button = MouseMask(e.button);
+    if (!PointerGeometryReady() || (suppressed_mouse_buttons_ & button)) {
+      suppressed_mouse_buttons_ |= button;
       e.handled = true;
       return;
     }
@@ -624,7 +649,12 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
   }
   void OnMouseUp(rex::InputEvent& e) {
     g_pointer_is_touch.store(e.is_touch, std::memory_order_relaxed);
-    if (touch::ConsumeMouse(e.is_touch, touch::Phase::kUp, GameScreenActive())) {
+    const bool consumed = touch::ConsumeMouse(e.is_touch, touch::Phase::kUp, GameScreenActive());
+    const bool ready = PointerGeometryReady();
+    const auto button = MouseMask(e.button);
+    const bool suppressed = (suppressed_mouse_buttons_ & button) != 0;
+    suppressed_mouse_buttons_ &= ~button;
+    if (consumed || suppressed || !ready) {
       e.handled = true;
       return;
     }
@@ -651,6 +681,10 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
   }
   void OnMouseWheel(rex::InputEvent& e) {
     g_pointer_is_touch.store(e.is_touch, std::memory_order_relaxed);
+    if (!PointerGeometryReady()) {
+      e.handled = true;
+      return;
+    }
     if (auto changed = e.is_touch ? last_device::Touch() : last_device::MouseWheel())
       REXLOG_INFO("button_schemes: active {} (device {})", changed->scheme,
                   changed->using_touch ? "touch" : "mouse");
@@ -732,6 +766,8 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
   int last_x_ = -1, last_y_ = -1;
   bool dragging_ = false;
   bool lane_pointer_captured_ = false;
+  std::optional<uint64_t> pointer_geometry_{0};
+  uint32_t suppressed_mouse_buttons_ = 0;
   uint32_t drag_screen_ = 0, drag_focus_ = 0;
 };
 }

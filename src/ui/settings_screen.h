@@ -80,6 +80,7 @@
 #include <vector>
 
 #include "ui/dtb_author.h"
+#include "ui/input_font_scene.h"
 
 namespace rb_blitz::input {
 struct EffectiveInput;
@@ -119,6 +120,7 @@ struct MenuConfiguration {
   bool offline_powerups_eligible = false;
   bool manual_restart = false;
   bool mobile_video_modes = false;
+  bool mobile_window_orientation = false;
   bool native_results_screenshots = false;
   bool render_scales_in_display = false;
   bool controller_layout_enabled = false;
@@ -260,6 +262,9 @@ std::vector<dtb::Node> DefinitionRoots();
 // before game.dta/pause.dta, so in-song screens must be created in ui.dtb's init after
 // init.dta has finished, while their resource-owning panels remain in the options record.
 std::vector<dtb::Node> EarlyDefinitionRoots();
+// Attach geometry changes to the existing panel lifecycle, including a shared
+// macro containing a calibration panel's members.
+void AddMobileSceneLayout(dtb::Node& panel, const input_font::MobileSceneLayout& layout);
 bool AddDeferredScreens(std::vector<dtb::Node>* nodes, std::string* reason);
 
 // The panel names, in declaration order. The root is first, and every panel appears twice: once for

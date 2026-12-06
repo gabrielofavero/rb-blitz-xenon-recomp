@@ -886,10 +886,11 @@ ApplicationStrategy StrategyOf(SettingId id) {
 
 ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view version,
                                    std::span<const VersionRule> version_rules,
-                                   bool mobile_preview) {
+                                   bool mobile_preview, bool rotation_mobile_preview) {
   ReleaseSettings release;
   release.platform = platform;
   release.mobile_preview = mobile_preview && platform != HostPlatform::kXbox;
+  release.rotation_mobile_preview = release.mobile_preview && rotation_mobile_preview;
   release.version = version;
   if (!IsMobile(release)) {
     RowRule touch;
@@ -912,10 +913,9 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     RowRule comparison;
     comparison.default_value = BoolValue(false);
     release.rules.emplace(SettingId::kShowRunComparison, std::move(comparison));
-    for (const auto id : {SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation}) {
-      RowRule orientation;
-      orientation.default_value = EnumValue("portrait");
-      release.rules.emplace(id, std::move(orientation));
+    if (!UsesMobileWindowOrientation(release)) {
+      for (const auto id : {SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation})
+        release.rules[id].default_value = EnumValue("portrait");
     }
     RowRule exit;
     exit.default_value = BoolValue(true);
@@ -983,14 +983,33 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     for (const VersionRule& entry : version_rules)
       if (entry.platform == platform && entry.version == match)
         release.rules[entry.id] = entry.rule;
+  if (UsesMobileWindowOrientation(release)) {
+    for (const auto id : {SettingId::kOrientation, SettingId::kInterfaceOrientation,
+                          SettingId::kGameplayOrientation})
+      release.rules[id].hidden = true;
+  }
   return release;
 }
 
 namespace {
 bool g_mobile_preview = false;
+bool g_mobile_rotation_preview = false;
 }
 
-void SetMobilePreviewEnabled(bool enabled) { g_mobile_preview = enabled; }
+void SetMobilePreviewEnabled(bool enabled, bool rotation_enabled) {
+  g_mobile_preview = enabled;
+  g_mobile_rotation_preview = rotation_enabled;
+}
+
+bool CurrentReleaseUsesMobileWindowOrientation() {
+#if defined(RB_BLITZ_IOS) || defined(__ANDROID__)
+  return true;
+#elif defined(__APPLE__)
+  return g_mobile_preview && g_mobile_rotation_preview;
+#else
+  return false;
+#endif
+}
 
 ReleaseSettings CurrentReleaseSettings() {
 #if defined(RBBLITZ_GAME_VERSION)
@@ -1011,7 +1030,8 @@ ReleaseSettings CurrentReleaseSettings() {
 #else
   constexpr auto platform = HostPlatform::kLinux;
 #endif
-  return SettingsForRelease(platform, version, {}, g_mobile_preview && !IsMobile(platform));
+  return SettingsForRelease(platform, version, {}, g_mobile_preview && !IsMobile(platform),
+                            platform == HostPlatform::kMacOS && g_mobile_rotation_preview);
 }
 
 std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
@@ -1029,13 +1049,14 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
       }
     }
     if (descriptor.id == SettingId::kInterfaceRenderScale || descriptor.id == SettingId::kGameplayRenderScale) {
-      const auto orientation_id = descriptor.id == SettingId::kGameplayRenderScale
-          ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
-      const auto rule = release.rules.find(orientation_id);
-      const bool portrait = IsMobile(release.platform) && rule != release.rules.end() &&
-          rule->second.default_value && rule->second.default_value->text == "portrait";
-      const auto basis = release.mobile_preview ? MobilePreviewDisplayBasis(caps.primary_display_size)
-                                              : ProfileDisplayBasis(caps.primary_display_size, false);
+      const auto drawable = caps.mobile_drawable_size;
+      const bool window = UsesMobileWindowOrientation(release) &&
+          drawable.width > 0 && drawable.height > 0;
+      const bool portrait = window && drawable.width < drawable.height;
+      const auto basis = window ? MobileModeDisplayBasis(drawable)
+          : release.mobile_preview ? MobilePreviewDisplayBasis(caps.primary_display_size)
+          : IsMobile(release.platform) ? MobileModeDisplayBasis(caps.primary_display_size)
+          : ProfileDisplayBasis(caps.primary_display_size, false);
       if (release.platform == HostPlatform::kXbox) {
         descriptor.choices = XboxRenderScaleChoices();
         descriptor.compiled_default = IntValue(720);

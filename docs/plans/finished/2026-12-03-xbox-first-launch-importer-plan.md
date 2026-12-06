@@ -11,7 +11,7 @@ optionally add Ultimate 2.11 from a local ZIP or the pinned GitHub release.
 Setup verifies and installs those inputs once. A valid installation opens the
 game directly on subsequent Game-mode launches.
 
-The [Xbox Dev Mode port record](../finished/2026-11-25-xbox-dev-mode-release-plan.md)
+The [Xbox Dev Mode port record](2026-11-25-xbox-dev-mode-release-plan.md)
 documents the private bundled build and the precompiled first-launch approach
 in X5. The [Xbox build and setup guide](../../../installer/xbox/README.md)
 describes the package and upload commands.

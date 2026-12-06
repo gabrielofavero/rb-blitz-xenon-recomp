@@ -16,8 +16,10 @@ bool ConsumeMouse(bool is_touch, Phase phase, bool gameplay);
 // Physical mouse coordinates normalized to the presented guest frame.
 bool ConsumeLanePointer(Phase phase, float guest_x, float guest_y);
 bool LanePowerupAvailable();
-// Shared with the guest HUD transform seam; drawing and hit testing use one layout.
+// Input uses the last presented geometry, while the draw uses the geometry of
+// its guest frame. Both use the same safe-area layout calculation.
 Layout CurrentLayout();
+Layout GuestLayout();
 bool ControlsVisible();
 bool TouchInputActive();
 bool MotionAvailable();

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "settings/runtime_values.h"
+#include "settings/schema.h"
+#include "platform/mobile_window_geometry.h"
 #include "ui/gameplay_presentation.h"
 #include "ui/portrait_viewport.h"
 #include "settings/runtime_settings.h"
@@ -11,7 +13,8 @@
 #include "platform/window_host.h"
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_display.h"
-#include "platform/ios_runtime.h"
+#elif defined(RB_BLITZ_ANDROID)
+#include "platform/android_lifecycle.h"
 #endif
 #if defined(RB_BLITZ_XBOX_UWP)
 #include <imgui.h>
@@ -22,10 +25,53 @@
 #include <array>
 #include <optional>
 
-
-
 namespace rb_blitz::ui {
 namespace {
+#if !defined(RB_BLITZ_XBOX_UWP)
+bool preview_cutout_on_right = false;
+
+SDL_Window* GetSDLWindow(rex::ui::IUISystem& context) {
+  const auto native = context.GetNativeWindow();
+  return native ? static_cast<SDL_Window*>(native->sdl) : nullptr;
+}
+
+bool ObserveWindow(SDL_Window* window) {
+  using namespace platform;
+  if (!settings::schema::CurrentReleaseUsesMobileWindowOrientation()) return false;
+  if (!window || !SDL_IsMainThread()) return true;
+  MobileWindowSample sample;
+  sample.window = sample.surface = SDL_GetWindowID(window);
+  SDL_GetWindowSize(window, &sample.logical_width, &sample.logical_height);
+  SDL_GetWindowSizeInPixels(window, &sample.drawable_width, &sample.drawable_height);
+  sample.active = !(SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
+#if defined(RB_BLITZ_IOS)
+  CompleteIOSWindowSample(sample, SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                        SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr));
+#elif defined(RB_BLITZ_ANDROID)
+  CompleteAndroidWindowSample(sample);
+#else
+  const bool portrait = sample.logical_width < sample.logical_height;
+  sample.orientation = portrait ? MobileOrientation::kPortrait
+      : preview_cutout_on_right ? MobileOrientation::kLandscapeRight
+                                : MobileOrientation::kLandscapeLeft;
+  const int inset = std::min(44, std::min(sample.logical_width, sample.logical_height) / 8);
+  sample.safe_x = !portrait && !preview_cutout_on_right ? inset : 0;
+  sample.safe_y = portrait ? inset : 0;
+  sample.safe_width = sample.logical_width - (portrait ? 0 : inset);
+  sample.safe_height = sample.logical_height - (portrait ? inset + inset / 2 : 0);
+#endif
+  const auto before = CurrentMobileWindowGeometry();
+  const auto after = g_mobile_window_geometry.Publish(sample);
+  if (after.version != before.version)
+    REXLOG_INFO("mobile_geometry: request version={} window={} surface={} orientation={} "
+                "logical={}x{} drawable={}x{} safe={},{} {}x{}",
+                after.version, after.window, after.surface, int(after.orientation),
+                after.logical_width, after.logical_height, after.drawable_width, after.drawable_height,
+                after.safe_x, after.safe_y, after.safe_width, after.safe_height);
+  return true;
+}
+#endif
+
 class GameplayPresentation final : public rex::ui::DialogBase {
  public:
   GameplayPresentation(rex::ui::IUISystem& context,
@@ -40,11 +86,11 @@ class GameplayPresentation final : public rex::ui::DialogBase {
                                     io.DisplaySize.x, io.DisplaySize.y};
 #else
     (void)io;
-    const auto native = context_.GetNativeWindow();
-    auto* window = native ? static_cast<SDL_Window*>(native->sdl) : nullptr;
+    auto* window = GetSDLWindow(context_);
+    const bool follows_window = ObserveWindow(window);
     int width = 0, height = 0;
     SDL_Rect safe{};
-    if (window) {
+    if (window && !follows_window) {
       SDL_GetWindowSize(window, &width, &height);
       SDL_GetWindowSafeArea(window, &safe);
     }
@@ -53,29 +99,44 @@ class GameplayPresentation final : public rex::ui::DialogBase {
 #if defined(RB_BLITZ_IOS)
     void* native_window = window ? SDL_GetPointerProperty(
         SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr) : nullptr;
-    const auto native_viewport = platform::IOSWindowViewport(native_window);
-    if (native_viewport.width > 0 && native_viewport.height > 0) viewport = native_viewport;
     refresh_rate_.Update(native_window, settings::FrameRateLimit(settings::title::fps_limit.Get()));
 #endif
 #endif
-    const auto previous = CurrentPortraitViewport();
-    if (viewport.width != previous.width || viewport.height != previous.height ||
-        viewport.safe_x != previous.safe_x || viewport.safe_y != previous.safe_y ||
-        viewport.safe_width != previous.safe_width || viewport.safe_height != previous.safe_height)
-      REXLOG_INFO("portrait: viewport {}x{}, safe {},{} {}x{}", viewport.width, viewport.height,
-                  viewport.safe_x, viewport.safe_y, viewport.safe_width, viewport.safe_height);
-    PublishPortraitViewport(viewport);
+#if !defined(RB_BLITZ_XBOX_UWP)
+    if (follows_window) {
+      if (auto* presentation = presentation_()) {
+        const auto version = presentation->GetPresentationState().presented_geometry_version;
+        if (platform::g_mobile_window_geometry.ConfirmPresentation(version))
+          REXLOG_INFO("mobile_geometry: presented version={}", version);
+      }
+      // The guest publishes the viewport alongside its camera and target commit.
+      // During preparation the previous image stays fitted to the new drawable.
+    } else
+#endif
+    {
+      const auto previous = CurrentPortraitViewport();
+      if (viewport.width != previous.width || viewport.height != previous.height ||
+          viewport.safe_x != previous.safe_x || viewport.safe_y != previous.safe_y ||
+          viewport.safe_width != previous.safe_width || viewport.safe_height != previous.safe_height)
+        REXLOG_INFO("portrait: viewport {}x{}, safe {},{} {}x{}", viewport.width, viewport.height,
+                    viewport.safe_x, viewport.safe_y, viewport.safe_width, viewport.safe_height);
+      PublishPortraitViewport(viewport);
+    }
     const bool game = input::GameScreenActive();
 #if defined(RB_BLITZ_XBOX_UWP)
     const bool portrait = false;
 #else
     const bool portrait = game ? settings::GameplayPortraitEnabled() : settings::InterfacePortraitEnabled();
-    if (!orientation_ || *orientation_ != portrait) {
+    if (!follows_window && (!orientation_ || *orientation_ != portrait)) {
       if (ApplyOrientation(portrait)) orientation_ = portrait;
     }
 #endif
     const bool compact = settings::CompactPortraitRenderTargetActive();
-    const bool crop = portrait && (game ? !compact : input::PortraitInterfaceCropActive(compact, cropped_));
+#if defined(RB_BLITZ_XBOX_UWP)
+    constexpr bool follows_window = false;
+#endif
+    const bool crop = !follows_window && portrait &&
+                      (game ? !compact : input::PortraitInterfaceCropActive(compact, cropped_));
     const bool render_cutoff = crop && game && rb_blitz::settings::title::portrait_render_cutoff.Get();
     const auto source_width = settings::BootRenderWidth();
     const auto source_height = settings::BootRenderHeight();
@@ -129,21 +190,9 @@ class GameplayPresentation final : public rex::ui::DialogBase {
   }
 #if !defined(RB_BLITZ_XBOX_UWP)
   bool ApplyOrientation(bool portrait) {
-#if defined(RB_BLITZ_IOS) || defined(__ANDROID__)
-    if (!SDL_SetHint(SDL_HINT_ORIENTATIONS,
-                     portrait ? "Portrait" : "LandscapeLeft LandscapeRight")) return false;
-    const auto native = context_.GetNativeWindow();
-    if (!native || !native->sdl) return false;
-    auto* window = static_cast<SDL_Window*>(native->sdl);
-#if defined(RB_BLITZ_IOS)
-    return platform::ApplyIOSOrientation(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
-        SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr), portrait);
-#else
-    // SDL's Android driver refreshes the Activity orientation when this flag changes.
-    const bool resizable = (SDL_GetWindowFlags(window) & SDL_WINDOW_RESIZABLE) != 0;
-    if (!SDL_SetWindowResizable(window, !resizable)) return false;
-    return SDL_SetWindowResizable(window, resizable);
-#endif
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    (void)portrait;
+    return false;
 #else
     if (platform::window_host::Active()) return platform::window_host::SetOrientation(portrait);
     const auto native = context_.GetNativeWindow();
@@ -184,6 +233,53 @@ class GameplayPresentation final : public rex::ui::DialogBase {
   std::string safe_x_, safe_y_, cutoff_;
 };
 }
+void ObserveMobileWindowGeometry(rex::ui::IUISystem& context) {
+#if !defined(RB_BLITZ_XBOX_UWP)
+  ObserveWindow(GetSDLWindow(context));
+#else
+  (void)context;
+#endif
+}
+
+bool HandleMobileRotationPreview(rex::ui::IUISystem& context, rex::InputEvent& event) {
+#if defined(__APPLE__) && !defined(RB_BLITZ_IOS)
+  if (!settings::title::mobile_rotation_preview.Get() || !settings::title::mobile_preview.Get())
+    return false;
+  using Key = rex::VirtualKey;
+  using Type = rex::InputEvent::Type;
+  if ((event.type != Type::kKeyDown && event.type != Type::kKeyUp) ||
+      event.key < Key::kF6 || event.key > Key::kF10) return false;
+  event.handled = true;
+  if (event.type != Type::kKeyDown || event.repeat) return true;
+  auto* window = GetSDLWindow(context);
+  if (!window) return true;
+  if (event.key == Key::kF6) {
+    preview_cutout_on_right = !preview_cutout_on_right;
+    ObserveWindow(window);
+    return true;
+  }
+  const bool portrait = event.key == Key::kF7 || event.key == Key::kF9;
+  const bool tablet = event.key == Key::kF9 || event.key == Key::kF10;
+  preview_cutout_on_right = event.key == Key::kF10;
+  int width = tablet ? 3 : 201;
+  int height = tablet ? 4 : 437;
+  if (!portrait) std::swap(width, height);
+  const int preferred = tablet ? 200 : 2;
+  int multiple = preferred;
+  SDL_Rect usable{};
+  if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window), &usable))
+    multiple = std::max(1, std::min({preferred, (usable.w - 40) / width, (usable.h - 60) / height}));
+  if (!SDL_SetWindowSize(window, width * multiple, height * multiple))
+    REXLOG_WARN("mobile_geometry: preview resize failed: {}", SDL_GetError());
+  ObserveWindow(window);
+  return true;
+#else
+  (void)context;
+  (void)event;
+  return false;
+#endif
+}
+
 std::unique_ptr<rex::ui::IDialog> CreateGameplayPresentation(
     rex::ui::IUISystem& context,
     std::function<rex::gpu::IGraphicsPresentation*()> presentation,

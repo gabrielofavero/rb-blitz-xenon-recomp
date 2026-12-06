@@ -160,6 +160,7 @@ bool PortraitLibraryActive() { return portrait_library; }
 }
 namespace rb_blitz::input::touch {
 Layout CurrentLayout() { return touch_layout; }
+Layout GuestLayout() { return touch_layout; }
 bool PreviewEnabled() { return false; }
 bool TouchInputActive() { return using_touch; }
 bool ButtonsEnabled() { return buttons_enabled; }
@@ -409,6 +410,35 @@ int main() {
   Draw(city, city_shape, true);
   portrait_library = false;
   Draw(foreground, foreground_shape, true);
+
+  BeginCase("landscape flips relocate cached HUD anchors when the cutout changes sides");
+  Reset();
+  width = 1280;
+  height = 720;
+  const auto safe_stars = Make(0, shapes[0], 270);
+  const auto safe_meter = Make(1, shapes[1], -300);
+  rb_blitz::ui::PublishPortraitViewport({800, 450, 36, 0, 764, 450, 1});
+  Draw(safe_stars, shapes[0]);
+  Draw(safe_meter, shapes[1]);
+  Close(Float(safe_stars + 0x78), 270);
+  Close(Float(safe_meter + 0x78), -300 + 38.4);
+  rb_blitz::ui::PublishPortraitViewport({800, 450, 0, 0, 764, 450, 2});
+  Draw(safe_stars, shapes[0]);
+  Draw(safe_meter, shapes[1]);
+  Close(Float(safe_stars + 0x78), 270 - 38.4);
+  Close(Float(safe_meter + 0x78), -300);
+  rb_blitz::ui::PublishPortraitViewport({450, 800, 0, 48, 450, 752, 3, 900, 1600});
+  width = 404;  // Guest target alignment is independent of the drawable aspect.
+  Draw(safe_stars, shapes[0]);
+  Draw(safe_meter, shapes[1]);
+  Close(Float(safe_stars + 0x78), 135 - 17 * .5 - 4);
+  Close(Float(safe_stars + 0x80), 228 - 48 * 480.0 / 800);
+  rb_blitz::ui::PublishPortraitViewport({800, 450, 0, 0, 764, 450, 4});
+  width = 1280;
+  Draw(safe_stars, shapes[0]);
+  Draw(safe_meter, shapes[1]);
+  Close(Float(safe_stars + 0x78), 270 - 38.4);
+  Close(Float(safe_stars + 0x80), 4.35);
 
   BeginCase("portrait layout uses crop bounds while the guest renders an unchanged landscape source");
   Reset();

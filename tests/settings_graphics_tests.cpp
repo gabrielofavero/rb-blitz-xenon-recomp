@@ -1311,6 +1311,61 @@ void TestResolutionProfileCrashRecovery() {
   fs::remove_all(base, code);
 }
 
+void TestMobileOrientationRecovery() {
+  BeginCase("graphics recovery reconciles legacy orientation keys out of mobile journal signatures");
+  std::error_code code;
+  const auto base = fs::temp_directory_path(code) / "rb_blitz-window-orientation-recovery";
+  fs::remove_all(base, code);
+  fs::create_directories(base, code);
+  const auto file = base / "settings.toml";
+  std::string error;
+  const auto interface = SettingId::kInterfaceOrientation;
+  const auto gameplay = SettingId::kGameplayOrientation;
+  const auto filtering = SettingId::kFiltering;
+  GraphicsValues current{{interface, EnumV("portrait")}, {gameplay, EnumV("landscape")},
+                         {filtering, EnumV("16x")}};
+  const GraphicsValues safe{{interface, EnumV("portrait")}, {filtering, EnumV("auto")}};
+  {
+    GraphicsBootState legacy;
+    CHECK_TRUE(legacy.Open(file, &error));
+    auto previous = current;
+    previous[interface] = EnumV("landscape");
+    previous[gameplay] = EnumV("portrait");
+    previous[filtering] = EnumV("4x");
+    CHECK_TRUE(legacy.Begin(previous, &error));
+    CHECK_TRUE(legacy.Presented(&error));
+    auto refused = previous;
+    refused[filtering] = EnumV("16x");
+    legacy.Select(refused, refused, safe, false);
+    CHECK_TRUE(legacy.Begin(refused, &error));
+    CHECK_TRUE(legacy.Rejected(&error));
+
+    ResolutionProfileState old_scale;
+    CHECK_TRUE(old_scale.Open(file, &error));
+    CHECK_TRUE(old_scale.Begin(refused, SettingId::kGameplayRenderScale, "test", &error));
+    CHECK_TRUE(old_scale.Rejected(&error));
+  }
+  {
+    GraphicsBootState mobile;
+    CHECK_TRUE(mobile.Open(file, &error, true));
+    const auto recovered = mobile.Select(current, current, safe, false);
+    CHECK_TRUE(mobile.recovered());
+    CHECK_TRUE(IsToken(recovered.at(filtering), "4x"));
+    CHECK_FALSE(recovered.contains(interface));
+    CHECK_FALSE(recovered.contains(gameplay));
+    const auto forced = mobile.Select(current, current, safe, true);
+    CHECK_TRUE(IsToken(forced.at(filtering), "auto"));
+    CHECK_FALSE(forced.contains(interface));
+
+    ResolutionProfileState mobile_scale;
+    CHECK_TRUE(mobile_scale.Open(file, &error, true));
+    CHECK_TRUE(mobile_scale.Recover(current, &error));
+    current[filtering] = EnumV("8x");
+    CHECK_FALSE(mobile_scale.Recover(current, &error));
+  }
+  fs::remove_all(base, code);
+}
+
 void TestSafeProfileDefaultsAndRestore() {
   BeginCase("first boot and Restore Recommended use the conservative device profile before allocation");
   std::error_code code;
@@ -1383,6 +1438,7 @@ int main() {
   recovery.Query("rbbz-load/recovery/timeout60", &answer); CHECK_FALSE(answer);
   TestSafeProfileDefaultsAndRestore();
   TestResolutionProfileCrashRecovery();
+  TestMobileOrientationRecovery();
   BeginCase("iOS profiles use ten device-relative heights with a true native endpoint");
   for (const auto native : {DisplayMode{1206,2622}, {2622,1206}, {2048,2732}, {1080,2400}}) {
     Service service({}, schema::SettingsForRelease(schema::HostPlatform::kIOS, "test"));
@@ -1391,8 +1447,8 @@ int main() {
     service.SetCapabilities(caps);
     for (const auto orientation : {"portrait", "landscape"}) {
       const bool portrait = orientation == std::string_view("portrait");
-      for (const auto id : {SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation})
-        service.SetBootValues({{id, EnumV(orientation)}}, "test");
+      const auto landscape = DeviceProfileSource(native, false);
+      service.SetMobileDrawableSize(portrait ? DisplayMode{landscape.height, landscape.width} : landscape);
       const auto choices = DeviceRenderScaleChoices(native, portrait);
       CHECK_EQ(choices.size(), 10u);
       CHECK_TRUE(choices.front().token == "720");
@@ -1538,8 +1594,7 @@ int main() {
       if (row.id == SettingId::kLoadGuard) CHECK_TRUE(row.compiled_default.text == "60s");
       if (row.id == SettingId::kOrientation) CHECK_TRUE(row.availability == Availability::kHidden);
       if (row.id == SettingId::kInterfaceOrientation || row.id == SettingId::kGameplayOrientation) {
-        CHECK_TRUE(row.compiled_default.text == (schema::IsMobile(platform) ? "portrait" : "landscape"));
-        CHECK_TRUE(row.availability == Availability::kVisible);
+        CHECK_EQ(row.availability == Availability::kHidden, schema::IsMobile(platform));
         CHECK_TRUE(row.strategy == ApplicationStrategy::kRestart);
       }
       if (row.id == SettingId::kSettingsLabelSize) CHECK_TRUE(row.compiled_default.text == "big");
@@ -1569,6 +1624,8 @@ int main() {
     GraphicsValues recovered{{SettingId::kAspectRatio, EnumV(shape)},
                              {SettingId::kRenderScale, EnumV("3x")},
                              {SettingId::kRenderer, EnumV("d3d12")},
+                             {SettingId::kInterfaceOrientation, EnumV("portrait")},
+                             {SettingId::kGameplayOrientation, EnumV("landscape")},
                              {SettingId::kResolution, ResolutionV(1280, 720)},
                              {SettingId::kAntiAliasing, EnumV("none")}};
     ApplyReleaseGraphicsRules(recovered, ios);
@@ -1576,6 +1633,8 @@ int main() {
     CHECK_TRUE(recovered.at(SettingId::kRenderScale).text == "1x");
     CHECK_TRUE(recovered.at(SettingId::kRenderer).text == "vulkan");
     CHECK_TRUE(recovered.at(SettingId::kAntiAliasing).text == "none");
+    CHECK_FALSE(recovered.contains(SettingId::kInterfaceOrientation));
+    CHECK_FALSE(recovered.contains(SettingId::kGameplayOrientation));
     const auto plan = PlanRenderSettings(mobile_limits, {2622,1206},
         recovered.at(SettingId::kAspectRatio).text, 1);
     CHECK_TRUE(plan.supported);

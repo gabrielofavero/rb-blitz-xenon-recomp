@@ -58,6 +58,7 @@
 #endif
 
 #include <algorithm>
+#include <bit>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -94,6 +95,8 @@
 #include "input/effective_input.h"
 #include "input/native_menu.h"
 #include "ui/portrait_dialog.h"
+#include "ui/portrait_menu.h"
+#include "ui/settings_screen.h"
 #include "input/remap.h"
 #include "input/title_input.h"
 #include "messages/messages_update.h"
@@ -1199,6 +1202,91 @@ void ReturnTextRows(PPCContext& ctx, uint8_t* base, const std::vector<std::strin
 
 bool TakeRead(PPCContext& ctx, uint8_t* base) {
   const std::string path = ArgumentString(base, ctx, ctx.r4.u32, 0);
+  if (path == "rbbz-mobile-layout/songs/revision" || path == "rbbz-mobile-layout/songs/portrait") {
+    const auto viewport = ui::CurrentPortraitViewport();
+    WriteResultCell(base, ctx.r3.u32, path.ends_with("/revision")
+        ? uint32_t(viewport.geometry_version & 0x7fffffff) : uint32_t(InterfacePortraitEnabled()));
+    return true;
+  }
+  if (path == "rbbz-mobile-layout/songs/header") {
+    WriteResultCell(base, ctx.r3.u32, input::PortraitLibraryActive() ? 1u : 0u);
+    return true;
+  }
+  if (path == "rbbz-mobile-layout/songs/ready" || path == "rbbz-mobile-layout/lists/ready") {
+    WriteResultCell(base, ctx.r3.u32, input::MobileListReady() ? 1u : 0u);
+    return true;
+  }
+  if (path == "rbbz-mobile-layout/revision") {
+    const auto viewport = ui::CurrentPortraitViewport();
+    WriteResultCell(base, ctx.r3.u32, uint32_t(viewport.geometry_version & 0x7fffffff));
+    return true;
+  }
+  if (path == "rbbz-mobile-layout/portrait") {
+    WriteResultCell(base, ctx.r3.u32, InterfacePortraitEnabled() ? 1u : 0u);
+    return true;
+  }
+  constexpr std::string_view startup_layout = "rbbz-mobile-layout/startup/";
+  if (path.starts_with(startup_layout)) {
+    const auto field = std::string_view(path).substr(startup_layout.size());
+    const auto viewport = ui::CurrentPortraitViewport();
+    const float aspect = viewport.drawable_height > 0 ? float(viewport.drawable_width) / viewport.drawable_height
+        : ui::screen::CurrentMenuConfiguration().portrait_aspect;
+    const auto splash = ui::PortraitSplash(aspect);
+    const auto connection = ui::PortraitLoading(aspect);
+    const auto song = ui::PortraitSongLoading(aspect);
+    const auto fit = ui::FitPortraitViewport(splash.width / 480, viewport);
+    const std::pair<std::string_view, float> values[] = {
+        {"center_x", fit.x}, {"center_z", fit.z}, {"warning_width", splash.width * .84f * fit.scale},
+        {"warning_text", 16.5f * fit.scale}, {"warning_text_z", fit.Z(-14)},
+        {"warning_spinner", .5f * fit.scale}, {"warning_spinner_z", fit.Z(130)},
+        {"connection_width", connection.text_width * fit.scale}, {"connection_text", connection.text_size * fit.scale},
+        {"connection_status_z", fit.Z(connection.text_bottom_z)}, {"connection_percent_z", fit.Z(connection.percent_z)},
+        {"connection_bar_scale", connection.bar_width / 256 * fit.scale},
+        {"connection_bar_offset", (connection.bar_gap + connection.bar_height / 2) * fit.scale},
+        {"connection_button_x", connection.button_x * fit.scale},
+        {"connection_button_scale", connection.button_scale * fit.scale},
+        {"connection_button_width_scale", connection.button_width / ui::input_font::kMobileConnectionSurfaceWidth * fit.scale},
+        {"connection_footer_z", fit.Z(-187)},
+        {"song_tip_z", fit.Z(song.tip_z)}, {"song_tip_width", song.tip_width * fit.scale},
+        {"song_tip_text", song.tip_size * fit.scale}, {"song_powerups_z", fit.Z(song.powerup_z)},
+        {"song_powerup_step", song.powerup_step * fit.scale}, {"song_powerup_scale", song.powerup_radius / 60 * fit.scale},
+        {"song_powerup_width", song.powerup_name_width * fit.scale}, {"song_powerup_text", song.powerup_name_size * fit.scale},
+        {"song_powerup_name_z", (-song.powerup_radius - 9) * fit.scale}, {"song_status_width", song.status_width * fit.scale},
+        {"song_status_text", song.status_size * fit.scale}, {"song_ready_width", splash.start_text_width * splash.start_scale * fit.scale},
+        {"song_ready_text", splash.start_text_size * splash.start_scale * fit.scale}};
+    const auto value = std::ranges::find(values, field, &std::pair<std::string_view, float>::first);
+    if (value == std::end(values)) return false;
+    WriteResultCell(base, ctx.r3.u32, std::bit_cast<uint32_t>(value->second), 1u);
+    return true;
+  }
+  constexpr std::string_view splash_layout = "rbbz-mobile-layout/splash/";
+  if (path.starts_with(splash_layout)) {
+    const auto field = std::string_view(path).substr(splash_layout.size());
+    const auto viewport = ui::CurrentPortraitViewport();
+    const auto authored_aspect = ui::screen::CurrentMenuConfiguration().portrait_aspect;
+    const float aspect = viewport.drawable_height > 0
+        ? float(viewport.drawable_width) / viewport.drawable_height : authored_aspect;
+    if (field == "revision") {
+      WriteResultCell(base, ctx.r3.u32, uint32_t(viewport.geometry_version & 0x7fffffff));
+    } else if (field == "portrait") {
+      WriteResultCell(base, ctx.r3.u32, InterfacePortraitEnabled() ? 1u : 0u);
+    } else {
+      const auto layout = ui::PortraitSplash(aspect);
+      const auto fit = ui::FitPortraitViewport(layout.width / 480, viewport);
+      const float backdrop_scale = layout.width / (480 * 16.f / 9);
+      const std::pair<std::string_view, float> values[] = {
+          {"center_x", fit.x}, {"center_z", fit.z}, {"logo_scale", layout.logo_scale * fit.scale},
+          {"logo_z", fit.Z(layout.logo_z)}, {"start_scale", layout.start_scale * fit.scale},
+          {"start_z", fit.Z(layout.start_z)}, {"list_fit", fit.scale}, {"list_scale", layout.menu_list_scale},
+          {"list_z", layout.list_z}, {"city_scale", layout.city_scale}, {"city_z", layout.city_z},
+          {"backdrop_scale", backdrop_scale}, {"backdrop_x", 7.18688965f * backdrop_scale},
+          {"shade_scale", layout.width / ui::PortraitSplash(authored_aspect).width}};
+      const auto value = std::ranges::find(values, field, &std::pair<std::string_view, float>::first);
+      if (value == std::end(values)) return false;
+      WriteResultCell(base, ctx.r3.u32, std::bit_cast<uint32_t>(value->second), 1u);
+    }
+    return true;
+  }
   if (path == "rbbz-store/queue/revision") {
     WriteResultCell(base, ctx.r3.u32, static_cast<uint32_t>(
         ::rb_blitz::store::DownloadQueueRevision() & 0x7fffffff));
@@ -1342,6 +1430,12 @@ bool TakeRead(PPCContext& ctx, uint8_t* base) {
 
 bool TakeWrite(PPCContext& ctx, uint8_t* base) {
   const std::string path = ArgumentString(base, ctx, ctx.r4.u32, 0);
+  if (path == "rbbz-mobile-layout/songs/capture" || path == "rbbz-mobile-layout/songs/restore" ||
+      path == "rbbz-mobile-layout/lists/capture" || path == "rbbz-mobile-layout/lists/restore") {
+    input::PreserveMobileList(ctx, base, path.ends_with("/capture"));
+    WriteResultCell(base, ctx.r3.u32, 0);
+    return true;
+  }
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   if (path == "rbbz-ios/game/enter" || path == "rbbz-ios/game/exit") {
 #if defined(RB_BLITZ_ANDROID)

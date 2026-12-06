@@ -10,7 +10,6 @@
 #include "fs/atomic_file.h"
 #include "hooks/settings_bridge_hooks.h"
 #include "localization/catalog.h"
-#include "platform/ios_runtime.h"
 
 #import <objc/runtime.h>
 
@@ -62,6 +61,10 @@ UILabel* PanelLabel(UIFontTextStyle style) {
 @end
 
 @implementation RBBlitzStartupPanel
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+  return UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscape;
+}
+
 - (void)viewDidLoad {
   [super viewDidLoad];
   self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:.55];
@@ -229,7 +232,6 @@ bool g_startup_checked = false;
 UIWindowScene* __weak g_cold_advanced_scene;
 UIWindow* g_advanced_window;
 UIWindow* __weak g_previous_window;
-UIInterfaceOrientation g_previous_orientation;
 std::atomic<bool> g_advanced_active{false};
 
 std::filesystem::path RestoreRequestPath() {
@@ -242,14 +244,11 @@ std::filesystem::path RestoreRequestPath() {
 void DismissAdvanced() {
   UIWindow* previous = g_previous_window;
   g_advanced_window.hidden = YES;
+  g_advanced_window.rootViewController = nil;
   g_advanced_window = nil;
   g_previous_window = nil;
-  if (previous) {
-    [previous makeKeyWindow];
-    if (g_previous_orientation != UIInterfaceOrientationUnknown)
-      rb_blitz::platform::ApplyIOSOrientation((__bridge void*)previous,
-                                               UIInterfaceOrientationIsPortrait(g_previous_orientation));
-  }
+  [previous makeKeyWindow];
+  [previous.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
   g_advanced_active = false;
 }
 }
@@ -265,10 +264,6 @@ void DismissAdvanced() {
   [super viewDidLoad];
   self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   [self showOptions:IOSStartupText("recomp.setup.advanced_description")];
-}
-
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-  return UIInterfaceOrientationMaskPortrait;
 }
 
 - (void)showOptions:(NSString*)message {
@@ -334,7 +329,6 @@ namespace {
 void ShowAdvanced(UIWindowScene* scene, bool cold) {
   if (g_advanced_window) return;
   g_previous_window = scene.keyWindow;
-  g_previous_orientation = scene.interfaceOrientation;
   g_advanced_active = true;
   RBBlitzAdvancedController* controller = [RBBlitzAdvancedController new];
   controller.coldLaunch = cold;
@@ -345,7 +339,6 @@ void ShowAdvanced(UIWindowScene* scene, bool cold) {
   window.rootViewController = controller;
   g_advanced_window = window;
   [window makeKeyAndVisible];
-  rb_blitz::platform::ApplyIOSOrientation((__bridge void*)window, true);
 }
 
 bool IsAdvanced(UIApplicationShortcutItem* item) {

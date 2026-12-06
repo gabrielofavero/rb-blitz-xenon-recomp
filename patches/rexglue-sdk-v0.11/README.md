@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-12-05. **106 SDK patches** target exact
+Status: registered production stack, 2026-12-05. **107 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0134**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0135**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -79,6 +79,17 @@ free. Its optional Xenos interface reports active and retired bytes and the
 submission of the first mailbox write at the current guest size. Lifecycle and
 allocation policies remain in 0102, 0128, 0130 and 0131. The implementation is
 guarded to iOS, and existing graphics interfaces retain their versions.
+
+[0135](0135-vulkan-window-geometry-receipts.patch) transports opt-in window
+geometry through the synthetic Xenos swap packet. Vulkan reports the
+version of a mailbox frame after a successful present at its expected
+drawable size. On iOS, 0132's resize receipt also includes the version of
+the first successful guest submission. This distinguishes rapid reversals
+that reuse target dimensions. SDK transport is architecture-independent.
+The title enables it on iOS ARM64, Android ARM64 and x86-64, and the macOS
+rotation preview. macOS ARM64 is the preview qualification target. Normal
+desktop and Xbox sessions keep the existing untagged packet and paint paths. D3D12 parses the common packet format but
+does not consume geometry tags.
 
 [0134](0134-ios-moltenvk-performance-log.patch) owns opt-in native driver
 activity counters on the direct iOS MoltenVK route. It enables tracking
@@ -418,6 +429,13 @@ region iteration remain unchanged.
 The owning 0077 drawable-size patch explicitly links the Objective-C runtime on
 iOS for its Metal surface messages; other platforms retain their existing links.
 The following 0078 CMake hunk is adjusted for the added lines.
+
+On iOS, 0077 rebuilds the Vulkan swapchain at MoltenVK's concrete native extent
+when the SDL resize event has not arrived. The 0064 nested MoltenVK patch checks
+the same geometry before selecting an image and signaling its acquisition. This
+keeps a mismatched drawable on the normal out-of-date recovery path without
+adding a second Metal status check. Queued presents, deliberate scaling,
+headless rendering and macOS acquire behavior retain their existing paths.
 
 ### Live frontbuffer cache lifecycle (2026-11-18)
 

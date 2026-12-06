@@ -43,6 +43,14 @@ it also observed ordinary faults that the runtime subsequently handled.
 
 ## Portrait library
 
+The mobile My Songs panel switches layouts while it stays open. In landscape it
+shows the original side preview and controls. Portrait moves the preview below
+the song list and restores the touch footer. The native list keeps its song
+provider and selected row. The Mac preview preserved the selected song through
+both landscape sides and the return to portrait. The resized portrait list
+accepted a song tap. Evidence is in
+`out/_swap/mobile-auto-orientation-live/library-ready/`.
+
 Portrait My Songs uses the installed guest scene and native song providers.
 One centered header and the landscape header's animated arrow groups occupy the top; Sort and Search
 sit below it with a larger gap. The grouped list keeps its headings, larger

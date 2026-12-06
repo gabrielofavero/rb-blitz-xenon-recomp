@@ -305,6 +305,7 @@
 "recomp.settings.caption.settings_display" = "Set how the window fills the screen"
 "recomp.settings.caption.settings_display_keep" = "Save this window mode"
 "recomp.settings.caption.settings_display_menu" = "Set screen size and rotation"
+"recomp.settings.caption.settings_window_display_options" = "Set display options"
 "recomp.settings.caption.settings_display_revert" = "Restore the previous window mode"
 "recomp.settings.caption.settings_dlc_menu_songs" = "Play music from your library in menus"
 "recomp.settings.caption.settings_dlc_refresh" = "Rescan your DLC from the main menu without backing out"

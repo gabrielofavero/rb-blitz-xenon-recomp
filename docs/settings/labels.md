@@ -145,12 +145,13 @@ The table lists the English row names and their authored help captions in Help &
 | Audio → Background Music | Music Player | See and switch the current song when library music is enabled |
 | Audio → Background Music | Menu Music Navigation | Switch or pause library or default music with your controller or keyboard |
 | Audio → Background Music | Play Current Song | Jump straight to the currently playing background song in your library |
-| Audio / Video → Video | Display | Set screen size, rotation, and V-Sync |
+| Audio / Video → Video | Display | Set screen size and rotation |
+| Audio / Video → Video, with orientation controls hidden | Display | Set display options |
 | Audio / Video → Video | Graphics | Set smoothing, textures, and effects |
 | Video → Display | Resolution | Set menu and gameplay resolutions |
 | Video → Display | Render Scale | Scale menu and gameplay detail |
 | Video → Display | Window Mode | Set how the window fills the screen |
-| Video → Display | Orientation | Set menu and gameplay orientation |
+| Video → Display (desktop) | Orientation | Set menu and gameplay orientation |
 | Video → Display | V-Sync | Prevent screen tearing |
 | Video → Display | Overscan | Fill the screen to its edges |
 | Display → Resolution | Interface | Set menu detail (higher resolutions may require a restart) |
@@ -158,8 +159,8 @@ The table lists the English row names and their authored help captions in Help &
 | Display → Resolution | Force 16:9 | Use 16:9 resolutions (restart required) |
 | Display → Render Scale | Interface | 1.0 uses native device pixels and may require a restart |
 | Display → Render Scale | Gameplay | 1.0 uses native device pixels and may require a restart |
-| Display → Orientation | Interface | Set menu orientation (restart required) |
-| Display → Orientation | Gameplay | Rotate gameplay and HUD (restart required) |
+| Display → Orientation (desktop) | Interface | Set menu orientation (restart required) |
+| Display → Orientation (desktop) | Gameplay | Rotate gameplay and HUD (restart required) |
 | Video → Graphics | Anti-Aliasing | Smooth edges at a possible performance cost |
 | Video → Graphics | Texture Filtering | Sharpen textures at a possible performance cost |
 | Video → Graphics | Depth of Field | Blur distant scenery |

@@ -104,6 +104,7 @@ class SettingsBoot {
   bool BeforeGraphicsSetup(const std::string& active_renderer);
 
   // OnInit, after the graphics plugin registers Xenos settings and before guest launch.
+  void ApplyInitialMobileDrawable(DisplayMode drawable);
   void BeginStartupShaderCompilation();
 
   // --- 3. OnPostLoadXexImage (after ultimate::Configure) ----------------------------------

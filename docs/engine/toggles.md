@@ -7,6 +7,10 @@ settings have precedence. The SDK and the title resolve the effective language
 before localized guest records and host text are used. See the
 [translation plan](../plans/in-progress/2026-11-29-translation-plan.md).
 
+| Setting | Behavior | Default and scope | Implementation |
+| --- | --- | --- | --- |
+| `blitz.diagnostics.mobile_rotation_preview` | Publish the macOS window through the mobile geometry path | Off by default. Requires `blitz.diagnostics.mobile_preview` and applies for the current launch. | [Runtime settings](../../src/settings/runtime_settings.cpp) and [window policy](../../src/ui/gameplay_presentation.cpp) |
+
 `gpu.xenos.direct_host_resolve` (SDK default **true**) enables the fused
 single-owner RGBA8 resolve on D3D12 RTV and Vulkan FBO. Disable it to compare
 the general EDRAM dump and copy route. SDK patch 0106 owns eligibility and

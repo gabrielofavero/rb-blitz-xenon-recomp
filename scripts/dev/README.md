@@ -112,6 +112,7 @@ Combine these with `run-game` or its one-action equivalent:
 | `--no-dlc` | Point both DLC root and library at an empty folder under `out/`. |
 | `--touch` | Start with touch prompts and treat mouse activity as touch UI activity. |
 | `--mobile` | Use a portrait desktop window, mobile settings UI, mouse-as-touch, and a separate settings copy. |
+| `--mobile-rotation` | macOS mobile preview driven by window size, with phone and tablet presets and simulated insets. |
 | `--quick` | Windowed launch, empty DLC library, and skipped offline dialogs. Windows also presses A after a delay. |
 
 `--mobile` replaces the old `--portrait` spelling. It opens a 201:437 preview window
@@ -133,6 +134,13 @@ mobile session remain in that session's copy. The helper prints its directory.
 Profile selection respects `RBBLITZ_CONTROLLER_SETTINGS_PROFILE`, an explicit
 `--blitz.runtime.launcher_profile=...` argument, and the runtime's settings-directory
 selection. Relative profile arguments resolve from the build directory.
+
+Run `./dev.sh run-game --mobile-rotation` to exercise geometry changes in one
+macOS process. This mode copies saved settings to an isolated profile and follows
+the actual window size. F7 and F8 select the 201:437 phone proportions, and F9
+and F10 select the 3:4 tablet proportions, in portrait and landscape respectively.
+F6 moves the simulated landscape cutout between sides. The shortcuts resize the
+window through SDL, so they follow the same path as dragging a window edge.
 
 `--touch` maps to `--blitz.diagnostics.mouse_as_touch=true`. Mouse movement, clicks,
 and scrolling select touch prompts, including the touch HUD. Keyboard/controller

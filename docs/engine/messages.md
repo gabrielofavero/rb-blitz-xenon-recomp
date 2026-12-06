@@ -290,6 +290,12 @@ Implementation and acceptance evidence are tracked in the
 
 ## 10. Portrait presentation (2026-11-25)
 
+The mobile Inbox keeps the current message and reader open when rotating.
+Landscape restores the split list and reader. Portrait uses one visible list
+slot and follows the selected message. An ARM64 Mac preview switched both
+landscape sides and returned to the same reader. Captures are in
+`out/_swap/mobile-auto-orientation-live/hub-tabs-aligned/`.
+
 `PreparePortraitMessages` generates the native inbox panel with a centered private
 header, three visible feed rows, a reading panel and the native action footer.
 `PreparePortraitMessagesList` derives `portrait_inbox.milo_xbox` from the installed

@@ -233,14 +233,23 @@ inline MobileRenderRisk AssessMeasuredMobileResize(DisplayMode current_pixels, D
   const uint64_t next_area = AlignedPixelCount(next_pixels, capacity);
   if (!current_area || !next_area) return {};
 
-  // A resize can grow the new color and depth owners to the host image height
-  // limit and retain a second pair. Existing owners from other passes and routes
-  // are already charged to live headroom. Budget the new EDRAM pitch separately.
+  // Each Xenos color or depth owner spans at most one EDRAM addressing period
+  // at its pitch. The Vulkan cache rounds up to a row of 80x16 sample tiles
+  // and clamps to the host image height. Wide landscape owners therefore
+  // cannot reach the height limit used by narrow portrait owners.
   constexpr uint64_t max_owner_height = 16384;
   constexpr uint64_t color_and_depth_bytes = 10;
-  const uint64_t owner_width = Align(next_pixels.width, 80 * capacity);
+  constexpr uint64_t edram_tiles = 2048;
+  const uint64_t tile_width = 80 * capacity;
+  const uint64_t tile_height = 16 * capacity;
   const uint64_t samples = native_msaa ? 4 : 1;
-  const uint64_t owner_peak = 2 * owner_width * max_owner_height * color_and_depth_bytes * samples;
+  const uint64_t owner_width = Align(next_pixels.width, tile_width);
+  const uint64_t max_pitch = Align(next_pixels.width * (native_msaa ? 2 : 1), tile_width) / tile_width;
+  // Allow row padding at the largest pitch and 2x MSAA backed by a 4x
+  // attachment on devices without native 2x. Charge two replacement pairs.
+  const uint64_t owner_samples = std::min(owner_width * max_owner_height * samples,
+      (edram_tiles + max_pitch - 1) * tile_width * tile_height * (native_msaa ? 2 : 1));
+  const uint64_t owner_peak = 2 * owner_samples * color_and_depth_bytes;
   const uint64_t target_peak = std::max(next_area * (native_msaa ? 48 : 24), owner_peak);
   const uint64_t mailbox_peak = std::max(next_area * 12,
       Align(live.mailbox * std::max(current_area, next_area) / current_area, 64 * 1024));

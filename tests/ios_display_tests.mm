@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Runs in a UIKit application without initializing or linking SDL.
 #include "platform/ios_display.h"
+#include "platform/mobile_window_geometry.h"
 #include "ui/portrait_menu.h"
+#include "ui/portrait_viewport.h"
 #import <UIKit/UIKit.h>
 #include <cstdio>
 #include <cstdlib>
 
 @interface DisplayTestDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@interface DisplayTestSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* window;
 @end
 
@@ -14,14 +19,58 @@
 - (BOOL)application:(UIApplication*)application didFinishLaunchingWithOptions:(NSDictionary*)options {
   const auto pixels = rb_blitz::platform::IOSNativeDisplaySize();
   if (pixels.first <= 0 || pixels.second <= 0) std::exit(1);
-  self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+  return YES;
+}
+
+- (UISceneConfiguration*)application:(UIApplication*)application
+    configurationForConnectingSceneSession:(UISceneSession*)session
+                                      options:(UISceneConnectionOptions*)options {
+  auto* config = [[UISceneConfiguration alloc] initWithName:nil sessionRole:session.role];
+  config.delegateClass = DisplayTestSceneDelegate.class;
+  return config;
+}
+@end
+
+@implementation DisplayTestSceneDelegate
+- (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session
+                                options:(UISceneConnectionOptions*)options {
+  self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
   self.window.rootViewController = [UIViewController new];
   [self.window makeKeyAndVisible];
+}
+
+- (void)sceneDidBecomeActive:(UIScene*)scene {
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    using namespace rb_blitz::platform;
     using namespace rb_blitz::ui;
-    const auto viewport = rb_blitz::platform::IOSWindowViewport((__bridge void*)self.window);
-    bool ok = viewport.width > 0 && viewport.height > viewport.width &&
+    const auto pixels = IOSNativeDisplaySize();
+    const auto bounds = self.window.rootViewController.view.bounds.size;
+    MobileWindowSample sample{.window = 17, .surface = 17, .logical_width = int(bounds.width),
+                              .logical_height = int(bounds.height),
+                              .drawable_width = pixels.second, .drawable_height = pixels.first,
+                              .active = true};
+    void* native = (__bridge void*)self.window;
+    CompleteIOSWindowSample(sample, native);
+    const PortraitViewport viewport{float(sample.logical_width), float(sample.logical_height),
+                                    float(sample.safe_x), float(sample.safe_y),
+                                    float(sample.safe_width), float(sample.safe_height)};
+    bool ok = sample.active && sample.surface && sample.orientation == MobileOrientation::kPortrait &&
+              viewport.width > 0 && viewport.height > viewport.width &&
               viewport.safe_width > 0 && viewport.safe_height > 0;
+    auto stale = sample;
+    ++stale.logical_width;
+    CompleteIOSWindowSample(stale, native);
+    ok &= stale.orientation == MobileOrientation::kUnknown && stale.transitioning;
+    MobileWindowGeometryState geometry;
+    ok &= geometry.Publish(sample).active;
+    auto inactive = sample;
+    inactive.surface = inactive.window;
+    CompleteIOSWindowSample(inactive, nullptr);
+    ok &= !geometry.Publish(inactive).active && inactive.surface == sample.surface;
+    auto resumed = sample;
+    resumed.surface = resumed.window;
+    CompleteIOSWindowSample(resumed, native);
+    ok &= geometry.Publish(resumed).active;
     if (ok) {
       const float aspect = viewport.width / viewport.height;
       ok &= std::abs(float(pixels.second) / pixels.first - aspect) < .005f;
@@ -48,7 +97,6 @@
     std::fflush(stdout);
     std::exit(ok ? 0 : 1);
   });
-  return YES;
 }
 @end
 

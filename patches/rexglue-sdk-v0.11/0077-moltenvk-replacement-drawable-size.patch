@@ -9,7 +9,7 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host
  #endif
  
  #include "gpu/xenos/host/present_policy.h"
-@@ -584,6 +585,12 @@
+@@ -584,6 +585,12 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
      }
    }
  
@@ -22,6 +22,24 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host
    // On failure from here, call paint_context_.DestroySwapchainAndVulkanSurface before returning.
    if (paint_context_.swapchain_render_pass_format != new_swapchain_format) {
      objects::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device,
+@@ -810,6 +817,17 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+     return VK_NULL_HANDLE;
+   }
+ 
++#if REX_PLATFORM_IOS
++  // UIKit may change the layer size before the SDL resize reaches the renderer.
++  // MoltenVK exposes that native size in currentExtent.
++  if (surface_capabilities.currentExtent.width != UINT32_MAX &&
++      surface_capabilities.currentExtent.height != UINT32_MAX) {
++    width = surface_capabilities.currentExtent.width;
++    height = surface_capabilities.currentExtent.height;
++  }
++  if (!width || !height) return VK_NULL_HANDLE;
++#endif
++
+   VkExtent2D max_framebuffer_extent =
+       objects::GetMax2DFramebufferExtent(vulkan_device->GetProperties());
+   VkExtent2D image_extent;
 diff --git a/src/gpu/xenos/host/metal_surface.h b/src/gpu/xenos/host/metal_surface.h
 new file mode 100644
 --- /dev/null

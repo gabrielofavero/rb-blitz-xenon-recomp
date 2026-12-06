@@ -36,7 +36,8 @@
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
             android:exported="false"
             android:launchMode="singleTask"
-            android:preferMinimalPostProcessing="true" />
+            android:preferMinimalPostProcessing="true"
+            android:screenOrientation="fullUser" />
         <activity
             android:name=".SongImportActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"

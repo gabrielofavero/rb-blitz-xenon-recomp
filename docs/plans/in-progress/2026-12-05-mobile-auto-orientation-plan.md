@@ -1,12 +1,14 @@
 # Mobile auto-orientation
 
-**Status** — Planning, 2026-12-05. Runtime implementation and device acceptance are pending.
+**Status** — In progress, 2026-12-05. Platform geometry, render handoff and
+settings migration are implemented. Open-panel reflow and release acceptance remain open.
 
 ## 1. Expected behavior
 
 - On iOS and Android, follow the orientation the OS applies to the game window. Support upright portrait and both landscape directions, respect the system rotation lock, and rotate while a song, menu, pause panel or dialog is already open.
 - Remove the Interface and Gameplay orientation selectors from mobile settings. A saved orientation from an older build must have no effect on mobile startup, rotation or graphics recovery.
 - Portrait to landscape must render the newly visible scene at the new width. Landscape to portrait must use a compact primary frame with matching camera culling, viewport and scissor. Interactive UI stays inside the safe area while the scene and modal dimming cover the drawable.
+- Restore the original landscape interface in landscape and the touch interface in portrait. An open screen keeps its route and selection while its visual layout and hit targets change together.
 - Preserve the current song, timing, score, pause state and menu position across rotation. Keep adaptive Quality and Performance, user-selected fixed Performance+, and existing refresh and frame-rate behavior.
 
 ## 2. Baseline and evidence
@@ -107,3 +109,289 @@ graphics mode with each capture. Keep release acceptance open until the macOS, s
 physical Android gates pass.
 [Repository testing rules](../../../AGENTS.md) · [iOS packaging](../../../installer/ios/README.md) ·
 [Android packaging](../../../installer/android/README.md)
+
+## 7. Implementation record
+
+### 2026-12-05 — Platform geometry and startup
+
+The title uses committed UIKit and SDL geometry on iOS. The Android Activity
+reports its current surface generation, display rotation and safe insets
+alongside the SDL extent. The mobile title no longer forces a new orientation
+on route entry. Android's Activity follows the user's rotation policy. An
+unlocked OS may also report reverse portrait. The first valid drawable selects
+the initial guest geometry. Zero-sized and inactive surfaces preserve the last
+valid dimensions, and a newer lifetime invalidates stale callbacks and accepts
+only a newly presented frame.
+
+Host replay covered both Android landscape directions, asymmetric inset
+changes, extent mismatch, stale generations and new-surface recovery. The iOS
+UIKit display probe compiled for the arm64 simulator. No simulator was booted
+for execution. Cold boot, background/foreground, OS rotation lock, and the
+importer-to-game window or Activity handoff still require device evidence.
+[Window snapshots](../../../src/platform/mobile_window_geometry.h) ·
+[iOS adapter](../../../src/platform/ios_display.mm) ·
+[Android adapter](../../../src/platform/android_lifecycle.cpp)
+
+### 2026-12-05 — Guest target and Vulkan presentation
+
+The guest frame derives its target from the drawable and the current quality
+tier. The renderer keeps Pause on the existing quality route. Geometry changes
+take priority over adaptive sampling and use the existing target replacement
+boundary and iOS staged preparation. A same-size rotation or safe-area event
+updates layout and input without rebuilding targets. The compact portrait
+camera and culling use the new target width, and Vulkan uses the tagged drawable
+aspect for the visible rectangle. During preparation the previous mailbox
+image remains fitted to the window. An allocation refusal or missing headroom
+holds the selected quality and records the reason.
+
+The Vulkan receipt identifies the guest geometry presented at the required
+drawable extent. iOS retirement checks require the matching tagged submission
+and completed fences before adaptive cadence can sample afresh. The full SDK
+stack, 107 patches and the nested FFmpeg patch, replayed with no outstanding
+files. Host fixtures cover compact target math, duplicate events, reordered
+surface and presentation events, and an iOS resize reversal that reuses
+dimensions. Android admission estimates overlap from available memory and
+Vulkan's existing resource retirement path. Per-allocation Android telemetry,
+settled memory, paint timing, repeated flips, and actual render extents on
+both devices remain open.
+[Render boundary](../../../src/hooks/render_settings.cpp) ·
+[Vulkan receipts](../../../patches/rexglue-sdk-v0.11/0135-vulkan-window-geometry-receipts.patch) ·
+[iOS settling](../../../src/settings/ios_resize_settling.h)
+
+### 2026-12-05 — Live interface and input
+
+Pause and the native confirmation and retail error frames fit their live
+guest groups inside the safe area. HUD anchors use the drawable's geometry.
+Mouse and touch wait for matching presented geometry, clear previous hit
+regions and consume held contacts through release. Host tests cover the
+Pause touch boundary, HUD placement, mouse navigation and portrait transforms.
+
+Guest archives retain their boot-selected authored variants. Panel-specific
+reflow is still needed for the title and loading routes, library and search,
+stock and generated settings, Results, and nested store or conditional
+surfaces. The per-screen inventory in §5 remains to be reconciled and
+exercised. Modal coverage, 44 × 44 logical-pixel targets, focus, scroll and text
+preservation require live acceptance.
+[Panel and input path](../../../src/input/native_menu.cpp) ·
+[HUD anchors](../../../src/hooks/hud_layout_runtime.cpp)
+
+### 2026-12-05 — Settings and upgrades
+
+The mobile Display page omits the Orientation submenu and its two rows. Old
+single and split values and provenance survive an unrelated write or settings
+restore. Mobile recovery excludes the old values from its request identity.
+iOS adaptive recovery retains its mode and budget-calculated startup tiers.
+The desktop and fixed mobile preview still use their existing orientation
+preferences. Settings fixtures passed for iOS and Android release policies,
+clean and upgraded settings, restore and recovery, desktop profile reuse,
+and Xbox visibility and profile policy. Installed upgrade and restore
+remain unverified.
+[Settings service](../../../src/settings/service.cpp) ·
+[Settings store](../../../src/settings/store.cpp) ·
+[Graphics recovery](../../../src/settings/graphics_boot.cpp)
+
+### 2026-12-05 — macOS rotation preview
+
+`./dev.sh run-game --mobile-rotation` uses the macOS release and an isolated
+mobile profile. F7 through F10 resize the SDL window between exact phone
+and tablet aspect ratios. F6 changes the side of the simulated landscape
+cutout. Thirteen developer command tests passed, covering the existing fixed
+preview and the isolated rotation launch. The live pilot used an isolated
+Ultimate profile in Brazilian Portuguese with the fixture's fixed 720-pixel
+render tier. A separate ordinary macOS session exercised window resizing.
+[Preview controls](../../../scripts/dev/README.md#desktop-launch-flags)
+
+The mobile preview rotated the same paused song between 331 × 720 portrait
+and 1565 × 720 landscape guest targets, with matching geometry, presentation
+and input receipts. The camera exposed more of the venue in landscape. The
+test rotated the open Quit Song confirmation, moved the simulated cutout to
+the other landscape edge, and held touch through the next rotation. The
+confirmation stayed open until a new tap on No. Resume returned to the same
+song. Separate runs exercised Help & Options from Pause, phone and tablet
+aspects, and rapid reversals.
+
+The Pause and confirmation panels kept the portrait records selected at
+startup when the window returned to landscape. Their bounds and input
+followed the presented geometry, but the original landscape controls did
+not return. Completing D4 requires making both guest layouts available
+and changing the active layout at the geometry commit while retaining
+the active screen, focus and relevant route state. The full interface
+inventory remains open.
+
+Captures and geometry receipts are in
+`out/_swap/mobile-auto-orientation-live/frame-final/`. Companion evidence
+for Help & Options, tablet aspects and the desktop window is in
+`gameplay/`, `final/` and `desktop/` under the same parent directory.
+
+### 2026-12-05 — Validation and delivery status
+
+- The macOS ARM64 Release build and the focused project test executables built.
+  Of 24 focused fixtures, 23 passed. Direct execution from the release
+  registrations bypassed the SDK's CTest discovery error in
+  `native_pipeline_cache_properties.cmake` (CMP0057). The offline-powerup
+  archive fixture rejected the same retail `song_select.dtb` shape on
+  unmodified HEAD. See `out/_swap/mobile-auto-orientation-mac-tests.log`
+  and `out/_swap/mobile-auto-orientation-offline-powerups-baseline.log`.
+- After the live confirmation fix, the seven focused macOS camera, layout,
+  dialog, native mouse, touch, resize and menu-payload fixtures passed. The
+  installed-record sweep with the local retail archive stopped at earlier
+  record and locale assertions before reaching the confirmation draw-order
+  assertion. The live capture shows the frame behind the working buttons.
+- The 19 iOS packaging tests, eight Android APK audit tests, and 13 developer
+  command tests passed. `git diff --check` passed. The documentation checker
+  reported the same 38 errors and 50 warnings as its baseline, including
+  pre-existing stale references to moved plans.
+- Windows Release preset invocation found no local Windows build directory.
+  Windows D3D12 and Vulkan, Linux Vulkan, Xbox, and Intel macOS remain
+  unqualified. The available Apple builds used CMake 3.31.6 and Ninja 1.13.2
+  in place of the frozen versions. The importer configure allowed the cached
+  toolchain after the frozen-toolchain check rejected it.
+- The macOS gameplay, Pause, confirmation and Resume test passed for rotation,
+  input and song continuity. Live switching between the portrait touch layout
+  and the original landscape layout remains open across §5. The device passes
+  add OS rotation lock, both cutout sides, importer handoff, and resize stress
+  in Quality, Performance, and Performance+.
+- The iOS ARM64 bundled and importer builds refreshed the established unsigned
+  IPAs in `out/ios/packages/`. The archive digests match their audits and the
+  iPhone and iPad orientation declarations cover portrait and both landscape
+  directions. The Android ARM64 and x86-64 debug importer builds refreshed the
+  APKs in `out/android/packages/`. Both APK signatures, 16 KiB alignment, and
+  native ABI inventories verified. Build and package logs use the
+  `out/_swap/mobile-auto-orientation-` prefix.
+- The importer IPA was rebuilt after the macOS findings and remains a
+  validation build while live layout switching is open. Physical iOS and
+  Android acceptance and the Android emulator lifecycle smoke remain
+  unverified.
+
+### 2026-12-05 — iPhone rotation regression
+
+The importer ran on an iPhone 16 Pro in Performance mode. `IMG_9622.PNG`
+and `IMG_9623.PNG` show the portrait title and Your Songs interfaces in a
+2622 × 1206 landscape drawable. The screen recording shows the song still
+advancing inside a narrow portrait image in landscape around 00:04–00:07.
+Main Menu and Your Songs show the same fit around 00:17–00:19 and
+00:24–00:28. Individual frames at 00:07.835 and 00:16.562 show a large
+magenta region during the drawable transition.
+
+The app log shows completed earlier round trips, including version 17 at
+1566 × 720 in landscape. It then records rejected landscape replacements
+at versions 19, 21 and 24 at 1170p during gameplay and at versions 26 and
+28 at 990p in the interface. These requests reached the renderer and
+MoltenVK recreated the swapchain. The memory check withheld the wider
+guest target. It had estimated that the wide attachments extended to the
+host image height limit. Vulkan also limits each color and depth owner to
+one EDRAM addressing period. The revised estimate bounds the new owners
+by their EDRAM tile rows, keeps the existing app reserve and resolve cap,
+and admits both recorded tier and headroom pairs in the host fixture.
+
+The log also records `resize_gpu_pending` after a successful return to
+the same portrait size. The pending retirement now follows a superseding
+geometry tag at the same size and continues to require a new completed
+GPU submission. The captured rollout from 720p to 1170p otherwise follows
+several successive 90-pixel trials. Gameplay in landscape at 720p
+delivered about 45–46 FPS against Performance's 60 FPS target in this run.
+
+The magenta frames also occur at 00:18.81, 00:23.828 and 00:27.622–00:27.647.
+On the return to portrait, the guest target already has the correct size.
+The iOS MoltenVK path now rejects stale swapchain extents before acquiring
+an image and reconnects using the native drawable extent. UIKit samples
+keep their surface lifetime through detachment and wait for consistent
+bounds during rotation without issuing redundant versions. The correction
+still needs a recording from the device to establish whether it removes
+the flashes.
+
+The title and main menu now use both variants of the same native panel.
+The open main menu switched between the original landscape list and the
+portrait touch buttons in the Mac preview. Play Current Song stayed
+selected through both landscape cutout sides and the return to portrait.
+The trace recorded a frame with the previous menu layout before the
+new rows settled. Input resumed with updated hit targets. Your Songs,
+Pause and the remaining panels still need live variant selection.
+
+Device logs and timestamped frame sheets are in
+`out/_swap/mobile-auto-orientation-device/`. Mac menu captures are in
+`out/_swap/mobile-auto-orientation-live/title-refresh/`. The normal-boot run
+in `out/_swap/mobile-auto-orientation-live/start-prompt/` also switched the
+Start prompt, accepted its portrait tap, and reached Pause after four live
+gameplay rotations.
+
+Both ARM64 macOS and iOS importer release targets built. The 107 SDK patches
+and nested dependencies passed strict replay. The focused scale and settling
+fixtures passed 417 and 26 checks, and the shared splash record fixture
+passed 137. All 19 iOS package fixtures passed. The refreshed unsigned
+importer IPA in `out/ios/packages/` matches its audit and the UUIDs of
+the compiled executable, ReXGlue Vulkan runtime and MoltenVK. The
+replacement has not yet run on a physical device.
+
+### 2026-12-05 — Pause and open native screens
+
+The gameplay Pause panel and the native Quit Song and Restart confirmation
+now load scenes that contain landscape art and portrait touch geometry.
+The panels refresh the existing lists when the orientation changes and
+retain their selection. On Mac, Pause switched between its original wide
+frame and its portrait touch buttons with Help & Options selected. The
+test covered both landscape sides, then opened Quit Song, rotated while
+holding a touch, canceled with No and resumed the same song.
+Captures and logs are in
+`out/_swap/mobile-auto-orientation-live/pause-roundtrip/`.
+
+Your Songs keeps its active provider and selection while the title swaps the
+list resource, album card, header and footer. The stock list resources stay
+loaded for the life of the panel. The first style change waits for the native
+list to complete a draw, which resolves a stock custom-element crash on
+portrait-first entry. The Mac preview kept These Days selected through both
+landscape cutout sides and the return to portrait. It displayed the landscape
+side card and accepted a tap on the portrait list after the round trip.
+Captures and logs are in `out/_swap/mobile-auto-orientation-live/library-ready/`.
+Long-library scrolling, search, Shortcuts and the separate song-management
+dialogs still need live coverage.
+
+The autosave warning reflows its existing spinner and localized text while it
+is open. On Mac the longer Portuguese warning wrapped below the spinner and
+returned to its original wide layout in landscape before advancing to Start.
+The loading screen now updates the native panel from the UI poll even while
+Ready waits for input. The portrait-first test switched through both
+landscape cutout sides and back to portrait twice. The wide tip and power-up
+spacing matched direct landscape entry. The same loading session advanced
+into the selected song. A landscape-first run also switched to portrait and
+back before starting the song.
+
+The live tests used the ARM64 macOS 27.2.1 Vulkan preview at a fixed 720p guest
+scale with the Portuguese locale. Evidence is in
+`out/_swap/mobile-auto-orientation-live/startup-final/`,
+`out/_swap/mobile-auto-orientation-live/loading-dispatch-portrait/` and
+`out/_swap/mobile-auto-orientation-live/loading-dispatch-wide/`. The first
+Harmonix logo still appeared squeezed in portrait. The dedicated logo
+playlist and the connection/preparation states need further live coverage.
+
+The macOS ARM64 release and the iOS ARM64 importer release built. The menu
+payload suite passed 5,451 checks and the mobile record suite passed 326
+checks against each of the two installed source archives. The 19 iOS
+packaging tests passed. The Windows release preset had no configured build
+directory on this Mac. Documentation diagnostics stayed at their baseline.
+
+The updated unsigned importer replaced the established IPA in
+`out/ios/packages/`. Archive integrity, all 1,268 file hashes, and the iPhone
+and iPad orientation declarations matched the audit. Its SHA-256 is
+`013ad91746c833b6c3b31a536c910f8dc5a25d6d0090d4f2c6894e9897924742`.
+The corresponding Mac release repeated five orientation changes with Ready
+open and started the song with a simulated touch on the restored portrait
+prompt. Captures are in
+`out/_swap/mobile-auto-orientation-live/loading-release-touch/`.
+This package still needs installation and acceptance on a physical iPhone.
+
+### 2026-12-05 — Library tabs, settings, calibration and Power-Ups
+
+The Mac preview reproduced open panels that kept portrait content inside a
+landscape scene. The live check now includes Messages with the reader open,
+the selected Recommended card, RhythmVerse through search results and the
+download queue, generated settings and confirmations, and calibration inside
+its wizard and manual stages. Power-Ups testing covers the category row,
+the active choice list and Details. Each route keeps its existing panel and
+uses the current window orientation to choose its layout.
+
+The first Power-Ups run restored the native wide selector and description
+panel. It exposed a separate portrait issue in the Overdrive choices. The
+list inherits the settled translation of `sub_in.trans` from its native
+entrance animation. The portrait position compensates for that translation.
+The original landscape list and transition retain their authored positions.

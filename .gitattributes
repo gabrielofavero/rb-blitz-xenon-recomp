@@ -4,4 +4,6 @@
 # to LF so a fresh checkout on any host applies cleanly.
 # A unified diff represents an empty context line with a literal space.
 *.patch text eol=lf whitespace=-blank-at-eol
+# MoltenVK's tab-indented context has a leading unified-diff marker.
+patches/rexglue-sdk-v0.11/thirdparty/moltenvk/*.patch whitespace=-blank-at-eol,-space-before-tab
 *.sh text eol=lf

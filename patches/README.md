@@ -14,13 +14,22 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **106 registered production SDK patches** for exact release commit
+contains the **107 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
 SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0134**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+[0135](rexglue-sdk-v0.11/0135-vulkan-window-geometry-receipts.patch) carries
+an opt-in title geometry version from VdSwap to the Vulkan mailbox and
+reports presentation at the matching drawable extent. iOS also records the
+version on the successful GPU submission used by 0132's resize checks.
+Patch 0053 still owns ordinary output observations, 0126 owns display timing,
+and 0128 and 0130 retain attachment and mailbox lifetime respectively. The
+title supplies tags on iOS, Android and macOS rotation preview. Untagged
+swaps retain the regular path on desktop and Xbox.
 
 [0134](rexglue-sdk-v0.11/0134-ios-moltenvk-performance-log.patch) enables
 opt-in iOS MoltenVK activity counters using instance layer settings and
@@ -636,6 +645,15 @@ iPhone report: a correct captured guest splash with persistent suboptimal screen
 presentation and black visible output. The correction leaves an already-correct
 drawable alone and is covered by a native CAMetalLayer test without a window.
 Device confirmation remains pending.
+
+For iOS, 0077 uses MoltenVK's current native extent to reconnect even when the
+SDL resize is still queued. The nested drawable patch in 0064 moves the existing
+extent check before image acquisition and semaphore signaling. An out-of-date
+drawable follows the existing swapchain recovery path. Headless and deliberately
+scaled swapchains retain MoltenVK's existing extent policy. The queue-present
+path and non-iOS acquire behavior are unchanged. Replay covered the full SDK stack
+and both nested dependencies. Device acceptance still needs to measure flashes
+from frames already queued during rotation.
 
 `0073-moltenvk-asynchronous-queue-submissions.patch` defaults Mac queue submission
 to MoltenVK's ordered asynchronous encoder, preserving explicit

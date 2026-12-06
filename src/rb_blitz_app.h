@@ -14,6 +14,7 @@
 #include "settings/runtime_settings.h"
 #include "assets/texture_override.h"
 #include "platform/bundle_resources.h"
+#include "platform/mobile_window_geometry.h"
 #if defined(RB_BLITZ_ANDROID)
 #include "platform/android_lifecycle.h"
 #endif
@@ -40,6 +41,7 @@
 #include "enhancements.h"
 #include "fs/path_policy.h"
 #include "hooks/gpu_ring_wait.h"
+#include "hooks/render_settings.h"
 #include "hooks/menu_filter.h"
 #include "hooks/dlc.h"
 #include "hooks/content_progress.h"
@@ -308,7 +310,16 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #endif
 #endif
 #endif
-    schema::SetMobilePreviewEnabled(title::mobile_preview.Get());
+    schema::SetMobilePreviewEnabled(title::mobile_preview.Get(),
+#if defined(__APPLE__) && !defined(RB_BLITZ_IOS)
+                                    title::mobile_rotation_preview.Get()
+#else
+                                    false
+#endif
+    );
+#if defined(RB_BLITZ_IOS)
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
+#endif
     profile_apply_ = rb_blitz::profile::ApplyProfileSettings();
     settings_boot_ = std::make_unique<boot::SettingsBoot>();
     boot::SettingsBoot::SetCurrent(settings_boot_.get());
@@ -481,6 +492,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
                               rb_blitz::settings::title::window_resizable.Get());
     }
 #endif
+    rb_blitz::ui::ObserveMobileWindowGeometry(GetUI());
     gameplay_presentation_ = rb_blitz::ui::CreateGameplayPresentation(
         GetUI(),
         [] { return REX_INTERFACE(rex::gpu::IGraphicsPresentation); }, [this] {
@@ -515,6 +527,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::assets::ConfigureTextureOverrides(REX_INTERFACE(rex::gpu::ITextureOverrides));
 
     PumpStartupWindow();
+    rb_blitz::platform::g_mobile_window_geometry.BeginTitle();
+    if (const auto geometry = rb_blitz::platform::CurrentMobileWindowGeometry();
+        geometry.active && settings_boot_)
+      settings_boot_->ApplyInitialMobileDrawable({geometry.drawable_width, geometry.drawable_height});
     const auto boot_started = std::chrono::steady_clock::now();
     auto stage_started = boot_started;
     auto log_stage = [&](const char* stage) {
@@ -724,6 +740,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 
  private:
   void OnUIEvent(const rex::ui::UIEvent& event) override {
+    if (event.GetType() == rex::ui::UIEvent::Type::kResize ||
+        event.GetType() == rex::ui::UIEvent::Type::kDPIChanged)
+      rb_blitz::ui::ObserveMobileWindowGeometry(GetUI());
     if (event.GetType() == rex::ui::UIEvent::Type::kFocus ||
         event.GetType() == rex::ui::UIEvent::Type::kClosing) display_hotkey_.Reset();
     if (event.GetType() == rex::ui::UIEvent::Type::kClosing) {
@@ -742,6 +761,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
   void OnInputEvent([[maybe_unused]] rex::InputEvent& event) override {
 #if !defined(RB_BLITZ_XBOX_UWP)
+    if (rb_blitz::ui::HandleMobileRotationPreview(GetUI(), event)) return;
     const auto action = display_hotkey_.Handle(event);
     if (action == rb_blitz::settings::DisplayHotkey::Action::kNone) return;
     if (action == rb_blitz::settings::DisplayHotkey::Action::kTrial) {
@@ -781,6 +801,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::diag::framerate_probe::ResetIOSSwapCadence();
 #endif
     if (!active) {
+      rb_blitz::platform::g_mobile_window_geometry.Suspend();
       rb_blitz::diag::shader_trace::InvalidateFrameCaptureRoute();
       rb_blitz::input::InvalidateGameplayInput();
       if (checkpoint_frame_timing)
@@ -808,6 +829,13 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       case SDL_EVENT_DID_ENTER_FOREGROUND:
         rb_blitz::ui::download_prompt::SetForeground(true);
         app.SetMobileActive(true);
+        [[fallthrough]];
+      case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+      case SDL_EVENT_WINDOW_RESIZED:
+      case SDL_EVENT_WINDOW_METAL_VIEW_RESIZED:
+      case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
+      case SDL_EVENT_DISPLAY_ORIENTATION:
+        if (SDL_IsMainThread()) rb_blitz::ui::ObserveMobileWindowGeometry(app.GetUI());
         break;
 #if defined(RB_BLITZ_IOS)
       case SDL_EVENT_LOW_MEMORY:

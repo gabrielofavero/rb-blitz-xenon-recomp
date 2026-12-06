@@ -278,6 +278,7 @@ struct CapabilitySnapshot {
   uint32_t logical_processors = 1;  // usable logical processors (ceiling for threads)
   std::string primary_display_id;
   DisplayMode primary_display_size;
+  DisplayMode mobile_drawable_size;  // latest valid OS-applied game window extent
   std::vector<DisplayMode> display_modes;           // truthful, deduped; may be empty
   std::vector<RendererCapability> renderers;        // built/detected/usable/active
   std::vector<DisplayMode> supported_resolutions;   // exact render dims the render path supports

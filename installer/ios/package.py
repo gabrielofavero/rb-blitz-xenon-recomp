@@ -393,6 +393,8 @@ def write_info(app: Path, bundle_id: str, version: str, minimum: str, mode: str 
         icons.append(name)
     icon_data = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": icons,
                                          "UIPrerenderedIcon": False}}
+    orientations = ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft",
+                    "UIInterfaceOrientationLandscapeRight"]
     info = {"CFBundleDevelopmentRegion": "en", "CFBundleDisplayName": "Rock Band Blitz",
             "CFBundleName": "Rock Band Blitz", "CFBundleExecutable": "rb_blitz",
             "CFBundleIdentifier": bundle_id, "CFBundleInfoDictionaryVersion": "6.0",
@@ -406,9 +408,8 @@ def write_info(app: Path, bundle_id: str, version: str, minimum: str, mode: str 
             "UIRequiredDeviceCapabilities": ["arm64", "metal"],
             "NSMotionUsageDescription": "Rapid shakes deploy your ready power-up when Shake to Deploy is on.",
             "NSPhotoLibraryAddUsageDescription": "Save game results screenshots to your photo library.",
-            "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait",
-                                                   "UIInterfaceOrientationLandscapeLeft",
-                                                   "UIInterfaceOrientationLandscapeRight"],
+            "UISupportedInterfaceOrientations": orientations,
+            "UISupportedInterfaceOrientations~ipad": orientations,
             "UIViewControllerBasedStatusBarAppearance": False, "UIStatusBarHidden": True,
             "UIApplicationShortcutItems": [{
                 "UIApplicationShortcutItemType": "io.github.gabrielofavero.rbblitz.advanced",

@@ -218,3 +218,37 @@ new file mode 100644
 +    std::mutex _lock;
 +    T _object = nil;
 +};
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm b/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm
+index 0af2bd4..2c60de2 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm
+@@ -80,8 +80,17 @@
+ 										uint32_t deviceMask,
+ 										uint32_t* pImageIndex) {
+ 
++#if MVK_IOS
++	// A geometry change can race UIKit's resize event. Reject it before acquiring
++	// an image or signaling the semaphore. The old drawable remains available to
++	// the compositor while the app reconnects at the new extent.
++	const VkResult surfaceStatus = getSurfaceStatus();
++	if (surfaceStatus == VK_SUBOPTIMAL_KHR) { return VK_ERROR_OUT_OF_DATE_KHR; }
++	if (surfaceStatus != VK_SUCCESS) { return surfaceStatus; }
++#else
+ 	if ( _device->getConfigurationResult() != VK_SUCCESS ) { return _device->getConfigurationResult(); }
+ 	if ( getIsSurfaceLost() ) { return VK_ERROR_SURFACE_LOST_KHR; }
++#endif
+ 
+ 	// Find the image that has the shortest wait by finding the smallest availability measure.
+ 	MVKPresentableSwapchainImage* minWaitImage = nullptr;
+@@ -100,7 +109,11 @@
+ 	// and signal the semaphore and fence when it's available
+ 	*pImageIndex = minWaitImage->_swapchainIndex;
+ 	VkResult rslt = minWaitImage->acquireAndSignalWhenAvailable((MVKSemaphore*)semaphore, (MVKFence*)fence);
++#if MVK_IOS
++	return rslt;
++#else
+ 	return rslt ? rslt : getSurfaceStatus();
++#endif
+ }
+ 
+ VkResult MVKSwapchain::releaseImages(const VkReleaseSwapchainImagesInfoKHR* pReleaseInfo) {

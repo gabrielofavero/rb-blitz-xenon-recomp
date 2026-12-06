@@ -1,5 +1,19 @@
 # In-game settings — status, evidence and remaining work
 
+## Mobile orientation settings (2026-12-05)
+
+[tree] iOS and Android omit the Interface and Gameplay orientation controls.
+The settings service derives orientation-sensitive graphics profiles from window
+geometry and excludes old orientation values from graphics recovery. Settings
+edits and restore leave old values and their provenance available to desktop
+profiles.
+
+[host] Five macOS ARM64 settings suites passed, covering the generated menu,
+graphics recovery, settings service, store and migration. The evidence is in
+`out/_swap/mobile-orientation-settings-host-tests.log`.
+The [mobile rotation plan](../plans/in-progress/2026-12-05-mobile-auto-orientation-plan.md)
+tracks remaining runtime and device checks.
+
 ## Framerate (2026-12-03)
 
 FPS Limit offers live 30, 60, 120 and Unlocked limits for menus and gameplay.

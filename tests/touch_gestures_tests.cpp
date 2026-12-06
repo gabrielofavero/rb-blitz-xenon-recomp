@@ -474,6 +474,31 @@ int main() {
   CHECK_EQ(events.size(), size_t(2));
   CHECK_TRUE(events[1].swiped);
 
+  BeginCase("a held Pause touch cannot activate the old or new Pause target across a flip");
+  constexpr std::array rotation_layouts{
+      Layout{874, 402, {68, 12, 44, 44}},
+      Layout{402, 874, {12, 142, 44, 44}},
+      Layout{874, 402, {12, 12, 44, 44}},
+  };
+  for (size_t i = 0; i < rotation_layouts.size(); ++i) {
+    const auto& before = rotation_layouts[i];
+    const auto& after = rotation_layouts[(i + 1) % rotation_layouts.size()];
+    g = Ready();
+    g.SetLayout(before);
+    g.SetActive(true);
+    g.DrainGameplay();
+    Event(g, Phase::kDown, (before.pause.x + 22) / before.width, (before.pause.y + 22) / before.height);
+    g.SetLayout(after);
+    g.SetActive(true);
+    g.DrainGameplay();
+    const float x = (after.pause.x + 22) / after.width;
+    const float y = (after.pause.y + 22) / after.height;
+    Event(g, Phase::kUp, x, y);
+    CHECK_TRUE(Empty(g.Sample()));
+    Tap(g, x, y);
+    CHECK_TRUE(Held(g.Sample(), Action::kPause));
+  }
+
   BeginCase("mouse/pen synthesis cannot enter the touch judgement path");
   g = Ready();
   for (uint64_t device : {UINT64_MAX, UINT64_MAX - 1}) {

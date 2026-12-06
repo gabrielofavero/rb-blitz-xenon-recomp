@@ -62,6 +62,28 @@ class DevCommandsTests(unittest.TestCase):
         self.assertEqual(copied.read_text(), original)
         self.assertIn("# retain this", copied.with_name("settings.toml").read_text())
 
+    def test_rotation_preview_keeps_saved_orientation_in_isolated_copy(self):
+        build = self.root / "out/build/mac-arm64-release"
+        build.mkdir(parents=True)
+        (build / "rb_blitz").touch()
+        source = self.root / "custom.toml"
+        source.write_text("[launch]\ntarget = 'common'\n")
+        saved = source.with_name("custom.game-settings.toml")
+        contents = "schema_version = 1\n[graphics]\norientation = 'landscape'\n"
+        saved.write_text(contents)
+        with patch.object(dev, "execute", return_value=0) as execute, \
+                patch.object(dev, "preset", return_value="mac-arm64-release"):
+            self.assertEqual(dev.run_game("mac", [
+                "--mobile-rotation", f"--blitz.runtime.launcher_profile={source}"]), 0)
+        command = execute.call_args.args[0]
+        self.assertIn("--blitz.diagnostics.mobile_rotation_preview=true", command)
+        self.assertIn("--blitz.diagnostics.mouse_as_touch=true", command)
+        profile = next(arg.split("=", 1)[1] for arg in command if "launcher_profile=" in arg)
+        self.assertEqual(Path(profile).with_name("settings.toml").read_text(), contents)
+        self.assertEqual(saved.read_text(), contents)
+        with self.assertRaises(ValueError):
+            dev.run_game("linux", ["--mobile-rotation"])
+
     def test_profile_precedence(self):
         build = self.root / "build"
         build.mkdir()

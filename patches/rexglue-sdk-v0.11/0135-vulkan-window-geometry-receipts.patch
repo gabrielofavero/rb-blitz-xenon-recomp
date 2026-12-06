@@ -1,0 +1,312 @@
+diff --git a/include/rex/gpu/graphics_presentation.h b/include/rex/gpu/graphics_presentation.h
+--- a/include/rex/gpu/graphics_presentation.h
++++ b/include/rex/gpu/graphics_presentation.h
+@@ -17,6 +17,7 @@
+ struct PresentationState {
+   u64 guest_output_refresh = 0; /**< Active images published to the output mailbox. */
+   u64 successful_ui_present = 0; /**< Images presented from the UI paint path. */
++  u64 presented_geometry_version = 0; /**< Tagged guest image presented at its drawable size. */
+   bool resolution_allocation_failed = false; /**< Latched until the next title attachment. */
+ };
+ 
+@@ -24,7 +25,7 @@
+  * Calls never expose a backend object. Capture waits for GPU completion and may fail when
+  * output is absent, unavailable or lost; callers must not use it as a per-frame pacing signal.
+  */
+-REX_DECLARE_INTERFACE(IGraphicsPresentation, 2)
++REX_DECLARE_INTERFACE(IGraphicsPresentation, 3)
+   [[nodiscard]] virtual PresentationState GetPresentationState() const = 0;
+   [[nodiscard]] virtual bool CaptureGuestOutput(CaptureImage& image) = 0;
+ };
+diff --git a/include/rex/gpu/graphics_resize_memory.h b/include/rex/gpu/graphics_resize_memory.h
+--- a/include/rex/gpu/graphics_resize_memory.h
++++ b/include/rex/gpu/graphics_resize_memory.h
+@@ -24,13 +24,14 @@
+   u64 completed_submission = 0;
+   u32 guest_frontbuffer_width = 0;    /**< Raw dimensions of the current guest swap size. */
+   u32 guest_frontbuffer_height = 0;
+-  u64 frontbuffer_size_submission = 0; /**< First submitted mailbox write for this size. */
++  u64 frontbuffer_size_submission = 0; /**< First submitted mailbox write for this size and geometry. */
++  u64 frontbuffer_geometry_version = 0;
+ };
+ 
+ /** Optional iOS Vulkan observation. Reads return a synchronized snapshot without GPU waits.
+  * Sequence and submission values are scoped to the active Vulkan device.
+  */
+-REX_DECLARE_INTERFACE(IGraphicsResizeMemory, 1)
++REX_DECLARE_INTERFACE(IGraphicsResizeMemory, 2)
+   [[nodiscard]] virtual ResizeMemoryState GetResizeMemoryState() const = 0;
+ };
+ 
+diff --git a/include/rex/kernel/xboxkrnl.h b/include/rex/kernel/xboxkrnl.h
+--- a/include/rex/kernel/xboxkrnl.h
++++ b/include/rex/kernel/xboxkrnl.h
+@@ -185,4 +185,8 @@
+  */
+ REX_KERNEL_API void VdQueryVideoMode(kernel::X_VIDEO_MODE* video_mode);
+ 
++/** Tags subsequent VdSwap output of the given dimensions on the same guest thread. */
++REX_KERNEL_API void VdSetGuestSwapGeometry(u64 version, u32 width, u32 height,
++                                         u32 drawable_width, u32 drawable_height);
++
+ }  // namespace rex::kernel::xboxkrnl
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -1187,7 +1187,16 @@
+   u32 frontbuffer_ptr = reader->ReadAndSwap<u32>();
+   u32 frontbuffer_width = reader->ReadAndSwap<u32>();
+   u32 frontbuffer_height = reader->ReadAndSwap<u32>();
+-  reader->AdvanceRead((count - 4) * sizeof(u32));
++  swap_geometry_version_ = 0;
++  swap_drawable_width_ = swap_drawable_height_ = 0;
++  if (count == 8) {
++    swap_geometry_version_ = reader->ReadAndSwap<u32>();
++    swap_geometry_version_ |= u64(reader->ReadAndSwap<u32>()) << 32;
++    swap_drawable_width_ = reader->ReadAndSwap<u32>();
++    swap_drawable_height_ = reader->ReadAndSwap<u32>();
++  } else {
++    reader->AdvanceRead((count - 4) * sizeof(u32));
++  }
+ 
+ #if REX_PLATFORM_MAC
+   const bool observe_display = observe_display_swaps_;
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -299,6 +299,8 @@
+   u32 ExecutePrimaryBuffer(u32 start_index, u32 end_index);
+   virtual void OnPrimaryBufferEnd() {}
+   u64 GetObservedSwapId() const { return observed_swaps_; }
++  u64 swap_geometry_version_ = 0;
++  u32 swap_drawable_width_ = 0, swap_drawable_height_ = 0;
+   bool ExecuteIndirectBuffer(u32 ptr, u32 length);
+   bool ExecutePacket(memory::RingBuffer* reader, Pm4Stream stream, u32 stream_address);
+   bool ExecutePacketType0(memory::RingBuffer* reader, u32 packet);
+diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
+--- a/src/gpu/xenos/host/presenter.cpp
++++ b/src/gpu/xenos/host/presenter.cpp
+@@ -227,7 +227,7 @@
+     u32 frontbuffer_width, u32 frontbuffer_height, u32 display_aspect_ratio_x,
+     u32 display_aspect_ratio_y,
+     rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher,
+-    u64 observed_swap_id) {
++    u64 observed_swap_id, u64 geometry_version, u32 drawable_width, u32 drawable_height) {
+   GuestOutputProperties& writable_properties =
+       guest_output_properties_[guest_output_mailbox_writable_];
+   writable_properties.frontbuffer_width = frontbuffer_width;
+@@ -252,6 +252,9 @@
+ 
+   // The ID travels with the output so coalesced and repeated paints retain its identity.
+   writable_properties.observed_swap_id = is_active ? observed_swap_id : 0;
++  writable_properties.geometry_version = is_active ? geometry_version : 0;
++  writable_properties.drawable_width = drawable_width;
++  writable_properties.drawable_height = drawable_height;
+ 
+   // Replaces the pending ready image rather than queueing behind it, for the lowest latency.
+   u32 last_acquired_and_ready =
+diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
+--- a/src/gpu/xenos/host/presenter.h
++++ b/src/gpu/xenos/host/presenter.h
+@@ -123,7 +123,8 @@
+ 
+   PresentationState GetPresentationState() const {
+     return {guest_output_refresh_sequence_.load(std::memory_order_acquire),
+-            successful_ui_present_sequence_.load(std::memory_order_acquire)};
++            successful_ui_present_sequence_.load(std::memory_order_acquire),
++            presented_geometry_version_.load(std::memory_order_acquire)};
+   }
+   virtual bool CaptureGuestOutput(CaptureImage& image) { image = {}; return false; }
+ 
+@@ -157,7 +158,8 @@
+       u32 frontbuffer_width, u32 frontbuffer_height, u32 display_aspect_ratio_x,
+       u32 display_aspect_ratio_y,
+       rex::MoveOnlyFunction<bool(GuestOutputRefreshContext& context)> refresher,
+-      u64 observed_swap_id = 0);
++      u64 observed_swap_id = 0, u64 geometry_version = 0,
++      u32 drawable_width = 0, u32 drawable_height = 0);
+ 
+   void AddOverlayLayer(gpu::IOverlayLayer* layer, size_t z_order) override;
+   void RemoveOverlayLayer(gpu::IOverlayLayer* layer) override;
+@@ -246,6 +248,8 @@
+     u32 display_aspect_ratio_y;
+     bool is_8bpc;
+     u64 observed_swap_id;
++    u64 geometry_version;
++    u32 drawable_width, drawable_height;
+ 
+     GuestOutputProperties() { SetToInactive(); }
+ 
+@@ -261,6 +265,8 @@
+       display_aspect_ratio_y = 0;
+       is_8bpc = false;
+       observed_swap_id = 0;
++      geometry_version = 0;
++      drawable_width = drawable_height = 0;
+     }
+   };
+ 
+@@ -395,6 +401,9 @@
+    * @param execute_ui_drawers True to draw the UI overlays.
+    */
+   virtual PaintResult DriverPaintAndPresent(bool execute_ui_drawers) = 0;
++  void ReportPresentedGeometry(u64 version) {
++    if (version) presented_geometry_version_.store(version, std::memory_order_release);
++  }
+ 
+   /** Executes the UI drawers on behalf of the painting implementations. */
+   void ExecuteOverlayLayersFromUIThread(gpu::OverlayDrawContext& ui_draw_context);
+@@ -597,6 +606,7 @@
+   std::atomic<bool> ui_thread_paint_requested_{false};
+   std::atomic<u64> guest_output_refresh_sequence_{0};
+   std::atomic<u64> successful_ui_present_sequence_{0};
++  std::atomic<u64> presented_geometry_version_{0};
+ 
+   /** Spaces overlay only paints and wakes the UI thread when a guest frame is published. */
+   OverlayPaintPacer overlay_paint_pacer_;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -1582,6 +1582,7 @@
+   bool swapchain_image_pass_begun = false;
+ 
+   GuestOutputProperties guest_output_properties;
++  u64 painted_geometry_version = 0;
+   GuestOutputPaintConfig guest_output_paint_config;
+   std::shared_ptr<GuestOutputImage> guest_output_image;
+ #if REX_PLATFORM_MAC || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
+@@ -1799,6 +1800,9 @@
+         }
+ 
+         dfn.vkCmdDraw(draw_command_buffer, 4, 1, 0, 0);
++        if (guest_output_properties.drawable_width == paint_context_.swapchain_extent.width &&
++            guest_output_properties.drawable_height == paint_context_.swapchain_extent.height)
++          painted_geometry_version = guest_output_properties.geometry_version;
+ #if REX_PLATFORM_MAC || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
+         painted_swap_id = guest_output_properties.observed_swap_id;
+ #endif
+@@ -2044,6 +2048,8 @@
+     ios_moltenvk_performance_.reset();
+   }
+ #endif
++  if (present_result == VK_SUCCESS || present_result == VK_SUBOPTIMAL_KHR)
++    ReportPresentedGeometry(painted_geometry_version);
+   switch (present_result) {
+     case VK_SUCCESS:
+       return PaintResult::kPresented;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_resize_memory.h b/src/gpu/xenos/host/vulkan/vulkan_resize_memory.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_resize_memory.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_resize_memory.h
+@@ -68,6 +68,7 @@
+     state_.guest_frontbuffer_width = 0;
+     state_.guest_frontbuffer_height = 0;
+     state_.frontbuffer_size_submission = 0;
++    state_.frontbuffer_geometry_version = 0;
+   }
+ 
+   void Submitted(u64 submission) {
+@@ -80,14 +81,16 @@
+     state_.completed_submission = submission_base_ + submission;
+   }
+ 
+-  void SubmitFrontbufferSize(u32 width, u32 height, u64 submission) {
++  void SubmitFrontbufferSize(u32 width, u32 height, u64 submission, u64 geometry_version = 0) {
+     if (!width || !height) return;
+     std::lock_guard lock(mutex_);
+-    if (state_.guest_frontbuffer_width == width && state_.guest_frontbuffer_height == height) {
++    if (state_.guest_frontbuffer_width == width && state_.guest_frontbuffer_height == height &&
++        state_.frontbuffer_geometry_version == geometry_version) {
+       return;
+     }
+     state_.guest_frontbuffer_width = width;
+     state_.guest_frontbuffer_height = height;
++    state_.frontbuffer_geometry_version = geometry_version;
+     state_.frontbuffer_size_submission = submission_base_ + submission;
+   }
+ 
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -2830,7 +2830,12 @@
+   const VideoMode video_mode = title_info_.video_mode;
+   u32 display_width = std::max(static_cast<u32>(1), video_mode.width);
+   u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
+-  if (GetXenosSettings().present_source_aspect.Get()) {
++  if (swap_geometry_version_ && swap_drawable_width_ && swap_drawable_height_) {
++    // The renderer rounds its backing extent to guest pixels. Present the
++    // visible image at the drawable aspect that this frame was built for.
++    display_width = swap_drawable_width_;
++    display_height = swap_drawable_height_;
++  } else if (GetXenosSettings().present_source_aspect.Get()) {
+     display_width = std::max(u32{1}, frontbuffer_width);
+     display_height = std::max(u32{1}, frontbuffer_height);
+   }
+@@ -3334,13 +3339,19 @@
+           return false;
+         }
+         vulkan_device->GetResizeMemory()->SubmitFrontbufferSize(
+-            frontbuffer_width, frontbuffer_height, submission);
++            frontbuffer_width, frontbuffer_height, submission, swap_geometry_version_);
+ #else
+-        EndSubmission(true);
++        if (swap_geometry_version_) {
++          const u64 submission = GetCurrentSubmission();
++          if (!EndSubmission(true) || GetCurrentSubmission() <= submission)
++            return false;
++        } else {
++          EndSubmission(true);
++        }
+ #endif
+         return true;
+       },
+-      observed_swap_id);
++      observed_swap_id, swap_geometry_version_, swap_drawable_width_, swap_drawable_height_);
+ 
+   // The frame ends even without presenting, otherwise per frame resources leak.
+   const bool ended_frame = EndSubmission(true);
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_video.cpp b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+--- a/src/kernel/xboxkrnl/xboxkrnl_video.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_video.cpp
+@@ -358,6 +358,20 @@
+   return 0;
+ }
+ 
++namespace {
++struct GuestOutputGeometry {
++  u64 version = 0;
++  u32 width = 0, height = 0;
++  u32 drawable_width = 0, drawable_height = 0;
++};
++thread_local GuestOutputGeometry guest_output_geometry;
++}  // namespace
++
++void VdSetGuestSwapGeometry(u64 version, u32 width, u32 height,
++                            u32 drawable_width, u32 drawable_height) {
++  guest_output_geometry = {version, width, height, drawable_width, drawable_height};
++}
++
+ /**
+  * Writes the swap packets into the primary ring buffer. The caller reserves 64 words (256 bytes)
+  * there, which are zeroed, filled with the fetch constant write and padded with NOP packets.
+@@ -434,12 +448,20 @@
+   dwords[offset++] = gpu_fetch.dword_4;
+   dwords[offset++] = gpu_fetch.dword_5;
+ 
+-  dwords[offset++] = xenos::BuildPacketType3(xenos::PM4_XE_SWAP, 4);
++  const auto geometry = guest_output_geometry;
++  const bool tagged = geometry.version && geometry.width == *width && geometry.height == *height;
++  dwords[offset++] = xenos::BuildPacketType3(xenos::PM4_XE_SWAP, tagged ? 8 : 4);
+   dwords[offset++] = rex::xenos::kSwapSignature;
+   dwords[offset++] = frontbuffer_physical_address;
+ 
+   dwords[offset++] = *width;
+   dwords[offset++] = *height;
++  if (tagged) {
++    dwords[offset++] = u32(geometry.version);
++    dwords[offset++] = u32(geometry.version >> 32);
++    dwords[offset++] = geometry.drawable_width;
++    dwords[offset++] = geometry.drawable_height;
++  }
+ 
+   for (u32 i = offset; i < 64; i++) {
+     dwords[i] = xenos::BuildPacketType2();

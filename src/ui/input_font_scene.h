@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,7 +26,8 @@ bool PreparePortraitResultsBreakdown(const std::vector<uint8_t>& source,
                                      std::vector<uint8_t>* scene, std::string* error);
 // Bind detached panel content to the directory fitted by the viewport draw hook.
 bool PreparePortraitCanvas(const std::vector<uint8_t>& source,
-                           std::vector<uint8_t>* scene, std::string* error);
+                           std::vector<uint8_t>* scene, std::string* error,
+                           bool keep_detached_footer = false);
 
 // Derive an icon-only copy of the installed Pentatonic font scene. Its glyph
 // table is private; the texture still shares the retail 1024-square identity.
@@ -66,7 +68,8 @@ bool PrepareSplash(const std::vector<uint8_t>& source, std::vector<uint8_t>* sce
 // Text-only native Start prompt and a soft vignette around the authored backdrop.
 bool PreparePortraitSplash(const std::vector<uint8_t>& source,
                            const std::vector<uint8_t>& button_source, float aspect,
-                           std::vector<uint8_t>* scene, std::string* error);
+                           std::vector<uint8_t>* scene, std::string* error,
+                           bool mobile_window_orientation = false);
 // Zoom the Ultimate bitmap in its distinct startup scene without changing its aspect.
 bool PreparePortraitStartupLogo(const std::vector<uint8_t>& source,
                                std::vector<uint8_t>* scene, std::string* error);
@@ -75,7 +78,8 @@ bool PreparePortraitAutosave(const std::vector<uint8_t>& source, float aspect,
                             std::vector<uint8_t>* scene, std::string* error);
 inline constexpr char kAutosaveRecord[] = "ui/startup/gen/autosave_warning.milo_xbox";
 // Fit the shared confirmation scene with full-width buttons and independent text wrapping.
-bool PreparePortraitPrompt(const std::vector<uint8_t>& source, float aspect,
+bool PreparePortraitPrompt(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source, float aspect,
                            std::vector<uint8_t>* scene, std::string* error);
 bool PreparePortraitPromptList(const std::vector<uint8_t>& source,
                                const std::vector<uint8_t>& button_source,
@@ -87,12 +91,41 @@ bool PreparePortraitPause(const std::vector<uint8_t>& source,
                           const std::vector<uint8_t>& button_source, float aspect,
                           std::vector<uint8_t>* scene, std::string* error);
 inline constexpr char kPauseRecord[] = "ui/pause/gen/pause.milo_xbox";
+inline constexpr char kMobilePauseRecord[] = "ui/pause/gen/pause_mobile.milo_xbox";
+inline constexpr char kMobilePauseConfirmationRecord[] = "ui/pause/gen/confirmation_message_mobile.milo_xbox";
+bool PrepareMobilePause(const std::vector<uint8_t>& source,
+                        const std::vector<uint8_t>& button_source, float aspect, bool confirmation,
+                        std::vector<uint8_t>* scene, std::string* error);
 // Crop the settings backdrop, fit its native list/title and retain one Back
 // action above a native button mesh. Both menu and pause settings use this copy.
 bool PreparePortraitSettings(const std::vector<uint8_t>& source,
                              const std::vector<uint8_t>& button_source, float aspect,
                              std::vector<uint8_t>* scene, std::string* error,
                              std::string_view title_token = {});
+struct MobileScenePose {
+  std::array<float, 3> position, scale;
+  bool operator==(const MobileScenePose&) const = default;
+};
+struct MobileSceneText {
+  float width, height, size;
+  uint32_t alignment, fit;
+  bool operator==(const MobileSceneText&) const = default;
+};
+struct MobileSceneObjectLayout {
+  // An empty name sets the owning panel directory's local position.
+  std::string name;
+  std::optional<MobileScenePose> wide_pose, portrait_pose;
+  std::optional<MobileSceneText> wide_text, portrait_text;
+  std::string wide_list, portrait_list;
+  int wide_rows = 0, portrait_rows = 0;
+  std::optional<bool> wide_showing, portrait_showing;
+};
+using MobileSceneLayout = std::vector<MobileSceneObjectLayout>;
+// Keep the landscape scene and its native widgets. Derive both sets of live
+// component values from the two verified scene records and include the
+// portrait footer's native surfaces in their shared directory.
+bool PrepareMobileScene(const std::vector<uint8_t>& wide, const std::vector<uint8_t>& portrait,
+                        std::vector<uint8_t>* scene, MobileSceneLayout* layout, std::string* error);
 bool PrepareAudioScene(const std::vector<uint8_t>& source,
                        const std::vector<uint8_t>& button_source, float aspect, bool portrait,
                        std::vector<uint8_t>* scene, std::string* error);
@@ -119,7 +152,9 @@ inline constexpr char kPortraitActionsRecord[] = "ui/resource/inline_help/gen/po
 // Native bottom action buttons shared by connection prompts and graphics loading.
 bool PreparePortraitConnection(const std::vector<uint8_t>& source,
                                const std::vector<uint8_t>& button_source, float aspect,
-                               std::vector<uint8_t>* scene, std::string* error);
+                               std::vector<uint8_t>* scene, std::string* error,
+                               bool mobile_window_orientation = false);
+inline constexpr float kMobileConnectionSurfaceWidth = 100;
 // Private unlit copy of the regular font used by Help & Options.
 bool PreparePortraitSplashFont(const std::vector<uint8_t>& source,
                               std::vector<uint8_t>* scene, std::string* error);
@@ -133,6 +168,10 @@ bool PreparePortraitCalibrationList(const std::vector<uint8_t>& source,
 inline constexpr char kPortraitCalibrationListRecord[] =
     "ui/resource/lists/gen/portrait_calibration.milo_xbox";
 inline constexpr char kSplashListRecord[] = "ui/resource/lists/gen/list_splash.milo_xbox";
+inline constexpr char kMobilePortraitSplashListRecord[] =
+    "ui/resource/lists/gen/list_mobile_splash_portrait.milo_xbox";
+inline constexpr char kMobileLandscapeSplashListRecord[] =
+    "ui/resource/lists/gen/list_mobile_splash_landscape.milo_xbox";
 inline constexpr char kPortraitSplashFontRecord[] = "ui/resource/fonts/gen/portrait_splash.milo_xbox";
 // Give the song-list sort label the live Interface Sort icon font.
 bool PrepareSongSelect(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
@@ -141,6 +180,19 @@ bool PrepareSongSelect(const std::vector<uint8_t>& source, std::vector<uint8_t>*
 bool PreparePortraitSongs(const std::vector<uint8_t>& source,
                           const std::vector<uint8_t>& button_source, float aspect,
                           std::vector<uint8_t>* scene, std::string* error);
+struct MobileSceneGroups {
+  std::vector<std::string> landscape;
+  std::vector<std::string> portrait;
+};
+using MobileSongSceneGroups = MobileSceneGroups;
+bool PrepareMobileSongs(const std::vector<uint8_t>& source,
+                        const std::vector<uint8_t>& button_source, float aspect,
+                        std::vector<uint8_t>* scene, MobileSongSceneGroups* groups,
+                        std::string* error);
+bool PrepareMobilePowerups(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source, float aspect,
+                           std::vector<uint8_t>* scene, MobileSceneGroups* groups,
+                           std::string* error);
 // Reflow RhythmVerse's native catalogue, offer and shared detail scenes.
 bool PreparePortraitStore(const std::vector<uint8_t>& source,
                           const std::vector<uint8_t>& button_source, std::string_view kind,
@@ -148,7 +200,12 @@ bool PreparePortraitStore(const std::vector<uint8_t>& source,
 bool PreparePortraitStoreList(const std::vector<uint8_t>& source,
                               const std::vector<uint8_t>& button_source, std::string_view kind,
                               std::vector<uint8_t>* scene, std::string* error);
+bool PrepareMobileStore(const std::vector<uint8_t>& source,
+                        const std::vector<uint8_t>& button_source, std::string_view kind,
+                        float aspect, std::vector<uint8_t>* scene, MobileSceneGroups* groups,
+                        std::string* error);
 inline constexpr char kPortraitStoreDialogRecord[] = "ui/error/gen/portrait_store_dialog.milo_xbox";
+inline constexpr char kMobileStoreDialogRecord[] = "ui/error/gen/mobile_store_dialog.milo_xbox";
 // Native message rows retain their provider-selected icons beside the subject.
 bool PreparePortraitMessages(const std::vector<uint8_t>& source,
                              const std::vector<uint8_t>& button_source, float aspect,
@@ -156,12 +213,20 @@ bool PreparePortraitMessages(const std::vector<uint8_t>& source,
 bool PreparePortraitMessagesList(const std::vector<uint8_t>& source,
                                  const std::vector<uint8_t>& button_source, float aspect,
                                  std::vector<uint8_t>* scene, std::string* error);
+bool PrepareMobileMessages(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source, float aspect,
+                           std::vector<uint8_t>* scene, MobileSceneGroups* groups, std::string* error);
 inline constexpr char kMessagesRecord[] = "ui/inbox/gen/inbox.milo_xbox";
 inline constexpr char kPortraitMessagesListRecord[] = "ui/resource/lists/gen/portrait_inbox.milo_xbox";
 bool PreparePortraitRecommendations(const std::vector<uint8_t>& source,
                                     const std::vector<uint8_t>& button_source,
                                     const std::vector<uint8_t>& background_source, float aspect,
                                     std::vector<uint8_t>* scene, std::string* error);
+bool PrepareMobileRecommendations(const std::vector<uint8_t>& source,
+                                  const std::vector<uint8_t>& button_source,
+                                  const std::vector<uint8_t>& background_source, float aspect,
+                                  std::vector<uint8_t>* scene, MobileSceneGroups* groups,
+                                  std::string* error);
 // Preserve the native album widget/material callback and compact leaderboard fields.
 bool PreparePortraitRecommendationList(const std::vector<uint8_t>& source, float aspect,
                                        std::vector<uint8_t>* scene, std::string* error);
@@ -236,6 +301,12 @@ bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
                           const std::vector<uint8_t>& store_info,
                           const std::vector<uint8_t>& buttons, bool portrait, float aspect,
                           std::vector<uint8_t>* scene, std::string* error);
+bool PrepareMobileDownloadQueue(const std::vector<uint8_t>& popup,
+                                const std::vector<uint8_t>& store_info,
+                                const std::vector<uint8_t>& buttons, float aspect,
+                                std::vector<uint8_t>* scene, MobileSceneGroups* groups,
+                                std::string* error);
+inline constexpr std::string_view kMobileQueuePortraitPrefix = "rbbz_portrait_";
 bool PrepareDownloadQueueList(const std::vector<uint8_t>& source, bool portrait,
                               std::vector<uint8_t>* scene, std::string* error);
 bool PrepareSongManagementCard(const std::vector<uint8_t>& source,

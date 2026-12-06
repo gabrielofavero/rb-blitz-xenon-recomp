@@ -3924,7 +3924,7 @@ void TestMobileVideoModeRows() {
     CHECK_TRUE(PanelRowSymbols(panel("settings_video_panel")) == std::vector<std::string>({
         "settings_video_mode", "settings_display_menu", "settings_graphics_menu"}));
     CHECK_TRUE(PanelRowSymbols(panel("settings_display_panel")) == std::vector<std::string>({
-        "settings_orientation_menu", "settings_fps_limit", "settings_performance_overlay"}));
+        "settings_fps_limit", "settings_performance_overlay"}));
     const auto graphics = PanelRowSymbols(panel("settings_graphics_panel"));
     CHECK_TRUE(std::find(graphics.begin(), graphics.end(), "settings_framerate_menu") == graphics.end());
     CHECK_TRUE(PanelRowSymbols(panel("settings_framerate_panel")).empty());
@@ -3934,6 +3934,14 @@ void TestMobileVideoModeRows() {
 
   const auto paths = RequestPaths();
   const auto definitions = DefinitionRoots();
+  const auto screens = ScreenNames();
+  for (const auto& orientation : {std::string("settings_orientation_screen"),
+                                  PauseScreen("settings_orientation_screen")})
+    CHECK_TRUE(std::find(screens.begin(), screens.end(), orientation) == screens.end());
+  CHECK_TRUE(std::none_of(paths.begin(), paths.end(), [](const std::string& path) {
+    return path.find("_orientation") != std::string::npos;
+  }));
+  CHECK_TRUE(HelpTextFor("settings_display_menu") == "Set display options");
   for (const auto& [current, next] : {
            std::pair{"quality", "performance"}, std::pair{"performance", "performance_plus"},
            std::pair{"performance_plus", "quality"}}) {

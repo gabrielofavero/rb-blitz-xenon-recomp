@@ -68,8 +68,9 @@ The portrait pause panel uses the same native button style for both its action
 and inline options lists. Up to eight actions fit between the centered heading
 and separate, tappable Continue/Back footer. A dark portrait backdrop replaces
 the wide decorative frame while retaining the guest's entrance animation,
-providers, confirmation routes and touch-release activation. Pause follows
+providers, confirmation routes and touch-release activation. Desktop Pause follows
 Interface orientation, including when Gameplay uses a different orientation.
+Mobile orientation comes from the current game window geometry.
 This layout is shared across platforms and graphics backends.
 macOS ARM64 and iOS ARM64 release builds passed, as did five targeted host test
 suites and 2,342 extracted-record checks. Windows and Linux builds and in-game
@@ -1586,16 +1587,22 @@ and old safe/desktop recovery values. Device switching remains a manual gate.
 
 ## Portrait gameplay experiment (2026-11-16)
 
-Audio & Video > Video > Display > Orientation has independent Interface and Gameplay
-choices, applied after restarting. Desktop defaults to Landscape for both; iOS and
-Android default to Portrait for both. Existing `graphics.orientation` preferences
-seed either missing choice; explicit `graphics.interface_orientation` and
-`graphics.gameplay_orientation` values take precedence. Mixed choices switch with
-song entry and exit. Pause, settings and confirmation dialogs use Interface orientation.
-Windowed desktop clients change shape to fit the chosen orientation;
-fullscreen and maximized windows retain their display bounds. Mobile switches its
-allowed device orientation at that boundary. Interface assets and gameplay HUD
-layout each follow their own choice.
+On desktop, Audio & Video > Video > Display > Orientation has independent
+Interface and Gameplay choices, applied after restarting. Both default to
+Landscape. The fixed mobile preview defaults both to Portrait. A legacy
+`graphics.orientation` preference seeds each missing desktop choice; explicit
+`graphics.interface_orientation` and `graphics.gameplay_orientation` values take
+precedence. Mixed choices switch with song entry and exit. Pause, settings and
+confirmation dialogs use Interface orientation. Windowed desktop clients change
+shape to fit the chosen orientation. Fullscreen and maximized windows retain
+their display bounds.
+
+iOS, Android and the opt-in desktop rotation preview use window geometry for
+orientation. Mobile Help & Options omits both orientation controls and preserves
+legacy keys and their provenance when saving settings or restoring defaults.
+Mobile graphics recovery excludes the old keys from journal requests and recovered
+values. See the [mobile rotation plan](../plans/in-progress/2026-12-05-mobile-auto-orientation-plan.md)
+for runtime and device validation.
 
 Gameplay and unadapted interface routes render the landscape source; authored
 portrait Interface routes use compact targets with equivalent camera coverage;
@@ -1694,9 +1701,10 @@ normal desktop or iOS gameplay. Optional HUD settings and comparison scores in
 the validation run belong to an isolated profile under `out/macos/portrait/`.
 
 The crop and full HUD are validated on macOS Vulkan; screenshots and logs are
-under `out/macos/portrait-crop/`. iOS uses the same layout and declares portrait
-support, with the selected orientation supplied to SDL before window creation.
-Device portrait rotation and touch placement still need a device visual check.
+under `out/macos/portrait-crop/`. The iOS experiment initially supplied a profile's
+selected orientation to SDL before window creation. The
+[mobile rotation plan](../plans/in-progress/2026-12-05-mobile-auto-orientation-plan.md)
+tracks the current window policy and device rotation and touch checks.
 
 The mobile portrait score, stars, song progress bar, Blitz meter and animated
 Blitz message follow the window's reported top safe area. The Blitz meter and message have space

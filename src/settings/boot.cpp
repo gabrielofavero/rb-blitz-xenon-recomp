@@ -81,6 +81,8 @@
 #endif
 #include "store/store_settings.h"
 #include "settings/window_policy.h"
+#include "platform/mobile_window_geometry.h"
+#include "settings/portrait_render_target.h"
 
 
 
@@ -523,12 +525,17 @@ bool SettingsBoot::MobileRenderScaleHighRisk(SettingId id, const Value& candidat
   return ReconcileXboxRenderScale(static_cast<int>(candidate.integer),
                                  capability_snapshot_.primary_display_size) > xbox_unwarned_height_;
 #else
-  const auto native = service_->ResolutionProfileDisplay();
-  const bool portrait_supported = schema::IsMobile(release.platform);
-  const bool interface_portrait = portrait_supported &&
-      service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait";
-  const bool gameplay_portrait = portrait_supported &&
-      service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait";
+  const auto geometry = platform::CurrentMobileWindowGeometry();
+  const auto native = geometry.version
+      ? MobileModeDisplayBasis({geometry.drawable_width, geometry.drawable_height})
+      : service_->ResolutionProfileDisplay();
+  const auto portrait_for = [&](SettingId id) {
+    if (schema::UsesMobileWindowOrientation(release))
+      return geometry.version && geometry.IsPortrait();
+    return schema::IsMobile(release) && service_->EffectiveValue(id).text == "portrait";
+  };
+  const bool interface_portrait = portrait_for(SettingId::kInterfaceOrientation);
+  const bool gameplay_portrait = portrait_for(SettingId::kGameplayOrientation);
   const auto selected = [&](SettingId profile, bool portrait) {
     const auto value = id == profile ? candidate : service_->RequestedValue(profile);
     return ReconcileDeviceRenderScale(static_cast<int>(value.integer), native, portrait);
@@ -708,7 +715,14 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   capability_snapshot_ = BuildCapabilitySnapshot(cap_inputs);
   if (service_) {
     service_->SetReconciler(&reconciler_);
-    const bool device_render_scale = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings());
+    const auto release = schema::CurrentReleaseSettings();
+    const bool auto_orientation = schema::UsesMobileWindowOrientation(release);
+    const bool device_render_scale = schema::UsesDeviceRenderScale(release);
+    const auto portrait_for = [&](SettingId id) {
+      const auto geometry = platform::CurrentMobileWindowGeometry();
+      return auto_orientation ? geometry.version && geometry.IsPortrait()
+                               : service_->EffectiveValue(id).text == "portrait";
+    };
     MobileRenderPresets mobile_presets;
 #if defined(RB_BLITZ_XBOX_UWP)
     const auto xbox_policy = XboxRenderPolicy(DetectXboxModel());
@@ -718,10 +732,6 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     REXLOG_INFO("render: Xbox default {}p, warn above {}p, expected memory limit {} MiB",
                 xbox_render_scale, xbox_unwarned_height_, cap_inputs.system_memory_mb);
 #elif !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
-    const auto mobile_portrait = [&](SettingId orientation) {
-      return schema::IsMobile(schema::CurrentReleaseSettings().platform) &&
-             service_->EffectiveValue(orientation).text == "portrait";
-    };
     MobileRenderBudget budget;
     if (device_render_scale) {
       // The early service display basis is populated by SetCapabilities below.
@@ -729,8 +739,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       const auto native = preview ? MobilePreviewDisplayBasis(capability_snapshot_.primary_display_size)
                                   : capability_snapshot_.primary_display_size;
       mobile_presets = SelectMobileRenderPresets(native,
-          mobile_portrait(SettingId::kInterfaceOrientation),
-          mobile_portrait(SettingId::kGameplayOrientation),
+          portrait_for(SettingId::kInterfaceOrientation) && auto_orientation,
+          portrait_for(SettingId::kGameplayOrientation) && auto_orientation,
           service_->RequestedValue(SettingId::kAntiAliasing).text == "native", budget);
       REXLOG_INFO("render: device assessment app={} MiB GPU={} MiB copy={} MiB/s thermal_limited={} "
                   "interface={} performance={} quality={}",
@@ -774,8 +784,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
 #else
       const auto orientation_id = id == SettingId::kGameplayRenderScale
           ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
-      const bool portrait = schema::IsMobile(schema::CurrentReleaseSettings().platform) &&
-          service_->EffectiveValue(orientation_id).text == "portrait";
+      const bool portrait = auto_orientation && portrait_for(orientation_id);
       value.integer = RecommendedDeviceRenderScale(service_->ResolutionProfileDisplay(), portrait,
           capability_snapshot_.verified_sustainable_resolution);
 #endif
@@ -794,6 +803,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     auto& store = service_->store();
     if (load_status_ == DocumentStatus::kOk || load_status_ == DocumentStatus::kMissing) {
       for (const auto id : store.document().migrated_graphics_preferences) {
+        if (auto_orientation && schema::IsOrientationPreference(id)) continue;
         const auto& doc = store.document();
         const auto found = doc.values.find(id);
         if (found != doc.values.end())
@@ -856,15 +866,15 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     const auto& capacity_budget = mobile_budget;
 #endif
     mobile_mode_ceiling_ = PlanMobileModeCeiling(service_->ResolutionProfileDisplay(),
-        service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
-        service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait",
+        portrait_for(SettingId::kInterfaceOrientation),
+        portrait_for(SettingId::kGameplayOrientation),
         service_->EffectiveValue(SettingId::kAntiAliasing).text == "native",
         capacity_budget, true);
     mobile_presets = {};
 #if defined(RB_BLITZ_IOS)
     const auto display = service_->ResolutionProfileDisplay();
-    const bool interface_portrait = service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait";
-    const bool gameplay_portrait = service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait";
+    const bool interface_portrait = portrait_for(SettingId::kInterfaceOrientation);
+    const bool gameplay_portrait = portrait_for(SettingId::kGameplayOrientation);
     const bool native_msaa = service_->EffectiveValue(SettingId::kAntiAliasing).text == "native";
     mobile_presets.interface_tier = IOSStartupInterfaceTier(display, interface_portrait, gameplay_portrait, native_msaa,
         mobile_mode_ceiling_, mobile_budget, IsAdaptiveMobileMode(mobile_render_scale_mode_));
@@ -906,12 +916,12 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     const auto scale_value = reconciler_.Reconcile(SettingId::kRenderScale,
         *service_->DescriptorFor(SettingId::kRenderScale), scale_request, capability_snapshot_).effective;
 #endif
-    const auto orientation = service_->EffectiveValue(SettingId::kInterfaceOrientation);
+    const auto orientation = portrait_for(SettingId::kInterfaceOrientation) ? "portrait" : "landscape";
     int32_t scale = scale_value.text.size() == 2 ? scale_value.text[0] - '0' : 1;
     auto plan = PlanRenderSettings(render_limits_, capability_snapshot_.primary_display_size,
-                                  aspect.text, scale, orientation.text);
+                                  aspect.text, scale, orientation);
     if (!plan.supported) plan = PlanRenderSettings(render_limits_, capability_snapshot_.primary_display_size,
-                                                   "auto", 1, orientation.text);
+                                                   "auto", 1, orientation);
     if (plan.supported) {
       const bool mobile = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings());
       const auto profile_pixels = mobile
@@ -943,7 +953,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
           capability_snapshot_.recommended_render_scale);
     }
     std::string error;
-    if (!graphics_boot_.Open(paths_.settings_file, &error) && !error.empty())
+    if (!graphics_boot_.Open(paths_.settings_file, &error, auto_orientation) && !error.empty())
       diagnostics_.push_back(error);
     // The journal keys on what the player chose (`wanted`), while the recovery target and the
     // self-recovery guard are judged against what this boot would really apply (`attempt`): a
@@ -958,6 +968,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
                                SettingId::kForce16By9,
                                SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation, SettingId::kAspectRatio, SettingId::kRenderScale,
                                SettingId::kAntiAliasing, SettingId::kFiltering}) {
+      if (auto_orientation && schema::IsOrientationPreference(id)) continue;
       wanted[id] = service_->RequestedValue(id);
       attempt[id] = BootResolutionProfile(id);
     }
@@ -985,21 +996,34 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     Value safe_aspect; safe_aspect.kind = ValueKind::kEnum; safe_aspect.text = "16:9";
     Value safe_scale; safe_scale.kind = ValueKind::kEnum; safe_scale.text = "1x";
     Value safe_orientation; safe_orientation.kind = ValueKind::kEnum; safe_orientation.text = "landscape";
-    safe_values[SettingId::kInterfaceOrientation] = safe_orientation;
-    safe_values[SettingId::kGameplayOrientation] = safe_orientation;
+    if (!auto_orientation) {
+      safe_values[SettingId::kInterfaceOrientation] = safe_orientation;
+      safe_values[SettingId::kGameplayOrientation] = safe_orientation;
+    }
     safe_values[SettingId::kAspectRatio] = safe_aspect;
     safe_values[SettingId::kRenderScale] = safe_scale;
     AddSafeResolutionProfiles(safe_values, service_->ResolutionProfileDisplay());
     if (MobileRenderScaleAutomatic()) safe_values[SettingId::kMobileRenderScaleMode] = render_mode;
     error.clear();
-    const bool profile_journal_ready = resolution_profile_state_.Open(paths_.settings_file, &error);
+    const bool profile_journal_ready = resolution_profile_state_.Open(paths_.settings_file, &error, auto_orientation);
     if (!profile_journal_ready && !error.empty()) diagnostics_.push_back(error);
     const bool profile_failed = profile_journal_ready && resolution_profile_state_.Recover(wanted, &error);
     const bool profile_recovery = profile_failed || !profile_journal_ready || !error.empty();
+    bool recover_adaptively = false;
+#if defined(RB_BLITZ_IOS)
+    recover_adaptively = !forced_safe && IsAdaptiveMobileMode(mobile_render_scale_mode_);
+    if (recover_adaptively) {
+      for (const auto& [id, value] : mobile_automatic_profiles_) safe_values[id] = value;
+    }
+#endif
     if (profile_failed)
-      diagnostics_.push_back("a render allocation was rejected; using 720p until the request changes");
+      diagnostics_.push_back(recover_adaptively
+          ? "a render allocation was rejected; recalculating adaptive startup tiers"
+          : "a render allocation was rejected; using the safe graphics profile");
     else if (profile_recovery)
-      diagnostics_.push_back("render profile recovery storage is unavailable; using 720p");
+      diagnostics_.push_back(recover_adaptively
+          ? "render profile recovery storage is unavailable; keeping adaptive startup tiers"
+          : "render profile recovery storage is unavailable; using the safe graphics profile");
     if (profile_recovery && !forced_safe) {
       // A failed quality allocation does not require rotating or reshaping the
       // presentation. Keep the boot's layout while reducing both quality tiers.
@@ -1043,8 +1067,10 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
                                 service_->ResolutionProfileDisplay());
         profile_draw_scale_ = SelectedResolutionProfileDrawScale(pixels, gameplay_pixels);
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
-        // Keep a recovered boot at the minimum until the request changes.
-        mobile_mode_ceiling_ = {720, 720, profile_draw_scale_};
+        if (recover_adaptively)
+          profile_draw_scale_ = std::max(profile_draw_scale_, mobile_mode_ceiling_.capacity);
+        else
+          mobile_mode_ceiling_ = {720, 720, profile_draw_scale_};
 #endif
         const auto recovered = ProfileGuestFrame(pixels, profile_draw_scale_);
         if (recovered.supported) {
@@ -1399,7 +1425,8 @@ void SettingsBoot::ApplyWindowPolicy() {
   }
   DisplayMode source{screen_plan_.guest_size.width * screen_plan_.draw_scale,
                      screen_plan_.guest_size.height * screen_plan_.draw_scale};
-  const bool portrait = BootPortraitWidth() != 0;
+  const bool portrait = BootPortraitWidth() != 0 ||
+      schema::CurrentReleaseSettings().rotation_mobile_preview;
   // Render profiles only change the picture inside the window. Seed the
   // startup window independently of the quality tier, keeping the selected
   // portrait aspect instead of cropping the physical monitor's aspect.
@@ -1424,11 +1451,7 @@ void SettingsBoot::ApplyWindowPolicy() {
     if (presentation.width < presentation.height) std::swap(presentation.width, presentation.height);
   }
 #endif
-#if defined(RB_BLITZ_IOS)
-  SDL_SetHint(SDL_HINT_ORIENTATIONS,
-      service_ && service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait"
-          ? "Portrait" : "LandscapeLeft LandscapeRight");
-#endif
+
   // The video mode describes the aspect, independently of the render allocation.
   // Portrait targets can be narrower than the SDK's 640-pixel video-mode floor.
   presentation = PresentationVideoMode(presentation);
@@ -1706,8 +1729,10 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
     if (service_) service_->SetOverrides(override_values_, overrides_);
   }
   if (screen_plan_.supported) {
-    ConfigureOrientations(service_ && service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
-                          service_ && service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
+    const bool auto_orientation = schema::CurrentReleaseUsesMobileWindowOrientation();
+    ConfigureOrientations(
+        !auto_orientation && service_ && service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
+        !auto_orientation && service_ && service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
     if (profile_draw_scale_ && service_) {
       std::map<SettingId, Value> profiles;
       for (const auto id : {SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
@@ -1715,7 +1740,7 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
         profiles[id] = BootResolutionProfile(id);
       ConfigureResolutionProfiles(service_->ResolutionProfileDisplay(), screen_plan_.draw_scale,
           schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings()), profiles,
-          schema::IsMobile(schema::CurrentReleaseSettings().platform), mobile_render_scale_mode_,
+          auto_orientation || schema::IsMobile(schema::CurrentReleaseSettings().platform), mobile_render_scale_mode_,
           mobile_mode_ceiling_, service_->EffectiveValue(SettingId::kAntiAliasing).text == "native");
       WriteRuntimeSetting("gpu.xenos.present_source_aspect", "true", rex::SettingLayer::kTitle);
       WriteRuntimeSetting("gpu.xenos.clear_caches_on_present_resize", "true", rex::SettingLayer::kTitle);
@@ -1810,6 +1835,20 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
     }
   }
   return true;
+}
+
+void SettingsBoot::ApplyInitialMobileDrawable(DisplayMode drawable) {
+  if (!service_ || !schema::CurrentReleaseUsesMobileWindowOrientation()) return;
+  service_->SetMobileDrawableSize(drawable);
+  const bool portrait = drawable.width < drawable.height;
+  ConfigureOrientations(portrait, portrait);
+  const auto selected = BootResolutionProfile(SettingId::kInterfaceRenderScale);
+  const auto frame = PlanMobileWindowFrame(drawable, selected.integer, profile_draw_scale_);
+  if (!frame.target.supported) return;
+  const auto size = frame.target.guest_size;
+  SetBootRenderFrame(size.width, size.height);
+  const auto crop = portrait ? size : PortraitCropSize(size);
+  SetBootPortraitFrame(crop.width, crop.height);
 }
 
 void SettingsBoot::BeginStartupShaderCompilation() {
@@ -2382,7 +2421,12 @@ bool SettingsBoot::ObserveResolutionAllocationFailure() {
   std::string error;
   if (resolution_profile_state_.active() && !resolution_profile_state_.Rejected(&error))
     REXLOG_WARN("settings_boot: cannot record rejected render allocation: {}", error);
-  REXLOG_ERROR("settings_boot: render allocation failed; stopping this attempt and retaining 720p recovery for relaunch");
+#if defined(RB_BLITZ_IOS)
+  if (IsAdaptiveMobileMode(CurrentMobileGraphicsMode()))
+    REXLOG_ERROR("settings_boot: render allocation failed; relaunch will retain adaptive graphics");
+  else
+#endif
+    REXLOG_ERROR("settings_boot: render allocation failed; recorded the failure for graphics recovery");
   if (resolution_failure_handler_) resolution_failure_handler_();
   return true;
 }
@@ -2414,8 +2458,11 @@ bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value,
                             SettingId::kForce16By9,
                             SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation,
                             SettingId::kAspectRatio, SettingId::kRenderScale,
-                            SettingId::kAntiAliasing, SettingId::kFiltering})
+                            SettingId::kAntiAliasing, SettingId::kFiltering}) {
+      if (schema::CurrentReleaseUsesMobileWindowOrientation() && schema::IsOrientationPreference(setting))
+        continue;
       requested[setting] = service_->RequestedValue(setting);
+    }
     if (resolution_active_context_ != SettingId::kUnknown) {
       const auto snapshot = service_->GetSnapshot();
       const bool saved_restart = std::any_of(snapshot.fields.begin(), snapshot.fields.end(),

@@ -1121,8 +1121,19 @@ SaveOutcome SaveSettingsDocument(const fs::path& file, const SaveRequest& reques
   return WriteSettingsDocument(file, doc, request);
 }
 
-SaveOutcome RestoreSettingsDocument(const fs::path& file,
-                                    const std::map<SettingId, Value>& overrides) {
+static void CopyScalarPreference(const toml::Document& from, toml::Document& to,
+                                 std::string_view section, std::string_view key) {
+  const auto item = from.Get(section, key);
+  if (!item.found || !item.scalar) return;
+  switch (item.style) {
+    case toml::Style::kBare: to.Set(section, key, item.value); break;
+    case toml::Style::kBasic: to.Set(section, key, toml::RenderBasic(item.value)); break;
+    case toml::Style::kLiteral: to.Set(section, key, toml::RenderLiteral(item.value)); break;
+  }
+}
+
+static SaveOutcome RestoreSettings(const fs::path& file, const std::map<SettingId, Value>& overrides,
+                                   bool preserve_orientation) {
   rb_blitz::fs::FileLock lock;
   std::string error;
   if (!lock.Acquire(file, &error))
@@ -1133,7 +1144,30 @@ SaveOutcome RestoreSettingsDocument(const fs::path& file,
   request.set_migration_imported = true;
   for (const auto& [id, value] : overrides) request.origins[id] = Origin::kManual;
   toml::Document doc;
+  if (preserve_orientation) {
+    std::string text;
+    bool existed = false;
+    if (!ReadFileText(file, &text, &existed))
+      return {.status = CommitStatus::kIoError, .errors = {"cannot read " + file.string()}};
+    if (existed) {
+      bool parsed = false;
+      const auto previous = toml::Document::Parse(text, &parsed, &error);
+      if (parsed) {
+        for (const auto id : {SettingId::kOrientation, SettingId::kInterfaceOrientation,
+                              SettingId::kGameplayOrientation}) {
+          const auto storage = StorageKeyFor(id);
+          CopyScalarPreference(previous, doc, storage.section, storage.key);
+          CopyScalarPreference(previous, doc, "provenance", ProvenanceKey(storage));
+        }
+      }
+    }
+  }
   return WriteSettingsDocument(file, doc, request);
+}
+
+SaveOutcome RestoreSettingsDocument(const fs::path& file,
+                                    const std::map<SettingId, Value>& overrides) {
+  return RestoreSettings(file, overrides, false);
 }
 
 SaveOutcome ApplyQueuedSettingsRestore(const fs::path& request, const fs::path& settings_file,
@@ -1161,7 +1195,7 @@ SaveOutcome ApplyQueuedSettingsRestore(const fs::path& request, const fs::path& 
   SaveOutcome outcome;
   if (preset == "default") {
     if (apply_live_performance_plus) return {};
-    outcome = RestoreSettingsDocument(settings_file, {});
+    outcome = RestoreSettings(settings_file, {}, true);
   } else if (preset == "performance_plus" || preset == "720p") {
     // The old 720p shortcut requested the same render tier. Apply it as a mode
     // selection when an upgrade encounters an outstanding request.
@@ -1348,7 +1382,9 @@ SaveOutcome Store::Save() {
     request.origins[id] = origin;
   }
   for (const schema::SchemaRow& row : schema::Rows()) {
-    if (!row.storage.persisted()) {
+    // A legacy orientation can supply both split origins in memory. Only an
+    // explicit orientation write should persist those origins.
+    if (!row.storage.persisted() || schema::IsOrientationPreference(row.descriptor.id)) {
       continue;
     }
     if (const auto origin = document_.origins.find(row.descriptor.id);

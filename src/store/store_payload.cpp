@@ -438,7 +438,7 @@ Node* FindSearchSelection(Node& node) {
   return nullptr;
 }
 
-Node DownloadQueuePanel(bool portrait, bool four_by_three) {
+Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
   const auto sym = [](std::string_view value) { return Node::Symbol(value); };
   const auto cmd = [](std::initializer_list<Node> kids) { return Node::Command(kids); };
   const auto member = [&](std::string_view name, std::vector<Node> lines) {
@@ -448,6 +448,8 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
   const auto prop = [&](const char* value) { return Node::Property({sym(value)}); };
   const auto set = [&](const Node& target, const Node& value) { return cmd({sym("set"), target, value}); };
   const auto call = [&](std::string_view action) { return cmd({sym(kDownloadQueuePanel), sym(action)}); };
+  const auto compact = mobile ? cmd({sym("read_file"), Node::String("rbbz-mobile-layout/portrait")})
+                              : sym(portrait ? "TRUE" : "FALSE");
   const auto show = [&](std::string_view name, Node visible) {
     return cmd({sym(name), sym("set_showing"), std::move(visible)});
   };
@@ -465,8 +467,10 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
     return glyph + "</alt1>";
   };
   const auto action_label = [&](std::string_view name, uint32_t action, Node token) {
-    const std::string format = portrait ? "%s" : shortcut(action) + " %s";
-    return icon(name, cmd({sym("sprintf"), Node::String(format),
+    const auto wide = Node::String(shortcut(action) + " %s");
+    const auto narrow = Node::String("%s");
+    const auto format = mobile ? cmd({sym("if_else"), compact, narrow, wide}) : portrait ? narrow : wide;
+    return icon(name, cmd({sym("sprintf"), format,
                            cmd({sym("localize"), std::move(token)})}));
   };
   const auto queue_read = [&](std::string_view path) {
@@ -505,11 +509,13 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
   };
   const Node paused_all = FileExistsCommand("rbbz-store/queue/paused-all");
   const Node paused_one = cmd({sym("file_exists"), token_path("rbbz-store/queue/paused/%s")});
-  const Node rebuild_actions = portrait ? cmd({sym("do"),
+  const Node compact_actions = cmd({sym("do"),
       show("download_queue_pause_all_icon.mesh", cmd({sym("!"), paused_all})),
-      show("download_queue_pause_all_resume.mesh", paused_all)}) :
-      action_label("download_queue_pause_all.lbl", 4, cmd({sym("if_else"), paused_all,
+      show("download_queue_pause_all_resume.mesh", paused_all)});
+  const Node wide_actions = action_label("download_queue_pause_all.lbl", 4, cmd({sym("if_else"), paused_all,
           sym("rbbz_store_download_resume_all"), sym("rbbz_store_download_pause_all")}));
+  const Node rebuild_actions = mobile ? cmd({sym("if_else"), compact, compact_actions, wide_actions})
+                                      : portrait ? compact_actions : wide_actions;
   const Node rows = Node::Var("queue_rows");
   const Node index = Node::Var("queue_index");
   const Node restore = Node::Var("queue_restore");
@@ -517,6 +523,8 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
   const Node read_structure = queue_read("structure");
   const Node visible_count = Node::Int(ui::download_queue::kVisibleRows);
   const auto scroll_bar = [&](Node visible) {
+    if (mobile) return cmd({sym("do"), show("rail.mesh", visible), show("scroller.mesh", visible),
+        show("rbbz_portrait_rail.mesh", visible), show("rbbz_portrait_scroller.mesh", visible)});
     return cmd({sym("do"), show("rail.mesh", visible), show("scroller.mesh", visible)});
   };
   const auto draw_rows = [&](bool history) {
@@ -570,7 +578,13 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
       show("download_queue_back_focus.mesh", cmd({sym("!"), jobs_mode})),
       show("download_queue_back_focus_border.mesh", cmd({sym("!"), jobs_mode})),
       show("download_queue_history.grp", jobs_mode)};
-  if (!portrait) {
+  if (mobile) {
+    for (const auto* name : {"rbbz_portrait_download_queue_viewport.mesh", "rbbz_portrait_download_queue_list_fill.mesh"})
+      layout.push_back(show(name, cmd({sym("!"), confirm_mode})));
+    layout.push_back(show("rbbz_portrait_download_queue_back_focus.mesh", cmd({sym("!"), jobs_mode})));
+    layout.push_back(show("rbbz_portrait_download_queue_back_focus_border.mesh", cmd({sym("!"), jobs_mode})));
+  }
+  if (!portrait || mobile) {
     layout.push_back(action_label("download_queue_cancel_all.lbl", 5,
                                   sym("rbbz_store_download_cancel_all")));
     layout.push_back(icon("download_queue_history.lbl", cmd({sym("sprintf"),
@@ -674,7 +688,7 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three) {
 }  // namespace
 
 bool AddDownloadQueue(std::vector<ui::dtb::Node>* roots, std::string* why, bool portrait,
-                      bool four_by_three) {
+                      bool four_by_three, bool mobile) {
   auto refuse = [&](const char* message) {
     if (why) *why = message;
     return false;
@@ -706,7 +720,7 @@ bool AddDownloadQueue(std::vector<ui::dtb::Node>* roots, std::string* why, bool 
   const Node showing = Node::Var("queue_footer_visible");
   menu->kids.push_back(Node::Array({Node::Symbol("queue_footer_showing"), Node::Array({showing}),
       Node::Command({Node::Symbol("InlineHelp.ihp"), Node::Symbol("set_showing"), showing})}));
-  roots->insert(roots->begin(), DownloadQueuePanel(portrait, four_by_three));
+  roots->insert(roots->begin(), DownloadQueuePanel(portrait, four_by_three, mobile));
   if (why) why->clear();
   return true;
 }
@@ -1889,7 +1903,7 @@ bool AddDownloadPopup(std::vector<ui::dtb::Node>* store_info_roots, std::string*
 
 
 bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why,
-                          bool management_panel, std::optional<float> portrait) {
+                          bool management_panel, std::optional<float> portrait, bool mobile) {
   const auto refuse = [&](const char* message) {
     if (why) *why = message;
     return false;
@@ -1970,7 +1984,7 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why,
             cmd({sym("do"), ui::song_management::SelectLocale(), cmd({sym("write_file"), cmd({sym("sprintf"),
                 Node::String("rbbz-manage/offer/%s"), CurrentJobRead()}), Node::Int(0)}),
               cmd({sym("store_info_panel"), sym("stop_preview_audio")}), call("show_manage")})}))})});
-    if (!portrait)
+    if (!portrait || mobile)
       (*cases).push_back(Node::Array({sym("rbbz_manage_cancel"),
                                     cmd({sym("store_info_panel"), sym("go_back")})}));
     // The installed offer exposes the same management action each time the
@@ -1979,7 +1993,7 @@ bool AddLibraryManagement(std::vector<ui::dtb::Node>* roots, std::string* why,
       auto& body = refresh->kids.back().kids;
       if (body.size() > 1 && IsSymbol(body[0], "do")) {
         std::vector<Node> owned_buttons{sym("do"), cmd({sym("resize"), Node::Var("buttons"), Node::Int(0)})};
-        if (!portrait)
+        if (!portrait || mobile)
           owned_buttons.push_back(cmd({sym("insert_elem"), Node::Var("buttons"), Node::Int(0), sym("rbbz_manage_cancel")}));
         owned_buttons.push_back(cmd({sym("insert_elem"), Node::Var("buttons"), Node::Int(0), sym(installed_action)}));
         body.insert(body.end() - 1, cmd({sym("if"), cmd({sym("&&"), ready, guarded_owned}),

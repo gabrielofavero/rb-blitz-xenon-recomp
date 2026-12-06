@@ -543,6 +543,11 @@ rex::Setting<bool> rb_blitz::settings::title::mobile_preview{
     false, "Use a 201:437 phone preview and mobile settings on desktop.",
     rex::kUntilLaunch, rex::kNoSave};
 
+rex::Setting<bool> rb_blitz::settings::title::mobile_rotation_preview{
+    &rb_blitz::settings::TitleSettingOwner("blitz.diagnostics"), "mobile_rotation_preview",
+    false, "Follow desktop window geometry in the mobile preview.",
+    rex::kUntilLaunch, rex::kNoSave};
+
 rex::Setting<std::string> rb_blitz::settings::title::startup_mode{
     &rb_blitz::settings::TitleSettingOwner("blitz.runtime"), "startup_mode",
 "normal",

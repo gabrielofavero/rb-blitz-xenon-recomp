@@ -160,7 +160,7 @@ bool TouchAnchor(const Anchor& anchor) {
 #endif
 }
 bool TouchHudEnabled() {
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   return true;
 #elif defined(RB_BLITZ_TOUCH_HUD)
   return rb_blitz::input::touch::PreviewEnabled();
@@ -183,7 +183,7 @@ const Anchor* AnchorFor(const uint8_t* base, uint32_t transformable,
   if (!header) return nullptr;
   const uint32_t vtable = U32(base, header);
   for (const auto& anchor : kAnchors) {
-    if (anchor.portrait_only && !PortraitHud()) continue;
+    if (anchor.portrait_only && !PortraitHud() && !rb_blitz::ui::MobileViewportActive()) continue;
     // Script-created slider subclasses share the live WorldXfm ABI but do not
     // share AppLabel's object offset. Its owned name and HUD ancestry identify
     // it here; no speculative conversion from a header is attempted.
@@ -283,10 +283,19 @@ float PortraitBottomInset() {
   const float bottom = viewport.height - viewport.safe_y - viewport.safe_height;
   return std::clamp(bottom / viewport.height, 0.f, .25f) * 480;
 }
+float MobileHudSideInset(int side, const rb_blitz::ui::PortraitViewport& viewport) {
+  if (!side || !viewport.geometry_version || viewport.height <= 0 || viewport.safe_width <= 0) return 0;
+  const float inset = side < 0 ? viewport.safe_x : viewport.width - viewport.safe_x - viewport.safe_width;
+  return std::clamp(inset, 0.f, viewport.width / 2) * (480 / viewport.height);
+}
 void PlacePortraitHud(PPCContext& ctx, uint8_t* base, uint32_t transformable,
                       const Anchor& anchor, uint32_t hud_directory) {
-  const float half_width = 240.f * HudWidth() /
-                           HudHeight();
+  const auto viewport = rb_blitz::ui::CurrentPortraitViewport();
+  const float left = MobileHudSideInset(-1, viewport);
+  const float right = MobileHudSideInset(1, viewport);
+  const float aspect = viewport.drawable_height > 0 ? float(viewport.drawable_width) / viewport.drawable_height
+                                                    : float(HudWidth()) / HudHeight();
+  const float half_width = std::max(1.f, 240.f * aspect - (left + right) / 2);
   const auto* inherited = InheritedAnchor(base, transformable);
   const bool progress_showing = (ScoreOrStars(anchor) || (inherited && ScoreOrStars(*inherited))) &&
                                ProgressBarShowing(ctx, base, hud_directory);
@@ -363,6 +372,7 @@ void PlacePortraitHud(PPCContext& ctx, uint8_t* base, uint32_t transformable,
 #endif
   }
   else if (anchor.name == "remedial_help.grp") { x = 0; z = -190; }
+  x += (left - right) / 2;
   rex::memory::store_and_swap<uint32_t>(base + transformable + kWorldX,
                                        std::bit_cast<uint32_t>(x));
   rex::memory::store_and_swap<uint32_t>(base + transformable + kWorldX + 8,
@@ -384,10 +394,13 @@ int InheritedSide(const uint8_t* base, uint32_t transformable) {
   }
   return 0;
 }
-double ActiveDelta() {
+double ActiveDelta(uint32_t width = 0, uint32_t height = 0) {
   if (!rb_blitz::settings::title::hud_reanchor.Get() || !rb_blitz::settings::title::hud_reanchor_apply.Get()) return 0.0;
-  const double delta = rb_blitz::settings::HudShiftUnits(
-      HudWidth(), HudHeight()) *
+  if (!height) {
+    width = HudWidth();
+    height = HudHeight();
+  }
+  const double delta = rb_blitz::settings::HudShiftUnits(width, height) *
       rb_blitz::settings::title::hud_reanchor_hud_half_height.Get();
   return std::isfinite(delta) ? delta : 0.0;
 }
@@ -421,6 +434,8 @@ void PrepareAnchorDraw(PPCContext& ctx, uint8_t* base, uint32_t transformable,
     const uint8_t* base = nullptr;
     uint32_t transformable = 0;
     double delta = 0;
+    uint32_t width = 0, height = 0;
+    uint64_t geometry_version = 0;
     float safe_inset = 0;
     bool progress_showing = false;
     std::array<uint8_t, 0xC0> state{};
@@ -432,7 +447,11 @@ void PrepareAnchorDraw(PPCContext& ctx, uint8_t* base, uint32_t transformable,
   };
   static thread_local std::array<Prepared, 16> prepared{};
   static thread_local size_t next_prepared = 0;
-  const double delta = ActiveDelta();
+  const auto viewport = rb_blitz::ui::CurrentPortraitViewport();
+  const auto width = viewport.drawable_width > 0 ? uint32_t(viewport.drawable_width) : HudWidth();
+  const auto height = viewport.drawable_height > 0 ? uint32_t(viewport.drawable_height) : HudHeight();
+  const double delta = ActiveDelta(width, height);
+  const auto geometry_version = viewport.geometry_version;
   const bool portrait = PortraitHud();
   const float safe_inset = portrait
       ? (anchor.name == "timer.lbl" ? PortraitBottomInset() : PortraitTopInset())
@@ -444,7 +463,7 @@ void PrepareAnchorDraw(PPCContext& ctx, uint8_t* base, uint32_t transformable,
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
   const bool touch_mode = TouchAnchor(anchor) && rb_blitz::input::touch::TouchInputActive() &&
                           rb_blitz::input::touch::ButtonsEnabled();
-  const auto touch_layout = touch_mode ? rb_blitz::input::touch::CurrentLayout()
+  const auto touch_layout = touch_mode ? rb_blitz::input::touch::GuestLayout()
                                        : rb_blitz::input::touch::Layout{};
 #endif
   Prepared* previous = nullptr;
@@ -457,7 +476,8 @@ void PrepareAnchorDraw(PPCContext& ctx, uint8_t* base, uint32_t transformable,
 #endif
         !base[transformable + 189] &&
         (!has_parent || !base[parent + 189]) &&
-        entry.delta == delta && entry.safe_inset == safe_inset &&
+        entry.delta == delta && entry.width == width && entry.height == height &&
+        entry.geometry_version == geometry_version && entry.safe_inset == safe_inset &&
         entry.progress_showing == progress_showing &&
         std::memcmp(entry.state.data(), base + transformable, entry.state.size()) == 0 &&
         (!has_parent || std::memcmp(entry.parent_world.data(), base + parent + 72,
@@ -473,6 +493,9 @@ void PrepareAnchorDraw(PPCContext& ctx, uint8_t* base, uint32_t transformable,
   previous->base = base;
   previous->transformable = transformable;
   previous->delta = delta;
+  previous->width = width;
+  previous->height = height;
+  previous->geometry_version = geometry_version;
   previous->safe_inset = safe_inset;
   previous->progress_showing = progress_showing;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
@@ -543,7 +566,7 @@ bool HideRunComparisonDraw(const uint8_t* base, uint32_t drawable) {
 // can belong to the comparison dir and inherit that dir's transform even when
 // draw.grp itself has no transform parent. Prepare named owning dirs as well.
 void PrepareHudDraw(PPCContext& ctx, uint8_t* base) {
-  if (ActiveDelta() == 0.0 && !TouchHudEnabled()) return;
+  if (ActiveDelta() == 0.0 && !TouchHudEnabled() && !rb_blitz::ui::MobileViewportActive()) return;
   const uint32_t header = ObjectBase(base, ctx.r3.u32);
   if (!header) return;
   // These hooks also see the entire 3D venue. Only the named HUD entry points
@@ -579,7 +602,7 @@ void PrepareHudDraw(PPCContext& ctx, uint8_t* base) {
 }  // namespace
 
 void rb_blitz::hooks::PrepareHudLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
-  if (!PortraitHud()) return;
+  if (!PortraitHud() && !ui::MobileViewportActive()) return;
   const uint32_t header = ObjectBase(base, label);
   if (!header) return;
   const uint32_t transformable = TransformForHeader(base, header);
@@ -597,7 +620,7 @@ bool rb_blitz::hooks::HidePortraitHudLabel(const uint8_t* base, uint32_t label) 
 }
 
 void rb_blitz::hooks::PrepareHudSlider(PPCContext& ctx, uint8_t* base, uint32_t slider) {
-  if (!PortraitHud()) return;
+  if (!PortraitHud() && !ui::MobileViewportActive()) return;
   const uint32_t header = ObjectBase(base, slider);
   if (!header || !NameIs(base, U32(base, header + 32), "progress_bar.sld")) return;
   // UISlider::Update uses this virtual base conversion before reading the
@@ -611,18 +634,19 @@ void rb_blitz::hooks::PrepareHudSlider(PPCContext& ctx, uint8_t* base, uint32_t 
 
 bool rb_blitz::hooks::HudReanchorWorld(PPCContext& ctx, uint8_t* base, uint32_t transformable) {
   const double delta = ActiveDelta();
-  if (delta == 0.0 && !TouchHudEnabled()) return false;
+  if (delta == 0.0 && !TouchHudEnabled() && !ui::MobileViewportActive()) return false;
   uint32_t hud_directory = 0;
   const Anchor* anchor = AnchorFor(base, transformable, &hud_directory);
   if (!anchor) return false;
+  const auto viewport = ui::MobileViewportActive() ? ui::CurrentPortraitViewport() : ui::PortraitViewport{};
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
   if (TouchAnchor(*anchor) && rb_blitz::input::touch::TouchInputActive() &&
       rb_blitz::input::touch::ButtonsEnabled()) {
-    const auto layout = rb_blitz::input::touch::CurrentLayout();
+    const auto layout = rb_blitz::input::touch::GuestLayout();
     if (layout.width > 0 && layout.height > 0) {
       const auto& rect = layout.pause;
-      const float height = float(HudHeight());
-      const float width = float(HudWidth());
+      const float height = viewport.drawable_height > 0 ? float(viewport.drawable_height) : float(HudHeight());
+      const float width = viewport.drawable_width > 0 ? float(viewport.drawable_width) : float(HudWidth());
       const float aspect = width > 0 && height > 0 ? width / height : 16.f / 9.f;
       const float x = ((rect.x + rect.width / 2) / layout.width - .5f) * aspect * 480;
       const float z = (.5f - (rect.y + rect.height / 2) / layout.height) * 480;
@@ -648,7 +672,14 @@ bool rb_blitz::hooks::HudReanchorWorld(PPCContext& ctx, uint8_t* base, uint32_t 
     PlacePortraitHud(ctx, base, transformable, *anchor, hud_directory);
     return true;
   }
-  const double correction = double(anchor->side - InheritedSide(base, transformable)) * delta;
+  const auto inherited_side = InheritedSide(base, transformable);
+  const double layout_delta = viewport.drawable_width > 0 && viewport.drawable_height > 0
+      ? ActiveDelta(uint32_t(viewport.drawable_width), uint32_t(viewport.drawable_height)) : delta;
+  double correction = double(anchor->side - inherited_side) * layout_delta;
+  if (viewport.geometry_version && inherited_side != anchor->side) {
+    correction += inherited_side * MobileHudSideInset(inherited_side, viewport) -
+                  anchor->side * MobileHudSideInset(anchor->side, viewport);
+  }
   if (correction == 0.0) return true;
   const uint32_t bits = U32(base, transformable + kWorldX);
   float authored;
@@ -672,7 +703,7 @@ bool rb_blitz::hooks::HudReanchorWorld(PPCContext& ctx, uint8_t* base, uint32_t 
 
 extern "C" REX_FUNC(sub_821F13D0) {
   const uint32_t transformable = ctx.r3.u32;
-  const bool active = ActiveDelta() != 0.0 || TouchHudEnabled();
+  const bool active = ActiveDelta() != 0.0 || TouchHudEnabled() || rb_blitz::ui::MobileViewportActive();
   std::array<uint8_t, 64> previous{};
   if (active) std::memcpy(previous.data(), base + transformable + 72, previous.size());
   __imp__sub_821F13D0(ctx, base);

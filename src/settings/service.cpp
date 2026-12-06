@@ -201,16 +201,25 @@ DocumentStatus Service::Boot(const Profile* legacy, const PathEntry& existing_pa
 
 DisplayMode Service::ResolutionProfileDisplay() const {
   if (release_.platform == schema::HostPlatform::kXbox) return kXboxRenderScaleBasis;
+  const auto drawable = capabilities_.mobile_drawable_size;
+  if (schema::UsesMobileWindowOrientation(release_) && drawable.width > 0 && drawable.height > 0)
+    return MobileModeDisplayBasis(drawable);
   if (release_.mobile_preview) return MobilePreviewDisplayBasis(capabilities_.primary_display_size);
   if (schema::IsMobile(release_.platform)) return MobileModeDisplayBasis(capabilities_.primary_display_size);
   return ProfileDisplayBasis(capabilities_.primary_display_size, force_16_by_9_at_boot_);
 }
 
-DisplayMode Service::RenderScalePixels(SettingId id, int value) const {
-  const bool portrait = schema::IsMobile(release_.platform) &&
-      EffectiveValue(id == SettingId::kGameplayRenderScale ? SettingId::kGameplayOrientation
-                                                          : SettingId::kInterfaceOrientation).text == "portrait";
-  return DeviceRenderScalePixels(ResolutionProfileDisplay(), portrait, value);
+DisplayMode Service::RenderScalePixels(SettingId /*id*/, int value) const {
+  return DeviceRenderScalePixels(ResolutionProfileDisplay(), MobileWindowPortrait(), value);
+}
+
+bool Service::MobileWindowPortrait() const {
+  const auto size = capabilities_.mobile_drawable_size;
+  return schema::UsesMobileWindowOrientation(release_) && size.width > 0 && size.width < size.height;
+}
+
+bool Service::WindowManagedOrientationPreference(SettingId id) const {
+  return schema::UsesMobileWindowOrientation(release_) && schema::IsOrientationPreference(id);
 }
 
 void Service::RefreshDescriptors() {
@@ -221,9 +230,7 @@ void Service::RefreshDescriptors() {
     if (release_.platform != schema::HostPlatform::kXbox &&
         (descriptor.id == SettingId::kInterfaceRenderScale ||
          descriptor.id == SettingId::kGameplayRenderScale)) {
-      const auto orientation = descriptor.id == SettingId::kGameplayRenderScale
-          ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
-      const bool portrait = schema::IsMobile(release_.platform) && EffectiveValue(orientation).text == "portrait";
+      const bool portrait = MobileWindowPortrait();
       descriptor.choices = DeviceRenderScaleChoices(ResolutionProfileDisplay(), portrait);
       descriptor.compiled_default.kind = ValueKind::kInt;
       descriptor.compiled_default.integer = RecommendedDeviceRenderScale(ResolutionProfileDisplay(), portrait,
@@ -246,6 +253,8 @@ void Service::SetProviderChoices(std::map<SettingId, std::vector<Choice>> choice
 }
 
 void Service::SetCapabilities(CapabilitySnapshot capabilities) {
+  if (capabilities.mobile_drawable_size.width <= 0 || capabilities.mobile_drawable_size.height <= 0)
+    capabilities.mobile_drawable_size = capabilities_.mobile_drawable_size;
   capabilities_ = std::move(capabilities);
   capability_revision_ = capabilities_.revision;
   RefreshDescriptors();
@@ -259,6 +268,15 @@ void Service::SetCapabilities(CapabilitySnapshot capabilities) {
           ReconcileEffective(descriptor, RequestedValue(descriptor.id), &corrected, &reason);
     }
   }
+}
+
+void Service::SetMobileDrawableSize(DisplayMode size) {
+  const auto current = capabilities_.mobile_drawable_size;
+  if (!schema::UsesMobileWindowOrientation(release_) || size.width <= 0 || size.height <= 0 ||
+      (current.width == size.width && current.height == size.height))
+    return;
+  capabilities_.mobile_drawable_size = size;
+  RefreshDescriptors();
 }
 
 void Service::SetReconciler(const Reconciler* reconciler) { reconciler_ = reconciler; }
@@ -316,6 +334,8 @@ CommitResult Service::ApplyFirstBootMobileHudDefaults() {
 }
 
 void Service::SetOverrides(std::map<SettingId, Value> values, std::map<SettingId, Source> sources) {
+  std::erase_if(values, [&](const auto& entry) { return WindowManagedOrientationPreference(entry.first); });
+  std::erase_if(sources, [&](const auto& entry) { return WindowManagedOrientationPreference(entry.first); });
   for (const auto& [id, rule] : release_.rules) {
     if (rule.fixed_default) {
       const auto it = values.find(id);
@@ -340,6 +360,7 @@ void Service::SetBootValues(std::map<SettingId, Value> values, std::string reaso
     RefreshDescriptors();
   }
   for (auto& [id, value] : values) {
+    if (WindowManagedOrientationPreference(id)) continue;
     boot_corrections_[id] = value;
     boot_effective_[id] = std::move(value);
     boot_correction_reasons_[id] = reason;
@@ -417,6 +438,7 @@ Source Service::SourceFor(SettingId id, bool provider_row) const {
 
 Value Service::ReconcileEffective(const Descriptor& descriptor, const Value& requested,
                                   bool* corrected, std::string* correction_reason_key) const {
+  if (WindowManagedOrientationPreference(descriptor.id)) return {};
   if (const auto rule = release_.rules.find(descriptor.id); rule != release_.rules.end()) {
     bool use_default = rule->second.fixed_default;
     if (rule->second.choices && !use_default &&
@@ -455,12 +477,9 @@ Value Service::ReconcileEffective(const Descriptor& descriptor, const Value& req
     profile_corrected = !ValueEquals(compatible, requested);
   }
   if (descriptor.id == SettingId::kInterfaceRenderScale || descriptor.id == SettingId::kGameplayRenderScale) {
-    const auto orientation = descriptor.id == SettingId::kGameplayRenderScale
-        ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
-    const bool portrait = schema::IsMobile(release_.platform) && EffectiveValue(orientation).text == "portrait";
     compatible.integer = release_.platform == schema::HostPlatform::kXbox
         ? ReconcileXboxRenderScale(int(requested.integer), capabilities_.primary_display_size)
-        : ReconcileDeviceRenderScale(int(requested.integer), ResolutionProfileDisplay(), portrait);
+        : ReconcileDeviceRenderScale(int(requested.integer), ResolutionProfileDisplay(), MobileWindowPortrait());
     profile_corrected = !ValueEquals(compatible, requested);
   }
   const Reconciliation result =
@@ -539,8 +558,8 @@ Snapshot Service::GetSnapshot() const {
       field.origin = origin->second;
     }
     if (const auto boot = boot_effective_.find(descriptor.id); boot != boot_effective_.end()) {
-      field.restart_required =
-          descriptor.restart_scoped() && !ValueEquals(field.requested, boot->second);
+      field.restart_required = descriptor.restart_scoped() &&
+          !WindowManagedOrientationPreference(descriptor.id) && !ValueEquals(field.requested, boot->second);
     }
     field.running = field.effective;
     if (const auto applied = application_records_.find(descriptor.id);
@@ -641,6 +660,7 @@ ValidationResult Service::StageRestore(uint64_t txn, RestoreProfile profile) {
   std::map<SettingId, Value> defaults;
   for (const Descriptor& descriptor : descriptors_) {
     if (descriptor.widget == WidgetKind::kAction || external_.contains(descriptor.id)) continue;
+    if (WindowManagedOrientationPreference(descriptor.id)) continue;
     if (!IsProviderFileRow(descriptor.id)) {
       if (descriptor.id == SettingId::kNotePrecision) {
         // Persist Default when restoring a different value so a legacy Ultimate

@@ -6,7 +6,7 @@
 
 A player on x86-64 Linux installs a prebuilt `.deb` (Debian/Ubuntu) or `.rpm` (Fedora-family), opens Rock Band Blitz from the application menu, imports a supported Xbox 360 package or extracted game folder once, and plays without developer tools. A Vulkan-capable driver is required. Ultimate and DLC are optional and supplied separately. The package contains only the authored app, approved runtime dependencies, licensed project assets, and notices.
 
-Build both packages from one audited stage and use the version from `installer/config/pins.toml`. Publish each package and its SHA-256 in the release notes after its native gate passes. Establish minimum distro versions from clean-machine testing. The [Windows one-file release model](../finished/2026-10-15-release-model.md) applies to each platform artifact. The [finished macOS plan](../finished/2026-11-09-macos-release-plan.md) records the separate Mac route.
+Build both packages from one audited stage and use the version from `installer/config/pins.toml`. Publish each package and its SHA-256 in the release notes after its native gate passes. Establish minimum distro versions from clean-machine testing. The [Windows one-file release model](2026-10-15-release-model.md) applies to each platform artifact. The [finished macOS plan](2026-11-09-macos-release-plan.md) records the separate Mac route.
 
 ## Build and package design
 

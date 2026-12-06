@@ -304,6 +304,7 @@
 "recomp.settings.caption.settings_display" = "Elige cómo la ventana ocupa la pantalla"
 "recomp.settings.caption.settings_display_keep" = "Guarda este modo de ventana"
 "recomp.settings.caption.settings_display_menu" = "Ajusta el tamaño y la rotación"
+"recomp.settings.caption.settings_window_display_options" = "Ajusta las opciones de pantalla"
 "recomp.settings.caption.settings_display_revert" = "Restaura el modo de ventana anterior"
 "recomp.settings.caption.settings_dlc_menu_songs" = "Reproduce música de tu biblioteca en los menús"
 "recomp.settings.caption.settings_dlc_refresh" = "Vuelve a explorar tus DLC desde el menú principal"

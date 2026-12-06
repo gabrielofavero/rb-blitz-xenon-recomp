@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
@@ -32,6 +33,12 @@ namespace {
 
 using dtb::Node;
 MenuConfiguration g_configuration;
+
+bool ShowsOrientationMenu() {
+  return !g_configuration.mobile_video_modes &&
+      (!g_configuration.hidden.contains("graphics.interface_orientation") ||
+       !g_configuration.hidden.contains("graphics.gameplay_orientation"));
+}
 bool g_emitting_pause = false;
 
 // The one select row whose list belongs to the machine and whose *disappearance* is a decision
@@ -1088,8 +1095,10 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       RouteRow("settings_audio", "av_options_screen", "back_screen", "Audio", "Adjust volume, bass, and background music"),
       SubmenuRow("settings_video_menu", "settings_video_screen", "Video", "Display and graphics settings")
   }});
+  const bool show_orientation = ShowsOrientationMenu();
   out.push_back(PanelSpec{"settings_video_panel", "settings_video_screen", "settings_av_screen", MenuPanels(), {
-      SubmenuRow("settings_display_menu", "settings_display_screen", "Display", "Set screen size and rotation"),
+      SubmenuRow("settings_display_menu", "settings_display_screen", "Display",
+                 show_orientation ? "Set screen size and rotation" : "Set display options"),
       SubmenuRow("settings_graphics_menu", "settings_graphics_screen", "Graphics", "Set smoothing, textures, and effects")
   }});
   if (g_configuration.mobile_video_modes) {
@@ -1112,11 +1121,15 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                                         "Set how the window fills the screen",
                                         Choices({"windowed", "Windowed", "borderless",
                                                  "Borderless", "fullscreen", "Full Screen"})),
-                              SubmenuRow("settings_orientation_menu", "settings_orientation_screen", "Orientation",
-                                         "Set menu and gameplay orientation"),
                               BoolRow("settings_overscan", "guest.overscan", "Overscan",
                                       "Fill the screen to its edges"),
                           }});
+  if (show_orientation) {
+    auto& rows = out.back().rows;
+    rows.insert(rows.end() - 1,
+        SubmenuRow("settings_orientation_menu", "settings_orientation_screen", "Orientation",
+                   "Set menu and gameplay orientation"));
+  }
   if (g_configuration.mobile_video_modes) {
     auto& rows = out.back().rows;
     std::erase_if(rows, [](const Row& row) {
@@ -1129,15 +1142,17 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                                       "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})));
   }
 
-  out.push_back(PanelSpec{"settings_orientation_panel", "settings_orientation_screen",
-      "settings_display_screen", MenuPanels(), {
-      SelectRow("settings_interface_orientation", "graphics.interface_orientation", "Interface",
-                "Set menu orientation (restart required)",
-                Choices({"landscape", "Landscape", "portrait", "Portrait"})),
-      SelectRow("settings_gameplay_orientation", "graphics.gameplay_orientation", "Gameplay",
-                "Rotate gameplay and HUD (restart required)",
-                Choices({"landscape", "Landscape", "portrait", "Portrait"})),
-  }});
+  if (show_orientation) {
+    out.push_back(PanelSpec{"settings_orientation_panel", "settings_orientation_screen",
+        "settings_display_screen", MenuPanels(), {
+        SelectRow("settings_interface_orientation", "graphics.interface_orientation", "Interface",
+                  "Set menu orientation (restart required)",
+                  Choices({"landscape", "Landscape", "portrait", "Portrait"})),
+        SelectRow("settings_gameplay_orientation", "graphics.gameplay_orientation", "Gameplay",
+                  "Rotate gameplay and HUD (restart required)",
+                  Choices({"landscape", "Landscape", "portrait", "Portrait"})),
+    }});
+  }
 
   if (!g_configuration.mobile_video_modes) {
     out.push_back(PanelSpec{"settings_resolution_panel", "settings_resolution_screen",
@@ -2926,6 +2941,8 @@ std::string HelpTextFor(std::string_view symbol) {
         key = "recomp.settings.caption.language_override";
       } else if (row.symbol == "settings_fps_limit" && g_configuration.mobile_video_modes) {
         key = "recomp.settings.caption.settings_mobile_fps_limit";
+      } else if (row.symbol == "settings_display_menu" && !ShowsOrientationMenu()) {
+        key = "recomp.settings.caption.settings_window_display_options";
       }
       const auto translated = g_configuration.availability.contains(row.setting)
                                   ? std::string_view{}
@@ -3047,6 +3064,109 @@ std::vector<dtb::Node> EarlyDefinitionRoots() {
     roots.push_back(PanelDefinition(panel));
   }
   return roots;
+}
+
+void AddMobileSceneLayout(dtb::Node& panel, const input_font::MobileSceneLayout& layout) {
+  if (layout.empty()) return;
+  const auto number = [](float value) {
+    Node node;
+    node.tag = dtb::kFloat;
+    node.scalar = std::bit_cast<uint32_t>(value);
+    return node;
+  };
+  const auto property = [](std::string_view name) { return Node::Property({Sym(name)}); };
+  const auto read = [](std::string_view field) {
+    return Cmd({Sym("read_file"), Str("rbbz-mobile-layout/" + std::string(field))});
+  };
+  const auto put = [](std::string_view name, Node value) {
+    return Cmd({Var("this"), Sym("set"), Sym(name), std::move(value)});
+  };
+  const auto switch_to = [&](bool portrait) {
+    std::vector<Node> commands{Sym("do")};
+    for (const auto& item : layout) {
+      const auto target = item.name.empty() ? Cmd({Var("this"), Sym("loaded_dir")}) : Sym(item.name);
+      const auto set = [&](Node field, Node value) {
+        return Cmd({target, Sym("set"), std::move(field), std::move(value)});
+      };
+      if (const auto& pose = portrait ? item.portrait_pose : item.wide_pose) {
+        const auto vector = [&](std::string_view field, const std::array<float, 3>& value) {
+          return Cmd({target, Sym(field), number(value[0]), number(value[1]), number(value[2])});
+        };
+        if (!item.name.empty()) commands.push_back(vector("set_local_scale", pose->scale));
+        commands.push_back(vector("set_local_pos", pose->position));
+      }
+      if (const auto& text = portrait ? item.portrait_text : item.wide_text) {
+        commands.push_back(set(Sym("width"), number(text->width)));
+        commands.push_back(set(Sym("height"), number(text->height)));
+        commands.push_back(set(Sym("alignment"), Node::Int(text->alignment)));
+        commands.push_back(set(Sym("fit_type"), Node::Int(text->fit)));
+        commands.push_back(set(Arr({Sym("styles"), Node::Int(0), Sym("text_size")}), number(text->size)));
+      }
+      const auto& style = portrait ? item.portrait_list : item.wide_list;
+      if (!style.empty()) {
+        const auto field = Sym("list_resource");
+        const auto previous_selection = Var("rbbz_layout_selection");
+        const auto selected_now = Cmd({target, Sym("selected_pos")});
+        std::vector<Node> change{Sym("do"), Arr({previous_selection, selected_now}),
+                                 Write("rbbz-mobile-layout/lists/capture")};
+        if (const auto rows = portrait ? item.portrait_rows : item.wide_rows; rows > 0)
+          change.push_back(set(Sym("display_num"), Node::Int(rows)));
+        change.push_back(set(field, Sym(style)));
+        change.push_back(Cmd({target, Sym("refresh")}));
+        change.push_back(Cmd({Sym("if"), Cmd({Sym("&&"),
+            Cmd({Sym(">="), previous_selection, Node::Int(0)}),
+            Cmd({Sym("!="), previous_selection, selected_now})}),
+            Cmd({target, Sym("set_selected"), previous_selection})}));
+        change.push_back(Write("rbbz-mobile-layout/lists/restore"));
+        commands.push_back(Cmd({Sym("unless"), Cmd({Sym("=="), Cmd({target, Sym("get"), field}),
+                                                    Sym(style)}), Cmd(std::move(change))}));
+      }
+      if (const auto showing = portrait ? item.portrait_showing : item.wide_showing)
+        commands.push_back(Cmd({target, Sym("set_showing"), Sym(*showing ? "TRUE" : "FALSE")}));
+    }
+    return Cmd(std::move(commands));
+  };
+  const auto append = [&](std::string_view method, std::vector<Node> statements) {
+    const auto found = std::find_if(panel.kids.begin(), panel.kids.end(), [&](const Node& child) {
+      return child.tag == dtb::kArray && !child.kids.empty() && child.kids.front().text == method;
+    });
+    if (found == panel.kids.end()) {
+      statements.insert(statements.begin(), Sym(method));
+      panel.kids.push_back(Arr(std::move(statements)));
+    } else {
+      found->kids.insert(found->kids.end(), std::make_move_iterator(statements.begin()),
+                         std::make_move_iterator(statements.end()));
+    }
+  };
+  constexpr std::string_view revision = "rbbz_scene_layout_revision";
+  constexpr std::string_view mode = "rbbz_scene_layout_portrait";
+  constexpr std::string_view update_method = "rbbz_update_scene_layout";
+  const auto version = Var("rbbz_layout_version");
+  const auto next = Var("rbbz_layout_portrait");
+  const auto update = Cmd({Var("this"), Sym(update_method)});
+  std::vector<Node> retain_styles;
+  for (const auto& item : layout) {
+    if (item.wide_list.empty()) continue;
+    const auto held = Sym("rbbz_retained_" + item.name);
+    // The original list directory stays resident while some controls reference
+    // the compact style. Its owner releases it with the native panel.
+    retain_styles.push_back(Cmd({Sym("new"), Sym("UIList"), held}));
+    retain_styles.push_back(Cmd({held, Sym("copy"), Sym(item.name), Node::Int(0)}));
+    retain_styles.push_back(Cmd({held, Sym("set_showing"), Sym("FALSE")}));
+  }
+  if (!retain_styles.empty()) append("finish_load", std::move(retain_styles));
+  append("enter", {put(revision, Node::Int(uint32_t(-1))),
+                   put(mode, Node::Int(uint32_t(-1))), update});
+  append("poll", {update});
+  panel.kids.push_back(Arr({Sym(revision), Node::Int(uint32_t(-1))}));
+  panel.kids.push_back(Arr({Sym(mode), Node::Int(uint32_t(-1))}));
+  panel.kids.push_back(Arr({Sym(update_method), Cmd({Sym("do"),
+      Arr({version, read("revision")}),
+      Cmd({Sym("unless"), Cmd({Sym("=="), version, property(revision)}),
+           Cmd({Sym("do"), Arr({next, read("portrait")}),
+                Cmd({Sym("unless"), Cmd({Sym("=="), next, property(mode)}),
+                     Cmd({Sym("do"), Cmd({Sym("if_else"), next, switch_to(true), switch_to(false)}),
+                          put(mode, next)})}), put(revision, version)})})})}));
 }
 
 std::vector<dtb::Node> MessagesUpdateRoots() {

@@ -3,8 +3,11 @@
 
 namespace rb_blitz::platform {
 
+struct MobileWindowSample;
+
 void SetAndroidActive(bool active);
 void SetAndroidInSong(bool in_song);
 bool ConsumeAndroidAutoPause();
+void CompleteAndroidWindowSample(MobileWindowSample& sample);
 
 }  // namespace rb_blitz::platform

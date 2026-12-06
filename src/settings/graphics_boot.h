@@ -29,7 +29,8 @@ void ApplyReleaseGraphicsRules(GraphicsValues& values, const schema::ReleaseSett
 // A process-lifetime lock keeps a concurrent game from treating a live boot as a crash.
 class GraphicsBootState {
  public:
-  bool Open(const std::filesystem::path& settings_file, std::string* error);
+  bool Open(const std::filesystem::path& settings_file, std::string* error,
+            bool use_window_orientation = false);
   GraphicsValues Select(const GraphicsValues& requested, const GraphicsValues& effective,
                         const GraphicsValues& safe, bool force_safe);
   bool Begin(const GraphicsValues& effective, std::string* error);
@@ -45,6 +46,7 @@ class GraphicsBootState {
   std::filesystem::path file_;
   rb_blitz::fs::FileLock lock_;
   bool active_ = false;
+  bool use_window_orientation_ = false;
   bool pending_ = false;
   bool rejected_ = false;
   bool recovered_ = false;
@@ -59,7 +61,8 @@ class GraphicsBootState {
 // failures latched until the requested combination changes.
 class ResolutionProfileState {
  public:
-  bool Open(const std::filesystem::path& settings_file, std::string* error);
+  bool Open(const std::filesystem::path& settings_file, std::string* error,
+            bool use_window_orientation = false);
   bool Recover(const GraphicsValues& requested, std::string* error);
   bool Begin(const GraphicsValues& requested, SettingId context, std::string fingerprint,
              std::string* error, bool record_on_disk = true);
@@ -72,6 +75,7 @@ class ResolutionProfileState {
   std::filesystem::path file_;
   rb_blitz::fs::FileLock lock_;
   bool active_ = false;
+  bool use_window_orientation_ = false;
   std::string request_, failed_;
   std::map<SettingId, std::string> pending_;
 };

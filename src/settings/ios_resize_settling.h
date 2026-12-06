@@ -13,6 +13,7 @@ struct IOSResizeGPUProgress {
   uint32_t width = 0;
   uint32_t height = 0;
   bool complete = false;
+  uint64_t geometry_version = 0;
 };
 
 enum class IOSResizeHold { kReady, kGPU, kCadence, kThermal };
@@ -34,8 +35,18 @@ class IOSResizeSettling {
  public:
   using Clock = std::chrono::steady_clock;
 
-  void Commit(uint32_t width, uint32_t height, uint64_t previous_size_submission) {
-    pending_ = Pending{width, height, previous_size_submission};
+  void Commit(uint32_t width, uint32_t height, uint64_t previous_size_submission,
+              uint64_t geometry_version = 0) {
+    pending_ = Pending{width, height, previous_size_submission, geometry_version};
+  }
+
+  void Retag(uint32_t width, uint32_t height, uint64_t geometry_version) {
+    if (!pending_ || pending_->width != width || pending_->height != height ||
+        geometry_version <= pending_->geometry_version) return;
+    // The mailbox keeps the first submission for the newest geometry tag.
+    // An inset-only change can replace the receipt before we sample it.
+    pending_->geometry_version = geometry_version;
+    ResetCadence();
   }
 
   void ResetCadence() {
@@ -47,7 +58,8 @@ class IOSResizeSettling {
     if (!pending_) return IOSResizeHold::kReady;
     auto& pending = *pending_;
     if (!gpu || !gpu->complete || gpu->size_submission <= pending.previous_size_submission ||
-        gpu->width != pending.width || gpu->height != pending.height) {
+        gpu->width != pending.width || gpu->height != pending.height ||
+        (pending.geometry_version && gpu->geometry_version != pending.geometry_version)) {
       pending.observed_since.reset();
       return IOSResizeHold::kGPU;
     }
@@ -72,6 +84,7 @@ class IOSResizeSettling {
     uint32_t width;
     uint32_t height;
     uint64_t previous_size_submission;
+    uint64_t geometry_version;
     std::optional<Clock::time_point> observed_since{};
     uint64_t observed_size_submission = 0;
   };

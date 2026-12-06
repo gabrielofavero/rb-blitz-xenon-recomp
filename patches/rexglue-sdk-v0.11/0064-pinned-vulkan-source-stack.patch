@@ -284,7 +284,7 @@ new file mode 100644
 +      "repository": "https://github.com/KhronosGroup/MoltenVK.git",
 +      "commit": "db445ff2042d9ce348c439ad8451112f354b8d2a",
 +      "patch": "cmake/patches/moltenvk/0001-retain-presentation-drawable.patch",
-+      "patch_sha256": "4fd6991b2545341525feb3f26b5742d9ddf83579829bcde1626c278f03ca9b35"
++      "patch_sha256": "29edc677c697ca52398d99b76d1af29f29fef33f47d19148ad566ba28fd74010"
 +    }
 +  }
 +}
@@ -428,7 +428,7 @@ diff --git a/cmake/patches/moltenvk/0001-retain-presentation-drawable.patch b/cm
 new file mode 100644
 --- /dev/null
 +++ b/cmake/patches/moltenvk/0001-retain-presentation-drawable.patch
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,254 @@
 +diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
 +--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
 ++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
@@ -649,6 +649,40 @@ new file mode 100644
 ++    std::mutex _lock;
 ++    T _object = nil;
 ++};
++diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm b/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm
++index 0af2bd4..2c60de2 100644
++--- a/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm
+++++ b/MoltenVK/MoltenVK/GPUObjects/MVKSwapchain.mm
++@@ -80,8 +80,17 @@
++ 										uint32_t deviceMask,
++ 										uint32_t* pImageIndex) {
++ 
+++#if MVK_IOS
+++	// A geometry change can race UIKit's resize event. Reject it before acquiring
+++	// an image or signaling the semaphore. The old drawable remains available to
+++	// the compositor while the app reconnects at the new extent.
+++	const VkResult surfaceStatus = getSurfaceStatus();
+++	if (surfaceStatus == VK_SUBOPTIMAL_KHR) { return VK_ERROR_OUT_OF_DATE_KHR; }
+++	if (surfaceStatus != VK_SUCCESS) { return surfaceStatus; }
+++#else
++ 	if ( _device->getConfigurationResult() != VK_SUCCESS ) { return _device->getConfigurationResult(); }
++ 	if ( getIsSurfaceLost() ) { return VK_ERROR_SURFACE_LOST_KHR; }
+++#endif
++ 
++ 	// Find the image that has the shortest wait by finding the smallest availability measure.
++ 	MVKPresentableSwapchainImage* minWaitImage = nullptr;
++@@ -100,7 +109,11 @@
++ 	// and signal the semaphore and fence when it's available
++ 	*pImageIndex = minWaitImage->_swapchainIndex;
++ 	VkResult rslt = minWaitImage->acquireAndSignalWhenAvailable((MVKSemaphore*)semaphore, (MVKFence*)fence);
+++#if MVK_IOS
+++	return rslt;
+++#else
++ 	return rslt ? rslt : getSurfaceStatus();
+++#endif
++ }
++ 
++ VkResult MVKSwapchain::releaseImages(const VkReleaseSwapchainImagesInfoKHR* pReleaseInfo) {
 diff --git a/scripts/prepare_vulkan_stack.py b/scripts/prepare_vulkan_stack.py
 new file mode 100644
 --- /dev/null

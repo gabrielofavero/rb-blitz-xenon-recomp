@@ -20,6 +20,6 @@ bool AddPanel(std::vector<dtb::Node>* roots, bool store, std::string* error,
               std::optional<float> portrait = {});
 bool EnsureLibrarySearch(std::vector<dtb::Node>* roots, std::string* error);
 bool AddLibraryRoutes(std::vector<dtb::Node>* roots, bool management, std::string* error,
-                      std::optional<float> portrait = {});
+                      std::optional<float> portrait = {}, bool mobile = false);
 
 }  // namespace rb_blitz::ui::song_management

@@ -329,7 +329,25 @@ void TestQueuedRecovery() {
   CHECK_FALSE(fs::exists(claimed));
   CHECK_TRUE(LoadSettingsDocument(settings_file).document.values.empty());
 
+  BeginCase("queued mobile defaults preserve the legacy desktop orientation fields and provenance");
+  WriteFile(settings_file, "schema_version = 1\n[graphics]\norientation = 'portrait'\n"
+                           "interface_orientation = \"landscape\"\nfps_counter = 'top_left'\n"
+                           "[provenance]\n'graphics.orientation' = 'manual'\n"
+                           "'graphics.interface_orientation' = 'automatic'\n");
+  WriteFile(request, "default\n");
+  CHECK_TRUE(ApplyQueuedSettingsRestore(request, settings_file).wrote);
+  const auto restored = LoadSettingsDocument(settings_file);
+  CHECK_TRUE(restored.status == DocumentStatus::kOk);
+  CHECK_STR_EQ(restored.document.values.at(SettingId::kOrientation).text, "portrait");
+  CHECK_STR_EQ(restored.document.values.at(SettingId::kInterfaceOrientation).text, "landscape");
+  CHECK_STR_EQ(restored.document.values.at(SettingId::kGameplayOrientation).text, "portrait");
+  CHECK_TRUE(restored.document.origins.at(SettingId::kOrientation) == Origin::kManual);
+  CHECK_TRUE(restored.document.origins.at(SettingId::kInterfaceOrientation) == Origin::kAutomatic);
+  CHECK_FALSE(restored.document.values.contains(SettingId::kFpsCounter));
+  CHECK_FALSE(ReadFile(settings_file).contains("gameplay_orientation"));
+
   BeginCase("newly queued restore supersedes an interrupted claim");
+  WriteFile(settings_file, Sample());
   WriteFile(claimed, "720p\n");
   WriteFile(request, "default\n");
   CHECK_TRUE(ApplyQueuedSettingsRestore(request, settings_file).wrote);

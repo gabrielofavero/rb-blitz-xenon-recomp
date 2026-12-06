@@ -608,7 +608,7 @@ bool EnsureLibrarySearch(std::vector<Node>* roots, std::string* error) {
 }
 
 bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* error,
-                      std::optional<float> portrait) {
+                      std::optional<float> portrait, bool mobile) {
   if (!roots) return Refuse(error, "no song selection record");
   auto staged = *roots;
   auto* panel = Object(staged, "song_select_panel");
@@ -642,10 +642,16 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
           C({S("do"), This("rbbz_refresh_visibility"), I(1)}), C(std::move(select_body))})}));
 
   if (management) {
-    const Node manage_hint = portrait ? Show("portrait_manage_entry.lbl", true) :
-        C({S("InlineHelp.ihp"), S("set_action_token"), S("kAction_ShellOption"), S("rbbz_manage")});
-    const Node clear_hint = portrait ? Show("portrait_manage_entry.lbl", false) :
-        C({S("InlineHelp.ihp"), S("clear_action_token"), S("kAction_ShellOption")});
+    const auto hint = [&](bool available) {
+      const Node compact = Show("portrait_manage_entry.lbl", available);
+      const Node standard = available
+          ? C({S("InlineHelp.ihp"), S("set_action_token"), S("kAction_ShellOption"), S("rbbz_manage")})
+          : C({S("InlineHelp.ihp"), S("clear_action_token"), S("kAction_ShellOption")});
+      if (mobile) return C({S("do"), standard, compact});
+      return portrait ? compact : standard;
+    };
+    const Node manage_hint = hint(true);
+    const Node clear_hint = hint(false);
     const Node trial = C({S("trial_mgr"), S("get_trial_mode")});
     const auto restricted = [&](Node song) {
       return C({S("&&"), trial, C({S("!"), C({std::move(song), S("trial_song")})})});
@@ -665,7 +671,7 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
         C({S("if_else"), Q("ordinary-empty"),
             C({S("do"), Show("songs.lst", false), Show("scroller.grp", false),
                 C({S("artist.lbl"), S("set_token_fmt"), S("rbbz_music_library_empty")})}),
-            C({S("do"), Show("songs.lst", true), Show("scroller.grp", !portrait)})})}));
+            C({S("do"), Show("songs.lst", true), Show("scroller.grp", mobile || !portrait)})})}));
     if (auto* shortcuts = Method(*panel, "show_shortcuts")) {
       std::vector<Node> body{S("unless"), Q("ordinary-empty")};
       for (size_t i = 1; i < shortcuts->kids.size(); ++i) body.push_back(std::move(shortcuts->kids[i]));
@@ -703,7 +709,7 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
         C({S("if_else"), Q("changed"), This("rbbz_refresh_visibility"), This("update_current_song")})}));
   }
   if (search && !PatchSearch(*panel)) return Refuse(error, "song search lifecycle changed");
-  if (management && !AddPackageResults(*panel, *screen, portrait.has_value()))
+  if (management && !AddPackageResults(*panel, *screen, mobile || portrait.has_value()))
     return Refuse(error, "package results could not reuse the song search view");
   panel->kids.push_back(A({S("rbbz_search_built"), S("FALSE")}));
   panel->kids.push_back(A({S("rbbz_query"), T("")}));

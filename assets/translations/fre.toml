@@ -304,6 +304,7 @@
 "recomp.settings.caption.settings_display" = "Choisir comment la fenêtre occupe l'écran"
 "recomp.settings.caption.settings_display_keep" = "Enregistrer le mode d'affichage"
 "recomp.settings.caption.settings_display_menu" = "Régler la taille et la rotation"
+"recomp.settings.caption.settings_window_display_options" = "Régler les options d'affichage"
 "recomp.settings.caption.settings_display_revert" = "Rétablir le mode d'affichage précédent"
 "recomp.settings.caption.settings_dlc_menu_songs" = "Jouer la musique de votre bibliothèque dans les menus"
 "recomp.settings.caption.settings_dlc_refresh" = "Relancer l’analyse des DLC depuis le menu principal"

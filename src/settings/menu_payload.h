@@ -8,6 +8,11 @@
 #include "settings/ultimate_adapter.h"
 #include "ui/dtb_author.h"
 
+namespace rb_blitz::ui::input_font {
+struct MobileSceneGroups;
+using MobileSongSceneGroups = MobileSceneGroups;
+}
+
 namespace rb_blitz::settings {
 using RecordReader = std::function<bool(const std::string&, std::vector<uint8_t>*, std::string*)>;
 using MenuRecords = std::map<std::string, std::vector<uint8_t>>;
@@ -70,14 +75,18 @@ bool SetDiscoveryStartLabel(std::vector<ui::dtb::Node>* roots);
 bool AddCrashRecoveryHooks(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Center the existing splash art, start button, list and hints in portrait.
 bool AddPortraitSplashLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why);
-bool AddPortraitSongsLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why);
+bool AddPortraitSongsLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why,
+                            const ui::input_font::MobileSongSceneGroups* mobile = nullptr);
 bool AddPortraitStoreLayout(std::vector<ui::dtb::Node>* roots, float aspect, bool info, std::string* why);
-bool AddPortraitPowerupsLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why);
+bool AddPortraitPowerupsLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why,
+                              bool mobile = false);
 // Center the autosave icon and wrapped warning using the native label height.
 bool AddPortraitAutosaveLayout(std::vector<ui::dtb::Node>* roots, std::string* why,
                               float aspect = 9.f / 16);
-bool AddPortraitMessagesLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why);
-bool AddPortraitRecommendationsLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why);
+bool AddPortraitMessagesLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why,
+                               bool live = false);
+bool AddPortraitRecommendationsLayout(std::vector<ui::dtb::Node>* roots, float aspect, std::string* why,
+                                      bool live = false);
 bool AddPortraitLoadingLayout(std::vector<ui::dtb::Node>* roots, bool song_loading,
                               float aspect, std::string* why);
 bool BypassAutomaticUnlockError(std::vector<ui::dtb::Node>* roots, std::string* why);

@@ -1,5 +1,18 @@
 # Startup splash investigation (2026-11-07)
 
+## Live autosave and Ready layouts (2026-12-05)
+
+The mobile autosave warning wraps the native message in portrait and restores
+the original spinner and message geometry in landscape. The Ready panel
+receives a layout update through its native message handler during the UI poll,
+including while it waits for the player. It keeps the same tip, equipped
+power-ups and pending song while switching the text and icon spacing.
+
+The Mac rotation preview restored the original landscape spacing from the
+portrait Ready screen through both cutout sides and then returned to portrait.
+The same song started when Ready was confirmed. Captures are in
+`out/_swap/mobile-auto-orientation-live/loading-dispatch-portrait/`.
+
 ## Portrait startup resource corruption (2026-11-25)
 
 The portrait RhythmVerse browser preloads a list derived from

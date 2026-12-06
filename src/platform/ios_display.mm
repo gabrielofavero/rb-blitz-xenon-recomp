@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "platform/ios_display.h"
-#include <rex/logging/log_category.h>
+#include "platform/mobile_window_geometry.h"
+#include <algorithm>
+#include <cmath>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
-#include <dispatch/dispatch.h>
-
-@interface RBBLitzRefreshHintTarget : NSObject
-- (void)displayTick:(CADisplayLink*)link;
-@end
-
-@implementation RBBLitzRefreshHintTarget
-- (void)displayTick:(CADisplayLink*)link {
-  (void)link;  // The Vulkan presenter owns frame submission.
-}
-@end
 
 namespace rb_blitz::platform {
 namespace {
-void InvalidateRefreshHint(void* retained_link) {
-  if (!retained_link) return;
-  CADisplayLink* link = (__bridge_transfer CADisplayLink*)retained_link;
-  if (NSThread.isMainThread) [link invalidate];
-  else dispatch_async(dispatch_get_main_queue(), ^{ [link invalidate]; });
+MobileOrientation SceneOrientation(UIWindowScene* scene) {
+  UIInterfaceOrientation orientation;
+  if (@available(iOS 26.0, *)) orientation = scene.effectiveGeometry.interfaceOrientation;
+  else orientation = scene.interfaceOrientation;
+  switch (orientation) {
+    case UIInterfaceOrientationPortrait: return MobileOrientation::kPortrait;
+    case UIInterfaceOrientationLandscapeLeft: return MobileOrientation::kLandscapeLeft;
+    case UIInterfaceOrientationLandscapeRight: return MobileOrientation::kLandscapeRight;
+    default: return MobileOrientation::kUnknown;
+  }
 }
 }  // namespace
 
@@ -32,44 +28,69 @@ std::pair<int, int> IOSNativeDisplaySize() {
   }
 }
 
-ui::PortraitViewport IOSWindowViewport(void* native_window) {
+void CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window) {
   @autoreleasepool {
-    UIWindow* window = (__bridge UIWindow*)native_window;
-    if (!window) return {};
-    const CGSize size = window.bounds.size;
-    const UIEdgeInsets insets = window.safeAreaInsets;
-    return {float(size.width), float(size.height), float(insets.left), float(insets.top),
-            float(size.width - insets.left - insets.right),
-            float(size.height - insets.top - insets.bottom)};
-  }
-}
-
-IOSRefreshRateHint::~IOSRefreshRateHint() {
-  InvalidateRefreshHint(display_link_);
-}
-
-void IOSRefreshRateHint::Update(void* native_window, int fps_limit) {
-  @autoreleasepool {
-    UIWindow* window = (__bridge UIWindow*)native_window;
-    UIScreen* screen = window.windowScene.screen;
-    const auto identity = (__bridge const void*)screen;
-    const int maximum = int(screen.maximumFramesPerSecond);
-    const int preferred = fps_limit > 0 ? std::min(fps_limit, maximum) : maximum;
-    if (identity == screen_ && preferred == preferred_) return;
-    screen_ = identity;
-    preferred_ = preferred;
-    InvalidateRefreshHint(std::exchange(display_link_, nullptr));
-    // At 30/60 FPS and on 60 Hz panels, use the system's normal display cadence.
-    if (preferred > 60) {
-      RBBLitzRefreshHintTarget* target = [RBBLitzRefreshHintTarget new];
-      CADisplayLink* link = [screen displayLinkWithTarget:target selector:@selector(displayTick:)];
-      link.preferredFrameRateRange = CAFrameRateRangeMake(60, preferred, preferred);
-      [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-      display_link_ = (__bridge_retained void*)link;
+    static uintptr_t last_window;
+    static __weak CAMetalLayer* last_layer;
+    static bool has_layer;
+    static uint64_t surface;
+    if (last_window != sample.window) {
+      last_window = sample.window;
+      last_layer = nil;
+      has_layer = false;
+      ++surface;
     }
-    if (screen)
-      REXLOG_INFO("ios_display: maximum refresh={} Hz, high refresh request={} Hz",
-                  maximum, display_link_ ? preferred : 0);
+    // Inactive callbacks must use the same lifetime sequence as usable geometry.
+    // SDL window IDs are allocated independently of the surface lifetime.
+    sample.surface = surface;
+    sample.transitioning = false;
+    UIWindow* window = (__bridge UIWindow*)native_window;
+    UIWindowScene* scene = window.windowScene;
+    UIView* view = window.rootViewController.viewIfLoaded;
+    if (!window || window.hidden || !scene || scene.activationState != UISceneActivationStateForegroundActive ||
+        view.window != window) {
+      sample.active = false;
+      return;
+    }
+
+    // The SDL Vulkan surface is backed by the Metal root view. Its layout
+    // can settle after UIKit updates the scene and SDL reports the new size.
+    CAMetalLayer* layer = [view.layer isKindOfClass:CAMetalLayer.class] ? (CAMetalLayer*)view.layer : nil;
+    if (layer) {
+      if (has_layer && last_layer != layer) sample.surface = ++surface;
+      last_layer = layer;
+      has_layer = true;
+    }
+    if (has_layer && !layer) {
+      sample.active = false;
+      return;
+    }
+    sample.orientation = SceneOrientation(scene);
+    const CGRect bounds = view.bounds;
+    // A windowed iPad scene can have an aspect independent of device rotation.
+    const bool phone_aspect_mismatch = window.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
+        (sample.drawable_width == sample.drawable_height ||
+         (sample.orientation == MobileOrientation::kPortrait) != sample.IsPortrait());
+    if (sample.orientation == MobileOrientation::kUnknown || phone_aspect_mismatch ||
+        sample.drawable_width <= 0 || sample.drawable_height <= 0 ||
+        int(bounds.size.width) != sample.logical_width ||
+        int(bounds.size.height) != sample.logical_height ||
+        (layer && (int(layer.drawableSize.width) != sample.drawable_width ||
+                   int(layer.drawableSize.height) != sample.drawable_height))) {
+      sample.orientation = MobileOrientation::kUnknown;
+      sample.transitioning = true;
+      return;
+    }
+
+    UIEdgeInsets insets = view.safeAreaInsets;
+    const CGRect keyboard = view.keyboardLayoutGuide.layoutFrame;
+    if (CGRectIntersectsRect(bounds, keyboard))
+      insets.bottom = std::max(insets.bottom, CGRectGetMaxY(bounds) - CGRectGetMinY(keyboard));
+    sample.safe_x = int(std::ceil(insets.left));
+    sample.safe_y = int(std::ceil(insets.top));
+    sample.safe_width = int(std::floor(bounds.size.width - insets.right)) - sample.safe_x;
+    sample.safe_height = int(std::floor(bounds.size.height - insets.bottom)) - sample.safe_y;
   }
 }
+
 }

@@ -98,6 +98,10 @@ class PackagingTests(unittest.TestCase):
                 with self.subTest(mode=mode), patch.object(package, "run"):
                     package.write_info(app, "example.blitz", "0.1.0", "17.0", mode)
                     info = plistlib.loads((app / "Info.plist").read_bytes())
+                    orientations = ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft",
+                                    "UIInterfaceOrientationLandscapeRight"]
+                    self.assertEqual(info["UISupportedInterfaceOrientations"], orientations)
+                    self.assertEqual(info["UISupportedInterfaceOrientations~ipad"], orientations)
                     self.assertIs(info["CADisableMinimumFrameDurationOnPhone"], True)
                     self.assertTrue(info["UIFileSharingEnabled"])
                     self.assertTrue(info["LSSupportsOpeningDocumentsInPlace"])

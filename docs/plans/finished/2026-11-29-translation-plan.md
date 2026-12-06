@@ -71,7 +71,7 @@ including settings persistence, store and menu payloads, both payload overlay
 cases, messages, and the retail and Ultimate archive matrix. The unchanged
 `offline_powerup_records` case failed on the retail `song_select.dtb` shape
 in the batch and in isolation. The same failure was recorded by the
-[Android release validation](../finished/2026-11-29-android-release-plan.md)
+[Android release validation](2026-11-29-android-release-plan.md)
 in `out/android/windows-regression-portrait-tests.log`. The current build
 and CTest logs are `out/_swap/translation/windows-build-final.log` and
 `out/_swap/translation/windows-focused-ctest.log`. Xbox UWP startup and App

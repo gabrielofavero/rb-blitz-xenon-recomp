@@ -92,7 +92,10 @@ class Service {
   // The host installs the probed capabilities (P2/P4) and the provider (P6).
   void SetCapabilities(CapabilitySnapshot capabilities);
   const CapabilitySnapshot& capabilities() const { return capabilities_; }
-  // Resolution proportions are fixed at boot; changing Force 16:9 waits for restart.
+  // The settings owner installs valid drawable sizes supplied by the window publisher.
+  void SetMobileDrawableSize(DisplayMode size);
+  bool MobileWindowPortrait() const;
+  // Desktop resolution proportions and Force 16:9 remain fixed until restart.
   DisplayMode ResolutionProfileDisplay() const;
   DisplayMode RenderScalePixels(SettingId id, int value) const;
   void SetReconciler(const Reconciler* reconciler);
@@ -167,6 +170,7 @@ class Service {
 
  private:
   void RefreshDescriptors();
+  bool WindowManagedOrientationPreference(SettingId id) const;
   Value ReconcileEffective(const Descriptor& descriptor, const Value& requested, bool* corrected,
                            std::string* correction_reason_key) const;
   Source SourceFor(SettingId id, bool provider_row) const;

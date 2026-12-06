@@ -105,6 +105,10 @@ physical mouse use cancel touch motion. Mouse as Touch also supports this path.
 
 ## Portrait Recommended page
 
+Mobile rotation keeps the native carousel and its selected item. The same
+provider draws as a wide carousel in landscape and a single card in portrait.
+The one-card view uses the selected item as its first visible row.
+
 The native `recommendation_screen` has a portrait layout as of 2026-11-25.
 `PreparePortraitRecommendations` derives its panel from the installed scene;
 private carousel and compact leaderboard resources retain the native
