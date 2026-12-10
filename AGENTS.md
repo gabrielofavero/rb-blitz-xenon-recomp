@@ -31,6 +31,7 @@
   connection, use the available network escalation. Portal operations may
   require sign-in.
 - For iOS builds, reuse the same build and packaging directories on every run.
+  Build the importer IPA by default. Only build the bundled IPA when explicitly requested.
   Write IPA artifacts directly to `out/ios/packages/` using the established
   filename for the package mode, overwriting the previous IPA. Do not create
   timestamped, feature-specific, or numbered directories or IPA copies under

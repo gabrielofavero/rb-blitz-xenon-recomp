@@ -2278,6 +2278,7 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
   const bool messages = store == "messages";
   const bool store_menu = store == "menu";
   const bool store_buttons = store_menu || store == "browser";
+  const bool songs = store.empty();
   const auto inbox = ui::PortraitMessages(aspect);
   // UIListDir's tail holds orientation, preview fields and element spacing.
   PutFloat(edited.directory.data() + edited.directory.size() - 29,
@@ -2296,8 +2297,9 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
     }
     if (object.type == "UILabel") {
       PortraitPose(object, 1, -196, 0);
-      PortraitText(object, object.name == "filter.lbl" ? 18.f : 22.f,
-                   object.name == "filter.lbl" || !grouped ? 390.f : 208.f, 0x21);
+      const bool heading = object.name == "filter.lbl";
+      PortraitText(object, heading ? 18.f : 22.f,
+                   grouped && !heading ? 212.f : songs ? 374.f : 390.f, 0x21);
       // Taller rows let song names wrap while retaining a separate star column.
       constexpr std::string_view font = "../fonts/";
       const auto at = std::search(object.data.begin(), object.data.end(), font.begin(), font.end());
@@ -2372,8 +2374,8 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
   });
   if (grouped) {
     for (int i = 0; i < 5; ++i)
-      PortraitPose(*edited.Find("star" + std::to_string(i + 1) + ".mesh"), 2.f,
-                   38.f + 36.f * i, 0);
+      PortraitPose(*edited.Find("star" + std::to_string(i + 1) + ".mesh"), 1.75f,
+                   42.f + 31.f * i, 0);
     PortraitPose(*edited.Find("bonus.lbl"), .7f, -204, 0);
   }
   // Keep native text and star widgets. The draw bridge paints these rectangles
@@ -2389,13 +2391,27 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
     auto mesh = *templates.Find("slot.mesh"); mesh.name = name + ".mesh";
     const float heading_height = grouped ? ui::kPortraitSongHeadingHeight : 30.f;
     const float height = header ? heading_height : messages ? inbox.row_height : ui::kPortraitSongRowHeight;
-    const float width = messages ? inbox.width : 420.f;
+    const float width = messages ? inbox.width : songs ? ui::kPortraitSongRowWidth : 420.f;
     for (size_t at : {size_t(0x15), size_t(0x45)}) {
       SceneMatrix(mesh.data, at, width / 300, height / 30, -width / 2, 0, height / 2);
       PutFloat(mesh.data.data() + at + 16, 0);
       PutFloat(mesh.data.data() + at + 20, height / 30);
       PutFloat(mesh.data.data() + at + 28, -1);
       PutFloat(mesh.data.data() + at + 32, 0);
+    }
+    if (grouped && !selected && !header) {
+      // Use the retail song-row texture and its original sampling rectangle,
+      // including the translucent fill and the fine edge on each row.
+      const auto& retail_slot = edited.Find("slot.mesh")->data;
+      constexpr size_t retail_uv = 217 + 16, template_uv = 222 + 16, stride = 36;
+      for (size_t vertex = 0; vertex < 4; ++vertex)
+        std::copy_n(retail_slot.data() + retail_uv + vertex * stride, 4,
+                    mesh.data.data() + template_uv + vertex * stride);
+      material.data = edited.Find("slot.mat")->data;
+    } else if (grouped && header) {
+      material.data = edited.Find("header.mat")->data;
+    } else if (songs && !selected) {
+      SceneColor(material.data, 0x19, 0, 0, 0, header ? .5f : .3f);
     }
     RenameSceneString(mesh.data, "options_menu.grp", "");
     RenameSceneString(mesh.data, "slot.mat", material.name);
@@ -2419,7 +2435,8 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
   }
   if (messages) for (const char* name : {"portrait_row.mat", "portrait_selected.mat"})
     SceneColor(edited.Find(name)->data, 0x19, .04f, .025f, .09f, .94f);
-  SceneColor(edited.Find("portrait_header.mat")->data, 0x19, .035f, .025f, .07f, .86f);
+  if (!songs)
+    SceneColor(edited.Find("portrait_header.mat")->data, 0x19, .035f, .025f, .07f, .86f);
   // Draw these native meshes with each populated label's final slot transform.
   // The song provider does not create elements for unfamiliar mesh widgets.
   PortraitHiddenGroup(edited, templates, "portrait_rows.grp", row_meshes);
@@ -2469,7 +2486,6 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
     edited.RemoveDrawMember(name);
   PortraitScene templates(buttons);
   PortraitHiddenGroup(edited, templates, "portrait_landscape_art.grp", landscape_art);
-  const float left = -layout.width / 2 + 6;
   // The album mesh's pivot cancels its vertex bounds: it is centred at zero,
   // with approximately 167-unit sides after its own baked transform.
   auto* album = edited.Find("album_art");
@@ -2482,11 +2498,13 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
       std::tuple{"portrait_song_title.lbl", layout.card_z + 17, 12.f},
       std::tuple{"artist.lbl", layout.card_z + 4, 10.f},
       std::tuple{"album.lbl", layout.card_z - 8, 9.f},
-      std::tuple{"genre_year.lbl", layout.card_z - 20, 9.f}}) {
+      std::tuple{"genre_year.lbl", layout.detail_text_z, 9.f}}) {
     auto* label = edited.Find(name);
-    PortraitPose(*label, 1, left + 48, z);
-    const float right = std::string_view(name) == "portrait_song_title.lbl" ? 29.f : 0.f;
-    PortraitText(*label, size, layout.width - 60 - right, 0x21);
+    PortraitPose(*label, 1, layout.DetailTextX(), z);
+    const std::string_view field = name;
+    const float right = field == "portrait_song_title.lbl" ? 29.f : 0.f;
+    // Keep the full genre/year string available for the clipped marquee.
+    PortraitText(*label, size, field == "genre_year.lbl" ? 0.f : layout.width - 60 - right, 0x21);
     RenameSceneString(label->data, "../resource/fonts/pentatonic_regularcond.milo",
                       "../resource/fonts/portrait_splash.milo");
   }

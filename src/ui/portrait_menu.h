@@ -150,6 +150,8 @@ inline PortraitCareerLeaderboardLayout PortraitCareerLeaderboard(float aspect) {
 
 inline constexpr float kPortraitSongRowHeight = 55;
 inline constexpr float kPortraitSongRowStep = 60;
+inline constexpr float kPortraitSongListWidth = 420;
+inline constexpr float kPortraitSongRowWidth = 402;
 inline constexpr float kPortraitLibraryMaxRowHeight = 90;
 inline constexpr float kPortraitLibraryRowPadding = 10;
 // Match the landscape gap between a group heading and its neighboring songs.
@@ -164,7 +166,12 @@ struct PortraitSongsLayout {
   static constexpr float card_z = kPortraitLibraryFooterTop + 3 + card_height / 2;
   static constexpr float list_top = kPortraitLibraryContentTop - kPortraitLibraryButtonHeight - 15;
   static constexpr float list_bottom = card_z + card_height / 2 + kPortraitLibraryGap;
+  static constexpr float detail_text_z = card_z - 20;
 
+  float DetailTextX() const { return -width / 2 + 54; }
+  float DifficultyX() const { return width / 2 - 35; }
+  // Leave space for the entire five-dot meter and a gap at its left edge.
+  float GenreYearWidth() const { return DifficultyX() - 22 - DetailTextX(); }
   float FirstRowZ(float top) const { return top - kPortraitSongRowHeight / 2 * list_scale; }
   int Rows(float top, float bottom, float step = kPortraitSongRowStep) const {
     return 1 + int((top - bottom - kPortraitSongRowHeight * list_scale) / (step * list_scale));
@@ -173,7 +180,7 @@ struct PortraitSongsLayout {
 
 inline PortraitSongsLayout PortraitSongs(float aspect) {
   const float width = PortraitLibraryWidth(aspect);
-  return {width, width / 420.f};
+  return {width, width / kPortraitSongListWidth};
 }
 
 struct PortraitStoreOfferLayout {

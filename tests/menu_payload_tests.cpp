@@ -4312,13 +4312,32 @@ int main(int argc, char** argv) {
     const auto u32 = [](const uint8_t* data) {
       return uint32_t(data[0]) << 24 | uint32_t(data[1]) << 16 | uint32_t(data[2]) << 8 | data[3];
     };
-    BeginCase("mobile title ships both list styles and keeps one native panel in either starting orientation");
     screen::MenuConfiguration mobile_config;
     mobile_config.controller_layout_enabled = true;
+    std::string why;
+    BeginCase("fixed portrait songs use the retail scrollbar art and keep full genre and year text");
+    screen::ConfigureMenu(mobile_config);
+    std::vector<uint8_t> fixed_song_rows;
+    {
+      settings::MenuRecords fixed;
+      if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"},
+          &fixed, &why, false, false, nullptr, {}, false, nullptr, {}, true)) {
+        std::printf("fixed portrait records refused: %s\n", why.c_str());
+        return 1;
+      }
+      fixed_song_rows = fixed.at(font::kPortraitSongListRecord);
+      const auto scene = stored_objects(fixed.at(font::kSongSelectRecord));
+      CHECK_TRUE(scene.contains("rail.mesh") && scene.contains("scroller.mesh"));
+      const auto& genre = scene.at("genre_year.lbl");
+      constexpr std::string_view font_path = "../resource/fonts/";
+      const auto genre_font = std::search(genre.begin(), genre.end(), font_path.begin(), font_path.end());
+      CHECK_TRUE(genre_font != genre.end());
+      if (genre_font != genre.end()) CHECK_EQ(u32(&*genre_font - 33), 0u);
+    }
+    BeginCase("mobile title ships both list styles and keeps one native panel in either starting orientation");
     mobile_config.mobile_window_orientation = true;
     mobile_config.menu_refresh_trial = true;
     screen::ConfigureMenu(mobile_config);
-    std::string why;
     std::vector<uint8_t> retail_list;
     CHECK_TRUE(read(font::kSplashListRecord, &retail_list, &why));
     std::vector<uint8_t> shared_splash;
@@ -4490,12 +4509,16 @@ int main(int argc, char** argv) {
 
       const auto song_scene = stored_objects(mobile.at(font::kSongSelectRecord));
       for (const auto* name : {"songs.lst", "right_col.grp", "side_panel.mesh", "mini_leaders.lst",
+                               "rail.mesh", "scroller.mesh",
                                "shortcuts.lst", "sorting.lbl", "portrait_search.lbl",
                                "portrait_tab_songs.lbl", "mobile_songs_landscape_0.grp",
                                "mobile_songs_portrait_0.grp"})
         CHECK_TRUE(song_scene.contains(name));
       CHECK_FALSE(song_scene.contains("portrait_landscape_art.grp"));
-      CHECK_TRUE(mobile.contains(font::kPortraitSongListRecord));
+      CHECK_TRUE(mobile.at(font::kPortraitSongListRecord) == fixed_song_rows);
+      const auto song_rows = stored_objects(mobile.at(font::kPortraitSongListRecord));
+      CHECK_TRUE(song_rows.contains("mysongs_slot.tex"));
+      CHECK_EQ(u32(song_rows.at("portrait_header.mat").data() + 0x25), std::bit_cast<uint32_t>(.5f));
       CHECK_TRUE(mobile.contains(font::kPortraitSongSearchRecord));
       CHECK_TRUE(mobile.contains(font::kPortraitShortcutsRecord));
       const auto& song_script = mobile.at("ui/song_select/gen/song_select.dtb");
@@ -4513,6 +4536,7 @@ int main(int argc, char** argv) {
                                  "rbbz-mobile-layout/songs/capture", "rbbz-mobile-layout/songs/restore",
                                  "portrait_mysongs", "portrait_song_search", "portrait_shortcuts",
                                  "list_mysongs", "list_store_songpage", "list_popup", "album_black_bg.mesh",
+                                 "genre_year.lbl",
                                  "refresh", "get_local_scale", "get_local_pos"})
         CHECK_TRUE(layout && header_test::Has(*layout, action));
       for (const auto* action : {"goto_screen", "set_data", "search_for", "set_focus", "update_search_mode"})
@@ -5590,7 +5614,8 @@ int main(int argc, char** argv) {
       const auto objects = stored_objects(portrait.at(font::kSongSelectRecord));
       for (const char* name : {"songs.lst", "shortcuts.lst", "portrait_sort.mesh",
                                "portrait_search.mesh", "portrait_song_title.lbl",
-                               "portrait_song_card.mesh", "portrait_song_viewport.mesh", "shortcuts.grp"})
+                               "portrait_song_card.mesh", "portrait_song_viewport.mesh", "shortcuts.grp",
+                               "rail.mesh", "scroller.mesh"})
         CHECK_TRUE(objects.contains(name));
       check_hub_arrow_targets(objects, config.portrait_aspect);
       CHECK_FALSE(objects.contains("scroll_arrow.tex"));
@@ -5602,6 +5627,9 @@ int main(int argc, char** argv) {
       CHECK_FALSE(rows.contains("highlight.arw"));
       CHECK_TRUE(std::bit_cast<float>(u32(rows.at("star_1").data() + 25)) >
                  std::bit_cast<float>(u32(rows.at("song").data() + 25)));
+      CHECK_TRUE(rows.contains("mysongs_slot.tex"));
+      CHECK_EQ(u32(rows.at("portrait_header.mat").data() + 0x25), std::bit_cast<uint32_t>(.5f));
+      CHECK_EQ(u32(rows.at("star5.mesh").data() + 0x15), std::bit_cast<uint32_t>(1.75f));
       {
         const auto& label = rows.at("song.lbl");
         constexpr std::string_view prefix = "../fonts/";
@@ -5616,7 +5644,7 @@ int main(int argc, char** argv) {
         const auto& mesh = rows.at(name);
         const auto value = [&](size_t offset) { return std::bit_cast<float>(u32(mesh.data() + 0x15 + offset)); };
         // The button's XY quad must face the list's XZ camera plane.
-        CHECK_TRUE(std::abs(300 * value(0) - 420) < .001f);
+        CHECK_TRUE(std::abs(300 * value(0) - rb_blitz::ui::kPortraitSongRowWidth) < .001f);
         const float height = std::string_view(name) == "portrait_header.mesh"
             ? rb_blitz::ui::kPortraitSongHeadingHeight : rb_blitz::ui::kPortraitSongRowHeight;
         CHECK_TRUE(std::abs(30 * value(20) - height) < .001f);

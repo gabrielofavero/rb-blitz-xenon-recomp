@@ -2675,8 +2675,8 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
   apply.push_back(c({c({s("album_art"), s("find"), s("album_black_bg.mesh")}),
                      s("set"), s("showing"), s("FALSE")}));
   apply.push_back(c({s("diff_meter_rnd"), s("set_local_scale"), f(.32f), f(.32f), f(.32f)}));
-  apply.push_back(c({s("diff_meter_rnd"), s("set_local_pos"), f(layout.width / 2 - 35), Node::Int(0),
-                     f(layout.card_z - 20)}));
+  apply.push_back(c({s("diff_meter_rnd"), s("set_local_pos"), f(layout.DifficultyX()), Node::Int(0),
+                     f(layout.detail_text_z)}));
   apply.push_back(c({s("songs.lst"), s("refresh")}));
   // Fixed previews apply the portrait layout before native entry restores the song.
   if (!mobile) PanelMethod(&staged, "song_select_panel", "finish_load")->kids.push_back(
@@ -2757,7 +2757,7 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
       label("sorting.lbl", rail_insets.width - 8, 12);
       label("artist.lbl", layout.width - 60, 10);
       label("album.lbl", layout.width - 60, 9);
-      label("genre_year.lbl", layout.width - 60, 9);
+      label("genre_year.lbl", 0, 9);
       for (const char* text : {"artist.lbl", "album.lbl", "genre_year.lbl"}) {
         bookmark(s(text), s("alignment"));
         compact.push_back(c({s(text), s("set"), s("alignment"), Node::Int(0x21)}));
@@ -2795,15 +2795,15 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
       for (const char* group : {"songlist.grp", "songselect.grp", "right_col.grp"}) pose(group, 0, 0);
       pose("songs.lst", 0, layout.FirstRowZ(layout.list_top), layout.list_scale, layout.list_scale);
       pose("song_search.lst", 0, layout.FirstRowZ(layout.list_top), layout.list_scale, layout.list_scale);
-      pose("artist.lbl", -layout.width / 2 + 54, layout.card_z + 4);
-      pose("album.lbl", -layout.width / 2 + 54, layout.card_z - 8);
-      pose("genre_year.lbl", -layout.width / 2 + 54, layout.card_z - 20);
+      pose("artist.lbl", layout.DetailTextX(), layout.card_z + 4);
+      pose("album.lbl", layout.DetailTextX(), layout.card_z - 8);
+      pose("genre_year.lbl", layout.DetailTextX(), layout.detail_text_z);
       pose("sorting.lbl", rail_insets.x, rail_insets.z);
       pose("album_art", -layout.width / 2 + 27, layout.card_z, .24f, .24f);
       const auto album_background = c({s("album_art"), s("find"), s("album_black_bg.mesh")});
       bookmark(album_background, s("showing"));
       compact.push_back(c({album_background, s("set"), s("showing"), s("FALSE")}));
-      pose("diff_meter_rnd", layout.width / 2 - 35, layout.card_z - 20, .32f, .32f);
+      pose("diff_meter_rnd", layout.DifficultyX(), layout.detail_text_z, .32f, .32f);
       pose("InlineHelp.ihp", 0, -197);
       pose("shortcuts.grp", 0, 0, layout.width / 420, layout.width / 420);
       pose("shortcuts.lst", 0, 135);

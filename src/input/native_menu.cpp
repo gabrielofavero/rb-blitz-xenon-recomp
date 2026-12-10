@@ -1653,6 +1653,7 @@ struct DrawCapture {
   bool suppress = false;
   bool touch = false;
   bool store_rows = false;
+  bool song_ratings = false;
   float marquee_width = 0;
 };
 thread_local DrawCapture* drawing = nullptr;
@@ -2210,6 +2211,51 @@ MenuRail MeasureRail(PPCContext& ctx, uint8_t* base, uint32_t list, const Geomet
           std::max({track->right, thumb->right, center + .006f}), track->bottom,
           true, height, thumb->top, rows.download_viewport.has_value()};
 }
+
+MenuRail DrawPortraitSongRail(PPCContext& ctx, uint8_t* base, uint32_t list, uint32_t dir,
+                             uint32_t transform) {
+  if (!EnsureRailMap(ctx, base, list) || rail_map.max_first <= 0) return {};
+  const auto rail = SceneMesh(ctx, base, dir, "rail.mesh");
+  const auto thumb = SceneMesh(ctx, base, dir, "scroller.mesh");
+  if (!rail || !thumb) return {};
+
+  const auto layout = ui::PortraitSongs(ui::screen::CurrentMenuConfiguration().portrait_aspect);
+  const float height = (layout.list_top - layout.list_bottom) / layout.list_scale;
+  const float display = float(U32(base, list + 180));
+  const float thumb_height = height * std::max(.10f, display / (display + rail_map.max_first));
+  const float first = touch_draw_list == list ? touch_draw_position :
+      std::lerp(float(U32(base, list + 224)), float(U32(base, list + 228)),
+                std::clamp(F32(base, list + 236), 0.f, 1.f));
+  const float fraction = std::clamp(first / float(rail_map.max_first), 0.f, 1.f);
+  const float top = ui::kPortraitSongRowHeight / 2;
+  constexpr float rail_x = ui::kPortraitSongRowWidth / 2;  // Center of the gutter.
+  GuestCall call(ctx, base);
+  const auto paint = [&](uint32_t mesh, float z, float length, float stock_height) {
+    const auto world = rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, mesh + 64);
+    std::array<uint8_t, 64> prior;
+    std::memcpy(prior.data(), base + world, prior.size());
+    std::memcpy(base + world, base + transform, prior.size());
+    rex::ScopeGuard restore([&] { std::memcpy(base + world, prior.data(), prior.size()); });
+    // Both retail scrollbar meshes are 6 units wide with their origin at the top.
+    for (uint32_t axis = 0; axis < 3; ++axis) {
+      const float x_basis = F32(base, transform + axis * 4);
+      const float z_basis = F32(base, transform + 32 + axis * 4);
+      Float(base, world + axis * 4, x_basis * 10.f / 6);
+      Float(base, world + 32 + axis * 4, z_basis * length / stock_height);
+      Float(base, world + 48 + axis * 4,
+            F32(base, transform + 48 + axis * 4) + rail_x * x_basis + z * z_basis);
+    }
+    if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, mesh) + 24)))
+      rex::ppc::Call<void>(call.ctx, base, *draw, mesh);
+    return ProjectMesh(call.ctx, base, mesh);
+  };
+  const auto track_bounds = paint(rail, top, height, 295.f);
+  const auto thumb_bounds = paint(thumb, top - (height - thumb_height) * fraction, thumb_height, 30.f);
+  if (!track_bounds || !thumb_bounds) return {};
+  return {track_bounds->left, track_bounds->top, track_bounds->right, track_bounds->bottom,
+          true, thumb_bounds->bottom - thumb_bounds->top, thumb_bounds->top, true};
+}
+
 void CaptureRow(uint8_t* base, MenuBounds bounds) {
   if (!drawing || !drawing->row) return;
   const auto row = drawing->row;
@@ -2356,7 +2402,7 @@ void DrawPortraitSongRow(PPCContext& ctx, uint8_t* base) {
   std::array<float, 16> matrix{};
   for (size_t i = 0; i < matrix.size(); ++i) matrix[i] = F32(base, ctx.r4.u32 + uint32_t(i * 4));
   GuestCall call(ctx, base);
-  const float row_width = messages ? inbox.width : 420.f;
+  const float row_width = messages ? inbox.width : song ? ui::kPortraitSongRowWidth : 420.f;
   const float text_inset = messages ? inbox.text_inset : 14.f;
   const auto paint = [&](uint32_t surface, float rim) {
     const auto world = rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, surface + 64);
@@ -3262,6 +3308,35 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
   return true;
 }
 
+void DrawPortraitGenreYear(PPCContext& ctx, uint8_t* base, uint32_t label) {
+  const float width = ui::PortraitSongs(ui::screen::CurrentMenuConfiguration().portrait_aspect).GenreYearWidth();
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, false);
+  const float right = F32(base, label + 144) + F32(base, label + 152);
+  if (right > width) {
+    RetainMarqueeGlyphs(ctx, base, label);
+    const auto ink = InlineHelpGlyphBounds(label,
+        [base](uint32_t at) { return U32(base, at); },
+        [base](uint32_t at) { return F32(base, at); });
+    const auto directory = U32(base, ObjectBase(base, label) + 36);
+    if (ink && DrawMarqueeLabel(ctx, base, label, MarqueeLabelText(base, label), *ink,
+                                width / 2, width, directory, 0, __imp__sub_824BC668)) return;
+    RestoreMenuGlyphUpload(ctx, base, label, true);
+    // Keep the line inside the slot if a font does not expose editable glyphs.
+    const auto transform = label + 72 + U32(base, U32(base, label + 72) + 16);
+    const auto world = rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, transform);
+    std::array<uint8_t, 12> prior;
+    std::memcpy(prior.data(), base + world, prior.size());
+    rex::ScopeGuard restore([&] { std::memcpy(base + world, prior.data(), prior.size()); });
+    const float scale = width / std::max(right, ink ? (*ink)[2] : right);
+    for (uint32_t axis = 0; axis < 3; ++axis)
+      Float(base, world + axis * 4, F32(base, world + axis * 4) * scale);
+    __imp__sub_824BC668(ctx, base);
+    return;
+  }
+  RestoreMenuGlyphUpload(ctx, base, label, true);
+  __imp__sub_824BC668(ctx, base);
+}
+
 void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto name = ObjectName(base, ObjectBase(base, label));
   // The stock marquee slides its own labels while the portrait panels draw
@@ -3271,6 +3346,15 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
     UpdatePortraitPanelTranslation(ctx, base, label + 72 + U32(base, U32(base, label + 72) + 16));
   DrawPresetArrows(ctx, base, label);
   const bool portrait = PortraitLayoutForScreen(DrawScreenName());
+  if (name == "genre_year.lbl" && DrawScreenName() == "song_select_screen") {
+    // A shared scene can draw during orientation changes before its DTA
+    // applies the portrait layout. A zero width identifies the marquee label.
+    if (portrait && !U32(base, label + 84)) {
+      DrawPortraitGenreYear(ctx, base, label);
+      return;
+    }
+    RestoreMenuGlyphUpload(ctx, base, label, true);
+  }
   const bool settings_title = name == "header.lbl" && SettingsMenuPanel();
   if (DrawConfirmationMessage(ctx, base, label, name)) return;
   if (!settings_title) RestoreMenuGlyphUpload(ctx, base, label, false);
@@ -4007,10 +4091,13 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   }
   DrawCapture capture;
   capture.resource = ctx.r3.u32;
-  if (portrait && DrawScreenName() == "song_select_screen" &&
-      (list_name == "songs.lst" || list_name == "song_search.lst")) {
+  const bool portrait_song_list = portrait && DrawScreenName() == "song_select_screen" &&
+      (list_name == "songs.lst" || list_name == "song_search.lst");
+  const auto list_transform = ctx.r7.u32;
+  if (portrait_song_list) {
     capture.song_widgets = ctx.r6.u32;
     capture.song_display_rows = U32(base, ctx.r5.u32 + 4);
+    capture.song_ratings = list_name == "songs.lst";
   }
   if (download_rows) {
     capture.download_queue_directory = U32(base, list_header + 36);
@@ -4061,6 +4148,8 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   auto previous = drawing; drawing = &capture;
   DrawNativeList(ctx, base);
   drawing = previous;
+  const auto song_rail = portrait_song_list && !capture.painted_rows.empty()
+      ? DrawPortraitSongRail(ctx, base, list, U32(base, list_header + 36), list_transform) : MenuRail{};
   if (!focused && !scale_buttons && !powerup_category_list) return;
   auto& result = capture.result;
   // The native highlight supplies the full button width, even when its text is
@@ -4143,7 +4232,8 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   geometry.selected = capture.selected;
   if (capture.selected >= 0) last_selected_row = capture.selected;
   const bool download_queue = current_panel_name == kDownloadQueuePanel && list_name == "buttons.lst";
-  PublishRail(MeasureRail(ctx, base, list, geometry));
+  PublishRail(portrait && DrawScreenName() == "song_select_screen"
+      ? song_rail : MeasureRail(ctx, base, list, geometry));
   // Library, RhythmVerse and power-up choices scroll the viewport of the focused list.
   const bool powerup_choices = geometry.horizontal && dialog_scope == MenuDialogScope::kNone &&
       DrawScreenName() == "powerup_select_screen" && PowerupChoiceCategory(list_name) >= 0;
@@ -4179,6 +4269,7 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
         const auto mesh = SceneMesh(ctx, base, dir, "portrait_song_viewport.mesh");
         if (const auto viewport = mesh ? ProjectMesh(ctx, base, mesh) : std::nullopt) bounds = *viewport;
       }
+      if (song_rail.valid) bounds.right = std::min(bounds.right, song_rail.left);
       target = {list, frame_number, bounds, pitch,
                 int(U32(base, list + 224)), rail_map.max_first,
                 powerup_choices ? TouchScrollAxis::kHorizontal : TouchScrollAxis::kVertical};
@@ -4667,22 +4758,15 @@ REX_HOOK_RAW(sub_824E9A90) {
 REX_HOOK_RAW(sub_824E8920) {
   using namespace rb_blitz::input;
   const float opacity = float(ctx.f1.f64);
-  if (!drawing || !drawing->song_widgets || !drawing->row || ctx.r7.u32 ||
+  if (!drawing || !drawing->song_ratings || ctx.r7.u32 ||
       !(opacity >= 0.f && opacity < 1.f)) {
     __imp__sub_824E8920(ctx, base);
     return;
   }
-  const auto element = ctx.r3.u32;
-  const auto widget = ObjectName(base, ObjectBase(base, U32(base, element + 4)));
-  if (widget.size() != 6 || !widget.starts_with("star_") ||
-      widget.back() < '1' || widget.back() > '5') {
-    __imp__sub_824E8920(ctx, base);
-    return;
-  }
-  // The custom element forwards opacity only to UIListCustomTemplate objects.
-  // The star is a RndMesh, whose transformable view is at +64. Fade the
-  // material chosen by the song provider for this particular star and row.
-  const auto transform = U32(base, element + 12);
+  // The five ratings are this list's custom elements. Their mesh clones use
+  // the provider's selected star material, while the native element forwards
+  // the row opacity only to objects implementing UIListCustomTemplate.
+  const auto transform = U32(base, ctx.r3.u32 + 12);
   const auto material = transform ? U32(base, transform - 64 + 292) : 0;
   if (!material) {
     __imp__sub_824E8920(ctx, base);
