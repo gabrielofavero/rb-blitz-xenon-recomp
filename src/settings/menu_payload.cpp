@@ -2510,6 +2510,75 @@ bool AddTouchHudAnimation(std::vector<ui::dtb::Node>* roots, std::string* why) {
   return true;
 }
 
+bool AddGameplayHudLabelLayout(std::vector<Node>* roots, bool mobile, std::string* error) {
+  auto* enter = PanelMethod(roots, "game_screen", "enter");
+  if (!enter) {
+    if (error) *error = "game_screen enter method changed";
+    return false;
+  }
+  const auto s = Node::Symbol;
+  const auto c = [](std::vector<Node> children) { return Node::Command(std::move(children)); };
+  const auto hud = Node::Var("rbbz_hud");
+  const auto gameplay_hud = c({c({s("game_panel"), s("get_game")}), s("get_hud_dir")});
+  std::vector<Node> compact{s("do")}, wide{s("do")};
+  std::vector<Node> properties;
+  for (const auto& [name, alignment, bookmark] : {
+           std::tuple{"score.lbl", 0x21, "rbbz_landscape_score_alignment"},
+           std::tuple{"timer.lbl", 0x22, "rbbz_landscape_timer_alignment"},
+           std::tuple{"pb.lbl", 0x24, "rbbz_landscape_pb_alignment"}}) {
+    const auto find = c({hud, s("find"), s(name), Node::Int(0)});
+    const auto label = Node::Var("rbbz_hud_label");
+    const auto original = Node::Property({s(bookmark)});
+    const auto set = [&](Node value) { return c({label, s("set"), s("alignment"), std::move(value)}); };
+    const auto apply = [&](Node body) {
+      return c({s("do"), Node::Array({label, find}), c({s("if"), label, std::move(body)})});
+    };
+    auto align = set(Node::Int(alignment));
+    if (mobile) {
+      properties.push_back(Node::Array({s(bookmark), Node::Int(0)}));
+      align = c({s("do"), c({s("set"), original, c({label, s("get"), s("alignment")})}),
+                 std::move(align)});
+      wide.push_back(apply(set(original)));
+    }
+    compact.push_back(apply(std::move(align)));
+  }
+  if (!mobile) {
+    enter->kids.push_back(c({s("do"), Node::Array({hud, gameplay_hud}), c(std::move(compact))}));
+    return true;
+  }
+
+  // Snapshot each live label's authored alignment on the way into portrait.
+  // Ultimate creates its optional labels in the game-screen enter handler.
+  const auto update = c({s("game_panel"), s("rbbz_update_hud_label_layout")});
+  const auto mode = s("rbbz_hud_labels_portrait");
+  const auto current = Node::Property({mode});
+  const auto portrait = Node::Var("rbbz_hud_portrait");
+  const auto refresh = c({s("do"), Node::Array({portrait,
+      c({s("read_file"), Node::String("rbbz-mobile-layout/gameplay/portrait")})}),
+      c({s("if"), c({s("&&"), c({s("!="), portrait, current}), c({s("game_panel"), s("get_game")})}),
+          c({s("do"), Node::Array({hud, gameplay_hud}),
+             c({s("if"), hud, c({s("if_else"), portrait, c(std::move(compact)), c(std::move(wide))}),
+                c({s("set"), current, portrait})})})})});
+  enter->kids.push_back(update);
+  const auto reset = c({s("set"), current, Node::Int(0)});
+  auto* unload = PanelMethod(roots, "game_panel", "unload");
+  if (unload) unload->kids.push_back(reset);
+  auto* poll = PanelMethod(roots, "game_panel", "poll");
+  if (poll) poll->kids.push_back(update);
+  for (auto& root : *roots) {
+    if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 ||
+        root.kids[0].text != "new" || root.kids[2].text != "game_panel") continue;
+    if (!unload) root.kids.push_back(Node::Array({s("unload"), reset}));
+    if (!poll) root.kids.push_back(Node::Array({s("poll"), update}));
+    root.kids.push_back(Node::Array({mode, Node::Int(0)}));
+    root.kids.insert(root.kids.end(), properties.begin(), properties.end());
+    root.kids.push_back(Node::Array({s("rbbz_update_hud_label_layout"), refresh}));
+    return true;
+  }
+  if (error) *error = "game_panel definition changed";
+  return false;
+}
+
 bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string* why,
                             const ui::input_font::MobileSongSceneGroups* mobile) {
   if (!roots) return false;
@@ -5822,24 +5891,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
 #endif
   if (!edit("ui/gen/game.dtb", [&](auto& roots) {
         if (!RefreshPauseMenuOnEntry(&roots, error)) return false;
-        if (portrait_hud) {
-          auto* enter = PanelMethod(&roots, "game_screen", "enter");
-          if (!enter) {
-            if (error) *error = "game_screen enter method changed";
-            return false;
-          }
-          const auto game = Node::Command({Node::Var("this"), Node::Symbol("get_game")});
-          const auto hud = Node::Command({game, Node::Symbol("get_hud_dir")});
-          for (const auto& [name, alignment] : {
-                   std::pair{"score.lbl", 0x21}, std::pair{"timer.lbl", 0x22},
-                   std::pair{"pb.lbl", 0x24}}) {
-            const auto label = Node::Command({hud, Node::Symbol("find"), Node::Symbol(name),
-                                             Node::Int(0)});
-            enter->kids.push_back(Node::Command({Node::Symbol("if"), label,
-                Node::Command({label, Node::Symbol("set"), Node::Symbol("alignment"),
-                               Node::Int(alignment)})}));
-          }
-        }
+        if ((portrait_hud || mobile_splash) &&
+            !AddGameplayHudLabelLayout(&roots, mobile_splash, error)) return false;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
         if (touch_hud && !AddTouchHudAnimation(&roots, error)) return false;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)

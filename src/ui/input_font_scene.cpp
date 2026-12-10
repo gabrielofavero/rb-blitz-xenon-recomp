@@ -4350,18 +4350,6 @@ bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool 
         {bytes.begin() + 0x49CAE6, bytes.begin() + 0x49CC78}};
     PortraitText(advance, std::min(19.f, width / 10), width * .81f);
     std::copy(advance.data.begin(), advance.data.end(), bytes.begin() + 0x49CAE6);
-
-    // when_stars_align.anim centers the stock row by moving star0 left as
-    // each subsequent star advances right from its predecessor. Keep star0
-    // at the pivot and reverse only the X offsets in the remaining tracks.
-    constexpr std::array<size_t, 5> tracks{0x415B85, 0x415C0E, 0x415C97, 0x415D20, 0x415DA9};
-    for (size_t star = 0; star < tracks.size(); ++star) {
-      for (size_t frame = 0; frame < 5; ++frame) {
-        auto* x = bytes.data() + tracks[star] + frame * 16;
-        const float offset = std::bit_cast<float>(Be32(x));
-        PutFloat(x, star == 0 || offset == 0 ? 0.f : -offset);
-      }
-    }
   }
   if (!touch) return PackStored(bytes, scene, error);
   auto copy = [&](size_t from, size_t to) {

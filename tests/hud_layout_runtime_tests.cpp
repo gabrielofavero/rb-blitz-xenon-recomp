@@ -189,8 +189,13 @@ extern "C" REX_FUNC(__imp__sub_821F13D0) {
       Float(t + 72 + row * 16 + column * 4,
             Float((parent ? parent + 72 : t + 8) + row * 16 + column * 4));
   for (uint32_t axis = 0; axis < 12; axis += 4) {
-    Float(t + 0x78 + axis, Float(t + 0x38 + axis) +
-          (parent ? Float(parent + 0x78 + axis) : 0));
+    float position = Float(t + 0x38 + axis);
+    if (parent && Word(t + 0xB8) == 2) {
+      position = 0;
+      for (uint32_t row = 0; row < 3; ++row)
+        position += Float(t + 0x38 + row * 4) * Float(parent + 72 + row * 16 + axis);
+    }
+    Float(t + 0x78 + axis, position + (parent ? Float(parent + 0x78 + axis) : 0));
   }
   memory[t + 189] = 0;
   ctx.r3.u32 = t + 72;
@@ -374,6 +379,8 @@ int main() {
   const double portrait_half_width = 400.0 / 720 * 240;
   const double portrait_star_scale = (portrait_half_width - 62) / 176;
   const double portrait_score_scale = (portrait_half_width - 68) / 156;
+  constexpr double progress_frame_center_z = -8.37249;
+  constexpr double portrait_row_z = 228.6 + progress_frame_center_z * .54;
   for (int frame = 0; frame < 20; ++frame) {
     Resolve(portrait_stars);
     Resolve(portrait_score);
@@ -381,9 +388,9 @@ int main() {
     Resolve(portrait_comparison);
     Resolve(portrait_letters);
     Close(Float(portrait_stars + 0x78), portrait_half_width - 4 - 17 * portrait_star_scale);
-    Close(Float(portrait_stars + 0x80), 228);
+    Close(Float(portrait_stars + 0x80), portrait_row_z);
     Close(Float(portrait_score + 0x78), 10 - portrait_half_width);
-    Close(Float(portrait_score + 0x80), 228);
+    Close(Float(portrait_score + 0x80), portrait_row_z);
     Close(Float(portrait_meter + 0x80), 0);
     Close(Float(portrait_comparison + 0x80), 0);
     Close(Float(portrait_letters + 0x80), 110);
@@ -397,6 +404,41 @@ int main() {
   Resolve(portrait_menu);
   Close(Float(portrait_menu + 0x78), 270);
   Close(Float(portrait_menu + 72), 1);
+
+  BeginCase("rotating a live HUD restores the authored star positions and animation");
+  Reset();
+  constexpr std::array star_names{"star0", "star1", "star2", "star3", "star4"};
+  const auto board = Make(0, shapes[0], 270);
+  const auto board_dir = board - 236;
+  ObjectView(board_dir, board + 0x114);
+  std::array<uint32_t, 5> stars_in_row{};
+  uint32_t preceding_star = board;
+  for (size_t i = 0; i < stars_in_row.size(); ++i) {
+    const Shape part{star_names[i], 0x8201C784, -0x114, 1};
+    const auto star = Make(i + 1, part, i == 0 ? -6.25f : 4.5f, board_dir, preceding_star);
+    Word(star + 0xB8, 2);
+    stars_in_row[i] = preceding_star = star;
+  }
+  for (uint64_t rotation = 1; rotation <= 4; ++rotation) {
+    const bool portrait = rotation % 2 == 0;
+    width = portrait ? 400 : 1566;
+    height = 720;
+    rb_blitz::ui::PublishPortraitViewport(
+        {float(width), float(height), 0, 0, float(width), float(height), rotation,
+         int(width), int(height)});
+    drawn_child = stars_in_row.back();
+    Draw(board, shapes[0]);
+    const float board_x = Float(board + 0x78);
+    const float board_scale = portrait ? .5f : 1.f;
+    Close(Float(board + 72), board_scale);
+    if (!portrait) Close(board_x, 270 + (1566.0 / 720 - 16.0 / 9) * 240);
+    for (size_t i = 0; i < stars_in_row.size(); ++i) {
+      const auto star = stars_in_row[i];
+      const float expected = portrait ? -4.5f * i : -6.25f + 4.5f * i;
+      Close(Float(star + 0x78), board_x + expected * board_scale);
+      Close(Float(star + 0x38), i == 0 ? -6.25f : 4.5f);
+    }
+  }
 
   BeginCase("the city foreground skips draw only in the portrait library");
   Reset();
@@ -510,7 +552,7 @@ int main() {
     Close(Float(cropped_progress + 112), .54);
     Close(Float(cropped_progress + 16), 1);
   }
-  BeginCase("top portrait HUD fits the widest score and five stars beside the centered bar");
+  BeginCase("top portrait HUD fits the widest score and five stars on the bar centerline");
   for (const uint32_t portrait_width : {405u, 330u}) {
     crop_width = portrait_width;
     Resolve(cropped_progress); Resolve(cropped_score); Resolve(cropped_stars);
@@ -524,11 +566,13 @@ int main() {
     CHECK_TRUE(score_right + 3 < bar_left);
     CHECK_TRUE(stars_left - 3 > bar_right);
     Close(Float(cropped_progress + 0x80) + 10 * Float(cropped_progress + 112), 234);
-    CHECK_TRUE(Float(cropped_progress + 0x80) > Float(cropped_score + 0x80));
+    const float bar_center_z = Float(cropped_progress + 0x80) + progress_frame_center_z * bar_scale;
+    Close(Float(cropped_score + 0x80), bar_center_z);
+    Close(Float(cropped_stars + 0x80), bar_center_z);
   }
   crop_width = 405;
 
-  BeginCase("hiding the progress bar restores regular portrait sizes on a clean draw");
+  BeginCase("hiding the progress bar restores regular portrait placement on a clean draw");
   PPCContext score_draw{};
   score_draw.r1.u32 = kHeap + 0x10000;
   const auto draw_stats = [&] {
@@ -542,11 +586,15 @@ int main() {
   draw_stats();
   Close(Float(cropped_score + 72), .5);
   Close(Float(cropped_stars + 72), .5);
+  Close(Float(cropped_score + 0x80), 228);
+  Close(Float(cropped_stars + 0x80), 228);
   Close(Float(cropped_stars + 0x78), 122.5);
   memory[progress_drawable + 8] = 1;
   draw_stats();
   Close(Float(cropped_score + 72), 67.0 / 156);
   Close(Float(cropped_stars + 72), cropped_star_scale);
+  Close(Float(cropped_score + 0x80), portrait_row_z);
+  Close(Float(cropped_stars + 0x80), portrait_row_z);
   progress_object = 0;
   draw_stats();
   Close(Float(cropped_score + 72), .5);
@@ -565,17 +613,23 @@ int main() {
   const double phone_top_inset = 62.0 / 874 * 480;
 #if defined(RB_BLITZ_IOS)
   Close(Float(cropped_progress + 0x80), 228.6 - phone_top_inset + 11);
+#else
+  Close(Float(cropped_progress + 0x80), 228.6 - phone_top_inset);
+#endif
   ShowProgressBar(cropped_progress);
   draw_stats();
   Close(Float(cropped_score + 0x78), -125);
-  Close(Float(cropped_score + 0x80), 228 - phone_top_inset);
   Close(Float(cropped_stars + 0x78), cropped_star_x);
-  Close(Float(cropped_stars + 0x80), 228 - phone_top_inset);
+  const double phone_row_z = Float(cropped_progress + 0x80) + progress_frame_center_z * .54;
+  Close(Float(cropped_score + 0x80), phone_row_z);
+  Close(Float(cropped_stars + 0x80), phone_row_z);
+#if defined(RB_BLITZ_IOS)
   rb_blitz::ui::PublishPortraitViewport({402, 874, 0, 10, 402, 830});
   rb_blitz::hooks::PrepareHudSlider(slider_draw, memory, slider_base);
   Close(Float(cropped_progress + 0x80), 228.6);
-#else
-  Close(Float(cropped_progress + 0x80), 228.6 - phone_top_inset);
+  draw_stats();
+  Close(Float(cropped_score + 0x80), portrait_row_z);
+  Close(Float(cropped_stars + 0x80), portrait_row_z);
 #endif
   rb_blitz::ui::PublishPortraitViewport({});
 

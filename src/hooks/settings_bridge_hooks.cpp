@@ -1225,6 +1225,10 @@ bool TakeRead(PPCContext& ctx, uint8_t* base) {
     WriteResultCell(base, ctx.r3.u32, InterfacePortraitEnabled() ? 1u : 0u);
     return true;
   }
+  if (path == "rbbz-mobile-layout/gameplay/portrait") {
+    WriteResultCell(base, ctx.r3.u32, GameplayPortraitEnabled() ? 1u : 0u);
+    return true;
+  }
   constexpr std::string_view startup_layout = "rbbz-mobile-layout/startup/";
   if (path.starts_with(startup_layout)) {
     const auto field = std::string_view(path).substr(startup_layout.size());

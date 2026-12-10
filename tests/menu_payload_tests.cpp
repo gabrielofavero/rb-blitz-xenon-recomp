@@ -3512,7 +3512,7 @@ int main(int argc, char** argv) {
         "touch_pause_l.mesh", "touch_pause_r.mesh", "touch_pause.anim", "portrait_top_hud.grp"};
     CHECK_TRUE(std::find(names.begin(), names.end(), "touch_powerup.grp") == names.end());
     for (size_t i = 0; i < added.size(); ++i) CheckStrEq(names[112 + i], added[i]);
-    BeginCase("portrait stars fill left from a fixed first star with or without touch controls");
+    BeginCase("HUD preparation preserves native star animation keys for live rotation");
     std::vector<uint8_t> portrait, portrait_touch;
     CHECK_TRUE(font::PrepareGameplayHud(source, true, false, &portrait, &why));
     CHECK_TRUE(font::PrepareGameplayHud(source, true, true, &portrait_touch, &why));
@@ -3543,10 +3543,9 @@ int main(int argc, char** argv) {
       for (size_t frame = 0; frame < 5; ++frame) {
         const size_t key = 0x810 + 0x415B85 + star * 0x89 + frame * 16;
         const float stock_x = star == 0 ? -2.5f * frame : frame >= star ? 5.f : 0.f;
-        const float portrait_x = star > 0 && frame >= star ? -5.f : 0.f;
         CHECK_EQ(std::bit_cast<float>(u32(scene.data() + key + touch_shift)), stock_x);
-        CHECK_EQ(std::bit_cast<float>(u32(portrait.data() + key)), portrait_x);
-        CHECK_EQ(std::bit_cast<float>(u32(portrait_touch.data() + key + touch_shift)), portrait_x);
+        CHECK_EQ(std::bit_cast<float>(u32(portrait.data() + key)), stock_x);
+        CHECK_EQ(std::bit_cast<float>(u32(portrait_touch.data() + key + touch_shift)), stock_x);
         CHECK_EQ(std::bit_cast<float>(u32(portrait.data() + key + 12)), 5.f * frame);
       }
     }
@@ -4323,6 +4322,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> retail_list;
     CHECK_TRUE(read(font::kSplashListRecord, &retail_list, &why));
     std::vector<uint8_t> shared_splash;
+    std::vector<uint8_t> shared_game;
     std::array<std::vector<uint8_t>, 3> shared_startup;
     for (const bool boot_portrait : {false, true}) {
       settings::MenuRecords mobile;
@@ -4362,6 +4362,22 @@ int main(int argc, char** argv) {
       CHECK_TRUE(update && header_test::Has(*update, "refresh"));
       CHECK_TRUE(update && !header_test::Has(*update, "set_data") && !header_test::Has(*update, "goto_screen"));
       CHECK_TRUE(!header_test::Method(roots, "splash_panel", "rbbz_portrait_layout"));
+
+      BeginCase("mobile gameplay adapts native HUD label alignment from either boot orientation");
+      const auto& game = mobile.at("ui/gen/game.dtb");
+      if (shared_game.empty()) shared_game = game;
+      else CHECK_TRUE(game == shared_game);
+      std::vector<dtb::Node> game_roots;
+      CHECK_TRUE(dtb::Parse(game.data(), game.size(), &game_roots, nullptr, &why));
+      const auto* game_enter = header_test::Method(game_roots, "game_screen", "enter");
+      const auto* game_poll = header_test::Method(game_roots, "game_panel", "poll");
+      const auto* hud_layout = header_test::Method(game_roots, "game_panel", "rbbz_update_hud_label_layout");
+      CHECK_TRUE(game_enter && header_test::Has(*game_enter, "rbbz_update_hud_label_layout"));
+      CHECK_TRUE(game_poll && header_test::Has(*game_poll, "rbbz_update_hud_label_layout"));
+      CHECK_TRUE(hud_layout && header_test::Has(*hud_layout, "rbbz-mobile-layout/gameplay/portrait") &&
+                 header_test::Has(*hud_layout, "get") && header_test::Has(*hud_layout, "alignment"));
+      for (const auto* label : {"score.lbl", "timer.lbl", "pb.lbl"})
+        CHECK_TRUE(hud_layout && header_test::Has(*hud_layout, label));
 
       BeginCase("mobile settings and calibration keep their panels and providers in both orientations");
       const auto layouts = [&](const char* path) {

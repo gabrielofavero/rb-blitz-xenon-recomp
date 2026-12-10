@@ -49,6 +49,8 @@ constexpr uint32_t kImageBegin = 0x82000000;
 constexpr uint32_t kImageEnd = 0x82A40000;
 constexpr uint32_t kHeapBegin = 0x40000000;
 constexpr uint32_t kHeapEnd = 0x7F000000;
+constexpr uint32_t kLocalX = 0x38;
+constexpr uint32_t kWorldBasis = 0x48;
 constexpr uint32_t kWorldX = 0x78;
 constexpr uint32_t kParent = 0x94;
 constexpr uint32_t kConstraint = 0xB8;
@@ -133,9 +135,15 @@ struct Anchor {
   int32_t transform_offset;  // from Hmx::Object, measured in Ã‚Â§9.2.5
   int side;
   bool portrait_only = false;
+  bool star_part = false;
 };
 constexpr auto kAnchors = std::to_array<Anchor>({
     {"star_board",          0x8201C784, -0x114,  1},
+    {"star0",               0x8201C784, -0x114,  1, true, true},
+    {"star1",               0x8201C784, -0x114,  1, true, true},
+    {"star2",               0x8201C784, -0x114,  1, true, true},
+    {"star3",               0x8201C784, -0x114,  1, true, true},
+    {"star4",               0x8201C784, -0x114,  1, true, true},
     {"band_meter_hud",      0x8201C784, -0x114, -1},
     {"letter_collect_hud",  0x8201C784, -0x114, -1},
     {"remedial_help.grp",   0x82024C4C, -0x108, -1},
@@ -173,6 +181,7 @@ bool PortraitHud();
 constexpr float kPortraitScoreZ = 228;
 constexpr float kProgressBarScale = .54f;
 constexpr float kProgressBarHalfWidth = 100.f;
+constexpr float kProgressBarFrameCenterZ = -8.37249f;  // slider.mesh local translation
 constexpr float kScoreEdgePadding = 10.f;
 constexpr float kStarEdgePadding = 4.f;
 constexpr float kStarRightExtent = 17.f;
@@ -182,14 +191,21 @@ const Anchor* AnchorFor(const uint8_t* base, uint32_t transformable,
   const uint32_t header = ObjectBase(base, transformable);
   if (!header) return nullptr;
   const uint32_t vtable = U32(base, header);
+  const uint32_t name = U32(base, header + 32);
   for (const auto& anchor : kAnchors) {
-    if (anchor.portrait_only && !PortraitHud() && !rb_blitz::ui::MobileViewportActive()) continue;
     // Script-created slider subclasses share the live WorldXfm ABI but do not
     // share AppLabel's object offset. Its owned name and HUD ancestry identify
     // it here; no speculative conversion from a header is attempted.
     if (anchor.vtable && (vtable != anchor.vtable ||
         int64_t(header) + anchor.transform_offset != transformable)) continue;
-    if (!NameIs(base, U32(base, header + 32), anchor.name)) continue;
+    if (!NameIs(base, name, anchor.name)) continue;
+    if (anchor.portrait_only && !PortraitHud() && !rb_blitz::ui::MobileViewportActive()) continue;
+    if (anchor.star_part) {
+      const auto owner = ObjectBase(base, U32(base, header + 36));
+      if (!owner) continue;
+      const auto owner_name = U32(base, owner + 32);
+      if (!NameIs(base, owner_name, "star_board") && !NameIs(base, owner_name, "star_board1")) continue;
+    }
     const uint32_t directory = HudDirectory(base, header);
     if (!directory) continue;
     if (hud_directory) *hud_directory = directory;
@@ -274,6 +290,17 @@ float PortraitTopInset() {
       viewport.height <= 0) return 0;
   return std::clamp(viewport.safe_y / viewport.height, 0.f, .25f) * 480;
 }
+float PortraitProgressBarZ(float scale, float top_inset) {
+  // The moving pod reaches ten units above the slider pivot.
+  float z = 234 - 10 * scale - top_inset;
+#if defined(RB_BLITZ_IOS)
+  // Use the padding under the cutout to clear the animated Blitz logo.
+  // Cap the lift at the inset to keep the pod inside the display edge.
+  constexpr float kProgressBarLift = 11.f;
+  z += std::min(kProgressBarLift, top_inset);
+#endif
+  return z;
+}
 float PortraitBottomInset() {
   if (!TouchHudEnabled()) return 0;
   const auto viewport = rb_blitz::ui::CurrentPortraitViewport();
@@ -287,6 +314,28 @@ float MobileHudSideInset(int side, const rb_blitz::ui::PortraitViewport& viewpor
   if (!side || !viewport.geometry_version || viewport.height <= 0 || viewport.safe_width <= 0) return 0;
   const float inset = side < 0 ? viewport.safe_x : viewport.width - viewport.safe_x - viewport.safe_width;
   return std::clamp(inset, 0.f, viewport.width / 2) * (480 / viewport.height);
+}
+bool PlacePortraitStar(uint8_t* base, uint32_t transformable, const Anchor& anchor) {
+  const uint32_t parent = U32(base, transformable + kParent);
+  if (!HeapRange(parent, 0xC0)) return false;
+  const uint32_t constraint = U32(base, transformable + kConstraint);
+  if (constraint != 0 && constraint != 1 && constraint != 2 && constraint != 10) return false;
+  // when_stars_align.anim supplies the native interpolated offsets. Keep the
+  // first star at the pivot and reverse each subsequent step in the chain.
+  // Correct the resolved translation without changing the live animation keys.
+  const float local_x = std::bit_cast<float>(U32(base, transformable + kLocalX));
+  const float shift = anchor.name == "star0" ? -local_x : -2 * local_x;
+  if (!std::isfinite(shift)) return false;
+  if (shift == 0) return true;
+  for (uint32_t axis = 0; axis < 12; axis += 4) {
+    const auto address = transformable + kWorldX + axis;
+    const float world = std::bit_cast<float>(U32(base, address));
+    const float basis = constraint == 10 ? float(axis == 0)
+        : std::bit_cast<float>(U32(base, parent + kWorldBasis + axis));
+    rex::memory::store_and_swap<uint32_t>(base + address,
+        std::bit_cast<uint32_t>(world + basis * shift));
+  }
+  return true;
 }
 void PlacePortraitHud(PPCContext& ctx, uint8_t* base, uint32_t transformable,
                       const Anchor& anchor, uint32_t hud_directory) {
@@ -311,14 +360,17 @@ void PlacePortraitHud(PPCContext& ctx, uint8_t* base, uint32_t transformable,
     }
   float x = 0, z = 0;
   if (anchor.name == "portrait_top_hud.grp") { x = 0; z = 16 - PortraitTopInset(); }
-  else if (anchor.name == "star_board") {
+  else if (ScoreOrStars(anchor)) {
+    const float width_factor = std::min(1.f, half_width / 120.f);
     // The first star stays at the pivot as the row fills in to its left.
-    x = half_width - kStarRightExtent * scale - kStarEdgePadding * std::min(1.f, half_width / 120.f);
-    z = kPortraitScoreZ - PortraitTopInset();
-  }
-  else if (anchor.name == "score.lbl") {
-    x = -half_width + kScoreEdgePadding * std::min(1.f, half_width / 120.f);
-    z = kPortraitScoreZ - PortraitTopInset();
+    x = anchor.name == "star_board"
+        ? half_width - kStarRightExtent * scale - kStarEdgePadding * width_factor
+        : -half_width + kScoreEdgePadding * width_factor;
+    const float top_inset = PortraitTopInset();
+    const float bar_scale = kProgressBarScale * width_factor;
+    z = progress_showing
+        ? PortraitProgressBarZ(bar_scale, top_inset) + kProgressBarFrameCenterZ * bar_scale
+        : kPortraitScoreZ - top_inset;
   }
   else if (anchor.name == "band_meter_hud") {
     // The backing mesh reaches 103 authored units left of the pivot, past
@@ -359,17 +411,9 @@ void PlacePortraitHud(PPCContext& ctx, uint8_t* base, uint32_t transformable,
       rex::memory::store_and_swap<uint32_t>(base + offset, U32(base, offset + 8));
       rex::memory::store_and_swap<uint32_t>(base + offset + 8, std::bit_cast<uint32_t>(-basis_x));
     }
-    // The slider frame spans [-14, 186] horizontally, and the moving pod
-    // reaches ten units above its pivot.
+    // The slider frame spans [-14, 186] horizontally.
     x = -86.f * scale;
-    const float top_inset = PortraitTopInset();
-    z = 234 - 10 * scale - top_inset;
-#if defined(RB_BLITZ_IOS)
-    // Use the padding under the cutout to clear the animated Blitz logo.
-    // Cap the lift at the inset to keep the pod inside the display edge.
-    constexpr float kProgressBarLift = 11.f;
-    z += std::min(kProgressBarLift, top_inset);
-#endif
+    z = PortraitProgressBarZ(scale, PortraitTopInset());
   }
   else if (anchor.name == "remedial_help.grp") { x = 0; z = -190; }
   x += (left - right) / 2;
@@ -638,6 +682,10 @@ bool rb_blitz::hooks::HudReanchorWorld(PPCContext& ctx, uint8_t* base, uint32_t 
   uint32_t hud_directory = 0;
   const Anchor* anchor = AnchorFor(base, transformable, &hud_directory);
   if (!anchor) return false;
+  // Landscape uses the authored world matrix even when the same star object
+  // was resolved in portrait earlier in the song.
+  if (anchor->star_part)
+    return !PortraitHud() || PlacePortraitStar(base, transformable, *anchor);
   const auto viewport = ui::MobileViewportActive() ? ui::CurrentPortraitViewport() : ui::PortraitViewport{};
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
   if (TouchAnchor(*anchor) && rb_blitz::input::touch::TouchInputActive() &&
