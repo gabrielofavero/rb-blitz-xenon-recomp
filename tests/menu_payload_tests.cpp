@@ -2553,6 +2553,21 @@ void TestPortraitSplash() {
     CHECK_TRUE(loading.text_size > 0 && loading.text_size <= 18.001f);
     CHECK_TRUE(loading.text_size / l.list_scale > 32 && loading.text_size / l.list_scale < 33);
   }
+  BeginCase("mobile portrait title and menu use their authored size inside the phone safe area");
+  const float phone_aspect = 402.f / 874;
+  const auto mobile_title = rb_blitz::ui::PortraitSplash(phone_aspect, true);
+  const auto fixed_title = rb_blitz::ui::PortraitSplash(phone_aspect);
+  const rb_blitz::ui::PortraitViewport phone{402, 874, 0, 50, 402, 800};
+  const auto mobile_fit = rb_blitz::ui::FitMobilePortraitSplash(mobile_title, phone);
+  CHECK_EQ(mobile_fit.scale, 1.f);
+  CHECK_EQ(mobile_fit.x, 0.f);
+  CHECK_EQ(mobile_fit.z, 0.f);
+  CHECK_TRUE(mobile_title.logo_scale > fixed_title.logo_scale);
+  CHECK_TRUE(mobile_title.menu_list_scale > fixed_title.menu_list_scale);
+  CHECK_TRUE(mobile_title.start_z < fixed_title.start_z);
+  const auto restricted = rb_blitz::ui::FitMobilePortraitSplash(mobile_title, {402, 874, 48, 90, 324, 670});
+  CHECK_TRUE(restricted.scale < 1.f);
+  CHECK_TRUE(restricted.x > 0.f);
   CHECK_TRUE(rb_blitz::ui::PortraitSplashScreen("splash_screen", "splash_panel"));
   CHECK_TRUE(rb_blitz::ui::PortraitSplashScreen("autosave_warning_screen", "autosave_warning_panel"));
   CHECK_FALSE(rb_blitz::ui::PortraitSplashScreen("autosave_warning_screen", "splash_panel"));
@@ -4502,6 +4517,13 @@ int main(int argc, char** argv) {
                    header_test::Has(*apply, "rbbz-mobile-layout/portrait") && header_test::Has(*apply, object));
         CHECK_TRUE(restore && header_test::Has(*restore, object));
         CHECK_TRUE(apply && !header_test::Has(*apply, "goto_screen") && !header_test::Has(*apply, "set_song"));
+        if (std::string_view(panel) == "autosave_warning_panel") {
+          CHECK_TRUE(apply && header_test::Has(*apply, "set_height_from_text") &&
+                     header_test::Has(*apply, "rbbz-mobile-layout/startup/warning_spinner_radius") &&
+                     header_test::Has(*apply, "rbbz-mobile-layout/startup/warning_gap"));
+          CHECK_TRUE(restore && header_test::Has(*restore, "height") &&
+                     header_test::Has(*restore, "spinner.trans"));
+        }
         if (std::string_view(panel) == "loading_panel") {
           const auto* screen_poll = header_test::Method(startup, enter_owner, "poll");
           CHECK_TRUE(screen_poll && header_test::Has(*screen_poll, "rbbz_mobile_startup_update"));

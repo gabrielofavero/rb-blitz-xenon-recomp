@@ -2,10 +2,12 @@
 // Production camera hooks with isolated guest memory; no game/UI navigation.
 #include "check.h"
 #include "hooks/render_settings.h"
+#include "hooks/startup_splasher.h"
 #include "settings/portrait_render_target.h"
 #include "settings/resolution_profiles.h"
 #include "input/native_menu.h"
 #include "platform/mobile_window_geometry.h"
+#include "ui/portrait_viewport.h"
 
 #include <array>
 #include <cmath>
@@ -17,10 +19,12 @@ REX_EXTERN(sub_821FF728);
 REX_EXTERN(sub_821FFBC8);
 REX_EXTERN(sub_821FF8E8);
 REX_EXTERN(sub_821FFD30);
+REX_EXTERN(sub_82191980);
 
 namespace {
 constexpr uint32_t kCamera = 0x1000;
 float target_scale = 1.f;
+float expected_logo_zoom = 1.f;
 unsigned projection_calls = 0, cache_calls = 0, select_calls = 0;
 unsigned destroy_calls = 0;
 float authored_x = 1.25f;
@@ -88,6 +92,13 @@ extern "C" REX_FUNC(__imp__sub_821FFBC8) {
 extern "C" REX_FUNC(__imp__sub_821FFD30) {
   CHECK_EQ(ctx.r3.u32, kCamera + 900);
   ++destroy_calls;
+}
+extern "C" REX_FUNC(__imp__sub_82191980) {
+  const auto camera = rex::memory::load_and_swap<uint32_t>(base + ctx.r3.u32 + 76);
+  Select(ctx, base, camera);
+  Close(Get(base, camera + 384), authored_x * expected_logo_zoom);
+  Close(Get(base, camera + 420), -2.5f * expected_logo_zoom / target_scale);
+  Close(Get(base, camera + 472), -.4f * target_scale / expected_logo_zoom);
 }
 
 int main() {
@@ -309,9 +320,51 @@ int main() {
   Close(Get(base, kCamera + 556), 1.f / authored_x);
   Close(Get(base, kCamera + 256), authored_x);
   orthographic = false;
-  CHECK_EQ(PortraitTargetHorizontalPlane({1, 0, 0, 1},
-      std::numeric_limits<float>::infinity())[3], 1.f);
-  CHECK_EQ(PortraitTargetHorizontalPlane({0, 0, 0, 1}, 4)[3], 1.f);
+  CHECK_EQ(ScaleCameraPlane({1, 0, 0, 1}, std::numeric_limits<float>::infinity(), 0)[3], 1.f);
+  CHECK_EQ(ScaleCameraPlane({0, 0, 0, 1}, 4, 0)[3], 1.f);
+
+  BeginCase("mobile startup logos fit the full width and release their vertical fit after drawing");
+  constexpr uint32_t splasher = 0x400;
+  constexpr uint32_t sentinel = splasher + 184, head = 0x600, ultimate = 0x800;
+  const auto set_word = [base](uint32_t address, uint32_t value) {
+    rex::memory::store_and_swap<uint32_t>(base + address, value);
+  };
+  set_word(splasher + 76, kCamera);
+  set_word(sentinel, head);
+  set_word(head, sentinel);
+  set_word(head + 8, ultimate);
+  set_word(splasher + 72, ultimate);
+  rb_blitz::ui::PublishPortraitViewport({.geometry_version = 1});
+  for (const float crop : {4.7f, 1.f, 1.78f}) {
+    target_scale = crop;
+    ctx.r3.u32 = splasher;
+    sub_82191980(ctx, base);
+    Select(ctx, base, kCamera);
+    Close(Get(base, kCamera + 384), authored_x * crop);
+    Close(Get(base, kCamera + 420), -2.5f);
+  }
+  BeginCase("only the final logo from the generated Ultimate playlist zooms in portrait");
+  rb_blitz::hooks::startup_splasher::ultimate_logo_playlist_installed = true;
+  // Harmonix is first, with another entry still linked after it.
+  set_word(head, 0x680);
+  target_scale = 4.7f;
+  ctx.r3.u32 = splasher;
+  sub_82191980(ctx, base);
+  // The native advance removes Harmonix. The last entry is now the head.
+  set_word(sentinel, 0x680);
+  set_word(0x680, sentinel);
+  set_word(0x688, ultimate);
+  for (const float crop : {4.7f, 1.f, 1.78f}) {
+    target_scale = crop;
+    expected_logo_zoom = crop > 1.f ? 1.5f : 1.f;
+    ctx.r3.u32 = splasher;
+    sub_82191980(ctx, base);
+    Select(ctx, base, kCamera);
+    Close(Get(base, kCamera + 384), authored_x * crop);
+    Close(Get(base, kCamera + 420), -2.5f);
+  }
+  rb_blitz::hooks::startup_splasher::ultimate_logo_playlist_installed = false;
+  rb_blitz::ui::PublishPortraitViewport({});
 
   BeginCase("offscreen and partial-viewport cameras retain their own projections");
   target_scale = 4;

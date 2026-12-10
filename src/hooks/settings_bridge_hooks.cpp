@@ -1237,8 +1237,10 @@ bool TakeRead(PPCContext& ctx, uint8_t* base) {
     const auto fit = ui::FitPortraitViewport(splash.width / 480, viewport);
     const std::pair<std::string_view, float> values[] = {
         {"center_x", fit.x}, {"center_z", fit.z}, {"warning_width", splash.width * .84f * fit.scale},
-        {"warning_text", 16.5f * fit.scale}, {"warning_text_z", fit.Z(-14)},
-        {"warning_spinner", .5f * fit.scale}, {"warning_spinner_z", fit.Z(130)},
+        {"warning_text", 16.5f * fit.scale},
+        {"warning_spinner", ui::kPortraitAutosaveSpinnerScale * fit.scale},
+        {"warning_spinner_radius", ui::kPortraitAutosaveSpinnerRadius * fit.scale},
+        {"warning_gap", ui::kPortraitAutosaveGap * fit.scale},
         {"connection_width", connection.text_width * fit.scale}, {"connection_text", connection.text_size * fit.scale},
         {"connection_status_z", fit.Z(connection.text_bottom_z)}, {"connection_percent_z", fit.Z(connection.percent_z)},
         {"connection_bar_scale", connection.bar_width / 256 * fit.scale},
@@ -1271,8 +1273,8 @@ bool TakeRead(PPCContext& ctx, uint8_t* base) {
     } else if (field == "portrait") {
       WriteResultCell(base, ctx.r3.u32, InterfacePortraitEnabled() ? 1u : 0u);
     } else {
-      const auto layout = ui::PortraitSplash(aspect);
-      const auto fit = ui::FitPortraitViewport(layout.width / 480, viewport);
+      const auto layout = ui::PortraitSplash(aspect, true);
+      const auto fit = ui::FitMobilePortraitSplash(layout, viewport);
       const float backdrop_scale = layout.width / (480 * 16.f / 9);
       const std::pair<std::string_view, float> values[] = {
           {"center_x", fit.x}, {"center_z", fit.z}, {"logo_scale", layout.logo_scale * fit.scale},

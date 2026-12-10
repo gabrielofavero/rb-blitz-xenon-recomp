@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <string_view>
 
+#include "ui/portrait_viewport.h"
+
 namespace rb_blitz::ui {
 
 inline constexpr std::array<float, 4> kMenuButtonNormal{.063f, .051f, .11f, .67f};
@@ -32,6 +34,7 @@ inline constexpr std::array<const char*, 6> kPortraitCalibrationGraphics{
 // Conservative bounds across the native logo meshes and their animation keys.
 inline constexpr float kPortraitLogoTop = 206.f;
 inline constexpr float kPortraitLogoBottom = -176.f;
+inline constexpr float kPortraitLogoWidth = 499.4504f;
 inline constexpr float kPortraitStatusTextBottomZ = -150.f;
 
 inline std::array<float, 4> FooterButtonColor(bool border, bool hovered = false) {
@@ -59,35 +62,53 @@ struct PortraitSplashLayout {
 };
 
 inline constexpr float kPortraitMenuButtonWidth = 364.5f;
+inline constexpr float kPortraitMenuRowStep = 62.f;
 
 // Title/loading and menu poses in the guest UI camera's 480-unit height.
 // Bounds measured from the installed animated logo's thirteen mesh records.
-inline PortraitSplashLayout PortraitSplash(float aspect) {
+inline PortraitSplashLayout PortraitSplash(float aspect, bool mobile_title = false) {
   if (!std::isfinite(aspect) || aspect <= 0) aspect = 9.f / 16.f;
   const float width = 480 * std::clamp(aspect, .3f, .9f);
   // Center the symmetric wordmark, rather than its asymmetric decorations.
-  constexpr float logo_width = 499.4504f, logo_z = 15.408f;
+  constexpr float logo_z = 15.408f;
   const float list_scale = std::min(width * .76f / kPortraitMenuButtonWidth, .55f);
   // Like the reference's cqw units, top spacing follows visible width.
   const float flow_width = std::min(width, 270.f);
   // Preserve the title's existing size and pose across all splash states.
   const float list_top = 240 - flow_width * .8f + 26.375f * list_scale;
-  const float logo_scale = std::min(.95f * std::min(width * .94f / logo_width, .68f),
+  const float logo_scale = std::min(.95f * std::min(width * (mobile_title ? .98f : .94f) / kPortraitLogoWidth, .68f),
       (236 - list_top - 8) / (kPortraitLogoTop - kPortraitLogoBottom));
   const float title_logo_z = 240 - flow_width * .625f - logo_z * logo_scale;
   const float menu_top = title_logo_z + kPortraitLogoBottom * logo_scale - 8;
   // Fit all six rows below the fixed logo, above the city and footer region.
-  const float menu_list_scale = std::min(list_scale, (menu_top + 164) / (5 * 62 + 52.75f));
+  const float menu_width_scale = mobile_title ? std::min(width * .79f / kPortraitMenuButtonWidth, .55f)
+                                             : list_scale;
+  const float menu_list_scale = std::min(menu_width_scale,
+      (menu_top + 164) / (5 * kPortraitMenuRowStep + 52.75f));
   const float list_z = menu_top - 26.375f * menu_list_scale;
   const float city_scale = .205f;
   return {width, logo_scale, 0, title_logo_z, title_logo_z,
-          // Center the Start prompt at the two-line discovery message's height.
-          .95f * width * .65f / 256, kPortraitStatusTextBottomZ + 10,
+          .95f * width * .65f / 256, mobile_title ? -162.f : kPortraitStatusTextBottomZ + 10,
           // Crop the solid strip beneath the road and overlap the bottom edge.
           list_scale, menu_list_scale, list_z, city_scale, -248 + 131.94f * city_scale};
 }
 
-inline constexpr float kPortraitMenuRowStep = 62.f;
+inline PortraitFit FitMobilePortraitSplash(const PortraitSplashLayout& layout, PortraitViewport viewport) {
+  // The backdrop is full bleed. The logo and controls already have insets, so
+  // fit only their bounds to the safe area, including the sixth optional row.
+  constexpr float rim = 2;
+  const float row_bottom = layout.list_z - (5 * kPortraitMenuRowStep + 26.375f) * layout.menu_list_scale;
+  const float start_bottom = layout.start_z - layout.start_text_height * layout.start_scale / 2;
+  return FitPortraitViewport(layout.width / 480, viewport, PortraitContentBounds{
+      std::max({kPortraitLogoWidth * layout.logo_scale, kPortraitMenuButtonWidth * layout.menu_list_scale,
+                layout.start_text_width * layout.start_scale}) / 2 + rim,
+      layout.logo_z + kPortraitLogoTop * layout.logo_scale + rim,
+      std::min(row_bottom, start_bottom) - rim});
+}
+
+inline constexpr float kPortraitAutosaveSpinnerScale = .5f;
+inline constexpr float kPortraitAutosaveSpinnerRadius = 14.f;
+inline constexpr float kPortraitAutosaveGap = 27.f;
 
 struct PortraitPauseLayout {
   static constexpr int rows = 9;  // Includes Quick Restart and the trial upgrade action.

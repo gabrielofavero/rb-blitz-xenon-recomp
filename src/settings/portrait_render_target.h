@@ -59,14 +59,13 @@ inline float PortraitTargetProjectionScale(uint32_t source_width, uint32_t targe
       ? float(source_width) / target_width : 1.f;
 }
 
-// The local frustum's horizontal planes must describe the same crop as the
-// projection. Renormalize distance too, preserving native sphere-radius tests.
-// This also handles orthographic cameras without changing their vertical span.
-inline std::array<float, 4> PortraitTargetHorizontalPlane(std::array<float, 4> plane,
-                                                        float scale) {
-  if (!std::isfinite(scale) || scale <= 1.f) return plane;
+// Keep the frustum consistent with a projection scale along one camera axis.
+// Renormalize distance too, preserving native sphere-radius tests.
+inline std::array<float, 4> ScaleCameraPlane(std::array<float, 4> plane, float scale,
+                                             size_t axis) {
+  if (!std::isfinite(scale) || scale <= 0.f || scale == 1.f) return plane;
   auto adjusted = plane;
-  adjusted[0] *= scale;
+  adjusted[axis] *= scale;
   const float length = std::hypot(adjusted[0], adjusted[1], adjusted[2]);
   if (!std::isfinite(length) || length <= 0.f) return plane;
   for (auto& value : adjusted) value /= length;

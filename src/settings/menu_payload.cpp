@@ -3415,6 +3415,18 @@ bool AddPortraitPowerupsLayout(std::vector<Node>* roots, float aspect, std::stri
   return true;
 }
 
+static std::pair<Node, Node> PortraitAutosavePositions(Node center_z, Node radius, Node gap) {
+  const auto s = [](const char* value) { return Node::Symbol(value); };
+  const auto c = [](std::vector<Node> kids) { return Node::Command(std::move(kids)); };
+  // The top-aligned label anchors its first line. Center the measured text,
+  // gap and diameter together, then place the spinner above the label.
+  const auto height = c({s("autosave.lbl"), s("get"), s("height")});
+  const auto icon_space = c({s("+"), c({s("+"), radius, radius}), gap});
+  const auto text_z = c({s("+"), std::move(center_z),
+                        c({s("/"), c({s("-"), height, icon_space}), Node::Int(2)})});
+  return {text_z, c({s("+"), text_z, c({s("+"), std::move(radius), std::move(gap)})})};
+}
+
 bool AddPortraitAutosaveLayout(std::vector<Node>* roots, std::string* why, float aspect) {
   auto* enter = PanelMethod(roots, "autosave_warning_panel", "enter");
   if (!enter) {
@@ -3423,13 +3435,9 @@ bool AddPortraitAutosaveLayout(std::vector<Node>* roots, std::string* why, float
   }
   const auto sym = [](const char* value) { return Node::Symbol(value); };
   const auto cmd = [](std::vector<Node> kids) { return Node::Command(std::move(kids)); };
-  // Center the spinner and the native label's measured, localized text as one block.
-  constexpr float spinner_scale = .5f;
-  constexpr int spinner_radius = 14;
-  constexpr int text_gap = 27;
   Node icon_scale;
   icon_scale.tag = ui::dtb::kFloat;
-  icon_scale.scalar = std::bit_cast<uint32_t>(spinner_scale);
+  icon_scale.scalar = std::bit_cast<uint32_t>(ui::kPortraitAutosaveSpinnerScale);
   // Entry scripts can reset serialized label properties. Apply the portrait
   // wrapping width after native entry and before measuring localized text.
   Node text_width;
@@ -3437,10 +3445,8 @@ bool AddPortraitAutosaveLayout(std::vector<Node>* roots, std::string* why, float
   text_width.scalar = std::bit_cast<uint32_t>(ui::PortraitSplash(aspect).width * .84f);
   enter->kids.push_back(cmd({sym("autosave.lbl"), sym("set"), sym("width"), text_width}));
   enter->kids.push_back(cmd({sym("autosave.lbl"), sym("set_height_from_text")}));
-  const auto text_z = cmd({sym("/"), cmd({sym("-"),
-      cmd({sym("autosave.lbl"), sym("get"), sym("height")}),
-      Node::Int(2 * spinner_radius + text_gap)}), Node::Int(2)});
-  const auto icon_z = cmd({sym("+"), text_z, Node::Int(spinner_radius + text_gap)});
+  const auto [text_z, icon_z] = PortraitAutosavePositions(
+      Node::Int(0), Node::Int(ui::kPortraitAutosaveSpinnerRadius), Node::Int(ui::kPortraitAutosaveGap));
   enter->kids.push_back(cmd({sym("autosave.lbl"), sym("set_local_pos"),
       Node::Int(0), Node::Int(0), text_z}));
   for (const char* name : {"wedges.grp", "spinner.trans"}) {
@@ -3968,11 +3974,14 @@ bool AddMobileStartupLayout(std::vector<Node>* roots, std::string_view panel, st
   }
   Layout layout;
   if (panel == "autosave_warning_panel") {
-    layout.Text("autosave.lbl", read("warning_width"), read("warning_text"), 0x22, 180);
-    layout.Pos("autosave.lbl", read("center_x"), read("warning_text_z"));
+    layout.Text("autosave.lbl", read("warning_width"), read("warning_text"), 0x12, 180);
+    layout.apply.push_back(c({s("autosave.lbl"), s("set_height_from_text")}));
+    const auto [text_z, icon_z] = PortraitAutosavePositions(
+        read("center_z"), read("warning_spinner_radius"), read("warning_gap"));
+    layout.Pos("autosave.lbl", read("center_x"), text_z);
     for (const auto* object : {"wedges.grp", "spinner.trans"}) {
       layout.Scale(object, read("warning_spinner"), read("warning_spinner"));
-      layout.Pos(object, read("center_x"), read("warning_spinner_z"));
+      layout.Pos(object, read("center_x"), icon_z);
     }
   } else if (panel == "server_connect_panel") {
     layout.Scale("status.lbl", f(1), f(1));
@@ -4736,7 +4745,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   if (merge_provider && !skip_startup_logos) {
     if (!BuildUltimateRatingScene(read, &built["ui/startup/gen/esrb.milo_xbox"],
                                   error)) return false;
-    if (portrait_interface) {
+    if (portrait_interface && !mobile_splash) {
       std::vector<uint8_t> scene;
       if (!ui::input_font::PreparePortraitStartupLogo(
               built["ui/startup/gen/esrb.milo_xbox"], &scene, error)) return false;

@@ -28,6 +28,7 @@
 #include "hooks/render_settings.h"
 #include "hooks/dlc.h"
 #include "hooks/shell_music.h"
+#include "hooks/startup_splasher.h"
 #include "hooks/ultimate.h"
 #include "settings/boot.h"
 #include "settings/bridge_sink.h"
@@ -660,6 +661,10 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   PumpStartupWindow(pump_startup_window);
   constexpr std::string_view mount = "\\Device\\BlitzSettingsMenu";
   if(!fs::MountPayloadOverlay(*vfs,mount,root,"game:",{}, {}, {}, &error))return fail();
+  // In the generated Ultimate playlist the logo with the replacement artwork
+  // is the final entry. Publish that contract only after mounting the records.
+  hooks::startup_splasher::ultimate_logo_playlist_installed =
+      records.contains("ui/startup/gen/esrb.milo_xbox");
   ultimate::EnableSettingsArchive(runtime);
   offline_powerups::SetRoutesReady(offline_powerup_routes);
   if (offline_powerup_routes) REXLOG_INFO("offline_powerups: retail routes ready for offline play");
