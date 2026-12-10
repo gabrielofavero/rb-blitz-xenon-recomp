@@ -1571,13 +1571,13 @@ void TestDownloadQueuePanel() {
   CHECK_TRUE(footer && HasSymbol(*footer, "InlineHelp.ihp") && HasSymbol(*footer, "set_showing"));
   const auto* layout = queue ? FindMethod(*queue, "layout") : nullptr;
   CHECK_TRUE(layout && HasSymbol(*layout, "download_queue_history_title.lbl"));
-  CHECK_TRUE(layout && HasSymbol(*layout, "rbbz_store_download_back"));
-  CHECK_TRUE(layout && !HasSymbol(*layout, "download_queue_history.lbl"));
-  CHECK_TRUE(layout && !HasSymbol(*layout, "download_queue_cancel_all.lbl"));
+  CHECK_TRUE(layout && HasSymbol(*layout, "rbbz_store_download_back_compact"));
+  CHECK_TRUE(layout && HasSymbol(*layout, "download_queue_history.lbl"));
+  CHECK_TRUE(layout && HasSymbol(*layout, "download_queue_cancel_all.lbl"));
   const auto* reload = queue ? FindMethod(*queue, "reload") : nullptr;
-  CHECK_TRUE(reload && HasSymbol(*reload, "download_queue_pause_all_icon.mesh"));
-  CHECK_TRUE(reload && HasSymbol(*reload, "download_queue_pause_all_resume.mesh"));
-  CHECK_TRUE(reload && !HasSymbol(*reload, "download_queue_pause_all.lbl"));
+  CHECK_TRUE(reload && HasSymbol(*reload, "download_queue_pause_all.lbl"));
+  CHECK_TRUE(reload && HasSymbol(*reload, "rbbz_store_download_pause_all"));
+  CHECK_TRUE(reload && HasSymbol(*reload, "rbbz_store_download_resume_all"));
   BeginCase("queue and history reloads execute only commands in guest if bodies");
   const auto check_statements = [&](const auto& self, const Node& node) -> void {
     if (node.tag == rb_blitz::ui::dtb::kCommand && !node.kids.empty()) {

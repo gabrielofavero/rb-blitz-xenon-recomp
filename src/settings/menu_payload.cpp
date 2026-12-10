@@ -3863,15 +3863,13 @@ bool AddMobileStorePanelLayout(std::vector<Node>* roots, std::string_view panel,
     state.refresh.push_back(call("rbbz_mobile_store_details"));
   } else if (kind == "queue") {
     const auto queue = ui::download_queue::Geometry(true, aspect);
-    const float title_width = queue.width - ui::download_queue::kPortraitActionSize - 6;
+    const float title_width = queue.HeaderTitleWidth();
     list("buttons.lst", ui::download_queue::kVisibleRows, "download_queue_list", "compact_download_queue_list",
          queue.top - queue.row_height / 2, 1);
-    label("song.lbl", queue.Left(), queue.TitleZ(), title_width, std::min(23.f, title_width / 6.8f));
-    label("download_queue_history_title.lbl", queue.Left(), queue.TitleZ(), queue.width,
-          std::min(23.f, queue.width / 8.f));
+    label("song.lbl", 0, queue.TitleZ(), title_width, std::min(23.f, title_width / 6.8f), 0x22);
+    label("download_queue_history_title.lbl", 0, queue.TitleZ(), queue.width,
+          std::min(23.f, queue.width / 8.f), 0x22);
     label("drm.lbl", 0, 25, queue.width - 14, 17, 0x22, 95);
-    label("download_queue_back.lbl", 0, ui::download_queue::Layout::kBackZ,
-          queue.width - 12, 14, 0x22, 32);
     const auto refill = c({s("if"), prop("queue_open"), call("layout"), call("reload")});
     state.refresh.push_back(refill);
     state.restore.push_back(refill);
@@ -5220,8 +5218,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                  std::pair{"rbbz_store_downloads", "recomp.store.download.downloads"},
                  std::pair{"rbbz_store_download_history", "recomp.store.download.history"},
                  std::pair{"rbbz_store_download_history_short", "recomp.store.download.history_short"},
-                 std::pair{"rbbz_store_download_back",
-                           portrait_interface ? "recomp.setup.back" : "recomp.input.interface.back"},
+                 std::pair{"rbbz_store_download_back", "recomp.input.interface.back"},
+                 std::pair{"rbbz_store_download_back_compact", "recomp.setup.back"},
                  std::pair{"rbbz_store_download_queue_empty", "recomp.store.download.queue_empty"},
                  std::pair{"rbbz_store_download_history_empty", "recomp.store.download.history_empty"},
                  std::pair{"rbbz_store_download_pause_all", "recomp.store.download.pause_all"},

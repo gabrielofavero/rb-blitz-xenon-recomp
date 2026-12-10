@@ -448,8 +448,6 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
   const auto prop = [&](const char* value) { return Node::Property({sym(value)}); };
   const auto set = [&](const Node& target, const Node& value) { return cmd({sym("set"), target, value}); };
   const auto call = [&](std::string_view action) { return cmd({sym(kDownloadQueuePanel), sym(action)}); };
-  const auto compact = mobile ? cmd({sym("read_file"), Node::String("rbbz-mobile-layout/portrait")})
-                              : sym(portrait ? "TRUE" : "FALSE");
   const auto show = [&](std::string_view name, Node visible) {
     return cmd({sym(name), sym("set_showing"), std::move(visible)});
   };
@@ -466,12 +464,15 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
     glyph += static_cast<char>(0x80 | (code & 0x3f));
     return glyph + "</alt1>";
   };
-  const auto action_label = [&](std::string_view name, uint32_t action, Node token) {
-    const auto wide = Node::String(shortcut(action) + " %s");
-    const auto narrow = Node::String("%s");
-    const auto format = mobile ? cmd({sym("if_else"), compact, narrow, wide}) : portrait ? narrow : wide;
-    return icon(name, cmd({sym("sprintf"), format,
-                           cmd({sym("localize"), std::move(token)})}));
+  const auto action_label = [&](std::string_view name, uint32_t action, Node token,
+                                std::string_view compact_token = {}) {
+    const auto narrow_token = compact_token.empty() ? token : sym(compact_token);
+    if (portrait && !mobile) return label(name, narrow_token);
+    const auto format = Node::String(action == 3 ? "%s  " + shortcut(action) : shortcut(action) + " %s");
+    auto wide = icon(name, cmd({sym("sprintf"), format, cmd({sym("localize"), token})}));
+    if (!mobile) return wide;
+    const std::string narrow_name = std::string(ui::input_font::kMobileQueuePortraitPrefix) + std::string(name);
+    return cmd({sym("do"), std::move(wide), label(narrow_name, narrow_token)});
   };
   const auto queue_read = [&](std::string_view path) {
     return cmd({sym("read_file"), Node::String("rbbz-store/queue/" + std::string(path))});
@@ -510,13 +511,8 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
   };
   const Node paused_all = FileExistsCommand("rbbz-store/queue/paused-all");
   const Node paused_one = cmd({sym("file_exists"), token_path("rbbz-store/queue/paused/%s")});
-  const Node compact_actions = cmd({sym("do"),
-      show("download_queue_pause_all_icon.mesh", cmd({sym("!"), paused_all})),
-      show("download_queue_pause_all_resume.mesh", paused_all)});
-  const Node wide_actions = action_label("download_queue_pause_all.lbl", 4, cmd({sym("if_else"), paused_all,
+  const Node rebuild_actions = action_label("download_queue_pause_all.lbl", 4, cmd({sym("if_else"), paused_all,
           sym("rbbz_store_download_resume_all"), sym("rbbz_store_download_pause_all")}));
-  const Node rebuild_actions = mobile ? cmd({sym("if_else"), compact, compact_actions, wide_actions})
-                                      : portrait ? compact_actions : wide_actions;
   const Node rows = Node::Var("queue_rows");
   const Node index = Node::Var("queue_index");
   const Node restore = Node::Var("queue_restore");
@@ -569,7 +565,10 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
       show("download_queue_history_title.lbl", history_mode),
       label("drm.lbl", layout_token("rbbz_store_download_queue_empty",
                                     "rbbz_store_download_history_empty", "rbbz_store_download_cancel_all_prompt")),
-      action_label("download_queue_back.lbl", 2, sym("rbbz_store_download_back")),
+      action_label("download_queue_back.lbl", 2, sym("rbbz_store_download_back"),
+                   "rbbz_store_download_back_compact"),
+      action_label("download_queue_cancel_all.lbl", 5, sym("rbbz_store_download_cancel_all")),
+      action_label("download_queue_history.lbl", 3, sym("rbbz_store_download_history_short")),
       show("drm.lbl", confirm_mode),
       show("error_panel", show_queue),
       show("download_queue_backing.mesh", show_queue),
@@ -592,12 +591,6 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
       layout.push_back(show(name, cmd({sym("!"), confirm_mode})));
     layout.push_back(show("rbbz_portrait_download_queue_back_focus.mesh", cmd({sym("!"), jobs_mode})));
     layout.push_back(show("rbbz_portrait_download_queue_back_focus_border.mesh", cmd({sym("!"), jobs_mode})));
-  }
-  if (!portrait || mobile) {
-    layout.push_back(action_label("download_queue_cancel_all.lbl", 5,
-                                  sym("rbbz_store_download_cancel_all")));
-    layout.push_back(icon("download_queue_history.lbl", cmd({sym("sprintf"),
-        Node::String("%s  " + shortcut(3)), cmd({sym("localize"), sym("rbbz_store_download_history_short")})})));
   }
   const Node show_jobs = cmd({sym("&&"), jobs_mode, queue_available});
   layout.push_back(show("download_queue_pause_all.grp", show_jobs));

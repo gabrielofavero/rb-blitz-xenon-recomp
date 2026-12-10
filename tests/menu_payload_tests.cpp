@@ -1209,16 +1209,19 @@ int CheckInstalledDownloadQueue(const std::filesystem::path& game) {
     CHECK_TRUE(font::PrepareDownloadQueue(popup, offer, buttons, portrait, 304.f / 720,
                                           &scene, &why));
     CHECK_TRUE(font::PrepareDownloadQueueList(list, portrait, &row_resource, &why));
-    for (const char* control : {"download_queue_history_clock.mesh", "download_queue_viewport.mesh",
+    for (const char* control : {"download_queue_viewport.mesh",
                                 "rail.mesh", "scroller.mesh", "queue_row_cancel.mesh",
-                                "queue_row_title_3.lbl"})
+                                "queue_row_title_3.lbl", "download_queue_history.lbl",
+                                "download_queue_pause_all.lbl", "download_queue_cancel_all.lbl"})
       CHECK_TRUE(has(scene, control));
     CHECK_TRUE(has(row_resource, "list.lbl"));
     CHECK_TRUE(has(scene, "queue_row_arc_20.mesh") == portrait);
     CHECK_TRUE(has(scene, "queue_row_fill.mesh") != portrait);
-    CHECK_EQ(has(scene, "download_queue_history.lbl"), !portrait);
-    CHECK_EQ(has(scene, "download_queue_pause_all.lbl"), !portrait);
-    CHECK_EQ(has(scene, "download_queue_cancel_all.lbl"), !portrait);
+    CHECK_EQ(has(scene, "download_queue_history_clock.mesh"), !portrait);
+    CHECK_EQ(has(scene, "download_queue_cancel_all_border.mesh"), portrait);
+    CHECK_FALSE(has(scene, "queue_destructive.color"));
+    CHECK_FALSE(has(scene, "queue_row_cancel_face.mesh"));
+    CHECK_FALSE(has(scene, "queue_row_cancel_rim.mesh"));
     CHECK_FALSE(has(scene, "download_queue_back_icon.mesh"));
     if (!scene.empty()) {
       const auto objects = StoredPortraitObjects(scene);
@@ -1231,7 +1234,19 @@ int CheckInstalledDownloadQueue(const std::filesystem::path& game) {
       CHECK_TRUE(find_member("download_queue_prompt_shade.mesh") < frame);
       CHECK_TRUE(frame < find_member("song.lbl"));
       CHECK_TRUE(find_member("song.lbl") != panel.end());
+      for (const char* name : {"queue_row_title_3.lbl", "queue_row_history_title_3.lbl"}) {
+        constexpr std::string_view prefix = "../";
+        const auto& label = objects.at(name);
+        const auto font_at = std::search(label.begin(), label.end(), prefix.begin(), prefix.end());
+        CHECK_TRUE(font_at >= label.begin() + 33 && font_at != label.end());
+        if (font_at < label.begin() + 33 || font_at == label.end()) continue;
+        CHECK_EQ(PortraitSceneWord(&*(font_at - 33)), 0u);  // Width
+        CHECK_EQ(PortraitSceneWord(&*(font_at - 16)), 0u);  // Height
+      }
       if (!portrait) {
+        const auto& resume = objects.at("download_queue_pause_all.mat");
+        const auto& cancel = objects.at("download_queue_cancel_all.mat");
+        CHECK_TRUE(std::equal(resume.begin() + 0x19, resume.begin() + 0x29, cancel.begin() + 0x19));
         constexpr std::string_view font = "../resource/fonts/inline_help_icons.milo";
         for (const char* name : {"download_queue_back.lbl", "download_queue_history.lbl",
                                  "download_queue_pause_all.lbl", "download_queue_cancel_all.lbl"}) {
@@ -1256,11 +1271,24 @@ int CheckInstalledDownloadQueue(const std::filesystem::path& game) {
       }
     }
   }
+  BeginCase("mobile download queue keeps both sets of action labels and frames");
+  std::vector<uint8_t> mobile;
+  font::MobileSceneGroups groups;
+  CHECK_TRUE(font::PrepareMobileDownloadQueue(popup, offer, buttons, 304.f / 720, &mobile, &groups, &why));
+  CHECK_TRUE(!groups.portrait.empty() && !groups.landscape.empty());
+  const auto mobile_objects = StoredPortraitObjects(mobile);
+  for (const std::string stem : {"history", "pause_all", "cancel_all", "back"}) {
+    const auto label = "download_queue_" + stem + ".lbl";
+    CHECK_TRUE(mobile_objects.contains(label));
+    CHECK_TRUE(mobile_objects.contains(std::string(font::kMobileQueuePortraitPrefix) + label));
+  }
+  CHECK_FALSE(mobile_objects.contains("rbbz_portrait_download_queue_history_clock.mesh"));
+
   BeginCase("landscape queue content fits inside the space reserved for the blue frame");
   const auto landscape = rb_blitz::ui::download_queue::Geometry(false, 0);
   CHECK_TRUE((landscape.FrameWidth() - landscape.width) / 2 >= 24);
-  CHECK_TRUE(landscape.FrameHeight() / 2 - landscape.TitleZ() - landscape.ActionHeight() / 2 >= 20);
-  CHECK_TRUE(landscape.FrameHeight() / 2 + landscape.kBackZ - landscape.ActionHeight() / 2 >= 18);
+  CHECK_TRUE(landscape.FrameHeight() / 2 - landscape.TitleZ() - landscape.kActionHeight / 2 >= 20);
+  CHECK_TRUE(landscape.FrameHeight() / 2 + landscape.BackZ() - landscape.kActionHeight / 2 >= 18);
   BeginCase("portrait queue gutters separate the frame, text and row actions");
   for (float aspect : {.3f, 320.f / 693, 402.f / 874, .75f}) {
     const auto layout = rb_blitz::ui::download_queue::Geometry(true, aspect);
@@ -1271,6 +1299,8 @@ int CheckInstalledDownloadQueue(const std::filesystem::path& game) {
     CHECK_TRUE(layout.TitleWidth() > 0);
     CHECK_TRUE(layout.CancelX() - action_half - (layout.TitleX() + layout.TitleWidth()) >= 7.9f);
     CHECK_TRUE(layout.CancelX() + action_half < -layout.Left() - 6);
+    CHECK_TRUE(layout.Bottom() > layout.BackZ() + 2 * layout.kPortraitActionStep + layout.kActionHeight / 2);
+    CHECK_TRUE(layout.BackZ() - layout.kActionHeight / 2 > -layout.FrameHeight() / 2);
   }
   return Finish();
 }

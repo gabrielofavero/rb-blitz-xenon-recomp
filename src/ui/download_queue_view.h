@@ -14,10 +14,7 @@ namespace rb_blitz::ui::download_queue {
 inline constexpr int kVisibleRows = 4;
 inline constexpr int kRingSteps = 20;
 inline constexpr float kPortraitContentInset = 12;
-inline constexpr float kPortraitActionSize = 34;
-inline constexpr float kPortraitRowTitleTop = 25;
-inline constexpr float kPortraitRowTitleHeight = 28;
-inline constexpr float kPortraitArtistGap = 3;
+inline constexpr float kPortraitRowTargetSize = 34;
 inline constexpr float kPortraitArtistLine = 13;
 
 struct Layout {
@@ -27,15 +24,17 @@ struct Layout {
   float row_height;
 
   float FrameWidth() const { return width + (portrait ? 2 * kPortraitContentInset + 2 : 54); }
-  float FrameHeight() const { return portrait ? 410.f : 432.f; }
-  float TitleZ() const { return portrait ? 169.f : 177.f; }
-  float ActionHeight() const { return portrait ? kPortraitActionSize : 34.f; }
-  static constexpr float kBackZ = -181.f;
+  float FrameHeight() const { return portrait ? 430.f : 432.f; }
+  float TitleZ() const { return portrait ? 186.f : 177.f; }
+  float HeaderTitleWidth() const { return portrait ? width : width - 198.f; }
+  static constexpr float kActionHeight = 34;
+  static constexpr float kPortraitActionStep = kActionHeight + 3;
+  float BackZ() const { return portrait ? -188.f : -181.f; }
   float Left() const { return -width / 2; }
   float Bottom() const { return top - kVisibleRows * row_height; }
   float RailHeight() const { return top - Bottom() - 6; }
   float RowWidth() const { return width - 10; }
-  float RowActionSize() const { return std::clamp(width * .18f, 28.f, kPortraitActionSize); }
+  float RowActionSize() const { return std::clamp(width * .18f, 28.f, kPortraitRowTargetSize); }
   float ToggleX() const { return portrait ? Left() + 7 + RowActionSize() / 2 : width / 2 - 99; }
   float CancelX() const { return width / 2 - (portrait ? 12 + RowActionSize() / 2 : 37); }
   float TitleX() const { return portrait ? ToggleX() + RowActionSize() / 2 + 7 : Left() + 19; }
@@ -47,7 +46,7 @@ struct Layout {
 inline Layout Geometry(bool portrait, float aspect) {
   const float width = std::min(PortraitLibraryWidth(aspect), 270.f) - 2 * kPortraitContentInset;
   return {portrait, portrait ? width : 752.f,
-          portrait ? 140.f : 134.f, portrait ? 63.f : 62.f};
+          portrait ? 130.f : 134.f, portrait ? 55.f : 62.f};
 }
 
 struct Row {
