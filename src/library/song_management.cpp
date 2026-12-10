@@ -45,6 +45,12 @@ struct SongRef {
   std::size_t song;
 };
 
+struct DeletedSong {
+  int32_t guest_id;
+  std::string native_name;
+  uint64_t revision;
+};
+
 struct Catalog {
   bool ready = false;
   uint64_t generation = 0;
@@ -53,6 +59,8 @@ struct Catalog {
   std::map<std::string, std::vector<SongRef>, std::less<>> by_key;
   std::map<int32_t, std::vector<SongRef>> by_guest_id;
   std::map<std::filesystem::path, std::size_t> by_path;
+  // Keep enough source information to filter old guest rows until native discovery completes.
+  std::map<std::string, std::vector<DeletedSong>, std::less<>> deleted_by_key;
 
   const Song& At(SongRef ref) const {
     return ref.package == kBuiltIn ? built_in[ref.song] : packages[ref.package].songs[ref.song];
@@ -381,11 +389,51 @@ void InvalidateCatalog() {
   });
 }
 
-void ForgetPackage(const std::filesystem::path& path) {
+void ForgetPackage(const std::filesystem::path& path, uint64_t deletion_revision) {
+  const auto normalized = path.lexically_normal();
   EditCatalog([&](Catalog& catalog) {
     return std::erase_if(catalog.packages, [&](const Package& package) {
-      return package.path == path;
+      if (package.path != normalized) return false;
+      for (const auto& song : package.songs)
+        catalog.deleted_by_key[song.key].push_back({song.guest_id, package.native_name, deletion_revision});
+      return true;
     }) != 0;
+  });
+}
+
+void ClearDeletedSongs(uint64_t discovered_revision) {
+  if (!HasDeletedSongs()) return;
+  EditCatalog([&](Catalog& catalog) {
+    bool changed = false;
+    for (auto it = catalog.deleted_by_key.begin(); it != catalog.deleted_by_key.end();) {
+      changed |= std::erase_if(it->second, [&](const DeletedSong& song) {
+        return song.revision <= discovered_revision;
+      }) != 0;
+      if (it->second.empty()) it = catalog.deleted_by_key.erase(it);
+      else ++it;
+    }
+    return changed;
+  });
+}
+
+bool HasDeletedSongs() { return !std::atomic_load(&Shared().catalog)->deleted_by_key.empty(); }
+
+bool IsDeletedSong(std::string_view key, int32_t guest_id, std::string_view native_content_name) {
+  const auto catalog = std::atomic_load(&Shared().catalog);
+  const auto deleted = catalog->deleted_by_key.find(key);
+  if (deleted == catalog->deleted_by_key.end()) return false;
+  const auto matching_id = [&](const DeletedSong& song) {
+    return guest_id <= 0 || song.guest_id <= 0 || song.guest_id == guest_id;
+  };
+  if (!std::ranges::any_of(deleted->second, matching_id)) return false;
+  if (native_content_name.empty()) return true;
+  if (std::ranges::any_of(deleted->second, [&](const DeletedSong& song) {
+        return matching_id(song) && song.native_name == native_content_name;
+      })) return true;
+  // An ambiguous row may still point at the deleted package. Only retain it
+  // if the native name identifies a surviving source.
+  return std::ranges::none_of(catalog->Candidates(key, guest_id), [&](SongRef ref) {
+    return catalog->Matches(ref, guest_id, false, native_content_name);
   });
 }
 

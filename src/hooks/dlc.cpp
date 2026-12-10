@@ -1332,8 +1332,9 @@ bool NativeContentEnumerationReady(const uint8_t* base) {
 }
 
 void CompleteDeletionDiscovery(std::uint64_t revision) {
-  if (revision && g_published_deletion.load() == revision)
-    store::CompleteDeletionRefresh(revision);
+  if (revision && g_published_deletion.load() == revision &&
+      store::CompleteDeletionRefresh(revision))
+    library::ClearDeletedSongs(revision);
 }
 
 void RefreshConfigured() {

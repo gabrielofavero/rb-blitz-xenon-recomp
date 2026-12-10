@@ -1647,6 +1647,11 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       const auto* library_refresh = Method(song, manage::kLibraryPanel, "activate");
       const auto* library_show = Method(song, manage::kLibraryPanel, "show_manage");
       const auto* library_close = Method(song, manage::kLibraryPanel, "close_manage");
+      const auto* library_poll = Method(song, manage::kLibraryPanel, "poll");
+      const auto* library_return = Method(song, "song_select_panel", "rbbz_return_from_manage");
+      CHECK_TRUE(library_poll && Has(*library_poll, "rbbz-manage/job-changed") && Has(*library_poll, "redraw"));
+      CHECK_TRUE(library_return && Has(*library_return, "rbbz-manage/deleted") &&
+                 Has(*library_return, "rbbz_close_package") && Has(*library_return, "rbbz_refresh_visibility"));
       CHECK_TRUE(library_show && library_show->kids.size() == 2 &&
                  library_show->kids[1].kids.size() == 3);
       if (library_show && library_show->kids.size() == 2 &&

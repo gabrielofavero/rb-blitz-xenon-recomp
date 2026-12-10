@@ -1241,11 +1241,12 @@ void TestExactDeleteFlow() {
                               : std::vector<fs::path>{duplicate};
   };
   config.verify_package = [&](const PackageDeleteRequest& request) {
-    return request.path == target && request.identity == "target" &&
-           request.members == std::vector<std::string>{"song"};
+    return request.members == std::vector<std::string>{"song"} &&
+           ((request.path == target && request.identity == "target") ||
+            (request.path == duplicate && request.identity == "duplicate"));
   };
   bool forgotten = false;
-  config.forget_package = [&](const fs::path& path) { forgotten = path == target; };
+  config.forget_package = [&](const fs::path& path, std::uint64_t) { forgotten = path == target; };
   ConfigureDownloads(config);
   CHECK_TRUE(CanDeletePackagePath(target));
   const auto offer = RegisterOffer({"duplicate", "https://rhythmverse.co/download_file/duplicate",
@@ -1264,16 +1265,17 @@ void TestExactDeleteFlow() {
   CHECK_TRUE(AnswerDownloadQuery("rbbz-store/owned/" + offer.value_or(""), &answer));
   CHECK_TRUE(answer);
   CHECK_TRUE(AnswerDownloadQuery("rbbz-store/library/play-blocked", &answer));
-  CHECK_TRUE(answer);
-  HandleDownloadWrite("rbbz-store/library/dismiss-warning");
-  HandleDownloadWrite("rbbz-store/library/refresh");
+  CHECK_FALSE(answer);
+  CHECK_TRUE(AnswerDownloadQuery("rbbz-store/library/refresh-needed", &answer));
+  CHECK_FALSE(answer);
   const auto revision = PendingDeletionRefresh();
   CHECK_TRUE(revision != 0);
-  CHECK_TRUE(LibraryLaunchBlocked());
-  CHECK_FALSE(QueuePackageDelete({duplicate, "duplicate", {"song"}}).has_value());
-  CHECK_FALSE(CompleteDeletionRefresh(revision + 1));
-  CHECK_TRUE(LibraryLaunchBlocked());
-  CHECK_TRUE(CompleteDeletionRefresh(revision));
+  const auto second = QueuePackageDelete({duplicate, "duplicate", {"song"}});
+  WaitForDownloadsIdle();
+  CHECK_TRUE(second && QueryJob(*second)->state == JobState::kDeleted);
+  CHECK_FALSE(fs::exists(duplicate));
+  CHECK_FALSE(CompleteDeletionRefresh(revision));
+  CHECK_TRUE(CompleteDeletionRefresh(PendingDeletionRefresh()));
   CHECK_FALSE(LibraryLaunchBlocked());
   CHECK_FALSE(CompleteDeletionRefresh(revision));
   ResetDownloadsForTesting();
@@ -1364,6 +1366,11 @@ void TestDeleteRefusalsAndPacks() {
   check_failed(protected_package, {"first", "second"}, DownloadError::kStorage);
   check_failed(external_package, {"first", "second"}, DownloadError::kStorage);
   check_failed(pack.parent_path() / ".." / "dlc" / "pack", {"first", "second"}, DownloadError::kStorage);
+#if !defined(_WIN32)
+  const auto linked = library / "linked-pack";
+  fs::create_directory_symlink(pack, linked);
+  check_failed(linked, {"first", "second"}, DownloadError::kStorage);
+#endif
   check_failed(pack, {"first"}, DownloadError::kStorage);
   check_failed(pack, {"first", "second"}, DownloadError::kBusy);
   mounted = false;
@@ -1396,7 +1403,7 @@ void TestDeletePreparedFolder() {
            request.identity == "prepared" && request.members == std::vector<std::string>{"song"};
   };
   fs::path forgotten;
-  config.forget_package = [&](const fs::path& path) { forgotten = path; };
+  config.forget_package = [&](const fs::path& path, std::uint64_t) { forgotten = path; };
   ConfigureDownloads(config);
   const auto submit = [&](const auto& snapshot) {
     return QueuePackageDelete({cache, "prepared", {"song"}, source,
@@ -1426,6 +1433,29 @@ void TestDeletePreparedFolder() {
   ResetDownloadsForTesting();
 }
 
+#if defined(__APPLE__)
+void TestDeleteThroughAppleVarAlias() {
+  BeginCase("the Apple system /var alias allows exact package deletion");
+  Scratch scratch;
+  const auto physical_root = fs::canonical(scratch.base);
+  const auto relative = physical_root.lexically_relative("/private/var");
+  if (relative.empty() || *relative.begin() == "..") return;
+  const auto alias_root = "/var" / relative;
+  const auto path = alias_root / "song.con";
+  const auto physical = physical_root / path.filename();
+  WriteFile(physical, StfsBody());
+  DownloadConfig config;
+  config.deletion_roots = {alias_root};
+  config.verify_package = [&](const PackageDeleteRequest& request) { return request.path == path; };
+  ConfigureDownloads(config);
+  const auto token = QueuePackageDelete({path, "apple-var", {"song"}});
+  WaitForDownloadsIdle();
+  CHECK_TRUE(token && QueryJob(*token)->state == JobState::kDeleted);
+  CHECK_FALSE(fs::exists(physical));
+  ResetDownloadsForTesting();
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -1454,6 +1484,9 @@ int main() {
   TestExactDeleteFlow();
   TestDeleteRefusalsAndPacks();
   TestDeletePreparedFolder();
+#if defined(__APPLE__)
+  TestDeleteThroughAppleVarAlias();
+#endif
   TestDeleteDuringInstallCompletion();
   return Finish();
 }

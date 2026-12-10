@@ -253,9 +253,9 @@ std::vector<std::filesystem::path> InstalledSongPackages(std::string_view artist
   return paths;
 }
 
-void ForgetInstalledPackage(const std::filesystem::path& package) {
+void ForgetInstalledPackage(const std::filesystem::path& package, std::uint64_t deletion_revision) {
   const std::lock_guard<std::mutex> lock(g_mutex);
-  library::ForgetPackage(package);
+  library::ForgetPackage(package, deletion_revision);
   // Copy-on-write: readers may still own the previous immutable snapshot.
   if (g_index) {
     auto next = std::make_shared<LoadedSongIndex>(*g_index);

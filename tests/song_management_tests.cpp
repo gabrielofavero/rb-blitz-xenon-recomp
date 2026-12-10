@@ -129,9 +129,23 @@ int main() {
         library::FormatDate(timestamp, "%d.%m.%Y") == "05.12.2026" &&
         library::FormatDate(0, "%d/%m/%Y").empty(),
         "the selected date pattern controls ordering and separators independently of the host locale");
-  library::ForgetPackage(pack.path);
+  library::PublishPackages({pack, same_guest_id});
+  library::ForgetPackage(pack.path, 2);
   Check(!library::IsCataloguedPackage(pack.path, digest) && library::Dates(digest).has_value(),
         "removal keeps dates for reinstall");
+  Check(library::IsDeletedSong(first.key, first.guest_id, "flat_alias") &&
+        library::IsDeletedSong(second.key, second.guest_id, "") &&
+        !library::IsDeletedSong(first.key, first.guest_id, "alternate") &&
+        !library::IsDeletedSong(first.key, conflicting.guest_id, ""),
+        "removed package members are filtered while a surviving chart stays available");
+  Check(!library::IsHidden(second.identity) && library::HiddenCount() == 2,
+        "deletion does not change persistent hides");
+  library::ClearDeletedSongs(1);
+  Check(library::HasDeletedSongs(), "an older discovery cannot clear a later removal");
+  library::PublishPackages({pack, same_guest_id});
+  library::ClearDeletedSongs(2);
+  Check(!library::HasDeletedSongs() && !library::IsDeletedSong(second.key, second.guest_id, ""),
+        "native discovery retires the stale-row filter, allowing a reinstalled song");
 
   Check(library::InitializeState(root / "absent", &error) && library::HiddenCount() == 0,
         "a different user profile root has independent hidden identities");

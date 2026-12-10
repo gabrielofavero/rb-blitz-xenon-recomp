@@ -62,7 +62,7 @@ struct DownloadConfig {
   std::function<void(std::string_view line, bool warning)> log;
   // Resolve exact artist/title matches to enumerated DLC packages, never guest-supplied paths.
   std::function<std::vector<std::filesystem::path>(std::string_view, std::string_view)> packages;
-  std::function<void(const std::filesystem::path&)> forget_package;
+  std::function<void(const std::filesystem::path&, std::uint64_t)> forget_package;
   std::function<bool()> library_ready;
   std::function<void(const std::filesystem::path&)> record_install;
   std::vector<std::filesystem::path> deletion_roots;
@@ -143,7 +143,10 @@ std::optional<std::string> QueuePackageDelete(PackageDeleteRequest request);
 // filesystem containment, package type, identity and complete membership.
 bool CanDeletePackagePath(const std::filesystem::path& path);
 std::optional<fs::DlcFolderSnapshot> SnapshotOriginalSongFolder(const std::filesystem::path& path);
+// Every removal invalidates discovery. Only a missing or partial removal requires
+// discovery before the player can continue using the library.
 std::uint64_t PendingDeletionRefresh();
+bool DeletionRefreshRequired();
 bool CompleteDeletionRefresh(std::uint64_t revision);
 bool PackageDeletionInProgress();
 bool LibraryLaunchBlocked();

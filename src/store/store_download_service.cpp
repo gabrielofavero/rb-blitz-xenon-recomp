@@ -95,6 +95,7 @@ struct State {
   std::map<std::string, PackageDeleteRequest> deletions;
   std::uint64_t next_deletion = 0;
   std::uint64_t pending_deletion_refresh = 0;
+  bool deletion_refresh_required = false;
   std::map<std::string, std::shared_ptr<TransferControl>> active;
   bool active_deleting = false;
   bool stopping = false;
@@ -507,16 +508,28 @@ bool IsCandidatePath(const std::filesystem::path& path, const DownloadConfig& co
   });
 }
 
-std::optional<std::filesystem::file_status> VerifiedDeletionPath(
+struct DeletionTarget {
+  std::filesystem::path path;
+  bool directory;
+};
+
+std::optional<DeletionTarget> VerifyDeletionTarget(
     const std::filesystem::path& path, const DownloadConfig& config,
     const fs::DlcFolderSnapshot* original_snapshot) {
   namespace fs = std::filesystem;
   if (!IsCandidatePath(path, config)) return std::nullopt;
   std::error_code ec;
-  for (auto part = path; part != part.root_path(); part = part.parent_path()) {
+  auto target = path;
+#if defined(__APPLE__)
+  // Apple can report app containers through the system's /var alias.
+  // Keep rejecting symlinks in the library and in the rest of the path.
+  if (ContainedBy(path, "/var") && fs::canonical("/var", ec) == "/private/var" && !ec)
+    target = "/private" / path.relative_path();
+#endif
+  for (auto part = target; part != part.root_path(); part = part.parent_path()) {
     if (IsReparsePoint(part, ec)) return std::nullopt;
   }
-  const auto resolved = fs::canonical(path, ec);
+  const auto resolved = fs::canonical(target, ec);
   if (ec) return std::nullopt;
   bool within_root = false;
   for (const auto& root : config.deletion_roots) {
@@ -533,18 +546,18 @@ std::optional<std::filesystem::file_status> VerifiedDeletionPath(
     if (!ec && (ContainedBy(resolved, boundary) || ContainedBy(boundary, resolved)))
       return std::nullopt;
   }
-  const auto status = fs::symlink_status(path, ec);
+  const auto status = fs::symlink_status(target, ec);
   if (ec) return std::nullopt;
   if (fs::is_regular_file(status)) {
-    if (original_snapshot || !rb_blitz::fs::LooksLikeContentPackage(path)) return std::nullopt;
+    if (original_snapshot || !rb_blitz::fs::LooksLikeContentPackage(target)) return std::nullopt;
   } else if (fs::is_directory(status)) {
     if (original_snapshot) {
-      const auto current = SnapshotOriginalSongFolder(path);
+      const auto current = SnapshotOriginalSongFolder(target);
       if (!current || *current != *original_snapshot) return std::nullopt;
     } else {
-      if (!fs::is_directory(path / "songs", ec) || ec) return std::nullopt;
+      if (!fs::is_directory(target / "songs", ec) || ec) return std::nullopt;
       const fs::recursive_directory_iterator end;
-      for (fs::recursive_directory_iterator it(path, ec); !ec && it != end; it.increment(ec)) {
+      for (fs::recursive_directory_iterator it(target, ec); !ec && it != end; it.increment(ec)) {
         if (IsReparsePoint(it->path(), ec)) return std::nullopt;
       }
       if (ec) return std::nullopt;
@@ -552,7 +565,7 @@ std::optional<std::filesystem::file_status> VerifiedDeletionPath(
   } else {
     return std::nullopt;
   }
-  return status;
+  return DeletionTarget{std::move(target), fs::is_directory(status)};
 }
 
 void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
@@ -564,8 +577,11 @@ void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
   std::unique_lock<std::mutex> io_lock;
   if (config.library_io) io_lock = std::unique_lock(*config.library_io);
   const auto& path = request.original_folder.empty() ? request.path : request.original_folder;
-  const auto status = VerifiedDeletionPath(path, config, request.original_snapshot.get());
-  if (!status || !config.verify_package || !config.verify_package(request)) {
+  const auto target = VerifyDeletionTarget(path, config, request.original_snapshot.get());
+  if (!target || !config.verify_package || !config.verify_package(request)) {
+    LogLine("store_download: package verification failed (" +
+                std::string(target ? "catalog or membership" : "path or folder snapshot") +
+                "): " + path.string(), true);
     SetFailed(token, DownloadError::kStorage, std::string(localization::Text("recomp.library.manage.package_unverified")));
     return;
   }
@@ -577,16 +593,18 @@ void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
     }
   }
   std::error_code ec;
-  const bool directory = std::filesystem::is_directory(*status);
-  const auto removed = directory ? std::filesystem::remove_all(path, ec)
-                                 : std::uintmax_t(std::filesystem::remove(path, ec));
+  const auto removed = target->directory ? std::filesystem::remove_all(target->path, ec)
+                                         : std::uintmax_t(std::filesystem::remove(target->path, ec));
   // The package may already have disappeared, and remove_all cannot report
   // how many members were removed on failure. Both require fresh discovery.
-  const bool changed = !ec || directory;
+  const bool changed = !ec || target->directory;
+  std::uint64_t deletion_revision = 0;
   if (changed) {
     {
       const std::lock_guard<std::mutex> lock(S().mutex);
-      S().pending_deletion_refresh = S().next_deletion;
+      deletion_revision = S().next_deletion;
+      S().pending_deletion_refresh = deletion_revision;
+      S().deletion_refresh_required = ec || removed == 0;
       for (auto it = S().installed.begin(); it != S().installed.end();) {
         if (it->second == path) {
           S().jobs.erase(it->first);
@@ -597,9 +615,9 @@ void RunDelete(const std::string& token, const PackageDeleteRequest& request) {
         if (PackagePath(entry.installed_path, config) == path) entry.discovery_pending = false;
       SaveQueueLocked();
     }
-    if (config.forget_package) config.forget_package(request.path);
   }
   if (config.finish_delete) config.finish_delete(request.path, changed);
+  if (changed && config.forget_package) config.forget_package(request.path, deletion_revision);
   if (ec || removed == 0) {
     const auto reason = !ec ? std::string(localization::Text("recomp.library.manage.package_missing"))
         : changed ? std::string(localization::Text("recomp.library.manage.package_partial"))
@@ -1091,7 +1109,7 @@ std::optional<std::string> QueuePackageDelete(PackageDeleteRequest request) {
   {
     const std::lock_guard lock(S().mutex);
     if (!S().configured || S().stopping || !S().config.verify_package ||
-        S().pending_deletion_refresh || S().active_deleting || !S().deletions.empty() ||
+        S().deletion_refresh_required || S().active_deleting || !S().deletions.empty() ||
         S().queue.size() >= kMaxQueuedJobs)
       return std::nullopt;
     if (S().next_deletion) S().jobs.erase("package-delete-" + std::to_string(S().next_deletion));
@@ -1108,11 +1126,17 @@ std::uint64_t PendingDeletionRefresh() {
   return S().pending_deletion_refresh;
 }
 
+bool DeletionRefreshRequired() {
+  const std::lock_guard lock(S().mutex);
+  return S().deletion_refresh_required;
+}
+
 bool CompleteDeletionRefresh(std::uint64_t revision) {
   const std::lock_guard lock(S().mutex);
   if (!revision || S().pending_deletion_refresh != revision ||
       S().active_deleting || !S().deletions.empty()) return false;
   S().pending_deletion_refresh = 0;
+  S().deletion_refresh_required = false;
   return true;
 }
 
@@ -1149,7 +1173,7 @@ bool CanDeletePackagePath(const std::filesystem::path& path) {
 
 bool LibraryLaunchBlocked() {
   const std::lock_guard lock(S().mutex);
-  return S().pending_deletion_refresh || S().active_deleting || !S().deletions.empty();
+  return S().deletion_refresh_required || S().active_deleting || !S().deletions.empty();
 }
 
 std::filesystem::path InstalledPath(const std::string_view token) {
@@ -1165,7 +1189,7 @@ bool AnswerDownloadQuery(const std::string_view path, bool* answer) {
     return false;
   }
   if (path == "rbbz-store/library/refresh-needed") {
-    *answer = PendingDeletionRefresh() != 0;
+    *answer = DeletionRefreshRequired();
     return true;
   }
   if (path == "rbbz-store/library/play-blocked") {
@@ -1419,6 +1443,7 @@ void ResetDownloadsForTesting() {
   S().deletions.clear();
   S().next_deletion = 0;
   S().pending_deletion_refresh = 0;
+  S().deletion_refresh_required = false;
   S().configured = false;
   S().config = DownloadConfig{};
 }

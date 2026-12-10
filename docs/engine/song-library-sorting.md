@@ -100,7 +100,9 @@ for that exact installed source. The normal Search provider and selection are
 restored when returning to the library. The grouped provider filters hidden
 song IDs before creating headings. Search temporarily builds the provider using Hidden Songs in Search
 and restores the ordinary provider when search closes. Play Random filters the
-same eligible IDs independently. Deletion prompts for native discovery. The
-host publishes a scan made after the removal, then the server-connect panel
-waits for the native content manager to finish enumerating before reenabling
-song launches. See the [implementation evidence](../plans/finished/2026-10-26-in-game-song-management-plan.md).
+same eligible IDs independently. A successful deletion removes the DLC source
+and rebuilds My Songs when returning from Manage. The ordinary list, search,
+and Play Random exclude stale rows for the removed package until native discovery
+rebuilds the song cache. This filter is separate from saved Hide Song preferences.
+If a deletion only partially removes a folder or the target disappears during
+removal, the library requires native discovery before another song can launch.

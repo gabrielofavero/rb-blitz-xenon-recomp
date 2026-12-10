@@ -85,6 +85,6 @@ std::uint64_t LibraryGeneration();
 bool IsDownloadedSong(std::string_view artist, std::string_view title);
 std::vector<std::filesystem::path> InstalledSongPackages(std::string_view artist,
                                                        std::string_view title);
-void ForgetInstalledPackage(const std::filesystem::path& package);
+void ForgetInstalledPackage(const std::filesystem::path& package, std::uint64_t deletion_revision);
 
 }  // namespace rb_blitz::store

@@ -574,7 +574,7 @@ bool AddPackageResults(Node& panel, Node& screen, bool portrait) {
           This("update_search_mode", {S("FALSE")}), W("ordinary"),
           footer("kAction_ShellOption", ""), footer("kAction_Start", "search"),
           footer("kAction_Option", "shortcuts"),
-          C({S("if_else"), Q("package-from-store"),
+          C({S("if_else"), C({S("&&"), Q("package-from-store"), C({S("!"), Q("deleted")})}),
               C({S("do"), W("package-return-store"), C({S("ui"), S("pop_screen")})}),
               C({S("do"), C({S("if_else"), old_search, C({S("do"), This("search_for", {P("rbbz_query")}),
                       C({S("if"), P("search_mode"),
@@ -731,7 +731,9 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
                         This("stop_preview_audio"), show_manage})})})})}));
     manage->kids.push_back(I(1));
     panel->kids.push_back(Member("rbbz_return_from_manage", {
-        C({S("if_else"), Q("changed"), This("rbbz_refresh_visibility"), This("update_current_song")})}));
+        C({S("if_else"), C({S("&&"), Q("deleted"), P("rbbz_package_mode")}),
+            C({S("do"), This("rbbz_close_package"), W("view-current")}),
+            C({S("if_else"), Q("changed"), This("rbbz_refresh_visibility"), This("update_current_song")})})}));
   }
   if (search && !PatchSearch(*panel)) return Refuse(error, "song search lifecycle changed");
   if (management && !AddPackageResults(*panel, *screen, mobile || portrait.has_value()))

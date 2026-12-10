@@ -71,6 +71,7 @@ thread_local bool g_package_provider;
 thread_local bool g_package_from_store;
 thread_local bool g_return_to_store;
 thread_local bool g_changed;
+thread_local bool g_deleted;
 thread_local size_t g_ordinary_count;
 thread_local uint64_t g_view_visibility;
 thread_local uint64_t g_view_catalog;
@@ -254,7 +255,8 @@ void NotifyError(std::string message) {
 void Open(std::vector<SongSource> sources, std::string empty_message) {
   if (!g_stack.empty() || store::PackageDeletionInProgress()) return;
   g_changed = false;
-  if (store::PendingDeletionRefresh())
+  g_deleted = false;
+  if (store::DeletionRefreshRequired())
     Push(Page::kRefresh, {}, 0, std::string(LocalizedText("recomp.library.manage.refresh_after_deletion")));
   else if (sources.empty()) NotifyError(std::move(empty_message));
   else {
@@ -363,11 +365,15 @@ bool PollDelete() {
     return false;
   g_delete_job.reset();
   if (g_stack.empty()) return false;
-  const bool success = status && status->state == store::JobState::kDeleted;
-  const bool refresh = store::PendingDeletionRefresh() != 0;
-  std::string message = success ? std::string(LocalizedText("recomp.library.manage.deleted")) :
+  if (status && status->state == store::JobState::kDeleted) {
+    g_stack.clear();
+    g_changed = true;
+    g_deleted = true;
+    return true;
+  }
+  std::string message =
       status && !status->detail.empty() ? SafeText(status->detail, 200) : std::string(LocalizedText("recomp.library.manage.delete_failed"));
-  if (refresh) {
+  if (store::DeletionRefreshRequired()) {
     message += std::string(LocalizedText("recomp.library.manage.refresh_hint"));
     g_stack.back() = {Page::kRefresh, {}, 0, std::move(message)};
   } else {
@@ -447,11 +453,15 @@ std::optional<NativeSong> ReadNativeSong(PPCContext& ctx, uint8_t* base, int32_t
   return NativeSong{key, metadata[56] != 0};
 }
 
-bool CurrentSongHidden(PPCContext& ctx, uint8_t* base, int32_t id) {
+bool ExcludeSong(PPCContext& ctx, uint8_t* base, int32_t id, bool filter_hidden, bool filter_deleted) {
   const auto native = ReadNativeSong(ctx, base, id);
   if (!native) return false;
+  const bool may_be_deleted = filter_deleted && !native->on_disc &&
+      IsDeletedSong(native->key, id, {});
+  if (!filter_hidden && !may_be_deleted) return false;
   const auto alias = native->on_disc ? std::string_view{} : NativeContentName(ctx, base, id);
-  return IsSongHidden(native->key, id, native->on_disc, alias);
+  return (may_be_deleted && (alias.empty() || IsDeletedSong(native->key, id, alias))) ||
+         (filter_hidden && IsSongHidden(native->key, id, native->on_disc, alias));
 }
 
 bool CardMatches(PPCContext& ctx, uint8_t* base, std::string_view request) {
@@ -479,10 +489,11 @@ bool Query(PPCContext& ctx, uint8_t* base, std::string_view path, bool* result) 
   else if (path == "prompt") *result = PortraitPromptActions() || (!g_stack.empty() && g_stack.back().page == Page::kDeleting);
   else if (path == "sources") *result = !g_stack.empty() && g_stack.back().page == Page::kSources;
   else if (path == "changed") *result = g_changed;
+  else if (path == "deleted") *result = g_deleted;
   else if (path == "job-changed") *result = PollDelete();
   else if (path == "deleting") *result = !g_stack.empty() && g_stack.back().page == Page::kDeleting;
   else if (path == "refresh") *result = !g_stack.empty() && g_stack.back().page == Page::kRefresh;
-  else if (path == "refresh-needed") *result = store::PendingDeletionRefresh() != 0;
+  else if (path == "refresh-needed") *result = store::DeletionRefreshRequired();
   else if (path == "cancel-enabled") *result = !g_stack.empty() && !g_delete_job &&
       g_stack.back().page != Page::kRefresh;
   else if (path == "package") *result = !g_stack.empty() && g_stack.back().page == Page::kPackage;
@@ -571,10 +582,11 @@ bool Write(PPCContext& ctx, uint8_t* base, std::string_view path) {
       break;
     }
   }
-  else if (path == "reopen-refresh" && store::PendingDeletionRefresh()) Open({}, {});
+  else if (path == "reopen-refresh" && store::DeletionRefreshRequired()) Open({}, {});
   else if (path == "exit" && !g_delete_job) {
     g_stack.clear();
     g_changed = false;
+    g_deleted = false;
     g_package_from_store = false;
     g_return_to_store = false;
   }
@@ -619,15 +631,17 @@ REX_HOOK_RAW(sub_821D2958) {
   auto begin = rex::memory::load_and_swap<uint32_t>(range);
   auto end = rex::memory::load_and_swap<uint32_t>(range + 4);
   if (end < begin || (end - begin) % 4 || end - begin > 4 * 100000) return;
-  if (grouping && (g_package_provider ||
-                   (g_search_provider && settings::SongManagementSearchIncludesHidden()))) return;
-  if (begin != end && HiddenCount()) {
+  const bool include_hidden = grouping && (g_package_provider ||
+      (g_search_provider && settings::SongManagementSearchIncludesHidden()));
+  const bool filter_hidden = !include_hidden && HiddenCount();
+  const bool filter_deleted = HasDeletedSongs();
+  if (begin != end && (filter_hidden || filter_deleted)) {
     auto* data = rex::memory::GuestPtr<uint8_t*>(base, begin);
     if (!platform::GuestRangeReadable(data, end - begin)) return;
     size_t accepted = 0;
     for (size_t offset = 0; offset < end - begin; offset += 4) {
       const auto id = rex::memory::load_and_swap<int32_t>(data + offset);
-      if (!CurrentSongHidden(ctx, base, id)) {
+      if (!ExcludeSong(ctx, base, id, filter_hidden, filter_deleted)) {
         rex::memory::store_and_swap<int32_t>(data + accepted, id);
         accepted += 4;
       }
@@ -635,7 +649,7 @@ REX_HOOK_RAW(sub_821D2958) {
     end = begin + static_cast<uint32_t>(accepted);
     rex::memory::store_and_swap<uint32_t>(range + 4, end);
   }
-  if (grouping && !g_search_provider) g_ordinary_count = (end - begin) / 4;
+  if (grouping && !g_search_provider && !g_package_provider) g_ordinary_count = (end - begin) / 4;
 }
 
 REX_HOOK_RAW(sub_822CD5D8) {
