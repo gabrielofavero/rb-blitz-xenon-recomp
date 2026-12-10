@@ -116,6 +116,30 @@ int main() {
   CHECK_FALSE(kinetic.Dragging());
   CHECK_FALSE(kinetic.End(scroll_point(202, 130), 2.03));
 
+  BeginCase("a stationary row hold selects once and consumes release even with no scroll range");
+  TouchListScroll row_hold;
+  row_hold.Begin(scroll_point(200), 0, 0, 1);
+  CHECK_FALSE(row_hold.TakeHold(1.44));
+  row_hold.Move(scroll_point(204), 1.45);
+  CHECK_TRUE(row_hold.TakeHold(1.46));
+  CHECK_TRUE(row_hold.Holding());
+  CHECK_FALSE(row_hold.TakeHold(1.65));
+  CHECK_FALSE(row_hold.End(scroll_point(204), 1.7));
+  CHECK_FALSE(row_hold.Holding());
+  row_hold.Begin(scroll_point(200), 0, 0, 2);
+  CHECK_TRUE(row_hold.End(scroll_point(200), 2.1));
+
+  BeginCase("moving outside slop or leaving the original row cancels hold and tap");
+  row_hold.Begin(scroll_point(200), 0, 5, 3);
+  row_hold.Move(scroll_point(190), 3.1);
+  row_hold.Move(scroll_point(200), 3.2);
+  CHECK_FALSE(row_hold.TakeHold(3.5));
+  CHECK_FALSE(row_hold.End(scroll_point(200), 3.6));
+  row_hold.Begin(scroll_point(200), 0, 0, 4);
+  row_hold.CancelTap();
+  CHECK_FALSE(row_hold.TakeHold(4.5));
+  CHECK_FALSE(row_hold.End(scroll_point(200), 4.6));
+
   BeginCase("dragging follows the finger in fractional rows and never activates on release");
   kinetic.Reset();
   kinetic.Begin(scroll_point(200), 10, 5000, 3);
@@ -237,6 +261,20 @@ int main() {
   touch.Reset(); // navigating to another page cannot transfer the press
   CHECK_FALSE(touch.Draw(true, 0x20, 0, true));
   CHECK_FALSE(touch.Draw(true, 0x20, 0, false));
+
+  BeginCase("a hold lights the selected row without confirming it on release");
+  touch.Press(0x10, 3, false);
+  CHECK_TRUE(touch.Draw(true, 0x10, 3, true));
+  CHECK_FALSE(touch.TakeAccept(true, 0x10, 3, true));
+  CHECK_TRUE(touch.Draw(true, 0x10, 3, true));
+  CHECK_FALSE(touch.TakeAccept(true, 0x10, 3, false));
+  CHECK_FALSE(touch.Draw(true, 0x10, 3, false));
+  touch.Press(0x10, 3, false);
+  CHECK_TRUE(touch.Draw(true, 0x10, 3, false)); // threshold and release arrived together
+  CHECK_FALSE(touch.TakeAccept(true, 0x10, 3, false));
+  touch.Press(0x10, 3);
+  CHECK_TRUE(touch.Draw(true, 0x10, 3, false));
+  CHECK_TRUE(touch.TakeAccept(true, 0x10, 3, false));
 
   BeginCase("touch cancellation and physical navigation preserve the native selection anchor");
   touch.Press(0x10, 3);

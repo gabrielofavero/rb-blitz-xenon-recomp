@@ -17,8 +17,10 @@ class TouchListScroll {
   bool OwnsView() const { return owns_view_; }
   bool Pressed() const { return pressed_; }
   bool Dragging() const { return dragging_; }
+  bool Holding() const { return pressed_ && held_; }
   float Position() const { return position_; }
   float Velocity() const { return velocity_; }
+  void CancelTap() { tap_ = held_ = false; }
 
   void Limit(float maximum) {
     maximum_ = std::max(0.f, maximum);
@@ -33,18 +35,23 @@ class TouchListScroll {
     owns_view_ = pressed_ = true;
     dragging_ = false;
     tap_ = !catching;
+    held_ = false;
     velocity_ = 0;
     axis_ = axis;
     start_ = last_ = point;
-    last_motion_ = now;
+    started_ = last_motion_ = now;
     clock_ = now;
     Limit(maximum);
   }
 
   void Move(TouchScrollPoint point, double now) {
-    if (!pressed_ || !Finite(point)) return;
+    if (!pressed_) return;
+    if (!Finite(point)) {
+      CancelTap();
+      return;
+    }
     const float dx = point.x - start_.x, dy = point.y - start_.y;
-    if (std::hypot(dx, dy) > kSlop) tap_ = false;
+    if (std::hypot(dx, dy) > kSlop) CancelTap();
     const bool horizontal = axis_ == TouchScrollAxis::kHorizontal;
     const float along = std::abs(horizontal ? dx : dy);
     const float across = std::abs(horizontal ? dy : dx);
@@ -66,6 +73,13 @@ class TouchListScroll {
     if (point.row != last_.row) last_motion_ = now;
     last_ = point;
     clock_ = now;
+  }
+
+  bool TakeHold(double now) {
+    if (!pressed_ || !tap_ || now - started_ < kHoldSeconds) return false;
+    tap_ = false;
+    held_ = true;
+    return true;
   }
 
   bool End(TouchScrollPoint point, double now) {
@@ -102,9 +116,10 @@ class TouchListScroll {
       velocity_ = 0;
   }
   static constexpr float kSlop = 8, kStopSpeed = .08f;
-  bool owns_view_ = false, pressed_ = false, dragging_ = false, tap_ = false;
+  static constexpr double kHoldSeconds = .45;
+  bool owns_view_ = false, pressed_ = false, dragging_ = false, tap_ = false, held_ = false;
   float position_ = 0, velocity_ = 0, maximum_ = 0;
-  double clock_ = 0, last_motion_ = 0;
+  double clock_ = 0, started_ = 0, last_motion_ = 0;
   TouchScrollAxis axis_ = TouchScrollAxis::kVertical;
   TouchScrollPoint start_, last_;
 };

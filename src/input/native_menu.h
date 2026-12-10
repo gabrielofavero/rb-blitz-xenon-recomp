@@ -290,9 +290,9 @@ inline int HitMenuRow(MenuPoint p, const MenuBounds& bounds,
   return closest && closest->enabled ? closest->index : -1;
 }
 
-enum class MouseAction { kMove, kAccept, kBack, kUp, kDown, kLeft, kRight,
+enum class MouseAction { kMove, kFocusRow, kAccept, kBack, kUp, kDown, kLeft, kRight,
                          kScrollbarDown, kScrollbarDrag, kScrollbarUp };
-struct MenuMouseEvent { MouseAction action; MenuPoint point; };
+struct MenuMouseEvent { MouseAction action; MenuPoint point; int row = -1; };
 
 // Convert a vertical stick hold into viewport steps. Crossing the modal boundary
 // retires the repeat and a consumed deflection stays owned until the stick settles.
@@ -418,17 +418,21 @@ struct MenuTouchHighlight {
   uint32_t list = 0;
   int row = -1;
   bool drawn = false;
+  bool activate = true;
 
-  void Reset() { list = 0; row = -1; drawn = false; }
-  void Press(uint32_t target, int selected) { list = target; row = selected; drawn = false; }
+  void Reset() { *this = {}; }
+  void Press(uint32_t target, int selected, bool activate_on_release = true) {
+    *this = {target, selected, false, activate_on_release};
+  }
   void Move(uint32_t target, int selected) {
     if (list != target || row != selected) Reset();
   }
   bool TakeAccept(bool touch, uint32_t target, int selected, bool pressed) {
     if (!touch || list != target || row != selected) { Reset(); return false; }
     if (!list || !drawn || pressed) return false;
+    const bool accept = activate;
     Reset();
-    return true;
+    return accept;
   }
   // A quick tap may be released before the next guest draw. Give it one draw;
   // held touches remain lit, and physical navigation restores normal selection.
@@ -596,11 +600,11 @@ class MenuMouseQueue {
     else if (scrollbar_.size() < 8)
       scrollbar_.push_back({action, point});
   }
-  void Push(MouseAction action, MenuPoint point = {}) {
+  void Push(MouseAction action, MenuPoint point = {}, int row = -1) {
     if (!enabled_) return;
     if (action == MouseAction::kMove && !events_.empty() &&
         events_.back().action == MouseAction::kMove) events_.back().point = point;
-    else if (events_.size() < 128) events_.push_back({action, point});
+    else if (events_.size() < 128) events_.push_back({action, point, row});
   }
   void Wheel(int delta, MenuPoint point) {
     if (!enabled_) return;

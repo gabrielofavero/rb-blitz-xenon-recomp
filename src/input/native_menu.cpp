@@ -273,14 +273,24 @@ struct TouchTarget {
   float pitch = 0;
   int first = 0, maximum = 0;
   TouchScrollAxis axis = TouchScrollAxis::kVertical;
+  std::vector<MenuRow> hold_rows;
 
   TouchScrollPoint At(MenuPoint point, float x, float y) const {
-    return {x, y, (axis == TouchScrollAxis::kHorizontal ? point.x : point.y) / pitch};
+    const float position = axis == TouchScrollAxis::kHorizontal ? point.x : point.y;
+    return {x, y, pitch > 0 ? position / pitch : 0};
   }
+  int HoldRow(MenuPoint point) const { return HitMenuRow(point, bounds, hold_rows); }
 };
 TouchTarget touch_target;
 TouchListScroll touch_scroll;
 bool touch_captured = false;
+int touch_hold_row = -1;
+void CheckTouchHoldRow(MenuPoint point) {
+  if (touch_hold_row >= 0 && touch_target.HoldRow(point) != touch_hold_row) {
+    touch_scroll.CancelTap();
+    touch_hold_row = -1;
+  }
+}
 struct PowerupCategoryTouch {
   int row;
   float x, y;
@@ -323,13 +333,18 @@ thread_local bool results_accuracy_visible = false;
 constexpr float kReadingLineStep = 18;
 thread_local uint32_t touch_draw_list = 0;
 thread_local float touch_draw_position = 0;
+thread_local bool touch_hold_down = false;
 double TouchTime() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
-void ResetTouchScroll() {
-  touch_target = {};
+void ResetListTouch() {
   touch_scroll.Reset();
   touch_captured = false;
+  touch_hold_row = -1;
+}
+void ResetTouchScroll() {
+  touch_target = {};
+  ResetListTouch();
   reading_target = {};
   audio_slider_target = {};
   audio_slider_touch.Reset();
@@ -580,8 +595,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     queue.Reset();
     menu_pointer.reset();
     touch_target = {};
-    touch_scroll.Reset();
-    touch_captured = false;
+    ResetListTouch();
     reading_target.bounds = {};
     reading_target.frame = 0;
     reading_target.pitch = 0;
@@ -871,14 +885,14 @@ void MouseMenuFocus(bool focused) {
 void QueueMenuMouse(MouseAction action, MenuPoint point) {
   std::lock_guard lock(mutex);
   if (!PointerGeometryUsable()) return;
-  touch_scroll.Reset(); touch_captured = false;
+  ResetListTouch();
   if (action == MouseAction::kMove || action == MouseAction::kAccept) menu_pointer = point;
   if (MouseSupportEnabled()) queue.Push(action, point);
 }
 void QueueMenuWheel(int delta, MenuPoint point) {
   std::lock_guard lock(mutex);
   if (!PointerGeometryUsable()) return;
-  touch_scroll.Reset(); touch_captured = false;
+  ResetListTouch();
   reading_target.scroll.Reset(); reading_target.captured = false;
   menu_pointer = point;
   if (MouseSupportEnabled()) queue.Wheel(delta, point);
@@ -886,13 +900,13 @@ void QueueMenuWheel(int delta, MenuPoint point) {
 void QueueMenuScrollbar(MouseAction action, MenuPoint point) {
   std::lock_guard lock(mutex);
   if (!PointerGeometryUsable()) return;
-  touch_scroll.Reset(); touch_captured = false;
+  ResetListTouch();
   reading_target.scroll.Reset(); reading_target.captured = false;
   if (MouseSupportEnabled()) queue.Scrollbar(action, point);
 }
 void CancelMenuTouch() {
   std::lock_guard lock(mutex);
-  touch_scroll.Reset(); touch_captured = false;
+  ResetListTouch();
   reading_target.scroll.Reset(); reading_target.captured = false;
   audio_slider_target = {};
   audio_slider_touch.Reset();
@@ -908,7 +922,7 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     const bool consumed = touch_captured || reading_target.captured || slider_captured ||
                           results_press.has_value() || powerup_category_touch.has_value();
     powerup_category_touch.reset();
-    touch_scroll.Reset(); touch_captured = false;
+    ResetListTouch();
     reading_target.scroll.Reset(); reading_target.captured = false;
     results_press.reset();
     return consumed;
@@ -959,8 +973,7 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
   if (phase == MenuTouchPhase::kDown) {
     powerup_category_touch.reset();
     if (category >= 0) {
-      touch_scroll.Reset();
-      touch_captured = false;
+      ResetListTouch();
       powerup_category_touch = PowerupCategoryTouch{category, x, y};
       menu_pointer = point;
       return true;
@@ -983,7 +996,7 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
   if (phase == MenuTouchPhase::kDown) reading_target.captured = false;
   if (phase == MenuTouchPhase::kDown && reading_fresh && reading_target.pitch > 0 &&
       reading_target.bounds.Contains(point)) {
-    touch_scroll.Reset(); touch_captured = false;
+    ResetListTouch();
     reading_target.scroll.Begin({x, y, point.y / reading_target.pitch},
         reading_target.offset / kReadingLineStep, reading_target.maximum / kReadingLineStep, now);
     reading_target.captured = true;
@@ -1004,8 +1017,13 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     reading_target.scroll.Reset();
     if (!touch_target.list || touch_target.list != current_focus ||
         touch_target.frame + 1 < observed_menu_frame ||
-        !(touch_target.pitch > 0) || !touch_target.bounds.Contains(point)) {
-      touch_scroll.Reset(); touch_captured = false;
+        !touch_target.bounds.Contains(point)) {
+      ResetListTouch();
+      return false;
+    }
+    touch_hold_row = touch_target.HoldRow(point);
+    if (!(touch_target.pitch > 0) && touch_hold_row < 0) {
+      ResetListTouch();
       return false;
     }
     touch_scroll.Begin(touch_target.At(point, x, y), touch_target.first,
@@ -1017,13 +1035,21 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
   if (!touch_captured) return phase == MenuTouchPhase::kMove && touch_scroll.OwnsView();
   const auto at = touch_target.At(point, x, y);
   menu_pointer = point;
+  CheckTouchHoldRow(point);
   if (phase == MenuTouchPhase::kMove) touch_scroll.Move(at, now);
   else if (phase == MenuTouchPhase::kUp) {
+    // A release can arrive before the guest polls the hold threshold.
+    if (touch_hold_row >= 0) {
+      touch_scroll.Move(at, now);
+      if (touch_scroll.TakeHold(now)) queue.Push(MouseAction::kFocusRow, point, touch_hold_row);
+    }
     if (touch_scroll.End(at, now)) {
       if (touch_target.axis == TouchScrollAxis::kHorizontal) touch_scroll.Reset();
       if (touch_target.bounds.Contains(point)) queue.Push(MouseAction::kAccept, point);
     }
+    if (!(touch_target.pitch > 0)) touch_scroll.Reset();
     touch_captured = false;
+    touch_hold_row = -1;
   }
   return true;
 }
@@ -1198,22 +1224,30 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
       reading_target.offset = reading_target.scroll.Position() * kReadingLineStep;
     if (!queue.enabled() || !last_device::Current().using_touch || !fresh ||
         touch_target.list != current_focus) {
-      touch_scroll.Reset(); touch_captured = false;
+      ResetListTouch();
     }
     const double now = TouchTime();
     if (download_queue && fresh && queue.enabled()) {
       stick_step = download_queue_stick.TakeStep(now);
-      if (stick_step) { touch_scroll.Reset(); touch_captured = false; }
+      if (stick_step) ResetListTouch();
     }
+    if (menu_pointer) {
+      CheckTouchHoldRow(*menu_pointer);
+      if (touch_hold_row >= 0 && touch_scroll.TakeHold(now))
+        queue.Push(MouseAction::kFocusRow, *menu_pointer, touch_hold_row);
+    }
+    touch_hold_down = touch_hold_row >= 0 && touch_scroll.Holding();
     touch_scroll.Advance(now);
     if (touch_scroll.OwnsView()) {
-      touch_position = touch_scroll.Position();
       touching_view = touch_scroll.Pressed() || touch_scroll.Velocity() != 0;
-      if (touching_view) touch_highlight.Reset();
-      else if (fixed_dialog_list || touch_target.axis == TouchScrollAxis::kHorizontal) {
-        // Snap to complete rows and return control to the guest.
-        touch_position = std::round(*touch_position);
-        touch_scroll.Reset();
+      if (touching_view && !touch_hold_down) touch_highlight.Reset();
+      if (touch_target.pitch > 0) {
+        touch_position = touch_scroll.Position();
+        if (!touching_view && (fixed_dialog_list || touch_target.axis == TouchScrollAxis::kHorizontal)) {
+          // Snap to complete rows and return control to the guest.
+          touch_position = std::round(*touch_position);
+          touch_scroll.Reset();
+        }
       }
     }
     // Focus may be lost and regained while the guest is suspended. Do not
@@ -1229,7 +1263,9 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     }
     if (queue.enabled() && !download_queue &&
         touch_highlight.TakeAccept(last_device::Current().using_touch,
-        current_focus, touch_row, (HostMouseButtons() & 1) != 0)) queue.Pulse(MouseAction::kAccept);
+        current_focus, touch_row, touch_highlight.activate ? (HostMouseButtons() & 1) != 0
+                                                          : touch_hold_down))
+      queue.Pulse(MouseAction::kAccept);
     if (const auto button = footer_touch_press.Poll(queue.enabled(), (HostMouseButtons() & 1) != 0))
       queue.PulseButton(button);
     event = queue.NextFrame(can_scroll);
@@ -1289,6 +1325,16 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     // against their new draw instead of keeping a guest pointer across focus.
     event = MenuMouseEvent{MouseAction::kAccept, *slider_button_click};
     slider_button_click.reset();
+  }
+  if (event && event->action == MouseAction::kFocusRow) {
+    if (fresh && last_device::Current().using_touch &&
+        HitMenuRow(event->point, geometry.bounds, geometry.rows) == event->row) {
+      mouse_highlight.Reset();
+      scroll_follow.Reset();
+      touch_highlight.Press(current_focus, event->row, false);
+      SelectMenuRow(ctx, base, current_focus, event->row);
+    }
+    return;
   }
   if (!event && !powerup_switch) return;
   const bool powerup_panel = !current_input_scope && dialog_scope == MenuDialogScope::kNone &&
@@ -4132,8 +4178,8 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   // Touch uses the same draw-only suppression without inheriting mouse hover;
   // only the row pressed on this page may light, until its release.
   if (touch) mouse_highlight.Reset();
-  bool suppress = focused ? !touch_highlight.Draw(touch, list, SelectedRow(ctx, base, list),
-                                                 (HostMouseButtons() & 1) != 0)
+  const bool touch_pressed = touch_highlight.activate ? (HostMouseButtons() & 1) != 0 : touch_hold_down;
+  bool suppress = focused ? !touch_highlight.Draw(touch, list, SelectedRow(ctx, base, list), touch_pressed)
                           : !powerup_category_list;
   if (!touch && mouse_highlight.lifted_list == list) {
     if (!mouse_highlight.Lifted(list, SelectedRow(ctx, base, list))) {
@@ -4279,20 +4325,33 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
       if (song_rail.valid) bounds.right = std::min(bounds.right, song_rail.left);
       target = {list, frame_number, bounds, pitch,
                 int(U32(base, list + 224)), rail_map.max_first,
-                powerup_choices ? TouchScrollAxis::kHorizontal : TouchScrollAxis::kVertical};
+                powerup_choices ? TouchScrollAxis::kHorizontal : TouchScrollAxis::kVertical, {}};
     }
+  }
+  const bool song_hold = DrawScreenName() == "song_select_screen" &&
+      current_panel_name == "song_select_panel" &&
+      (list_name == "songs.lst" || list_name == "song_search.lst");
+  const bool settings_hold = (list_name == "options.lst" || list_name == "checkbox.lst") &&
+      ((current_panel_name.starts_with("settings_") && !ui::ConfirmationPromptScene(current_panel_scene)) ||
+       current_panel_name == "av_options_panel" || current_panel_name == "pause_panel" ||
+       current_panel_name == "tutorials_panel");
+  if (dialog_scope == MenuDialogScope::kNone && (song_hold || settings_hold) && !geometry.rows.empty()) {
+    // Short libraries and fixed settings lists can select on hold without a scroll range.
+    if (!target.list) {
+      target.list = list;
+      target.frame = frame_number;
+      target.bounds = geometry.bounds;
+    }
+    target.hold_rows = geometry.rows;
   }
   {
     std::lock_guard lock(mutex);
     // Keep the pitch fixed for a held finger: edge fades can temporarily omit
     // a row from hit geometry while the native draw state is interpolating.
     if (touch_captured && target.list == touch_target.list) target.pitch = touch_target.pitch;
-    if (target.list != touch_target.list) {
-      touch_scroll.Reset();
-      touch_captured = false;
-    }
-    touch_target = target;
-    touch_scroll.Limit(target.maximum);
+    if (target.list != touch_target.list) ResetListTouch();
+    touch_target = std::move(target);
+    touch_scroll.Limit(touch_target.maximum);
   }
 }
 static ResultsPanel PortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t dir,
