@@ -170,6 +170,9 @@ struct PortraitSongsLayout {
 
   float DetailTextX() const { return -width / 2 + 54; }
   float DifficultyX() const { return width / 2 - 35; }
+  // The edit button shares the title and artist lines.
+  float TitleArtistWidth() const { return width / 2 - 35 - DetailTextX(); }
+  float AlbumWidth() const { return width / 2 - 6 - DetailTextX(); }
   // Leave space for the entire five-dot meter and a gap at its left edge.
   float GenreYearWidth() const { return DifficultyX() - 22 - DetailTextX(); }
   float FirstRowZ(float top) const { return top - kPortraitSongRowHeight / 2 * list_scale; }

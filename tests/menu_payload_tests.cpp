@@ -4315,7 +4315,7 @@ int main(int argc, char** argv) {
     screen::MenuConfiguration mobile_config;
     mobile_config.controller_layout_enabled = true;
     std::string why;
-    BeginCase("fixed portrait songs use the retail scrollbar art and keep full genre and year text");
+    BeginCase("fixed portrait songs keep all four card labels available for their marquees");
     screen::ConfigureMenu(mobile_config);
     std::vector<uint8_t> fixed_song_rows;
     {
@@ -4328,11 +4328,13 @@ int main(int argc, char** argv) {
       fixed_song_rows = fixed.at(font::kPortraitSongListRecord);
       const auto scene = stored_objects(fixed.at(font::kSongSelectRecord));
       CHECK_TRUE(scene.contains("rail.mesh") && scene.contains("scroller.mesh"));
-      const auto& genre = scene.at("genre_year.lbl");
       constexpr std::string_view font_path = "../resource/fonts/";
-      const auto genre_font = std::search(genre.begin(), genre.end(), font_path.begin(), font_path.end());
-      CHECK_TRUE(genre_font != genre.end());
-      if (genre_font != genre.end()) CHECK_EQ(u32(&*genre_font - 33), 0u);
+      for (const char* name : {"portrait_song_title.lbl", "artist.lbl", "album.lbl", "genre_year.lbl"}) {
+        const auto& label = scene.at(name);
+        const auto font_start = std::search(label.begin(), label.end(), font_path.begin(), font_path.end());
+        CHECK_TRUE(font_start != label.end());
+        if (font_start != label.end()) CHECK_EQ(u32(&*font_start - 33), 0u);
+      }
     }
     BeginCase("mobile title ships both list styles and keeps one native panel in either starting orientation");
     mobile_config.mobile_window_orientation = true;
@@ -4517,8 +4519,8 @@ int main(int argc, char** argv) {
       CHECK_FALSE(song_scene.contains("portrait_landscape_art.grp"));
       CHECK_TRUE(mobile.at(font::kPortraitSongListRecord) == fixed_song_rows);
       const auto song_rows = stored_objects(mobile.at(font::kPortraitSongListRecord));
-      CHECK_TRUE(song_rows.contains("mysongs_slot.tex"));
-      CHECK_EQ(u32(song_rows.at("portrait_header.mat").data() + 0x25), std::bit_cast<uint32_t>(.5f));
+      CHECK_EQ(u32(song_rows.at("portrait_row.mat").data() + 0x25), std::bit_cast<uint32_t>(.67f));
+      CHECK_EQ(u32(song_rows.at("portrait_header.mat").data() + 0x25), std::bit_cast<uint32_t>(.86f));
       CHECK_TRUE(mobile.contains(font::kPortraitSongSearchRecord));
       CHECK_TRUE(mobile.contains(font::kPortraitShortcutsRecord));
       const auto& song_script = mobile.at("ui/song_select/gen/song_select.dtb");
@@ -5627,8 +5629,8 @@ int main(int argc, char** argv) {
       CHECK_FALSE(rows.contains("highlight.arw"));
       CHECK_TRUE(std::bit_cast<float>(u32(rows.at("star_1").data() + 25)) >
                  std::bit_cast<float>(u32(rows.at("song").data() + 25)));
-      CHECK_TRUE(rows.contains("mysongs_slot.tex"));
-      CHECK_EQ(u32(rows.at("portrait_header.mat").data() + 0x25), std::bit_cast<uint32_t>(.5f));
+      CHECK_EQ(u32(rows.at("portrait_row.mat").data() + 0x25), std::bit_cast<uint32_t>(.67f));
+      CHECK_EQ(u32(rows.at("portrait_header.mat").data() + 0x25), std::bit_cast<uint32_t>(.86f));
       CHECK_EQ(u32(rows.at("star5.mesh").data() + 0x15), std::bit_cast<uint32_t>(1.75f));
       {
         const auto& label = rows.at("song.lbl");

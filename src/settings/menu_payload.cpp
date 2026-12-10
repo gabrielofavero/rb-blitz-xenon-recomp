@@ -2755,8 +2755,8 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
         }
       };
       label("sorting.lbl", rail_insets.width - 8, 12);
-      label("artist.lbl", layout.width - 60, 10);
-      label("album.lbl", layout.width - 60, 9);
+      label("artist.lbl", 0, 10);
+      label("album.lbl", 0, 9);
       label("genre_year.lbl", 0, 9);
       for (const char* text : {"artist.lbl", "album.lbl", "genre_year.lbl"}) {
         bookmark(s(text), s("alignment"));

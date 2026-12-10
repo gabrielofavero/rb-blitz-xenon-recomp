@@ -2399,20 +2399,6 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
       PutFloat(mesh.data.data() + at + 28, -1);
       PutFloat(mesh.data.data() + at + 32, 0);
     }
-    if (grouped && !selected && !header) {
-      // Use the retail song-row texture and its original sampling rectangle,
-      // including the translucent fill and the fine edge on each row.
-      const auto& retail_slot = edited.Find("slot.mesh")->data;
-      constexpr size_t retail_uv = 217 + 16, template_uv = 222 + 16, stride = 36;
-      for (size_t vertex = 0; vertex < 4; ++vertex)
-        std::copy_n(retail_slot.data() + retail_uv + vertex * stride, 4,
-                    mesh.data.data() + template_uv + vertex * stride);
-      material.data = edited.Find("slot.mat")->data;
-    } else if (grouped && header) {
-      material.data = edited.Find("header.mat")->data;
-    } else if (songs && !selected) {
-      SceneColor(material.data, 0x19, 0, 0, 0, header ? .5f : .3f);
-    }
     RenameSceneString(mesh.data, "options_menu.grp", "");
     RenameSceneString(mesh.data, "slot.mat", material.name);
     RenameSceneString(mesh.data, "slot.mesh", mesh.name);
@@ -2435,8 +2421,7 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
   }
   if (messages) for (const char* name : {"portrait_row.mat", "portrait_selected.mat"})
     SceneColor(edited.Find(name)->data, 0x19, .04f, .025f, .09f, .94f);
-  if (!songs)
-    SceneColor(edited.Find("portrait_header.mat")->data, 0x19, .035f, .025f, .07f, .86f);
+  SceneColor(edited.Find("portrait_header.mat")->data, 0x19, .035f, .025f, .07f, .86f);
   // Draw these native meshes with each populated label's final slot transform.
   // The song provider does not create elements for unfamiliar mesh widgets.
   PortraitHiddenGroup(edited, templates, "portrait_rows.grp", row_meshes);
@@ -2501,10 +2486,8 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
       std::tuple{"genre_year.lbl", layout.detail_text_z, 9.f}}) {
     auto* label = edited.Find(name);
     PortraitPose(*label, 1, layout.DetailTextX(), z);
-    const std::string_view field = name;
-    const float right = field == "portrait_song_title.lbl" ? 29.f : 0.f;
-    // Keep the full genre/year string available for the clipped marquee.
-    PortraitText(*label, size, field == "genre_year.lbl" ? 0.f : layout.width - 60 - right, 0x21);
+    // The draw hook clips and scrolls the full line within the card.
+    PortraitText(*label, size, 0, 0x21);
     RenameSceneString(label->data, "../resource/fonts/pentatonic_regularcond.milo",
                       "../resource/fonts/portrait_splash.milo");
   }
@@ -3073,12 +3056,11 @@ void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
   label.data[PortraitMatrix(label) + 113] = 0;
   scene.Before("artist.lbl", {label.name});
   scene.objects.push_back(std::move(label));
-  QueueEllipsis(*scene.Find("portrait_song_title.lbl"));
-
   auto package = *scene.Find("portrait_song_title.lbl");
   package.name = "portrait_package_title.lbl";
   PortraitPose(package, 1, 0, ui::PortraitSongTool(aspect, false).z);
   PortraitText(package, 15, ui::PortraitLibraryWidth(aspect) - 12);
+  QueueEllipsis(package);
   package.data[PortraitMatrix(package) + 113] = 0;
   scene.Before("sorting.lbl", {package.name});
   scene.objects.push_back(std::move(package));

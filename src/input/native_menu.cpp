@@ -2240,7 +2240,7 @@ MenuRail DrawPortraitSongRail(PPCContext& ctx, uint8_t* base, uint32_t list, uin
     for (uint32_t axis = 0; axis < 3; ++axis) {
       const float x_basis = F32(base, transform + axis * 4);
       const float z_basis = F32(base, transform + 32 + axis * 4);
-      Float(base, world + axis * 4, x_basis * 10.f / 6);
+      Float(base, world + axis * 4, x_basis * 14.f / 6);
       Float(base, world + 32 + axis * 4, z_basis * length / stock_height);
       Float(base, world + 48 + axis * 4,
             F32(base, transform + 48 + axis * 4) + rail_x * x_basis + z * z_basis);
@@ -2252,7 +2252,10 @@ MenuRail DrawPortraitSongRail(PPCContext& ctx, uint8_t* base, uint32_t list, uin
   const auto track_bounds = paint(rail, top, height, 295.f);
   const auto thumb_bounds = paint(thumb, top - (height - thumb_height) * fraction, thumb_height, 30.f);
   if (!track_bounds || !thumb_bounds) return {};
-  return {track_bounds->left, track_bounds->top, track_bounds->right, track_bounds->bottom,
+  // The gutter and the margin on its right let a finger grab the thumb
+  // without taking any space from the song rows' touch targets.
+  const float gutter_padding = (track_bounds->right - track_bounds->left) / 7.f;
+  return {track_bounds->left - gutter_padding, track_bounds->top, 1.f, track_bounds->bottom,
           true, thumb_bounds->bottom - thumb_bounds->top, thumb_bounds->top, true};
 }
 
@@ -3308,8 +3311,7 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
   return true;
 }
 
-void DrawPortraitGenreYear(PPCContext& ctx, uint8_t* base, uint32_t label) {
-  const float width = ui::PortraitSongs(ui::screen::CurrentMenuConfiguration().portrait_aspect).GenreYearWidth();
+void DrawPortraitSongDetail(PPCContext& ctx, uint8_t* base, uint32_t label, float width) {
   if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, false);
   const float right = F32(base, label + 144) + F32(base, label + 152);
   if (right > width) {
@@ -3346,11 +3348,16 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
     UpdatePortraitPanelTranslation(ctx, base, label + 72 + U32(base, U32(base, label + 72) + 16));
   DrawPresetArrows(ctx, base, label);
   const bool portrait = PortraitLayoutForScreen(DrawScreenName());
-  if (name == "genre_year.lbl" && DrawScreenName() == "song_select_screen") {
+  const bool song_detail = name == "portrait_song_title.lbl" || name == "artist.lbl" ||
+      name == "album.lbl" || name == "genre_year.lbl";
+  if (song_detail && DrawScreenName() == "song_select_screen") {
     // A shared scene can draw during orientation changes before its DTA
     // applies the portrait layout. A zero width identifies the marquee label.
     if (portrait && !U32(base, label + 84)) {
-      DrawPortraitGenreYear(ctx, base, label);
+      const auto layout = ui::PortraitSongs(ui::screen::CurrentMenuConfiguration().portrait_aspect);
+      const float width = name == "genre_year.lbl" ? layout.GenreYearWidth() :
+          name == "album.lbl" ? layout.AlbumWidth() : layout.TitleArtistWidth();
+      DrawPortraitSongDetail(ctx, base, label, width);
       return;
     }
     RestoreMenuGlyphUpload(ctx, base, label, true);
