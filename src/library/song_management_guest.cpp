@@ -19,6 +19,7 @@
 #include "platform/guest_memory.h"
 #include "settings/song_management_settings.h"
 #include "store/store_download_service.h"
+#include "ui/notifications.h"
 #include "ui/portrait_menu.h"
 #if defined(RB_BLITZ_ANDROID)
 #include "platform/android_song_import.h"
@@ -38,7 +39,7 @@ constexpr uint32_t kSongManager = 0x82849AF0;
 constexpr uint32_t kGroupingCollectorReturn = 0x822DBCE4;
 constexpr uint32_t kRandomCollectorReturn = 0x822CD614;
 
-enum class Page { kSong, kSources, kPackage, kHide, kUnhide, kDelete, kDeleting, kRefresh, kError };
+enum class Page { kSong, kSources, kPackage, kHide, kUnhide, kDelete, kDeleting, kRefresh };
 enum class Action { kPackage, kHide, kUnhide, kDelete, kCancel, kChoose, kMember, kRefresh, kImport };
 
 struct View {
@@ -186,7 +187,6 @@ std::vector<Row> Rows(const View& view) {
     case Page::kDelete: return {{delete_label(view.sources.front()), Action::kDelete}, {std::string(LocalizedText("recomp.store.cancel")), Action::kCancel}};
     case Page::kDeleting: return {};
     case Page::kRefresh: return {{std::string(LocalizedText("recomp.store.refresh")), Action::kRefresh}};
-    case Page::kError: return {{std::string(LocalizedText("recomp.achievements.back")), Action::kCancel}};
   }
   return {};
 }
@@ -200,8 +200,6 @@ std::vector<std::string> Text(const View& view) {
     return {std::string(LocalizedText("recomp.library.manage.deleting_title")), std::string(LocalizedText("recomp.library.manage.deleting_body"))};
   if (view.page == Page::kRefresh)
     return {std::string(LocalizedText("recomp.library.manage.refresh_title")), view.message};
-  if (view.page == Page::kError)
-    return {std::string(LocalizedText("recomp.library.manage.title")), view.message};
   const auto& source = view.sources.front();
   const auto title = SongTitle(source.song);
   if (view.page == Page::kHide) {
@@ -248,12 +246,17 @@ void Push(Page page, std::vector<SongSource> sources = {}, size_t focus = 0,
   }
 }
 
+void NotifyError(std::string message) {
+  ui::notifications::Post("library.manage", ui::notifications::Level::kError,
+                          std::string(LocalizedText("recomp.library.manage.title")), std::move(message));
+}
+
 void Open(std::vector<SongSource> sources, std::string empty_message) {
   if (!g_stack.empty() || store::PackageDeletionInProgress()) return;
   g_changed = false;
   if (store::PendingDeletionRefresh())
     Push(Page::kRefresh, {}, 0, std::string(LocalizedText("recomp.library.manage.refresh_after_deletion")));
-  else if (sources.empty()) Push(Page::kError, {}, 0, std::move(empty_message));
+  else if (sources.empty()) NotifyError(std::move(empty_message));
   else {
     const auto page = sources.size() == 1 ? Page::kSong : Page::kSources;
     Push(page, std::move(sources));
@@ -291,7 +294,7 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
 #if defined(RB_BLITZ_ANDROID)
     case Action::kImport:
       if (!platform::OpenAndroidSongImporter())
-        Push(Page::kError, {}, 0, std::string(LocalizedText("recomp.library.manage.import_refused")));
+        NotifyError(std::string(LocalizedText("recomp.library.manage.import_refused")));
       break;
 #endif
     case Action::kPackage:
@@ -319,7 +322,8 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
       const bool saved = SourceStillCurrent(source) &&
           (hide ? Hide(identity, HideReason::kManual) : Unhide(identity));
       if (!saved) {
-        view = {Page::kError, {}, 0, std::string(LocalizedText("recomp.library.manage.visibility_refused"))};
+        NotifyError(std::string(LocalizedText("recomp.library.manage.visibility_refused")));
+        Back();
         break;
       }
       g_changed = true;
@@ -339,9 +343,13 @@ void Activate(PPCContext& ctx, uint8_t* base, size_t row) {
         dlc::ReleasePackageForDeletion(ctx, base, pack.path);
         g_delete_job = store::QueuePackageDelete(std::move(request));
         if (g_delete_job) view = {Page::kDeleting, {}, 0, {}};
-        else view = {Page::kError, {}, 0, std::string(LocalizedText("recomp.library.manage.delete_refused"))};
+        else {
+          NotifyError(std::string(LocalizedText("recomp.library.manage.delete_refused")));
+          Back();
+        }
       } else {
-        view = {Page::kError, {}, 0, std::string(LocalizedText("recomp.library.manage.package_changed"))};
+        NotifyError(std::string(LocalizedText("recomp.library.manage.package_changed")));
+        Back();
       }
       break;
     default: break;
@@ -359,8 +367,13 @@ bool PollDelete() {
   const bool refresh = store::PendingDeletionRefresh() != 0;
   std::string message = success ? std::string(LocalizedText("recomp.library.manage.deleted")) :
       status && !status->detail.empty() ? SafeText(status->detail, 200) : std::string(LocalizedText("recomp.library.manage.delete_failed"));
-  if (refresh) message += std::string(LocalizedText("recomp.library.manage.refresh_hint"));
-  g_stack.back() = {refresh ? Page::kRefresh : Page::kError, {}, 0, std::move(message)};
+  if (refresh) {
+    message += std::string(LocalizedText("recomp.library.manage.refresh_hint"));
+    g_stack.back() = {Page::kRefresh, {}, 0, std::move(message)};
+  } else {
+    NotifyError(std::move(message));
+    Back();
+  }
   return true;
 }
 
@@ -463,6 +476,7 @@ bool Query(PPCContext& ctx, uint8_t* base, std::string_view path, bool* result) 
   *result = false;
   if (path == "active") *result = !g_stack.empty();
   else if (path == "song-actions") *result = !g_stack.empty() && g_stack.back().page == Page::kSong;
+  else if (path == "prompt") *result = PortraitPromptActions() || (!g_stack.empty() && g_stack.back().page == Page::kDeleting);
   else if (path == "sources") *result = !g_stack.empty() && g_stack.back().page == Page::kSources;
   else if (path == "changed") *result = g_changed;
   else if (path == "job-changed") *result = PollDelete();
@@ -515,7 +529,6 @@ unsigned PortraitPromptActions() {
     case Page::kHide:
     case Page::kUnhide:
     case Page::kDelete: return 2;
-    case Page::kError:
     case Page::kRefresh: return 1;
     default: return 0;
   }

@@ -1454,6 +1454,17 @@ bool TakeWrite(PPCContext& ctx, uint8_t* base) {
     return true;
   }
 #endif
+  if (path == "rbbz-notice/play-current" || path == "rbbz-notice/unhide-songs") {
+    const bool play = path.ends_with("/play-current");
+    ::rb_blitz::ui::notifications::Post(play ? "library.play-current" : "library.unhide",
+        play ? ::rb_blitz::ui::notifications::Level::kInfo : ::rb_blitz::ui::notifications::Level::kError,
+        std::string(::rb_blitz::localization::Text(play ? "recomp.menu.play_current_song" :
+                                                        "recomp.library.manage.title")),
+        std::string(::rb_blitz::localization::Text(play ? "recomp.settings.guest.settings_play_unavailable" :
+                                                        "recomp.settings.guest.settings_unhide_songs_error")));
+    WriteResultCell(base, ctx.r3.u32, 0);
+    return true;
+  }
   if (::rb_blitz::library::guest::Write(ctx, base, path)) {
     WriteResultCell(base, ctx.r3.u32, 0);
     return true;

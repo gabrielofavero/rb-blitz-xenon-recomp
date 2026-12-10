@@ -78,8 +78,7 @@ bool PreparePortraitAutosave(const std::vector<uint8_t>& source, float aspect,
                             std::vector<uint8_t>* scene, std::string* error);
 inline constexpr char kAutosaveRecord[] = "ui/startup/gen/autosave_warning.milo_xbox";
 // Fit the shared confirmation scene with full-width buttons and independent text wrapping.
-bool PreparePortraitPrompt(const std::vector<uint8_t>& source,
-                           const std::vector<uint8_t>& button_source, float aspect,
+bool PreparePortraitPrompt(const std::vector<uint8_t>& source, float aspect,
                            std::vector<uint8_t>* scene, std::string* error);
 bool PreparePortraitPromptList(const std::vector<uint8_t>& source,
                                const std::vector<uint8_t>& button_source,
@@ -94,7 +93,7 @@ inline constexpr char kPauseRecord[] = "ui/pause/gen/pause.milo_xbox";
 inline constexpr char kMobilePauseRecord[] = "ui/pause/gen/pause_mobile.milo_xbox";
 inline constexpr char kMobilePauseConfirmationRecord[] = "ui/pause/gen/confirmation_message_mobile.milo_xbox";
 bool PrepareMobilePause(const std::vector<uint8_t>& source,
-                        const std::vector<uint8_t>& button_source, float aspect, bool confirmation,
+                        const std::vector<uint8_t>& button_source, float aspect,
                         std::vector<uint8_t>* scene, std::string* error);
 // Crop the settings backdrop, fit its native list/title and retain one Back
 // action above a native button mesh. Both menu and pause settings use this copy.
@@ -293,6 +292,7 @@ inline constexpr char kConnectionRecord[] = "ui/net/gen/server_connect.milo_xbox
 inline constexpr char kSplashRecord[] = "ui/splash/gen/splash.milo_xbox";
 inline constexpr char kSongSelectRecord[] = "ui/song_select/gen/song_select.milo_xbox";
 bool PrepareSongManagement(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source,
                            std::vector<uint8_t>* scene, std::string* error);
 bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
                                    const std::vector<uint8_t>& button_source, float aspect,

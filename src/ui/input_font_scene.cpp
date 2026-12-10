@@ -1158,35 +1158,26 @@ bool PreparePortraitAutosave(const std::vector<uint8_t>& source, float aspect,
   return PackStored(bytes, scene, error);
 }
 
-bool PreparePortraitPrompt(const std::vector<uint8_t>& source,
-                           const std::vector<uint8_t>& button_source, float aspect,
+bool PreparePortraitPrompt(const std::vector<uint8_t>& source, float aspect,
                            std::vector<uint8_t>* scene, std::string* error) {
-  std::vector<uint8_t> bytes, buttons;
-  if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error))
-    return false;
+  std::vector<uint8_t> bytes;
+  if (!DecodeStream(source, &bytes, error)) return false;
   if (bytes.size() != 13645 || Crc32(bytes.data(), bytes.size()) != 0x7EFF956D)
     return Fail(error, "portrait prompt source revision changed");
-  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
-    return Fail(error, "portrait prompt frame template revision changed");
   PortraitScene edited(bytes);
-  const float width = ui::PortraitConfirmationPromptWidth(aspect);
-  // Retain Group.grp and its entrance animation at native scale. Message wrapping
-  // and button geometry have separate fits; the full-screen shade stays untouched.
+  const auto layout = ui::PortraitConfirmationLayout(aspect);
   auto& message = *edited.Find("pause.lbl");
   PortraitPose(message, 1, 0, 66, "Group.grp");
-  PortraitText(message, 16, width);
+  PortraitText(message, 16, layout.TextWidth());
   auto& list = *edited.Find("options.lst");
-  PortraitPose(list, width / ui::kPortraitMenuButtonWidth, 0, -26, "Group.grp");
+  PortraitPose(list, layout.width / ui::kPortraitMenuButtonWidth, 0, -26, "Group.grp");
+  const auto matrix = PortraitMatrix(list);
+  for (const auto at : {matrix, matrix + 48})
+    PutFloat(list.data.data() + at, layout.TextWidth() / ui::kPortraitMenuButtonWidth);
   RenameSceneString(list.data, "../resource/lists/list_popup.milo",
                     "../resource/lists/portrait_prompt.milo");
-  // Keep the backdrop outside the panel so the open Pause rows cannot
-  // show through the confirmation body, prompt, or actions.
-  PortraitScene templates(buttons);
-  PortraitStoreDialogFrame(edited, templates, ui::PortraitConfirmationFrame(aspect),
-                           "options.lst", "portrait_confirmation_");
-  for (auto& object : edited.objects)
-    if (object.type == "Mesh" && object.name.starts_with("portrait_confirmation_"))
-      PortraitParent(object, "Group.grp");
+  edited.RemoveDrawMember("popup_neon");
+  SceneColor(edited.Find("Shade.mat")->data, 0x19, 0, 0, 0, ui::kPromptShadeOpacity);
   return PackStored(edited.Build(), scene, error);
 }
 
@@ -1243,13 +1234,12 @@ bool PreparePortraitPause(const std::vector<uint8_t>& source,
 }
 
 bool PrepareMobilePause(const std::vector<uint8_t>& source,
-                        const std::vector<uint8_t>& button_source, float aspect, bool confirmation,
+                        const std::vector<uint8_t>& button_source, float aspect,
                         std::vector<uint8_t>* scene, std::string* error) {
   std::vector<uint8_t> bytes, buttons;
   if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error))
     return false;
-  if (bytes.size() != (confirmation ? 13645u : 364849u) ||
-      Crc32(bytes.data(), bytes.size()) != (confirmation ? 0x7EFF956Du : 0x7A8DF8A9u) ||
+  if (bytes.size() != 364849u || Crc32(bytes.data(), bytes.size()) != 0x7A8DF8A9u ||
       buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
     return Fail(error, "mobile pause scene or frame template revision changed");
   PortraitScene edited(bytes);
@@ -1258,9 +1248,7 @@ bool PrepareMobilePause(const std::vector<uint8_t>& source,
   // Group membership controls draw order. Keep one set of controls for both
   // modes and give the portrait frame its own visibility inside Group.grp.
   constexpr std::string_view prefix = "portrait_mobile_pause_";
-  const auto frame_layout = confirmation ? ui::PortraitConfirmationFrame(aspect)
-      : ui::PortraitStoreDialogLayout{layout.width, layout.height};
-  PortraitStoreDialogFrame(edited, templates, frame_layout, {}, prefix, !confirmation);
+  PortraitStoreDialogFrame(edited, templates, {layout.width, layout.height}, {}, prefix, true);
   std::vector<std::string> frame;
   for (auto& object : edited.objects) {
     if (object.type != "Mesh" || !object.name.starts_with(prefix)) continue;
@@ -1269,7 +1257,7 @@ bool PrepareMobilePause(const std::vector<uint8_t>& source,
   }
   constexpr std::string_view group = "portrait_mobile_pause.grp";
   PortraitHiddenGroup(edited, templates, std::string(group), frame);
-  edited.Before(confirmation ? "options.lst" : "pause.lst", {std::string(group)});
+  edited.Before("pause.lst", {std::string(group)});
   return PackStored(edited.Build(), scene, error);
 }
 
@@ -1402,8 +1390,6 @@ bool PrepareMobileScene(const std::vector<uint8_t>& wide, const std::vector<uint
   for (const auto& object : compact.objects) {
     const auto* old = landscape.Find(object.name);
     if (!old) {
-      if (object.name.starts_with("portrait_confirmation_") &&
-          landscape.Find("portrait_mobile_pause.grp")) continue;
       // Footer surfaces are already held by hidden native groups. The same
       // footer labels in the wide scene remain bound to their providers.
       if (object.name.starts_with("portrait_")) landscape.objects.push_back(object);
@@ -2909,25 +2895,6 @@ bool PreparePortraitRecommendationList(const std::vector<uint8_t>& source, float
   return PackStored(edited.Build(), scene, error);
 }
 
-bool PrepareSongManagement(const std::vector<uint8_t>& source,
-                           std::vector<uint8_t>* scene, std::string* error) {
-  std::vector<uint8_t> bytes;
-  if (!DecodeStream(source, &bytes, error)) return false;
-  if (bytes.size() != 3170769 || Crc32(bytes.data(), bytes.size()) != 0xCFC46DD6)
-    return Fail(error, "song management store scene revision changed");
-  PortraitScene edited(bytes);
-  auto& title = *edited.Find("song.lbl");
-  auto& body = *edited.Find("drm.lbl");
-  // Keep the RhythmVerse song page's native frame, list and footer.
-  PortraitPose(title, 1, -320, 94, "all.grp");
-  PortraitText(title, 24, 475, 0x11, 52);
-  PortraitPose(body, 1, -320, 38, "all.grp");
-  PortraitText(body, 15, 475, 0x11, 96);
-  SceneColor(edited.Find("Orange.color")->data, 17, 1, 1, 1, 1);
-  return PackStored(edited.Build(), scene, error);
-}
-
-
 namespace {
 
 using QueueColor = std::array<float, 4>;
@@ -3111,6 +3078,72 @@ void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
 
 }  // namespace
 
+namespace {
+void AddSongManagementPrompt(PortraitScene& scene, PortraitScene& templates,
+                             const std::vector<uint8_t>& buttons, std::optional<float> portrait_aspect) {
+  const float width = portrait_aspect ? ui::PortraitSongManage(*portrait_aspect).PromptContentWidth() : 350.f;
+  const auto label_template = *scene.Find("song.lbl");
+  const auto label = [&](std::string name, float size, bool body) {
+    auto object = label_template;
+    object.name = std::move(name);
+    PortraitPose(object, 1, 0, 0, "all.grp");
+    PortraitText(object, size, width, body ? 0x12 : 0x22, 360);
+    QueueLabelColor(object, "portrait_manage_white.color");
+    if (body) {
+      constexpr std::string_view font_path = "../resource/fonts/";
+      auto& data = object.data;
+      const auto font = std::search(data.begin(), data.end(), font_path.begin(), font_path.end());
+      PutBe32(&*font - 25, 0);
+    }
+    scene.objects.push_back(std::move(object));
+  };
+  if (!scene.Find("portrait_manage_white.color")) {
+    auto white = *templates.Find("active_normal.color");
+    white.name = "portrait_manage_white.color";
+    SceneColor(white.data, 17, 1, 1, 1, 1);
+    scene.objects.push_back(std::move(white));
+  }
+  label("portrait_manage_prompt_title.lbl", 20, true);
+  label("portrait_manage_prompt_body.lbl", 13, true);
+  for (const auto* stem : {"portrait_manage_prompt_cancel", "portrait_manage_prompt_accept"}) {
+    label(std::string(stem) + ".lbl", 14, false);
+    PortraitSurface(scene, buttons, stem, 300, 30, 0, 0, {});
+  }
+  QueueArt{scene, templates}.Box("portrait_manage_shade", 0, 0, 2200, 2000, 0,
+                                {0, 0, 0, ui::kPromptShadeOpacity}, .8f);
+  PortraitHiddenGroup(scene, templates, "portrait_manage_confirmation.grp", {
+      "portrait_manage_prompt_title.lbl", "portrait_manage_prompt_body.lbl",
+      "portrait_manage_prompt_cancel.lbl", "portrait_manage_prompt_accept.lbl"});
+  std::vector<std::string> members{"portrait_manage_shade.mesh"};
+  if (portrait_aspect) members.push_back("portrait_manage_sources.grp");
+  members.push_back("portrait_manage_confirmation.grp");
+  PortraitHiddenGroup(scene, templates, "portrait_manage_prompt.grp", members);
+}
+}  // namespace
+
+bool PrepareSongManagement(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source,
+                           std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, buttons;
+  if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error)) return false;
+  if (bytes.size() != 3170769 || Crc32(bytes.data(), bytes.size()) != 0xCFC46DD6)
+    return Fail(error, "song management store scene revision changed");
+  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+    return Fail(error, "song management button template revision changed");
+  PortraitScene edited(bytes), templates(buttons);
+  auto& title = *edited.Find("song.lbl");
+  auto& body = *edited.Find("drm.lbl");
+  // Keep the RhythmVerse song page's native frame, list and footer.
+  PortraitPose(title, 1, -320, 94, "all.grp");
+  PortraitText(title, 24, 475, 0x11, 52);
+  PortraitPose(body, 1, -320, 38, "all.grp");
+  PortraitText(body, 15, 475, 0x11, 96);
+  SceneColor(edited.Find("Orange.color")->data, 17, 1, 1, 1, 1);
+  AddSongManagementPrompt(edited, templates, buttons, std::nullopt);
+  edited.Before("buttons.lst", {"portrait_manage_prompt.grp"});
+  return PackStored(edited.Build(), scene, error);
+}
+
 bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
                                    const std::vector<uint8_t>& button_source, float aspect,
                                    std::vector<uint8_t>* scene, std::string* error) {
@@ -3137,7 +3170,6 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
                     "../resource/fonts/portrait_splash.milo");
   RenameSceneString(label_template.data, "../resource/fonts/pentatonic.milo",
                     "../resource/fonts/portrait_splash.milo");
-  const auto button_template = label_template;
   constexpr std::string_view label_font = "../resource/fonts/";
   const auto font = std::search(label_template.data.begin(), label_template.data.end(),
                                 label_font.begin(), label_font.end());
@@ -3149,9 +3181,8 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
     return Fail(error, "song management label capacity revision changed");
   PutBe32(&*font - fixed_length_before_font, 0);
   const auto label = [&](std::string name, float x, float z, float size, float width,
-                         uint32_t alignment, float height = -1, bool button = false) {
-    // Fixed glyph buffers keep the full caption bounds available for centering.
-    auto object = button ? button_template : label_template;
+                         uint32_t alignment, float height = -1) {
+    auto object = label_template;
     object.name = name;
     PortraitPose(object, 1, x, z, "all.grp");
     PortraitText(object, size, width, alignment, height);
@@ -3168,14 +3199,9 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
         offer.TextWidth(), 0x11, 120);
   label("drm.lbl", offer.Left(), layout.BodyTop(), layout.BodySize(), offer.TextWidth(), 0x11, 160);
   label("portrait_manage_sources_title.lbl", 0, layout.prompt_title_top,
-        layout.SongTitleSize(), offer.TextWidth(), 0x12, 120);
+        layout.SongTitleSize(), layout.PromptContentWidth(), 0x12, 120);
   label("portrait_manage_sources_body.lbl", 0, layout.prompt_body_top,
-        layout.BodySize(), offer.TextWidth(), 0x12, 360);
-  label("portrait_manage_prompt_title.lbl", 0, layout.ConfirmationTitleTop(),
-        layout.SongTitleSize(), offer.TextWidth(), 0x12, 120);
-  label("portrait_manage_prompt_body.lbl", 0, layout.ConfirmationBodyTop(),
-        layout.BodySize(), offer.TextWidth(), 0x12, 360);
-
+        layout.BodySize(), layout.PromptContentWidth(), 0x12, 360);
   PortraitSurface(edited, buttons, "portrait_manage_panel", offer.width, offer.top - layout.bottom,
                   0, (offer.top + layout.bottom) / 2, "song.lbl");
   SceneColor(edited.Find("portrait_manage_panel.mat")->data, 0x19, .045f, .026f, .073f, .95f);
@@ -3222,28 +3248,9 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
     details.push_back(stem + ".lbl");
   }
 
-  art.Box("portrait_manage_shade", 0, 0, 2200, 2000, 0, {0, 0, 0, .56f}, .8f);
-  auto prompt = ui::PortraitStoreDialog(aspect);
-  prompt.width = offer.width;
-  prompt.height = layout.prompt_height;
-  PortraitStoreDialogFrame(edited, templates, prompt, {}, "portrait_manage_sources_");
-  PortraitHiddenGroup(edited, templates, "portrait_manage_sources.grp", {"portrait_manage_sources_panel.mesh",
-      "portrait_manage_sources_rail_0.mesh", "portrait_manage_sources_rail_1.mesh",
-      "portrait_manage_sources_rail_2.mesh", "portrait_manage_sources_title.lbl", "portrait_manage_sources_body.lbl"});
-  prompt.height = layout.ConfirmationHeight();
-  PortraitStoreDialogFrame(edited, templates, prompt, {});
-  for (const bool cancel : {false, true}) {
-    const std::string stem = cancel ? "portrait_manage_prompt_cancel" : "portrait_manage_prompt_accept";
-    const auto slot = ui::PortraitManagePromptAction(aspect, cancel, false);
-    label(stem + ".lbl", slot.x, slot.z, 14, slot.width - 8, 0x22, 80, true);
-    PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
-  }
-  PortraitHiddenGroup(edited, templates, "portrait_manage_confirmation.grp", {"portrait_dialog_panel.mesh",
-      "portrait_dialog_rail_0.mesh", "portrait_dialog_rail_1.mesh", "portrait_dialog_rail_2.mesh",
-      "portrait_manage_prompt_title.lbl", "portrait_manage_prompt_body.lbl",
-      "portrait_manage_prompt_cancel.lbl", "portrait_manage_prompt_accept.lbl"});
-  PortraitHiddenGroup(edited, templates, "portrait_manage_prompt.grp", {"portrait_manage_shade.mesh",
-      "portrait_manage_sources.grp", "portrait_manage_confirmation.grp"});
+  PortraitHiddenGroup(edited, templates, "portrait_manage_sources.grp", {
+      "portrait_manage_sources_title.lbl", "portrait_manage_sources_body.lbl"});
+  AddSongManagementPrompt(edited, templates, buttons, aspect);
   for (const auto& name : details) edited.RemoveDrawMember(name);
   PortraitHiddenGroup(edited, templates, "portrait_manage_details.grp", details);
   edited.Before("buttons.lst", {"portrait_manage_details.grp", "portrait_manage_header.lbl",
@@ -3355,9 +3362,12 @@ bool PrepareDownloadQueue(const std::vector<uint8_t>& popup,
   const float list_height = layout.top - layout.Bottom();
   const float list_z = layout.top - list_height / 2;
   art.Box("download_queue_shade", 0, 0, 2200, 1000, 0, {0, 0, 0, .56f}, .8f);
+  art.Box("download_queue_prompt_shade", 0, 0, 2200, 1000, 0,
+          {0, 0, 0, ui::kPromptShadeOpacity}, .8f);
   art.Box("download_queue_backing", 0, 0, layout.FrameWidth() - 3, layout.FrameHeight() - 3,
           0, black, .7f);
-  edited.Before("error_panel", {"download_queue_shade.mesh", "download_queue_backing.mesh"});
+  edited.Before("error_panel", {"download_queue_shade.mesh", "download_queue_prompt_shade.mesh",
+                               "download_queue_backing.mesh"});
   art.Box("download_queue_viewport", 0, list_z, width, list_height, portrait ? 0 : 2,
           portrait ? ui::FooterButtonColor(true) : outline, .6f);
   art.Box("download_queue_list_fill", 0, list_z, width - 2, list_height - 2,

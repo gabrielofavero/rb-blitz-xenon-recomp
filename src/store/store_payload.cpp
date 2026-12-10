@@ -494,6 +494,7 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
   const auto elem = [&](const Node& a, const Node& i) { return cmd({sym("elem"), a, i}); };
   const auto is_mode = [&](int n) { return cmd({sym("=="), mode, Node::Int(n)}); };
   const Node jobs_mode = is_mode(0), history_mode = is_mode(1), confirm_mode = is_mode(2);
+  const Node show_queue = cmd({sym("!"), confirm_mode});
   const Node queue_available = cmd({sym(">"), size(token_list), Node::Int(0)});
   const Node token = Node::Var("queue_job");
   const Node token_at_selection = cmd({sym("if_else"),
@@ -564,12 +565,16 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
   std::vector<Node> layout{
       label("song.lbl", sym("rbbz_store_downloads")),
       label("download_queue_history_title.lbl", sym("rbbz_store_download_history")),
-      show("song.lbl", cmd({sym("!"), history_mode})),
+      show("song.lbl", jobs_mode),
       show("download_queue_history_title.lbl", history_mode),
       label("drm.lbl", layout_token("rbbz_store_download_queue_empty",
                                     "rbbz_store_download_history_empty", "rbbz_store_download_cancel_all_prompt")),
       action_label("download_queue_back.lbl", 2, sym("rbbz_store_download_back")),
       show("drm.lbl", confirm_mode),
+      show("error_panel", show_queue),
+      show("download_queue_backing.mesh", show_queue),
+      show("download_queue_shade.mesh", show_queue),
+      show("download_queue_prompt_shade.mesh", confirm_mode),
       show("buttons.lst", cmd({sym("&&"), rows_visible, cmd({sym("!"), confirm_mode})})),
       show("download_queue_viewport.mesh", cmd({sym("!"), confirm_mode})),
       show("download_queue_list_fill.mesh", cmd({sym("!"), confirm_mode})),
@@ -579,6 +584,10 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
       show("download_queue_back_focus_border.mesh", cmd({sym("!"), jobs_mode})),
       show("download_queue_history.grp", jobs_mode)};
   if (mobile) {
+    for (const auto* name : {"portrait_queue_frame_panel.mesh", "portrait_queue_frame_rail_0.mesh",
+                            "portrait_queue_frame_rail_1.mesh", "portrait_queue_frame_rail_2.mesh",
+                            "rbbz_portrait_download_queue_backing.mesh"})
+      layout.push_back(show(name, show_queue));
     for (const auto* name : {"rbbz_portrait_download_queue_viewport.mesh", "rbbz_portrait_download_queue_list_fill.mesh"})
       layout.push_back(show(name, cmd({sym("!"), confirm_mode})));
     layout.push_back(show("rbbz_portrait_download_queue_back_focus.mesh", cmd({sym("!"), jobs_mode})));

@@ -1228,6 +1228,7 @@ int CheckInstalledDownloadQueue(const std::filesystem::path& game) {
       };
       const auto frame = find_member("error_panel");
       CHECK_TRUE(find_member("download_queue_backing.mesh") < frame);
+      CHECK_TRUE(find_member("download_queue_prompt_shade.mesh") < frame);
       CHECK_TRUE(frame < find_member("song.lbl"));
       CHECK_TRUE(find_member("song.lbl") != panel.end());
       if (!portrait) {
@@ -1529,9 +1530,22 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     const auto& prompt_body = manage_scene.at("portrait_manage_prompt_body.lbl");
     constexpr std::string_view prompt_font = "../resource/fonts/portrait_splash.milo";
     const auto font_at = std::search(prompt_body.begin(), prompt_body.end(), prompt_font.begin(), prompt_font.end());
-    CHECK_TRUE(font_at != prompt_body.end() && font_at - prompt_body.begin() >= 25);
-    if (font_at != prompt_body.end() && font_at - prompt_body.begin() >= 25)
+    CHECK_TRUE(font_at != prompt_body.end() && font_at - prompt_body.begin() >= 37);
+    if (font_at != prompt_body.end() && font_at - prompt_body.begin() >= 37) {
       CHECK_EQ(PortraitSceneWord(&*font_at - 25), 0u);
+      CHECK_EQ(PortraitSceneWord(&*font_at - 37), 0x12u); // Centered, top-aligned wrapping.
+      const auto layout = rb_blitz::ui::PortraitSongManage(portrait.portrait_aspect);
+      CHECK_EQ(std::bit_cast<float>(PortraitSceneWord(&*font_at - 33)), layout.PromptContentWidth());
+      const auto back = rb_blitz::ui::PortraitManagePromptAction(portrait.portrait_aspect, false, true);
+      const auto accept = rb_blitz::ui::PortraitManagePromptAction(portrait.portrait_aspect, false, false);
+      const auto cancel = rb_blitz::ui::PortraitManagePromptAction(portrait.portrait_aspect, true, false);
+      CHECK_EQ(back.x, 0.f);
+      CHECK_EQ(accept.x, -cancel.x);
+      CHECK_EQ(accept.width, cancel.width);
+      CHECK_TRUE(accept.x + accept.width / 2 <= layout.PromptContentWidth() / 2 + .001f);
+      CHECK_TRUE(back.z - back.height / 2 >= -layout.ConfirmationHeight() / 2 +
+                                            rb_blitz::ui::kPortraitDialogContentInset - .001f);
+    }
     CHECK_TRUE(has_member(manage_scene.at("buttons.lst"), "portrait_manage_songs.milo"));
     CHECK_TRUE(has_member(manage_scene.at("portrait_manage_prompt.grp"), "portrait_manage_shade.mesh"));
     CHECK_TRUE(manage_scene.contains("portrait_manage_visibility_off_icon.mesh"));
@@ -4273,6 +4287,7 @@ int main(int argc, char** argv) {
     screen::MenuConfiguration mobile_config;
     mobile_config.controller_layout_enabled = true;
     mobile_config.mobile_window_orientation = true;
+    mobile_config.menu_refresh_trial = true;
     screen::ConfigureMenu(mobile_config);
     std::string why;
     std::vector<uint8_t> retail_list;
@@ -4343,6 +4358,10 @@ int main(int argc, char** argv) {
         return update;
       };
       const auto pages = layouts(screen::kDefinitionRecord);
+      const auto* refresh_prompt = check_panel(pages, screen::kDownloadRefreshPanel);
+      CHECK_TRUE(refresh_prompt && header_test::Has(*refresh_prompt, "portrait_prompt"));
+      const auto* refresh_backdrop = header_test::Method(pages, screen::kDownloadRefreshScreen, "panels");
+      CHECK_TRUE(refresh_backdrop && header_test::Has(*refresh_backdrop, "background_night_panel"));
       for (const auto* panel : {"settings_panel", "settings_pause_panel", "settings_av_panel",
                                 "settings_av_pause_panel", "settings_rhythmverse_filter_panel",
                                 "settings_restore_recommended_panel",
@@ -4354,7 +4373,7 @@ int main(int argc, char** argv) {
       CHECK_TRUE(settings_scene.contains("options.lst") && settings_scene.contains("portrait_back.mesh"));
       const auto prompt = stored_objects(mobile.at("ui/pause/gen/settings_confirmation.milo_xbox"));
       CHECK_TRUE(prompt.contains("Shade.mesh") && prompt.contains("popup_neon") &&
-                 prompt.contains("portrait_mobile_pause.grp") && !prompt.contains("portrait_confirmation_bg.mesh"));
+                 !prompt.contains("portrait_mobile_pause.grp") && !prompt.contains("portrait_confirmation_panel.mesh"));
       for (const auto& [path, panel] : {
           std::pair{"ui/av_options/gen/av_options.dtb", "av_options_panel"},
           {"ui/controller_config/gen/controller_config.dtb", "controller_config_panel"},
@@ -4554,14 +4573,14 @@ int main(int argc, char** argv) {
         else CHECK_TRUE(scene == shared_scene);
         const auto objects = stored_objects(scene);
         CHECK_TRUE(objects.contains("popup_neon"));
-        CHECK_TRUE(objects.contains("portrait_mobile_pause.grp"));
+        CHECK_EQ(objects.contains("portrait_mobile_pause.grp"), !confirmation);
         CHECK_TRUE(objects.contains("options.lst"));
         CHECK_EQ(objects.contains("pause.lst"), !confirmation);
         const auto& group = objects.at("Group.grp");
         const auto member = [&](std::string_view name) {
           return std::search(group.begin(), group.end(), name.begin(), name.end());
         };
-        CHECK_TRUE(member("portrait_mobile_pause.grp") < member(confirmation ? "options.lst" : "pause.lst"));
+        if (!confirmation) CHECK_TRUE(member("portrait_mobile_pause.grp") < member("pause.lst"));
         const auto& record = mobile.at(confirmation ? "ui/pause/gen/exit_game_confirmation.dtb"
                                                     : "ui/pause/gen/pause.dtb");
         const char* panel = confirmation ? "pause_exit_game_panel" : "pause_panel";
@@ -4578,6 +4597,48 @@ int main(int argc, char** argv) {
           CHECK_TRUE(update && header_test::Has(*update, token));
         CHECK_TRUE(update && !header_test::Has(*update, "set_data") && !header_test::Has(*update, "goto_screen"));
       }
+    }
+    BeginCase("borderless portrait confirmations keep centered actions and their touch height");
+    std::vector<uint8_t> prompt_source;
+    CHECK_TRUE(read("ui/pause/gen/confirmation_message.milo_xbox", &prompt_source, &why));
+    std::vector<uint8_t> stock_prompt;
+    font::MobileSceneLayout unchanged;
+    CHECK_TRUE(font::PrepareMobileScene(prompt_source, prompt_source, &stock_prompt, &unchanged, &why));
+    const auto stock_objects = stored_objects(stock_prompt);
+    for (const float aspect : {402.f / 874, 447.f / 982, 9.f / 16, .75f}) {
+      std::vector<uint8_t> fitted;
+      CHECK_TRUE(font::PreparePortraitPrompt(prompt_source, aspect, &fitted, &why));
+      const auto objects = stored_objects(fitted);
+      CHECK_FALSE(objects.contains("portrait_confirmation_panel.mesh"));
+      CHECK_FALSE(objects.contains("portrait_confirmation_rail_0.mesh"));
+      const auto& group = objects.at("Group.grp");
+      const auto member = [&](std::string_view name) {
+        return std::search(group.begin(), group.end(), name.begin(), name.end());
+      };
+      CHECK_TRUE(member("popup_neon") == group.end());
+      const auto& list = objects.at("options.lst");
+      const float horizontal_scale = std::bit_cast<float>(u32(list.data() + 0x19));
+      const float scale = std::bit_cast<float>(u32(list.data() + 0x19 + 32));
+      const float width = rb_blitz::ui::PortraitSplash(aspect).width;
+      const auto prompt = rb_blitz::ui::PortraitConfirmationLayout(aspect);
+      CHECK_TRUE(std::abs(364.5f * horizontal_scale - prompt.TextWidth()) < .001f);
+      CHECK_TRUE(std::abs(364.5f * scale - width * .84f) < .001f);
+      CHECK_TRUE(52.75f * scale / width * 402 >= 48); // Phone-sized touch height.
+      CHECK_TRUE((62 - 52.75f) * scale > 3); // Clear gap between actions.
+      constexpr std::string_view resource = "../resource/lists/portrait_prompt.milo";
+      CHECK_TRUE(std::search(list.begin(), list.end(), resource.begin(), resource.end()) != list.end());
+      const auto& message = objects.at("pause.lbl");
+      CHECK_EQ(std::bit_cast<float>(u32(message.data() + 0x19)), 1.f);
+      std::vector<uint8_t> dynamic_prompt;
+      font::MobileSceneLayout portrait_layout;
+      CHECK_TRUE(font::PrepareMobileScene(prompt_source, fitted, &dynamic_prompt, &portrait_layout, &why));
+      const auto dynamic_objects = stored_objects(dynamic_prompt);
+      for (const auto* name : {"Shade.mat", "popup_neon", "options.lst", "pause.lbl"})
+        CHECK_TRUE(dynamic_objects.at(name) == stock_objects.at(name));
+      const float body_bottom = std::bit_cast<float>(u32(message.data() + 0x19 + 44)) -
+          rb_blitz::ui::kConfirmationPromptBodyHeight / 2;
+      const float action_top = std::bit_cast<float>(u32(list.data() + 0x19 + 44)) + 55.25f * scale / 2;
+      CHECK_TRUE(body_bottom > action_top + 8);
     }
     return Finish();
   }
@@ -6111,34 +6172,6 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> prompt_source;
     CHECK_TRUE(read("ui/pause/gen/confirmation_message.milo_xbox", &prompt_source, &why));
     CHECK_TRUE(landscape.at("ui/pause/gen/settings_confirmation.milo_xbox") == prompt_source);
-    std::vector<uint8_t> prompt_frame_template;
-    CHECK_TRUE(read(font::kListRecord, &prompt_frame_template, &why));
-    for (const float aspect : {402.f / 874, 447.f / 982, 9.f / 16, .75f}) {
-      std::vector<uint8_t> fitted;
-      CHECK_TRUE(font::PreparePortraitPrompt(prompt_source, prompt_frame_template, aspect, &fitted, &why));
-      const auto objects = stored_objects(fitted);
-      CHECK_TRUE(objects.contains("portrait_confirmation_panel.mesh"));
-      CHECK_TRUE(objects.contains("portrait_confirmation_rail_0.mesh"));
-      const auto& group = objects.at("Group.grp");
-      const auto member = [&](std::string_view name) {
-        return std::search(group.begin(), group.end(), name.begin(), name.end());
-      };
-      CHECK_TRUE(member("portrait_confirmation_panel.mesh") < member("options.lst"));
-      const auto& list = objects.at("options.lst");
-      const float scale = std::bit_cast<float>(u32(list.data() + 0x19));
-      const float width = rb_blitz::ui::PortraitSplash(aspect).width;
-      CHECK_TRUE(std::abs(364.5f * scale - width * .84f) < .001f);
-      CHECK_TRUE(52.75f * scale / width * 402 >= 48); // Phone-sized touch height.
-      CHECK_TRUE((62 - 52.75f) * scale > 3); // Clear gap between actions.
-      constexpr std::string_view resource = "../resource/lists/portrait_prompt.milo";
-      CHECK_TRUE(std::search(list.begin(), list.end(), resource.begin(), resource.end()) != list.end());
-      const auto& message = objects.at("pause.lbl");
-      CHECK_EQ(std::bit_cast<float>(u32(message.data() + 0x19)), 1.f);
-      const float body_bottom = std::bit_cast<float>(u32(message.data() + 0x19 + 44)) -
-          rb_blitz::ui::kConfirmationPromptBodyHeight / 2;
-      const float action_top = std::bit_cast<float>(u32(list.data() + 0x19 + 44)) + 55.25f * scale / 2;
-      CHECK_TRUE(body_bottom > action_top + 8);
-    }
     CHECK_TRUE(splash_objects.contains("portrait_continue.mesh"));
     CHECK_TRUE(splash_objects.contains("portrait_back.mesh"));
     const auto* material = splash_objects.at("portrait_shade.mat").data();

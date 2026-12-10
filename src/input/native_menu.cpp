@@ -172,7 +172,7 @@ bool MobileSettingsScreen(std::string_view screen) {
 bool PortraitLayoutForScreen(std::string_view screen) {
   if ((screen == "song_select_screen" || screen == "server_connect_screen" ||
        screen == "inbox_screen" || screen == "recommendation_screen" ||
-       screen == "messages_update_screen" ||
+       screen == "messages_update_screen" || screen == ui::screen::kDownloadRefreshScreen ||
        ui::PortraitStoreScreen(screen) || ui::PortraitLibraryTransition(screen) ||
        screen == "powerup_select_screen" || MobileSettingsScreen(screen)) &&
       ui::screen::CurrentMenuConfiguration().mobile_window_orientation)
@@ -189,6 +189,8 @@ int PowerupChoiceCategory(std::string_view name) {
   return -1;
 }
 bool UsesMobileListLayout(std::string_view panel, std::string_view name = {}) {
+  if (panel == ui::screen::kDownloadRefreshPanel)
+    return name.empty() || name == "options.lst";
   if (panel.starts_with("settings_") || panel == "av_options_panel" ||
       panel == "tutorials_panel" || panel == "cal_welcome_panel" || panel == "credits_panel")
     return name.empty() || name == "options.lst" || name == "checkbox.lst" ||
@@ -2774,7 +2776,9 @@ void UpdateCalibrationText(PPCContext& ctx, uint8_t* base, uint32_t label) {
 
 bool DrawPortraitReadingText(PPCContext& ctx, uint8_t* base, uint32_t label, std::string_view name) {
   const auto screen = DrawScreenName();
-  if (!(screen == "inbox_screen" || screen == "recommendation_screen" || ui::PortraitStoreScreen(screen) ?
+  const bool manage_body = name == "portrait_manage_prompt_body.lbl";
+  const bool manage_prompt = manage_body || name == "portrait_manage_prompt_title.lbl";
+  if (!manage_prompt && !(screen == "inbox_screen" || screen == "recommendation_screen" || ui::PortraitStoreScreen(screen) ?
         PortraitLayoutForScreen(screen) : settings::AuthoredInterfacePortraitEnabled())) return false;
   float x = 0, z = 0, available_width = 0, available_height = 0;
   bool align_right = false, centered = false;
@@ -2783,23 +2787,28 @@ bool DrawPortraitReadingText(PPCContext& ctx, uint8_t* base, uint32_t label, std
   const auto dir = header ? U32(base, header + 36) : 0;
   const bool store_dialog = name == "error.lbl" && dir &&
       SceneObject(ctx, base, dir, "portrait_dialog_panel.mesh");
-  const bool manage_body = name == "portrait_manage_prompt_body.lbl";
   if (store_dialog) {
     const auto dialog = ui::PortraitStoreDialog(aspect);
     z = dialog.text_top;
     available_width = dialog.TextWidth(); available_height = dialog.text_height;
     centered = true;
-  } else if (name == "portrait_manage_prompt_title.lbl" || manage_body) {
+  } else if (manage_prompt) {
+    const bool portrait = settings::InterfacePortraitEnabled();
     const auto layout = ui::PortraitSongManage(aspect);
-    z = manage_body ? layout.ConfirmationBodyTop() : layout.ConfirmationTitleTop();
-    available_width = layout.offer.TextWidth();
-    available_height = manage_body ? layout.ConfirmationBodyHeight() : 25.f;
+    z = portrait ? (manage_body ? layout.ConfirmationBodyTop() : layout.ConfirmationTitleTop())
+                 : (manage_body ? 65.f : 102.f);
+    available_width = portrait ? layout.PromptContentWidth() : 350.f;
+    available_height = manage_body ? (portrait ? layout.ConfirmationBodyHeight() : 76.f) : 30.f;
+    if (F32(base, label + 84) != available_width) {
+      Float(base, label + 84, available_width);
+      base[label + 178] = 1;
+    }
     centered = true;
   } else if (name == "portrait_manage_sources_title.lbl" || name == "portrait_manage_sources_body.lbl") {
     const auto layout = ui::PortraitSongManage(aspect);
     const bool title = name == "portrait_manage_sources_title.lbl";
     z = title ? layout.prompt_title_top : layout.prompt_body_top;
-    available_width = layout.offer.TextWidth();
+    available_width = layout.PromptContentWidth();
     available_height = title ? 34.f : layout.prompt_body_height;
     centered = true;
   } else if ((name == "song.lbl" || name == "drm.lbl") && dir &&
@@ -2847,8 +2856,13 @@ bool DrawPortraitReadingText(PPCContext& ctx, uint8_t* base, uint32_t label, std
     }
     else return false;
   } else return false;
-  if (base[label + 178])
-    rex::ppc::Call<void>(ctx, base, sub_824BAF98, label, uint32_t(0));
+  // The guest can discard the CPU quads after uploading a dynamic label.
+  // Keep them available to center the visible ink and clip long modal copy.
+  if (base[label + 178]) {
+    UpdateMarqueeLabel(ctx, base, label, centered);
+  } else if (centered) {
+    RetainMarqueeGlyphs(ctx, base, label);
+  }
   const auto ink = InlineHelpGlyphBounds(label,
       [base](uint32_t at) { return U32(base, at); },
       [base](uint32_t at) { return F32(base, at); });
@@ -2878,7 +2892,10 @@ bool DrawPortraitReadingText(PPCContext& ctx, uint8_t* base, uint32_t label, std
       Float(base, world + row * 16 + column * 4, F32(base, world + row * 16 + column * 4) * scale);
   if (store_dialog || manage_body)
     z -= std::max(0.f, available_height - std::abs(F32(base, world + 40)) * height / fit.scale) / 2;
-  const float anchor_x = centered ? left + width / 2 : align_right ? left + width : left;
+  // Center-aligned UILabels lay out around local X=0. The fallback rectangle
+  // reports the wrap area and can include unequal blank space around the ink.
+  const float anchor_x = centered ? (ink ? left + width / 2 : 0.f)
+                                  : align_right ? left + width : left;
   Float(base, world + 48, fit.X(x) + drawing_panel_translation.x -
       F32(base, world) * anchor_x - F32(base, world + 32) * top);
   Float(base, world + 56, fit.Z(z) + drawing_panel_translation.y -
@@ -3018,12 +3035,12 @@ bool DrawPortraitStoreDialogControl(PPCContext& ctx, uint8_t* base, uint32_t lab
 }
 
 bool DrawPortraitManageControl(PPCContext& ctx, uint8_t* base, uint32_t label, std::string_view name) {
-  if (!PortraitLayoutForScreen(DrawScreenName()) || !name.starts_with("portrait_manage_") ||
-      !name.ends_with(".lbl")) return false;
+  if (!name.starts_with("portrait_manage_") || !name.ends_with(".lbl")) return false;
   const auto stem = name.substr(0, name.size() - 4);
   const bool pencil = stem == "portrait_manage_entry";
   const bool cancel = stem == "portrait_manage_prompt_cancel";
   const bool prompt = cancel || stem == "portrait_manage_prompt_accept";
+  if (!prompt && !PortraitLayoutForScreen(DrawScreenName())) return false;
   const auto control = std::ranges::find_if(ui::kPortraitManageControls,
       [stem](const auto& item) { return stem == item.name; });
   if (!pencil && !prompt && control == ui::kPortraitManageControls.end()) return false;
@@ -3032,15 +3049,19 @@ bool DrawPortraitManageControl(PPCContext& ctx, uint8_t* base, uint32_t label, s
   const auto aspect = ui::screen::CurrentMenuConfiguration().portrait_aspect;
   const unsigned prompt_actions = prompt ? library::guest::PortraitPromptActions() : 0;
   if (prompt && prompt_actions <= index) return true;
+  const bool portrait = !prompt || settings::InterfacePortraitEnabled();
   const auto slot = pencil ? ui::PortraitManageEntry(aspect) : prompt
-      ? ui::PortraitManagePromptAction(aspect, cancel, prompt_actions == 1)
+      ? ui::PortraitManagePromptAction(aspect, cancel, prompt_actions == 1, portrait)
       : ui::PortraitManageAction(aspect, index);
   const bool enabled = pencil || prompt || library::guest::PortraitActionEnabled(index);
   const bool focused = enabled && !pencil && !last_device::Current().using_touch &&
       library::guest::FocusIndex() == index;
   std::optional<MenuBounds> bounds;
   const bool hovered = DrawPortraitFooterSurface(ctx, base, dir, std::string(stem), 0, 0, false,
-                                                 true, slot, &bounds, focused, enabled);
+                                                 portrait || focused, slot, &bounds, focused, enabled);
+  if (!portrait && hovered && !focused)
+    DrawPortraitFooterSurface(ctx, base, dir, std::string(stem), 0, 0, false,
+                              true, slot, nullptr, true, enabled);
   const auto dialog = dialog_target_state.Snapshot();
   if (bounds && enabled) {
     if (pencil && menu_available && !current_input_scope && current_panel_name == "song_select_panel")
@@ -3070,8 +3091,8 @@ bool DrawPortraitManageControl(PPCContext& ctx, uint8_t* base, uint32_t label, s
     return true;
   }
 
-  if (base[label + 178])
-    rex::ppc::Call<void>(ctx, base, sub_824BAF98, label, uint32_t(0));
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, true);
+  else RetainMarqueeGlyphs(ctx, base, label);
   const auto ink = InlineHelpGlyphBounds(label, [base](uint32_t at) { return U32(base, at); },
       [base](uint32_t at) { return F32(base, at); });
   if (!ink) return true;
@@ -4422,8 +4443,10 @@ bool DrawMobileDialogPanel(PPCContext& ctx, uint8_t* base, uint32_t directory,
   if (retail_error) bounds = {256, 128, -128};
   const bool mobile_pause = !retail_error &&
       SceneObject(ctx, base, directory, "portrait_mobile_pause.grp");
-  const bool portrait = mobile_pause ? settings::InterfacePortraitEnabled()
-                                     : settings::AuthoredInterfacePortraitEnabled();
+  const bool portrait = mobile_pause || confirmation ? settings::InterfacePortraitEnabled()
+                                                     : settings::AuthoredInterfacePortraitEnabled();
+  const bool wide_shade = viewport.width > viewport.height * (1000.f / 480);
+  if (confirmation && !portrait && !wide_shade) return false;
   if (portrait) {
     const auto aspect = ui::screen::CurrentMenuConfiguration().portrait_aspect;
     if (pause) {
@@ -4433,11 +4456,12 @@ bool DrawMobileDialogPanel(PPCContext& ctx, uint8_t* base, uint32_t directory,
     } else if (confirmation) {
       // The portrait record already wraps its message and sizes its action
       // list. Fit those bounds so rotating does not shrink a second time.
-      const auto frame = ui::PortraitConfirmationFrame(aspect);
-      bounds = {frame.width / 2, frame.height / 2, -frame.height / 2};
+      const auto layout = ui::PortraitConfirmationLayout(aspect);
+      bounds = {layout.width / 2, 126, -114};
     }
   }
-  const auto fit = ui::FitPortraitViewport(viewport.width / viewport.height, viewport, bounds);
+  const auto fit = confirmation && !portrait ? ui::PortraitFit{} :
+      ui::FitPortraitViewport(viewport.width / viewport.height, viewport, bounds);
   static thread_local std::array<uint64_t, 3> logged_versions{};
   auto& logged_version = logged_versions[retail_error ? 2 : unsigned(confirmation)];
   if (std::exchange(logged_version, viewport.geometry_version) != viewport.geometry_version)
@@ -4460,10 +4484,10 @@ bool DrawMobileDialogPanel(PPCContext& ctx, uint8_t* base, uint32_t directory,
   // The native shade quad spans 1,000 × 500 units. Extra-wide geometry can
   // expose its sides. Widen that quad alone and retain its native draw order.
   const uint32_t shade = confirmation ? SceneMesh(ctx, base, directory, "Shade.mesh") : 0;
-  const uint32_t shade_material = shade && (!mobile_pause || portrait) ? U32(base, shade + 292) : 0;
+  const uint32_t shade_material = shade && portrait ? U32(base, shade + 292) : 0;
   const float shade_alpha = shade_material ? F32(base, shade_material + 56) : 0;
-  if (shade_material) SetListMaterialAlpha(base, shade_material, .56f);
-  const bool widen = shade && viewport.width > viewport.height * (1000.f / 480);
+  if (shade_material) SetListMaterialAlpha(base, shade_material, ui::kPromptShadeOpacity);
+  const bool widen = shade && wide_shade;
   const uint32_t shade_transform = shade + 64;
   float shade_x = 0;
   if (widen) {

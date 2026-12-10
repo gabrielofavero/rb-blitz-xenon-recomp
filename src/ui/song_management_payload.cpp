@@ -253,8 +253,6 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
           Choice("kAction_Cancel", "cancel_manage"),
           Choice("kAction_Confirm", "activate"),
           A({S("kAction_Up"), Unhandled()}), A({S("kAction_Down"), Unhandled()}), I(1)})})});
-  if (!portrait) return panel;
-
   const Node song_actions = Q("song-actions");
   const Node sources = Q("sources");
   const Node rows = V("manage_rows");
@@ -267,6 +265,38 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
   const auto accept_prompt = [&](Node index) {
     return C({S("if_else"), Q("refresh"), refresh, This("portrait_action", {std::move(index)})});
   };
+  const Node confirmation = C({S("do"), Show("buttons.lst", false),
+      Show("portrait_manage_confirmation.grp", true), Label("portrait_manage_prompt_title.lbl", title),
+      Label("portrait_manage_prompt_body.lbl", message), C({S("do"), A({rows, R("rows")}),
+          action_label("portrait_manage_prompt_accept.lbl", 0), action_label("portrait_manage_prompt_cancel.lbl", 1)})});
+  const Node prompt_action = Member("portrait_action", {A({V("manage_action")}),
+      C({S("write_file"), C({S("sprintf"), T("rbbz-manage/row/%i"), V("manage_action")}), I(0)}),
+      This("redraw_or_package")});
+  if (!portrait) {
+    const auto base_visibility = [&](bool showing) {
+      return C({S("do"), Show("song.lbl", showing), Show("drm.lbl", showing),
+                Show("neon_panel.mesh", showing), Show("neon_light.mesh", showing),
+                Show("store_info.ihp", showing), Show("portrait_manage_prompt.grp", !showing)});
+    };
+    const auto original_redraw = *Method(panel, "redraw");
+    const Node show_confirmation = C({S("do"), base_visibility(false), clear_card,
+        A({details, R("text")}), confirmation});
+    *Method(panel, "redraw") = Member("redraw", {C({S("if_else"), Q("prompt"), show_confirmation,
+        C({S("do"), base_visibility(true), original_redraw.kids[1]})})});
+    auto& buttons = *Method(panel, "BUTTON_DOWN_MSG");
+    *FindCase(buttons, "kAction_Confirm") = A({S("kAction_Confirm"),
+        C({S("if_else"), Q("prompt"), accept_prompt(focus), This("activate")}), I(1)});
+    for (const auto& [action, direction] : {std::pair{"kAction_Up", "previous-action"},
+                                                       {"kAction_Down", "next-action"}}) {
+      *FindCase(buttons, action) = A({S(action),
+          C({S("if_else"), Q("prompt"), W(direction), Unhandled()})});
+    }
+    buttons.kids[1].kids.insert(buttons.kids[1].kids.end() - 1, A({S("kAction_Start"),
+        C({S("if"), Q("prompt"), accept_prompt(I(0))}), I(1)}));
+    panel.kids.push_back(prompt_action);
+    return panel;
+  }
+
   std::vector<Node> show_actions{S("do"), A({rows, R("rows")}), Show("buttons.lst", false),
       Show("portrait_manage_prompt.grp", false), Show("portrait_manage_details.grp", true),
       C({S(card), S("show_card"), I(0)}), Label("song.lbl", title), Label("drm.lbl", body)};
@@ -277,12 +307,9 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
       Show("portrait_manage_sources.grp", true), Label("portrait_manage_sources_title.lbl", title),
       Label("portrait_manage_sources_body.lbl", message), This("redraw_rows"),
       This("set_focus", {S("buttons.lst")})});
-  const Node confirmation = C({S("do"), Show("buttons.lst", false), Show("portrait_manage_sources.grp", false),
-      Show("portrait_manage_confirmation.grp", true), Label("portrait_manage_prompt_title.lbl", title),
-      Label("portrait_manage_prompt_body.lbl", message), C({S("do"), A({rows, R("rows")}),
-          action_label("portrait_manage_prompt_accept.lbl", 0), action_label("portrait_manage_prompt_cancel.lbl", 1)})});
   const Node show_prompt = C({S("do"), Show("portrait_manage_details.grp", false), clear_card,
-      Show("portrait_manage_prompt.grp", true), C({S("if_else"), sources, source_list, confirmation})});
+      Show("portrait_manage_prompt.grp", true), C({S("if_else"), sources, source_list,
+          C({S("do"), Show("portrait_manage_sources.grp", false), confirmation})})});
   *Method(panel, "redraw") = Member("redraw", {C({S("if_else"), Q("active"), C({S("do"),
       A({details, R("text")}), C({S("if_else"), song_actions, C(std::move(show_actions)), show_prompt})}),
       This("close_manage")})});
@@ -308,9 +335,7 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
   *Method(panel, "SCROLL_MSG") = Member("SCROLL_MSG", {I(1)});
   *Method(panel, "SELECT_MSG") = Member("SELECT_MSG", {C({S("if"), C({S("&&"),
       sources, C({S("=="), V("component"), S("buttons.lst")})}), This("activate")}), I(1)});
-  panel.kids.push_back(Member("portrait_action", {A({V("manage_action")}),
-      C({S("write_file"), C({S("sprintf"), T("rbbz-manage/row/%i"), V("manage_action")}), I(0)}),
-      This("redraw_or_package")}));
+  panel.kids.push_back(prompt_action);
   return panel;
 }
 

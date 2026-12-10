@@ -234,8 +234,10 @@ bool AddMobilePauseLayout(std::vector<Node>* roots, float aspect, bool confirmat
   const auto show = [&](std::string_view object, Node value) {
     return c({s(object), s("set_showing"), std::move(value)});
   };
-  const auto pose = [&](std::string_view object, float scale, float x, float z) {
-    return c({s("do"), c({s(object), s("set_local_scale"), f(scale), f(scale), f(scale)}),
+  const auto pose = [&](std::string_view object, float scale, float x, float z,
+                        std::optional<float> horizontal_scale = std::nullopt) {
+    return c({s("do"), c({s(object), s("set_local_scale"), f(horizontal_scale.value_or(scale)),
+                          f(scale), f(scale)}),
                       c({s(object), s("set_local_pos"), f(x), f(0), f(z)})});
   };
   const auto style_list = [&](std::string_view name, bool portrait) {
@@ -251,26 +253,33 @@ bool AddMobilePauseLayout(std::vector<Node>* roots, float aspect, bool confirmat
     return c(std::move(body));
   };
   const auto pause = ui::PortraitPause(aspect);
-  const float prompt_width = ui::PortraitConfirmationPromptWidth(aspect);
+  const auto prompt = ui::PortraitConfirmationLayout(aspect);
   const auto title_size = Node::Array({s("styles"), Node::Int(0), s("text_size")});
   constexpr std::string_view frame = "portrait_mobile_pause.grp";
   constexpr std::string_view revision = "rbbz_pause_layout_revision";
   constexpr std::string_view portrait_mode = "rbbz_pause_layout_portrait";
   const auto portrait = read("rbbz-mobile-layout/portrait");
   const auto new_revision = Node::Var("rbbz_new_pause_revision");
-  std::vector<Node> compact{s("do"), show(frame, s("TRUE")), show("popup_neon", s("FALSE"))};
-  std::vector<Node> wide{s("do"), show(frame, s("FALSE")), show("popup_neon", s("TRUE"))};
+  std::vector<Node> compact{s("do")}, wide{s("do")};
+  if (!confirmation) {
+    compact.push_back(show(frame, s("TRUE")));
+    compact.push_back(show("popup_neon", s("FALSE")));
+    wide.push_back(show(frame, s("FALSE")));
+    wide.push_back(show("popup_neon", s("TRUE")));
+  }
   // The wide poses and label styles come from the stock Pause and confirmation scenes.
   for (const auto list : {"pause.lst", "options.lst"}) {
     if (confirmation && std::string_view(list) == "pause.lst") continue;
     compact.push_back(style_list(list, true));
-    compact.push_back(pose(list, confirmation ? prompt_width / ui::kPortraitMenuButtonWidth : pause.list_scale,
-                           0, confirmation ? -26.f : pause.list_z));
+    compact.push_back(confirmation
+        ? pose(list, prompt.width / ui::kPortraitMenuButtonWidth,
+               0, -26.f, prompt.TextWidth() / ui::kPortraitMenuButtonWidth)
+        : pose(list, pause.list_scale, 0, pause.list_z));
     wide.push_back(style_list(list, false));
     wide.push_back(pose(list, 1, 0, confirmation ? -38.4226f : 82.92822f));
   }
   compact.push_back(pose("pause.lbl", 1, 0, confirmation ? 66.f : pause.title_z));
-  compact.push_back(set("pause.lbl", s("width"), f(confirmation ? prompt_width : pause.width - 24.f)));
+  compact.push_back(set("pause.lbl", s("width"), f(confirmation ? prompt.TextWidth() : pause.width - 24.f)));
   compact.push_back(set("pause.lbl", title_size, f(confirmation ? 16.f : pause.title_size)));
   wide.push_back(pose("pause.lbl", 1, 2.17735f, confirmation ? 40.99837f : 120.94664f));
   wide.push_back(set("pause.lbl", s("width"), f(confirmation ? 350.f : 0.f)));
@@ -5445,13 +5454,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     std::vector<uint8_t> buttons, list_source, list;
     std::string why;
     const auto aspect = menu_config.portrait_aspect;
-    const bool portrait_ready = !portrait_interface ||
-        (read(ui::input_font::kListRecord, &buttons, &why) &&
-         read("ui/resource/lists/gen/list_store_songpage.milo_xbox", &list_source, &why) &&
-         ui::input_font::PreparePortraitStoreList(list_source, buttons, "info", &list, &why));
+    const bool portrait_ready = read(ui::input_font::kListRecord, &buttons, &why) &&
+        (!portrait_interface ||
+         (read("ui/resource/lists/gen/list_store_songpage.milo_xbox", &list_source, &why) &&
+         ui::input_font::PreparePortraitStoreList(list_source, buttons, "info", &list, &why)));
     if (portrait_ready && read(ui::song_management::kSceneSource, &source, &why) &&
         (portrait_interface ? ui::input_font::PreparePortraitSongManagement(source, buttons, aspect, &scene, &why)
-                            : ui::input_font::PrepareSongManagement(source, &scene, &why)) &&
+                            : ui::input_font::PrepareSongManagement(source, buttons, &scene, &why)) &&
         read(ui::song_management::kCardSceneSource, &card_source, &why) &&
         read(ui::song_management::kCardPictureSource, &picture, &why) &&
         ui::input_font::PrepareSongManagementCard(card_source, picture, &card, &why,
@@ -6238,10 +6247,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     std::vector<uint8_t> pause, buttons;
     const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
     if (!read(font::kPauseRecord, &pause, error) || !read(font::kListRecord, &buttons, error) ||
-        !font::PrepareMobilePause(pause, buttons, aspect, false, &built[font::kMobilePauseRecord],
-                                  error) ||
-        !font::PrepareMobilePause(built.at("ui/pause/gen/settings_confirmation.milo_xbox"),
-                                  buttons, aspect, true, &built[font::kMobilePauseConfirmationRecord],
+        !font::PrepareMobilePause(pause, buttons, aspect, &built[font::kMobilePauseRecord],
                                   error)) return false;
     if (!portrait_interface) {
       std::vector<uint8_t> source;
@@ -6252,11 +6258,10 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     constexpr char settings_prompt[] = "ui/pause/gen/settings_confirmation.milo_xbox";
     std::vector<uint8_t> compact;
     auto& layout = mobile_panel_layouts["settings_confirmation.milo"];
-    if (!font::PreparePortraitPrompt(built.at(settings_prompt), buttons, aspect, &compact, error) ||
-        !font::PrepareMobileScene(built.at(font::kMobilePauseConfirmationRecord), compact,
+    if (!font::PreparePortraitPrompt(built.at(settings_prompt), aspect, &compact, error) ||
+        !font::PrepareMobileScene(built.at(settings_prompt), compact,
                                   &built.at(settings_prompt), &layout, error)) return false;
-    layout.push_back({.name = "portrait_mobile_pause.grp", .wide_showing = false, .portrait_showing = true});
-    layout.push_back({.name = "popup_neon", .wide_showing = true, .portrait_showing = false});
+    built[font::kMobilePauseConfirmationRecord] = built.at(settings_prompt);
     mobile_panel_layouts["settings_confirmation_pause.milo"] = layout;
   }
   if (portrait_interface) {
@@ -6267,7 +6272,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
     built[ui::input_font::kPauseRecord] = std::move(scene);
     if (!read("ui/pause/gen/confirmation_message.milo_xbox", &source, error) ||
-        !ui::input_font::PreparePortraitPrompt(source, buttons,
+        !ui::input_font::PreparePortraitPrompt(source,
           screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
     built["ui/pause/gen/confirmation_message.milo_xbox"] = scene;
     if (!mobile_splash)

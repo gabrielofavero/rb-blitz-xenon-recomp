@@ -73,7 +73,7 @@ using namespace rb_blitz::test;
 
 using dtb::Node;
 
-constexpr size_t kExpectedPagesPerContext = 79;
+constexpr size_t kExpectedPagesPerContext = 78;
 constexpr size_t kExpectedPages = 2 * kExpectedPagesPerContext;
 constexpr size_t kExpectedListPages = kExpectedPages - 2;  // one native Audio-style scale page per context
 
@@ -1025,7 +1025,7 @@ void TestPlayCurrentSongRow() {
                            "rbbz-play/result/no-track", "rbbz-play/result/missing-name",
                            "rbbz-play/result/missing-data",
                            "get_song_id_from_short_name", "set_song", "mount_current_content",
-                           "set_current_song", "song_chosen", "settings_play_unavailable_screen"}) {
+                           "set_current_song", "song_chosen", "rbbz-notice/play-current"}) {
     CHECK_TRUE(std::find(body.begin(), body.end(), word) != body.end());
   }
   for (const char* stale : {"16candles", "lycanthrope", "rbbz-play/current/0",
@@ -4882,8 +4882,7 @@ void TestRhythmVerseRows() {
         CHECK_TRUE(facts.back == screen("settings_rhythmverse_screen"));
         ++back_targets;
       }
-      if (facts.name == screen("settings_unhide_songs_confirm_screen") ||
-          facts.name == screen("settings_unhide_songs_error_screen")) {
+      if (facts.name == screen("settings_unhide_songs_confirm_screen")) {
         CHECK_TRUE(facts.back == screen("settings_hidden_songs_screen"));
         ++back_targets;
       }
@@ -4893,7 +4892,7 @@ void TestRhythmVerseRows() {
       }
     }
   }
-  CHECK_EQ(back_targets, 12);
+  CHECK_EQ(back_targets, 10);
 
   // The filter page holds the five instruments in the owner's order (plan §1.6).
   const std::vector<std::string> filter = PanelRowSymbols("settings_rhythmverse_filter_panel");

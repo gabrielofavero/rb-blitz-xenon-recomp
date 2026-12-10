@@ -192,6 +192,9 @@ inline PortraitStoreOfferLayout PortraitStoreOffer(float aspect) {
   return {width, std::min(width * .74f, 142.f)};
 }
 
+// Leave clear space beyond the innermost neon rail and its glow.
+inline constexpr float kPortraitDialogContentInset = 18.f;
+
 struct PortraitManageControl {
   const char* name;
   const char* action;
@@ -231,10 +234,12 @@ struct PortraitSongManageLayout {
   float BodySize() const { return std::min(13.f, offer.TextWidth() / 11.f); }
   float BodyTop() const { return offer.CreditsTop() - 38; }
   float BodyHeight() const { return BodyTop() - body_bottom; }
+  float PromptContentWidth() const { return offer.width - 2 * kPortraitDialogContentInset; }
   float ConfirmationHeight() const { return std::clamp(236.f - offer.TextWidth() * .32f, 166.f, 202.f); }
   float ConfirmationTitleTop() const { return ConfirmationHeight() / 2 - 14; }
   float ConfirmationBodyTop() const { return ConfirmationTitleTop() - 29; }
-  float ConfirmationActionZ() const { return -ConfirmationHeight() / 2 + 31; }
+  float ConfirmationActionZ() const { return -ConfirmationHeight() / 2 + footer_height / 2 +
+                                            kPortraitDialogContentInset; }
   float ConfirmationBodyHeight() const { return ConfirmationBodyTop() - ConfirmationActionZ() - 24; }
 };
 
@@ -257,9 +262,9 @@ inline std::array<PortraitStoreOfferLabel, 6> PortraitStoreOfferLabels(
 
 struct PortraitStoreDialogLayout {
   float width;
-  float height = 136, text_top = 42, text_height = 64;
-  float action_z = -40, action_height = 32;
-  float TextWidth() const { return width - 28; }
+  float height = 136, text_top = 46, text_height = 60;
+  float action_z = -34, action_height = 32;
+  float TextWidth() const { return width - 2 * kPortraitDialogContentInset; }
   float ActionWidth() const { return (TextWidth() - 6) / 2; }
   float ActionX() const { return (ActionWidth() + 6) / 2; }
   float SingleWidth() const { return TextWidth(); }
@@ -341,12 +346,15 @@ inline float PortraitPromptScale(float aspect) {
 // Centered within pause.lbl, above the first action in both layouts.
 inline constexpr float kConfirmationPromptBodyHeight = 120;
 
-inline float PortraitConfirmationPromptWidth(float aspect) {
-  return PortraitSplash(aspect).width * .84f;
-}
+inline constexpr float kPromptShadeOpacity = .90f;
 
-inline PortraitStoreDialogLayout PortraitConfirmationFrame(float aspect) {
-  return {PortraitConfirmationPromptWidth(aspect) + 16.f, 272.f};
+struct PortraitConfirmationGeometry {
+  float width;
+  float TextWidth() const { return width - 20.f; }
+};
+
+inline PortraitConfirmationGeometry PortraitConfirmationLayout(float aspect) {
+  return {PortraitSplash(aspect).width * .84f};
 }
 
 inline constexpr float ConfirmationPromptButtonTextWidth(bool portrait) {
@@ -442,9 +450,11 @@ inline PortraitCalibrationAction PortraitManageAction(float aspect, size_t index
   return slot;
 }
 
-inline PortraitCalibrationAction PortraitManagePromptAction(float aspect, bool cancel, bool single) {
+inline PortraitCalibrationAction PortraitManagePromptAction(float aspect, bool cancel, bool single,
+                                                             bool portrait = true) {
+  if (!portrait) return {0, cancel || single ? -32.f : -62.f, 350.f, 26.f};
   const auto layout = PortraitSongManage(aspect);
-  auto slot = PortraitLibraryButton(layout.offer.TextWidth(), cancel ? 0 : single ? 0 : 1,
+  auto slot = PortraitLibraryButton(layout.PromptContentWidth(), cancel ? 0 : single ? 0 : 1,
                                     single ? 1 : 2, layout.ConfirmationActionZ());
   slot.height = ui::PortraitSongManageLayout::footer_height;
   return slot;

@@ -57,7 +57,6 @@ constexpr char kRenderScaleAdaptiveQuery[] = "rbbz-settings/snapshot/render_scal
 constexpr char kUnhideSongsAction[] = "interface.unhide_all_songs";
 constexpr char kHiddenSongsScreen[] = "settings_hidden_songs_screen";
 constexpr char kUnhideSongsConfirmScreen[] = "settings_unhide_songs_confirm_screen";
-constexpr char kUnhideSongsErrorScreen[] = "settings_unhide_songs_error_screen";
 constexpr char kUnhideSongsMessage[] = "settings_unhide_songs_message";
 
 // Small builders, so the definitions below read as the DTA they are.
@@ -1429,9 +1428,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   out.push_back(PanelSpec{"settings_unhide_songs_confirm_panel", kUnhideSongsConfirmScreen,
                          kHiddenSongsScreen, MenuPanels(), {unhide_cancel, unhide_confirm},
                          "../pause/settings_confirmation.milo", kUnhideSongsMessage});
-  out.push_back(PanelSpec{"settings_unhide_songs_error_panel", kUnhideSongsErrorScreen,
-                         kHiddenSongsScreen, MenuPanels(), {close},
-                         "../pause/settings_confirmation.milo", "settings_unhide_songs_error"});
   if (!g_configuration.mobile_video_modes &&
       !g_configuration.hidden.contains("graphics.interface_render_scale")) {
     Row cancel = InfoRow("settings_render_scale_cancel", "Cancel", "");
@@ -1486,11 +1482,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                           {"provider", "settings_save_error_provider"},
                           {"conflict", "settings_save_error_conflict"},
                           {"other", "settings_save_error_other"}}});
-  if (g_configuration.play_current_song && !g_configuration.menu_music_songs.empty()) {
-    out.push_back(PanelSpec{"settings_play_unavailable_panel", "settings_play_unavailable_screen",
-                           "splash_screen", MenuPanels(), {close},
-                           "../pause/settings_confirmation.milo", "settings_play_unavailable"});
-  }
   Row achievements = InfoRow("settings_earn_achievements", "Unlock",
                              "Grant online awards permanently");
   achievements.kind = Kind::kAchievements;
@@ -2089,8 +2080,7 @@ Node RowCase(const Row& row, const std::string_view symbol) {
         return Arr({Sym(symbol), Write(Path("invoke", row.setting, "-")),
                     Cmd({Sym("if_else"), Cmd({Sym("file_exists"),
                          Str(Path("snapshot", "song_management.unhide_ok", "b:1"))}),
-                         Leave(), EnterScreen(g_emitting_pause ? PauseScreen(kUnhideSongsErrorScreen)
-                                                          : std::string(kUnhideSongsErrorScreen))})});
+                         Leave(), Cmd({Sym("do"), Write("rbbz-notice/unhide-songs"), Leave()})})});
       return Arr({Sym(symbol), Write(Path("invoke", row.setting, "-"))});
     case Kind::kInfo:
       return Arr({Sym(symbol), Cmd({Var("this"), Sym("populate_menu")})});
@@ -3232,7 +3222,7 @@ std::vector<dtb::Node> MessagesUpdateRoots() {
 
 std::vector<dtb::Node> DownloadRefreshRoots() {
   PanelSpec panel{kDownloadRefreshPanel, kDownloadRefreshScreen, "splash_screen",
-                  {"background_panel", "shell_music_panel", "menu_cache_panel"},
+                  MenuPanels(),
                   {InfoRow("rbbz_store_download_ignore", "", ""),
                    InfoRow("rbbz_store_download_refresh", "", "")},
                   "../pause/settings_confirmation.milo", "rbbz_store_download_refresh_prompt"};
@@ -3816,7 +3806,7 @@ std::vector<Node> PlayCurrentSongBody(bool ultimate_provider) {
   const auto unavailable = [](const char* reason) {
     return Cmd({Sym("do"),
         Cmd({Sym("file_exists"), Str(std::string("rbbz-play/result/") + reason)}),
-        EnterScreen("settings_play_unavailable_screen")});
+        Write("rbbz-notice/play-current")});
   };
   std::vector<Node> choose_body{Sym("do"),
       Cmd({Sym("file_exists"), Str("rbbz-play/result/resolved")}),
@@ -4226,14 +4216,9 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
   out.emplace_back("settings_save_error_provider", "Saved, but the Ultimate mod's own settings file could not be written. Close this message and try again.");
   out.emplace_back("settings_save_error_conflict", "Something else changed the settings file. Close this message and try again.");
   out.emplace_back("settings_save_error_other", "Settings could not be saved. Close this message and try again; if it keeps failing, restart the game.");
-  if (g_configuration.play_current_song && !g_configuration.menu_music_songs.empty()) {
-    out.emplace_back("settings_play_unavailable", "The background song is not available to play. Please try again when another song starts.");
-  }
   out.emplace_back("settings_achievements_message", "Unlock the four online achievements? This cannot be undone.");
   out.emplace_back(kUnhideSongsMessage,
       "Unhide all %i hidden songs? Songs hidden after a loading failure may fail again.");
-  out.emplace_back("settings_unhide_songs_error",
-      "Hidden songs could not be restored. Check that the user data folder is writable and try again.");
   auto add = [&out](const std::string& key, const std::string& text) {
     for (const auto& item : out) {
       if (item.first == key) {
