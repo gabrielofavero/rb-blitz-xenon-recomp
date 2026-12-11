@@ -513,9 +513,9 @@
         "nativeDependencyInventoryPending": false,
         "xcodeBuildPinPending": false,
         "toolchainInputs": {
-          "xcode": "Xcode 26.0.1\nBuild version 17A400",
-          "appleSDK": "26.0",
-          "clang": "Apple clang version 17.0.0 (clang-1700.3.19.1)"
+          "xcode": "Xcode 27.2\nBuild version 27B52",
+          "appleSDK": "27.2",
+          "clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
         }
       }
     }

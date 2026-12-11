@@ -8,6 +8,26 @@
 #include <cstdio>
 #include <cstdlib>
 
+@interface DisplayTestKeyboardGuide : UIKeyboardLayoutGuide
+@property(nonatomic) CGRect testFrame;
+@end
+
+@implementation DisplayTestKeyboardGuide
+- (CGRect)layoutFrame {
+  return self.testFrame;
+}
+@end
+
+@interface DisplayTestView : UIView
+@property(nonatomic, strong) DisplayTestKeyboardGuide* testKeyboardGuide;
+@end
+
+@implementation DisplayTestView
+- (UIKeyboardLayoutGuide*)keyboardLayoutGuide {
+  return self.testKeyboardGuide ?: [super keyboardLayoutGuide];
+}
+@end
+
 @interface DisplayTestDelegate : UIResponder <UIApplicationDelegate>
 @end
 
@@ -36,6 +56,9 @@
                                 options:(UISceneConnectionOptions*)options {
   self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
   self.window.rootViewController = [UIViewController new];
+  auto* view = [[DisplayTestView alloc] initWithFrame:self.window.bounds];
+  view.testKeyboardGuide = [DisplayTestKeyboardGuide new];
+  self.window.rootViewController.view = view;
   [self.window makeKeyAndVisible];
 }
 
@@ -44,7 +67,8 @@
     using namespace rb_blitz::platform;
     using namespace rb_blitz::ui;
     const auto pixels = IOSNativeDisplaySize();
-    const auto bounds = self.window.rootViewController.view.bounds.size;
+    auto* view = (DisplayTestView*)self.window.rootViewController.view;
+    const auto bounds = view.bounds.size;
     MobileWindowSample sample{.window = 17, .surface = 17, .logical_width = int(bounds.width),
                               .logical_height = int(bounds.height),
                               .drawable_width = pixels.second, .drawable_height = pixels.first,
@@ -62,7 +86,21 @@
     CompleteIOSWindowSample(stale, native);
     ok &= stale.orientation == MobileOrientation::kUnknown && stale.transitioning;
     MobileWindowGeometryState geometry;
-    ok &= geometry.Publish(sample).active;
+    const auto initial = geometry.Publish(sample);
+    ok &= initial.active;
+    // Simulate a docked keyboard without focusing a text field. The game
+    // should publish the same viewport on both keyboard transitions.
+    view.testKeyboardGuide.testFrame =
+        CGRectMake(0, bounds.height * .65, bounds.width, bounds.height * .35);
+    auto with_keyboard = sample;
+    CompleteIOSWindowSample(with_keyboard, native);
+    const auto opened = geometry.Publish(with_keyboard);
+    ok &= with_keyboard == sample && opened.version == initial.version;
+    view.testKeyboardGuide.testFrame = CGRectZero;
+    auto after_keyboard = sample;
+    CompleteIOSWindowSample(after_keyboard, native);
+    const auto closed = geometry.Publish(after_keyboard);
+    ok &= after_keyboard == sample && closed.version == initial.version;
     auto inactive = sample;
     inactive.surface = inactive.window;
     CompleteIOSWindowSample(inactive, nullptr);

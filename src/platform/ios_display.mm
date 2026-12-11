@@ -82,10 +82,9 @@ void CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window) {
       return;
     }
 
-    UIEdgeInsets insets = view.safeAreaInsets;
-    const CGRect keyboard = view.keyboardLayoutGuide.layoutFrame;
-    if (CGRectIntersectsRect(bounds, keyboard))
-      insets.bottom = std::max(insets.bottom, CGRectGetMaxY(bounds) - CGRectGetMinY(keyboard));
+    // The keyboard covers the game view temporarily. Keep the guest viewport
+    // stable while the independently positioned text prompt is open.
+    const UIEdgeInsets insets = view.safeAreaInsets;
     sample.safe_x = int(std::ceil(insets.left));
     sample.safe_y = int(std::ceil(insets.top));
     sample.safe_width = int(std::floor(bounds.size.width - insets.right)) - sample.safe_x;

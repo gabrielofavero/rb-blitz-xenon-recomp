@@ -589,7 +589,8 @@ inline const MenuRailSection* RailSectionAt(const std::vector<MenuRailSection>& 
   if (next == sections.begin()) return nullptr;
   const auto& section = *std::prev(next);
   const int end = next == sections.end() ? max_first : std::min(next->first, max_first);
-  return !section.label.empty() && (end - section.first) * per_first >= min_band ? &section : nullptr;
+  return section.label.find_first_not_of(" \t\r\n") != std::string::npos &&
+      (end - section.first) * per_first >= min_band ? &section : nullptr;
 }
 
 inline int RailSectionRelease(const MenuRailSection* section, const MenuRailSection* origin,

@@ -1256,6 +1256,8 @@ int main() {
   CHECK_EQ(RailSectionRelease(section(19), section(87), 19), 1);
   CHECK_EQ(RailSectionRelease(section(41), section(87), 41), 41);
   CHECK_TRUE(RailSectionAt(sections, 7, 10, .002f, .035f) == nullptr);
+  const std::vector<MenuRailSection> unnamed{{1, "Title"}, {40, " \t"}, {65, "Artist"}};
+  CHECK_TRUE(RailSectionAt(unnamed, 50, 100, .006f, .035f) == nullptr);
 
   BeginCase("final pad packets expose mouse edges beside an idle controller");
   PadPacket packets;

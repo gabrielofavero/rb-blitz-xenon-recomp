@@ -1588,8 +1588,8 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
                  Has(*buttons, "rbbz_manage_selected"));
       CHECK_TRUE(manage_selected && Has(*manage_selected, "get_current_song") &&
                  Has(*manage_selected, "rbbz-manage/song/%i/%i/%s"));
-      const auto* sections = Method(song, "song_select_panel", "rbbz_scrollbar_sections");
-      CHECK_TRUE(sections && Has(*sections, "get_shortcut_array") && Has(*sections, "shortcut_to_pos"));
+      const auto* shortcuts = Method(song, "song_select_panel", "show_shortcuts");
+      CHECK_TRUE(shortcuts && Has(*shortcuts, "get_shortcut_array"));
       CHECK_TRUE(refresh && Has(*refresh, "rbbz-manage/view-current"));
       const auto* search = Method(song, "song_select_panel", "search_for");
       CHECK_TRUE(search && Has(*search, "rbbz-manage/search"));

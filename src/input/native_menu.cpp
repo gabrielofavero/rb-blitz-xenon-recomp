@@ -86,6 +86,7 @@ REX_EXTERN(sub_821FF4A0);       // RndCam::WorldToScreen
 REX_EXTERN(sub_824E3008);       // UIListState::Selected (logical index)
 REX_EXTERN(sub_824C0C08);       // UIList::NumData (dispatches to the current provider)
 REX_EXTERN(sub_82402DE8);       // ObjectDir::FindObject
+REX_EXTERN(sub_821F12C8);       // RndTransformable::SetWorldXfm
 REX_EXTERN(sub_821F13D0);       // RndTransformable::WorldXfm
 REX_EXTERN(sub_821F0300);       // RndTransformable::SetWorldDirty
 REX_EXTERN(__imp__sub_824BC668); // UILabel::DrawShowing (label +260)
@@ -98,6 +99,7 @@ REX_EXTERN(sub_82457F50);       // size-class allocator
 REX_EXTERN(sub_823FB260);       // DataArray constructor
 REX_EXTERN(sub_82190510);       // DataArray::Release
 REX_EXTERN(sub_823F9538);       // DataNode::Str
+REX_EXTERN(sub_822DAF38);       // SongsProvider::ShortcutToPos
 REX_EXTERN(sub_82462FA0);       // Localize(Symbol, found, Locale*)
 REX_EXTERN(sub_824DC0B0);       // UISlider::SetCurrent
 REX_EXTERN(__imp__sub_824DC1E8); // UISlider::DrawShowing
@@ -437,36 +439,39 @@ struct GuestCall {
   ~GuestCall() { parent.fpscr = ctx.fpscr; }
 };
 
-std::vector<MenuRailSection> ReadSongRailSections(PPCContext& ctx, uint8_t* base, uint32_t panel) {
-  const auto object = ObjectBase(base, panel);
-  const auto handler = object ? rex::ppc::ResolveFunction(U32(base, U32(base, object) + 20)) : nullptr;
-  if (!handler) return {};
-  GuestCall call(ctx, base);
-  const auto message = rex::ppc::Call<uint32_t>(call.ctx, base, sub_82457F50, uint32_t(16), uint32_t(16));
-  if (!message) return {};
-  rex::ppc::Call<void>(call.ctx, base, sub_823FB260, message, uint32_t(2));
-  rex::ScopeGuard release_message([&] { rex::ppc::Call<void>(call.ctx, base, sub_82190510, message); });
-  constexpr char method[] = "rbbz_scrollbar_sections";
-  std::memcpy(base + call.scratch, method, sizeof(method));
-  const auto nodes = U32(base, message);
-  rex::ppc::Call<void>(call.ctx, base, sub_8245C878, nodes + 8, call.scratch);
-  rex::memory::store_and_swap<uint32_t>(base + nodes + 12, ui::dtb::kSymbol);
-  const auto result = call.scratch + 64;
-  rex::ppc::Call<void>(call.ctx, base, *handler, result, object, message, uint32_t(0));
-  const auto type = U32(base, result + 4), array = U32(base, result);
-  if (!(type & 0x10) || !array) return {};
-  rex::ScopeGuard release_result([&] { rex::ppc::Call<void>(call.ctx, base, sub_82190510, array); });
-  if (type != ui::dtb::kArray) return {};
+std::vector<MenuRailSection> ReadSongRailSections(PPCContext& ctx, uint8_t* base, uint32_t list) {
+  // UIListState holds the provider actually used by songs.lst. SongsProvider's
+  // shortcut array has both symbols and literal strings, depending on the sort.
+  constexpr uint32_t kSongsProviderVtable = 0x820445BC;
+  const auto provider = U32(base, list + 176 + 32);
+  if (!provider || U32(base, provider) != kSongsProviderVtable) return {};
+  const auto array = U32(base, provider + 48);
+  if (!array) return {};
   const auto count = rex::memory::load_and_swap<uint16_t>(base + array + 8);
   const auto data = U32(base, array);
-  if (!data || count % 2) return {};
+  if (!data || !count) return {};
+
+  GuestCall call(ctx, base);
   std::vector<MenuRailSection> sections;
-  for (uint32_t node = data; node < data + count * 8; node += 16) {
-    if (U32(base, node + 4) != ui::dtb::kInt || U32(base, node + 12) != ui::dtb::kString) continue;
-    const int first = int(U32(base, node));
-    if (first < 0) continue;
-    const auto text = rex::ppc::Call<uint32_t>(call.ctx, base, sub_823F9538, node + 8);
-    if (!text) continue;
+  for (uint32_t index = 0; index < count; ++index) {
+    const auto node = data + index * 8;
+    const auto type = U32(base, node + 4);
+    if (type != ui::dtb::kSymbol && type != ui::dtb::kString) continue;
+    auto text = rex::ppc::Call<uint32_t>(call.ctx, base, sub_823F9538, node);
+    if (!text || !base[text]) continue;
+    uint32_t key = text;
+    if (type == ui::dtb::kString) {
+      rex::ppc::Call<void>(call.ctx, base, sub_8245C878, call.scratch, text);
+      key = U32(base, call.scratch);
+    }
+    const int first = rex::ppc::Call<int>(call.ctx, base, sub_822DAF38, provider, key);
+    // Unknown shortcut keys and Random Song both resolve to position zero.
+    if (first <= 0) continue;
+    if (type == ui::dtb::kSymbol) {
+      constexpr uint32_t kLocale = 0x8298D810;
+      const auto translated = rex::ppc::Call<uint32_t>(call.ctx, base, sub_82462FA0, key, uint32_t(0), kLocale);
+      if (translated && base[translated]) text = translated;
+    }
     const auto* chars = reinterpret_cast<const char*>(base + text);
     const auto size = strnlen(chars, 256);
     if (size < 256) sections.push_back({first, std::string(chars, size)});
@@ -1666,9 +1671,10 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
         const int target = rail_drag.Begin(current_focus, event->point.y, rail, origin, rail_map.max_first);
         if (rail_drag.active && shortcuts) {
           const float height = ui::CurrentPortraitViewport().height;
-          const float min_band = height > 0 ? std::max(.035f, 22.f / height) : .035f;
+          constexpr float kMinBandFraction = .025f;
+          const float min_band = height > 0 ? std::max(kMinBandFraction, 16.f / height) : kMinBandFraction;
           if (rail.bottom - rail.top - rail.thumb_height >= min_band) {
-            song_rail_gesture = {ReadSongRailSections(ctx, base, current_panel), origin,
+            song_rail_gesture = {ReadSongRailSections(ctx, base, current_focus), origin,
                                  rail_map.max_first, target, event->point.y, min_band};
           }
         }
@@ -1690,7 +1696,7 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
                 song_rail_gesture.Section(song_rail_gesture.origin, rail), target);
             // A sort or library refresh can reuse the list and leave its row count intact.
             if (section_start != target &&
-                ReadSongRailSections(ctx, base, current_panel) == song_rail_gesture.sections)
+                ReadSongRailSections(ctx, base, current_focus) == song_rail_gesture.sections)
               target = section_start;
           }
         }
@@ -2860,7 +2866,7 @@ void DrawSongRailPreview(PPCContext& ctx, uint8_t* base, uint32_t label) {
       !rail_drag.active || rail_drag.list != current_focus || current_input_scope ||
       !settings::title::scrollbar_shortcuts.Get() || song_rail_gesture.sections.empty()) return;
   const auto rail = RailSnapshot();
-  if (!rail.valid || song_rail_gesture.target >= song_rail_gesture.max_first) return;
+  if (!rail.valid) return;
   const auto* section = song_rail_gesture.Section(song_rail_gesture.target, rail);
   if (!section) return;
 
@@ -2878,7 +2884,10 @@ void DrawSongRailPreview(PPCContext& ctx, uint8_t* base, uint32_t label) {
     std::memcpy(base + call.scratch, section->label.c_str(), section->label.size() + 1);
     rex::ppc::Call<void>(call.ctx, base, __imp__sub_824BC7D0, label, call.scratch, uint32_t(0));
   }
-  if (base[label + 178]) rex::ppc::Call<void>(call.ctx, base, sub_824BAF98, label, uint32_t(0));
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, true);
+  else RetainMarqueeGlyphs(ctx, base, label);
+  const auto style = rex::ppc::Call<uint32_t>(call.ctx, base, sub_824BA9F8, label, uint32_t(0));
+  if (!style || !(F32(base, style + 36) > 0)) return;
   const auto ink = InlineHelpGlyphBounds(label, [base](uint32_t at) { return U32(base, at); },
       [base](uint32_t at) { return F32(base, at); });
   if (!ink) return;
@@ -2899,17 +2908,26 @@ void DrawSongRailPreview(PPCContext& ctx, uint8_t* base, uint32_t label) {
 
   const auto mesh_world = rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, mesh + 64);
   const auto label_transform = label + 72 + U32(base, U32(base, label + 72) + 16);
-  const auto label_world = rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, label_transform);
+  const auto label_world = WorldTransformForDraw(label_transform,
+      [base](uint32_t at) { return base[at]; },
+      [&](uint32_t at) { return rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, at); });
   std::array<uint8_t, 64> saved_mesh, saved_label;
   std::memcpy(saved_mesh.data(), base + mesh_world, saved_mesh.size());
   std::memcpy(saved_label.data(), base + label_world, saved_label.size());
+  // SetWorldXfm invalidates the text's child meshes as well as placing the label.
+  // Their cached transforms otherwise leave the letters at the authored origin.
+  const auto apply_label_pose = [&] {
+    rex::ppc::Call<void>(call.ctx, base, sub_821F12C8, label_transform, call.scratch);
+  };
   rex::ScopeGuard restore([&] {
     std::memcpy(base + mesh_world, saved_mesh.data(), saved_mesh.size());
-    std::memcpy(base + label_world, saved_label.data(), saved_label.size());
+    std::memcpy(base + call.scratch, saved_label.data(), saved_label.size());
+    apply_label_pose();
   });
+  std::memcpy(base + call.scratch, saved_label.data(), saved_label.size());
   for (uint32_t row = 0; row < 3; ++row) {
     for (uint32_t col = 0; col < 3; ++col) {
-      Float(base, label_world + row * 16 + col * 4, row == col ? scale : 0.f);
+      Float(base, call.scratch + row * 16 + col * 4, row == col ? scale : 0.f);
       Float(base, mesh_world + row * 16 + col * 4, 0.f);
     }
   }
@@ -2919,9 +2937,10 @@ void DrawSongRailPreview(PPCContext& ctx, uint8_t* base, uint32_t label) {
   Float(base, mesh_world + 48, x);
   Float(base, mesh_world + 52, .2f);
   Float(base, mesh_world + 56, z);
-  Float(base, label_world + 48, x - scale * ((*ink)[0] + (*ink)[2]) / 2);
-  Float(base, label_world + 52, .1f);
-  Float(base, label_world + 56, z - scale * ((*ink)[1] + (*ink)[3]) / 2);
+  Float(base, call.scratch + 48, x - scale * ((*ink)[0] + (*ink)[2]) / 2);
+  Float(base, call.scratch + 52, .1f);
+  Float(base, call.scratch + 56, z - scale * ((*ink)[1] + (*ink)[3]) / 2);
+  apply_label_pose();
   if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, mesh) + 24)))
     rex::ppc::Call<void>(call.ctx, base, *draw, mesh);
   __imp__sub_824BC668(ctx, base);

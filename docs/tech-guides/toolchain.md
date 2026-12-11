@@ -77,9 +77,10 @@ AppleClang 14.0.3/SDK 13.3, so this pass selected a side-by-side Xcode through
 
 **Pre-v0.11 packaging measurement, 2026-11-16:** the same Xcode 26.0.1/17A400, SDK 26.0 and
 AppleClang 17.0.0 inputs built the direct Release target and audited development
-app/package. `installer/config/platform-packaging.json` now pins those packaging
-inputs under `macos.nativeValidation.arm64`; the packager rejects another selected
-Xcode/SDK/compiler. The seven Mach-O images use bundled dependencies and Apple
+app/package. The packager checks the selected Xcode, SDK, and compiler against
+`macos.nativeValidation.arm64` in `installer/config/platform-packaging.json`.
+That configuration now selects Xcode 27.2 (27B52), SDK 27.2, and AppleClang 21.0.0.
+The package audit below used the original toolchain. The seven Mach-O images use bundled dependencies and Apple
 system libraries, including system libcurl. This freezes a reproducible local
 packaging route; it does not close installed-player release acceptance or establish
 Intel/clean-minimum-OS support. Evidence: `out/macos/installer-package.log` and

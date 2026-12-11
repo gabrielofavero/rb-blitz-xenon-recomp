@@ -778,16 +778,6 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
   if (auto* existing = Method(*panel, "poll")) existing->kids.push_back(poll);
   else panel->kids.push_back(Member("poll", {poll}));
   if (management && !AddPanel(&staged, false, error, portrait)) return false;
-  panel = Object(staged, "song_select_panel");
-  const Node provider = V("rail_provider");
-  const Node sections = V("rail_sections");
-  const Node shortcut = V("rail_shortcut");
-  panel->kids.push_back(Member("rbbz_scrollbar_sections", {C({S("do"),
-      A({provider, Provider()}), A({sections, C({S("array"), I(0)})}),
-      C({S("foreach"), shortcut, C({provider, S("get_shortcut_array")}),
-          C({S("push_back"), sections, C({provider, S("shortcut_to_pos"), shortcut})}),
-          C({S("push_back"), sections, C({S("localize"), shortcut})})}),
-      sections})}));
   *roots = std::move(staged);
   return true;
 }
