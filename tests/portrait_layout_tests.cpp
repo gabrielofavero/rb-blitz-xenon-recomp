@@ -150,6 +150,9 @@ int main() {
     CHECK_TRUE(left.x + left.width / 2 < right.x - right.width / 2);
     CHECK_TRUE(right.z + right.height / 2 < layout.rail_bottom);
     const PortraitViewport viewport{aspect * 1000, 1000, 8, 64, aspect * 1000 - 8, 906};
+    CHECK_TRUE(layout.BackdropWidth(viewport) > 480 * aspect);
+    const PortraitViewport wider{800, 1000, 0, 60, 800, 900};
+    CHECK_TRUE(layout.BackdropWidth(wider) > 480 * .8f);
     const auto fit = FitPortraitViewport(aspect, viewport,
         PortraitContentBounds{layout.width / 2, layout.top, layout.bottom});
     CHECK_TRUE(fit.X(-layout.width / 2) > (8 - viewport.width / 2) * .48f);

@@ -604,6 +604,11 @@ struct PortraitResultsLayout {
   float StarsScale() const { return std::min(.80f, (width - 8) / 280); }
   float RowZ(size_t index) const { return 24 - 26 * float(index); }
   float AccuracyZ(size_t index) const { return -16 - 29 * float(index); }
+  float BackdropWidth(const PortraitViewport& viewport) const {
+    const float visible = viewport.height > 0 ? 480 * viewport.width / viewport.height : canvas_width;
+    // The native texture includes transparent rounded ends. Put both ends outside the viewport.
+    return std::max(visible, canvas_width) * 1.16f;
+  }
   PortraitCalibrationAction Indicator(size_t index) const {
     return {index ? 15.f : -15.f, -166, 22, 3};
   }

@@ -2283,12 +2283,14 @@ bool HideResultsCurrency(std::vector<Node>* roots, std::string* why) {
 
 bool ReplacePortraitResultsTransition(std::vector<Node>* roots, std::string_view panel,
                                       std::string_view from, const Node& replacement,
-                                      std::string* why) {
+                                      bool mobile, std::string* why) {
   auto* buttons = PanelMethod(roots, panel, "BUTTON_DOWN_MSG");
   const auto replace = [&](auto&& self, Node& node) -> unsigned {
     if (node.tag == ui::dtb::kCommand && node.kids.size() == 2 &&
         node.kids[0].text == "transition_to" && node.kids[1].text == from) {
-      node = replacement;
+      node = mobile ? Node::Command({Node::Symbol("if_else"),
+          Node::Command({Node::Symbol("read_file"), Node::String("rbbz-mobile-layout/portrait")}),
+          replacement, node}) : replacement;
       return 1;
     }
     unsigned count = 0;
@@ -2300,7 +2302,7 @@ bool ReplacePortraitResultsTransition(std::vector<Node>* roots, std::string_view
   return false;
 }
 
-bool AddPortraitResultsAccuracy(std::vector<Node>* roots, std::string* why) {
+bool AddPortraitResultsAccuracy(std::vector<Node>* roots, bool mobile, std::string* why) {
   constexpr auto s = Node::Symbol, v = Node::Var;
   const auto c = [](std::vector<Node> kids) { return Node::Command(std::move(kids)); };
   const auto a = [](std::vector<Node> kids) { return Node::Array(std::move(kids)); };
@@ -2333,7 +2335,8 @@ bool AddPortraitResultsAccuracy(std::vector<Node>* roots, std::string* why) {
     // The offline Ultimate career page only leads back to the library. Its
     // accuracy rows are now available here before that same return.
     return ReplacePortraitResultsTransition(roots, panel, "career_results_screen",
-        c({s("ui"), s("goto_screen"), c({s("results_shared_panel"), s("get"), s("next_screen")})}), why);
+        c({s("ui"), s("goto_screen"), c({s("results_shared_panel"), s("get"), s("next_screen")})}),
+        mobile, why);
   }
 
   const auto help = c({s("results_shared_panel"), s("find"), s("InlineHelp.ihp")});
@@ -4039,7 +4042,10 @@ bool AddMobileStartupLayout(std::vector<Node>* roots, std::string_view panel, st
     return false;
   }
   Layout layout;
-  if (panel == "autosave_warning_panel") {
+  if (panel == "results_shared_panel") {
+    const auto results = ui::PortraitResults(ui::screen::CurrentMenuConfiguration().portrait_aspect);
+    layout.Text("song_title.lbl", f(results.width - 16), f(18), 0x22, 0);
+  } else if (panel == "autosave_warning_panel") {
     layout.Text("autosave.lbl", read("warning_width"), read("warning_text"), 0x12, 180);
     layout.apply.push_back(c({s("autosave.lbl"), s("set_height_from_text")}));
     const auto [text_z, icon_z] = PortraitAutosavePositions(
@@ -4680,6 +4686,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   namespace screen = ui::screen;
   namespace font = ui::input_font;
   const bool mobile_splash = screen::CurrentMenuConfiguration().mobile_window_orientation;
+  const bool portrait_results = portrait_interface || mobile_splash;
   const bool download_prompt = screen::CurrentMenuConfiguration().rhythmverse_row ||
                                screen::CurrentMenuConfiguration().menu_refresh_trial;
   MenuRecords built;
@@ -4856,26 +4863,29 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       return true;
     });
   };
-  if (!show_results_currency || portrait_interface || native_screenshots) {
+  if (!show_results_currency || portrait_results || native_screenshots) {
     const auto leaderboard = Node::Command(
         {Node::Symbol("transition_to"), Node::Symbol("leaderboard_results_screen")});
     if (!edit_results("song_results", [&](auto& roots) {
           return (show_results_currency || HideResultsCurrency(&roots, error)) &&
-              (!portrait_interface || ReplacePortraitResultsTransition(&roots, "song_results_panel",
-                  "career_results_screen", leaderboard, error));
+              (!portrait_results || ReplacePortraitResultsTransition(&roots, "song_results_panel",
+                  "career_results_screen", leaderboard, mobile_splash, error));
         })) return false;
-    if ((portrait_interface || native_screenshots) && (!edit_results("results_breakdown", [&](auto& roots) {
-          return !portrait_interface || AddPortraitResultsAccuracy(&roots, error);
+    if ((portrait_results || native_screenshots) && (!edit_results("results_breakdown", [&](auto& roots) {
+          return !portrait_results || AddPortraitResultsAccuracy(&roots, mobile_splash, error);
         }) || !edit_results("leaderboard_results", [&](auto& roots) {
-          return !portrait_interface || ReplacePortraitResultsTransition(&roots, "leaderboard_results_panel",
+          return !portrait_results || ReplacePortraitResultsTransition(&roots, "leaderboard_results_panel",
               "career_results_screen", Node::Command(
-                  {Node::Symbol("transition_to"), Node::Symbol("results_breakdown_screen")}), error);
+                  {Node::Symbol("transition_to"), Node::Symbol("results_breakdown_screen")}), mobile_splash, error);
         }))) return false;
-    if (portrait_interface && !edit_results("results_unlock", [&](auto& roots) {
+    if (portrait_results && !edit_results("results_unlock", [&](auto& roots) {
           return ReplacePortraitResultsTransition(&roots, "results_unlock_panel",
-              "career_results_screen", leaderboard, error);
+              "career_results_screen", leaderboard, mobile_splash, error);
         })) return false;
     if (native_screenshots && !edit_results("career_results", [](auto&) { return true; })) return false;
+    if (mobile_splash && !edit_results("results_shared", [&](auto& roots) {
+          return AddMobileStartupLayout(&roots, "results_shared_panel", error);
+        })) return false;
   }
   if (!edit(screen::kDefinitionRecord, [&](auto& roots) {
         const auto added = screen::EarlyDefinitionRoots();
@@ -6116,20 +6126,28 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       record->second = ui::dtb::Compile(roots, header);
     }
   }
-  if (portrait_interface) {
+  if (portrait_results) {
     std::vector<uint8_t> source, buttons, scene;
     const auto songs_aspect = screen::CurrentMenuConfiguration().portrait_aspect;
     namespace font = ui::input_font;
     std::vector<uint8_t> career, accuracy;
     if (!read(font::kListRecord, &buttons, error) ||
         !read(font::kResultsSharedRecord, &source, error) ||
-        !font::PreparePortraitResultsShared(source, buttons, songs_aspect, &scene, error)) return false;
+        !font::PreparePortraitResultsShared(source, buttons, songs_aspect, &scene, error,
+                                            mobile_splash)) return false;
+    if (mobile_splash && !font::PreparePortraitCanvas(scene, &scene, error, true)) return false;
     built[font::kResultsSharedRecord] = std::move(scene);
     if (!read(font::kResultsBreakdownRecord, &source, error) ||
         !read(font::kCareerResultsRecord, &career, error) || !read(font::kCareerStatRecord, &accuracy, error) ||
         !font::PreparePortraitResultsBreakdown(source, career, accuracy, buttons, songs_aspect, &scene, error))
       return false;
+    if (mobile_splash && !font::PreparePortraitCanvas(scene, &scene, error, true)) return false;
     built[font::kResultsBreakdownRecord] = std::move(scene);
+  }
+  if (portrait_interface) {
+    std::vector<uint8_t> source, buttons, scene;
+    const auto songs_aspect = screen::CurrentMenuConfiguration().portrait_aspect;
+    if (!read(font::kListRecord, &buttons, error)) return false;
     std::vector<uint8_t> background;
     if (!read("ui/background/gen/background.milo_xbox", &background, error) ||
         !edit("ui/song_leaderboard/gen/career_leaderboard.dtb", [&](auto& roots) {
@@ -6391,6 +6409,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                              path == ui::input_font::kAutosaveRecord ||
                              path == ui::input_font::kConnectionRecord ||
                              path == ui::input_font::kPowerupSelectRecord ||
+                             path == ui::input_font::kResultsSharedRecord ||
+                             path == ui::input_font::kResultsBreakdownRecord ||
                              path == ui::input_font::kMobilePauseRecord ||
                              path == ui::input_font::kMobilePauseConfirmationRecord)) ||
           (mobile_songs && (path == ui::input_font::kSongSelectRecord ||

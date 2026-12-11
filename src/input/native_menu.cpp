@@ -177,6 +177,7 @@ bool PortraitLayoutForScreen(std::string_view screen) {
        screen == "inbox_screen" || screen == "recommendation_screen" ||
        screen == "messages_update_screen" || screen == ui::screen::kDownloadRefreshScreen ||
        ui::PortraitStoreScreen(screen) || ui::PortraitLibraryTransition(screen) ||
+       ui::PortraitResultsScreen(screen) || ui::PortraitResultsTransition(screen) ||
        screen == "powerup_select_screen" || MobileSettingsScreen(screen)) &&
       ui::screen::CurrentMenuConfiguration().mobile_window_orientation)
     return settings::InterfacePortraitEnabled();
@@ -703,7 +704,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   ui::portrait_dialog::Observe(screen, panel, loaded_panel_dir,
       allowed && panel_name == "error_popup_panel");
   current_input_scope = input_scope;
-  results_touch_active = !input_scope && settings::AuthoredInterfacePortraitEnabled() &&
+  results_touch_active = !input_scope && PortraitLayoutForScreen(name) &&
       ui::PortraitResultsBreakdown(name);
   dialog_scope = scope;
   observed_menu_frame = frame_number;
@@ -1442,7 +1443,7 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     }
     return;
   }
-  const bool portrait_page = !current_input_scope && settings::AuthoredInterfacePortraitEnabled();
+  const bool portrait_page = !current_input_scope && PortraitLayoutForScreen(current_screen_name);
   if (portrait_page && ui::PortraitResultsTransition(current_screen_name)) return;
   if (portrait_page && ui::PortraitResultsScreen(current_screen_name)) {
     if (event->action != MouseAction::kAccept) return;
@@ -3507,8 +3508,6 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
           (layout.rail_top - layout.rail_bottom) * fit.scale);
       for (size_t i = 0; i < target.indicators.size(); ++i) {
         const auto indicator = layout.Indicator(i);
-        DrawPortraitFooterSurface(ctx, base, dir, i == 0 ? "portrait_score_page" : "portrait_accuracy_page",
-            i, 2, false, true, indicator, nullptr, results_accuracy_visible == (i != 0));
         target.indicators[i] = ProjectMenuBox(ctx, base, fit.X(indicator.x - 14), 0,
             fit.Z(indicator.z - 7), 28 * fit.scale, 14 * fit.scale);
       }
@@ -4608,7 +4607,7 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
   struct SavedTransform { uint32_t object; std::array<uint8_t, 64> local; };
   std::array<SavedTransform, 3> saved;
   size_t changed = 0;
-  std::array<std::pair<uint32_t, uint8_t>, 2> visibility;
+  std::array<std::pair<uint32_t, uint8_t>, 4> visibility;
   size_t visibility_changed = 0;
   rex::ScopeGuard restore([&] {
     for (size_t i = 0; i < visibility_changed; ++i)
@@ -4681,9 +4680,21 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
         const float bottom = layout.rail_bottom - lamp_half_height;
         // Keep the backdrop edge to edge even when the content uses a safe-area fit.
         place(frame, -fit.x / fit.scale, (top + bottom) / 2,
-              layout.canvas_width / (545 * sx * fit.scale), (top - bottom) / (203 * sz));
+              layout.BackdropWidth(ui::CurrentPortraitViewport()) / (545 * sx * fit.scale),
+              (top - bottom) / (203 * sz));
       }
     }
+    const auto show_indicator = [&](const char* group_name, const char* mesh_name, bool active) {
+      showing(group(group_name), true);
+      const auto mesh = SceneMesh(ctx, base, dir, mesh_name);
+      const auto material = mesh ? U32(base, mesh + 292) : 0;
+      if (!material) return;
+      const auto color = active ? ui::kMenuButtonHover : std::array{.48f, .48f, .48f, 1.f};
+      for (size_t i = 0; i < color.size(); ++i) Float(base, material + 44 + uint32_t(i) * 4, color[i]);
+      rex::memory::store_and_swap<uint32_t>(base + material + 520, U32(base, material + 520) | 1);
+    };
+    show_indicator("portrait_score_page_surface.grp", "portrait_score_page.mesh", !results_accuracy_visible);
+    show_indicator("portrait_accuracy_page_surface.grp", "portrait_accuracy_page.mesh", results_accuracy_visible);
   } else if (results_accuracy_visible) {
     const auto accuracy = group("portrait_accuracy.grp");
     if (accuracy) {

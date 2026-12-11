@@ -18,7 +18,8 @@ inline constexpr char kCareerStatRecord[] = "ui/results_hub/gen/career_stat.milo
 
 bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
                                   const std::vector<uint8_t>& buttons, float aspect,
-                                  std::vector<uint8_t>* scene, std::string* error);
+                                  std::vector<uint8_t>* scene, std::string* error,
+                                  bool mobile_window_orientation = false);
 bool PreparePortraitResultsBreakdown(const std::vector<uint8_t>& source,
                                      const std::vector<uint8_t>& career,
                                      const std::vector<uint8_t>& stats,

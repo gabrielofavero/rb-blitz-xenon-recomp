@@ -1029,7 +1029,8 @@ bool PreparePortraitCanvas(const std::vector<uint8_t>& source,
 
 bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
                                   const std::vector<uint8_t>& buttons, float aspect,
-                                  std::vector<uint8_t>* scene, std::string* error) {
+                                  std::vector<uint8_t>* scene, std::string* error,
+                                  bool mobile_window_orientation) {
   std::vector<uint8_t> bytes, button_bytes;
   if (!DecodeStream(source, &bytes, error, 16 * 1024 * 1024) ||
       !DecodeStream(buttons, &button_bytes, error)) return false;
@@ -1038,9 +1039,8 @@ bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
   const float half_width = layout.canvas_width / 2;
   auto* title = edited.Find("song_title.lbl");
   if (!title) return Fail(error, "results title label changed");
-  // The title and artist are supplied together by the results panel. Wrap
-  // both at a fixed text size so the draw can scroll tall blocks as a unit.
-  PortraitText(*title, 18, layout.width - 16, 0x22, 0);
+  // The mobile panel switches the live label style when the window rotates.
+  if (!mobile_window_orientation) PortraitText(*title, 18, layout.width - 16, 0x22, 0);
   // Each rail is a native 1024 x 32 quad. Trim its X bounds and its U
   // coordinates together to retain the bulb size, spacing and animated material.
   constexpr float native_scale = .8421055f;
@@ -1088,6 +1088,9 @@ bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
     PortraitSurface(edited, button_bytes, i == 0 ? "portrait_score_page" : "portrait_accuracy_page",
                     indicator.width, indicator.height, indicator.x, indicator.z, {});
   }
+  if (!edited.InsertDrawMembers("neon_panel.mesh", {"portrait_score_page_surface.grp",
+          "portrait_accuracy_page_surface.grp"}, true))
+    return Fail(error, "results backdrop draw order changed");
   return PackStored(edited.Build(), scene, error);
 }
 
@@ -1123,15 +1126,21 @@ bool PreparePortraitResultsBreakdown(const std::vector<uint8_t>& source,
   edited.objects.push_back(*yellow);
   add_label(*heading, "portrait_accuracy_title.lbl", 0, layout.accuracy_title_z,
             16, layout.width - 20, 0x22);
+  constexpr std::array colors{"Drums.color", "Bass.color", "Guitar.color", "Keyboards.color", "Vocals.color"};
   for (size_t i = 0; i < ui::kResultsInstruments.size(); ++i) {
     const std::string part = ui::kResultsInstruments[i].second;
     const auto texture = "icon_" + part + ".tex";
     const auto* image = stat_scene.Find(texture);
-    if (!image) return Fail(error, "results accuracy icon changed");
+    const auto* color = stat_scene.Find(colors[i]);
+    constexpr size_t color_rgb = 0x11, material_rgb = 0x19, rgb_bytes = 3 * sizeof(float);
+    if (!image || !color || color->data.size() < color_rgb + rgb_bytes ||
+        material->data.size() < material_rgb + rgb_bytes)
+      return Fail(error, "results accuracy icon or color changed");
     edited.objects.push_back(*image);
     auto paint = *material;
     paint.name = "portrait_" + part + ".mat";
     RenameSceneString(paint.data, "icon_drums.tex", texture);
+    std::copy_n(color->data.begin() + color_rgb, rgb_bytes, paint.data.begin() + material_rgb);
     edited.objects.push_back(paint);
     auto mesh = *icon;
     mesh.name = "portrait_" + part + ".mesh";

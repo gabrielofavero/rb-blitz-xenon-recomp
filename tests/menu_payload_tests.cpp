@@ -4305,6 +4305,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> shared_splash;
     std::vector<uint8_t> shared_game;
     std::array<std::vector<uint8_t>, 3> shared_startup;
+    settings::MenuRecords shared_results;
     for (const bool boot_portrait : {false, true}) {
       settings::MenuRecords mobile;
       if (!settings::BuildMenuRecords(read, {"ui/locale/eng/gen/locale_keep.dtb"},
@@ -4360,13 +4361,66 @@ int main(int argc, char** argv) {
       for (const auto* label : {"score.lbl", "timer.lbl", "pb.lbl"})
         CHECK_TRUE(hud_layout && header_test::Has(*hud_layout, label));
 
-      BeginCase("mobile settings and calibration keep their panels and providers in both orientations");
       const auto layouts = [&](const char* path) {
         std::vector<dtb::Node> result;
         const auto& bytes = mobile.at(path);
         CHECK_TRUE(dtb::Parse(bytes.data(), bytes.size(), &result, nullptr, &why));
         return result;
       };
+      BeginCase("mobile results preserve the stock landscape title and switch routes with orientation");
+      for (const auto* path : {font::kResultsSharedRecord, font::kResultsBreakdownRecord,
+                               "ui/results_hub/gen/results_shared.dtb",
+                               "ui/results_hub/gen/results_breakdown.dtb",
+                               "ui/results_hub/gen/song_results.dtb",
+                               "ui/results_hub/gen/results_unlock.dtb",
+                               "ui/results_hub/gen/leaderboard_results.dtb"}) {
+        const auto& record = mobile.at(path);
+        if (boot_portrait) CHECK_TRUE(record == shared_results.at(path));
+        else shared_results.emplace(path, record);
+      }
+      if (!boot_portrait) {
+        std::vector<uint8_t> stock, canvas;
+        CHECK_TRUE(read(font::kResultsSharedRecord, &stock, &why));
+        CHECK_TRUE(font::PreparePortraitCanvas(stock, &canvas, &why, true));
+        const auto wide = stored_objects(canvas);
+        const auto shared = stored_objects(mobile.at(font::kResultsSharedRecord));
+        for (const auto* name : {"song_title.lbl", "neon_panel.mesh", "InlineHelp.ihp", "dots.grp"})
+          CHECK_TRUE(shared.at(name) == wide.at(name));
+        const auto& group = shared.at("all.grp");
+        const auto member = [&](std::string_view name) {
+          return std::search(group.begin(), group.end(), name.begin(), name.end());
+        };
+        for (const auto* page : {"portrait_score_page_surface.grp", "portrait_accuracy_page_surface.grp"}) {
+          CHECK_TRUE(member(page) != group.end() && member(page) > member("neon_panel.mesh"));
+          const auto& surface = shared.at(page);
+          CHECK_EQ(surface.at(0x21 + 113 + u32(surface.data() + 0x21 + 105)), 0u);
+        }
+        const auto results = layouts("ui/results_hub/gen/results_shared.dtb");
+        const auto* update = header_test::Method(results, "results_shared_panel", "rbbz_mobile_startup_update");
+        CHECK_TRUE(update && header_test::Has(*update, "rbbz-mobile-layout/portrait") &&
+                   header_test::Has(*update, "rbbz_mobile_startup_restore"));
+        const auto* poll = header_test::Method(results, "results_shared_panel", "poll");
+        CHECK_TRUE(poll && header_test::Has(*poll, "rbbz_mobile_startup_update"));
+        for (const auto* name : {"song_results", "results_unlock", "leaderboard_results"}) {
+          const auto path = std::string("ui/results_hub/gen/") + name + ".dtb";
+          const auto panel = std::string(name) + "_panel";
+          const auto nodes = layouts(path.c_str());
+          const auto* buttons = header_test::Method(nodes, panel.c_str(), "BUTTON_DOWN_MSG");
+          CHECK_TRUE(buttons && header_test::Has(*buttons, "rbbz-mobile-layout/portrait") &&
+                     header_test::Has(*buttons, "career_results_screen"));
+        }
+        const auto breakdown = stored_objects(mobile.at(font::kResultsBreakdownRecord));
+        for (const auto& [part, rgb] : {std::pair{"drums", 0x4CB860u}, {"bass", 0xED1A3Bu},
+                                       {"guitar", 0xFFD714u}, {"key", 0xF7941Eu}, {"vocals", 0x0065B1u}}) {
+          const auto& material = breakdown.at(std::string("portrait_") + part + ".mat");
+          for (unsigned channel = 0; channel != 3; ++channel) {
+            const auto component = std::bit_cast<float>(u32(material.data() + 0x19 + 4 * channel));
+            CHECK_EQ(uint32_t(std::lround(255 * component)), (rgb >> (16 - 8 * channel)) & 0xff);
+          }
+        }
+      }
+
+      BeginCase("mobile settings and calibration keep their panels and providers in both orientations");
       const auto check_layout = [&](const dtb::Node* node) {
         CHECK_TRUE(node && header_test::Has(*node, "rbbz-mobile-layout/revision"));
         CHECK_TRUE(node && header_test::Has(*node, "rbbz-mobile-layout/portrait"));
