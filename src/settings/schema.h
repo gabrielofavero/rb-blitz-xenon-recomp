@@ -61,8 +61,11 @@ struct ReleaseSettings {
 inline bool IsMobile(const ReleaseSettings& release) {
   return release.mobile_preview || IsMobile(release.platform);
 }
+constexpr bool UsesAdaptiveVideoModes(HostPlatform platform) {
+  return IsMobile(platform) || platform == HostPlatform::kXbox;
+}
 inline bool UsesDeviceRenderScale(const ReleaseSettings& release) {
-  return IsMobile(release) || release.platform == HostPlatform::kXbox;
+  return release.mobile_preview || UsesAdaptiveVideoModes(release.platform);
 }
 inline bool UsesMobileWindowOrientation(const ReleaseSettings& release) {
   return IsMobile(release.platform) || release.rotation_mobile_preview;

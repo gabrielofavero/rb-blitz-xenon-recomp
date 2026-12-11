@@ -191,7 +191,7 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Knows(SettingId id) const override {
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (id == SettingId::kMobileRenderScaleMode) return true;
 #endif
     if (IsResolutionProfile(id)) return true;
@@ -208,7 +208,7 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Apply(SettingId id, const Value& value, std::string* error) override {
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (id == SettingId::kMobileRenderScaleMode) {
       if (value.kind != ValueKind::kEnum) {
         *error = "unsupported mobile graphics mode";

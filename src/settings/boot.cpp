@@ -86,10 +86,20 @@
 
 
 
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 rb_blitz::settings::MobileRenderBudget rb_blitz::settings::CurrentMobileRenderBudget() {
 #if defined(RB_BLITZ_IOS)
   return platform::IOSRenderBudget(false);
+#elif defined(RB_BLITZ_XBOX_UWP)
+  MobileRenderBudget budget;
+  try {
+    using winrt::Windows::System::MemoryManager;
+    const auto limit = MemoryManager::AppMemoryUsageLimit();
+    budget.app_headroom_bytes = limit - std::min(limit, MemoryManager::AppMemoryUsage());
+    budget.gpu_headroom_bytes = budget.app_headroom_bytes;
+  } catch (const winrt::hresult_error&) {
+  }
+  return budget;
 #else
   MobileRenderBudget budget;
   std::ifstream memory("/proc/meminfo");
@@ -510,7 +520,12 @@ Value SettingsBoot::BootResolutionProfile(SettingId id) const {
                                                        : automatic->second;
 }
 
-bool SettingsBoot::MobileRenderScaleHighRisk(SettingId id, const Value& candidate) const {
+bool SettingsBoot::MobileRenderScaleHighRisk([[maybe_unused]] SettingId id,
+                                            [[maybe_unused]] const Value& candidate) const {
+#if defined(RB_BLITZ_XBOX_UWP)
+  // Xbox changes tiers through the adaptive controller.
+  return false;
+#else
   const auto release = schema::CurrentReleaseSettings();
   if (!service_ || !schema::UsesDeviceRenderScale(release)) return false;
   const bool entering_manual = id == SettingId::kMobileRenderScaleMode &&
@@ -520,11 +535,6 @@ bool SettingsBoot::MobileRenderScaleHighRisk(SettingId id, const Value& candidat
       candidate.integer > std::numeric_limits<int>::max() ||
       !IsDeviceRenderScaleValue(static_cast<int>(candidate.integer)))) return false;
 
-#if defined(RB_BLITZ_XBOX_UWP)
-  if (entering_manual) return false;
-  return ReconcileXboxRenderScale(static_cast<int>(candidate.integer),
-                                 capability_snapshot_.primary_display_size) > xbox_unwarned_height_;
-#else
   const auto geometry = platform::CurrentMobileWindowGeometry();
   const auto native = geometry.version
       ? MobileModeDisplayBasis({geometry.drawable_width, geometry.drawable_height})
@@ -725,12 +735,10 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     };
     MobileRenderPresets mobile_presets;
 #if defined(RB_BLITZ_XBOX_UWP)
-    const auto xbox_policy = XboxRenderPolicy(DetectXboxModel());
-    const int xbox_render_scale = cap_inputs.system_memory_mb >= 4096 ? xbox_policy.recommended_height : 720;
-    xbox_unwarned_height_ = xbox_policy.unwarned_height;
-    mobile_presets = {xbox_render_scale, xbox_render_scale, xbox_render_scale};
-    REXLOG_INFO("render: Xbox default {}p, warn above {}p, expected memory limit {} MiB",
-                xbox_render_scale, xbox_unwarned_height_, cap_inputs.system_memory_mb);
+    auto output = XboxHdmiDisplaySize();
+    if (output.height <= 0) output = capability_snapshot_.primary_display_size;
+    const auto xbox_policy = XboxAdaptiveRenderPolicy(DetectXboxModel(), output,
+                                                       cap_inputs.system_memory_mb);
 #elif !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
     MobileRenderBudget budget;
     if (device_render_scale) {
@@ -776,20 +784,18 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
 #endif
     // Probe first, then persist both contexts before backend setup. Unknown
     // performance starts at 720 source pixels; native display size is no benchmark.
+#if !defined(RB_BLITZ_XBOX_UWP)
     for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale}) {
       Value value;
       value.kind = ValueKind::kInt;
-#if defined(RB_BLITZ_XBOX_UWP)
-      value.integer = xbox_render_scale;
-#else
       const auto orientation_id = id == SettingId::kGameplayRenderScale
           ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
       const bool portrait = auto_orientation && portrait_for(orientation_id);
       value.integer = RecommendedDeviceRenderScale(service_->ResolutionProfileDisplay(), portrait,
           capability_snapshot_.verified_sustainable_resolution);
-#endif
       recommendations[id] = value;
     }
+#endif
     if (device_render_scale) {
       const auto id = SettingId::kMobileRenderScaleMode;
       recommendations[id] = service_->DescriptorFor(id)->compiled_default;
@@ -812,12 +818,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       for (const auto& [id, value] : recommendations) {
         const auto& doc = store.document();
         const auto saved = doc.values.find(id);
-        bool refresh = doc.automatic_policy_version != kPolicyVersion;
-#if defined(RB_BLITZ_XBOX_UWP)
-        // Dev Home can change the available memory when it switches App to Game.
-        refresh = refresh || (saved != doc.values.end() && IsMobileResolutionProfile(id) &&
-                              !ValueEquals(saved->second, value));
-#endif
+        const bool refresh = doc.automatic_policy_version != kPolicyVersion;
         if (saved == doc.values.end() ||
             (refresh && doc.origins.contains(id) && doc.origins.at(id) == Origin::kAutomatic))
           store.MarkChanged(id, value, Origin::kAutomatic);
@@ -856,9 +857,22 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     }
     const auto render_mode = service_->EffectiveValue(SettingId::kMobileRenderScaleMode);
     if (device_render_scale) mobile_render_scale_mode_ = ParseMobileRenderScaleMode(render_mode.text);
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (mobile_render_scale_mode_ == MobileRenderScaleMode::kInactive)
       mobile_render_scale_mode_ = MobileRenderScaleMode::kQuality;
+#endif
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (IsAdaptiveMobileMode(mobile_render_scale_mode_)) {
+      const int start = xbox_policy.recommended_height;
+      const int ceiling = xbox_policy.adaptive_ceiling;
+      const auto extent = DeviceRenderScalePixels(service_->ResolutionProfileDisplay(), false, ceiling);
+      mobile_mode_ceiling_ = {ceiling, ceiling, SelectedResolutionProfileDrawScale(extent, extent)};
+      mobile_presets = {start, start, start};
+    }
+    REXLOG_INFO("render: Xbox startup={}p ceiling={}p capacity={}x expected memory={} MiB",
+                mobile_presets.interface_tier, mobile_mode_ceiling_.interface_tier,
+                mobile_mode_ceiling_.capacity, cap_inputs.system_memory_mb);
+#elif defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
     const auto mobile_budget = CurrentMobileRenderBudget();
 #if defined(RB_BLITZ_IOS)
     const auto capacity_budget = IOSMobileCapacityBudget(mobile_budget);
@@ -937,9 +951,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       // Reserve for the selected profiles on every platform. A conservative
       // first boot must not allocate native-sized caches behind its 720p frame.
       profile_draw_scale_ = SelectedResolutionProfileDrawScale(profile_pixels, gameplay_pixels);
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
       profile_draw_scale_ = std::max(profile_draw_scale_, mobile_mode_ceiling_.capacity);
-#endif
       const auto profile_plan = ProfileGuestFrame(profile_pixels, profile_draw_scale_);
       if (profile_plan.supported) plan = profile_plan;
       // Keep unsupported capacity visible to admission. Falling back with a
@@ -1066,7 +1078,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
             : ProfileResolution(selected.at(SettingId::kGameplayResolution).text,
                                 service_->ResolutionProfileDisplay());
         profile_draw_scale_ = SelectedResolutionProfileDrawScale(pixels, gameplay_pixels);
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
         if (recover_adaptively)
           profile_draw_scale_ = std::max(profile_draw_scale_, mobile_mode_ceiling_.capacity);
         else
@@ -1461,10 +1473,8 @@ void SettingsBoot::ApplyWindowPolicy() {
 #if defined(RB_BLITZ_XBOX_UWP)
   const auto hdmi = XboxHdmiDisplaySize();
   if (!title::settings_safe_graphics.Get() && service_ && !graphics_recovered_) {
-    const auto gameplay = BootResolutionProfile(SettingId::kGameplayRenderScale);
-    const int render_height = std::max(screen_plan_.guest_size.height * screen_plan_.draw_scale,
-        service_->RenderScalePixels(SettingId::kGameplayRenderScale, gameplay.integer).height);
-    const auto backing = XboxSwapChainSize(hdmi, render_height);
+    // Keep the output surface stable while the internal resolution moves between tiers.
+    const auto backing = XboxSwapChainSize(hdmi, mobile_mode_ceiling_.interface_tier);
     if (backing.height) {
       WriteWindowCvar("window_width", std::to_string(backing.width));
       WriteWindowCvar("window_height", std::to_string(backing.height));
@@ -1740,7 +1750,8 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
         profiles[id] = BootResolutionProfile(id);
       ConfigureResolutionProfiles(service_->ResolutionProfileDisplay(), screen_plan_.draw_scale,
           schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings()), profiles,
-          auto_orientation || schema::IsMobile(schema::CurrentReleaseSettings().platform), mobile_render_scale_mode_,
+          auto_orientation || schema::UsesAdaptiveVideoModes(schema::CurrentReleaseSettings().platform),
+          mobile_render_scale_mode_,
           mobile_mode_ceiling_, service_->EffectiveValue(SettingId::kAntiAliasing).text == "native");
       WriteRuntimeSetting("gpu.xenos.present_source_aspect", "true", rex::SettingLayer::kTitle);
       WriteRuntimeSetting("gpu.xenos.clear_caches_on_present_resize", "true", rex::SettingLayer::kTitle);
@@ -2440,7 +2451,7 @@ bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value,
   std::string error;
   if (ObserveResolutionAllocationFailure()) return false;
   auto running_mode = MobileRenderScaleMode::kInactive;
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   running_mode = CurrentMobileGraphicsMode();
 #endif
   // Arm actual allocation changes, not saves awaiting restart. Re-arming the

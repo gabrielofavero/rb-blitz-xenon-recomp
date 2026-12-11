@@ -3951,6 +3951,15 @@ void TestMobileVideoModeRows() {
     const auto write = std::find(action.begin(), action.end(), path);
     const auto commit = std::find(write, action.end(), "rbbz-settings/commit/-/-");
     CHECK_TRUE(write != action.end() && commit != action.end());
+    const auto caption = std::string("settings_video_mode_") + current;
+    const auto help = "rbbz-settings/help/" + caption + "/-";
+    CHECK_TRUE(std::find(paths.begin(), paths.end(), help) != paths.end());
+    CHECK_TRUE(std::find(commit, action.end(), help) != action.end());
+    const auto description = HelpTextFor(caption);
+    const std::map<std::string_view, std::string_view> expected{
+        {"quality", "30 FPS"}, {"performance", "60 FPS"}, {"performance_plus", "720p"}};
+    CHECK_TRUE(description.find(expected.at(current)) != std::string::npos);
+    CHECK_TRUE(description.size() <= kMaxHelpTextChars);
   }
   for (const char* position : {"off", "top_right", "top_left", "bottom_right", "bottom_left"}) {
     const auto path = std::string("rbbz-settings/set/graphics.fps_counter/t:") + position;
@@ -4269,53 +4278,37 @@ void TestResolutionProfileRows() {
       }
     }
   }
-  BeginCase("Xbox Display owns four-stop profile wheels and the native overscan row");
+  BeginCase("Xbox shares the mobile video layout and retains Overscan and V-Sync");
   MenuConfiguration xbox;
-  xbox.render_scales_in_display = true;
+  xbox.mobile_video_modes = true;
+  xbox.video_vsync = true;
   xbox.manual_restart = true;
   xbox.hidden = {"graphics.display", "graphics.interface_resolution",
                  "graphics.gameplay_resolution", "graphics.force_16_by_9",
                  "graphics.interface_orientation", "graphics.gameplay_orientation",
-                 "graphics.mobile_render_scale_mode"};
-  const std::vector<std::pair<std::string, std::string>> presets{
-      {"720", "720p"}, {"1080", "1080p"}, {"1440", "2K"}, {"2160", "4K"}};
-  xbox.choices["graphics.interface_render_scale"] = presets;
-  xbox.choices["graphics.gameplay_render_scale"] = presets;
+                 "graphics.interface_render_scale", "graphics.gameplay_render_scale"};
   ConfigureMenu(std::move(xbox));
-  CHECK_TRUE(PanelRowSymbols("settings_display_panel") ==
-             (std::vector<std::string>{"settings_interface_scale", "settings_gameplay_scale",
-                                       "settings_overscan"}));
-  const std::vector<std::string> pacing_rows{"settings_fps_limit", "settings_vsync",
-                                              "settings_fps_counter"};
-  CHECK_TRUE(PanelRowSymbols("settings_framerate_panel") == pacing_rows);
-  CHECK_TRUE(PanelRowSymbols("settings_framerate_pause_panel") == pacing_rows);
+  for (const bool pause : {false, true}) {
+    const auto panel = [&](const char* name) { return pause ? PausePanel(name) : std::string(name); };
+    CHECK_TRUE(PanelRowSymbols(panel("settings_video_panel")) == std::vector<std::string>({
+        "settings_video_mode", "settings_display_menu", "settings_graphics_menu"}));
+    CHECK_TRUE(PanelRowSymbols(panel("settings_display_panel")) == std::vector<std::string>({
+        "settings_overscan", "settings_vsync", "settings_fps_limit", "settings_performance_overlay"}));
+    CHECK_TRUE(PanelRowSymbols(panel("settings_framerate_panel")).empty());
+    CHECK_TRUE(PanelRowSymbols(panel("settings_scale_panel")).empty());
+    CHECK_FALSE(UsesRenderScaleWheel(panel("settings_display_panel")));
+  }
   const auto paths = RequestPaths();
   for (const auto* path : {"rbbz-settings/set/graphics.fps_limit/t:120",
                            "rbbz-settings/set/graphics.fps_limit/t:uncapped",
-                           "rbbz-settings/set/graphics.vsync/b:0"}) {
+                           "rbbz-settings/set/graphics.vsync/b:0",
+                           "rbbz-settings/set/graphics.fps_counter/t:top_right"}) {
     CHECK_TRUE(std::find(paths.begin(), paths.end(), path) != paths.end());
   }
-  CHECK_TRUE(PanelRowSymbols("settings_scale_panel").empty());
-  CHECK_TRUE(UsesRenderScaleWheel("settings_display_panel"));
-  CHECK_TRUE(UsesRenderScaleWheel("settings_display_pause_panel"));
-  unsigned display_panels = 0;
-  for (const auto& root : DefinitionRoots()) {
-    if (root.kids.size() < 3 || !UsesRenderScaleWheel(root.kids[2].text)) continue;
-    ++display_panels;
-    std::vector<const Node*> steps;
-    FindCalls(root, "set_num_steps", &steps);
-    CHECK_EQ(steps.size(), 2u);
-    for (const auto* call : steps) {
-      CHECK_EQ(call->kids.size(), 3u);
-      if (call->kids.size() == 3) CHECK_EQ(call->kids[2].scalar, 4u);
-    }
-    CHECK_FALSE(HasText(root, "settings_scale_mode_manual"));
-    CHECK_TRUE(HasText(root, "set_overscan_enabled"));
-    CHECK_TRUE(HasText(root, "rbbz-settings/snapshot/render_scale.risk.graphics.interface_render_scale/i:2160"));
-    CHECK_TRUE(HasText(root, "rbbz-settings/snapshot/render_scale.risk.graphics.gameplay_render_scale/i:2160"));
-    CHECK_FALSE(HasText(root, "settings_scale_reopen"));
-  }
-  CHECK_EQ(display_panels, 2u);
+  CHECK_TRUE(std::none_of(paths.begin(), paths.end(), [](const auto& path) {
+    return path.starts_with("rbbz-settings/set/graphics.interface_render_scale/") ||
+           path.starts_with("rbbz-settings/set/graphics.gameplay_render_scale/");
+  }));
   ConfigureMenu({});
   CHECK_TRUE(HelpTextFor("settings_force_16_by_9") ==
              "Use 16:9 resolutions (restart required)");

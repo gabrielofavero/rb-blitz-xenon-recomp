@@ -84,7 +84,7 @@ struct MobileModeCeiling {
   int capacity = 1;
 };
 
-// Sample available host memory on the mobile platform.
+// Sample available host memory for the adaptive controller.
 MobileRenderBudget CurrentMobileRenderBudget();
 
 inline std::vector<int> MobileModeTiers(DisplayMode display, bool portrait, int ceiling) {

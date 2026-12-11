@@ -120,6 +120,7 @@ struct MenuConfiguration {
   bool offline_powerups_eligible = false;
   bool manual_restart = false;
   bool mobile_video_modes = false;
+  bool video_vsync = false;
   bool mobile_window_orientation = false;
   bool native_results_screenshots = false;
   bool render_scales_in_display = false;

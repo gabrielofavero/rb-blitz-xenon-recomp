@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -45,6 +46,17 @@ bool g_emitting_pause = false;
 // rather than a failure - see the `Kind::kSelect` branch in `BuildPanels`.
 constexpr char kRendererRowSetting[] = "graphics.renderer";
 constexpr char kRenderScaleMode[] = "graphics.mobile_render_scale_mode";
+constexpr char kVideoModeRow[] = "settings_video_mode";
+struct VideoModeCaption {
+  const char* token;
+  const char* symbol;
+  const char* description;
+};
+constexpr VideoModeCaption kVideoModeCaptions[] = {
+    {"quality", "settings_video_mode_quality", "Lower resolution only below 30 FPS."},
+    {"performance", "settings_video_mode_performance", "Lower resolution only below 60 FPS."},
+    {"performance_plus", "settings_video_mode_performance_plus", "Fixed 720p for the highest FPS."},
+};
 constexpr char kInterfaceScale[] = "settings_interface_scale";
 constexpr char kGameplayScale[] = "settings_gameplay_scale";
 constexpr char kScaleModeRow[] = "settings_scale_mode";
@@ -114,9 +126,18 @@ std::string Path(const std::string_view op, const std::string_view setting,
 // 2026-10-13). It rides the settings channel's write side exactly like a set/commit, but carries no
 // value and expects no answer: the host routes it to the help overlay, which shows the description
 // registered for `symbol`. `-` means "no row" and hides the caption - what every leave emits.
-// The symbol is the row's *canonical* name (`settings_vsync`), never one of its `_on`/`_off`/
-// choice spellings, because the caption describes the row and not its current value.
+// Most caption events use the row's canonical name. Video Mode describes the
+// selected policy, including after a player cycles the value with Left or Right.
 Node HelpWrite(const std::string_view symbol) {
+  if (symbol == kVideoModeRow) {
+    Node caption = Write(Path("help", kVideoModeCaptions[0].symbol, "-"));
+    for (const auto& mode : std::span(kVideoModeCaptions).subspan(1)) {
+      caption = Cmd({Sym("if_else"),
+          Cmd({Sym("file_exists"), Str(Path("snapshot", kRenderScaleMode, std::string("t:") + mode.token))}),
+          Write(Path("help", mode.symbol, "-")), std::move(caption)});
+    }
+    return caption;
+  }
   return Write(Path("help", symbol.empty() ? "-" : symbol, "-"));
 }
 
@@ -1103,7 +1124,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   if (g_configuration.mobile_video_modes) {
     auto& rows = out.back().rows;
     rows.insert(rows.begin(),
-        SelectRow("settings_video_mode", kRenderScaleMode, "Mode",
+        SelectRow(kVideoModeRow, kRenderScaleMode, "Mode",
                   "Choose how render resolution adapts",
                   Choices({"quality", "Quality", "performance", "Performance",
                            "performance_plus", "Performance+"})));
@@ -1134,6 +1155,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
     std::erase_if(rows, [](const Row& row) {
       return row.screen == "settings_resolution_screen" || row.screen == "settings_scale_screen";
     });
+    if (g_configuration.video_vsync)
+      rows.push_back(BoolRow("settings_vsync", "graphics.vsync", "V-Sync", "Prevent screen tearing"));
     rows.push_back(FpsLimitRow(true));
     rows.push_back(SelectRow("settings_performance_overlay", "graphics.fps_counter",
                              "Overlay", "Show FPS and render size",
@@ -2814,11 +2837,7 @@ std::vector<std::string> RequestPaths() {
   // hide and the per-row writes are what the DTA emits, so the test below covers the whole
   // surface's caption traffic with the same grammar the boot will use.
   add(Path("help", "-", "-"));
-  for (const PanelSpec& panel : AllPanels()) {
-    for (const Row& row : panel.rows) {
-      add(Path("help", row.symbol, "-"));
-    }
-  }
+  for (const auto& symbol : HelpSymbols()) add(Path("help", symbol, "-"));
   // The restart prompt's state: true once this session has committed a change that needs one. Asked
   // by the merged root's Cancel, which is the only place the prompt belongs.
   for (const auto* token : {"commit.ok", "restart.pending", "controller.capture_pending"})
@@ -2918,6 +2937,14 @@ std::string HelpTextFor(std::string_view symbol) {
     symbol = "tutorial";
   }
   if (symbol.empty()) return {};
+  if (g_configuration.mobile_video_modes) {
+    for (const auto& mode : kVideoModeCaptions) {
+      if (symbol != mode.symbol) continue;
+      const auto key = std::string("recomp.settings.caption.") + mode.symbol;
+      const auto translated = localization::Find(localization::ActiveLocale(), key);
+      return std::string(translated.empty() ? std::string_view(mode.description) : translated);
+    }
+  }
 
   for (const PanelSpec& panel : AllPanels()) {
     for (const Row& row : panel.rows) {
@@ -2949,6 +2976,9 @@ std::string HelpTextFor(std::string_view symbol) {
 
 std::vector<std::string> HelpSymbols() {
   std::vector<std::string> out;
+  if (g_configuration.mobile_video_modes) {
+    for (const auto& mode : kVideoModeCaptions) out.emplace_back(mode.symbol);
+  }
   for (const PanelSpec& panel : AllPanels()) {
     for (const Row& row : panel.rows) {
       if (std::find(out.begin(), out.end(), row.symbol) == out.end()) {

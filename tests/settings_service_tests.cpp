@@ -1576,7 +1576,7 @@ void TestVulkanOnlyReleaseSettings() {
 }
 
 void TestXboxReleaseSettings() {
-  BeginCase("Xbox offers exact render presets independently of CoreWindow");
+  BeginCase("Xbox offers adaptive video modes and preserves existing mode requests");
   Scratch scratch;
   const auto paths = Paths(scratch);
   WriteFile(paths.settings_file, "schema_version = 1\n[graphics]\ndisplay = 'windowed'\n"
@@ -1592,16 +1592,23 @@ void TestXboxReleaseSettings() {
                         SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
                         SettingId::kForce16By9, SettingId::kInterfaceOrientation,
                         SettingId::kGameplayOrientation, SettingId::kTouchButtons,
-                        SettingId::kMobileRenderScaleMode}) {
+                        SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale}) {
     CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kHidden);
   }
-  for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale,
-                        SettingId::kHideExitGame}) {
+  for (const auto id : {SettingId::kMobileRenderScaleMode, SettingId::kFpsCounter,
+                        SettingId::kVsync, SettingId::kHideExitGame}) {
     CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kVisible);
   }
   CHECK_TRUE(service.EffectiveValue(SettingId::kDisplay).text == "fullscreen");
   CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).text == "landscape");
-  CHECK_TRUE(service.EffectiveValue(SettingId::kMobileRenderScaleMode).text == "manual");
+  constexpr auto mode = SettingId::kMobileRenderScaleMode;
+  CHECK_TRUE(service.EffectiveValue(mode).text == "performance");
+  CHECK_TRUE(service.DescriptorFor(mode)->compiled_default.text == "quality");
+  CHECK_TRUE(service.DescriptorFor(mode)->strategy == ApplicationStrategy::kHot);
+  CHECK_EQ(service.DescriptorFor(mode)->choices.size(), 3u);
+  auto edit = service.BeginEdit(service.revision());
+  CHECK_FALSE(service.Set(edit, mode, EnumV("manual"), service.capability_revision()).ok);
+  CHECK_TRUE(service.Set(edit, mode, EnumV("performance_plus"), service.capability_revision()).ok);
   CHECK_TRUE(service.RequestedValue(SettingId::kButtonScheme).text == "xbox-series");
   CHECK_TRUE(service.DescriptorFor(SettingId::kTarget)->compiled_default.text == "ultimate");
   CHECK_EQ(service.RequestedValue(SettingId::kInterfaceRenderScale).integer, 10);
@@ -1609,10 +1616,12 @@ void TestXboxReleaseSettings() {
   CHECK_EQ(service.EffectiveValue(SettingId::kGameplayRenderScale).integer, 1440);
   CHECK_EQ(service.DescriptorFor(SettingId::kGameplayRenderScale)->choices.size(), 4u);
   CHECK_TRUE(service.DescriptorFor(SettingId::kGameplayRenderScale)->choices[2].label == "2K");
-  CHECK_EQ(XboxRenderPolicy(XboxModel::kSeriesX).unwarned_height, 2160);
-  CHECK_EQ(XboxRenderPolicy(XboxModel::kSeriesS).unwarned_height, 1440);
-  CHECK_EQ(XboxRenderPolicy(XboxModel::kOneX).unwarned_height, 1080);
-  CHECK_EQ(XboxRenderPolicy(XboxModel::kOther).unwarned_height, 720);
+  CHECK_EQ(XboxAdaptiveRenderPolicy(XboxModel::kSeriesX, {3840, 2160}, 5120).adaptive_ceiling, 2160);
+  CHECK_EQ(XboxAdaptiveRenderPolicy(XboxModel::kSeriesX, {1920, 1080}, 5120).recommended_height, 1080);
+  CHECK_EQ(XboxAdaptiveRenderPolicy(XboxModel::kSeriesS, {3840, 2160}, 5120).adaptive_ceiling, 1440);
+  CHECK_EQ(XboxAdaptiveRenderPolicy(XboxModel::kOneX, {3840, 2160}, 5120).adaptive_ceiling, 1080);
+  CHECK_EQ(XboxAdaptiveRenderPolicy(XboxModel::kOther, {3840, 2160}, 5120).adaptive_ceiling, 1080);
+  CHECK_EQ(XboxAdaptiveRenderPolicy(XboxModel::kSeriesX, {3840, 2160}, 1024).adaptive_ceiling, 720);
   for (const int height : {720, 1080, 1440, 2160}) {
     const auto pixels = service.RenderScalePixels(SettingId::kGameplayRenderScale, height);
     const auto plan = ProfileGuestFrame(pixels, SelectedResolutionProfileDrawScale(pixels, pixels));

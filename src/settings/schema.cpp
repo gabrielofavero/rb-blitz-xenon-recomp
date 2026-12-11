@@ -922,14 +922,14 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     release.rules.emplace(SettingId::kHideExitGame, exit);
     release.rules.emplace(SettingId::kHidePauseExitGame, std::move(exit));
   }
-  if (IsMobile(platform)) {
+  if (UsesAdaptiveVideoModes(platform)) {
     auto& mode = release.rules[SettingId::kMobileRenderScaleMode];
     mode.default_value = EnumValue("quality");
     mode.choices = Choices({{"quality", "Quality"}, {"performance", "Performance"},
                             {"performance_plus", "Performance+"}});
-    for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale,
-                          SettingId::kVsync})
+    for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
       release.rules[id].hidden = true;
+    if (IsMobile(platform)) release.rules[SettingId::kVsync].hidden = true;
   }
   if (release.mobile_preview) {
     // Match the mobile menu without changing the host's window or graphics backend.
@@ -947,10 +947,6 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
   }
   if (platform == HostPlatform::kXbox) {
     release.rules[SettingId::kTarget].default_value = EnumValue("ultimate");
-    auto& mode = release.rules[SettingId::kMobileRenderScaleMode];
-    mode.hidden = true;
-    mode.fixed_default = true;
-    mode.default_value = EnumValue("manual");
   }
   if (platform == HostPlatform::kIOS || platform == HostPlatform::kXbox) {
     // Follow the device's aspect at 1x. The boot planner supplies the internal
@@ -1042,7 +1038,7 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
     Descriptor descriptor = row.descriptor;
     FillChoiceSource(descriptor, caps);
     if (descriptor.id == SettingId::kMobileRenderScaleMode) {
-      if (IsMobile(release.platform)) {
+      if (UsesAdaptiveVideoModes(release.platform)) {
         descriptor.strategy = ApplicationStrategy::kHot;
       } else {
         std::erase_if(descriptor.choices, [](const Choice& choice) { return choice.token == "quality"; });

@@ -48,11 +48,11 @@ constexpr std::uint64_t kAppBudgetCeiling = 2ull * 1024 * 1024 * 1024;
 namespace xbox = platform::xbox;
 namespace fs = std::filesystem;
 
-enum class RecoveryPreset { kDefault, kPerformance };
+enum class RecoveryPreset { kDefault, kPerformancePlus };
 
 std::string_view PresetLabel(RecoveryPreset preset) {
   return localization::Text(preset == RecoveryPreset::kDefault
-      ? "recomp.xbox.app_mode.restore_default" : "recomp.xbox.app_mode.restore_720p");
+      ? "recomp.xbox.app_mode.restore_default" : "recomp.xbox.app_mode.restore_performance_plus");
 }
 
 bool RestorePreset(const fs::path& local_state, RecoveryPreset preset) {
@@ -60,15 +60,14 @@ bool RestorePreset(const fs::path& local_state, RecoveryPreset preset) {
     const auto file = settings::SettingsFileForProfile(local_state / "Config" /
                                                        profile::kProfileFileName);
     std::map<settings::SettingId, settings::Value> overrides;
-    if (preset == RecoveryPreset::kPerformance) {
-      const settings::Value scale{.kind = settings::ValueKind::kInt, .integer = 720};
-      overrides = {{settings::SettingId::kInterfaceRenderScale, scale},
-                   {settings::SettingId::kGameplayRenderScale, scale}};
+    if (preset == RecoveryPreset::kPerformancePlus) {
+      overrides.emplace(settings::SettingId::kMobileRenderScaleMode,
+                        settings::Value{.kind = settings::ValueKind::kEnum, .text = "performance_plus"});
     }
     const auto result = settings::RestoreSettingsDocument(file, overrides);
     if (result.wrote) {
       REXLOG_INFO("xbox_recovery: restored {} settings",
-                  preset == RecoveryPreset::kDefault ? "default" : "720p");
+                  preset == RecoveryPreset::kDefault ? "default" : "Performance+");
       return true;
     }
     for (const auto& error : result.errors) REXLOG_ERROR("xbox_recovery: {}", error);
@@ -526,7 +525,7 @@ class AppModeDialog final : public StartupDialog {
         panel.title = Text("recomp.xbox.app_mode.advanced");
         panel.detail = Text(status_key_.empty() ? "recomp.xbox.app_mode.advanced_description" : status_key_);
         panel.actions = {Text("recomp.xbox.dlc.path"), PresetLabel(RecoveryPreset::kDefault),
-                         PresetLabel(RecoveryPreset::kPerformance)};
+                         PresetLabel(RecoveryPreset::kPerformancePlus)};
         break;
       case Page::kDlc:
         browser_.Describe(panel);
@@ -554,7 +553,7 @@ class AppModeDialog final : public StartupDialog {
           OpenDlcBrowser(browser_);
           page_ = Page::kDlc;
         } else {
-          preset_ = action == 1 ? RecoveryPreset::kDefault : RecoveryPreset::kPerformance;
+          preset_ = action == 1 ? RecoveryPreset::kDefault : RecoveryPreset::kPerformancePlus;
           selection_ = 0;
           page_ = Page::kRestore;
         }

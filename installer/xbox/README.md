@@ -115,7 +115,7 @@ current session log from `LocalCache/Diagnostics/game.log` in Device Portal.
 
 The Xbox App-mode screen offers **Exit Game**. When the game is installed,
 **Advanced** contains **DLC Path**, **Restore default settings**, and **Restore
-720p settings**. Restoring settings keeps DLC and saves. **DLC Path** opens the
+Performance+**. Restoring settings keeps DLC and saves. **DLC Path** opens the
 Blitz folder browser. Choose a folder on the drive to read DLC in place. If Xbox
 requires permission to see the folder, select **Grant Folder Access** and grant
 Blitz access to the folder. The grant is saved for future launches.
@@ -126,19 +126,22 @@ folder for previously downloaded DLC. Reconnect a disconnected drive and
 relaunch Blitz to use its library again. Remove `dlc-path.txt` while the game is
 closed to restore the default permanently.
 
-**Video → Display** offers 720p, 1080p, 2K (1440p) and 4K presets directly on
-the Interface Scale and Gameplay Scale rows. Series X defaults to 2K with the
-Game memory budget. Series S and One X default to 1080p, and other models default
-to 720p. The scale warning appears above 2K on Series S, 1080p on One X and
-720p on other models. Series X can select any preset directly.
-Manual profiles are preserved. Reopen the game from Dev Home to apply changes.
-The higher render preset and active HDMI mode determine whether presentation
-uses a 1440p or 4K back buffer. Otherwise it uses the CoreWindow size. The
-session log records the HDMI mode and render profiles.
+**Video → Mode** defaults to **Quality**, which lowers the internal resolution
+when the game falls below its 30 FPS target. **Performance** targets 60 FPS.
+Both modes adapt independently in menus and gameplay, and use a lower target
+when the selected FPS limit is lower. The console model, HDMI mode, and Game
+memory budget determine the available resolution range. The presentation surface
+stays at its boot size as the render resolution changes.
 
-**Video → Graphics → Framerate** applies a live limit to menus and gameplay.
-The options are 30 FPS, recommended 60 FPS, 120 FPS and Unlocked. Turn V-Sync
-off on the same page to exceed the standard 60 Hz guest pacing.
+**Performance+** renders at 1280×720. Reopen the game when switching to or from
+Performance+ so it can allocate the render targets and presentation surface for
+the new mode.
+
+**Video → Display** contains **FPS Limit**, **Overlay**, **V-Sync**, and
+**Overscan**. The optional overlay shows FPS and the current internal resolution.
+The FPS limit applies live to menus and gameplay. The options are 30 FPS,
+recommended 60 FPS, 120 FPS, and Unlocked. Turn V-Sync off to exceed the standard
+60 Hz guest pacing.
 
 Rock Band Blitz reports game version **0.1.0** from the shared release pin.
 The importer and private bundle have independent AppX identities and versions
