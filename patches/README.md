@@ -229,8 +229,13 @@ Windows.Gaming.Input and XAudio2 providers, and Store-compatible file, thread,
 exception and module-loading routes. The nested [FFmpeg terminal log patch](rexglue-sdk-v0.11/thirdparty/FFmpeg/0001-uwp-log-without-terminal.patch)
 removes FFmpeg's `isatty` import in that target. The Xbox CoreWindow provider
 honors title-configured 1440p and 4K backing sizes while maintaining the
-window's logical coordinate scale. This presentation change is scoped to
-Xbox UWP x64 and its D3D12 provider.
+window's logical coordinate scale. The Xbox D3D12 presenter checks paint fences
+and command list recording before submitting or presenting work. A failed step
+logs its operation and the device removal reason. Xbox fixed-address allocation
+failures include the Win32 error, address, size, and allocation flags. These
+checks are scoped to Xbox UWP x64. All 107 production SDK patches replayed.
+The changed sources passed x64 WindowsStore and desktop Windows syntax checks.
+Series S startup remains unverified on hardware.
 
 [0123 Xbox committed scaled resolves](rexglue-sdk-v0.11/0123-xbox-committed-scaled-resolves.patch)
 owns scaled GPU memory on the Xbox D3D12 provider. It reuses 0102's
