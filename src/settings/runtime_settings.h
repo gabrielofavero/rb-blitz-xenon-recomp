@@ -169,6 +169,7 @@ extern rex::Setting<std::string> store_search_seed;
 extern rex::Setting<int32_t> store_search_pages;
 extern rex::Setting<bool> portrait_render_cutoff;
 extern rex::Setting<bool> settings_help_overlay;
+extern rex::Setting<bool> scrollbar_shortcuts;
 extern rex::Setting<std::string> settings_help_size;
 }  // namespace title
 }  // namespace rb_blitz::settings

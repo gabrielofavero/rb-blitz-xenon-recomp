@@ -393,6 +393,10 @@ std::vector<SchemaRow> BuildTable() {
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "hide_offline_prompts"}, "hide_items", "Offline Mode Prompts",
                      "Hide the offline-mode prompts."));
+  rows.push_back(Row(Make(SettingId::kScrollbarShortcuts, Category::kInterface, Provider::kNative,
+                          WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
+                     {"interface", "scrollbar_shortcuts"}, "", "Scrollbar Shortcuts",
+                     "Preview and jump to song groups when dragging the scrollbar."));
   // `interface.settings_labels` is the caption overlay's own switch (owner request, 2026-10-14):
   // it is the *one* row with a measured live effect (docs/settings/status.md), because the overlay
   // reads the `settings_help_overlay` cvar on every draw, so the `§5.5` strategy table below marks
@@ -702,6 +706,8 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kAutoHideFailedSongs, ApplicationStrategy::kHot,
      "The monitor replacement boot reads the effective value before consuming its failed attempt"},
     {SettingId::kHideOfflinePrompts, ApplicationStrategy::kRestart, ""},
+    {SettingId::kScrollbarShortcuts, ApplicationStrategy::kHot,
+     "Read from the runtime setting when processing scrollbar gestures."},
     {SettingId::kBackgroundMusicNavigation, ApplicationStrategy::kRestart, ""},
     {SettingId::kMusicPlayer, ApplicationStrategy::kRestart, ""},
     {SettingId::kHideMainMenu, ApplicationStrategy::kRestart, ""},

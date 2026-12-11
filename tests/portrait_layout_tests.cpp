@@ -201,9 +201,11 @@ int main() {
   BeginCase("portrait Manage Songs keeps four footer targets and fits its confirmation rows");
   for (float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {
     const auto layout = PortraitSongManage(aspect);
-    const auto entry = PortraitManageEntry(aspect);
-    CHECK_TRUE(entry.x + entry.width / 2 < layout.offer.width / 2);
-    CHECK_TRUE(entry.z + entry.height / 2 < PortraitSongsLayout::card_z + PortraitSongsLayout::card_height / 2);
+    const auto songs = PortraitSongs(aspect);
+    Close(songs.DetailTextX() + songs.DetailTextWidth(), songs.width / 2 - 6);
+    const auto manage = PortraitLibraryFooter(aspect, 1, 3);
+    Close(manage.x, 0);
+    CHECK_TRUE(manage.z + manage.height / 2 <= songs.card_z - songs.card_height / 2);
     const float last_row = layout.ListZ() - (layout.PromptRows() - 1) * kPortraitSongRowStep * layout.ListScale();
     CHECK_TRUE(last_row - kPortraitSongRowHeight * layout.ListScale() / 2 >= -layout.prompt_height / 2 + 14);
     CHECK_TRUE(layout.PromptRows() >= 2);

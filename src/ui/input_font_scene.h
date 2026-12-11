@@ -248,9 +248,6 @@ inline constexpr char kPortraitPowerupCategoriesRecord[] =
     "ui/resource/lists/gen/portrait_powerup_categories.milo_xbox";
 inline constexpr char kPortraitPowerupChoicesRecord[] =
     "ui/resource/lists/gen/portrait_powerup_choices.milo_xbox";
-bool PreparePortraitShortcuts(const std::vector<uint8_t>& source,
-                             std::vector<uint8_t>* scene, std::string* error);
-inline constexpr char kPortraitShortcutsRecord[] = "ui/resource/lists/gen/portrait_shortcuts.milo_xbox";
 bool PreparePortraitSongList(const std::vector<uint8_t>& source,
                              const std::vector<uint8_t>& button_source, bool grouped,
                              std::vector<uint8_t>* scene, std::string* error);
@@ -291,6 +288,8 @@ inline constexpr char kLoadingRecord[] = "ui/loading/gen/loading.milo_xbox";
 inline constexpr char kConnectionRecord[] = "ui/net/gen/server_connect.milo_xbox";
 inline constexpr char kSplashRecord[] = "ui/splash/gen/splash.milo_xbox";
 inline constexpr char kSongSelectRecord[] = "ui/song_select/gen/song_select.milo_xbox";
+bool PrepareSongRailPreview(const std::vector<uint8_t>& source, const std::vector<uint8_t>& buttons,
+                            std::vector<uint8_t>* scene, std::string* error);
 bool PrepareSongManagement(const std::vector<uint8_t>& source,
                            const std::vector<uint8_t>& button_source,
                            std::vector<uint8_t>* scene, std::string* error);

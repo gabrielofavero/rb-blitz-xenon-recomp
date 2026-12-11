@@ -3458,7 +3458,8 @@ void TestShowHeadersRow() {
   BeginCase("independent Messages / Recommendations rows fit and retain both context Back targets");
   CHECK_TRUE(PanelRowSymbols("settings_interface_panel") ==
       std::vector<std::string>({"settings_main_menu", "settings_pause_menu",
-                                "settings_music_library_store", "settings_labels_menu", "settings_offline"}));
+                                "settings_music_library_store", "settings_labels_menu", "settings_offline",
+                                "settings_scrollbar_shortcuts"}));
   CHECK_TRUE(PageRows(PausePanel("settings_interface_panel")) == PageRows("settings_interface_panel"));
   const std::vector<std::string> pause_rows{
       "settings_pm_achievements", "settings_pm_quick_restart", "settings_pm_exit"};
@@ -3716,7 +3717,7 @@ void TestLoadGuardSurface() {
 void TestMusicNavigationSurface() {
   BeginCase("music navigation: live bindings, Add/Replace/Reset pages and both back targets");
   ConfigureMenu({});
-  CHECK_EQ(PanelRowSymbols("settings_interface_panel").size(), 5u);
+  CHECK_EQ(PanelRowSymbols("settings_interface_panel").size(), 6u);
   CHECK_EQ(PanelRowSymbols("settings_interface_mapping_panel").size(), 6u);
   const std::vector<std::string> actions{"settings_bind_music_next", "settings_bind_music_previous", "settings_bind_music_pause"};
   CHECK_TRUE(PanelRowSymbols("settings_interface_music_play_panel") == actions);
@@ -3767,7 +3768,7 @@ void TestMusicNavigationSurface() {
   // Off must keep the identical tree, including the command page in both contexts.
   CHECK_EQ(PanelNames().size(), kExpectedPages);
   CHECK_EQ(PanelRowSymbols("settings_interface_mapping_panel").size(), 6u);
-  CHECK_EQ(PanelRowSymbols("settings_interface_panel").size(), 5u);
+  CHECK_EQ(PanelRowSymbols("settings_interface_panel").size(), 6u);
   CHECK_TRUE(PanelRowSymbols("settings_interface_music_play_panel") == actions);
   CHECK_TRUE(PageRows(PausePanel("settings_interface_music_play_panel")) == actions);
   const auto before = dtb::Compile(roots);

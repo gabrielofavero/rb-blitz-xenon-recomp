@@ -170,9 +170,7 @@ struct PortraitSongsLayout {
 
   float DetailTextX() const { return -width / 2 + 54; }
   float DifficultyX() const { return width / 2 - 35; }
-  // The edit button shares the title and artist lines.
-  float TitleArtistWidth() const { return width / 2 - 35 - DetailTextX(); }
-  float AlbumWidth() const { return width / 2 - 6 - DetailTextX(); }
+  float DetailTextWidth() const { return width / 2 - 6 - DetailTextX(); }
   // Leave space for the entire five-dot meter and a gap at its left edge.
   float GenreYearWidth() const { return DifficultyX() - 22 - DetailTextX(); }
   float FirstRowZ(float top) const { return top - kPortraitSongRowHeight / 2 * list_scale; }
@@ -447,11 +445,6 @@ inline PortraitCalibrationAction PortraitLibraryFooter(float aspect, size_t inde
   return PortraitLibraryButton(PortraitLibraryWidth(aspect), index, count, kPortraitLibraryFooterZ);
 }
 
-inline PortraitCalibrationAction PortraitManageEntry(float aspect) {
-  const auto layout = PortraitSongs(aspect);
-  return {layout.width / 2 - 17.5f, layout.card_z + 10, 25, 25};
-}
-
 inline PortraitCalibrationAction PortraitManageAction(float aspect, size_t index) {
   if (index == kPortraitManageImport)
     return {0, -168, PortraitLibraryWidth(aspect) * .67f, 32};
@@ -470,14 +463,6 @@ inline PortraitCalibrationAction PortraitManagePromptAction(float aspect, bool c
   return slot;
 }
 
-// Local to the hint, so both buttons follow the animated Shortcuts popup.
-inline constexpr PortraitCalibrationAction PortraitShortcutsButton(bool select) {
-  return {select ? 67.f : -67.f, 0, 121, 46};
-}
-
-inline constexpr const char* PortraitShortcutsButtonSurface(bool select) {
-  return select ? "portrait_shortcuts_select" : "portrait_shortcuts_close";
-}
 
 inline const char* PortraitRecommendationFooterSurface(size_t index) {
   constexpr std::array<const char*, 2> names{"portrait_rec_action_0", "portrait_rec_action_1"};

@@ -126,6 +126,7 @@ constexpr SettingId kRowsThatMustBeHot[] = {
     SettingId::kFpsLimit,
     SettingId::kFpsCounter,
     SettingId::kAchievementSize,
+    SettingId::kScrollbarShortcuts,
 };
 
 void ControllerCatalogUsesStableTokens() {
@@ -186,7 +187,9 @@ void StrategyTableIsComplete() {
              descriptor.strategy == ApplicationStrategy::kRestart);
   }
 
-  CHECK_EQ(hot, 23);
+  CHECK_EQ(hot, 24);
+  const auto* shortcuts = rb_blitz::settings::schema::FindRow(SettingId::kScrollbarShortcuts);
+  CHECK_TRUE(shortcuts && shortcuts->descriptor.compiled_default.boolean);
   for (const SettingId id : {SettingId::kHiddenSongsInSearch, SettingId::kAutoHideFailedSongs})
     CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(id) == ApplicationStrategy::kHot);
   CHECK_EQ(menu_return, 5);

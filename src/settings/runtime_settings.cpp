@@ -789,6 +789,10 @@ true,
                     "opens). The same switch as Game -> Menus & Prompts -> Settings Labels, applied live. "
                     "Faithful: off draws nothing at all."};
 
+rex::Setting<bool> rb_blitz::settings::title::scrollbar_shortcuts{
+    &rb_blitz::settings::TitleSettingOwner("blitz.settings"), "scrollbar_shortcuts",
+    true, "Preview song groups and jump to their start when releasing the scrollbar."};
+
 rex::Setting<std::string> rb_blitz::settings::title::settings_help_size{
     &rb_blitz::settings::TitleSettingOwner("blitz.settings"), "settings_help_size",
 "big",

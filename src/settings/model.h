@@ -126,6 +126,7 @@ enum class SettingId : uint16_t {
   kFpsCounter = 105,
   kFpsLimit = 106,
   kAchievementSize = 107,
+  kScrollbarShortcuts = 108,
 };
 
 constexpr bool IsPauseMenuSetting(SettingId id) {

@@ -574,6 +574,29 @@ struct MenuRailDrag {
   }
 };
 
+struct MenuRailSection {
+  int first;
+  std::string label;
+  bool operator==(const MenuRailSection&) const = default;
+};
+
+// Use the native group boundaries, leaving narrow groups as ordinary scroll
+// positions. The last page already exposes groups beyond the thumb's range.
+inline const MenuRailSection* RailSectionAt(const std::vector<MenuRailSection>& sections,
+                                            int first, int max_first, float per_first,
+                                            float min_band) {
+  const auto next = std::ranges::upper_bound(sections, first, {}, &MenuRailSection::first);
+  if (next == sections.begin()) return nullptr;
+  const auto& section = *std::prev(next);
+  const int end = next == sections.end() ? max_first : std::min(next->first, max_first);
+  return !section.label.empty() && (end - section.first) * per_first >= min_band ? &section : nullptr;
+}
+
+inline int RailSectionRelease(const MenuRailSection* section, const MenuRailSection* origin,
+                              int target) {
+  return section && origin != section ? section->first : target;
+}
+
 // Guest-frame pulses, independent of how many times XInput is polled per frame.
 // Both the press and release must reach a pad poll before advancing: UI frames
 // can run while the guest's separate input thread is delayed.

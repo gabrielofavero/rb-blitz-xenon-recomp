@@ -1016,56 +1016,6 @@ void CheckPortraitRhythmVerseRows(const rb_blitz::settings::MenuRecords& records
     CHECK_TRUE(menu_rows.at(material) == browser_rows.at(material));
 }
 
-int CheckInstalledShortcutsButtons(const std::filesystem::path& game) {
-  namespace adapter = rb_blitz::settings::ultimate_adapter;
-  namespace ui = rb_blitz::ui;
-  namespace font = ui::input_font;
-  std::string why;
-  std::vector<uint8_t> header, songs, buttons;
-  ArkIndex index;
-  if (!adapter::ReadFileBytes(game / "gen/main_xbox.hdr", &header, &why) ||
-      !ReadArkIndex(header.data(), header.size(), &index, &why) ||
-      !ReadInstalledRecord(game, index, font::kSongSelectRecord, &songs) ||
-      !ReadInstalledRecord(game, index, font::kListRecord, &buttons)) {
-    std::printf("could not load the Shortcuts and button records: %s\n", why.c_str());
-    return 1;
-  }
-  BeginCase("portrait Shortcuts puts Close left and Select right within the animated popup");
-  const auto number = [](const uint8_t* bytes) {
-    return std::bit_cast<float>(PortraitSceneWord(bytes));
-  };
-  for (float aspect : {320.f / 693, 402.f / 874, .75f}) {
-    std::vector<uint8_t> scene;
-    if (!font::PreparePortraitSongs(songs, buttons, aspect, &scene, &why)) {
-      std::printf("Shortcuts scene refused: %s\n", why.c_str());
-      return 1;
-    }
-    const auto objects = StoredPortraitObjects(scene);
-    const auto& hint = objects.at("pop_up_help.ihp");
-    const auto has = [](const auto& bytes, std::string_view name) {
-      return std::search(bytes.begin(), bytes.end(), name.begin(), name.end()) != bytes.end();
-    };
-    CHECK_TRUE(has(hint, "shortcuts.grp"));
-    CHECK_TRUE(has(hint, "../resource/inline_help/portrait_actions.milo"));
-    const float popup_scale = number(objects.at("shortcuts.grp").data() + 0x21);
-    for (const bool select : {false, true}) {
-      const std::string stem = ui::PortraitShortcutsButtonSurface(select);
-      const auto& mesh = objects.at(stem + ".mesh");
-      CHECK_TRUE(has(mesh, "pop_up_help.ihp"));
-      CHECK_TRUE(has(objects.at(stem + "_border.mesh"), "pop_up_help.ihp"));
-      CHECK_TRUE(has(objects.at(stem + "_surface.grp"), stem + ".mesh"));
-      const float width = 300 * number(mesh.data() + 0x15);
-      const float height = 30 * number(mesh.data() + 0x15 + 20);
-      const float x = number(mesh.data() + 0x15 + 36) + width / 2;
-      CHECK_TRUE(select ? x - width / 2 > 0 : x + width / 2 < 0);
-      // The hint scales its authored controls before the popup fits the canvas.
-      const float logical_per_unit = 320.f / ui::PortraitSplash(aspect).width;
-      CHECK_TRUE(height * 1.4f * popup_scale * logical_per_unit >= 44);
-    }
-  }
-  return Finish();
-}
-
 int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
   using namespace header_test;
   namespace adapter = settings::ultimate_adapter;
@@ -1436,7 +1386,7 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       CHECK_EQ(count(localized, "splash_dlc", text("recomp.library.refresh_songs")), 1);
       CHECK_EQ(count(localized, "rbbz_download_progress",
                      text("recomp.store.download_progress")), 1);
-      CHECK_EQ(count(localized, "rbbz_manage_songs", text("recomp.input.interface.manage")), 1);
+      CHECK_EQ(count(localized, "rbbz_manage_unavailable", text("recomp.library.manage")), 1);
       CHECK_EQ(count(localized, "rbbz_manage_title", text("recomp.library.manage.header")), 1);
       CHECK_EQ(count(localized, "loading_tip_03", text("recomp.loading.tip_03.default")), 1);
       CHECK_EQ(count(localized, "rbbz_graphics_preparing", text("recomp.graphics.preparing")), 1);
@@ -1535,8 +1485,10 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     const auto* portrait_update = Method(portrait_song, "song_select_panel", "update_current_song");
     const auto* portrait_actions = Method(portrait_song, manage::kLibraryPanel, "BUTTON_DOWN_MSG");
     const auto* portrait_confirm = Method(portrait_song, manage::kLibraryPanel, "redraw");
-    CHECK_TRUE(portrait_update && Has(*portrait_update, "portrait_manage_entry.lbl"));
-    CHECK_TRUE(portrait_buttons && Has(*portrait_buttons, "rbbz-manage/song/%i/%i/%s") &&
+    CHECK_TRUE(portrait_update && Has(*portrait_update, "rbbz_manage_hint"));
+    const auto* manage_selected = Method(portrait_song, "song_select_panel", "rbbz_manage_selected");
+    CHECK_TRUE(manage_selected && Has(*manage_selected, "rbbz-manage/song/%i/%i/%s"));
+    CHECK_TRUE(portrait_buttons && Has(*portrait_buttons, "rbbz_manage_selected") &&
                Has(*portrait_buttons, "rbbz_manage_package_member"));
     CHECK_TRUE(portrait_actions && Has(*portrait_actions, "portrait_action") &&
                Has(*portrait_actions, "rbbz-manage/previous-action") &&
@@ -1545,7 +1497,8 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
                Has(*portrait_confirm, "portrait_manage_confirmation.grp") &&
                Has(*portrait_confirm, "portrait_manage_prompt_cancel.lbl"));
     const auto song_scene = StoredPortraitObjects(portrait_records.at(rb_blitz::ui::input_font::kSongSelectRecord));
-    CHECK_TRUE(song_scene.contains("portrait_manage_entry_icon.mesh"));
+    CHECK_FALSE(song_scene.contains("portrait_manage_entry_icon.mesh"));
+    CHECK_TRUE(song_scene.contains("song_rail_preview.lbl") && song_scene.contains("song_rail_preview.mesh"));
     const auto manage_scene = StoredPortraitObjects(portrait_records.at(manage::kSceneRecord));
     const auto has_member = [](const auto& bytes, std::string_view member) {
       return std::search(bytes.begin(), bytes.end(), member.begin(), member.end()) != bytes.end();
@@ -1628,11 +1581,15 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       const auto* card = Method(song, "rbbz_song_manage_card", "show_card");
       CHECK_TRUE(card && Has(*card, "rbbz-manage/card-match/%i/%i") &&
                  Has(*card, "rank_tier_for_song") && Has(*card, "set_inst_difficulty"));
-      CHECK_TRUE(update && Has(*update, "rbbz_manage") &&
+      CHECK_TRUE(update && Has(*update, "rbbz_manage_hint") &&
                  !Has(*update, "inline_help_leaderboards") && !Has(*update, "rbbz_can_manage"));
+      const auto* manage_selected = Method(song, "song_select_panel", "rbbz_manage_selected");
       CHECK_TRUE(buttons && Has(*buttons, "kAction_ShellOption") &&
-                 Has(*buttons, "get_current_song") &&
-                 Has(*buttons, "rbbz-manage/song/%i/%i/%s"));
+                 Has(*buttons, "rbbz_manage_selected"));
+      CHECK_TRUE(manage_selected && Has(*manage_selected, "get_current_song") &&
+                 Has(*manage_selected, "rbbz-manage/song/%i/%i/%s"));
+      const auto* sections = Method(song, "song_select_panel", "rbbz_scrollbar_sections");
+      CHECK_TRUE(sections && Has(*sections, "get_shortcut_array") && Has(*sections, "shortcut_to_pos"));
       CHECK_TRUE(refresh && Has(*refresh, "rbbz-manage/view-current"));
       const auto* search = Method(song, "song_select_panel", "search_for");
       CHECK_TRUE(search && Has(*search, "rbbz-manage/search"));
@@ -3253,8 +3210,6 @@ void TestNotePrecisionScoring() {
 int main(int argc, char** argv) {
   if (argc == 3 && std::string_view(argv[1]) == "check-download-queue")
     return CheckInstalledDownloadQueue(argv[2]);
-  if (argc == 3 && std::string_view(argv[1]) == "check-shortcuts-buttons")
-    return CheckInstalledShortcutsButtons(argv[2]);
   if (argc == 3 && std::string_view(argv[1]) == "check-offline-powerups")
     return CheckInstalledOfflinePowerups(argv[2]);
   if (argc == 3 && std::string_view(argv[1]) == "check-song-management")
@@ -4527,7 +4482,7 @@ int main(int argc, char** argv) {
       CHECK_EQ(u32(song_rows.at("portrait_row.mat").data() + 0x25), std::bit_cast<uint32_t>(.67f));
       CHECK_EQ(u32(song_rows.at("portrait_header.mat").data() + 0x25), std::bit_cast<uint32_t>(.86f));
       CHECK_TRUE(mobile.contains(font::kPortraitSongSearchRecord));
-      CHECK_TRUE(mobile.contains(font::kPortraitShortcutsRecord));
+      CHECK_TRUE(song_scene.contains("song_rail_preview.lbl"));
       const auto& song_script = mobile.at("ui/song_select/gen/song_select.dtb");
       roots.clear();
       CHECK_TRUE(dtb::Parse(song_script.data(), song_script.size(), &roots, &header, &why));
@@ -4536,21 +4491,19 @@ int main(int argc, char** argv) {
       const auto* songs_load = header_test::Method(roots, "song_select_panel", "finish_load");
       CHECK_TRUE(songs_poll && header_test::Has(*songs_poll, "rbbz_mobile_songs_layout"));
       CHECK_TRUE(songs_load && !header_test::Has(*songs_load, "rbbz_mobile_songs_layout"));
-      for (const auto* retained : {"rbbz_retained_mysongs.lst", "rbbz_retained_song_search.lst",
-                                   "rbbz_retained_shortcuts.lst"})
+      for (const auto* retained : {"rbbz_retained_mysongs.lst", "rbbz_retained_song_search.lst"})
         CHECK_TRUE(songs_load && header_test::Has(*songs_load, retained));
       for (const auto* action : {"rbbz-mobile-layout/songs/ready",
                                  "rbbz-mobile-layout/songs/capture", "rbbz-mobile-layout/songs/restore",
-                                 "portrait_mysongs", "portrait_song_search", "portrait_shortcuts",
-                                 "list_mysongs", "list_store_songpage", "list_popup", "album_black_bg.mesh",
+                                 "portrait_mysongs", "portrait_song_search",
+                                 "list_mysongs", "list_store_songpage", "album_black_bg.mesh",
                                  "genre_year.lbl",
                                  "refresh", "get_local_scale", "get_local_pos"})
         CHECK_TRUE(layout && header_test::Has(*layout, action));
-      for (const auto* action : {"goto_screen", "set_data", "search_for", "set_focus", "update_search_mode"})
+      for (const auto* action : {"goto_screen", "set_data", "search_for", "update_search_mode"})
         CHECK_TRUE(layout && !header_test::Has(*layout, action));
       const auto* song_update = header_test::Method(roots, "song_select_panel", "update_current_song");
-      CHECK_TRUE(song_update && header_test::Has(*song_update, "portrait_manage_entry.lbl") &&
-                 header_test::Has(*song_update, "kAction_ShellOption") &&
+      CHECK_TRUE(song_update && header_test::Has(*song_update, "rbbz_manage_hint") &&
                  header_test::Has(*song_update, "scroller.grp"));
 
       for (const auto& [scene_path, script_path, panel, route, list, stock, compact] : {
@@ -4819,7 +4772,7 @@ int main(int argc, char** argv) {
       CHECK_EQ(instructions, size_t{2});
     }
     BeginCase("portrait payload changes splash buttons, loading layouts and the existing gameplay HUD route");
-    CHECK_EQ(portrait.size(), landscape.size() + 40 + !landscape.contains("ui/gen/game.dtb") +
+    CHECK_EQ(portrait.size(), landscape.size() + 39 + !landscape.contains("ui/gen/game.dtb") +
         !landscape.contains("ui/loading/gen/loading.dtb") +
         !landscape.contains("ui/results_hub/gen/song_results.dtb") +
         !landscape.contains(rb_blitz::ui::input_font::kHudRecord));
@@ -5626,8 +5579,8 @@ int main(int argc, char** argv) {
         CHECK_TRUE(objects.contains(name));
       check_hub_arrow_targets(objects, config.portrait_aspect);
       CHECK_FALSE(objects.contains("scroll_arrow.tex"));
-      CHECK_TRUE(stored_objects(portrait.at(font::kPortraitShortcutsRecord)).contains("list.lbl"));
-      CHECK_FALSE(landscape.contains(font::kPortraitShortcutsRecord));
+      CHECK_TRUE(objects.contains("song_rail_preview.lbl"));
+      CHECK_TRUE(stored_objects(landscape.at(font::kSongSelectRecord)).contains("song_rail_preview.lbl"));
       const auto rows = stored_objects(portrait.at(font::kPortraitSongListRecord));
       for (const char* name : {"song", "filter", "star_1", "star_5", "portrait_row.mesh", "portrait_selected.mesh"})
         CHECK_TRUE(rows.contains(name));

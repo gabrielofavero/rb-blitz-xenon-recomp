@@ -561,7 +561,8 @@ struct PortraitScene {
     for (auto& object : objects) if (object.name == name) return &object;
     return nullptr;
   }
-  void Before(std::string_view member, const std::vector<std::string>& names) {
+  bool InsertDrawMembers(std::string_view member, const std::vector<std::string>& names,
+                         bool after = false) {
     for (auto& object : objects) {
       if (object.type != "Group") continue;
       auto& data = object.data;
@@ -577,12 +578,17 @@ struct PortraitScene {
           std::vector<uint8_t> added;
           for (const auto& name : names) SceneString(added, name);
           PutBe32(data.data() + count_at, count + uint32_t(names.size()));
-          data.insert(data.begin() + at, added.begin(), added.end());
-          return;
+          const auto insert_at = after ? at + 4 + size : at;
+          data.insert(data.begin() + insert_at, added.begin(), added.end());
+          return true;
         }
         at += 4 + size;
       }
     }
+    return false;
+  }
+  void Before(std::string_view member, const std::vector<std::string>& names) {
+    InsertDrawMembers(member, names);
   }
   void RemoveDrawMember(std::string_view member) {
     for (auto& object : objects) {
@@ -2442,8 +2448,7 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
 } // namespace
 
 namespace {
-void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
-                            const std::vector<uint8_t>& buttons, float aspect);
+void AddPortraitPackageTitle(PortraitScene& scene, float aspect);
 }
 
 bool PreparePortraitSongs(const std::vector<uint8_t>& source,
@@ -2508,7 +2513,7 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
   edited.Before("artist.lbl", {"portrait_song_title.lbl"});
   PortraitSurface(edited, buttons, "portrait_song_card", layout.width, layout.card_height,
                   0, layout.card_z, "portrait_song_title.lbl");
-  AddPortraitManageEntry(edited, templates, buttons, aspect);
+  AddPortraitPackageTitle(edited, aspect);
   PortraitSurface(edited, buttons, "portrait_song_viewport", layout.width, layout.list_top - layout.list_bottom,
                   0, (layout.list_top + layout.list_bottom) / 2, {});
   auto* sort = edited.Find("sorting.lbl");
@@ -2529,31 +2534,6 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
   SceneColor(edited.Find("portrait_retry.mat")->data, 0x19, 1, .855f, .086f, 1);
   auto color = *edited.Find("portrait_caption_black.color"); color.name = "portrait_songs.color";
   edited.objects.push_back(std::move(color));
-  // Retain the popup's neon frame, list highlight and native actions.
-  // Fit the complete group together so its animation and internal spacing agree.
-  const float popup_scale = layout.width / 420;
-  PortraitPose(*edited.Find("shortcuts.grp"), popup_scale, 0, 0);
-  PortraitPose(*edited.Find("shortcuts.lst"), 1, 0, 135, "shortcuts.grp");
-  RenameSceneString(edited.Find("shortcuts.lst")->data, "../resource/lists/list_popup.milo",
-                    "../resource/lists/portrait_shortcuts.milo");
-  PortraitPose(*edited.Find("popup_header.lbl"), 1, 0, 190, "shortcuts.grp");
-  PortraitText(*edited.Find("popup_header.lbl"), 28, 350);
-  auto& popup_help = *edited.Find("pop_up_help.ihp");
-  PortraitPose(popup_help, 1.4f, 0, -176, "shortcuts.grp");
-  RenameSceneString(popup_help.data, "../resource/inline_help/default.milo",
-                    "../resource/inline_help/portrait_actions.milo");
-  for (bool select : {false, true}) {
-    const std::string stem = ui::PortraitShortcutsButtonSurface(select);
-    const auto slot = ui::PortraitShortcutsButton(select);
-    PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
-    for (const char* suffix : {".mesh", "_border.mesh"})
-      PortraitParent(*edited.Find(stem + suffix), "pop_up_help.ihp");
-  }
-  auto& popup_animation = edited.Find("pop_up.anim")->data;
-  if (popup_animation.size() != 223 || Be32(popup_animation.data() + 91) != 2)
-    return Fail(error, "portrait shortcut entrance animation changed");
-  for (size_t at : {size_t(95), size_t(103)}) PutFloat(popup_animation.data() + at, .5f * popup_scale);
-  for (size_t at : {size_t(111), size_t(119)}) PutFloat(popup_animation.data() + at, popup_scale);
   if (!PortraitLibraryAnimation(edited, aspect, error)) return false;
   return PackStored(edited.Build(), scene, error);
 }
@@ -3046,16 +3026,7 @@ void QueueLabelColor(PortraitObject& label, std::string_view color) {
   PutBe32(data.data() + color_at, uint32_t(color.size()));
 }
 
-void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
-                            const std::vector<uint8_t>& buttons, float aspect) {
-  constexpr char stem[] = "portrait_manage_entry";
-  const auto slot = ui::PortraitManageEntry(aspect);
-  auto label = *scene.Find("portrait_song_title.lbl");
-  label.name = std::string(stem) + ".lbl";
-  PortraitPose(label, 1, slot.x, slot.z);
-  label.data[PortraitMatrix(label) + 113] = 0;
-  scene.Before("artist.lbl", {label.name});
-  scene.objects.push_back(std::move(label));
+void AddPortraitPackageTitle(PortraitScene& scene, float aspect) {
   auto package = *scene.Find("portrait_song_title.lbl");
   package.name = "portrait_package_title.lbl";
   PortraitPose(package, 1, 0, ui::PortraitSongTool(aspect, false).z);
@@ -3064,19 +3035,35 @@ void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
   package.data[PortraitMatrix(package) + 113] = 0;
   scene.Before("sorting.lbl", {package.name});
   scene.objects.push_back(std::move(package));
-  PortraitSurface(scene, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
-  SceneColor(scene.Find("portrait_manage_entry.mat")->data, 0x19, .063f, .051f, .11f, .92f);
-  QueueShape pencil;
-  pencil.Stroke({-5, -5}, {4, 4}, 4.8f);
-  pencil.Stroke({5.3f, 5.3f}, {7.4f, 7.4f}, 4.8f);
-  pencil.Fan({{-8.7f, -8.7f}, {-7.4f, -4.9f}, {-4.9f, -7.4f}}, {-7, -7});
-  for (auto& point : pencil.vertices)
-    for (auto& coordinate : point) coordinate *= .70f;
-  QueueArt{scene, templates}.Mesh(std::string(stem) + "_icon", pencil, {1, 1, 1, 1}, slot.x, slot.z);
-  PortraitHiddenGroup(scene, templates, "portrait_manage_entry_icon.grp", {"portrait_manage_entry_icon.mesh"});
 }
 
 }  // namespace
+
+bool PrepareSongRailPreview(const std::vector<uint8_t>& source, const std::vector<uint8_t>& button_source,
+                            std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, buttons;
+  if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error)) return false;
+  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+    return Fail(error, "song scrollbar art template revision changed");
+  PortraitScene edited(bytes), templates(buttons);
+  const auto* artist = edited.Find("artist.lbl");
+  if (!artist || artist->type != "UILabel" || !edited.InsertDrawMembers("songs.lst", {"song_rail_preview.lbl"}, true))
+    return Fail(error, "song scrollbar preview has no native list or label");
+  auto label = *artist;
+  label.name = "song_rail_preview.lbl";
+  PortraitPose(label, 1, 0, 0);
+  PortraitText(label, 17.f, 0);
+  RenameSceneString(label.data, "leaderboard_song_artistname", "");
+  label.data[PortraitMatrix(label) + 113] = 1;
+  edited.objects.push_back(std::move(label));
+
+  QueueShape bubble;
+  bubble.Box(0, 0, 100, 32, 11);
+  bubble.Fan({{47, -6}, {57, 0}, {47, 6}}, {50, 0});
+  QueueArt{edited, templates}.Mesh("song_rail_preview", bubble, {.025f, .018f, .035f, .96f});
+  PortraitHiddenGroup(edited, templates, "song_rail_preview_art.grp", {"song_rail_preview.mesh"});
+  return PackStored(edited.Build(), scene, error);
+}
 
 namespace {
 void AddSongManagementPrompt(PortraitScene& scene, PortraitScene& templates,
@@ -4196,21 +4183,6 @@ bool PreparePortraitPowerupList(const std::vector<uint8_t>& source, bool categor
         PutFloat(arrow.data.data() + at + 36, right ? 46.f : -46.f);
     }
   }
-  return PackStored(edited.Build(), scene, error);
-}
-
-bool PreparePortraitShortcuts(const std::vector<uint8_t>& source,
-                             std::vector<uint8_t>* scene, std::string* error) {
-  std::vector<uint8_t> bytes;
-  if (!DecodeStream(source, &bytes, error)) return false;
-  if (bytes.size() != 3288 || Crc32(bytes.data(), bytes.size()) != 0x3AA51362)
-    return Fail(error, "portrait shortcut list source revision changed");
-  PortraitScene edited(bytes);
-  PutFloat(edited.directory.data() + edited.directory.size() - 29, 48);
-  PortraitText(*edited.Find("list.lbl"), 28, 350);
-  // Stretch the existing native selection cell along the list's vertical axis.
-  auto& slot = edited.Find("slot.mesh")->data;
-  for (size_t at : {size_t(0x15), size_t(0x45)}) PutFloat(slot.data() + at + 32, 1.6f);
   return PackStored(edited.Build(), scene, error);
 }
 

@@ -2649,10 +2649,7 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
               c({s("if"), c({s("||"), song, is_random}), std::move(launch)})});
   const auto layout = ui::PortraitSongs(aspect);
   std::vector<Node> apply{s("rbbz_portrait_layout")};
-  apply.push_back(c({s("popup_neon"), s("set_local_scale"), f(1), f(1), f(1.75f)}));
-  apply.push_back(c({s("popup_neon"), s("set_local_pos"), f(0), f(0), f(0)}));
   apply.push_back(c({s("portrait_search.lbl"), s("set_token_fmt"), s("search")}));
-  apply.push_back(c({s("portrait_manage_entry.lbl"), s("set_token_fmt"), s("rbbz_manage_songs")}));
   for (const auto& [name, token] : {
       std::pair{"portrait_tab_songs.lbl", "my_songs"}, std::pair{"portrait_tab_store.lbl", "store"},
       std::pair{"portrait_tab_messages.lbl", "header_inbox"}, std::pair{"portrait_tab_recs.lbl", "recs"}}) {
@@ -2722,8 +2719,7 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
       else root.kids.push_back(Node::Array({s("poll"), poll_layout}));
       auto* load = PanelMethod(&staged, "song_select_panel", "finish_load");
       for (const auto& [list, retained] : {std::pair{"songs.lst", "rbbz_retained_mysongs.lst"},
-           std::pair{"song_search.lst", "rbbz_retained_song_search.lst"},
-           std::pair{"shortcuts.lst", "rbbz_retained_shortcuts.lst"}}) {
+           std::pair{"song_search.lst", "rbbz_retained_song_search.lst"}}) {
         // Keep the resident retail art alive while the same visible list uses
         // compact rows. The owner directory releases both on unload.
         load->kids.push_back(c({s("new"), s("UIList"), s(retained)}));
@@ -2762,7 +2758,6 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
         bookmark(s(text), s("alignment"));
         compact.push_back(c({s(text), s("set"), s("alignment"), Node::Int(0x21)}));
       }
-      label("popup_header.lbl", 350, 28);
 
       // These controls stay in their retail parent graph. The shared groups
       // move to identity in portrait, so child positions match the compact scene.
@@ -2805,22 +2800,14 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
       compact.push_back(c({album_background, s("set"), s("showing"), s("FALSE")}));
       pose("diff_meter_rnd", layout.DifficultyX(), layout.detail_text_z, .32f, .32f);
       pose("InlineHelp.ihp", 0, -197);
-      pose("shortcuts.grp", 0, 0, layout.width / 420, layout.width / 420);
-      pose("shortcuts.lst", 0, 135);
-      pose("popup_header.lbl", 0, 190);
-      pose("pop_up_help.ihp", 0, -176, 1.4f, 1.4f);
-      pose("popup_neon", 0, 0, 1, 1.75f);
 
       for (const auto& [name, landscape_style, portrait_style] : {
            std::tuple{"songs.lst", "list_mysongs", "portrait_mysongs"},
-           std::tuple{"song_search.lst", "list_store_songpage", "portrait_song_search"},
-           std::tuple{"shortcuts.lst", "list_popup", "portrait_shortcuts"}}) {
+           std::tuple{"song_search.lst", "list_store_songpage", "portrait_song_search"}}) {
         for (const auto& key : {"display_num", "max_display"}) bookmark(s(name), s(key));
         restore.push_back(c({s(name), s("set"), s("list_resource"), s(landscape_style)}));
-        if (std::string_view(name) != "shortcuts.lst") {
-          compact.push_back(c({s(name), s("set"), s("display_num"), Node::Int(rows)}));
-          compact.push_back(c({s(name), s("set"), s("max_display"), Node::Int(rows - 1)}));
-        }
+        compact.push_back(c({s(name), s("set"), s("display_num"), Node::Int(rows)}));
+        compact.push_back(c({s(name), s("set"), s("max_display"), Node::Int(rows - 1)}));
         compact.push_back(c({s(name), s("set"), s("list_resource"), s(portrait_style)}));
         compact.push_back(c({s(name), s("refresh")}));
         restore.push_back(c({s(name), s("refresh")}));
@@ -2835,8 +2822,7 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
       }
       for (const auto& [name, token] : {std::pair{"portrait_tab_songs.lbl", "my_songs"},
            std::pair{"portrait_tab_store.lbl", "store"}, std::pair{"portrait_tab_messages.lbl", "header_inbox"},
-           std::pair{"portrait_tab_recs.lbl", "recs"}, std::pair{"portrait_search.lbl", "search"},
-           std::pair{"portrait_manage_entry.lbl", "rbbz_manage_songs"}}) {
+           std::pair{"portrait_tab_recs.lbl", "recs"}, std::pair{"portrait_search.lbl", "search"}}) {
         compact.push_back(c({s(name), s("set_token_fmt"), s(token)}));
       }
       compact.push_back(set(kMode, Node::Int(1)));
@@ -2850,7 +2836,11 @@ bool AddPortraitSongsLayout(std::vector<Node>* roots, float aspect, std::string*
           c({s("unless"), c({s("=="), property(kRevision), version}), c({s("do"),
               set(kReady, Node::Int(1)), set(kRevision, version),
               c({s("if_else"), read("portrait"),
-                  c({s("unless"), property(kMode), c({s("do"), write("capture"),
+                  c({s("unless"), property(kMode), c({s("do"),
+                      c({s("if"), c({s("shortcuts.grp"), s("showing")}),
+                          showing("shortcuts.grp", false),
+                          c({Node::Var("this"), s("set_focus"), s("songs.lst")})}),
+                      write("capture"),
                       c(std::move(record)), c(std::move(compact)), write("restore")})}),
                   c({s("if"), property(kMode), c({s("do"), write("capture"),
                       c(std::move(restore)), write("restore")})})})})})})})}));
@@ -5268,11 +5258,11 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       {
         std::string why;
         screen::AddLocaleEntry(&roots, "rbbz_manage", text("recomp.library.manage"), &why);
+        screen::AddLocaleEntry(&roots, "rbbz_manage_unavailable", text("recomp.library.manage"), &why);
         screen::AddLocaleEntry(&roots, "rbbz_manage_locale", locale_id, &why);
         screen::AddLocaleEntry(&roots, "rbbz_manage_cancel", text("recomp.store.cancel"), &why);
         screen::AddLocaleEntry(&roots, "rbbz_music_library_empty", text("recomp.library.empty"), &why);
         if (portrait_interface) {
-          screen::AddLocaleEntry(&roots, "rbbz_manage_songs", text("recomp.input.interface.manage"), &why);
           screen::AddLocaleEntry(&roots, "rbbz_manage_title", text("recomp.library.manage.header"), &why);
         }
       }
@@ -5510,8 +5500,6 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
                 &built[grouped ? font::kPortraitSongListRecord : font::kPortraitSongSearchRecord], error))
           return false;
       }
-      if (!read("ui/resource/lists/gen/list_popup.milo_xbox", &source, error) ||
-          !font::PreparePortraitShortcuts(source, &built[font::kPortraitShortcutsRecord], error)) return false;
     }
   }
   const auto management_portrait = portrait_interface ? std::optional{menu_config.portrait_aspect} : std::nullopt;
@@ -6214,9 +6202,6 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           !ui::input_font::PreparePortraitSongList(source, buttons, grouped, &scene, error)) return false;
       built[grouped ? ui::input_font::kPortraitSongListRecord : ui::input_font::kPortraitSongSearchRecord] = std::move(scene);
     }
-    if (!read("ui/resource/lists/gen/list_popup.milo_xbox", &source, error) ||
-        !ui::input_font::PreparePortraitShortcuts(source, &scene, error)) return false;
-    built[ui::input_font::kPortraitShortcutsRecord] = std::move(scene);
     if (!read(ui::input_font::kInlineHelpRecord, &source, error) ||
         !ui::input_font::PreparePortraitActions(source,
             screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
@@ -6378,6 +6363,20 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     } else {
       if (error) *error = "the required graphics loading gate could not be authored: " + why;
       return false;
+    }
+  }
+  {
+    namespace font = ui::input_font;
+    std::vector<uint8_t> stock, buttons, scene;
+    const auto existing = built.find(font::kSongSelectRecord);
+    std::string why;
+    if ((existing != built.end() || read(font::kSongSelectRecord, &stock, &why)) &&
+        read(font::kListRecord, &buttons, &why) &&
+        font::PrepareSongRailPreview(existing == built.end() ? stock : existing->second,
+                                     buttons, &scene, &why)) {
+      built.insert_or_assign(font::kSongSelectRecord, std::move(scene));
+    } else {
+      note("the song scrollbar preview scene could not be prepared: " + why);
     }
   }
   if (portrait_interface) {
