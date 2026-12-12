@@ -94,6 +94,7 @@
 
 
 REX_EXTERN(__imp__sub_82757F50);
+REX_EXTERN(__imp__sub_82757A88);  // ShellMusic loading predicate used by the panel
 REX_EXTERN(__imp__sub_827586D8);
 REX_EXTERN(__imp__sub_82758B98);  // ShellMusic::Start
 REX_EXTERN(__imp__sub_827583F8);  // ShellMusic::StopStreams
@@ -1897,6 +1898,17 @@ bool AnswerPlayQuery(const std::string_view path, bool* answer) {
 extern "C" REX_FUNC(sub_82757F50) {
   if (SubstituteFilename(base, ctx)) return;
   __imp__sub_82757F50(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_82757A88) {
+  // A deferred Load leaves the native prebuffer flag set without a buffer to
+  // finish. Let the panel enter silently so its normal Poll can start the
+  // selected library track as soon as the worker publishes the mount.
+  if (g_menu_music_enabled && g_waiting_for_pool && g_music && ctx.r3.u32 == g_music) {
+    ctx.r3.u64 = 1;
+    return;
+  }
+  __imp__sub_82757A88(ctx, base);
 }
 
 // Native Start calls this selector before creating the stream.

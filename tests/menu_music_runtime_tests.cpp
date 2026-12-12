@@ -92,6 +92,11 @@ extern "C" REX_FUNC(__imp__sub_82757F50) {
   CHECK_EQ(ctx.r7.u64, loaded.starts_with("sfx/shell/") ? 1u : 0u);
   Store(base, kMusic + 68, ctx.r4.u32);
 }
+extern "C" REX_FUNC(__imp__sub_82757A88) {
+  const auto music = ctx.r3.u32;
+  ctx.r3.u64 = !base[music + 60] ||
+               (LoadBe32(base, music + 76) && !LoadBe32(base, music + 80));
+}
 extern "C" REX_FUNC(__imp__sub_82757D40) { ctx.r3.u32 = native_start_offset_ms; }
 extern "C" REX_FUNC(__imp__sub_82758B98) {
   ++starts;
@@ -1080,9 +1085,21 @@ void TestAsyncStartup(bool bundled) {
   std::array<uint8_t, 65536> memory{};
   PPCContext ctx{};
   ctx.r1.u32 = 0xF000; ctx.r3.u32 = kMusic; ctx.r4.u32 = 0x2000; ctx.r31.u64 = 0xABCDEF;
+  memory[kMusic + 60] = 1;  // Retail initializes the player for a memory preload.
   std::strcpy(reinterpret_cast<char*>(memory.data() + ctx.r4.u32), kTitleTracks[0]);
+  auto readiness = ctx;
+  sub_82757A88(readiness, memory.data());
+  CHECK_EQ(readiness.r3.u32, 0u);
   sub_82757F50(ctx, memory.data());
   CHECK_EQ(loads, 0u);
+  readiness.r3.u32 = kMusic;
+  sub_82757A88(readiness, memory.data());
+  CHECK_EQ(readiness.r3.u32, 1u);  // The title screen can enter before the mount finishes.
+  constexpr uint32_t other_music = kMusic + 0x100;
+  memory[other_music + 60] = 1;
+  readiness.r3.u32 = other_music;
+  sub_82757A88(readiness, memory.data());
+  CHECK_EQ(readiness.r3.u32, 0u);
   sub_82758B98(ctx, memory.data());
   CHECK_EQ(starts, 0u);
   CHECK_TRUE(g_waiting_for_pool);
