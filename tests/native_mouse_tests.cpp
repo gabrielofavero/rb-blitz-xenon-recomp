@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "input/native_menu.h"
+#include "input/portrait_results_pager.h"
 #include "input/touch_scroll.h"
 #include "input/reading_viewport.h"
 #include "input/inline_help.h"
@@ -100,6 +101,51 @@ int main() {
     words[directory + 4] = 0;
     CHECK_EQ(PanelDirectoryFromDrawable(drawable, read), 0u);
     CHECK_EQ(PanelDirectoryFromDrawable(0, read), 0u);
+  }
+  BeginCase("portrait results indicator changes ease in either direction and can reverse in flight");
+  {
+    PortraitResultsPager pager;
+    CHECK_TRUE(pager.Position(0) == 0.f);
+    pager.Select(true, 1.);
+    const float position = pager.Position(1.10);
+    CHECK_TRUE(position > 0.f && position < 1.f);
+    pager.Select(false, 1.10);
+    CHECK_TRUE(pager.Position(1.10) == position);
+    CHECK_TRUE(pager.Position(1.20) < position);
+    CHECK_TRUE(pager.Position(1.40) == 0.f);
+  }
+  BeginCase("portrait results swipes track the finger and settle on the chosen page");
+  {
+    PortraitResultsPager pager;
+    CHECK_TRUE(PortraitResultsPager::Horizontal(-30.f, 5.f, 12.f));
+    CHECK_FALSE(PortraitResultsPager::Horizontal(-30.f, 35.f, 12.f));
+    pager.Drag(-.2f, 1.);
+    CHECK_TRUE(pager.Position(2.) == .2f);
+    pager.Release(-40.f, 5.f, 2.);
+    CHECK_TRUE(pager.Position(2.) == .2f);
+    CHECK_TRUE(pager.Position(2.30) == 1.f);
+    pager.Drag(.25f, 3.);
+    CHECK_TRUE(pager.Position(3.) == .75f);
+    pager.Release(50.f, 5.f, 3.);
+    CHECK_TRUE(pager.Position(3.30) == 0.f);
+    pager.Drag(.25f, 4.);
+    pager.Release(50.f, 0.f, 4.);
+    CHECK_TRUE(pager.Position(4.) == 0.f);
+  }
+  BeginCase("portrait results short, diagonal and canceled drags return to the selected page");
+  {
+    PortraitResultsPager pager;
+    pager.Drag(-.05f, 1.);
+    pager.Release(-20.f, 2.f, 1.);
+    CHECK_TRUE(pager.Position(1.30) == 0.f);
+    pager.Drag(-.2f, 2.);
+    pager.Release(-60.f, 70.f, 2.);
+    CHECK_TRUE(pager.Position(2.30) == 0.f);
+    pager.Select(true, 3.);
+    pager.Drag(.3f, 4.);
+    pager.CancelDrag(4.);
+    CHECK_TRUE(pager.Position(4.) == .7f);
+    CHECK_TRUE(pager.Position(4.30) == 1.f);
   }
   const auto scroll_point = [](float y, float x = 100.f, float pitch = 40.f) {
     return TouchScrollPoint{x, y, y / pitch};

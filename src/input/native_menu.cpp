@@ -44,6 +44,7 @@
 #include "ui/portrait_dialog.h"
 #include "hooks/portrait_layout.h"
 #include "input/portrait_panel.h"
+#include "input/portrait_results_pager.h"
 #include "input/dialog_target.h"
 #include "input/menu_marquee.h"
 #include "hooks/render_settings.h"
@@ -321,20 +322,20 @@ SliderTouchDrag audio_slider_touch;
 struct ResultsFooterHit { MenuBounds bounds; uint16_t button; };
 struct ResultsTouchTarget {
   uint32_t frame = 0;
-  std::optional<MenuBounds> center;
+  std::optional<MenuBounds> swipe_area;
   std::array<std::optional<MenuBounds>, 2> indicators;
   std::array<std::optional<ResultsFooterHit>, 2> footer;
 };
 struct ResultsTouchPress {
   MenuPoint start;
   float x, y;
-  bool moved = false;
+  bool in_swipe_area = false, moved = false, dragging = false;
 };
 ResultsTouchTarget results_target;
 std::optional<ResultsTouchPress> results_press;
 bool results_touch_active = false;
-bool results_accuracy = false;
-thread_local bool results_accuracy_visible = false;
+PortraitResultsPager results_pager;
+thread_local float results_page_position = 0;
 constexpr float kReadingLineStep = 18;
 thread_local uint32_t touch_draw_list = 0;
 thread_local float touch_draw_position = 0;
@@ -355,6 +356,7 @@ void ResetTouchScroll() {
   audio_slider_touch.Reset();
   results_target = {};
   results_press.reset();
+  results_pager.CancelDrag(TouchTime());
   powerup_category_touch.reset();
 }
 struct PowerupInfoTarget {
@@ -668,6 +670,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     audio_slider_touch.Reset();
     results_target = {};
     results_press.reset();
+    results_pager.CancelDrag(TouchTime());
     powerup_categories = {};
     powerup_category_touch.reset();
     powerup_switch.reset();
@@ -684,7 +687,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     queue.Reset();
   if (screen != current_screen) {
     ++screen_generation;
-    results_accuracy = false;
+    results_pager = {};
   }
   current_screen = screen; current_focus = focus; menu_available = allowed;
   current_panel = panel;
@@ -974,6 +977,7 @@ void CancelMenuTouch() {
   audio_slider_target = {};
   audio_slider_touch.Reset();
   results_press.reset();
+  results_pager.CancelDrag(TouchTime());
   powerup_category_touch.reset();
 }
 bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, double age_seconds) {
@@ -988,6 +992,7 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     ResetListTouch();
     reading_target.scroll.Reset(); reading_target.captured = false;
     results_press.reset();
+    results_pager.CancelDrag(now);
     return consumed;
   }
   const bool slider_touch = phase == MenuTouchPhase::kDown
@@ -999,18 +1004,28 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     return true;
   }
   if (results_touch_active) {
-    if (phase == MenuTouchPhase::kDown) results_press = ResultsTouchPress{point, x, y};
+    const bool fresh = results_target.frame + 1 >= observed_menu_frame;
+    if (phase == MenuTouchPhase::kDown) {
+      results_press = ResultsTouchPress{point, x, y, fresh && results_target.swipe_area &&
+                                                   results_target.swipe_area->Contains(point)};
+    }
     menu_pointer = point;
     if (!results_press) return true;
     const float dx = x - results_press->x, dy = y - results_press->y;
     results_press->moved |= std::max(std::abs(dx), std::abs(dy)) > 12;
+    if (phase == MenuTouchPhase::kMove && fresh && results_press->in_swipe_area) {
+      results_press->dragging |= PortraitResultsPager::Horizontal(dx, dy, 12.f);
+      if (results_press->dragging) results_pager.Drag(point.x - results_press->start.x, now);
+    }
     if (phase == MenuTouchPhase::kUp) {
       const auto press = *results_press;
       results_press.reset();
-      if (results_target.frame + 1 < observed_menu_frame) return true;
-      if (results_target.center && results_target.center->Contains(press.start) &&
-          std::abs(dx) >= 28 && std::abs(dx) >= 1.3f * std::abs(dy)) {
-        results_accuracy = dx < 0;
+      if (!fresh) {
+        results_pager.CancelDrag(now);
+        return true;
+      }
+      if (press.in_swipe_area && (press.moved || press.dragging)) {
+        results_pager.Release(dx, dy, now);
       } else if (!press.moved) {
         for (size_t i = 0; i < results_target.footer.size(); ++i) {
           const auto& footer = results_target.footer[i];
@@ -1020,7 +1035,7 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
           }
           const auto& indicator = results_target.indicators[i];
           if (indicator && indicator->Contains(press.start) && indicator->Contains(point)) {
-            results_accuracy = i != 0;
+            results_pager.Select(i != 0, now);
             break;
           }
         }
@@ -1279,19 +1294,19 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   {
     std::lock_guard lock(mutex);
     if (!PointerGeometryUsable()) queue.Context(current_screen, current_focus, false, current_panel);
-    results_accuracy_visible = results_accuracy;
+    const double now = TouchTime();
+    results_page_position = results_pager.Position(now);
     if (!queue.enabled() || !last_device::Current().using_touch ||
         reading_target.frame + 1 < frame_number) {
       reading_target.scroll.Reset(); reading_target.captured = false;
     }
-    reading_target.scroll.Advance(TouchTime());
+    reading_target.scroll.Advance(now);
     if (reading_target.scroll.OwnsView())
       reading_target.offset = reading_target.scroll.Position() * kReadingLineStep;
     if (!queue.enabled() || !last_device::Current().using_touch || !fresh ||
         touch_target.list != current_focus) {
       ResetListTouch();
     }
-    const double now = TouchTime();
     if (download_queue && fresh && queue.enabled()) {
       stick_step = download_queue_stick.TakeStep(now);
       if (stick_step) ResetListTouch();
@@ -1458,7 +1473,9 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
       for (size_t i = 0; i < results_target.indicators.size(); ++i) {
         const auto& indicator = results_target.indicators[i];
         if (indicator && indicator->Contains(event->point)) {
-          results_accuracy_visible = results_accuracy = i != 0;
+          const double now = TouchTime();
+          results_pager.Select(i != 0, now);
+          results_page_position = results_pager.Position(now);
           return;
         }
         const auto& footer = results_target.footer[i];
@@ -3497,9 +3514,14 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
     if (index == 0) {
       ResultsTouchTarget target;
       target.frame = frame_number;
-      target.center = ProjectMenuBox(ctx, base, fit.X(-layout.width / 2), 0,
+      target.swipe_area = ProjectMenuBox(ctx, base, fit.X(-layout.width / 2), 0,
           fit.Z(layout.rail_bottom), layout.width * fit.scale,
           (layout.rail_top - layout.rail_bottom) * fit.scale);
+      if (target.swipe_area) {
+        // The backdrop spans the presented frame, including the gutters outside the safe fit.
+        target.swipe_area->left = 0;
+        target.swipe_area->right = 1;
+      }
       for (size_t i = 0; i < target.indicators.size(); ++i) {
         const auto indicator = layout.Indicator(i);
         target.indicators[i] = ProjectMenuBox(ctx, base, fit.X(indicator.x - 14), 0,
@@ -4604,7 +4626,7 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
   constexpr uint32_t kLocalMatrix = 8;
   constexpr uint32_t kMatrixScaleZ = 40;
   struct SavedTransform { uint32_t object; std::array<uint8_t, 64> local; };
-  std::array<SavedTransform, 3> saved;
+  std::array<SavedTransform, 5> saved;
   size_t changed = 0;
   std::array<std::pair<uint32_t, uint8_t>, 4> visibility;
   size_t visibility_changed = 0;
@@ -4683,26 +4705,42 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
               (top - bottom) / (203 * sz));
       }
     }
-    const auto show_indicator = [&](const char* group_name, const char* mesh_name, bool active) {
+    const auto show_indicator = [&](const char* group_name, const char* mesh_name, float active) {
       showing(group(group_name), true);
       const auto mesh = SceneMesh(ctx, base, dir, mesh_name);
       const auto material = mesh ? U32(base, mesh + 292) : 0;
       if (!material) return;
-      const auto color = active ? ui::kMenuButtonHover : std::array{.48f, .48f, .48f, 1.f};
-      for (size_t i = 0; i < color.size(); ++i) Float(base, material + 44 + uint32_t(i) * 4, color[i]);
+      constexpr std::array inactive{.48f, .48f, .48f, 1.f};
+      for (size_t i = 0; i < inactive.size(); ++i)
+        Float(base, material + 44 + uint32_t(i) * 4, std::lerp(inactive[i], ui::kMenuButtonHover[i], active));
       rex::memory::store_and_swap<uint32_t>(base + material + 520, U32(base, material + 520) | 1);
     };
-    show_indicator("portrait_score_page_surface.grp", "portrait_score_page.mesh", !results_accuracy_visible);
-    show_indicator("portrait_accuracy_page_surface.grp", "portrait_accuracy_page.mesh", results_accuracy_visible);
-  } else if (results_accuracy_visible) {
-    const auto accuracy = group("portrait_accuracy.grp");
-    if (accuracy) {
-      showing(group("all.grp"), false);
-      showing(accuracy, true);
+    show_indicator("portrait_score_page_surface.grp", "portrait_score_page.mesh", 1 - results_page_position);
+    show_indicator("portrait_accuracy_page_surface.grp", "portrait_accuracy_page.mesh", results_page_position);
+    draw(ctx, base);
+    return;
+  }
+
+  const auto all = group("all.grp");
+  const auto accuracy = results_page_position > 0 ? group("portrait_accuracy.grp") : 0;
+  const float page = accuracy ? results_page_position : 0;
+  if (accuracy) {
+    showing(accuracy, true);
+    if (page == 1.f) showing(all, false);
+    else {
+      // Move the two guest groups side by side across one screen width.
+      const auto viewport = ui::CurrentPortraitViewport();
+      const float width = viewport.height > 0 ? 480 * viewport.width / viewport.height : layout.canvas_width;
+      const float travel = width / fit.scale;
+      const auto slide = [&](uint32_t transform, float offset) {
+        if (transform) place(transform, F32(base, transform + 56) + offset,
+                             F32(base, transform + 64), 1, 1);
+      };
+      slide(all, -page * travel);
+      slide(accuracy, (1 - page) * travel);
     }
-  } else {
-    const auto all = group("all.grp");
-    if (!all) { draw(ctx, base); return; }
+  }
+  if (all && page < 1.f) {
     // Parent.trans carries the native entrance/exit motion. Its settled
     // translation is +50 Z in transition.anim.
     const float settled_z = F32(base, all + 64) + 50;
