@@ -4197,8 +4197,9 @@ bool PreparePortraitPowerupList(const std::vector<uint8_t>& source, bool categor
            categories ? 120.f : 64.f);
   if (categories) {
     PortraitPose(*edited.Find("medium.grp"), 1, 0, 0);
+    // Keep the border and glow close to the icon so they clear the caption below.
     for (const char* name : {"activePowerup.mesh", "highlight_med.mesh", "glow_med.mesh"})
-      PortraitPose(*edited.Find(name), std::string_view(name) == "activePowerup.mesh" ? 1.f : 1.2f, 0, 0);
+      PortraitPose(*edited.Find(name), 1, 0, 0);
     std::erase_if(edited.objects, [](const auto& object) { return object.type == "UIListArrow"; });
     PortraitPose(*edited.Find("empty.lbl"), 1, 0, 0);
     PortraitText(*edited.Find("empty.lbl"), 14, 90);

@@ -239,8 +239,8 @@ struct Geometry {
   int selected = -1;
 };
 thread_local Geometry geometry;
-// Power-up categories remain directly selectable while an inner choice list
-// owns native focus. Only the projected targets cross to the touch thread.
+// Portrait touch can use the category icons and captions with either list focused.
+// Pointer clicks can also reach categories while the inner choice list has focus.
 struct PowerupCategoryTargets {
   struct Caption {
     uint32_t frame = 0;
@@ -248,6 +248,7 @@ struct PowerupCategoryTargets {
   };
   uint32_t frame = 0;
   bool inner_open = false;
+  bool portrait = false;
   MenuBounds bounds;
   std::vector<MenuRow> rows;
   std::array<Caption, 3> captions;
@@ -1027,10 +1028,10 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     }
     return true;
   }
-  // The category selector is a separate native list from the focused inner
-  // choices. Treat a short touch on it as a direct category selection in either
-  // orientation; leave horizontal drags to the focused choice carousel.
-  const int category = powerup_categories.inner_open && powerup_categories.frame + 1 >= observed_menu_frame
+  // Portrait category taps carry the row through release so they can open the
+  // choices directly, including taps on captions outside the icon bounds.
+  const int category = (powerup_categories.portrait || powerup_categories.inner_open) &&
+      powerup_categories.frame + 1 >= observed_menu_frame
       ? powerup_categories.Hit(point) : -1;
   if (phase == MenuTouchPhase::kDown) {
     powerup_category_touch.reset();
@@ -1048,8 +1049,10 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     if (phase == MenuTouchPhase::kUp) {
       const auto press = *powerup_category_touch;
       powerup_category_touch.reset();
-      if (!press.moved && press.row == category)
-        queue.Push(MouseAction::kAccept, point);
+      if (!press.moved && press.row == category) {
+        if (powerup_categories.portrait) queue.Push(MouseAction::kPowerupCategory, point, category);
+        else queue.Push(MouseAction::kAccept, point);
+      }
     }
     return true;
   }
@@ -1335,8 +1338,10 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     enabled = queue.enabled();
     can_pulse = queue.CanPulse();
     focus_revision = window_focus_revision;
-    if (event && event->action == MouseAction::kAccept && powerup_categories.inner_open &&
-        powerup_categories.frame + 1 == frame_number)
+    if (event && event->action == MouseAction::kPowerupCategory)
+      clicked_category = event->row;
+    else if (event && event->action == MouseAction::kAccept && powerup_categories.inner_open &&
+             powerup_categories.frame + 1 == frame_number)
       clicked_category = powerup_categories.Hit(event->point);
     if (enabled) audio_slider_step = audio_slider_touch.TakeStep();
     else audio_slider_touch.Reset();
@@ -1415,8 +1420,8 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
         (event && event->action != MouseAction::kMove)) {
       powerup_switch.reset();
     } else if (focus_name == "powerup_select.lst" && fresh && can_pulse) {
-      // Cancel has restored the equipped items and focus. Confirm only once
-      // the pad filter has delivered its release and the category list is drawn.
+      // When switching from an inner list, wait for Cancel to restore the
+      // equipped items and for the pad filter to deliver its release.
       powerup_switch.reset();
       if (std::ranges::any_of(geometry.rows, [&](const MenuRow& row) {
             return row.index == pending.row && row.enabled;
@@ -1528,15 +1533,18 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
                   hint_targets.empty() ? 0 : hint_targets.back().frame, frame_number);
   }
   if (powerup_info) return;
-  if (clicked_category >= 0 && open_category >= 0) {
-    if (clicked_category != open_category) {
+  const bool category_touch = event->action == MouseAction::kPowerupCategory;
+  if (category_touch || (clicked_category >= 0 && open_category >= 0)) {
+    const bool category_focused = powerup_panel && focus_name == "powerup_select.lst";
+    if (clicked_category >= 0 && clicked_category != open_category &&
+        (open_category >= 0 || (category_touch && portrait_page && category_focused))) {
       touch_highlight.Reset();
       scroll_follow.Reset();
       std::lock_guard lock(mutex);
       if (window_focus_revision == focus_revision && queue.CanPulse()) {
         powerup_switch = PowerupCategorySwitch{current_screen, current_panel, current_focus, frame_number,
                                                focus_revision, clicked_category};
-        queue.Pulse(MouseAction::kBack);
+        if (open_category >= 0) queue.Pulse(MouseAction::kBack);
       }
     }
     return;
@@ -4432,13 +4440,20 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   // remapping cannot infer its axis from two row centers in this layout.
   if (portrait && DrawScreenName() == "recommendation_screen" &&
       ObjectName(base, list_header) == "recommendations.lst") result.horizontal = true;
-  if (powerup_category_list && !focused &&
-      PowerupChoiceCategory(ObjectName(base, ObjectBase(base, current_focus))) >= 0) {
-    std::lock_guard lock(mutex);
-    powerup_categories.frame = frame_number;
-    powerup_categories.inner_open = true;
-    powerup_categories.bounds = result.bounds;
-    powerup_categories.rows = std::move(result.rows);
+  if (powerup_category_list) {
+    const bool inner_open = !focused &&
+        PowerupChoiceCategory(ObjectName(base, ObjectBase(base, current_focus))) >= 0;
+    if (inner_open || (focused && portrait_powerups)) {
+      std::lock_guard lock(mutex);
+      powerup_categories.frame = frame_number;
+      powerup_categories.inner_open = inner_open;
+      powerup_categories.portrait = portrait_powerups;
+      powerup_categories.bounds = result.bounds;
+      if (focused)
+        powerup_categories.rows.assign(result.rows.begin(), result.rows.end());
+      else
+        powerup_categories.rows = std::move(result.rows);
+    }
   }
   if (scale_buttons) {
     slider_buttons_geometry = result;

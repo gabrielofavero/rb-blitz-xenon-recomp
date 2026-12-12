@@ -4511,6 +4511,10 @@ int main(int argc, char** argv) {
         CHECK_TRUE(powerup_scene.contains(name));
       CHECK_TRUE(mobile.contains(font::kPortraitPowerupCategoriesRecord));
       CHECK_TRUE(mobile.contains(font::kPortraitPowerupChoicesRecord));
+      const auto categories = stored_objects(mobile.at(font::kPortraitPowerupCategoriesRecord));
+      for (const char* name : {"activePowerup.mesh", "highlight_med.mesh", "glow_med.mesh"})
+        for (size_t matrix : {size_t(0x15), size_t(0x45)})
+          CHECK_EQ(u32(categories.at(name).data() + matrix), std::bit_cast<uint32_t>(1.f));
       const auto& powerup_record = mobile.at("ui/powerup_select/gen/powerup_select.dtb");
       std::vector<dtb::Node> powerups;
       CHECK_TRUE(dtb::Parse(powerup_record.data(), powerup_record.size(), &powerups, nullptr, &why));

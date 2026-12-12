@@ -290,7 +290,7 @@ inline int HitMenuRow(MenuPoint p, const MenuBounds& bounds,
   return closest && closest->enabled ? closest->index : -1;
 }
 
-enum class MouseAction { kMove, kFocusRow, kAccept, kBack, kUp, kDown, kLeft, kRight,
+enum class MouseAction { kMove, kFocusRow, kPowerupCategory, kAccept, kBack, kUp, kDown, kLeft, kRight,
                          kScrollbarDown, kScrollbarDrag, kScrollbarUp };
 struct MenuMouseEvent { MouseAction action; MenuPoint point; int row = -1; };
 
