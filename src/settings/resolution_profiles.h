@@ -155,7 +155,7 @@ enum class XboxModel { kSeriesX, kSeriesS, kOneX, kOther };
 
 struct XboxResolutionPolicy {
   int recommended_height;
-  int unwarned_height;
+  int adaptive_ceiling;
 };
 
 constexpr XboxResolutionPolicy XboxRenderPolicy(XboxModel model) {
@@ -163,9 +163,17 @@ constexpr XboxResolutionPolicy XboxRenderPolicy(XboxModel model) {
     case XboxModel::kSeriesX: return {1440, 2160};
     case XboxModel::kSeriesS: return {1080, 1440};
     case XboxModel::kOneX: return {1080, 1080};
-    case XboxModel::kOther: return {720, 720};
+    case XboxModel::kOther: return {720, 1080};
   }
-  return {720, 720};
+  return {720, 1080};
+}
+
+constexpr XboxResolutionPolicy XboxAdaptiveRenderPolicy(XboxModel model, DisplayMode output,
+                                                         uint64_t memory_limit_mib) {
+  if (memory_limit_mib < 4096) return {720, 720};
+  const auto policy = XboxRenderPolicy(model);
+  const int ceiling = std::clamp(output.height, 720, policy.adaptive_ceiling);
+  return {std::min(policy.recommended_height, ceiling), ceiling};
 }
 
 inline int ReconcileXboxRenderScale(int value, DisplayMode legacy_display) {

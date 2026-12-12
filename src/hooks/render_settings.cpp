@@ -22,7 +22,7 @@
 #include "settings/ios_resize_settling.h"
 #include <rex/gpu/graphics_resize_memory.h>
 #endif
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 #include "hooks/content_progress.h"
 #include "settings/runtime_settings.h"
 #endif
@@ -65,7 +65,7 @@ bool g_device_profiles = false;
 bool g_profile_first_frame = true;
 std::map<rb_blitz::settings::SettingId, rb_blitz::settings::Value> g_profiles;
 
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 using namespace rb_blitz::settings;
 using MobileClock = std::chrono::steady_clock;
 
@@ -86,6 +86,7 @@ std::array<MobileFrameWindow, 2> g_mobile_windows;
 bool g_mobile_native_msaa = false;
 bool g_previous_gameplay = false;
 
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
 MobileRenderBudget BudgetWithDrawableOverlap(MobileRenderBudget budget, DisplayMode drawable) {
   if (drawable.width <= 0 || drawable.height <= 0) return budget;
   // A replacing swapchain can own three color images plus compositor staging.
@@ -95,6 +96,7 @@ MobileRenderBudget BudgetWithDrawableOverlap(MobileRenderBudget budget, DisplayM
   budget.gpu_headroom_bytes -= std::min(budget.gpu_headroom_bytes, bytes);
   return budget;
 }
+#endif
 
 MobileModeCeiling g_mobile_ceiling;
 std::atomic<MobileRenderScaleMode> g_mobile_mode{MobileRenderScaleMode::kInactive};
@@ -397,9 +399,14 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
   const auto budget = CurrentMobileRenderBudget();
   const bool thermal_restricts_resize = budget.thermal_limited;
 #endif
+#if defined(RB_BLITZ_XBOX_UWP)
+  // Let cadence drive downshifts. Shared app headroom gates promotion below.
+  constexpr bool memory_pressure = false;
+#else
   constexpr uint64_t low_headroom = 256ull * 1024 * 1024;
   const auto low = [](uint64_t available) { return available && available < low_headroom; };
   const bool memory_pressure = low(budget.app_headroom_bytes) || low(budget.gpu_headroom_bytes);
+#endif
   const bool thermal_changed = window.thermal_restricts_resize != thermal_restricts_resize;
   window.thermal_restricts_resize = thermal_restricts_resize;
   const double seconds = std::chrono::duration<double>(elapsed).count();
@@ -490,7 +497,15 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
     {
       risk = AssessMobileRenderRisk(extents.interface_pixels, extents.gameplay_pixels,
           g_mobile_native_msaa, g_profile_scale, budget, dimensions);
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_XBOX_UWP)
+      // D3D12 uses committed resolve ranges on Xbox. Its GPU allocations share
+      // the app's memory limit, with no MoltenVK resolve cap.
+      const bool fits = risk.app_peak_bytes != 0 &&
+          risk.app_peak_bytes <= mobile_render_budget::Percent(
+              budget.app_headroom_bytes, mobile_render_budget::kMemoryUsePercent);
+      risk.high = *proposal > tier && !fits;
+      risk.reason = risk.high ? MobileRenderRiskReason::kAppHeadroom : MobileRenderRiskReason::kNone;
+#elif defined(RB_BLITZ_IOS)
       if (extents.capacity == g_profile_scale && *proposal < tier && risk.high && next.supported) {
         risk = AssessMobileDownshiftRisk(risk, dimensions, next_pixels, g_mobile_native_msaa, g_profile_scale, budget);
         if (!risk.high)
@@ -560,7 +575,7 @@ void rb_blitz::settings::ConfigureResolutionProfiles(DisplayMode native, int dra
 #endif
   g_portrait_target_widths = 0;
   g_internal_render_size = 0;
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   g_mobile_native_msaa = native_msaa;
   g_mobile_ceiling = ceiling;
   g_requested_mobile_mode = mode;
@@ -577,7 +592,7 @@ rb_blitz::settings::DisplayMode rb_blitz::settings::CurrentInternalRenderSize() 
   return {int(size >> 32), int(uint32_t(size))};
 }
 
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 bool rb_blitz::settings::ApplyMobileGraphicsMode(MobileRenderScaleMode mode, std::string* error) {
   if (mode == MobileRenderScaleMode::kInactive) {
     if (error) *error = "unsupported mobile graphics mode";
@@ -869,10 +884,12 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       : CompactPortraitContext(game_screen, game, interface_portrait, gameplay_portrait,
                                input::PortraitSplashActive(), autosave_warning);
   if (!follows_window) g_active_portrait = game_screen ? gameplay_portrait : interface_portrait;
-  const auto accept_geometry = [&](uint32_t width, uint32_t height) {
+  const auto accept_geometry = [&]([[maybe_unused]] uint32_t width, [[maybe_unused]] uint32_t height) {
     if (!follows_window) return;
+#if !defined(RB_BLITZ_XBOX_UWP)
     rex::kernel::xboxkrnl::VdSetGuestSwapGeometry(geometry.version, width, height,
                                                 geometry.drawable_width, geometry.drawable_height);
+#endif
     if (!geometry_change) return;
     g_render_geometry_version = geometry.version;
     g_mobile_layout_extent = (uint64_t(geometry.drawable_width) << 32) |
@@ -886,7 +903,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
                 geometry.drawable_width, geometry.drawable_height, geometry.safe_x, geometry.safe_y,
                 geometry.safe_width, geometry.safe_height);
   };
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   std::optional<int> mobile_trial;
   const auto requested_mode = g_requested_mobile_mode.load();
   const bool adaptive = IsAdaptiveMobileMode(requested_mode);
@@ -925,12 +942,12 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     scale = g_profile_scale;
     first_frame = g_profile_first_frame;
     if (!scale || g_profiles.empty()) return;
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (g_mobile_mode != requested_mode) SetRunningMobileMode(requested_mode);
 #endif
     active = g_mobile_profiles ? (game ? SettingId::kGameplayRenderScale : SettingId::kInterfaceRenderScale)
                                : (game ? SettingId::kGameplayResolution : SettingId::kInterfaceResolution);
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (g_device_profiles) {
       auto& window = g_mobile_windows[game ? 1 : 0];
 #if defined(RB_BLITZ_IOS)
@@ -955,7 +972,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     }
 #endif
     selected = g_profiles.at(active);
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (mobile_trial) selected.integer = *mobile_trial;
 #endif
     pixels = g_mobile_profiles
@@ -980,7 +997,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
             geometry_change)) return;
 #endif
   }
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   const auto resize_started = mobile_trial ? MobileClock::now() : MobileClock::time_point{};
 #endif
   const auto acknowledge = [&](bool applied, const std::string& error = {}) {
@@ -989,7 +1006,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       const auto height = uint32_t(plan.guest_size.height * plan.draw_scale);
       g_internal_render_size.store((uint64_t(width) << 32) | height, std::memory_order_relaxed);
     }
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (mobile_trial) {
       std::lock_guard lock(g_profiles_mutex);
       auto& window = g_mobile_windows[game ? 1 : 0];
@@ -1016,7 +1033,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       runtime->AcknowledgeResolutionProfile(active, selected, applied, error);
   };
   const auto defer = [&]([[maybe_unused]] std::string_view reason) {
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (mobile_trial) {
 #if defined(RB_BLITZ_IOS)
       if (g_ios_pending_resize) {
@@ -1055,7 +1072,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     return;
   }
 #endif
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   if (awaiting_geometry && !geometry_change && (read(64) != w || read(68) != h)) return;
 #endif
   const uint32_t flags = read(796);
@@ -1064,7 +1081,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   const uint32_t tile_h = tiled && vertical ? ProfileTileExtent(h) : h;
   static DisplayMode failed;
   static uint64_t failed_geometry = 0;
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   static MobileClock::time_point retry_mobile_floor_after;
   static unsigned geometry_failures = 0;
   static MobileRenderBudget geometry_failure_budget;
@@ -1088,7 +1105,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   }
   if (failed.width == int(w) && failed.height == int(h) &&
       (!follows_window || failed_geometry == geometry.version)) {
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     // Full-screen replacement briefly overlaps the old targets. Retry a
     // rotation or required mobile floor after transient allocations retire.
     const auto now = MobileClock::now();
@@ -1254,7 +1271,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #if defined(RB_BLITZ_IOS)
     g_ios_pending_resize.reset();
 #endif
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (geometry_change) {
       if (failed_geometry != geometry.version || failed.width != int(w) || failed.height != int(h))
         geometry_failures = 0;
@@ -1280,7 +1297,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #if defined(RB_BLITZ_IOS)
       g_ios_pending_resize.reset();
 #endif
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
       if (mobile_trial) {
         std::lock_guard lock(g_profiles_mutex);
         g_mobile_windows[game ? 1 : 0].controller.Defer();

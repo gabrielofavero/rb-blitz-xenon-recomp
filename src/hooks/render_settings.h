@@ -69,7 +69,7 @@ void ConfigureResolutionProfiles(DisplayMode native, int draw_scale, bool mobile
                                  MobileRenderScaleMode mode, MobileModeCeiling ceiling,
                                  bool native_msaa);
 DisplayMode CurrentInternalRenderSize();
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 bool ApplyMobileGraphicsMode(MobileRenderScaleMode mode, std::string* error);
 MobileRenderScaleMode CurrentMobileGraphicsMode();
 #endif

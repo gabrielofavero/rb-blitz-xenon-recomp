@@ -744,6 +744,17 @@ void ApplyHotRows(bool force_restart) {
   ::rb_blitz::settings::HotApplyPlan plan = service
       ? ::rb_blitz::settings::PlanHotApply(changed, service->descriptors())
       : ::rb_blitz::settings::PlanHotApply(changed, {});
+#if defined(RB_BLITZ_XBOX_UWP)
+  // The backend draw multiplier is fixed at boot. Performance+ uses a 1x
+  // allocation for exact 1280x720, even on consoles that can scale to 4K.
+  constexpr auto mode_id = SettingId::kMobileRenderScaleMode;
+  if (const auto mode = plan.live.find(mode_id); mode != plan.live.end() &&
+      IsAdaptiveMobileMode(ParseMobileRenderScaleMode(mode->second.text)) !=
+          IsAdaptiveMobileMode(CurrentMobileGraphicsMode())) {
+    plan.live.erase(mode);
+    plan.pending_restart.push_back(mode_id);
+  }
+#endif
   if (boot && boot->MobileRenderScaleAutomatic()) {
     using ::rb_blitz::settings::SettingId;
     // Manual requests can be edited while a switch to Manual awaits reopen.

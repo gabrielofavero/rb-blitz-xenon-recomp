@@ -362,12 +362,13 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     configuration.manual_restart = true;
 #endif
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
-    configuration.mobile_video_modes = true;
-    configuration.native_results_screenshots = true;
-#endif
+    configuration.mobile_video_modes =
+        schema::UsesAdaptiveVideoModes(schema::CurrentReleaseSettings().platform);
 #if defined(RB_BLITZ_XBOX_UWP)
-    configuration.render_scales_in_display = true;
+    configuration.video_vsync = true;
+#endif
+#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+    configuration.native_results_screenshots = true;
 #endif
     configuration.mobile_window_orientation = schema::CurrentReleaseUsesMobileWindowOrientation();
     configuration.controller_layout_enabled =
