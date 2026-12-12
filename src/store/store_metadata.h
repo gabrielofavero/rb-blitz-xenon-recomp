@@ -103,10 +103,8 @@ void SetFrontMenuRowForm(FrontMenuRowForm form);
 std::string_view FrontMenuRowFormToken(FrontMenuRowForm form);
 bool ParseFrontMenuRowForm(std::string_view token, FrontMenuRowForm* form);
 
-// The front menu the owner asked for (§1): **Recently Added** and Search, nothing else. The first
-// row's id stays `recent` - it is the provider path `dlc_store/<region>/eng/recent/` the panel asks
-// for (measured 2026-10-20) and the source id `menu_recent` - while the label is P9-5's rename.
-// Retail's categories are intentionally not reproduced.
+// The front menu lists Search, Recently Added, and Downloads. Each row's ID
+// identifies its provider independently of the displayed label.
 struct FrontMenu {
   std::string region = kStoreRegion;
   std::string platform = kStorePlatform;
@@ -140,9 +138,7 @@ std::string MenuSourceId(std::string_view entry_id);
 // The store front-menu entries, in display order.
 FrontMenu RhythmVerseFrontMenu(std::string_view downloads_label = "Downloads");
 
-// The two rows' ids and labels. The ids are the measured provider names (`recent` is what the panel
-// asks for, `search` is the row the store's own gate routes), and the labels are what the player
-// reads: P9-5 renamed the first one from `Recent`, and `Search` is unchanged.
+// Recently Added uses the `recent` provider and the `menu_recent` source.
 inline constexpr char kRecentlyAddedMenuId[] = "recent";
 inline constexpr char kRecentlyAddedLabel[] = "Recently Added";
 
@@ -153,7 +149,7 @@ inline constexpr char kRecentlyAddedLabel[] = "Recently Added";
 // are pinned together by tests/store_metadata_tests.cpp, which fails if the entry at that index is
 // no longer `kSearchMenuId`.
 inline constexpr char kSearchMenuId[] = "search";
-inline constexpr int kSearchMenuRow = 1;
+inline constexpr int kSearchMenuRow = 0;
 inline constexpr char kSearchMenuLabel[] = "Search";
 inline constexpr char kDownloadsMenuId[] = "downloads";
 inline constexpr int kDownloadsMenuRow = 2;

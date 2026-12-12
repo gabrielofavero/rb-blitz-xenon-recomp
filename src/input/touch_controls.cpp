@@ -72,6 +72,7 @@ bool PreviewEnabled() { return rb_blitz::settings::title::touch_preview.Get(); }
 #include "ui/achievements_overlay.h"
 #include "ui/menu_music_player.h"
 #include "ui/download_prompt.h"
+#include "ui/notification_overlay.h"
 
 namespace rb_blitz::input::touch {
 namespace {
@@ -170,15 +171,22 @@ class Controls final : public rex::ui::DialogBase {
     g_motion_available.store(false);
     if (sensor_) SDL_CloseSensor(sensor_);
     if (sensor_initialized_) SDL_QuitSubSystem(SDL_INIT_SENSOR);
+    CancelNotificationTouch();
     CancelGameplay();
   }
  private:
+  static void CancelNotificationTouch() {
+    ui::notifications::RouteClosePointer(ui::notifications::PointerSource::kTouch,
+                                         ui::download_prompt::PointerPhase::kCancel, 0, 0);
+  }
+
   // Keep physical contacts in the set across a geometry change, but clear
   // their primary/gesture ownership so their release cannot act on a new seam.
   void SyncPointerGeometry(std::optional<uint64_t> version) {
     if (std::exchange(observed_geometry_, version) == version) return;
     menu_primary_.reset();
     CancelMenuTouch();
+    CancelNotificationTouch();
     ui::download_prompt::RefreshHold().Pointer(ui::download_prompt::PointerPhase::kCancel, 0, 0);
     ui::music::CancelPlayerPointer();
     std::lock_guard lock(g_mutex);
@@ -198,6 +206,7 @@ class Controls final : public rex::ui::DialogBase {
       std::lock_guard lock(self.menu_mutex_);
       self.menu_fingers_.clear();
       self.menu_primary_.reset();
+      CancelNotificationTouch();
     } else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
       g_foreground = true;
     }
@@ -263,8 +272,18 @@ class Controls final : public rex::ui::DialogBase {
         }
         self.menu_fingers_.insert(key);
       }
-      bool menu_captured = false;
-      if (self.menu_primary_ == key) {
+      using DownloadPhase = ui::download_prompt::PointerPhase;
+      const auto pointer_phase = phase == Phase::kDown ? DownloadPhase::kDown :
+          phase == Phase::kMove ? DownloadPhase::kMove :
+          phase == Phase::kUp ? DownloadPhase::kUp : DownloadPhase::kCancel;
+      // The snackbar is drawn above the music player. A captured close tap
+      // must also suppress the synthesized mouse event used by the player.
+      const bool notification_captured = self.menu_primary_ == key &&
+          g_foreground &&
+          ui::notifications::RouteClosePointer(ui::notifications::PointerSource::kTouch,
+                                                pointer_phase, finger.x, finger.y);
+      bool menu_captured = notification_captured;
+      if (!menu_captured && self.menu_primary_ == key) {
         std::lock_guard lock(g_mutex);
         const auto now = SDL_GetTicksNS();
         if (!g_foreground || !HostInputFocused() || SystemUIActive() ||
@@ -286,11 +305,7 @@ class Controls final : public rex::ui::DialogBase {
         const auto now = SDL_GetTicksNS();
         const double age = finger.timestamp && now > finger.timestamp ?
             double(now - finger.timestamp) * 1e-9 : 0;
-        using DownloadPhase = ui::download_prompt::PointerPhase;
-        const auto download_phase = phase == Phase::kDown ? DownloadPhase::kDown :
-            phase == Phase::kMove ? DownloadPhase::kMove :
-            phase == Phase::kUp ? DownloadPhase::kUp : DownloadPhase::kCancel;
-        menu_captured = ui::download_prompt::RefreshHold().Pointer(download_phase, finger.x, finger.y) ||
+        menu_captured = ui::download_prompt::RefreshHold().Pointer(pointer_phase, finger.x, finger.y) ||
                         QueueMenuTouch(menu_phase, point, x, y, age);
       }
       if (phase == Phase::kDown && self.menu_primary_ == key) {
@@ -301,6 +316,7 @@ class Controls final : public rex::ui::DialogBase {
         self.menu_fingers_.erase(key);
         if (self.menu_primary_ == key) self.menu_primary_.reset();
       }
+      if (notification_captured) return true;
     }
     {
       std::lock_guard lock(g_mutex);

@@ -44,8 +44,7 @@ bool IsStoreRequestPath(std::string_view path);
 // True for the front menu's own path (`dlc_store/<region>/dlc_top_<platform>_<locale>.dta`).
 bool IsFrontMenuPath(std::string_view path);
 
-// True for `dlc_store/<region>/<locale>/<name>/` - one front-menu row's offers page (measured
-// 2026-10-20: pressing the served front menu's first row asks for `dlc_store/europe/eng/recent/`).
+// True for `dlc_store/<region>/<locale>/<name>/` - one front-menu row's offers page.
 // Offer and related-record paths are deeper and are not menus.
 bool IsMenuRecordPath(std::string_view path);
 

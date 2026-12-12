@@ -244,8 +244,7 @@ std::string BuiltinRecord(std::string_view path, std::string* why,
     // compiled DTB parsed to one stray symbol node, the text form to the `submenus` map.
     return BuildFrontMenuText(RhythmVerseFrontMenu(downloads_label), why);
   }
-  // A menu row's own request, measured 2026-10-20 evening (`rb_blitz_088.log`): pressing the
-  // front menu's first row asked for `dlc_store/europe/eng/recent/`. The offers page is what that
+  // Selecting Recently Added requests `dlc_store/europe/eng/recent/`. The offers page is what that
   // path answers (plan §5/P3: the same `/base + provider` builder, so the record is the menu
   // record `BuildMenuText` writes). Its offers come from the installed catalogue source; with no
   // source, or a catalogue that has not answered yet, the page is **empty** - a shape the retail

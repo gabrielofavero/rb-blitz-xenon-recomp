@@ -1544,7 +1544,8 @@ void TestDownloadQueuePanel() {
   auto record = StoreMenuScreenRecord();
   std::string why;
   CHECK_TRUE(rb_blitz::store::AddSearchKeyboard(&record, &why));
-  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(&record, 1, "open_store_search", &why));
+  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(
+      &record, rb_blitz::store::kSearchMenuRow, "open_store_search", &why));
   CHECK_TRUE(rb_blitz::store::AddDownloadQueue(&record, &why, true, false));
   const auto bytes = rb_blitz::ui::dtb::Compile(record);
   std::vector<Node> parsed;
@@ -1561,7 +1562,8 @@ void TestDownloadQueuePanel() {
     if (node.kids.size() >= 3 && node.kids[2].text == rb_blitz::store::kDownloadQueuePanel)
       queue = &node;
   }
-  CHECK_TRUE(select && FindSearchGate(*select, 1));
+  CHECK_TRUE(select && FindSearchGate(*select, 0));
+  CHECK_TRUE(select && !FindSearchGate(*select, 1));
   const auto* downloads = select ? FindSearchGate(*select, 2) : nullptr;
   CHECK_TRUE(downloads && downloads->kids[2].kids.size() == 2 &&
              downloads->kids[2].kids[0].text == rb_blitz::store::kDownloadQueuePanel &&
@@ -1596,7 +1598,8 @@ void TestDownloadQueuePanel() {
   if (reload) check_statements(check_statements, *reload);
   auto landscape = StoreMenuScreenRecord();
   CHECK_TRUE(rb_blitz::store::AddSearchKeyboard(&landscape, &why));
-  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(&landscape, 1, "open_store_search", &why));
+  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(
+      &landscape, rb_blitz::store::kSearchMenuRow, "open_store_search", &why));
   CHECK_TRUE(rb_blitz::store::AddDownloadQueue(&landscape, &why, false, false));
   const auto landscape_queue = std::ranges::find_if(landscape, [](const Node& node) {
     return node.kids.size() >= 3 && node.kids[2].text == rb_blitz::store::kDownloadQueuePanel;

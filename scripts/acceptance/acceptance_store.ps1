@@ -8,7 +8,7 @@
 #             `RhythmVerse: On`, which is the shipped **default** (RhythmVerse plan §9/P9-1), the
 #             boot writes nothing for it, and the main menu already carries the store row. The
 #             Control leg is the only one that writes the value off.
-#   Store   - the row opens the retail store, the front menu draws RECENTLY ADDED / SEARCH with no
+#   Store   - the row opens the retail store, the front menu draws SEARCH / RECENTLY ADDED / DOWNLOADS with no
 #             count beside either row (P9-5) and the `Customs from RhythmVerse` credit, its footer
 #             reads FILTERS and draws no VIEW ITEM caption (P9-7/P9-8), Start opens the Filters page
 #             and Back returns to the store menu, Recently
@@ -688,8 +688,8 @@ function Invoke-StoreLeg {
         $recentCount = if ($recent.Success) { [int]$recent.Groups[1].Value } else { 0 }
         Add-Step 'store: the catalogue answered eligible offers' ($recentCount -ge 1) "$recentCount offer(s)"
 
-        # Recently Added is the front menu's first row.
-        Drive @('key:lstick_up', 'wait:1')
+        # Recently Added is the front menu's second row.
+        Drive @('key:lstick_up', 'wait:1', 'key:lstick_down', 'wait:1')
         # `store_fetch: served '<path>' ...` is the shipping line (`LogOnce`, info). The per-page
         # `the served page carries N offer(s), M of them marked Downloaded` line is **trace-only**
         # (`store_fetch.cpp`), so a boot without `--store_trace` never writes it - which is what this
@@ -714,7 +714,7 @@ function Invoke-StoreLeg {
         Assert-Label $browserText @('FILTERS') 'store: the browser footer names Filters'
         Assert-Lacks $browserText 'VIEWITEM' 'store: the browser footer carries no View Item caption'
 
-        # Search: Back to the menu, the second row (Search). P9-11 made that row open the title's
+        # Search: Back to the menu, the first row (Search). P9-11 made that row open the title's
         # own keyboard; on this seeded boot the screen's entry honours the seed and submits the
         # field instead (`rbbz-store/search/seed`). Since 2026-10-23 the same press also asks the
         # store for the search page, so the browser opens on the answer with no second press - what
@@ -723,7 +723,7 @@ function Invoke-StoreLeg {
         Add-Step 'store: Back returns to the store menu' (Wait-ForScreenName 'store_menu_screen' 20 'back from Recently Added')
         $pagesBefore = Get-LogMatches "store_fetch: served '"
         $searchLinesBefore = Get-LogMatches 'store_search: '
-        Drive @('key:lstick_up', 'wait:1', 'key:lstick_down', 'wait:1', 'key:a', 'wait:2')
+        Drive @('key:lstick_up', 'wait:1', 'key:a', 'wait:2')
         # The keyboard never draws on a seeded boot, so the proof the press reached the host is its
         # own log line rather than a screen.
         $deadline = (Get-Date).AddSeconds($ScreenTimeoutSec)

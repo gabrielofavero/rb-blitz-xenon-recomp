@@ -1063,7 +1063,6 @@
 "recomp.store.search.one_match" = "{} résultat pour « {} ». Appuyez sur Rechercher pour l’afficher."
 "recomp.store.search.retry_seconds" = "Le catalogue est occupé. Réessayez dans {} s"
 "recomp.store.search.short" = "Saisissez au moins 3 caractères. Recherchez un artiste ou un titre."
-"recomp.store.search.title" = "Recherche RhythmVerse"
 "recomp.store.search.title_failed" = "Échec de la recherche RhythmVerse"
 "recomp.store.search.title_too_short" = "Requête trop courte"
 "recomp.store.search_empty" = "Aucun résultat. Essayez un autre artiste ou un autre titre."

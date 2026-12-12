@@ -1064,7 +1064,6 @@
 "recomp.store.search.one_match" = "{} match for \"{}\". Press Search to list it."
 "recomp.store.search.retry_seconds" = "the catalogue is busy; try again in {} s"
 "recomp.store.search.short" = "Type at least 3 characters. Search by artist or song title, one at a time."
-"recomp.store.search.title" = "RhythmVerse search"
 "recomp.store.search.title_failed" = "RhythmVerse search failed"
 "recomp.store.search.title_too_short" = "Search needs more text"
 "recomp.store.search_empty" = "No matches. Try another artist or song title."

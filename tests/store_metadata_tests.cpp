@@ -132,14 +132,14 @@ void TestRequestNames() {
 }
 
 void TestOwnerFrontMenu() {
-  BeginCase("the front menu lists Recently Added, Search, and Downloads");
+  BeginCase("the front menu lists Search, Recently Added, and Downloads in that order");
   const FrontMenu menu = RhythmVerseFrontMenu();
   CHECK_EQ(menu.entries.size(), size_t{3});
   if (menu.entries.size() == 3) {
-    CHECK_STR_EQ(menu.entries[0].id, "recent");
-    CHECK_STR_EQ(menu.entries[0].label, "Recently Added");
-    CHECK_STR_EQ(menu.entries[1].id, "search");
-    CHECK_STR_EQ(menu.entries[1].label, "Search");
+    CHECK_STR_EQ(menu.entries[0].id, "search");
+    CHECK_STR_EQ(menu.entries[0].label, "Search");
+    CHECK_STR_EQ(menu.entries[1].id, "recent");
+    CHECK_STR_EQ(menu.entries[1].label, "Recently Added");
     CHECK_STR_EQ(menu.entries[rb_blitz::store::kDownloadsMenuRow].id, "downloads");
     CHECK_STR_EQ(menu.entries[rb_blitz::store::kDownloadsMenuRow].label, "Downloads");
   }
@@ -209,8 +209,8 @@ void TestRecordRoundTrip() {
   const std::vector<std::string> rows = Submenus(roots);
   CHECK_EQ(rows.size(), size_t{3});
   if (rows.size() == 3) {
-    CHECK_STR_EQ(rows[0], "/eng/recent/");
-    CHECK_STR_EQ(rows[1], "/eng/search/");
+    CHECK_STR_EQ(rows[0], "/eng/search/");
+    CHECK_STR_EQ(rows[1], "/eng/recent/");
     CHECK_STR_EQ(rows[2], "/eng/downloads/");
   }
 }

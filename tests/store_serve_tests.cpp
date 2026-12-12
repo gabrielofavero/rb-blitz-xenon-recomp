@@ -87,7 +87,7 @@ void TestRequestPaths() {
 }
 
 void TestFrontMenuText() {
-  BeginCase("the front menu includes the local Downloads row");
+  BeginCase("the front menu starts with Search and points new releases at Recently Added");
   std::string why;
   const std::string text = BuildFrontMenuText(RhythmVerseFrontMenu(), &why);
   CHECK_TRUE(why.empty());
@@ -96,8 +96,8 @@ void TestFrontMenuText() {
   // beside it.
   CHECK_STR_EQ(text,
                "(submenus\n"
-               "  (\"/eng/recent/\" \"Recently Added\" TRUE random_song)\n"
                "  (\"/eng/search/\" \"Search\" TRUE random_song)\n"
+               "  (\"/eng/recent/\" \"Recently Added\" TRUE random_song)\n"
                "  (\"/eng/downloads/\" \"Downloads\" TRUE random_song)\n"
                ")\n"
                "(new_releases \"/eng/recent/\")\n");
@@ -117,7 +117,7 @@ void TestFrontMenuRowForms() {
   // element is the shape P3 measured faulting.
   struct Case {
     rb_blitz::store::FrontMenuRowForm form;
-    const char* first_row;
+    const char* recent_row;
   };
   const Case cases[] = {
       {rb_blitz::store::FrontMenuRowForm::kCount, "  (\"/eng/recent/\" \"Recently Added\" TRUE)\n"},
@@ -131,11 +131,11 @@ void TestFrontMenuRowForms() {
     std::string why;
     const std::string text = BuildFrontMenuText(RhythmVerseFrontMenu(), &why);
     CHECK_TRUE(why.empty());
-    if (!Contains(text, one.first_row)) {
+    if (!Contains(text, one.recent_row)) {
       Fail(__FILE__, __LINE__,
            std::string("the row for '") +
                std::string(rb_blitz::store::FrontMenuRowFormToken(one.form)) + "' is not '" +
-               one.first_row + "'; text: " + text);
+               one.recent_row + "'; text: " + text);
     }
     // Every form keeps three elements at least (the third is the count the panel reads), and the
     // marker is a bare symbol - a quoted string would never match the interned `random_song`.
