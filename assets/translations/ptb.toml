@@ -38,7 +38,7 @@
 "recomp.graphics.failed_cache" = "Não é possível gravar na pasta de cache gráfico."
 "recomp.graphics.failed_data" = "Os dados de shaders estão ausentes ou ilegíveis."
 "recomp.graphics.ignore" = "Ignorar"
-"recomp.graphics.preparing" = "Preparando os gráficos... %i / %i"
+"recomp.graphics.preparing" = "Preparando os gráficos\n%i / %i"
 "recomp.graphics.recovered" = "A qualidade gráfica foi reduzida para iniciar o jogo. Suas opções salvas foram mantidas. Confira Ajuda e opções."
 "recomp.graphics.retry" = "Tentar novamente"
 "recomp.graphics.skip" = "Pular"

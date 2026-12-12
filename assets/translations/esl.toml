@@ -38,7 +38,7 @@
 "recomp.graphics.failed_cache" = "No se puede escribir en la carpeta de la caché gráfica."
 "recomp.graphics.failed_data" = "Faltan los datos de shaders o no se pueden leer."
 "recomp.graphics.ignore" = "Ignorar"
-"recomp.graphics.preparing" = "Preparando los gráficos... %i / %i"
+"recomp.graphics.preparing" = "Preparando los gráficos\n%i / %i"
 "recomp.graphics.recovered" = "Se redujo la calidad gráfica para iniciar el juego. Se conservaron tus ajustes. Consulta Ayuda y opciones."
 "recomp.graphics.retry" = "Reintentar"
 "recomp.graphics.skip" = "Omitir"

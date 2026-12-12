@@ -38,7 +38,7 @@
 "recomp.graphics.failed_cache" = "The graphics cache folder is not writable."
 "recomp.graphics.failed_data" = "Game shader data is missing or unreadable."
 "recomp.graphics.ignore" = "Ignore"
-"recomp.graphics.preparing" = "Preparing graphics... %i / %i"
+"recomp.graphics.preparing" = "Preparing graphics\n%i / %i"
 "recomp.graphics.recovered" = "Graphics were lowered to help the game start. Saved choices are unchanged. Review Help & Options."
 "recomp.graphics.retry" = "Try Again"
 "recomp.graphics.skip" = "Skip"

@@ -38,7 +38,7 @@
 "recomp.graphics.failed_cache" = "In den Grafikcache-Ordner kann nicht geschrieben werden."
 "recomp.graphics.failed_data" = "Die Shader-Daten fehlen oder sind nicht lesbar."
 "recomp.graphics.ignore" = "Ignorieren"
-"recomp.graphics.preparing" = "Grafik wird vorbereitet... %i / %i"
+"recomp.graphics.preparing" = "Grafik wird vorbereitet\n%i / %i"
 "recomp.graphics.recovered" = "Die Grafikqualität wurde für den Spielstart gesenkt. Deine Einstellungen bleiben gespeichert. Sieh unter Hilfe und Optionen nach."
 "recomp.graphics.retry" = "Erneut versuchen"
 "recomp.graphics.skip" = "Überspringen"
