@@ -223,12 +223,20 @@ inline constexpr std::array kPortraitManageControls{
     PortraitManageControl{"portrait_manage_visibility", "kAction_Option", 3},
     PortraitManageControl{"portrait_manage_delete", "kAction_ShellOption", 14},
     PortraitManageControl{"portrait_manage_import", "kAction_ViewModify", 5}};
-inline constexpr size_t kPortraitManageFooterCount = kPortraitManageImport;
+inline constexpr std::array kPortraitManageFooter{
+    kPortraitManageBack, kPortraitManageVisibility, kPortraitManageDelete};
+#if defined(RB_BLITZ_ANDROID)
+inline constexpr bool kPortraitManageHasImport = true;
+#else
+inline constexpr bool kPortraitManageHasImport = false;
+#endif
 
 struct PortraitSongManageLayout {
   PortraitStoreOfferLayout offer;
-  static constexpr float bottom = -176, footer_height = 36;
-  static constexpr float song_title_top = 146, song_title_height = 27, body_bottom = -151;
+  static constexpr float footer_height = 36;
+  static constexpr float package_z = kPortraitLibraryFooterZ + footer_height + kPortraitLibraryGap;
+  static constexpr float bottom = package_z + footer_height / 2 + kPortraitLibraryGap;
+  static constexpr float song_title_top = 146, song_title_height = 27, body_bottom = bottom + 9;
   static constexpr float prompt_height = 340, prompt_title_top = 146, prompt_body_top = 108;
   static constexpr float prompt_body_height = 110, prompt_list_top = -12;
   float ListScale() const { return offer.TextWidth() / 420.f; }
@@ -240,7 +248,10 @@ struct PortraitSongManageLayout {
   }
   float SongTitleSize() const { return std::min(22.f, offer.TextWidth() / 9.f); }
   float BodySize() const { return std::min(13.f, offer.TextWidth() / 11.f); }
-  float BodyTop() const { return offer.CreditsTop() - 38; }
+  float AlbumZ() const { return offer.CreditsTop() + 15; }
+  float GenreZ() const { return AlbumZ() - 14; }
+  float YearZ() const { return GenreZ() - 14; }
+  float BodyTop() const { return YearZ() - 13; }
   float BodyHeight() const { return BodyTop() - body_bottom; }
   float PromptContentWidth() const { return offer.width - 2 * kPortraitDialogContentInset; }
   float ConfirmationHeight() const { return std::clamp(236.f - offer.TextWidth() * .32f, 166.f, 202.f); }
@@ -445,12 +456,47 @@ inline PortraitCalibrationAction PortraitLibraryFooter(float aspect, size_t inde
   return PortraitLibraryButton(PortraitLibraryWidth(aspect), index, count, kPortraitLibraryFooterZ);
 }
 
-inline PortraitCalibrationAction PortraitManageAction(float aspect, size_t index) {
-  if (index == kPortraitManageImport)
-    return {0, -168, PortraitLibraryWidth(aspect) * .67f, 32};
-  auto slot = PortraitLibraryFooter(aspect, index, kPortraitManageFooterCount);
-  slot.height = PortraitSongManageLayout::footer_height;
+inline PortraitCalibrationAction PortraitManageAction(float aspect, size_t index,
+                                                        bool has_import = kPortraitManageHasImport) {
+  const float width = PortraitLibraryWidth(aspect);
+  constexpr float height = PortraitSongManageLayout::footer_height;
+  if (index == kPortraitManagePackage || index == kPortraitManageImport) {
+    constexpr float z = PortraitSongManageLayout::package_z;
+    if (!has_import) return {0, z, width, height};
+    const float available = width - kPortraitLibraryGap;
+    const float cell = available * (index == kPortraitManagePackage ? .6f : .4f);
+    const float x = (width - cell) / 2 * (index == kPortraitManagePackage ? -1 : 1);
+    return {x, z, cell, height};
+  }
+  const auto footer = std::ranges::find(kPortraitManageFooter, index);
+  auto slot = PortraitLibraryFooter(aspect, footer - kPortraitManageFooter.begin(),
+                                    kPortraitManageFooter.size());
+  slot.height = height;
   return slot;
+}
+
+inline size_t PortraitManageMoveFocus(size_t index, unsigned enabled, int direction, bool vertical) {
+  const auto available = [enabled](size_t action) { return (enabled & (1u << action)) != 0; };
+  const auto footer = std::ranges::find(kPortraitManageFooter, index);
+  const bool in_footer = footer != kPortraitManageFooter.end();
+  if (vertical) {
+    if (direction > 0 && !in_footer) return kPortraitManageBack;
+    if (direction < 0 && in_footer) {
+      if (available(kPortraitManagePackage)) return kPortraitManagePackage;
+      if (available(kPortraitManageImport)) return kPortraitManageImport;
+    }
+  } else if (in_footer) {
+    const int pos = int(footer - kPortraitManageFooter.begin());
+    const int count = int(kPortraitManageFooter.size());
+    for (int i = 1; i < count; ++i) {
+      const auto next = kPortraitManageFooter[(pos + count + direction * i) % count];
+      if (available(next)) return next;
+    }
+  } else {
+    const auto next = index == kPortraitManagePackage ? kPortraitManageImport : kPortraitManagePackage;
+    if (available(next)) return next;
+  }
+  return index;
 }
 
 inline PortraitCalibrationAction PortraitManagePromptAction(float aspect, bool cancel, bool single,

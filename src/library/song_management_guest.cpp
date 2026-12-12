@@ -48,7 +48,6 @@ struct View {
   size_t focus = 0;
   std::string message;
   unsigned portrait_actions = 0;
-  bool portrait_hidden = false;
 };
 
 struct Row {
@@ -154,11 +153,15 @@ std::vector<Row> Rows(const View& view) {
         rows.push_back({std::string(LocalizedText("recomp.library.manage.see_package")),
                         Action::kPackage, !has_contents});
       if (IsHidden(source.song.identity))
-        rows.push_back({std::string(LocalizedText("recomp.library.manage.unhide")), Action::kUnhide});
+        rows.push_back({std::string(LocalizedText(portrait ? "recomp.library.manage.unhide_action" :
+                                                            "recomp.library.manage.unhide")), Action::kUnhide});
       else
-        rows.push_back({std::string(LocalizedText("recomp.library.manage.hide")), Action::kHide, source.song.identity.empty()});
+        rows.push_back({std::string(LocalizedText(portrait ? "recomp.library.manage.hide_action" :
+                                                            "recomp.library.manage.hide")),
+                        Action::kHide, source.song.identity.empty()});
       if (portrait || can_delete)
-        rows.push_back({delete_label(source), Action::kDelete, !can_delete});
+        rows.push_back({portrait ? std::string(LocalizedText("recomp.library.manage.delete_action")) :
+                                   delete_label(source), Action::kDelete, !can_delete});
 #if defined(RB_BLITZ_ANDROID)
       rows.push_back({std::string(LocalizedText("recomp.library.manage.import")), Action::kImport});
 #endif
@@ -240,7 +243,6 @@ void Push(Page page, std::vector<SongSource> sources = {}, size_t focus = 0,
   auto& view = g_stack.emplace_back(View{page, std::move(sources), focus, std::move(message)});
   if (page == Page::kSong && settings::AuthoredInterfacePortraitEnabled()) {
     view.focus = ui::kPortraitManageBack;
-    view.portrait_hidden = IsHidden(view.sources.front().song.identity);
     const auto rows = Rows(view);
     for (unsigned i = 0; i < rows.size(); ++i)
       if (!rows[i].disabled) view.portrait_actions |= 1u << i;
@@ -530,10 +532,6 @@ bool PortraitActionEnabled(unsigned index) {
       (g_stack.back().portrait_actions & (1u << index)) != 0;
 }
 
-bool PortraitSongHidden() {
-  return !g_stack.empty() && g_stack.back().portrait_hidden;
-}
-
 unsigned PortraitPromptActions() {
   if (g_stack.empty()) return 0;
   switch (g_stack.back().page) {
@@ -569,18 +567,14 @@ bool Write(PPCContext& ctx, uint8_t* base, std::string_view path) {
     g_view_catalog = CatalogGeneration();
     g_view_search_inclusion = settings::SongManagementSearchIncludesHidden();
   } else if (path == "back") Back();
-  else if ((path == "previous-action" || path == "next-action") && !g_stack.empty()) {
+  else if ((path == "previous-action" || path == "next-action" ||
+            path == "action-above" || path == "action-below") && !g_stack.empty()) {
     auto& view = g_stack.back();
     if (PortraitPromptActions() == 2) view.focus = 1 - view.focus;
-    if (view.page != Page::kSong) return true;
-    const int count = int(ui::kPortraitManageControls.size());
-    const int step = path == "previous-action" ? -1 : 1;
-    for (int i = 1; i < count; ++i) {
-      const auto next = unsigned((int(view.focus) + count + i * step) % count);
-      if (!PortraitActionEnabled(next)) continue;
-      view.focus = next;
-      break;
-    }
+    if (view.page == Page::kSong)
+      view.focus = ui::PortraitManageMoveFocus(view.focus, view.portrait_actions,
+          path == "previous-action" || path == "action-above" ? -1 : 1,
+          path == "action-above" || path == "action-below");
   }
   else if (path == "reopen-refresh" && store::DeletionRefreshRequired()) Open({}, {});
   else if (path == "exit" && !g_delete_job) {

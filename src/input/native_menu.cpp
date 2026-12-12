@@ -3371,27 +3371,6 @@ bool DrawPortraitManageControl(PPCContext& ctx, uint8_t* base, uint32_t label, s
   if (bounds && enabled && dialog.available && dir == dialog.directory)
     dialog_target_state.Capture(dialog, *bounds, MenuHintButton(prompt ? (cancel ? 2 : 4) : control->hint));
 
-  const bool highlighted = hovered || focused;
-  if (!prompt) {
-    const float brightness = enabled ? (highlighted ? 0.f : 1.f) : .45f;
-    const bool hidden = index == ui::kPortraitManageVisibility && library::guest::PortraitSongHidden();
-    const auto mesh = std::string(stem) + (hidden ? "_off_icon.mesh" : "_icon.mesh");
-    if (const auto icon = SceneMesh(ctx, base, dir, mesh.c_str())) {
-      const auto material = U32(base, icon + 292);
-      if (material) {
-        const auto tint = [&](float value) {
-          for (uint32_t offset : {44, 48, 52}) Float(base, material + offset, value);
-          rex::memory::store_and_swap<uint32_t>(base + material + 520, U32(base, material + 520) | 1);
-        };
-        tint(brightness);
-        rex::ScopeGuard restore([&] { tint(1.f); });
-        if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, icon) + 24)))
-          rex::ppc::Call<void>(ctx, base, *draw, icon);
-      }
-    }
-    return true;
-  }
-
   if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, true);
   else RetainMarqueeGlyphs(ctx, base, label);
   const auto ink = InlineHelpGlyphBounds(label, [base](uint32_t at) { return U32(base, at); },
@@ -3408,10 +3387,11 @@ bool DrawPortraitManageControl(PPCContext& ctx, uint8_t* base, uint32_t label, s
   for (uint32_t row = 0; row < 3; ++row)
     for (uint32_t column = 0; column < 3; ++column)
       Float(base, world + row * 16 + column * 4, row == column ? scale : 0);
-  Float(base, world + 48, fit.X(slot.x) - scale * ((*ink)[0] + (*ink)[2]) / 2);
-  Float(base, world + 56, fit.Z(slot.z) - scale * ((*ink)[1] + (*ink)[3]) / 2);
-  if (highlighted)
-    DrawMenuCaptionColor(ctx, base, label, SceneObject(ctx, base, dir, "portrait_caption_black.color"));
+  Float(base, world + 48, fit.X(slot.x) + drawing_panel_translation.x - scale * ((*ink)[0] + (*ink)[2]) / 2);
+  Float(base, world + 56, fit.Z(slot.z) + drawing_panel_translation.y - scale * ((*ink)[1] + (*ink)[3]) / 2);
+  if (hovered || focused || !enabled)
+    DrawMenuCaptionColor(ctx, base, label, SceneObject(ctx, base, dir, "portrait_caption_black.color"),
+                         enabled ? 0.f : .55f);
   else
     __imp__sub_824BC668(ctx, base);
   return true;

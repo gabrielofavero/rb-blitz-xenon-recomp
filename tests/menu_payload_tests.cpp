@@ -1492,7 +1492,9 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
                Has(*portrait_buttons, "rbbz_manage_package_member"));
     CHECK_TRUE(portrait_actions && Has(*portrait_actions, "portrait_action") &&
                Has(*portrait_actions, "rbbz-manage/previous-action") &&
-               Has(*portrait_actions, "rbbz-manage/next-action"));
+               Has(*portrait_actions, "rbbz-manage/next-action") &&
+               Has(*portrait_actions, "rbbz-manage/action-above") &&
+               Has(*portrait_actions, "rbbz-manage/action-below"));
     CHECK_TRUE(portrait_confirm && Has(*portrait_confirm, "portrait_manage_prompt.grp") &&
                Has(*portrait_confirm, "portrait_manage_confirmation.grp") &&
                Has(*portrait_confirm, "portrait_manage_prompt_cancel.lbl"));
@@ -1531,13 +1533,19 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     }
     CHECK_TRUE(has_member(manage_scene.at("buttons.lst"), "portrait_manage_songs.milo"));
     CHECK_TRUE(has_member(manage_scene.at("portrait_manage_prompt.grp"), "portrait_manage_shade.mesh"));
-    CHECK_TRUE(manage_scene.contains("portrait_manage_visibility_off_icon.mesh"));
+    const auto& details_group = manage_scene.at("portrait_manage_details.grp");
+    CHECK_TRUE(has_member(details_group, "portrait_manage_panel.mesh"));
+    CHECK_TRUE(has_member(details_group, "portrait_manage_panel_light.mesh"));
+    CHECK_FALSE(manage_scene.contains("portrait_manage_visibility_off_icon.mesh"));
     CHECK_TRUE(manage_scene.contains("portrait_manage_prompt_accept.mesh"));
     CHECK_TRUE(manage_scene.contains("portrait_manage_prompt_cancel.mesh"));
     for (const auto& control : rb_blitz::ui::kPortraitManageControls) {
       const std::string stem(control.name);
-      CHECK_TRUE(manage_scene.contains(stem + "_icon.mesh"));
-      CHECK_TRUE(has_member(manage_scene.at("portrait_manage_details.grp"), stem + ".lbl"));
+      const auto label = stem + ".lbl";
+      CHECK_TRUE(manage_scene.contains(stem + ".mesh"));
+      CHECK_FALSE(manage_scene.contains(stem + "_icon.mesh"));
+      CHECK_TRUE(has_member(details_group, label));
+      CHECK_TRUE(portrait_confirm && Has(*portrait_confirm, label.c_str()));
       CHECK_TRUE(portrait_actions && Has(*portrait_actions, control.action));
     }
     const auto manage_cover = StoredPortraitObjects(portrait_records.at(manage::kCardSceneRecord));

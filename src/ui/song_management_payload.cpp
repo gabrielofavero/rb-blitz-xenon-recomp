@@ -332,6 +332,11 @@ Node PanelDefinition(std::string_view name, std::string_view card, std::string_v
   actions.insert(actions.end() - 1, {
       A({S("kAction_Left"), W("previous-action"), I(1)}),
       A({S("kAction_Right"), W("next-action"), I(1)})});
+  for (const auto& [action, direction] : {std::pair{"kAction_Up", "action-above"},
+                                                     {"kAction_Down", "action-below"}}) {
+    *FindCase(*Method(panel, "BUTTON_DOWN_MSG"), action) = A({S(action),
+        C({S("if_else"), song_actions, C({S("do"), W(direction), I(1)}), Unhandled()})});
+  }
   *Method(panel, "SCROLL_MSG") = Member("SCROLL_MSG", {I(1)});
   *Method(panel, "SELECT_MSG") = Member("SELECT_MSG", {C({S("if"), C({S("&&"),
       sources, C({S("=="), V("component"), S("buttons.lst")})}), This("activate")}), I(1)});
