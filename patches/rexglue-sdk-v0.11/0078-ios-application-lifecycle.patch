@@ -245,7 +245,7 @@ diff --git a/src/apu/audio_system.cpp b/src/apu/audio_system.cpp
    std::array<f32, rex::apu::kAudioFrameSamples> planar{};
    std::array<f32, rex::apu::kAudioFrameSamples> out{};
    u32 out_samples = 0;
-@@ -94,6 +95,12 @@
+@@ -94,6 +95,16 @@
  
  AudioSystem::~AudioSystem() {
    Stop();
@@ -254,11 +254,15 @@ diff --git a/src/apu/audio_system.cpp b/src/apu/audio_system.cpp
 +void AudioSystem::SetActive(bool active) {
 +  std::lock_guard lock(state_->mix_mutex);
 +  state_->active = active;
++#if !REX_PLATFORM_IOS
 +  if (active) state_->out_pos = state_->out_samples;
++#endif
++  // On iOS the mix cursor stays at the first unread sample while inactive.
++  // Keep the tail so the next CoreAudio pull resumes at that sample.
  }
  
  void AudioSystem::SetFocused(bool focused) {
-@@ -296,6 +303,10 @@
+@@ -296,6 +307,10 @@
      return rex::apu::AudioFill([this](std::span<f32> samples, u32 channels) {
        State& s = *state_;
        std::lock_guard lock(s.mix_mutex);
@@ -269,7 +273,7 @@ diff --git a/src/apu/audio_system.cpp b/src/apu/audio_system.cpp
        s.pad = false;
        size_t done = 0;
        while (done < samples.size()) {
-@@ -347,7 +358,7 @@
+@@ -347,7 +362,7 @@
          }
          {
            std::lock_guard lock(s.mix_mutex);

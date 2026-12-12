@@ -555,7 +555,8 @@ if(ANDROID)
 endif()
 if(RBBLITZ_IOS)
     target_link_libraries(rb_blitz PRIVATE "-framework UIKit" "-framework Foundation"
-        "-framework Metal" "-framework QuartzCore" "-framework CoreGraphics" "-framework Photos")
+        "-framework Metal" "-framework QuartzCore" "-framework CoreGraphics" "-framework Photos"
+        "-framework AVFAudio")
     set_target_properties(rb_blitz PROPERTIES
         MACOSX_BUNDLE FALSE
         OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED ON

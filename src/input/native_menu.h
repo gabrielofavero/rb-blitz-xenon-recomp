@@ -290,7 +290,7 @@ inline int HitMenuRow(MenuPoint p, const MenuBounds& bounds,
   return closest && closest->enabled ? closest->index : -1;
 }
 
-enum class MouseAction { kMove, kFocusRow, kAccept, kBack, kUp, kDown, kLeft, kRight,
+enum class MouseAction { kMove, kFocusRow, kPowerupCategory, kAccept, kBack, kUp, kDown, kLeft, kRight,
                          kScrollbarDown, kScrollbarDrag, kScrollbarUp };
 struct MenuMouseEvent { MouseAction action; MenuPoint point; int row = -1; };
 
@@ -574,6 +574,30 @@ struct MenuRailDrag {
   }
 };
 
+struct MenuRailSection {
+  int first;
+  std::string label;
+  bool operator==(const MenuRailSection&) const = default;
+};
+
+// Use the native group boundaries, leaving narrow groups as ordinary scroll
+// positions. The last page already exposes groups beyond the thumb's range.
+inline const MenuRailSection* RailSectionAt(const std::vector<MenuRailSection>& sections,
+                                            int first, int max_first, float per_first,
+                                            float min_band) {
+  const auto next = std::ranges::upper_bound(sections, first, {}, &MenuRailSection::first);
+  if (next == sections.begin()) return nullptr;
+  const auto& section = *std::prev(next);
+  const int end = next == sections.end() ? max_first : std::min(next->first, max_first);
+  return section.label.find_first_not_of(" \t\r\n") != std::string::npos &&
+      (end - section.first) * per_first >= min_band ? &section : nullptr;
+}
+
+inline int RailSectionRelease(const MenuRailSection* section, const MenuRailSection* origin,
+                              int target) {
+  return section && origin != section ? section->first : target;
+}
+
 // Guest-frame pulses, independent of how many times XInput is polled per frame.
 // Both the press and release must reach a pad poll before advancing: UI frames
 // can run while the guest's separate input thread is delayed.
@@ -708,6 +732,29 @@ void QueueMenuMouse(MouseAction action, MenuPoint point);
 void QueueMenuWheel(int delta, MenuPoint point);
 void QueueMenuScrollbar(MouseAction action, MenuPoint point);
 enum class MenuTouchPhase { kDown, kMove, kUp, kCancel };
+
+class TutorialDialogPress {
+ public:
+  void Reset() { start_.reset(); }
+  bool held() const { return start_.has_value(); }
+  bool Observe(MenuTouchPhase phase, MenuPoint logical, bool on_button) {
+    if (phase == MenuTouchPhase::kDown) {
+      start_ = on_button ? std::optional(logical) : std::nullopt;
+      return false;
+    }
+    if (!start_) return false;
+    if (!on_button || phase == MenuTouchPhase::kCancel ||
+        std::hypot(logical.x - start_->x, logical.y - start_->y) > 12) {
+      Reset();
+      return false;
+    }
+    if (phase != MenuTouchPhase::kUp) return false;
+    Reset();
+    return true;
+  }
+ private:
+  std::optional<MenuPoint> start_;
+};
 // Primary touch events (including the mouse-as-touch preview) bypass pad repeat.
 // Window points determine tap slop; presented coordinates determine row travel.
 bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, double age_seconds = 0);
@@ -754,7 +801,7 @@ bool CalibrationMenuActive();
 bool PortraitMenuHintsAvailable(PPCContext& ctx, uint8_t* base, uint32_t owner);
 struct InlineHelpEntry;
 struct InlineHelpPlacement;
-std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* base, uint32_t owner);
+std::vector<InlineHelpEntry> VisibleMenuHintEntries(PPCContext& ctx, uint8_t* base, uint32_t owner);
 InlineHelpPlacement PortraitMenuHintPlacement(PPCContext& ctx, uint8_t* base, uint32_t owner,
                                              const InlineHelpEntry& entry, size_t index, size_t count);
 ui::PortraitCalibrationAction PortraitMenuHintSlot(PPCContext& ctx, uint8_t* base, uint32_t owner,
@@ -767,6 +814,10 @@ void DrawMenuHints(PPCContext& ctx, uint8_t* base, uint32_t owner, size_t index,
 // (the same split `MenuAvailable` uses to let pause take the pad). False on every menu, on
 // the title, the loading screens and while paused.
 bool GameScreenActive();
+bool TutorialDialogActive();
+uint16_t SampleTutorialDialogPad();
+bool DrawTutorialPane(PPCContext& ctx, uint8_t* base, uint32_t header,
+                      void (*draw)(PPCContext&, uint8_t*));
 
 // Pause keeps the song's frame. Its inline options list and separate settings
 // screens use the interface frame; native quit/restart confirmations keep gameplay.

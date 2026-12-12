@@ -1,6 +1,6 @@
 # P4 of docs/plans/finished/2026-10-13-rhythmverse-store-plan.md: the search measurement.
 #
-# One boot that drives the store's own Search row and captures what the caption says. Since P9-11
+# One boot that drives the store's Search row and captures the outcome. Since P9-11
 # the typing happens on the **title's own keyboard**, not on authored key pages, so a scripted boot
 # cannot press it; the probe therefore uses the seed the keyboard entry itself honours:
 #
@@ -12,8 +12,8 @@
 #   * `--store_trace=1` keeps the P2/P3 path probe on, so a run also records whether the store
 #     asked for anything around the press.
 #   * The search itself is real: the submit posts through src/store/store_http.cpp, and the worker's
-#     answer is logged (`store_search: ...`) - the OCR of the caption is what proves the *player*
-#     sees the field and the outcome.
+#     answer is logged (`store_search: ...`). Screenshots capture the result list for matches
+#     or the notification when the search returns no matches.
 #
 # A scratch profile is used on purpose: the row that opens the store needs
 # `general.rhythmverse = true`, and the developer's real `%APPDATA%\rb_blitz` profile must not be
@@ -45,13 +45,13 @@ param(
     # spells "mass" - `drive_ui.ps1` carries only a handful of letters), then `key:enter` as the
     # dialog's OK. Empty = open the keyboard and cancel it.
     [string]$TypeKeys = "key:m,key:a,key:s,key:s",
-    # The store's own front menu row that runs the search: RECENT is 0, SEARCH 1 (P3's front menu).
+    # Search is row 0, followed by Recently Added and Downloads.
     # The authored key pages this script used to drive were retired by P9-11, so a negative value is
     # refused below rather than silently opening the store and typing nothing.
-    [int]$SearchMenuRow = 1,
+    [int]$SearchMenuRow = 0,
     # How long to wait for the answer before Back is pressed on the keys page.
     [int]$SettleAfterAnswerSec = 15,
-    # Control leg: open the store row (with `-SearchMenuRow 0` that is Recent) and capture what it
+    # Control leg: open the store row (with `-SearchMenuRow 1` that is Recently Added) and capture what it
     # opened, without typing, submitting or going back. This is the leg that says the Search route
     # did not take Recent's press with it.
     [switch]$RowOnly,
@@ -198,7 +198,7 @@ function Invoke-Actions([string[]]$Actions) {
 # The store route is the only route since P9-11: the Search row opens the title's keyboard, and a
 # script cannot type on it. The seeded field is what lets this probe reach the request at all.
 if ($SearchMenuRow -lt 0) {
-    throw "the authored key pages are retired (P9-11); pass -SearchMenuRow 1 for the store's Search row"
+    throw "pass -SearchMenuRow 0 for the store's Search row"
 }
 if ($Seed -eq "") { $Seed = $Query }
 if ($NoSeed) { $Seed = "" }
@@ -269,8 +269,7 @@ try {
     Start-Sleep -Seconds $SettleAfterPressSec
 
     if ($SearchMenuRow -ge 0) {
-        # The store's own front menu, then its Search row (RECENT 0, SEARCH 1): the press that the
-        # payload's gate turns into the keys page while no answer is waiting.
+        # The Search row opens the keyboard while no answer is waiting.
         $verdict.store_text = Wait-ForNeedle (Join-Path $capDir "store.png") "RECENT" `
             $ScreenTimeoutSec "store menu"
         $toSearch = @($clampUp)

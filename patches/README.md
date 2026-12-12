@@ -14,13 +14,34 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **107 registered production SDK patches** for exact release commit
+contains the **108 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0134**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0136**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
 Adoption does not close formal performance or native-platform/package gates.
+
+[0086](rexglue-sdk-v0.11/0086-macos-skipped-paint-recovery.patch) also relays
+iOS SDL Metal-view resize events to the renderer. This covers UIKit layout
+updates that arrive after the window resize or only change drawable pixels.
+[0077](rexglue-sdk-v0.11/0077-moltenvk-replacement-drawable-size.patch) owns
+the native swapchain extent and [0080](rexglue-sdk-v0.11/0080-ios-resume-swapchain-retention.patch)
+owns retaining the swapchain when its size matches.
+
+[0136](rexglue-sdk-v0.11/0136-xenos-register-write-dispatch.patch) reduces CPU
+work decoding Xenos register writes. A compact table answers whether a
+register is known, and consecutive Type-0 shader constant writes use
+existing backend range handling. Repeated writes to one register still execute individually.
+The decoder is shared by D3D12, Vulkan and the null backend. [0109](rexglue-sdk-v0.11/0109-unchanged-shader-constant-writes.patch)
+continues to own bitwise constant reuse and uses native NEON reduction for
+that comparison on Apple arm64.
+
+[0078](rexglue-sdk-v0.11/0078-ios-application-lifecycle.patch) preserves the
+unread mixed PCM block across iOS activation changes. CoreAudio resumes at the
+next unread sample when its channel format is unchanged. The same patch owns
+guest clock and GPU suspension, and [0080](rexglue-sdk-v0.11/0080-ios-resume-swapchain-retention.patch)
+owns swapchain retention. The audio change is specific to iOS.
 
 [0135](rexglue-sdk-v0.11/0135-vulkan-window-geometry-receipts.patch) carries
 an opt-in title geometry version from VdSwap to the Vulkan mailbox and

@@ -2,6 +2,7 @@
 #include "platform/ios_runtime.h"
 #include "platform/ios_auto_pause.h"
 #include "platform/ios_display.h"
+#include "platform/ios_playback_clock.h"
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -30,6 +31,7 @@
 #include <rex/logging/logger.h>
 #include <rex/version.h>
 #import <Foundation/Foundation.h>
+#import <AVFAudio/AVFAudio.h>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dispatch/dispatch.h>
@@ -50,8 +52,16 @@ std::mutex g_activation_mutex;
 std::condition_variable g_activation_changed;
 bool g_active = true;
 IOSAutoPause g_auto_pause;
+IOSPlaybackClock g_playback_clock;
+id g_audio_interruption_observer;
+id g_screenshot_observer;
 std::atomic<bool> g_timing_sensitive{false};
 std::atomic<unsigned> g_activation_generation{0};
+
+void MarkFrameTimingDiscontinuity() {
+  diag::framerate_probe::ResetIOSSwapCadence();
+  g_activation_generation.fetch_add(1, std::memory_order_relaxed);
+}
 
 void InvalidateRefreshHint(void* retained_link) {
   if (!retained_link) return;
@@ -250,17 +260,52 @@ void StopIOSCrashLog() {
   g_crash_log.reset();
 }
 
+void StartIOSInterruptionObservers() {
+  auto* center = NSNotificationCenter.defaultCenter;
+  g_screenshot_observer = [center
+      addObserverForName:UIApplicationUserDidTakeScreenshotNotification object:nil queue:nil
+      usingBlock:^(NSNotification*) {
+        MarkFrameTimingDiscontinuity();
+        REXLOG_INFO("ios_frame_timing: screenshot captured");
+      }];
+  g_audio_interruption_observer = [center
+      addObserverForName:AVAudioSessionInterruptionNotification
+      object:AVAudioSession.sharedInstance queue:nil usingBlock:^(NSNotification* notification) {
+        NSNumber* type = notification.userInfo[AVAudioSessionInterruptionTypeKey];
+        if (!type) return;
+        const bool interrupted = type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan;
+        {
+          std::lock_guard lock(g_activation_mutex);
+          g_playback_clock.SetAudioInterrupted(interrupted, IOSPlaybackClock::Clock::now());
+        }
+        REXLOG_INFO("ios_lifecycle: audio interrupted={}", interrupted);
+      }];
+}
+
+void StopIOSInterruptionObservers() {
+  auto* center = NSNotificationCenter.defaultCenter;
+  if (g_screenshot_observer) [center removeObserver:g_screenshot_observer];
+  if (g_audio_interruption_observer) [center removeObserver:g_audio_interruption_observer];
+  g_screenshot_observer = nil;
+  g_audio_interruption_observer = nil;
+}
+
+std::chrono::steady_clock::time_point IOSMenuPlaybackNow() {
+  std::lock_guard lock(g_activation_mutex);
+  return g_playback_clock.Now(IOSPlaybackClock::Clock::now());
+}
+
 void SetIOSApplicationActive(bool active) {
-  bool changed;
   {
     std::lock_guard lock(g_activation_mutex);
-    changed = g_active != active;
-    if (changed) g_activation_generation.fetch_add(1, std::memory_order_relaxed);
+    if (g_active == active) return;
+    MarkFrameTimingDiscontinuity();
     g_active = active;
     g_auto_pause.SetActive(active);
+    g_playback_clock.SetApplicationActive(active, IOSPlaybackClock::Clock::now());
   }
   if (active) g_activation_changed.notify_all();
-  if (changed) REXLOG_INFO("ios_lifecycle: active={}", active);
+  REXLOG_INFO("ios_lifecycle: active={}", active);
 }
 void SetIOSInSong(bool in_song) {
   std::lock_guard lock(g_activation_mutex);

@@ -15,16 +15,70 @@ namespace s = rb_blitz::store;
 using namespace std::chrono_literals;
 
 void TestBannerPlacement() {
-  rb_blitz::test::BeginCase("notification banners follow the menu header in both orientations");
-  const rb_blitz::ui::PortraitViewport phone{804, 1748, 0, 118, 804, 1562};
+  rb_blitz::test::BeginCase("landscape banners follow the menu header");
   const rb_blitz::ui::PortraitViewport tall_inset{804, 1748, 0, 320, 804, 1360};
-  CHECK_TRUE(std::abs(n::BannerTop(402, 874, 874, 90, 8, phone) - 150.40f) < .01f);
   CHECK_TRUE(std::abs(n::BannerTop(1280, 900, 720, 90, 8, {}) - 215.31f) < .01f);
   CHECK_TRUE(std::abs(n::BannerTop(1280, 720, 720, 90, 8, tall_inset) - 125.31f) < .01f);
-
-  rb_blitz::test::BeginCase("notification banners clear the safe inset and fit short windows");
-  CHECK_EQ(n::BannerTop(402, 874, 874, 90, 8, tall_inset), 168.f);
   CHECK_EQ(n::BannerTop(320, 180, 180, 160, 8, {}), 12.f);
+}
+
+void TestSnackbarPlacement() {
+  rb_blitz::test::BeginCase("portrait snackbars clear the safe insets and footer");
+  const rb_blitz::ui::PortraitViewport phone{804, 1748, 40, 118, 754, 1562};
+  const auto area = n::SnackbarArea(402, 874, 874, phone);
+  CHECK_EQ(area.left, 32.f);
+  CHECK_EQ(area.right, 385.f);
+  CHECK_EQ(area.top, 67.f);
+  CHECK_TRUE(area.bottom > 700.f);
+  CHECK_TRUE(area.bottom < 780.f);
+  const auto letterboxed = n::SnackbarArea(402, 874, 640, phone);
+  CHECK_TRUE(letterboxed.bottom < 680.f);
+  const auto tablet = n::SnackbarArea(768, 1024, 1024, {});
+  CHECK_EQ(tablet.left, 104.f);
+  CHECK_EQ(tablet.right, 664.f);
+}
+
+void TestSnackbarClose() {
+  using Phase = rb_blitz::ui::download_prompt::PointerPhase;
+  constexpr auto touch = n::PointerSource::kTouch;
+  constexpr auto mouse = n::PointerSource::kMouse;
+  rb_blitz::test::BeginCase("snackbar close owns its press and cancels when dragged away");
+  n::Queue queue;
+  n::CloseButton button;
+  const auto now = n::Queue::Clock::now();
+  const n::Notice notice{"search", n::Level::kInfo, "Search", "Matches"};
+  queue.Post(notice, now);
+  const n::CloseButton::Target target{queue.Tick(now)->id, {.8f, .7f, .95f, .8f}};
+  button.Present(target);
+  CHECK_FALSE(button.Pointer(queue, touch, Phase::kDown, .7f, .75f));
+  CHECK_TRUE(button.Pointer(queue, touch, Phase::kDown, .9f, .75f));
+  CHECK_FALSE(button.Pointer(queue, mouse, Phase::kUp, .9f, .75f));
+  CHECK_TRUE(button.Pointer(queue, touch, Phase::kMove, .7f, .75f));
+  CHECK_TRUE(button.Pointer(queue, touch, Phase::kUp, .9f, .75f));
+  CHECK_FALSE(queue.Tick(now)->dismissing);
+  CHECK_TRUE(button.Pointer(queue, touch, Phase::kDown, .9f, .75f));
+  CHECK_TRUE(button.Pointer(queue, touch, Phase::kCancel, .9f, .75f));
+  CHECK_FALSE(queue.Tick(now)->dismissing);
+
+  rb_blitz::test::BeginCase("a close press only dismisses the notice it started on");
+  CHECK_TRUE(button.Pointer(queue, mouse, Phase::kDown, .9f, .75f));
+  auto replacement = notice;
+  replacement.description = "More matches";
+  queue.Post(replacement, now);
+  auto frame = queue.Tick(now);
+  CHECK_TRUE(frame->id != target.id);
+  CHECK_TRUE(button.Pointer(queue, mouse, Phase::kUp, .9f, .75f));
+  CHECK_FALSE(queue.Tick(now)->dismissing);
+  button.Present(n::CloseButton::Target{frame->id, target.bounds});
+  CHECK_TRUE(button.Pointer(queue, touch, Phase::kDown, .9f, .75f));
+  CHECK_TRUE(button.Pointer(queue, touch, Phase::kUp, .9f, .75f));
+  const auto closed = n::Queue::Clock::now();
+  CHECK_TRUE(queue.Tick(closed)->dismissing);
+  queue.Post(replacement, closed);
+  CHECK_TRUE(queue.Tick(closed)->dismissing);
+  CHECK_FALSE(queue.Tick(closed + 1s).has_value());
+  queue.Post(replacement, closed + 2s);
+  CHECK_FALSE(queue.Tick(closed + 2s).has_value());
 }
 
 void TestTiming() {
@@ -162,6 +216,23 @@ void TestSearch() {
   CHECK_TRUE(s::SearchSetText("test song"));
   submit = s::SearchSubmitQuery();
   CHECK_TRUE(submit.started);
+  s::SongFile song;
+  song.file_id = "test-song";
+  song.gameformat = "rb3xbox";
+  song.title = "Test Song";
+  song.artist = "Test Artist";
+  song.download_url = "/download_file/u/i/test_song_rb3con";
+  song.difficulty.fill(2);
+  s::ListingPage results;
+  results.songs.push_back(song);
+  CHECK_TRUE(s::SearchAccept(submit.generation, results));
+  CHECK_TRUE(s::SearchCurrent().state == s::SearchState::kResults);
+  CHECK_EQ(s::SearchOffers().size(), 1u);
+  CHECK_FALSE(queue.Tick().has_value());
+  s::SearchCancel();
+  CHECK_TRUE(s::SearchSetText("test song"));
+  submit = s::SearchSubmitQuery();
+  CHECK_TRUE(submit.started);
   s::ListingPage empty;
   CHECK_TRUE(s::SearchAccept(submit.generation, empty));
   CHECK_TRUE(queue.Tick()->notice.title == "No search results");
@@ -217,6 +288,8 @@ void TestDownloadReminder() {
 
 int main() {
   TestBannerPlacement();
+  TestSnackbarPlacement();
+  TestSnackbarClose();
   TestTiming();
   TestQueue();
   TestThreads();

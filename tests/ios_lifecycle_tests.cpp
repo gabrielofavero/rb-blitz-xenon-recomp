@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "platform/ios_auto_pause.h"
+#include "platform/ios_playback_clock.h"
+#include "hooks/menu_music_playback.h"
 #include <rex/chrono.h>
 #include <rex/gpu/queue_lifecycle.h>
 #include <atomic>
@@ -131,5 +133,37 @@ int main() {
   CHECK_TRUE(resumed - frozen < Clock::GetGuestTickFrequency() / 50); // No 30ms jump.
   std::this_thread::sleep_for(5ms);
   CHECK_TRUE(Clock::QueryGuestTickCount() > resumed);
+
+  BeginCase("a menu track survives overlapping iOS inactivity and audio interruption");
+  using rb_blitz::platform::IOSPlaybackClock;
+  using rb_blitz::shell_music::Playback;
+  IOSPlaybackClock playback_clock;
+  const auto epoch = IOSPlaybackClock::Clock::time_point{};
+  const auto playback_ms = [&](auto elapsed) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        playback_clock.Now(epoch + elapsed) - epoch).count();
+  };
+  Playback playback;
+  playback.Begin(playback_ms(0s));
+  CHECK_TRUE(playback.Observe(playback_ms(1s), 1, true, false, 200) == Playback::Event::kAudible);
+  playback_clock.SetAudioInterrupted(true, epoch + 2s);
+  playback_clock.SetApplicationActive(false, epoch + 3s);
+  playback_clock.SetAudioInterrupted(false, epoch + 8s);
+  CHECK_EQ(playback_ms(20s), 2000);
+  playback_clock.SetApplicationActive(true, epoch + 21s);
+  CHECK_EQ(playback_ms(21s), 2000);
+  CHECK_TRUE(playback.Observe(playback_ms(21s), 1, true, false, 200) == Playback::Event::kNone);
+  CHECK_TRUE(playback.Observe(playback_ms(22s), 1, true, true, 400) == Playback::Event::kEnded);
+
+  BeginCase("audio-only interruptions pause the watchdog; activation recovers a missing end");
+  playback_clock.SetAudioInterrupted(true, epoch + 23s);
+  playback_clock.SetAudioInterrupted(true, epoch + 24s);
+  CHECK_EQ(playback_ms(33s), 4000);
+  playback_clock.SetAudioInterrupted(false, epoch + 34s);
+  CHECK_EQ(playback_ms(35s), 5000);
+  playback_clock.SetApplicationActive(false, epoch + 36s);
+  playback_clock.SetAudioInterrupted(true, epoch + 37s);
+  playback_clock.SetApplicationActive(true, epoch + 44s);
+  CHECK_EQ(playback_ms(45s), 7000);
   return Finish();
 }

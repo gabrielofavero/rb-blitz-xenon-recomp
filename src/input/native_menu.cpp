@@ -14,6 +14,7 @@
 #include "input/dialog_prompts.h"
 #include "input/last_device.h"
 #include "input/start_prompt.h"
+#include "input/tutorial_text.h"
 #include "library/song_management_guest.h"
 #include "input/calibration_text.h"
 #include "diag/shader_trace.h"
@@ -41,9 +42,11 @@
 #include "ui/input_font_scene.h"
 #include "ui/achievements_overlay.h"
 #include "ui/portrait_menu.h"
+#include "ui/tutorial_dialog.h"
 #include "ui/portrait_dialog.h"
 #include "hooks/portrait_layout.h"
 #include "input/portrait_panel.h"
+#include "input/portrait_results_pager.h"
 #include "input/dialog_target.h"
 #include "input/menu_marquee.h"
 #include "hooks/render_settings.h"
@@ -86,6 +89,8 @@ REX_EXTERN(sub_821FF4A0);       // RndCam::WorldToScreen
 REX_EXTERN(sub_824E3008);       // UIListState::Selected (logical index)
 REX_EXTERN(sub_824C0C08);       // UIList::NumData (dispatches to the current provider)
 REX_EXTERN(sub_82402DE8);       // ObjectDir::FindObject
+REX_EXTERN(__imp__sub_8239E110); // Tutorial: pause for an instruction or resume the lesson
+REX_EXTERN(sub_821F12C8);       // RndTransformable::SetWorldXfm
 REX_EXTERN(sub_821F13D0);       // RndTransformable::WorldXfm
 REX_EXTERN(sub_821F0300);       // RndTransformable::SetWorldDirty
 REX_EXTERN(__imp__sub_824BC668); // UILabel::DrawShowing (label +260)
@@ -97,6 +102,8 @@ REX_EXTERN(sub_8245C878);       // Symbol(out_slot, chars)
 REX_EXTERN(sub_82457F50);       // size-class allocator
 REX_EXTERN(sub_823FB260);       // DataArray constructor
 REX_EXTERN(sub_82190510);       // DataArray::Release
+REX_EXTERN(sub_823F9538);       // DataNode::Str
+REX_EXTERN(sub_822DAF38);       // SongsProvider::ShortcutToPos
 REX_EXTERN(sub_82462FA0);       // Localize(Symbol, found, Locale*)
 REX_EXTERN(sub_824DC0B0);       // UISlider::SetCurrent
 REX_EXTERN(__imp__sub_824DC1E8); // UISlider::DrawShowing
@@ -142,12 +149,22 @@ bool menu_available = false;
 bool song_search_shortcut_available = false;
 int song_search_shortcut_polls = 0;
 bool game_screen_active = false;
+bool tutorial_paused = false;
+MenuMouseQueue tutorial_pad;
+std::optional<MenuBounds> tutorial_target;
+uint32_t tutorial_target_frame = 0;
+TutorialDialogPress tutorial_press;
 bool gameplay_resolution_active = false;
 bool portrait_splash_active = false;
 PortraitPanelPublisher portrait_panel_state;
 DialogTargetPublisher dialog_target_state;
 uint32_t current_screen = 0, current_focus = 0;
 uint32_t current_panel = 0;
+void ResetTutorialPointer() {
+  tutorial_target.reset();
+  tutorial_press.Reset();
+  tutorial_pad.Reset();
+}
 thread_local uint32_t current_panel_dir = 0, current_dialog_dir = 0, current_input_scope = 0;
 thread_local MenuDialogScope dialog_scope = MenuDialogScope::kNone;
 thread_local uint32_t setting_prompt_label = 0;
@@ -174,6 +191,7 @@ bool PortraitLayoutForScreen(std::string_view screen) {
        screen == "inbox_screen" || screen == "recommendation_screen" ||
        screen == "messages_update_screen" || screen == ui::screen::kDownloadRefreshScreen ||
        ui::PortraitStoreScreen(screen) || ui::PortraitLibraryTransition(screen) ||
+       ui::PortraitResultsScreen(screen) || ui::PortraitResultsTransition(screen) ||
        screen == "powerup_select_screen" || MobileSettingsScreen(screen)) &&
       ui::screen::CurrentMenuConfiguration().mobile_window_orientation)
     return settings::InterfacePortraitEnabled();
@@ -235,8 +253,8 @@ struct Geometry {
   int selected = -1;
 };
 thread_local Geometry geometry;
-// Power-up categories remain directly selectable while an inner choice list
-// owns native focus. Only the projected targets cross to the touch thread.
+// Portrait touch can use the category icons and captions with either list focused.
+// Pointer clicks can also reach categories while the inner choice list has focus.
 struct PowerupCategoryTargets {
   struct Caption {
     uint32_t frame = 0;
@@ -244,6 +262,7 @@ struct PowerupCategoryTargets {
   };
   uint32_t frame = 0;
   bool inner_open = false;
+  bool portrait = false;
   MenuBounds bounds;
   std::vector<MenuRow> rows;
   std::array<Caption, 3> captions;
@@ -316,20 +335,20 @@ SliderTouchDrag audio_slider_touch;
 struct ResultsFooterHit { MenuBounds bounds; uint16_t button; };
 struct ResultsTouchTarget {
   uint32_t frame = 0;
-  std::optional<MenuBounds> center;
+  std::optional<MenuBounds> swipe_area;
   std::array<std::optional<MenuBounds>, 2> indicators;
   std::array<std::optional<ResultsFooterHit>, 2> footer;
 };
 struct ResultsTouchPress {
   MenuPoint start;
   float x, y;
-  bool moved = false;
+  bool in_swipe_area = false, moved = false, dragging = false;
 };
 ResultsTouchTarget results_target;
 std::optional<ResultsTouchPress> results_press;
 bool results_touch_active = false;
-bool results_accuracy = false;
-thread_local bool results_accuracy_visible = false;
+PortraitResultsPager results_pager;
+thread_local float results_page_position = 0;
 constexpr float kReadingLineStep = 18;
 thread_local uint32_t touch_draw_list = 0;
 thread_local float touch_draw_position = 0;
@@ -350,6 +369,7 @@ void ResetTouchScroll() {
   audio_slider_touch.Reset();
   results_target = {};
   results_press.reset();
+  results_pager.CancelDrag(TouchTime());
   powerup_category_touch.reset();
 }
 struct PowerupInfoTarget {
@@ -400,6 +420,20 @@ thread_local uint32_t slider_button_screen = 0;
 thread_local Geometry slider_buttons_geometry;
 thread_local uint32_t slider_buttons_screen = 0;
 thread_local MenuRailDrag rail_drag;
+struct SongRailGesture {
+  std::vector<MenuRailSection> sections;
+  int origin = 0;
+  int max_first = 0;
+  int target = 0;
+  float pointer_y = 0;
+  float min_band = 0;
+
+  const MenuRailSection* Section(int first, const MenuRail& rail) const {
+    const float per_first = RailPerFirst(rail.bottom - rail.top, rail.thumb_height, max_first);
+    return RailSectionAt(sections, first, max_first, per_first, min_band);
+  }
+};
+thread_local SongRailGesture song_rail_gesture;
 
 // The gutter the window thread may arm a drag in: published per draw so input that
 // arrives between frames still sees the last confirmed strip, never a retired list.
@@ -421,6 +455,49 @@ struct GuestCall {
   }
   ~GuestCall() { parent.fpscr = ctx.fpscr; }
 };
+
+std::vector<MenuRailSection> ReadSongRailSections(PPCContext& ctx, uint8_t* base, uint32_t list) {
+  // UIListState holds the provider actually used by songs.lst. SongsProvider's
+  // shortcut array has both symbols and literal strings, depending on the sort.
+  constexpr uint32_t kSongsProviderVtable = 0x820445BC;
+  const auto provider = U32(base, list + 176 + 32);
+  if (!provider || U32(base, provider) != kSongsProviderVtable) return {};
+  const auto array = U32(base, provider + 48);
+  if (!array) return {};
+  const auto count = rex::memory::load_and_swap<uint16_t>(base + array + 8);
+  const auto data = U32(base, array);
+  if (!data || !count) return {};
+
+  GuestCall call(ctx, base);
+  std::vector<MenuRailSection> sections;
+  for (uint32_t index = 0; index < count; ++index) {
+    const auto node = data + index * 8;
+    const auto type = U32(base, node + 4);
+    if (type != ui::dtb::kSymbol && type != ui::dtb::kString) continue;
+    auto text = rex::ppc::Call<uint32_t>(call.ctx, base, sub_823F9538, node);
+    if (!text || !base[text]) continue;
+    uint32_t key = text;
+    if (type == ui::dtb::kString) {
+      rex::ppc::Call<void>(call.ctx, base, sub_8245C878, call.scratch, text);
+      key = U32(base, call.scratch);
+    }
+    const int first = rex::ppc::Call<int>(call.ctx, base, sub_822DAF38, provider, key);
+    // Unknown shortcut keys and Random Song both resolve to position zero.
+    if (first <= 0) continue;
+    if (type == ui::dtb::kSymbol) {
+      constexpr uint32_t kLocale = 0x8298D810;
+      const auto translated = rex::ppc::Call<uint32_t>(call.ctx, base, sub_82462FA0, key, uint32_t(0), kLocale);
+      if (translated && base[translated]) text = translated;
+    }
+    const auto* chars = reinterpret_cast<const char*>(base + text);
+    const auto size = strnlen(chars, 256);
+    if (size < 256) sections.push_back({first, std::string(chars, size)});
+  }
+  std::ranges::stable_sort(sections, {}, &MenuRailSection::first);
+  sections.erase(std::unique(sections.begin(), sections.end(),
+      [](const auto& a, const auto& b) { return a.first == b.first; }), sections.end());
+  return sections;
+}
 
 void RefreshMobileSongLoading(PPCContext& ctx, uint8_t* base, uint32_t panel) {
   if (!panel || !PanelDirectoryFromPanel(panel, [base](uint32_t at) { return U32(base, at); }) ||
@@ -573,6 +650,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     last_selected_row = -1;
     rail_map = {};
     rail_drag.Reset();
+    song_rail_gesture = {};
     mouse_highlight.Reset();
     touch_highlight.Reset();
     scroll_follow.Reset();
@@ -588,6 +666,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   if (changed_context) {
     ResetTouchScroll();
     powerup_categories = {};
+    ResetTutorialPointer();
   }
   if (changed_geometry) {
     // Preserve the guest selection and reader position. Discard hit regions
@@ -605,6 +684,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     audio_slider_touch.Reset();
     results_target = {};
     results_press.reset();
+    results_pager.CancelDrag(TouchTime());
     powerup_categories = {};
     powerup_category_touch.reset();
     powerup_switch.reset();
@@ -614,6 +694,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     slider_buttons_geometry = {};
     slider_drag = -1;
     dialog_target_state.Context({}, frame_number);
+    ResetTutorialPointer();
     if (pointer_version && *pointer_version)
       REXLOG_INFO("mobile_geometry: input version={} rebuilding native hit regions", *pointer_version);
   }
@@ -621,7 +702,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     queue.Reset();
   if (screen != current_screen) {
     ++screen_generation;
-    results_accuracy = false;
+    results_pager = {};
   }
   current_screen = screen; current_focus = focus; menu_available = allowed;
   current_panel = panel;
@@ -642,12 +723,17 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   ui::portrait_dialog::Observe(screen, panel, loaded_panel_dir,
       allowed && panel_name == "error_popup_panel");
   current_input_scope = input_scope;
-  results_touch_active = !input_scope && settings::AuthoredInterfacePortraitEnabled() &&
+  results_touch_active = !input_scope && PortraitLayoutForScreen(name) &&
       ui::PortraitResultsBreakdown(name);
   dialog_scope = scope;
   observed_menu_frame = frame_number;
   if (current_screen_name != name) current_screen_name = name;
+  if (game_screen_active && !in_song) tutorial_paused = false;
   game_screen_active = in_song;
+  tutorial_pad.Context(screen, focus, in_song && tutorial_paused &&
+      window_focused && pointer_geometry_ready && !SystemUIActive() &&
+      !ui::achievements::Active(), panel);
+  tutorial_pad.NextFrame();
 #if defined(RB_BLITZ_IOS)
   // Start a fresh power sample when entering or leaving timing-sensitive play.
   platform::SetIOSFrameTimingSensitive(in_song || name.starts_with("cal_"));
@@ -870,6 +956,7 @@ void MouseMenuFocus(bool focused) {
     REXLOG_INFO("native_mouse: window focus={} queue={}", focused, focused && menu_available && MouseSupportEnabled());
   window_focused = focused;
   if (!focused) {
+    ResetTutorialPointer();
     menu_pointer.reset();
     ResetTouchScroll();
     download_queue_stick.Suspend();
@@ -906,16 +993,27 @@ void QueueMenuScrollbar(MouseAction action, MenuPoint point) {
 }
 void CancelMenuTouch() {
   std::lock_guard lock(mutex);
+  tutorial_press.Reset();
   ResetListTouch();
   reading_target.scroll.Reset(); reading_target.captured = false;
   audio_slider_target = {};
   audio_slider_touch.Reset();
   results_press.reset();
+  results_pager.CancelDrag(TouchTime());
   powerup_category_touch.reset();
 }
 bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, double age_seconds) {
   std::lock_guard lock(mutex);
   if (!PointerGeometryUsable()) return true;
+  if (tutorial_paused && game_screen_active) {
+    const bool on_button = window_focused && tutorial_pad.enabled() && tutorial_target &&
+        !SystemUIActive() && !ui::achievements::Active() &&
+        tutorial_target_frame + 1 >= observed_menu_frame && tutorial_target->Contains(point);
+    menu_pointer = phase == MenuTouchPhase::kCancel ? std::optional<MenuPoint>{} : point;
+    if (tutorial_press.Observe(phase, {x, y}, on_button) && tutorial_pad.CanPulse())
+      tutorial_pad.PulseButton(MenuHintButton(4));
+    return true;
+  }
   const double now = TouchTime() - std::max(0.0, age_seconds);
   if (phase == MenuTouchPhase::kCancel || !queue.enabled()) {
     const bool slider_captured = audio_slider_touch.Reset();
@@ -925,6 +1023,7 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     ResetListTouch();
     reading_target.scroll.Reset(); reading_target.captured = false;
     results_press.reset();
+    results_pager.CancelDrag(now);
     return consumed;
   }
   const bool slider_touch = phase == MenuTouchPhase::kDown
@@ -936,18 +1035,28 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     return true;
   }
   if (results_touch_active) {
-    if (phase == MenuTouchPhase::kDown) results_press = ResultsTouchPress{point, x, y};
+    const bool fresh = results_target.frame + 1 >= observed_menu_frame;
+    if (phase == MenuTouchPhase::kDown) {
+      results_press = ResultsTouchPress{point, x, y, fresh && results_target.swipe_area &&
+                                                   results_target.swipe_area->Contains(point)};
+    }
     menu_pointer = point;
     if (!results_press) return true;
     const float dx = x - results_press->x, dy = y - results_press->y;
     results_press->moved |= std::max(std::abs(dx), std::abs(dy)) > 12;
+    if (phase == MenuTouchPhase::kMove && fresh && results_press->in_swipe_area) {
+      results_press->dragging |= PortraitResultsPager::Horizontal(dx, dy, 12.f);
+      if (results_press->dragging) results_pager.Drag(point.x - results_press->start.x, now);
+    }
     if (phase == MenuTouchPhase::kUp) {
       const auto press = *results_press;
       results_press.reset();
-      if (results_target.frame + 1 < observed_menu_frame) return true;
-      if (results_target.center && results_target.center->Contains(press.start) &&
-          std::abs(dx) >= 28 && std::abs(dx) >= 1.3f * std::abs(dy)) {
-        results_accuracy = dx < 0;
+      if (!fresh) {
+        results_pager.CancelDrag(now);
+        return true;
+      }
+      if (press.in_swipe_area && (press.moved || press.dragging)) {
+        results_pager.Release(dx, dy, now);
       } else if (!press.moved) {
         for (size_t i = 0; i < results_target.footer.size(); ++i) {
           const auto& footer = results_target.footer[i];
@@ -957,7 +1066,7 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
           }
           const auto& indicator = results_target.indicators[i];
           if (indicator && indicator->Contains(press.start) && indicator->Contains(point)) {
-            results_accuracy = i != 0;
+            results_pager.Select(i != 0, now);
             break;
           }
         }
@@ -965,10 +1074,10 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     }
     return true;
   }
-  // The category selector is a separate native list from the focused inner
-  // choices. Treat a short touch on it as a direct category selection in either
-  // orientation; leave horizontal drags to the focused choice carousel.
-  const int category = powerup_categories.inner_open && powerup_categories.frame + 1 >= observed_menu_frame
+  // Portrait category taps carry the row through release so they can open the
+  // choices directly, including taps on captions outside the icon bounds.
+  const int category = (powerup_categories.portrait || powerup_categories.inner_open) &&
+      powerup_categories.frame + 1 >= observed_menu_frame
       ? powerup_categories.Hit(point) : -1;
   if (phase == MenuTouchPhase::kDown) {
     powerup_category_touch.reset();
@@ -986,8 +1095,10 @@ bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, dou
     if (phase == MenuTouchPhase::kUp) {
       const auto press = *powerup_category_touch;
       powerup_category_touch.reset();
-      if (!press.moved && press.row == category)
-        queue.Push(MouseAction::kAccept, point);
+      if (!press.moved && press.row == category) {
+        if (powerup_categories.portrait) queue.Push(MouseAction::kPowerupCategory, point, category);
+        else queue.Push(MouseAction::kAccept, point);
+      }
     }
     return true;
   }
@@ -1141,6 +1252,27 @@ bool GameScreenActive() {
   std::lock_guard lock(mutex);
   return game_screen_active;
 }
+bool TutorialDialogActive() {
+  std::lock_guard lock(mutex);
+  return tutorial_paused && game_screen_active;
+}
+uint16_t SampleTutorialDialogPad() {
+  std::lock_guard lock(mutex);
+  const auto buttons = tutorial_pad.SamplePad();
+  return tutorial_paused && window_focused && PointerGeometryUsable() ? buttons : 0;
+}
+
+void SetTutorialPaused(bool paused) {
+  {
+    std::lock_guard lock(mutex);
+    if (tutorial_paused == paused) return;
+    tutorial_paused = paused;
+    ResetTutorialPointer();
+  }
+  // A contact already held when the lesson opens or closes cannot act in the
+  // next context. Pending touch notes and swipes are released by the song tick.
+  touch::CancelGameplay();
+}
 bool GameplayResolutionActive() {
   std::lock_guard lock(mutex);
   return gameplay_resolution_active;
@@ -1214,19 +1346,19 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   {
     std::lock_guard lock(mutex);
     if (!PointerGeometryUsable()) queue.Context(current_screen, current_focus, false, current_panel);
-    results_accuracy_visible = results_accuracy;
+    const double now = TouchTime();
+    results_page_position = results_pager.Position(now);
     if (!queue.enabled() || !last_device::Current().using_touch ||
         reading_target.frame + 1 < frame_number) {
       reading_target.scroll.Reset(); reading_target.captured = false;
     }
-    reading_target.scroll.Advance(TouchTime());
+    reading_target.scroll.Advance(now);
     if (reading_target.scroll.OwnsView())
       reading_target.offset = reading_target.scroll.Position() * kReadingLineStep;
     if (!queue.enabled() || !last_device::Current().using_touch || !fresh ||
         touch_target.list != current_focus) {
       ResetListTouch();
     }
-    const double now = TouchTime();
     if (download_queue && fresh && queue.enabled()) {
       stick_step = download_queue_stick.TakeStep(now);
       if (stick_step) ResetListTouch();
@@ -1273,8 +1405,10 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     enabled = queue.enabled();
     can_pulse = queue.CanPulse();
     focus_revision = window_focus_revision;
-    if (event && event->action == MouseAction::kAccept && powerup_categories.inner_open &&
-        powerup_categories.frame + 1 == frame_number)
+    if (event && event->action == MouseAction::kPowerupCategory)
+      clicked_category = event->row;
+    else if (event && event->action == MouseAction::kAccept && powerup_categories.inner_open &&
+             powerup_categories.frame + 1 == frame_number)
       clicked_category = powerup_categories.Hit(event->point);
     if (enabled) audio_slider_step = audio_slider_touch.TakeStep();
     else audio_slider_touch.Reset();
@@ -1291,7 +1425,11 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   }
   if (stick_step && EnsureRailMap(ctx, base, current_focus))
     ScrollListTo(ctx, base, current_focus, int(U32(base, current_focus + 228)) + stick_step);
-  if (!enabled) { rail_drag.Reset(); touch_highlight.Reset(); }
+  if (!enabled) {
+    rail_drag.Reset();
+    song_rail_gesture = {};
+    touch_highlight.Reset();
+  }
   if (!enabled || !(HostMouseButtons() & 1) || slider_drag_screen != current_screen)
     slider_drag = -1;
   // The scroll-aware hover's landing (MouseScrollFollow in native_menu.h): the scroll has been
@@ -1349,8 +1487,8 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
         (event && event->action != MouseAction::kMove)) {
       powerup_switch.reset();
     } else if (focus_name == "powerup_select.lst" && fresh && can_pulse) {
-      // Cancel has restored the equipped items and focus. Confirm only once
-      // the pad filter has delivered its release and the category list is drawn.
+      // When switching from an inner list, wait for Cancel to restore the
+      // equipped items and for the pad filter to deliver its release.
       powerup_switch.reset();
       if (std::ranges::any_of(geometry.rows, [&](const MenuRow& row) {
             return row.index == pending.row && row.enabled;
@@ -1377,7 +1515,7 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     }
     return;
   }
-  const bool portrait_page = !current_input_scope && settings::AuthoredInterfacePortraitEnabled();
+  const bool portrait_page = !current_input_scope && PortraitLayoutForScreen(current_screen_name);
   if (portrait_page && ui::PortraitResultsTransition(current_screen_name)) return;
   if (portrait_page && ui::PortraitResultsScreen(current_screen_name)) {
     if (event->action != MouseAction::kAccept) return;
@@ -1387,7 +1525,9 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
       for (size_t i = 0; i < results_target.indicators.size(); ++i) {
         const auto& indicator = results_target.indicators[i];
         if (indicator && indicator->Contains(event->point)) {
-          results_accuracy_visible = results_accuracy = i != 0;
+          const double now = TouchTime();
+          results_pager.Select(i != 0, now);
+          results_page_position = results_pager.Position(now);
           return;
         }
         const auto& footer = results_target.footer[i];
@@ -1462,15 +1602,18 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
                   hint_targets.empty() ? 0 : hint_targets.back().frame, frame_number);
   }
   if (powerup_info) return;
-  if (clicked_category >= 0 && open_category >= 0) {
-    if (clicked_category != open_category) {
+  const bool category_touch = event->action == MouseAction::kPowerupCategory;
+  if (category_touch || (clicked_category >= 0 && open_category >= 0)) {
+    const bool category_focused = powerup_panel && focus_name == "powerup_select.lst";
+    if (clicked_category >= 0 && clicked_category != open_category &&
+        (open_category >= 0 || (category_touch && portrait_page && category_focused))) {
       touch_highlight.Reset();
       scroll_follow.Reset();
       std::lock_guard lock(mutex);
       if (window_focus_revision == focus_revision && queue.CanPulse()) {
         powerup_switch = PowerupCategorySwitch{current_screen, current_panel, current_focus, frame_number,
                                                focus_revision, clicked_category};
-        queue.Pulse(MouseAction::kBack);
+        if (open_category >= 0) queue.Pulse(MouseAction::kBack);
       }
     }
     return;
@@ -1595,12 +1738,24 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   // remap), so it is handled before the directional path below.
   if (event->action == MouseAction::kScrollbarDown || event->action == MouseAction::kScrollbarDrag ||
       event->action == MouseAction::kScrollbarUp) {
+    const bool shortcuts = settings::title::scrollbar_shortcuts.Get() && !current_input_scope &&
+        current_panel_name == "song_select_panel" && focus_name == "songs.lst";
     if (event->action == MouseAction::kScrollbarDown) {
       rail_drag.Reset();
+      song_rail_gesture = {};
       const int anchor = geometry.selected >= 0 ? geometry.selected : last_selected_row;
       if (railed && anchor >= 0 && EnsureRailMap(ctx, base, current_focus)) {
-        const int target = rail_drag.Begin(current_focus, event->point.y, rail,
-                                          int(U32(base, current_focus + 228)), rail_map.max_first);
+        const int origin = int(U32(base, current_focus + 228));
+        const int target = rail_drag.Begin(current_focus, event->point.y, rail, origin, rail_map.max_first);
+        if (rail_drag.active && shortcuts) {
+          const float height = ui::CurrentPortraitViewport().height;
+          constexpr float kMinBandFraction = .025f;
+          const float min_band = height > 0 ? std::max(kMinBandFraction, 16.f / height) : kMinBandFraction;
+          if (rail.bottom - rail.top - rail.thumb_height >= min_band) {
+            song_rail_gesture = {ReadSongRailSections(ctx, base, current_focus), origin,
+                                 rail_map.max_first, target, event->point.y, min_band};
+          }
+        }
         if (rail_drag.active) ScrollListTo(ctx, base, current_focus, target,
             download_queue ? std::nullopt : std::optional(event->point));
       }
@@ -1610,11 +1765,26 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
       // Apply the release position too: a fast drag may finish between guest frames.
       if (rail_drag.active && rail_drag.list == current_focus && railed &&
           std::isfinite(event->point.y) && EnsureRailMap(ctx, base, current_focus)) {
-        ScrollListTo(ctx, base, rail_drag.list,
-                     rail_drag.Target(event->point.y, rail, rail_map.max_first),
+        int target = rail_drag.Target(event->point.y, rail, rail_map.max_first);
+        if (shortcuts && song_rail_gesture.max_first == rail_map.max_first) {
+          song_rail_gesture.target = target;
+          song_rail_gesture.pointer_y = event->point.y;
+          if (event->action == MouseAction::kScrollbarUp && target < rail_map.max_first) {
+            const int section_start = RailSectionRelease(song_rail_gesture.Section(target, rail),
+                song_rail_gesture.Section(song_rail_gesture.origin, rail), target);
+            // A sort or library refresh can reuse the list and leave its row count intact.
+            if (section_start != target &&
+                ReadSongRailSections(ctx, base, current_focus) == song_rail_gesture.sections)
+              target = section_start;
+          }
+        }
+        ScrollListTo(ctx, base, rail_drag.list, target,
                      download_queue ? std::nullopt : std::optional(event->point));
       }
-      if (event->action == MouseAction::kScrollbarUp) rail_drag.Reset();
+      if (event->action == MouseAction::kScrollbarUp) {
+        rail_drag.Reset();
+        song_rail_gesture = {};
+      }
     }
     return;
   }
@@ -1939,11 +2109,6 @@ uint32_t DownloadQueueDrawable(PPCContext& ctx, uint8_t* base, uint32_t director
   return find(key.data() + prefix.size());
 }
 
-bool PortraitShortcutsHint(std::string_view name) {
-  return name == "pop_up_help.ihp" && DrawScreenName() == "song_select_screen" &&
-      PortraitLayoutForScreen(DrawScreenName());
-}
-
 bool PortraitMenuHintsAvailable(PPCContext& ctx, uint8_t* base, uint32_t owner) {
   if (!PortraitLayoutForScreen(DrawScreenName())) return false;
   if (drawing_results_panel == ResultsPanel::kShared)
@@ -1952,7 +2117,7 @@ bool PortraitMenuHintsAvailable(PPCContext& ctx, uint8_t* base, uint32_t owner) 
     UpdatePortraitPanelTranslation(ctx, base, owner + 4 + U32(base, U32(base, owner + 4) + 16));
   const auto header = ObjectBase(base, owner);
   const auto name = ObjectName(base, header);
-  if (PortraitShortcutsHint(name)) return false;
+  if (name == "pop_up_help.ihp" && DrawScreenName() == "song_select_screen") return false;
   if (name == "continue.ihp" || name == "back.ihp" || name == "skip.ihp") return false;
   const auto dir = header ? U32(base, header + 36) : 0;
   return dir && SceneObject(ctx, base, dir, "portrait_caption_black.color");
@@ -1978,20 +2143,40 @@ ui::PortraitCalibrationAction PortraitMenuHintSlot(PPCContext& ctx, uint8_t* bas
   return PortraitFooterSlot(ctx, base, header ? U32(base, header + 36) : 0, index, count);
 }
 
-std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* base, uint32_t owner) {
-  const auto entries = ReadInlineHelpEntries(owner,
+std::string_view MenuHintCaption(uint8_t* base, const InlineHelpEntry& entry) {
+  return InlineHelpCaptionToken(entry, [base](uint32_t address) { return U32(base, address); },
+      [base](uint32_t address) {
+        const char* token = address ? reinterpret_cast<const char*>(base + address) : "";
+        return std::string_view(token, strnlen(token, 64));
+      });
+}
+
+std::vector<InlineHelpEntry> VisibleMenuHintEntries(PPCContext& ctx, uint8_t* base, uint32_t owner) {
+  auto entries = ReadInlineHelpEntries(owner,
       [base](uint32_t address) { return U32(base, address); });
-  if (!PortraitLayoutForScreen(DrawScreenName())) return entries;
+  if (entries.empty()) return entries;
+  const auto screen = DrawScreenName();
   const auto header = ObjectBase(base, owner);
+  const auto hint = ObjectName(base, header);
+  if (!current_input_scope && ui::screen::CurrentMenuConfiguration().mobile_window_orientation &&
+      last_device::Current().using_touch &&
+      TouchFooterHasDirectRows(screen, hint, ObjectName(base, ObjectBase(base, current_focus)))) {
+    std::erase_if(entries, [base, screen](const auto& entry) {
+      if (entry.action != 1) return false;
+      const auto caption = MenuHintCaption(base, entry);
+      return caption == "select" || (screen == "store_menu_screen" && caption == "inline_help_continue");
+    });
+  }
+  if (!PortraitLayoutForScreen(screen)) return entries;
   const auto dir = header ? U32(base, header + 36) : 0;
-  if (drawing_results_panel == ResultsPanel::kShared && ObjectName(base, header) == "InlineHelp.ihp") {
+  if (drawing_results_panel == ResultsPanel::kShared && hint == "InlineHelp.ihp") {
     std::vector<InlineHelpEntry> visible;
     for (const auto action : {1u, 3u})
       for (const auto& entry : entries) if (entry.action == action) visible.push_back(entry);
     return visible;
   }
   if (RecommendationFooter(ctx, base, dir)) return RecommendationFooterEntries(entries);
-  if (DrawScreenName() == "inbox_screen" && ObjectName(base, header) == "InlineHelp.ihp" &&
+  if (screen == "inbox_screen" && hint == "InlineHelp.ihp" &&
       ui::screen::CurrentMenuConfiguration().mobile_window_orientation) {
     std::vector<InlineHelpEntry> visible;
     for (const auto action : {2u, 4u, 1u, 3u, 14u})
@@ -1999,16 +2184,14 @@ std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* b
         if (entry.action == action && visible.size() < 3) visible.push_back(entry);
     return visible;
   }
-  if (PortraitStoreActive() && DrawScreenName() == "store_menu_screen" &&
-      ObjectName(base, header) == "InlineHelp.ihp") {
+  if (PortraitStoreActive() && screen == "store_menu_screen" && hint == "InlineHelp.ihp") {
     std::vector<InlineHelpEntry> visible;
     for (const auto action : {2u, 4u})  // Cancel (Back), Start (Filters).
       for (const auto& entry : entries) if (entry.action == action) visible.push_back(entry);
     return visible;
   }
-  if (PortraitStoreActive() && DrawScreenName() == "store_info_screen" &&
-      ObjectName(base, header) == "store_info.ihp") return RecommendationFooterEntries(entries);
-  const auto hint = ObjectName(base, header);
+  if (PortraitStoreActive() && screen == "store_info_screen" && hint == "store_info.ihp")
+    return RecommendationFooterEntries(entries);
   if (dir && SceneObject(ctx, base, dir, "portrait_powerups.color") &&
       (hint == "help.ihp" || hint == "portrait_powerup_help.ihp")) {
     auto ordered = entries;
@@ -2018,20 +2201,14 @@ std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* b
     return ordered;
   }
   if (dir && SceneObject(ctx, base, dir, "portrait_songs.color") &&
-      ObjectName(base, header) == "InlineHelp.ihp" && DrawScreenName() == "song_select_screen") {
+      hint == "InlineHelp.ihp" && screen == "song_select_screen") {
     std::vector<InlineHelpEntry> visible;
-    for (const auto action : {2u, 3u, 1u})
+    for (const auto action : {2u, 14u, 1u})
       for (const auto& entry : entries) if (entry.action == action) visible.push_back(entry);
     return visible;
   }
   if (!dir || !SceneObject(ctx, base, dir, "portrait_calibration_footer.color")) return entries;
-  return CalibrationFooterEntries(entries, [base](const auto& entry) {
-    return InlineHelpCaptionToken(entry, [base](uint32_t address) { return U32(base, address); },
-        [base](uint32_t address) {
-          const char* token = address ? reinterpret_cast<const char*>(base + address) : "";
-          return std::string_view(token, strnlen(token, 64));
-        });
-  });
+  return CalibrationFooterEntries(entries, [base](const auto& entry) { return MenuHintCaption(base, entry); });
 }
 
 InlineHelpPlacement PortraitMenuHintPlacement(PPCContext& ctx, uint8_t* base, uint32_t owner,
@@ -2039,13 +2216,7 @@ InlineHelpPlacement PortraitMenuHintPlacement(PPCContext& ctx, uint8_t* base, ui
   const auto header = ObjectBase(base, owner);
   const auto dir = header ? U32(base, header + 36) : 0;
   const bool calibration = dir && SceneObject(ctx, base, dir, "portrait_calibration_footer.color");
-  const auto caption = InlineHelpCaptionToken(entry,
-      [base](uint32_t address) { return U32(base, address); },
-      [base](uint32_t address) {
-        const char* text = address ? reinterpret_cast<const char*>(base + address) : "";
-        return std::string_view(text, strnlen(text, 64));
-      });
-  return CalibrationFooterPlacement(calibration, caption, index, count);
+  return CalibrationFooterPlacement(calibration, MenuHintCaption(base, entry), index, count);
 }
 
 void DrawMenuHints(PPCContext& ctx, uint8_t* base, uint32_t owner, size_t index, size_t count,
@@ -2762,6 +2933,194 @@ std::optional<MenuBounds> ProjectMenuBox(PPCContext& ctx, uint8_t* base,
   return bounds;
 }
 
+namespace {
+struct TutorialPaneDraw {
+  uint32_t directory;
+  uint64_t geometry;
+  bool portrait;
+};
+thread_local const TutorialPaneDraw* tutorial_draw = nullptr;
+
+void DrawTutorialNativeMesh(PPCContext& ctx, uint8_t* base, uint32_t mesh) {
+  if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, mesh) + 24)))
+    rex::ppc::Call<void>(ctx, base, *draw, mesh);
+}
+}  // namespace
+
+bool DrawTutorialPane(PPCContext& ctx, uint8_t* base, uint32_t header,
+                      void (*draw)(PPCContext&, uint8_t*)) {
+  const auto directory = U32(base, header + 36);
+  const auto shade = SceneMesh(ctx, base, directory, "tutorial_shade.mesh");
+  const auto projected = shade ? ProjectMenuBox(ctx, base, 0, 0, 0, 100, 100) : std::nullopt;
+  if (!projected || !(projected->right > projected->left && projected->bottom > projected->top))
+    return false;
+
+  const auto viewport = ui::CurrentPortraitViewport();
+  const bool portrait = viewport.geometry_version ? viewport.width < viewport.height
+                                                 : settings::GameplayPortraitEnabled();
+  const auto layout = portrait ? ui::kPortraitTutorialDialog : ui::kLandscapeTutorialDialog;
+  // Use the live HUD camera to fit the authored scene. Its render dimensions
+  // can change independently of the logical size and safe area of the window.
+  const float width = 100 / (projected->right - projected->left);
+  const float height = 100 / (projected->bottom - projected->top);
+  const float left = -projected->left * width, top = projected->bottom * height;
+  const bool safe = viewport.width > 0 && viewport.height > 0 &&
+                    viewport.safe_width > 0 && viewport.safe_height > 0;
+  const float usable_w = safe ? width * viewport.safe_width / viewport.width : width;
+  const float usable_h = safe ? height * viewport.safe_height / viewport.height : height;
+  const float safe_x = left + (safe ? (viewport.safe_x + viewport.safe_width / 2) /
+                                     viewport.width : .5f) * width;
+  const float safe_z = top - (safe ? (viewport.safe_y + viewport.safe_height / 2) /
+                                    viewport.height : .5f) * height;
+  const float fit = std::min({1.f, usable_w * .92f / layout.width, usable_h * .92f / layout.height});
+
+  // Shade uses its own transform and fills the viewport, including the cutouts.
+  const auto shade_world = rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, shade + 64);
+  std::array<uint8_t, 64> shade_prior{};
+  std::memcpy(shade_prior.data(), base + shade_world, shade_prior.size());
+  Float(base, shade_world, width / 300);
+  Float(base, shade_world + 24, height / 30);
+  Float(base, shade_world + 48, left);
+  Float(base, shade_world + 56, top);
+  DrawTutorialNativeMesh(ctx, base, shade);
+  std::memcpy(base + shade_world, shade_prior.data(), shade_prior.size());
+
+  // Keep the lesson's pop animation, clipping its overshoot at the available
+  // viewport. The guest group owns both the text and the frame geometry.
+  const auto transform = header - 0x108;
+  const auto local = transform + 8;
+  std::array<uint8_t, 64> prior{};
+  std::memcpy(prior.data(), base + local, prior.size());
+  const float pop = std::clamp(F32(base, local), 0.f, 1.f);
+  Float(base, local, fit * pop);
+  Float(base, local + 40, fit * pop);
+  Float(base, local + 48, safe_x);
+  Float(base, local + 56, safe_z);
+  rex::ppc::Call<void>(ctx, base, sub_821F0300, transform);
+  const TutorialPaneDraw pane{directory, viewport.geometry_version, portrait};
+  const auto previous = std::exchange(tutorial_draw, &pane);
+  rex::ScopeGuard restore([&] {
+    tutorial_draw = previous;
+    std::memcpy(base + local, prior.data(), prior.size());
+    rex::ppc::Call<void>(ctx, base, sub_821F0300, transform);
+  });
+  const std::string prefix = portrait ? "tutorial_portrait_" : "tutorial_landscape_";
+  for (const char* part : {"panel.mesh", "rail_0.mesh", "rail_1.mesh", "rail_2.mesh"}) {
+    if (const auto mesh = SceneMesh(ctx, base, directory, (prefix + part).c_str()))
+      DrawTutorialNativeMesh(ctx, base, mesh);
+  }
+  draw(ctx, base);
+  return true;
+}
+
+void DrawMenuCaptionColor(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t color,
+                          float brightness);
+
+namespace {
+void UpdateTutorialLabel(PPCContext& ctx, uint8_t* base, uint32_t label, bool action) {
+  struct LabelText {
+    uint32_t label = 0, token = 0;
+    std::string original, displayed;
+  };
+  static thread_local std::array<LabelText, 2> labels;
+  auto& last = labels[action];
+  const auto token = U32(base, label + 164);
+  const auto* key = token ? reinterpret_cast<const char*>(base + token) : "";
+  const auto actual = MarqueeLabelText(base, label);
+  if (last.label != label || last.token != token || last.displayed != actual)
+    last = {label, token, std::string(actual), std::string(actual)};
+  std::string desired;
+  if (last_device::Current().using_touch) {
+    if (action) {
+      desired = localization::Text("recomp.loading.continue");
+    } else {
+      const auto motion = touch::MotionAvailable()
+          ? touch::ParseMotionMode(settings::title::touch_motion_deploy.Get()) : touch::MotionMode::kNone;
+      desired = TouchTutorialText({key, strnlen(key, 64)},
+          settings::title::touch_lane_swipe.Get() == "inverted", motion);
+    }
+  }
+  if (desired.empty()) desired = last.original;
+  if (desired == actual) return;
+  GuestCall call(ctx, base, uint32_t(256 + desired.size()));
+  std::memcpy(base + call.scratch, desired.c_str(), desired.size() + 1);
+  rex::ppc::Call<void>(call.ctx, base, __imp__sub_824BC7D0, label, call.scratch, uint32_t(0));
+  last.displayed = std::move(desired);
+}
+
+bool DrawTutorialLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
+  if (!tutorial_draw) return false;
+  const auto header = ObjectBase(base, label);
+  if (!header || U32(base, header + 36) != tutorial_draw->directory) return false;
+  const auto name = ObjectName(base, header);
+  const bool action = name == "tutorial_continue.lbl";
+  if (!action && name != "tutorial_instructions.lbl") return false;
+  const auto layout = tutorial_draw->portrait ? ui::kPortraitTutorialDialog : ui::kLandscapeTutorialDialog;
+  const float text_width = layout.TextWidth() - (action ? 16 : 0);
+  if (F32(base, label + 84) != text_width) {
+    Float(base, label + 84, text_width);
+    base[label + 178] = 1;
+  }
+  UpdateTutorialLabel(ctx, base, label, action);
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, true);
+  else RetainMarqueeGlyphs(ctx, base, label);
+  const auto ink = InlineHelpGlyphBounds(label,
+      [base](uint32_t at) { return U32(base, at); },
+      [base](uint32_t at) { return F32(base, at); });
+
+  bool pressed = false;
+  bool enabled = false;
+  if (action) {
+    {
+      std::lock_guard lock(mutex);
+      enabled = tutorial_pad.enabled();
+      pressed = enabled && tutorial_press.held();
+      pressed |= tutorial_target && MenuFooterHovered(menu_pointer, *tutorial_target, enabled,
+          HostPointerIsTouch());
+    }
+    const auto stem = tutorial_draw->portrait ? "tutorial_portrait_action" : "tutorial_landscape_action";
+    std::optional<MenuBounds> bounds;
+    DrawPortraitFooterSurface(ctx, base, tutorial_draw->directory, stem, 0, 1, false,
+                              true, {}, &bounds, pressed, enabled);
+    // Include only the button surface captured with this camera and viewport.
+    std::lock_guard lock(mutex);
+    if (enabled && tutorial_paused && PointerGeometryUsable() &&
+        observed_pointer_geometry == tutorial_draw->geometry) {
+      tutorial_target = bounds;
+      tutorial_target_frame = frame_number;
+    }
+  }
+
+  if (!ink) {
+    __imp__sub_824BC668(ctx, base);
+    return true;
+  }
+  const auto transformable = label + 72 + U32(base, U32(base, label + 72) + 16);
+  const auto world = WorldTransformForDraw(transformable,
+      [base](uint32_t at) { return base[at]; },
+      [&](uint32_t object) { return rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, object); });
+  std::array<uint8_t, 64> prior{};
+  std::memcpy(prior.data(), base + world, prior.size());
+  rex::ScopeGuard restore([&] { std::memcpy(base + world, prior.data(), prior.size()); });
+  const float height = action ? layout.action_height - 12 : layout.body_top - layout.body_bottom;
+  const float scale = CalibrationTextFit((*ink)[2] - (*ink)[0], (*ink)[3] - (*ink)[1],
+                                         text_width, height);
+  const float sx = F32(base, world) * scale, sz = F32(base, world + 40) * scale;
+  const float body_center = (layout.body_top + layout.body_bottom) / 2;
+  Float(base, world + 56, F32(base, world + 56) + (action ? 0 : body_center * F32(base, world + 40)) -
+          ((*ink)[1] + (*ink)[3]) / 2 * sz);
+  Float(base, world + 48, F32(base, world + 48) - ((*ink)[0] + (*ink)[2]) / 2 * sx);
+  for (uint32_t row = 0; row < 3; ++row)
+    for (uint32_t column = 0; column < 3; ++column)
+      Float(base, world + row * 16 + column * 4, F32(base, world + row * 16 + column * 4) * scale);
+  const auto black = pressed ? SceneObject(ctx, base, tutorial_draw->directory,
+                                           "portrait_caption_black.color") : 0;
+  if (black) DrawMenuCaptionColor(ctx, base, label, black, 0);
+  else __imp__sub_824BC668(ctx, base);
+  return true;
+}
+}  // namespace
+
 std::optional<MenuBounds> ProjectLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto style = rex::ppc::Call<uint32_t>(ctx, base, sub_824BA9F8, label, uint32_t(0));
   // DrawShowing skips fully transparent label styles.
@@ -2772,6 +3131,91 @@ std::optional<MenuBounds> ProjectLabel(PPCContext& ctx, uint8_t* base, uint32_t 
       [&](uint32_t object) { return rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, object); });
   return ProjectMenuBox(ctx, base, F32(base, label + 144), 0, F32(base, label + 148),
                         F32(base, label + 152), F32(base, label + 156), transform);
+}
+
+void DrawSongRailPreview(PPCContext& ctx, uint8_t* base, uint32_t label) {
+  if (DrawScreenName() != "song_select_screen" || current_panel_name != "song_select_panel" ||
+      !rail_drag.active || rail_drag.list != current_focus || current_input_scope ||
+      !settings::title::scrollbar_shortcuts.Get() || song_rail_gesture.sections.empty()) return;
+  const auto rail = RailSnapshot();
+  if (!rail.valid) return;
+  const auto* section = song_rail_gesture.Section(song_rail_gesture.target, rail);
+  if (!section) return;
+
+  const auto directory = U32(base, ObjectBase(base, label) + 36);
+  const auto mesh = SceneMesh(ctx, base, directory, "song_rail_preview.mesh");
+  const auto projected = ProjectMenuBox(ctx, base, 0, 0, 0, 100, 100);
+  if (!mesh || !projected) return;
+  const float px = (projected->right - projected->left) / 100;
+  const float py = (projected->bottom - projected->top) / 100;
+  if (!(px > 0 && py > 0)) return;
+
+  GuestCall call(ctx, base, uint32_t(256 + section->label.size()));
+  const auto text = U32(base, label + 80);
+  if (!text || section->label != reinterpret_cast<const char*>(base + text)) {
+    std::memcpy(base + call.scratch, section->label.c_str(), section->label.size() + 1);
+    rex::ppc::Call<void>(call.ctx, base, __imp__sub_824BC7D0, label, call.scratch, uint32_t(0));
+  }
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, true);
+  else RetainMarqueeGlyphs(ctx, base, label);
+  const auto style = rex::ppc::Call<uint32_t>(call.ctx, base, sub_824BA9F8, label, uint32_t(0));
+  if (!style || !(F32(base, style + 36) > 0)) return;
+  const auto ink = InlineHelpGlyphBounds(label, [base](uint32_t at) { return U32(base, at); },
+      [base](uint32_t at) { return F32(base, at); });
+  if (!ink) return;
+
+  // Keep the callout on the list side of the rail. Size the body to the glyphs
+  // and use the pointer for its vertical anchor, clamped within the track.
+  constexpr float box_height = 32;
+  const float max_width = std::min(126.f, (rail.left - .02f) / px - 14);
+  if (max_width < 36 || rail.bottom - rail.top < box_height * py) return;
+  const float ink_width = (*ink)[2] - (*ink)[0], ink_height = (*ink)[3] - (*ink)[1];
+  const float scale = std::min({1.f, (max_width - 18) / std::max(ink_width, 1.f),
+                                20.f / std::max(ink_height, 1.f)});
+  const float width = std::clamp(ink_width * scale + 18, 36.f, max_width);
+  const float x = (rail.left - projected->left) / px - width * .57f - 3;
+  const float y = std::clamp(song_rail_gesture.pointer_y,
+      rail.top + box_height * py / 2, rail.bottom - box_height * py / 2);
+  const float z = (projected->bottom - y) / py;
+
+  const auto mesh_world = rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, mesh + 64);
+  const auto label_transform = label + 72 + U32(base, U32(base, label + 72) + 16);
+  const auto label_world = WorldTransformForDraw(label_transform,
+      [base](uint32_t at) { return base[at]; },
+      [&](uint32_t at) { return rex::ppc::Call<uint32_t>(call.ctx, base, sub_821F13D0, at); });
+  std::array<uint8_t, 64> saved_mesh, saved_label;
+  std::memcpy(saved_mesh.data(), base + mesh_world, saved_mesh.size());
+  std::memcpy(saved_label.data(), base + label_world, saved_label.size());
+  // SetWorldXfm invalidates the text's child meshes as well as placing the label.
+  // Their cached transforms otherwise leave the letters at the authored origin.
+  const auto apply_label_pose = [&] {
+    rex::ppc::Call<void>(call.ctx, base, sub_821F12C8, label_transform, call.scratch);
+  };
+  rex::ScopeGuard restore([&] {
+    std::memcpy(base + mesh_world, saved_mesh.data(), saved_mesh.size());
+    std::memcpy(base + call.scratch, saved_label.data(), saved_label.size());
+    apply_label_pose();
+  });
+  std::memcpy(base + call.scratch, saved_label.data(), saved_label.size());
+  for (uint32_t row = 0; row < 3; ++row) {
+    for (uint32_t col = 0; col < 3; ++col) {
+      Float(base, call.scratch + row * 16 + col * 4, row == col ? scale : 0.f);
+      Float(base, mesh_world + row * 16 + col * 4, 0.f);
+    }
+  }
+  Float(base, mesh_world, width / 100);
+  Float(base, mesh_world + 24, 1.f);
+  Float(base, mesh_world + 36, -1.f);
+  Float(base, mesh_world + 48, x);
+  Float(base, mesh_world + 52, .2f);
+  Float(base, mesh_world + 56, z);
+  Float(base, call.scratch + 48, x - scale * ((*ink)[0] + (*ink)[2]) / 2);
+  Float(base, call.scratch + 52, .1f);
+  Float(base, call.scratch + 56, z - scale * ((*ink)[1] + (*ink)[3]) / 2);
+  apply_label_pose();
+  if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, mesh) + 24)))
+    rex::ppc::Call<void>(call.ctx, base, *draw, mesh);
+  __imp__sub_824BC668(ctx, base);
 }
 
 void CapturePowerupCategoryCaption(PPCContext& ctx, uint8_t* base, uint32_t label) {
@@ -2812,6 +3256,14 @@ void DrawMenuCaptionColor(PPCContext& ctx, uint8_t* base, uint32_t label, uint32
   __imp__sub_824BC668(ctx, base);
 }
 
+bool PortraitManageHintDisabled(uint8_t* base, uint32_t label) {
+  if (DrawScreenName() != "song_select_screen" || !PortraitLayoutForScreen(DrawScreenName())) return false;
+  const auto token = U32(base, label + 164);
+  if (!token) return false;
+  const auto* chars = reinterpret_cast<const char*>(base + token);
+  return std::string_view(chars, strnlen(chars, 64)) == "rbbz_manage_unavailable";
+}
+
 void DrawMenuHintLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto screen = DrawScreenName();
   if ((screen == "song_select_screen" || screen == "inbox_screen" || screen == "recommendation_screen" ||
@@ -2831,17 +3283,21 @@ void DrawMenuHintLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   if (!black_color) { __imp__sub_824BC668(ctx, base); return; }
   const auto index = footer->index + size_t(entry - footer->entries.begin());
   const auto name = ObjectName(base, header);
-  const bool shortcuts = PortraitShortcutsHint(name);
-  if (name == "pop_up_help.ihp" && (!shortcuts || (entry->action != 1 && entry->action != 2))) {
-    __imp__sub_824BC668(ctx, base); return;
+  if (name == "pop_up_help.ihp") {
+    __imp__sub_824BC668(ctx, base);
+    return;
   }
   const bool independent = name == "continue.ihp" || name == "back.ihp" || name == "skip.ihp";
-  const std::string stem = shortcuts ? ui::PortraitShortcutsButtonSurface(entry->action == 1) :
-      independent ? "portrait_" + name.substr(0, name.size() - 4) :
+  const std::string stem = independent ? "portrait_" + name.substr(0, name.size() - 4) :
       RecommendationFooter(ctx, base, dir) ? ui::PortraitRecommendationFooterSurface(index) :
       ui::PortraitFooterSurface(index, footer->count);
+  const bool disabled = PortraitManageHintDisabled(base, label);
   const bool hovered = DrawPortraitFooterSurface(ctx, base, dir, stem, index, footer->count,
-                                                  !independent && !shortcuts);
+                                                  !independent, true, {}, nullptr, false, !disabled);
+  if (disabled) {
+    DrawMenuCaptionColor(ctx, base, label, black_color, .55f);
+    return;
+  }
   const bool black = hovered || (DrawScreenName() == "song_select_screen" && index == 2) ||
       (DrawScreenName() == "powerup_select_screen" && index == 1 &&
        (name == "help.ihp" || name == "portrait_powerup_help.ihp")) ||
@@ -3144,24 +3600,23 @@ bool DrawPortraitStoreDialogControl(PPCContext& ctx, uint8_t* base, uint32_t lab
 bool DrawPortraitManageControl(PPCContext& ctx, uint8_t* base, uint32_t label, std::string_view name) {
   if (!name.starts_with("portrait_manage_") || !name.ends_with(".lbl")) return false;
   const auto stem = name.substr(0, name.size() - 4);
-  const bool pencil = stem == "portrait_manage_entry";
   const bool cancel = stem == "portrait_manage_prompt_cancel";
   const bool prompt = cancel || stem == "portrait_manage_prompt_accept";
   if (!prompt && !PortraitLayoutForScreen(DrawScreenName())) return false;
   const auto control = std::ranges::find_if(ui::kPortraitManageControls,
       [stem](const auto& item) { return stem == item.name; });
-  if (!pencil && !prompt && control == ui::kPortraitManageControls.end()) return false;
+  if (!prompt && control == ui::kPortraitManageControls.end()) return false;
   const auto dir = U32(base, ObjectBase(base, label) + 36);
   const unsigned index = prompt ? unsigned(cancel) : unsigned(control - ui::kPortraitManageControls.begin());
   const auto aspect = ui::screen::CurrentMenuConfiguration().portrait_aspect;
   const unsigned prompt_actions = prompt ? library::guest::PortraitPromptActions() : 0;
   if (prompt && prompt_actions <= index) return true;
   const bool portrait = !prompt || settings::InterfacePortraitEnabled();
-  const auto slot = pencil ? ui::PortraitManageEntry(aspect) : prompt
+  const auto slot = prompt
       ? ui::PortraitManagePromptAction(aspect, cancel, prompt_actions == 1, portrait)
       : ui::PortraitManageAction(aspect, index);
-  const bool enabled = pencil || prompt || library::guest::PortraitActionEnabled(index);
-  const bool focused = enabled && !pencil && !last_device::Current().using_touch &&
+  const bool enabled = prompt || library::guest::PortraitActionEnabled(index);
+  const bool focused = enabled && !last_device::Current().using_touch &&
       library::guest::FocusIndex() == index;
   std::optional<MenuBounds> bounds;
   const bool hovered = DrawPortraitFooterSurface(ctx, base, dir, std::string(stem), 0, 0, false,
@@ -3170,33 +3625,8 @@ bool DrawPortraitManageControl(PPCContext& ctx, uint8_t* base, uint32_t label, s
     DrawPortraitFooterSurface(ctx, base, dir, std::string(stem), 0, 0, false,
                               true, slot, nullptr, true, enabled);
   const auto dialog = dialog_target_state.Snapshot();
-  if (bounds && enabled) {
-    if (pencil && menu_available && !current_input_scope && current_panel_name == "song_select_panel")
-      CaptureHintTarget(*bounds, MenuHintButton(14));
-    else if (!pencil && dialog.available && dir == dialog.directory)
-      dialog_target_state.Capture(dialog, *bounds, MenuHintButton(prompt ? (cancel ? 2 : 4) : control->hint));
-  }
-
-  const bool highlighted = hovered || focused;
-  if (!prompt) {
-    const float brightness = enabled ? (highlighted ? 0.f : 1.f) : .45f;
-    const bool hidden = index == ui::kPortraitManageVisibility && library::guest::PortraitSongHidden();
-    const auto mesh = std::string(stem) + (hidden ? "_off_icon.mesh" : "_icon.mesh");
-    if (const auto icon = SceneMesh(ctx, base, dir, mesh.c_str())) {
-      const auto material = U32(base, icon + 292);
-      if (material) {
-        const auto tint = [&](float value) {
-          for (uint32_t offset : {44, 48, 52}) Float(base, material + offset, value);
-          rex::memory::store_and_swap<uint32_t>(base + material + 520, U32(base, material + 520) | 1);
-        };
-        tint(brightness);
-        rex::ScopeGuard restore([&] { tint(1.f); });
-        if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, icon) + 24)))
-          rex::ppc::Call<void>(ctx, base, *draw, icon);
-      }
-    }
-    return true;
-  }
+  if (bounds && enabled && dialog.available && dir == dialog.directory)
+    dialog_target_state.Capture(dialog, *bounds, MenuHintButton(prompt ? (cancel ? 2 : 4) : control->hint));
 
   if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, true);
   else RetainMarqueeGlyphs(ctx, base, label);
@@ -3214,10 +3644,11 @@ bool DrawPortraitManageControl(PPCContext& ctx, uint8_t* base, uint32_t label, s
   for (uint32_t row = 0; row < 3; ++row)
     for (uint32_t column = 0; column < 3; ++column)
       Float(base, world + row * 16 + column * 4, row == column ? scale : 0);
-  Float(base, world + 48, fit.X(slot.x) - scale * ((*ink)[0] + (*ink)[2]) / 2);
-  Float(base, world + 56, fit.Z(slot.z) - scale * ((*ink)[1] + (*ink)[3]) / 2);
-  if (highlighted)
-    DrawMenuCaptionColor(ctx, base, label, SceneObject(ctx, base, dir, "portrait_caption_black.color"));
+  Float(base, world + 48, fit.X(slot.x) + drawing_panel_translation.x - scale * ((*ink)[0] + (*ink)[2]) / 2);
+  Float(base, world + 56, fit.Z(slot.z) + drawing_panel_translation.y - scale * ((*ink)[1] + (*ink)[3]) / 2);
+  if (hovered || focused || !enabled)
+    DrawMenuCaptionColor(ctx, base, label, SceneObject(ctx, base, dir, "portrait_caption_black.color"),
+                         enabled ? 0.f : .55f);
   else
     __imp__sub_824BC668(ctx, base);
   return true;
@@ -3323,13 +3754,16 @@ bool DrawPortraitResultsLabel(PPCContext& ctx, uint8_t* base, uint32_t label, st
     if (index == 0) {
       ResultsTouchTarget target;
       target.frame = frame_number;
-      target.center = ProjectMenuBox(ctx, base, fit.X(-layout.width / 2), 0,
+      target.swipe_area = ProjectMenuBox(ctx, base, fit.X(-layout.width / 2), 0,
           fit.Z(layout.rail_bottom), layout.width * fit.scale,
           (layout.rail_top - layout.rail_bottom) * fit.scale);
+      if (target.swipe_area) {
+        // The backdrop spans the presented frame, including the gutters outside the safe fit.
+        target.swipe_area->left = 0;
+        target.swipe_area->right = 1;
+      }
       for (size_t i = 0; i < target.indicators.size(); ++i) {
         const auto indicator = layout.Indicator(i);
-        DrawPortraitFooterSurface(ctx, base, dir, i == 0 ? "portrait_score_page" : "portrait_accuracy_page",
-            i, 2, false, true, indicator, nullptr, results_accuracy_visible == (i != 0));
         target.indicators[i] = ProjectMenuBox(ctx, base, fit.X(indicator.x - 14), 0,
             fit.Z(indicator.z - 7), 28 * fit.scale, 14 * fit.scale);
       }
@@ -3387,6 +3821,10 @@ void DrawPortraitSongDetail(PPCContext& ctx, uint8_t* base, uint32_t label, floa
 
 void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto name = ObjectName(base, ObjectBase(base, label));
+  if (name == "song_rail_preview.lbl") {
+    DrawSongRailPreview(ctx, base, label);
+    return;
+  }
   // The stock marquee slides its own labels while the portrait panels draw
   // their localized titles. Only the latter belong in the portrait marquee.
   if (ui::PortraitLibraryBackgroundTitle(name) && PortraitLibraryActive()) return;
@@ -3401,8 +3839,7 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
     // applies the portrait layout. A zero width identifies the marquee label.
     if (portrait && !U32(base, label + 84)) {
       const auto layout = ui::PortraitSongs(ui::screen::CurrentMenuConfiguration().portrait_aspect);
-      const float width = name == "genre_year.lbl" ? layout.GenreYearWidth() :
-          name == "album.lbl" ? layout.AlbumWidth() : layout.TitleArtistWidth();
+      const float width = name == "genre_year.lbl" ? layout.GenreYearWidth() : layout.DetailTextWidth();
       DrawPortraitSongDetail(ctx, base, label, width);
       return;
     }
@@ -3529,9 +3966,7 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto entry = footer ? std::find_if(footer->entries.begin(), footer->entries.end(),
       [label](const auto& e) { return e.label == label; }) : std::vector<InlineHelpEntry>::const_iterator{};
   const auto owner_name = footer ? ObjectName(base, ObjectBase(base, footer->owner)) : std::string{};
-  const bool shortcuts = PortraitShortcutsHint(owner_name);
-  const bool action = footer && entry != footer->entries.end() &&
-      (!shortcuts || entry->action == 1 || entry->action == 2);
+  const bool action = footer && entry != footer->entries.end();
   if (!title && !success && !instruction && !manual_offset && !powerup_description && !powerup_name && !powerup_info_control && !rec_navigation && !calibration_z && !action && !song_tool && song_tab < 0) {
     const auto field = messages && drawing
         ? ObjectName(base, ObjectBase(base, drawing->widget)) : std::string{};
@@ -3645,22 +4080,11 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
     if (!dir || !SceneObject(ctx, base, dir, "portrait_caption_black.color")) {
       DrawMenuHintLabel(ctx, base, label); return;
     }
-    if (shortcuts || owner_name == "continue.ihp" || owner_name == "back.ihp" || owner_name == "skip.ihp") {
+    if (owner_name == "continue.ihp" || owner_name == "back.ihp" || owner_name == "skip.ihp") {
       const auto owner_transform = footer->owner + 4 + U32(base, U32(base, footer->owner + 4) + 16);
       const auto owner_world = rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, owner_transform);
       x = F32(base, owner_world + 48); z = F32(base, owner_world + 56);
-      if (shortcuts) {
-        const auto slot = ui::PortraitShortcutsButton(entry->action == 1);
-        x += slot.x * F32(base, owner_world);
-        z += slot.x * F32(base, owner_world + 8);
-        const float scale = CalibrationTextFit(std::abs(F32(base, world)) * visible_width,
-            std::abs(F32(base, world + 40)) * visible_height,
-            (slot.width - 10) * std::abs(F32(base, owner_world)),
-            (slot.height - 10) * std::abs(F32(base, owner_world + 40)));
-        for (uint32_t row = 0; row < 3; ++row)
-          for (uint32_t column = 0; column < 3; ++column)
-            Float(base, world + row * 16 + column * 4, F32(base, world + row * 16 + column * 4) * scale);
-      }
+
     } else {
       const auto index = footer->index + size_t(entry - footer->entries.begin());
       const bool song_footer = SceneObject(ctx, base, dir, "portrait_songs.color") != 0;
@@ -3677,7 +4101,7 @@ void DrawAlignedMenuLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   }
   // UILabel's alignment includes font bearings and mixed icon baselines. Center
   // its measured rectangle through the live basis, including multiline text.
-  if (song_tool || song_tab >= 0 || rec_navigation || (action && !shortcuts)) {
+  if (song_tool || song_tab >= 0 || rec_navigation || action) {
     x += drawing_panel_translation.x;
     z += drawing_panel_translation.y;
   }
@@ -3726,14 +4150,7 @@ void CaptureMenuHint(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t ac
       !(action == 2 && name == "back.ihp")) return;
   const uint16_t button = MenuHintButton(action);
   if (!button) return;
-  if (PortraitShortcutsHint(name)) {
-    if (dialog_scope != MenuDialogScope::kShortcuts || !header || (action != 1 && action != 2)) return;
-    const auto stem = ui::PortraitShortcutsButtonSurface(action == 1);
-    const auto mesh = SceneMesh(ctx, base, U32(base, header + 36), (std::string(stem) + ".mesh").c_str());
-    if (const auto bounds = mesh ? ProjectMesh(ctx, base, mesh) : std::nullopt)
-      CaptureHintTarget(*bounds, button);
-    return;
-  }
+  if (PortraitManageHintDisabled(base, label)) return;
   const bool mobile = ui::MobileViewportActive();
   const bool mobile_connection = mobile && current_panel_name == "server_connect_panel";
   auto bounds = graphics_preparing && !mobile_connection ? std::nullopt : ProjectLabel(ctx, base, label);
@@ -3743,7 +4160,7 @@ void CaptureMenuHint(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t ac
     const auto dir = header ? U32(base, header + 36) : 0;
     std::string name;
     {
-      const auto entries = PortraitMenuHintEntries(ctx, base, owner);
+      const auto entries = VisibleMenuHintEntries(ctx, base, owner);
       const auto entry = std::find_if(entries.begin(), entries.end(),
           [label](const auto& entry) { return entry.label == label; });
       if (entry == entries.end()) return;
@@ -4093,12 +4510,6 @@ void PublishPortraitDialogLabel(uint8_t* base, uint32_t label) {
 // Defined after DrawList; declared here because the draw is what discovers a new list.
 void DrawList(PPCContext& ctx, uint8_t* base) {
   const uint32_t list = ctx.r5.u32 - 176;
-  // The details footer invokes the native focused action list. Keep that list
-  // enabled and focused, but draw its actions only through InlineHelp.
-  if (settings::AuthoredInterfacePortraitEnabled() && PortraitStoreActive() &&
-      !ui::screen::CurrentMenuConfiguration().mobile_window_orientation &&
-      DrawScreenName() == "store_info_screen" &&
-      ObjectName(base, ObjectBase(base, list)) == "buttons.lst") return;
   // Record the focused list's identity for the help caption observer (src/hooks/help_observer.cpp)
   // before the mouse-specific early-outs: this is the only place a list is *positively* identified
   // as the focused component by the engine itself, and the observer must not depend on the mouse
@@ -4115,6 +4526,10 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   // preference - the queue is disabled when it is off, so none of those ever runs.
   const auto list_header = ObjectBase(base, list);
   const auto list_name = ObjectName(base, list_header);
+  // Orientation reflow still needs the focused list observation above.
+  // In portrait the footer draws the actions from that same list.
+  if (list_name == "buttons.lst" && DrawScreenName() == "store_info_screen" &&
+      PortraitStoreActive() && PortraitLayoutForScreen(DrawScreenName())) return;
   const bool belongs = dialog_scope != MenuDialogScope::kPanel ||
       (list_header && U32(base, list_header + 36) == current_dialog_dir);
   const bool focused = list == current_focus && menu_available && belongs;
@@ -4267,13 +4682,20 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   // remapping cannot infer its axis from two row centers in this layout.
   if (portrait && DrawScreenName() == "recommendation_screen" &&
       ObjectName(base, list_header) == "recommendations.lst") result.horizontal = true;
-  if (powerup_category_list && !focused &&
-      PowerupChoiceCategory(ObjectName(base, ObjectBase(base, current_focus))) >= 0) {
-    std::lock_guard lock(mutex);
-    powerup_categories.frame = frame_number;
-    powerup_categories.inner_open = true;
-    powerup_categories.bounds = result.bounds;
-    powerup_categories.rows = std::move(result.rows);
+  if (powerup_category_list) {
+    const bool inner_open = !focused &&
+        PowerupChoiceCategory(ObjectName(base, ObjectBase(base, current_focus))) >= 0;
+    if (inner_open || (focused && portrait_powerups)) {
+      std::lock_guard lock(mutex);
+      powerup_categories.frame = frame_number;
+      powerup_categories.inner_open = inner_open;
+      powerup_categories.portrait = portrait_powerups;
+      powerup_categories.bounds = result.bounds;
+      if (focused)
+        powerup_categories.rows.assign(result.rows.begin(), result.rows.end());
+      else
+        powerup_categories.rows = std::move(result.rows);
+    }
   }
   if (scale_buttons) {
     slider_buttons_geometry = result;
@@ -4444,9 +4866,9 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
   constexpr uint32_t kLocalMatrix = 8;
   constexpr uint32_t kMatrixScaleZ = 40;
   struct SavedTransform { uint32_t object; std::array<uint8_t, 64> local; };
-  std::array<SavedTransform, 3> saved;
+  std::array<SavedTransform, 5> saved;
   size_t changed = 0;
-  std::array<std::pair<uint32_t, uint8_t>, 2> visibility;
+  std::array<std::pair<uint32_t, uint8_t>, 4> visibility;
   size_t visibility_changed = 0;
   rex::ScopeGuard restore([&] {
     for (size_t i = 0; i < visibility_changed; ++i)
@@ -4519,18 +4941,46 @@ static void DrawPortraitResultsPanel(PPCContext& ctx, uint8_t* base, uint32_t di
         const float bottom = layout.rail_bottom - lamp_half_height;
         // Keep the backdrop edge to edge even when the content uses a safe-area fit.
         place(frame, -fit.x / fit.scale, (top + bottom) / 2,
-              layout.canvas_width / (545 * sx * fit.scale), (top - bottom) / (203 * sz));
+              layout.BackdropWidth(ui::CurrentPortraitViewport()) / (545 * sx * fit.scale),
+              (top - bottom) / (203 * sz));
       }
     }
-  } else if (results_accuracy_visible) {
-    const auto accuracy = group("portrait_accuracy.grp");
-    if (accuracy) {
-      showing(group("all.grp"), false);
-      showing(accuracy, true);
+    const auto show_indicator = [&](const char* group_name, const char* mesh_name, float active) {
+      showing(group(group_name), true);
+      const auto mesh = SceneMesh(ctx, base, dir, mesh_name);
+      const auto material = mesh ? U32(base, mesh + 292) : 0;
+      if (!material) return;
+      constexpr std::array inactive{.48f, .48f, .48f, 1.f};
+      for (size_t i = 0; i < inactive.size(); ++i)
+        Float(base, material + 44 + uint32_t(i) * 4, std::lerp(inactive[i], ui::kMenuButtonHover[i], active));
+      rex::memory::store_and_swap<uint32_t>(base + material + 520, U32(base, material + 520) | 1);
+    };
+    show_indicator("portrait_score_page_surface.grp", "portrait_score_page.mesh", 1 - results_page_position);
+    show_indicator("portrait_accuracy_page_surface.grp", "portrait_accuracy_page.mesh", results_page_position);
+    draw(ctx, base);
+    return;
+  }
+
+  const auto all = group("all.grp");
+  const auto accuracy = results_page_position > 0 ? group("portrait_accuracy.grp") : 0;
+  const float page = accuracy ? results_page_position : 0;
+  if (accuracy) {
+    showing(accuracy, true);
+    if (page == 1.f) showing(all, false);
+    else {
+      // Move the two guest groups side by side across one screen width.
+      const auto viewport = ui::CurrentPortraitViewport();
+      const float width = viewport.height > 0 ? 480 * viewport.width / viewport.height : layout.canvas_width;
+      const float travel = width / fit.scale;
+      const auto slide = [&](uint32_t transform, float offset) {
+        if (transform) place(transform, F32(base, transform + 56) + offset,
+                             F32(base, transform + 64), 1, 1);
+      };
+      slide(all, -page * travel);
+      slide(accuracy, (1 - page) * travel);
     }
-  } else {
-    const auto all = group("all.grp");
-    if (!all) { draw(ctx, base); return; }
+  }
+  if (all && page < 1.f) {
     // Parent.trans carries the native entrance/exit motion. Its settled
     // translation is +50 Z in transition.anim.
     const float settled_z = F32(base, all + 64) + 50;
@@ -4845,6 +5295,7 @@ REX_HOOK_RAW(sub_824E8920) {
 }
 REX_HOOK_RAW(sub_824BC668) {
   const auto label = ctx.r3.u32 - 260;
+  if (rb_blitz::input::DrawTutorialLabel(ctx, base, label)) return;
   if (rb_blitz::hooks::HidePortraitHudLabel(base, label)) return;
   if (!rb_blitz::input::UpdateLoadingTip(ctx, base, label))
     rb_blitz::input::UpdateTouchPrompt(ctx, base, label);
@@ -4856,6 +5307,12 @@ REX_HOOK_RAW(sub_824BC668) {
   rb_blitz::input::CaptureDialogPrompt(ctx, base, label);
   rb_blitz::input::CaptureHeader(ctx, base, label);
   rb_blitz::input::CapturePowerupCategoryCaption(ctx, base, label);
+}
+
+REX_HOOK_RAW(sub_8239E110) {
+  const bool paused = ctx.r4.u8 != 0;
+  rb_blitz::input::SetTutorialPaused(paused);
+  __imp__sub_8239E110(ctx, base);
 }
 
 REX_HOOK_RAW(sub_824BC7D0) {

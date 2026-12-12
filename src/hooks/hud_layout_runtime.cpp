@@ -790,6 +790,8 @@ extern "C" REX_FUNC(sub_82226CD8) {
     if (NameIs(base, name, "foreground.grp") && rb_blitz::input::PortraitLibraryActive()) return;
     if (NameIs(base, name, "powerup.grp"))
       rb_blitz::input::CaptureLanePowerup(ctx, base, U32(base, header + 36));
+    if (NameIs(base, name, "tutorial_pane.grp") && InHud(base, header) &&
+        rb_blitz::input::DrawTutorialPane(ctx, base, header, __imp__sub_82226CD8)) return;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
     if (NameIs(base, name, "touch_pause.grp") && InHud(base, header) &&
         !rb_blitz::input::touch::ControlsVisible()) return;

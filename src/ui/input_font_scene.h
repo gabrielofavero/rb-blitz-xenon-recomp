@@ -18,7 +18,8 @@ inline constexpr char kCareerStatRecord[] = "ui/results_hub/gen/career_stat.milo
 
 bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
                                   const std::vector<uint8_t>& buttons, float aspect,
-                                  std::vector<uint8_t>* scene, std::string* error);
+                                  std::vector<uint8_t>* scene, std::string* error,
+                                  bool mobile_window_orientation = false);
 bool PreparePortraitResultsBreakdown(const std::vector<uint8_t>& source,
                                      const std::vector<uint8_t>& career,
                                      const std::vector<uint8_t>& stats,
@@ -117,6 +118,7 @@ struct MobileSceneObjectLayout {
   std::optional<MobileSceneText> wide_text, portrait_text;
   std::string wide_list, portrait_list;
   int wide_rows = 0, portrait_rows = 0;
+  std::optional<float> wide_scroll_time, portrait_scroll_time;
   std::optional<bool> wide_showing, portrait_showing;
 };
 using MobileSceneLayout = std::vector<MobileSceneObjectLayout>;
@@ -248,9 +250,6 @@ inline constexpr char kPortraitPowerupCategoriesRecord[] =
     "ui/resource/lists/gen/portrait_powerup_categories.milo_xbox";
 inline constexpr char kPortraitPowerupChoicesRecord[] =
     "ui/resource/lists/gen/portrait_powerup_choices.milo_xbox";
-bool PreparePortraitShortcuts(const std::vector<uint8_t>& source,
-                             std::vector<uint8_t>* scene, std::string* error);
-inline constexpr char kPortraitShortcutsRecord[] = "ui/resource/lists/gen/portrait_shortcuts.milo_xbox";
 bool PreparePortraitSongList(const std::vector<uint8_t>& source,
                              const std::vector<uint8_t>& button_source, bool grouped,
                              std::vector<uint8_t>* scene, std::string* error);
@@ -267,10 +266,12 @@ using CalibrationButtons = std::array<std::vector<std::vector<uint8_t>>, 4>;
 std::shared_ptr<const CalibrationButtons> OriginalCalibrationButtons();
 bool PrepareHudHints(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                      std::string* error);
-// Author portrait HUD layout and optional touch controls before replacing hint fonts.
-bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool touch,
-                        std::vector<uint8_t>* scene, std::string* error,
-                        float portrait_aspect = 9.f / 16.f);
+// Author native touch controls before replacing hint fonts.
+bool PrepareTouchGameplayHud(const std::vector<uint8_t>& source,
+                             std::vector<uint8_t>* scene, std::string* error);
+bool PrepareTutorialDialog(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source,
+                           std::vector<uint8_t>* scene, std::string* error);
 bool PreparePowerupSelect(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                           std::string* error);
 bool PrepareErrorReturn(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
@@ -291,6 +292,8 @@ inline constexpr char kLoadingRecord[] = "ui/loading/gen/loading.milo_xbox";
 inline constexpr char kConnectionRecord[] = "ui/net/gen/server_connect.milo_xbox";
 inline constexpr char kSplashRecord[] = "ui/splash/gen/splash.milo_xbox";
 inline constexpr char kSongSelectRecord[] = "ui/song_select/gen/song_select.milo_xbox";
+bool PrepareSongRailPreview(const std::vector<uint8_t>& source, const std::vector<uint8_t>& buttons,
+                            std::vector<uint8_t>* scene, std::string* error);
 bool PrepareSongManagement(const std::vector<uint8_t>& source,
                            const std::vector<uint8_t>& button_source,
                            std::vector<uint8_t>* scene, std::string* error);

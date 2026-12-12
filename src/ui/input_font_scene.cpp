@@ -14,6 +14,7 @@
 #include <string_view>
 #include <tuple>
 #include "ui/portrait_menu.h"
+#include "ui/tutorial_dialog.h"
 #include "ui/download_queue_view.h"
 
 // stb's project dependency supplies the raw DEFLATE decoder used by Milo chunks.
@@ -561,7 +562,8 @@ struct PortraitScene {
     for (auto& object : objects) if (object.name == name) return &object;
     return nullptr;
   }
-  void Before(std::string_view member, const std::vector<std::string>& names) {
+  bool InsertDrawMembers(std::string_view member, const std::vector<std::string>& names,
+                         bool after = false) {
     for (auto& object : objects) {
       if (object.type != "Group") continue;
       auto& data = object.data;
@@ -577,14 +579,20 @@ struct PortraitScene {
           std::vector<uint8_t> added;
           for (const auto& name : names) SceneString(added, name);
           PutBe32(data.data() + count_at, count + uint32_t(names.size()));
-          data.insert(data.begin() + at, added.begin(), added.end());
-          return;
+          const auto insert_at = after ? at + 4 + size : at;
+          data.insert(data.begin() + insert_at, added.begin(), added.end());
+          return true;
         }
         at += 4 + size;
       }
     }
+    return false;
   }
-  void RemoveDrawMember(std::string_view member) {
+  void Before(std::string_view member, const std::vector<std::string>& names) {
+    InsertDrawMembers(member, names);
+  }
+  bool RemoveDrawMember(std::string_view member) {
+    bool removed = false;
     for (auto& object : objects) {
       if (object.type != "Group") continue;
       auto& data = object.data;
@@ -597,11 +605,13 @@ struct PortraitScene {
         if (std::string_view(reinterpret_cast<const char*>(data.data() + at + 4), size) == member) {
           data.erase(data.begin() + at, data.begin() + at + 4 + size);
           PutBe32(data.data() + count_at, --count);
+          removed = true;
           break;
         }
         at += 4 + size;
       }
     }
+    return removed;
   }
   std::vector<uint8_t> Build() const {
     auto result = header;
@@ -715,7 +725,7 @@ void PortraitHiddenGroup(PortraitScene& scene, PortraitScene& templates,
 
 void PortraitSurface(PortraitScene& scene, const std::vector<uint8_t>& buttons,
                      std::string name, float width, float height, float x, float z,
-                     std::string_view before, bool loading = false) {
+                     std::string_view before, bool loading = false, bool shade = false) {
   std::vector<std::string> members;
   PortraitScene templates(buttons);
   if (!scene.Find("portrait_caption_black.color")) {
@@ -725,11 +735,13 @@ void PortraitSurface(PortraitScene& scene, const std::vector<uint8_t>& buttons,
     scene.objects.push_back(std::move(color));
   }
   for (bool border : {true, false}) {
+    if (shade && border) continue;
     const auto stem = name + (border ? "_border" : "");
     auto material = templates.Find("slot.mat")->data;
     RenameSceneString(material, "options_slot.tex", "");
     PutBe32(material.data() + 0x15, 3); // Source-alpha blend, as on the menu rows.
-    const auto color = loading ? ui::LoadingButtonColor(border) : ui::FooterButtonColor(border);
+    const auto color = shade ? std::array{0.f, 0.f, 0.f, ui::kTutorialShadeOpacity} :
+        loading ? ui::LoadingButtonColor(border) : ui::FooterButtonColor(border);
     SceneColor(material, 0x19, color[0], color[1], color[2], color[3]);
     material[0x29] = 0; // Unlit, untextured native surface.
     auto mesh = templates.Find("slot.mesh")->data;
@@ -905,10 +917,10 @@ struct PopupColumn {
 
 // Stretch the middle of the popup texture while preserving the corner strips.
 void FitPopupStrips(std::vector<uint8_t>& bytes, std::span<const size_t> meshes,
-                    float half_height, float edge_height, std::span<const PopupColumn> columns = {}) {
+                    float half_height, float edge_height, std::span<const PopupColumn> columns = {},
+                    std::array<uint16_t, 4> texture_v = {0x0000, 0x3400, 0x3A00, 0x3C00}) {
   const std::array<float, 4> row_z{half_height, half_height - edge_height,
                                  edge_height - half_height, -half_height};
-  constexpr std::array<uint8_t, 4> texture_v{0x00, 0x34, 0x3A, 0x3C};  // Half floats: 0, ¼, ¾, 1.
   constexpr size_t vertex_size = 36;
   constexpr size_t original_faces = 4 + 2 * 3 * 2;
   const size_t column_count = columns.empty() ? 2 : columns.size();
@@ -931,8 +943,8 @@ void FitPopupStrips(std::vector<uint8_t>& bytes, std::span<const size_t> meshes,
           geometry[offset + 17] = uint8_t(columns[col].u);
         }
         PutFloat(geometry.data() + offset + 8, row_z[row]);
-        geometry[offset + 18] = texture_v[row];
-        geometry[offset + 19] = 0;
+        geometry[offset + 18] = uint8_t(texture_v[row] >> 8);
+        geometry[offset + 19] = uint8_t(texture_v[row]);
       }
     }
     SceneWord(geometry, triangles);
@@ -1023,7 +1035,8 @@ bool PreparePortraitCanvas(const std::vector<uint8_t>& source,
 
 bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
                                   const std::vector<uint8_t>& buttons, float aspect,
-                                  std::vector<uint8_t>* scene, std::string* error) {
+                                  std::vector<uint8_t>* scene, std::string* error,
+                                  bool mobile_window_orientation) {
   std::vector<uint8_t> bytes, button_bytes;
   if (!DecodeStream(source, &bytes, error, 16 * 1024 * 1024) ||
       !DecodeStream(buttons, &button_bytes, error)) return false;
@@ -1032,9 +1045,8 @@ bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
   const float half_width = layout.canvas_width / 2;
   auto* title = edited.Find("song_title.lbl");
   if (!title) return Fail(error, "results title label changed");
-  // The title and artist are supplied together by the results panel. Wrap
-  // both at a fixed text size so the draw can scroll tall blocks as a unit.
-  PortraitText(*title, 18, layout.width - 16, 0x22, 0);
+  // The mobile panel switches the live label style when the window rotates.
+  if (!mobile_window_orientation) PortraitText(*title, 18, layout.width - 16, 0x22, 0);
   // Each rail is a native 1024 x 32 quad. Trim its X bounds and its U
   // coordinates together to retain the bulb size, spacing and animated material.
   constexpr float native_scale = .8421055f;
@@ -1082,6 +1094,9 @@ bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
     PortraitSurface(edited, button_bytes, i == 0 ? "portrait_score_page" : "portrait_accuracy_page",
                     indicator.width, indicator.height, indicator.x, indicator.z, {});
   }
+  if (!edited.InsertDrawMembers("neon_panel.mesh", {"portrait_score_page_surface.grp",
+          "portrait_accuracy_page_surface.grp"}, true))
+    return Fail(error, "results backdrop draw order changed");
   return PackStored(edited.Build(), scene, error);
 }
 
@@ -1117,15 +1132,21 @@ bool PreparePortraitResultsBreakdown(const std::vector<uint8_t>& source,
   edited.objects.push_back(*yellow);
   add_label(*heading, "portrait_accuracy_title.lbl", 0, layout.accuracy_title_z,
             16, layout.width - 20, 0x22);
+  constexpr std::array colors{"Drums.color", "Bass.color", "Guitar.color", "Keyboards.color", "Vocals.color"};
   for (size_t i = 0; i < ui::kResultsInstruments.size(); ++i) {
     const std::string part = ui::kResultsInstruments[i].second;
     const auto texture = "icon_" + part + ".tex";
     const auto* image = stat_scene.Find(texture);
-    if (!image) return Fail(error, "results accuracy icon changed");
+    const auto* color = stat_scene.Find(colors[i]);
+    constexpr size_t color_rgb = 0x11, material_rgb = 0x19, rgb_bytes = 3 * sizeof(float);
+    if (!image || !color || color->data.size() < color_rgb + rgb_bytes ||
+        material->data.size() < material_rgb + rgb_bytes)
+      return Fail(error, "results accuracy icon or color changed");
     edited.objects.push_back(*image);
     auto paint = *material;
     paint.name = "portrait_" + part + ".mat";
     RenameSceneString(paint.data, "icon_drums.tex", texture);
+    std::copy_n(color->data.begin() + color_rgb, rgb_bytes, paint.data.begin() + material_rgb);
     edited.objects.push_back(paint);
     auto mesh = *icon;
     mesh.name = "portrait_" + part + ".mesh";
@@ -1287,6 +1308,10 @@ bool PreparePortraitSettings(const std::vector<uint8_t>& source,
 }
 
 namespace {
+constexpr size_t kScrollTimeAfterDisplayNum = 9;
+constexpr float kWideCreditsRowStep = 35.f;
+constexpr float kPortraitCreditsRowStep = 56.f;
+
 using SceneAffine = std::array<float, 12>;
 size_t LayoutMatrix(const PortraitObject& object) {
   return object.type == "Trans" ? 0x11 : PortraitMatrix(object);
@@ -1298,6 +1323,10 @@ std::string_view SceneParent(const PortraitObject& object) {
   const auto at = LayoutMatrix(object) + 105;
   const auto count = Be32(object.data.data() + at);
   return {reinterpret_cast<const char*>(object.data.data() + at + 4), count};
+}
+size_t CreditsDisplayNumOffset(const PortraitObject& list) {
+  // The portrait scene detaches the list, shortening its serialized transform.
+  return 0xD2 + SceneParent(list).size();
 }
 SceneAffine SceneLocal(const PortraitObject& object) {
   SceneAffine result;
@@ -1437,8 +1466,12 @@ bool PrepareMobileScene(const std::vector<uint8_t>& wide, const std::vector<uint
       change.portrait_list = "list_mobile_splash_portrait";
     }
     if (object.name == "credits.lst") {
-      change.wide_rows = Be32(old->data.data() + 0xDA);
-      change.portrait_rows = 6;
+      const auto wide_display_num = CreditsDisplayNumOffset(*old);
+      const auto portrait_display_num = CreditsDisplayNumOffset(object);
+      change.wide_rows = Be32(old->data.data() + wide_display_num);
+      change.portrait_rows = Be32(object.data.data() + portrait_display_num);
+      change.wide_scroll_time = SceneFloat(*old, wide_display_num + kScrollTimeAfterDisplayNum);
+      change.portrait_scroll_time = SceneFloat(object, portrait_display_num + kScrollTimeAfterDisplayNum);
       change.wide_list = LayoutListResource(*old);
       change.portrait_list = "list_mobile_credits_portrait";
     }
@@ -1584,8 +1617,15 @@ bool PreparePortraitCredits(const std::vector<uint8_t>& source,
     return Fail(error, "portrait credits button template revision changed");
   PortraitScene edited(bytes);
   auto& list = *edited.Find("credits.lst");
+  const auto display_num = CreditsDisplayNumOffset(list);
   // The taller rows need fewer display slots to clear the footer during scrolling.
-  PutBe32(list.data.data() + 0xDA, 6);  // UIList display_num
+  PutBe32(list.data.data() + display_num, 6);
+  // UIList measures scroll_time in seconds per row. Scale it with the row
+  // spacing to preserve the vertical speed of the credits.
+  const auto scroll_time_offset = display_num + kScrollTimeAfterDisplayNum;
+  const float scroll_time = SceneFloat(list, scroll_time_offset);
+  PutFloat(list.data.data() + scroll_time_offset,
+           scroll_time * (kPortraitCreditsRowStep / kWideCreditsRowStep));
   PortraitPose(list, 1, 0, 162.09f);
   PortraitFooter(edited, buttons, aspect);
   return PackStored(edited.Build(), scene, error);
@@ -1600,7 +1640,7 @@ bool PreparePortraitCreditsList(const std::vector<uint8_t>& source, float aspect
   PortraitScene edited(bytes);
   // Allow four lines of condensed text per row. The column width also limits
   // the font size on narrow screens so long roles and names stay readable.
-  PutFloat(edited.directory.data() + edited.directory.size() - 29, 56.f);
+  PutFloat(edited.directory.data() + edited.directory.size() - 29, kPortraitCreditsRowStep);
   const float width = ui::PortraitSplash(aspect).width * .94f;
   constexpr float column_inset = 6.f;
   const float column_width = width / 2 - column_inset;
@@ -2442,8 +2482,7 @@ bool BuildPortraitSongList(const std::vector<uint8_t>& bytes, const std::vector<
 } // namespace
 
 namespace {
-void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
-                            const std::vector<uint8_t>& buttons, float aspect);
+void AddPortraitPackageTitle(PortraitScene& scene, float aspect);
 }
 
 bool PreparePortraitSongs(const std::vector<uint8_t>& source,
@@ -2508,7 +2547,7 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
   edited.Before("artist.lbl", {"portrait_song_title.lbl"});
   PortraitSurface(edited, buttons, "portrait_song_card", layout.width, layout.card_height,
                   0, layout.card_z, "portrait_song_title.lbl");
-  AddPortraitManageEntry(edited, templates, buttons, aspect);
+  AddPortraitPackageTitle(edited, aspect);
   PortraitSurface(edited, buttons, "portrait_song_viewport", layout.width, layout.list_top - layout.list_bottom,
                   0, (layout.list_top + layout.list_bottom) / 2, {});
   auto* sort = edited.Find("sorting.lbl");
@@ -2529,31 +2568,6 @@ bool PreparePortraitSongs(const std::vector<uint8_t>& source,
   SceneColor(edited.Find("portrait_retry.mat")->data, 0x19, 1, .855f, .086f, 1);
   auto color = *edited.Find("portrait_caption_black.color"); color.name = "portrait_songs.color";
   edited.objects.push_back(std::move(color));
-  // Retain the popup's neon frame, list highlight and native actions.
-  // Fit the complete group together so its animation and internal spacing agree.
-  const float popup_scale = layout.width / 420;
-  PortraitPose(*edited.Find("shortcuts.grp"), popup_scale, 0, 0);
-  PortraitPose(*edited.Find("shortcuts.lst"), 1, 0, 135, "shortcuts.grp");
-  RenameSceneString(edited.Find("shortcuts.lst")->data, "../resource/lists/list_popup.milo",
-                    "../resource/lists/portrait_shortcuts.milo");
-  PortraitPose(*edited.Find("popup_header.lbl"), 1, 0, 190, "shortcuts.grp");
-  PortraitText(*edited.Find("popup_header.lbl"), 28, 350);
-  auto& popup_help = *edited.Find("pop_up_help.ihp");
-  PortraitPose(popup_help, 1.4f, 0, -176, "shortcuts.grp");
-  RenameSceneString(popup_help.data, "../resource/inline_help/default.milo",
-                    "../resource/inline_help/portrait_actions.milo");
-  for (bool select : {false, true}) {
-    const std::string stem = ui::PortraitShortcutsButtonSurface(select);
-    const auto slot = ui::PortraitShortcutsButton(select);
-    PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
-    for (const char* suffix : {".mesh", "_border.mesh"})
-      PortraitParent(*edited.Find(stem + suffix), "pop_up_help.ihp");
-  }
-  auto& popup_animation = edited.Find("pop_up.anim")->data;
-  if (popup_animation.size() != 223 || Be32(popup_animation.data() + 91) != 2)
-    return Fail(error, "portrait shortcut entrance animation changed");
-  for (size_t at : {size_t(95), size_t(103)}) PutFloat(popup_animation.data() + at, .5f * popup_scale);
-  for (size_t at : {size_t(111), size_t(119)}) PutFloat(popup_animation.data() + at, popup_scale);
   if (!PortraitLibraryAnimation(edited, aspect, error)) return false;
   return PackStored(edited.Build(), scene, error);
 }
@@ -2665,6 +2679,30 @@ bool PrepareMobileSongs(const std::vector<uint8_t>& source,
 }
 
 namespace {
+
+void FitPortraitStoreOfferFrame(PortraitScene& scene, float width, float top, float bottom,
+                                const std::string& stem) {
+  // Both retail layers use the same atlas bounds. Skip the transparent top
+  // and bottom padding and stretch only the middle of the frame on each axis.
+  constexpr float edge = 24;
+  const float half_width = width / 2;
+  const float half_height = (top - bottom) / 2;
+  const float center = (top + bottom) / 2;
+  const std::array<PopupColumn, 4> columns{{{half_width, 0x3C00}, {half_width - edge, 0x3B80},
+                                            {edge - half_width, 0x2C00}, {-half_width, 0x0000}}};
+  // Half-float V coordinates, at 58, 74, 182 and 198 out of 256 texels.
+  constexpr std::array<uint16_t, 4> rows{0x3340, 0x34A0, 0x39B0, 0x3A30};
+  constexpr std::array<size_t, 1> vertices{0xE1};
+  for (const auto& [original, name] : {
+      std::pair{"neon_panel.mesh", stem + ".mesh"}, {"neon_light.mesh", stem + "_light.mesh"}}) {
+    auto mesh = *scene.Find(original);
+    FitPopupStrips(mesh.data, vertices, half_height, edge, columns, rows);
+    PortraitPose(mesh, 1, 0, center, "all.grp");
+    RenameSceneString(mesh.data, original, name);
+    mesh.name = name;
+    scene.objects.push_back(std::move(mesh));
+  }
+}
 
 bool ResizePortraitStoreArt(PortraitScene& scene, float size, float x, float z, std::string* error) {
   // Album mesh geometry is baked in the landscape right column. Normalize
@@ -2820,11 +2858,8 @@ bool PreparePortraitStore(const std::vector<uint8_t>& source,
     if (!info) PortraitHubArrowSurfaces(edited, buttons, layout);
     if (menu) label("store_unavailable.lbl", -layout.width * .43f, 30, 17, layout.width * .86f);
     if (info) {
-      // Price and artist labels precede the title in the retail draw group.
-      // Put the surface ahead of all of them so recycled price labels stay legible.
-      PortraitSurface(edited, buttons, "portrait_store_info", offer.width, offer.top - offer.Bottom(),
-                      0, (offer.top + offer.Bottom()) / 2, "cost.lbl");
-      SceneColor(edited.Find("portrait_store_info.mat")->data, 0x19, .045f, .026f, .073f, .95f);
+      FitPortraitStoreOfferFrame(edited, offer.width, offer.top, offer.Bottom(), "portrait_store_info");
+      edited.Before("cost.lbl", {"portrait_store_info.mesh", "portrait_store_info_light.mesh"});
       for (const auto& text : ui::PortraitStoreOfferLabels(offer))
         label(text.name.data(), offer.Left(), text.top, text.size, offer.TextWidth());
     }
@@ -3046,16 +3081,7 @@ void QueueLabelColor(PortraitObject& label, std::string_view color) {
   PutBe32(data.data() + color_at, uint32_t(color.size()));
 }
 
-void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
-                            const std::vector<uint8_t>& buttons, float aspect) {
-  constexpr char stem[] = "portrait_manage_entry";
-  const auto slot = ui::PortraitManageEntry(aspect);
-  auto label = *scene.Find("portrait_song_title.lbl");
-  label.name = std::string(stem) + ".lbl";
-  PortraitPose(label, 1, slot.x, slot.z);
-  label.data[PortraitMatrix(label) + 113] = 0;
-  scene.Before("artist.lbl", {label.name});
-  scene.objects.push_back(std::move(label));
+void AddPortraitPackageTitle(PortraitScene& scene, float aspect) {
   auto package = *scene.Find("portrait_song_title.lbl");
   package.name = "portrait_package_title.lbl";
   PortraitPose(package, 1, 0, ui::PortraitSongTool(aspect, false).z);
@@ -3064,19 +3090,35 @@ void AddPortraitManageEntry(PortraitScene& scene, PortraitScene& templates,
   package.data[PortraitMatrix(package) + 113] = 0;
   scene.Before("sorting.lbl", {package.name});
   scene.objects.push_back(std::move(package));
-  PortraitSurface(scene, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
-  SceneColor(scene.Find("portrait_manage_entry.mat")->data, 0x19, .063f, .051f, .11f, .92f);
-  QueueShape pencil;
-  pencil.Stroke({-5, -5}, {4, 4}, 4.8f);
-  pencil.Stroke({5.3f, 5.3f}, {7.4f, 7.4f}, 4.8f);
-  pencil.Fan({{-8.7f, -8.7f}, {-7.4f, -4.9f}, {-4.9f, -7.4f}}, {-7, -7});
-  for (auto& point : pencil.vertices)
-    for (auto& coordinate : point) coordinate *= .70f;
-  QueueArt{scene, templates}.Mesh(std::string(stem) + "_icon", pencil, {1, 1, 1, 1}, slot.x, slot.z);
-  PortraitHiddenGroup(scene, templates, "portrait_manage_entry_icon.grp", {"portrait_manage_entry_icon.mesh"});
 }
 
 }  // namespace
+
+bool PrepareSongRailPreview(const std::vector<uint8_t>& source, const std::vector<uint8_t>& button_source,
+                            std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, buttons;
+  if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error)) return false;
+  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+    return Fail(error, "song scrollbar art template revision changed");
+  PortraitScene edited(bytes), templates(buttons);
+  const auto* artist = edited.Find("artist.lbl");
+  if (!artist || artist->type != "UILabel" || !edited.InsertDrawMembers("songs.lst", {"song_rail_preview.lbl"}, true))
+    return Fail(error, "song scrollbar preview has no native list or label");
+  auto label = *artist;
+  label.name = "song_rail_preview.lbl";
+  PortraitPose(label, 1, 0, 0);
+  PortraitText(label, 17.f, 0);
+  RenameSceneString(label.data, "leaderboard_song_artistname", "");
+  label.data[PortraitMatrix(label) + 113] = 1;
+  edited.objects.push_back(std::move(label));
+
+  QueueShape bubble;
+  bubble.Box(0, 0, 100, 32, 11);
+  bubble.Fan({{47, -6}, {57, 0}, {47, 6}}, {50, 0});
+  QueueArt{edited, templates}.Mesh("song_rail_preview", bubble, {.025f, .018f, .035f, .96f});
+  PortraitHiddenGroup(edited, templates, "song_rail_preview_art.grp", {"song_rail_preview.mesh"});
+  return PackStored(edited.Build(), scene, error);
+}
 
 namespace {
 void AddSongManagementPrompt(PortraitScene& scene, PortraitScene& templates,
@@ -3202,49 +3244,14 @@ bool PreparePortraitSongManagement(const std::vector<uint8_t>& source,
         layout.SongTitleSize(), layout.PromptContentWidth(), 0x12, 120);
   label("portrait_manage_sources_body.lbl", 0, layout.prompt_body_top,
         layout.BodySize(), layout.PromptContentWidth(), 0x12, 360);
-  PortraitSurface(edited, buttons, "portrait_manage_panel", offer.width, offer.top - layout.bottom,
-                  0, (offer.top + layout.bottom) / 2, "song.lbl");
-  SceneColor(edited.Find("portrait_manage_panel.mat")->data, 0x19, .045f, .026f, .073f, .95f);
-  std::vector<std::string> details{"portrait_manage_panel_border.mesh", "portrait_manage_panel.mesh",
+  FitPortraitStoreOfferFrame(edited, offer.width, offer.top, layout.bottom, "portrait_manage_panel");
+  std::vector<std::string> details{"portrait_manage_panel.mesh", "portrait_manage_panel_light.mesh",
                                   "song.lbl", "drm.lbl"};
-  QueueArt art{edited, templates};
   for (size_t i = 0; i < ui::kPortraitManageControls.size(); ++i) {
     const std::string stem = ui::kPortraitManageControls[i].name;
     const auto slot = ui::PortraitManageAction(aspect, i);
-    label(stem + ".lbl", slot.x, slot.z, 10, 260, 0x22);
+    label(stem + ".lbl", slot.x, slot.z, i == ui::kPortraitManagePackage ? 16 : 14, 0, 0x22);
     PortraitSurface(edited, buttons, stem, slot.width, slot.height, slot.x, slot.z, {});
-    QueueShape icon;
-    if (i == ui::kPortraitManagePackage) {
-      icon.Box(0, -1, 14, 10, 1);
-      icon.Box(0, 5.5f, 16, 2, .5f);
-    } else if (i == ui::kPortraitManageVisibility) {
-      icon.Arc(0, -4.5f, 9, 1.65f, -.15f, .30f);
-      icon.Arc(0, 4.5f, 9, 1.65f, .35f, .30f);
-      icon.Box(0, 0, 5.5f, 5.5f, 2.75f);
-    } else if (i == ui::kPortraitManageDelete) {
-      icon.Box(0, -2, 10, 10, 1);
-      icon.Box(0, 4.5f, 13, 2, .5f);
-      icon.Box(0, 6, 5, 2, .5f);
-    } else if (i == ui::kPortraitManageBack) {
-      icon.Stroke({-6, 0}, {6, 0}, 2);
-      icon.Stroke({-6, 0}, {0, 6}, 2);
-      icon.Stroke({-6, 0}, {0, -6}, 2);
-    } else {  // Import
-      icon.Stroke({0, 5}, {0, -2}, 2);
-      icon.Stroke({0, -2}, {-4, 2}, 2);
-      icon.Stroke({0, -2}, {4, 2}, 2);
-      icon.Box(0, -6, 14, 2, .5f);
-    }
-    for (auto& point : icon.vertices)
-      for (auto& coordinate : point) coordinate *= 1.23f;
-    art.Mesh(stem + "_icon", icon, {1, 1, 1, 1}, slot.x, slot.z);
-    std::vector<std::string> icons{stem + "_icon.mesh"};
-    if (i == ui::kPortraitManageVisibility) {
-      icon.Stroke({-10, 9}, {10, -9}, 2.1f);
-      art.Mesh(stem + "_off_icon", icon, {1, 1, 1, 1}, slot.x, slot.z);
-      icons.push_back(stem + "_off_icon.mesh");
-    }
-    PortraitHiddenGroup(edited, templates, stem + "_icon.grp", icons);
     details.push_back(stem + ".lbl");
   }
 
@@ -3617,18 +3624,18 @@ bool PrepareSongManagementCard(const std::vector<uint8_t>& source,
     if (!DecodeStream(*portrait_buttons, &buttons, error)) return false;
     if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
       return Fail(error, "portrait song management card template revision changed");
-    const auto offer = ui::PortraitSongManage(aspect).offer;
+    const auto layout = ui::PortraitSongManage(aspect);
+    const auto& offer = layout.offer;
     if (!ResizePortraitStoreArt(edited, offer.art_size, 0, offer.ArtZ(), error)) return false;
     PortraitScene templates(buttons);
     const std::vector<std::string> legacy{"genre_screen.mesh", "album_info_screen.mesh", "pack_songs.lst", "difficulty"};
     for (const auto& name : legacy) edited.RemoveDrawMember(name);
     PortraitHiddenGroup(edited, templates, "portrait_manage_cover_old_art.grp", legacy);
-    const float credits = offer.CreditsTop();
     for (const auto& [name, top, size, width] : {
         std::tuple{"artist.lbl", 110.f, 15.f, offer.TextWidth()},
-        {"album.lbl", credits + 12, 12.f, offer.TextWidth()},
-        {"genre.lbl", credits - 6, 11.f, offer.TextWidth()},
-        {"year.lbl", credits - 22, 11.f, offer.TextWidth()}}) {
+        {"album.lbl", layout.AlbumZ(), 12.f, offer.TextWidth()},
+        {"genre.lbl", layout.GenreZ(), 11.f, offer.TextWidth()},
+        {"year.lbl", layout.YearZ(), 11.f, offer.TextWidth()}}) {
       auto& label = *edited.Find(name);
       PortraitPose(label, 1, offer.Left(), top);
       PortraitText(label, size, width, 0x21);
@@ -4180,8 +4187,9 @@ bool PreparePortraitPowerupList(const std::vector<uint8_t>& source, bool categor
            categories ? 120.f : 64.f);
   if (categories) {
     PortraitPose(*edited.Find("medium.grp"), 1, 0, 0);
+    // Keep the border and glow close to the icon so they clear the caption below.
     for (const char* name : {"activePowerup.mesh", "highlight_med.mesh", "glow_med.mesh"})
-      PortraitPose(*edited.Find(name), std::string_view(name) == "activePowerup.mesh" ? 1.f : 1.2f, 0, 0);
+      PortraitPose(*edited.Find(name), 1, 0, 0);
     std::erase_if(edited.objects, [](const auto& object) { return object.type == "UIListArrow"; });
     PortraitPose(*edited.Find("empty.lbl"), 1, 0, 0);
     PortraitText(*edited.Find("empty.lbl"), 14, 90);
@@ -4196,21 +4204,6 @@ bool PreparePortraitPowerupList(const std::vector<uint8_t>& source, bool categor
         PutFloat(arrow.data.data() + at + 36, right ? 46.f : -46.f);
     }
   }
-  return PackStored(edited.Build(), scene, error);
-}
-
-bool PreparePortraitShortcuts(const std::vector<uint8_t>& source,
-                             std::vector<uint8_t>* scene, std::string* error) {
-  std::vector<uint8_t> bytes;
-  if (!DecodeStream(source, &bytes, error)) return false;
-  if (bytes.size() != 3288 || Crc32(bytes.data(), bytes.size()) != 0x3AA51362)
-    return Fail(error, "portrait shortcut list source revision changed");
-  PortraitScene edited(bytes);
-  PutFloat(edited.directory.data() + edited.directory.size() - 29, 48);
-  PortraitText(*edited.Find("list.lbl"), 28, 350);
-  // Stretch the existing native selection cell along the list's vertical axis.
-  auto& slot = edited.Find("slot.mesh")->data;
-  for (size_t at : {size_t(0x15), size_t(0x45)}) PutFloat(slot.data() + at + 32, 1.6f);
   return PackStored(edited.Build(), scene, error);
 }
 
@@ -4321,8 +4314,8 @@ bool PrepareHudHints(const std::vector<uint8_t>& source, std::vector<uint8_t>* s
                             {"remedial_help.grp", "tutorial_pane.grp"}, 4, error)) return false;
   return PackStored(bytes, scene, error);
 }
-bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool touch,
-                        std::vector<uint8_t>* scene, std::string* error, float portrait_aspect) {
+bool PrepareTouchGameplayHud(const std::vector<uint8_t>& source,
+                             std::vector<uint8_t>* scene, std::string* error) {
   std::vector<uint8_t> bytes;
   if (!DecodeStream(source, &bytes, error)) return false;
   // Pinned installed HUD: the tail after the inline Flow directories contains
@@ -4330,28 +4323,6 @@ bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool 
   // before editing offsets, including an already generated HUD.
   if (bytes.size() != 4838050 || Crc32(bytes.data(), bytes.size()) != 0xA70E19B1)
     return Fail(error, "gameplay HUD source revision changed");
-  if (portrait) {
-    const float width = ui::PortraitSplash(portrait_aspect).width;
-    // Both native error-panel proxies inherit the tutorial pane. Fit their
-    // 512-unit artwork horizontally while retaining the height of the rails.
-    for (size_t matrix : {0x978F4, 0x97CE6})
-      PutFloat(bytes.data() + matrix, width * .92f / 512);
-    // Keep the native pop timing and vertical bounce within the side margins.
-    PutFloat(bytes.data() + 0x49D275, 1.06f);
-
-    PortraitObject instructions{"UILabel", "tutorial_instructions.lbl",
-        {bytes.begin() + 0x49D039, bytes.begin() + 0x49D1A8}};
-    PortraitText(instructions, std::min(15.f, width / 14), width * .81f, 0x22, 162);
-    for (size_t matrix : {0x19, 0x49})
-      PutFloat(instructions.data.data() + matrix + 44, 16);
-    std::copy(instructions.data.begin(), instructions.data.end(), bytes.begin() + 0x49D039);
-
-    PortraitObject advance{"UILabel", "tutorial_continue.lbl",
-        {bytes.begin() + 0x49CAE6, bytes.begin() + 0x49CC78}};
-    PortraitText(advance, std::min(19.f, width / 10), width * .81f);
-    std::copy(advance.data.begin(), advance.data.end(), bytes.begin() + 0x49CAE6);
-  }
-  if (!touch) return PackStored(bytes, scene, error);
   auto copy = [&](size_t from, size_t to) {
     return std::vector<uint8_t>(bytes.begin() + from, bytes.begin() + to);
   };
@@ -4477,6 +4448,47 @@ bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool 
   edited.RemoveDrawMember("blitz_text_flat.mesh");
   edited.Before("band_meter_hud", {top.name});
   edited.objects.push_back(std::move(top));
+  return PackStored(edited.Build(), scene, error);
+}
+bool PrepareTutorialDialog(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source,
+                           std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, buttons;
+  if (!DecodeStream(source, &bytes, error, 8 * 1024 * 1024) ||
+      !DecodeStream(button_source, &buttons, error)) return false;
+  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+    return Fail(error, "tutorial dialog button template revision changed");
+  PortraitScene edited(bytes), templates(buttons);
+  constexpr std::string_view pane = "tutorial_pane.grp";
+  auto* instructions = edited.Find("tutorial_instructions.lbl");
+  auto* advance = edited.Find("tutorial_continue.lbl");
+  if (!instructions || !advance || !edited.Find("error_panel") ||
+      !edited.RemoveDrawMember("error_panel"))
+    return Fail(error, "tutorial dialog widgets changed");
+
+  const auto compact = ui::kPortraitTutorialDialog;
+  PortraitPose(*instructions, 1, 0, 0, pane);
+  PortraitText(*instructions, 15, compact.TextWidth(), 0x22, 0);
+  PortraitPose(*advance, 1, 0, compact.action_z, pane);
+  PortraitText(*advance, 24, compact.TextWidth(), 0x22, 0);
+  // Keep the native proxy available to the tutorial Flow, outside the pane's
+  // draw list. The shared frame and button meshes use the stock UI materials.
+  PortraitHiddenGroup(edited, templates, "tutorial_stock_frame.grp", {"error_panel"});
+  PortraitSurface(edited, buttons, "tutorial_shade", 300, 30, 0, 0, {}, false, true);
+  for (const bool portrait : {true, false}) {
+    const auto layout = portrait ? compact : ui::kLandscapeTutorialDialog;
+    const std::string prefix = portrait ? "tutorial_portrait_" : "tutorial_landscape_";
+    PortraitStoreDialogFrame(edited, templates, {layout.width, layout.height}, {}, prefix);
+    PortraitSurface(edited, buttons, prefix + "action", layout.TextWidth(), layout.action_height,
+                    0, layout.action_z, {});
+    std::vector<std::string> frame;
+    for (auto& object : edited.objects) {
+      if (object.type != "Mesh" || !object.name.starts_with(prefix)) continue;
+      PortraitParent(object, pane);
+      if (object.name.find("action") == std::string::npos) frame.push_back(object.name);
+    }
+    PortraitHiddenGroup(edited, templates, prefix + "frame.grp", frame);
+  }
   return PackStored(edited.Build(), scene, error);
 }
 bool PreparePowerupSelect(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,

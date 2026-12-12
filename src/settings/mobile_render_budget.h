@@ -95,6 +95,23 @@ inline std::vector<int> MobileModeTiers(DisplayMode display, bool portrait, int 
   return tiers;
 }
 
+// The iOS drawable may arrive after the renderer's multiplier was selected.
+// A compact portrait target can use the remaining height of that capacity.
+inline std::vector<int> IOSWindowAdaptiveTiers(DisplayMode drawable, int capacity,
+                                              int landscape_ceiling, int running_tier) {
+  const bool portrait = drawable.width < drawable.height;
+  const int running = std::max(720, std::min(running_tier, drawable.height));
+  const int ceiling = portrait ? 720 * capacity : std::max(landscape_ceiling, running);
+  auto tiers = MobileModeTiers(drawable, portrait, ceiling);
+  while (tiers.size() > 1 && !PlanMobileWindowFrame(drawable, tiers.back(), capacity).target.supported)
+    tiers.pop_back();
+  if (PlanMobileWindowFrame(drawable, running, capacity).target.supported) {
+    const auto position = std::lower_bound(tiers.begin(), tiers.end(), running);
+    if (position == tiers.end() || *position != running) tiers.insert(position, running);
+  }
+  return tiers;
+}
+
 namespace mobile_render_budget {
 
 constexpr uint64_t kMiB = 1024 * 1024;
@@ -355,12 +372,11 @@ inline MobileRenderBudget IOSLiveResizeBudget(MobileRenderBudget live) {
   return live;
 }
 
-inline int IOSInterfaceEntryCeiling(DisplayMode display, bool portrait, bool compact, int scale,
-    int interface_tier, int gameplay_tier, DisplayMode current) {
+inline int IOSInterfaceEntryCeiling(DisplayMode drawable, int scale, int interface_tier,
+                                    int gameplay_tier, DisplayMode current) {
   const int ceiling = std::max(720, std::min({interface_tier, gameplay_tier,
                                              current.height + scale / 2}));
-  const auto source = DeviceRenderScalePixels(display, portrait, ceiling);
-  const auto next = CompactPortraitRenderTarget(ProfileGuestFrame(source, scale), compact);
+  const auto next = PlanMobileWindowFrame(drawable, ceiling, scale).target;
   // A change of orientation or crop can widen the frame even at the same tier.
   return next.supported && next.guest_size.width * scale <= current.width ? ceiling : 720;
 }

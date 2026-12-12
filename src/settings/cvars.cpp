@@ -127,6 +127,8 @@ std::string_view CvarForSetting(SettingId id) {
       return "enhancements_music_player";
     case SettingId::kSettingsLabelSize:
       return "settings_help_size";
+    case SettingId::kScrollbarShortcuts:
+      return "scrollbar_shortcuts";
     case SettingId::kTouchLaneSwipe:
       return "touch_lane_swipe";
     case SettingId::kHideExitGame:

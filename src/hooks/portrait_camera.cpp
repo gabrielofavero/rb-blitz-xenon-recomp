@@ -4,6 +4,8 @@
 #include "settings/portrait_render_target.h"
 #include "ui/portrait_viewport.h"
 
+#include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <unordered_map>
 #include <rex/logging/log_category.h>
@@ -19,16 +21,49 @@ REX_EXTERN(sub_821FF8E8);        // Rebuild world/screen matrices from projectio
 REX_EXTERN(sub_821FF728);
 REX_EXTERN(__imp__sub_821FFD30);  // RndCam destructor, virtual object view +900.
 REX_EXTERN(sub_821FFBC8);
+REX_EXTERN(__imp__sub_8238A258);  // Game::Draw, draws the venue followed by the HUD.
+REX_EXTERN(__imp__sub_82392318);  // Draw the gameplay venue directory.
+REX_EXTERN(sub_8240B9E8);         // TaskMgr clock used by Game::Poll.
 
 namespace {
 struct ProjectionFit {
   float x = 1.f, z = 1.f;
   bool operator==(const ProjectionFit&) const = default;
 };
+struct FinaleZoom {
+  const uint8_t* base = nullptr;
+  uint32_t player = 0;
+  float start_seconds = 0.f;
+  float progress = 0.f;
+};
+constexpr uint32_t kTaskManager = 0x8298C1C0;
+constexpr float kFinaleZoomSeconds = .6f;
 std::mutex camera_mutex;
 std::unordered_map<uint32_t, ProjectionFit> camera_fits;
 thread_local uint32_t startup_logo_camera = 0;
 thread_local bool ultimate_logo = false;
+thread_local FinaleZoom finale_zoom;
+thread_local float game_zoom_progress = 0.f;
+thread_local float venue_zoom_progress = 0.f;
+
+float UpdateFinaleZoom(PPCContext& ctx, uint8_t* base, uint32_t player) {
+  // Player +289 latches when sub_82398978 sends end_song to the finale flows.
+  // The player clears it when starting a song, including quick restarts.
+  if (!player || !base[player + 289]) {
+    finale_zoom = {};
+    return 0.f;
+  }
+  const bool new_finale = finale_zoom.base != base || finale_zoom.player != player;
+  if (!new_finale && finale_zoom.progress == 1.f) return 1.f;
+  const float seconds = rex::ppc::Call<float>(ctx, base, sub_8240B9E8, kTaskManager, 1u);
+  if (!std::isfinite(seconds)) return new_finale ? 0.f : finale_zoom.progress;
+  if (new_finale) finale_zoom = {base, player, seconds, 0.f};
+  const float fraction = std::clamp((seconds - finale_zoom.start_seconds) / kFinaleZoomSeconds,
+                                    0.f, 1.f);
+  const float eased = fraction * fraction * (3.f - 2.f * fraction);
+  finale_zoom.progress = std::max(finale_zoom.progress, eased);
+  return finale_zoom.progress;
+}
 
 bool IsUltimateLogo(uint8_t* base, uint32_t splasher) {
   if (!rb_blitz::hooks::startup_splasher::ultimate_logo_playlist_installed) return false;
@@ -58,8 +93,14 @@ ProjectionFit CameraFit(uint8_t* base, uint32_t camera) {
   // Scale that projected image uniformly to fit the entire native logo scene
   // inside the portrait width. Its black background supplies the letterbox.
   if (startup_logo_camera == camera && crop > 1.f && rb_blitz::ui::MobileViewportActive()) {
-    const float zoom = ultimate_logo ? 1.5f : .95f;
+    const float zoom = ultimate_logo ? 1.5f : .85f;
     return {zoom, zoom / crop};
+  }
+  if (venue_zoom_progress > 0.f && crop > 1.f && number(712) > 0.f) {
+    // Ease the relative magnification on both axes until the landscape width
+    // fits. Use the current crop so a target resize preserves the zoom phase.
+    const float x = std::pow(crop, 1.f - venue_zoom_progress);
+    return {x, x / crop};
   }
   return {crop, 1.f};
 }
@@ -78,6 +119,23 @@ REX_HOOK_RAW(sub_82191980) {
     ultimate_logo = previous_ultimate;
   });
   __imp__sub_82191980(ctx, base);
+}
+
+REX_HOOK_RAW(sub_8238A258) {
+  const auto player = rex::memory::load_and_swap<uint32_t>(base + ctx.r3.u32 + 224);
+  const float previous = game_zoom_progress;
+  game_zoom_progress = UpdateFinaleZoom(ctx, base, player);
+  rex::ScopeGuard restore([&] { game_zoom_progress = previous; });
+  __imp__sub_8238A258(ctx, base);
+}
+
+REX_HOOK_RAW(sub_82392318) {
+  // World and track cameras are selected inside the venue draw. The separate
+  // HUD draw that follows uses the regular portrait projection.
+  const float previous = venue_zoom_progress;
+  venue_zoom_progress = game_zoom_progress;
+  rex::ScopeGuard restore([&] { venue_zoom_progress = previous; });
+  __imp__sub_82392318(ctx, base);
 }
 
 void rb_blitz::settings::RefreshPortraitRenderTargetCamera(
@@ -120,7 +178,7 @@ REX_HOOK_RAW(sub_821FF728) {
     if (fit == ProjectionFit{}) camera_fits.erase(camera);
     else camera_fits[camera] = fit;
   }
-  if (previous != fit)
+  if (previous != fit && (venue_zoom_progress == 0.f || venue_zoom_progress == 1.f))
     REXLOG_INFO("portrait: camera {:08X} projection scale X={}, Z={}", camera, fit.x, fit.z);
 }
 

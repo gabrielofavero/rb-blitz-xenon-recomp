@@ -104,6 +104,7 @@ std::atomic<MobileRenderScaleMode> g_requested_mobile_mode{MobileRenderScaleMode
 
 #if defined(RB_BLITZ_IOS)
 bool g_ios_gameplay_entered = false;
+DisplayMode g_ios_adaptive_drawable;
 thread_local std::pair<uint64_t, uint32_t> g_ios_frame_reset_renderer;
 
 struct IOSResizeKey {
@@ -248,6 +249,7 @@ void InitializeMobileMode(MobileRenderScaleMode mode) {
   g_previous_gameplay = false;
 #if defined(RB_BLITZ_IOS)
   g_ios_gameplay_entered = false;
+  g_ios_adaptive_drawable = {};
 #endif
   const int interface_tier = g_profiles.at(SettingId::kInterfaceRenderScale).integer;
   const int gameplay_tier = g_profiles.at(SettingId::kGameplayRenderScale).integer;
@@ -262,6 +264,30 @@ void InitializeMobileMode(MobileRenderScaleMode mode) {
               MobileRenderScaleModeToken(mode), interface_tier, gameplay_tier, g_mobile_ceiling.interface_tier,
               g_mobile_ceiling.gameplay_tier, g_profile_scale);
 }
+
+#if defined(RB_BLITZ_IOS)
+void UpdateIOSWindowTiers(DisplayMode drawable) {
+  std::lock_guard lock(g_profiles_mutex);
+  if (title::settings_safe_graphics.Get() ||
+      (drawable.width == g_ios_adaptive_drawable.width && drawable.height == g_ios_adaptive_drawable.height)) return;
+  g_ios_adaptive_drawable = drawable;
+  const auto rebase = [&](MobileFrameWindow& window, SettingId id, int landscape_ceiling) {
+    const int selected = g_profiles.at(id).integer;
+    auto tiers = IOSWindowAdaptiveTiers(drawable, g_profile_scale, landscape_ceiling, selected);
+    // The new drawable may display a lower tier. Keep the profile's last
+    // selection so rotating back can restore it through normal admission.
+    const int tier = std::clamp(selected, tiers.front(), tiers.back());
+    window = {};
+    window.controller.Reset(g_mobile_mode.load(), std::move(tiers), tier);
+  };
+  rebase(g_mobile_windows[0], SettingId::kInterfaceRenderScale, g_mobile_ceiling.interface_tier);
+  rebase(g_mobile_windows[1], SettingId::kGameplayRenderScale, g_mobile_ceiling.gameplay_tier);
+  g_ios_resize_settling.ResetCadence();
+  REXLOG_INFO("render: iOS adaptive drawable={}x{} interface_ceiling={}p gameplay_ceiling={}p capacity={}x",
+              drawable.width, drawable.height, g_mobile_windows[0].controller.ceiling(),
+              g_mobile_windows[1].controller.ceiling(), g_profile_scale);
+}
+#endif
 
 void SetRunningMobileMode(MobileRenderScaleMode mode) {
 #if defined(RB_BLITZ_IOS)
@@ -285,15 +311,22 @@ void SetRunningMobileMode(MobileRenderScaleMode mode) {
 // output mailbox, whose sequence advances on guest frames even when the host
 // repaints its last image for an overlay or window event.
 std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t route,
-                                    bool interface_portrait, bool gameplay_portrait,
-                                    [[maybe_unused]] bool compact) {
+                                    [[maybe_unused]] bool interface_portrait,
+                                    [[maybe_unused]] bool gameplay_portrait,
+                                    [[maybe_unused]] DisplayMode drawable) {
   auto& window = g_mobile_windows[game ? 1 : 0];
   const auto now = MobileClock::now();
   const auto context = game ? "gameplay" : "interface";
   const auto mode = MobileRenderScaleModeToken(g_mobile_mode.load());
   const auto active = game ? SettingId::kGameplayRenderScale : SettingId::kInterfaceRenderScale;
-  auto& tier = g_profiles.at(active).integer;
+  auto& selected = g_profiles.at(active).integer;
+#if defined(RB_BLITZ_IOS)
+  int tier = window.controller.tier();
+  const auto ceiling = window.controller.ceiling();
+#else
+  const auto tier = selected;
   const auto ceiling = game ? g_mobile_ceiling.gameplay_tier : g_mobile_ceiling.interface_tier;
+#endif
   if (game != g_previous_gameplay) {
     window.started = {};
     window.report_after = {};
@@ -304,13 +337,14 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
     // sample. Carry the running gameplay resolution across that boundary.
     if (!game) {
       const int previous_tier = tier;
-      const int gameplay_tier = g_profiles.at(SettingId::kGameplayRenderScale).integer;
+      const int gameplay_tier = g_mobile_windows[1].controller.tier();
       tier = window.controller.LimitForContextEntry(IOSInterfaceEntryCeiling(
-          g_native, interface_portrait, compact, g_profile_scale, tier, gameplay_tier,
-          CurrentInternalRenderSize()));
-      if (tier < previous_tier)
+          drawable, g_profile_scale, tier, gameplay_tier, CurrentInternalRenderSize()));
+      if (tier < previous_tier) {
+        selected = tier;
         REXLOG_INFO("render: iOS interface entry route={} gameplay={}p previous={}p entry={}p",
                     route, gameplay_tier, previous_tier, tier);
+      }
     } else if (!std::exchange(g_ios_gameplay_entered, true)) {
       const int planned = tier;
       const auto memory = ReadIOSResizeMemory();
@@ -320,13 +354,13 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
       // The song has loaded since the startup budget was sampled. Validate
       // overlap with the current targets before allocating the first frame.
       while (tier > 720) {
-        const auto source = DeviceRenderScalePixels(g_native, gameplay_portrait, tier);
-        const auto next = CompactPortraitRenderTarget(ProfileGuestFrame(source, g_profile_scale), compact);
+        const auto next = PlanMobileWindowFrame(drawable, tier, g_profile_scale).target;
         const auto risk = MeasureIOSResize(memory, current, next, budget);
         if (!risk || !risk->high) break;
         reason = MobileRenderRiskReasonToken(risk->reason);
         tier = window.controller.LimitForContextEntry(tier - 1);
       }
+      if (tier < planned) selected = tier;
       REXLOG_INFO("render: iOS gameplay entry route={} planned={}p entry={}p reason={} app_mib={} gpu_mib={}",
                   route, planned, tier, reason, budget.app_headroom_bytes >> 20,
                   budget.gpu_headroom_bytes >> 20);
@@ -479,42 +513,40 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
   if (proposal) LogIOSResizeMemory(memory);
 #endif
   while (proposal) {
-    const int interface_tier = game ? g_profiles.at(SettingId::kInterfaceRenderScale).integer : *proposal;
-    const int gameplay_tier = game ? *proposal : g_profiles.at(SettingId::kGameplayRenderScale).integer;
-    const auto extents = PlanMobileRenderExtents(g_native, interface_portrait, gameplay_portrait,
-                                                 interface_tier, gameplay_tier, g_profile_scale);
-    MobileRenderRisk risk;
 #if defined(RB_BLITZ_IOS)
-    const auto source = DeviceRenderScalePixels(g_native,
-        game ? gameplay_portrait : interface_portrait, *proposal);
-    const auto next = CompactPortraitRenderTarget(ProfileGuestFrame(source, g_profile_scale), compact);
+    const auto next = PlanMobileWindowFrame(drawable, *proposal, g_profile_scale).target;
+    const bool supported = next.supported;
     const DisplayMode next_pixels{next.guest_size.width * next.draw_scale, next.guest_size.height * next.draw_scale};
     const auto measured_budget = MeasureIOSResize(memory, dimensions, next, budget);
-    if (measured_budget) {
-      risk = *measured_budget;
-    } else
-#endif
-    {
-      risk = AssessMobileRenderRisk(extents.interface_pixels, extents.gameplay_pixels,
-          g_mobile_native_msaa, g_profile_scale, budget, dimensions);
-#if defined(RB_BLITZ_XBOX_UWP)
-      // D3D12 uses committed resolve ranges on Xbox. Its GPU allocations share
-      // the app's memory limit, with no MoltenVK resolve cap.
-      const bool fits = risk.app_peak_bytes != 0 &&
-          risk.app_peak_bytes <= mobile_render_budget::Percent(
-              budget.app_headroom_bytes, mobile_render_budget::kMemoryUsePercent);
-      risk.high = *proposal > tier && !fits;
-      risk.reason = risk.high ? MobileRenderRiskReason::kAppHeadroom : MobileRenderRiskReason::kNone;
-#elif defined(RB_BLITZ_IOS)
-      if (extents.capacity == g_profile_scale && *proposal < tier && risk.high && next.supported) {
+    auto risk = measured_budget.value_or(MobileRenderRisk{});
+    if (!measured_budget && supported) {
+      risk = AssessMobileRenderRisk(dimensions, next_pixels, g_mobile_native_msaa, g_profile_scale, budget, dimensions);
+      if (*proposal < tier && risk.high) {
         risk = AssessMobileDownshiftRisk(risk, dimensions, next_pixels, g_mobile_native_msaa, g_profile_scale, budget);
         if (!risk.high)
           REXLOG_INFO("render: mobile {} downshift {}p -> {}p within active resize budget ({} MiB app peak)",
                       context, tier, *proposal, risk.app_peak_bytes >> 20);
       }
-#endif
     }
-    if (extents.capacity == g_profile_scale && !risk.high) {
+#else
+    const int interface_tier = game ? g_profiles.at(SettingId::kInterfaceRenderScale).integer : *proposal;
+    const int gameplay_tier = game ? *proposal : g_profiles.at(SettingId::kGameplayRenderScale).integer;
+    const auto extents = PlanMobileRenderExtents(g_native, interface_portrait, gameplay_portrait,
+                                                 interface_tier, gameplay_tier, g_profile_scale);
+    const bool supported = extents.capacity == g_profile_scale;
+    auto risk = AssessMobileRenderRisk(extents.interface_pixels, extents.gameplay_pixels,
+        g_mobile_native_msaa, g_profile_scale, budget, dimensions);
+#if defined(RB_BLITZ_XBOX_UWP)
+    // D3D12 uses committed resolve ranges on Xbox. Its GPU allocations share
+    // the app's memory limit, with no MoltenVK resolve cap.
+    const bool fits = risk.app_peak_bytes != 0 &&
+        risk.app_peak_bytes <= mobile_render_budget::Percent(
+            budget.app_headroom_bytes, mobile_render_budget::kMemoryUsePercent);
+    risk.high = *proposal > tier && !fits;
+    risk.reason = risk.high ? MobileRenderRiskReason::kAppHeadroom : MobileRenderRiskReason::kNone;
+#endif
+#endif
+    if (supported && !risk.high) {
       if (proposal != initial_proposal)
         REXLOG_INFO("render: mobile {} downshift {}p -> {}p within resize budget", context, tier, *proposal);
       window.deferred_resize.reset();
@@ -529,8 +561,7 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
 #endif
       return proposal;
     }
-    const auto reason = extents.capacity != g_profile_scale ? std::string_view("capacity")
-                                                           : MobileRenderRiskReasonToken(risk.reason);
+    const auto reason = supported ? MobileRenderRiskReasonToken(risk.reason) : std::string_view("capacity");
     const auto deferred = std::pair{*proposal, reason};
     if (proposal == initial_proposal && window.deferred_resize != deferred) {
       window.deferred_resize = deferred;
@@ -895,6 +926,9 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     g_mobile_layout_extent = (uint64_t(geometry.drawable_width) << 32) |
                              uint32_t(geometry.drawable_height);
     g_interface_portrait = g_gameplay_portrait = g_active_portrait = geometry.IsPortrait();
+#if defined(RB_BLITZ_IOS)
+    UpdateIOSWindowTiers({geometry.drawable_width, geometry.drawable_height});
+#endif
     ui::PublishPortraitViewport({float(geometry.logical_width), float(geometry.logical_height),
         float(geometry.safe_x), float(geometry.safe_y), float(geometry.safe_width),
         float(geometry.safe_height), geometry.version, geometry.drawable_width, geometry.drawable_height});
@@ -965,7 +999,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #if defined(RB_BLITZ_IOS)
         if (!g_ios_deferred_frame_resize)
 #endif
-          mobile_trial = SampleMobileTier(game, gate, route, interface_portrait, gameplay_portrait, compact);
+          mobile_trial = SampleMobileTier(game, gate, route, interface_portrait, gameplay_portrait,
+                                        {geometry.drawable_width, geometry.drawable_height});
       } else if (MobileClock::now() >= window.settle_until) {
         mobile_trial = window.controller.EnforceFixedTier();
       }

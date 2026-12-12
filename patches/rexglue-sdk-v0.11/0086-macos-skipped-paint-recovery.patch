@@ -117,7 +117,7 @@ diff --git a/src/ui/sdl3/sdl3_ui_driver.h b/src/ui/sdl3/sdl3_ui_driver.h
 diff --git a/src/ui/sdl3/sdl3_ui_driver.cpp b/src/ui/sdl3/sdl3_ui_driver.cpp
 --- a/src/ui/sdl3/sdl3_ui_driver.cpp
 +++ b/src/ui/sdl3/sdl3_ui_driver.cpp
-@@ -237,6 +237,22 @@
+@@ -237,6 +237,27 @@
    }
  
    void HandleWindowEvent(const SDL_Event& event) {
@@ -138,9 +138,14 @@ diff --git a/src/ui/sdl3/sdl3_ui_driver.cpp b/src/ui/sdl3/sdl3_ui_driver.cpp
 +    }
 +#endif
      switch (event.type) {
++#if REX_PLATFORM_IOS
++      // UIKit can relayout the Metal drawable after SDL has sent its window
++      // size event, or without changing the logical window size.
++      case SDL_EVENT_WINDOW_METAL_VIEW_RESIZED:
++#endif
        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
          UISetupEvent e(UIEvent::Type::kResize);
-@@ -734,6 +750,11 @@
+@@ -734,6 +755,11 @@
    return {static_cast<u32>(std::max(width, 0)), static_cast<u32>(std::max(height, 0))};
  }
  

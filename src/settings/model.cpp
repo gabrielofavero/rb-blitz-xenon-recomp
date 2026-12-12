@@ -164,6 +164,8 @@ std::string_view SettingIdToken(SettingId id) {
       return "settings_labels";
     case SettingId::kSettingsLabelSize:
       return "settings_label_size";
+    case SettingId::kScrollbarShortcuts:
+      return "scrollbar_shortcuts";
     case SettingId::kHideDownloadContent:
       return "hide_download_content";
     case SettingId::kShowMessages:

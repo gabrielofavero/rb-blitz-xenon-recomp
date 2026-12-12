@@ -7,7 +7,11 @@ struct MobileWindowSample;
 
 // UIKit is available before SDL's video subsystem and display enumeration.
 std::pair<int, int> IOSNativeDisplaySize();
-void CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window);  // UI thread only.
+enum class IOSWindowSampleSource { kObserve, kRepair, kTextInput };
+// UI thread only. Returns true for displaced Metal geometry that can be repaired.
+// kRepair also restores the frame, outside the paint and UIKit layout callbacks.
+bool CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window,
+                             IOSWindowSampleSource source = IOSWindowSampleSource::kObserve);
 
 class IOSRefreshRateHint {
  public:

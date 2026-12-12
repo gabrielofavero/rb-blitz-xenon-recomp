@@ -1544,8 +1544,9 @@ void TestDownloadQueuePanel() {
   auto record = StoreMenuScreenRecord();
   std::string why;
   CHECK_TRUE(rb_blitz::store::AddSearchKeyboard(&record, &why));
-  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(&record, 1, "open_store_search", &why));
-  CHECK_TRUE(rb_blitz::store::AddDownloadQueue(&record, &why, true, false));
+  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(
+      &record, rb_blitz::store::kSearchMenuRow, "open_store_search", &why));
+  CHECK_TRUE(rb_blitz::store::AddDownloadQueue(&record, &why, true, false, true));
   const auto bytes = rb_blitz::ui::dtb::Compile(record);
   std::vector<Node> parsed;
   rb_blitz::ui::dtb::RootHeader header;
@@ -1561,7 +1562,8 @@ void TestDownloadQueuePanel() {
     if (node.kids.size() >= 3 && node.kids[2].text == rb_blitz::store::kDownloadQueuePanel)
       queue = &node;
   }
-  CHECK_TRUE(select && FindSearchGate(*select, 1));
+  CHECK_TRUE(select && FindSearchGate(*select, 0));
+  CHECK_TRUE(select && !FindSearchGate(*select, 1));
   const auto* downloads = select ? FindSearchGate(*select, 2) : nullptr;
   CHECK_TRUE(downloads && downloads->kids[2].kids.size() == 2 &&
              downloads->kids[2].kids[0].text == rb_blitz::store::kDownloadQueuePanel &&
@@ -1574,6 +1576,20 @@ void TestDownloadQueuePanel() {
   CHECK_TRUE(layout && HasSymbol(*layout, "rbbz_store_download_back_compact"));
   CHECK_TRUE(layout && HasSymbol(*layout, "download_queue_history.lbl"));
   CHECK_TRUE(layout && HasSymbol(*layout, "download_queue_cancel_all.lbl"));
+  BeginCase("Back uses the queue style in history and the focus style during confirmation");
+  for (const auto* mesh : {"download_queue_back_focus.mesh", "download_queue_back_focus_border.mesh",
+                          "rbbz_portrait_download_queue_back_focus.mesh",
+                          "rbbz_portrait_download_queue_back_focus_border.mesh"}) {
+    CHECK_TRUE(layout && std::ranges::any_of(layout->kids, [&](const Node& node) {
+      if (node.tag != rb_blitz::ui::dtb::kCommand || node.kids.size() != 3 ||
+          node.kids[0].text != mesh || node.kids[1].text != "set_showing") return false;
+      const auto& condition = node.kids[2];
+      return condition.tag == rb_blitz::ui::dtb::kCommand && condition.kids.size() == 3 &&
+             condition.kids[0].text == "==" && condition.kids[1].tag == rb_blitz::ui::dtb::kProperty &&
+             HasSymbol(condition.kids[1], "queue_mode") &&
+             condition.kids[2].tag == rb_blitz::ui::dtb::kInt && condition.kids[2].scalar == 2;
+    }));
+  }
   const auto* reload = queue ? FindMethod(*queue, "reload") : nullptr;
   CHECK_TRUE(reload && HasSymbol(*reload, "download_queue_pause_all.lbl"));
   CHECK_TRUE(reload && HasSymbol(*reload, "rbbz_store_download_pause_all"));
@@ -1596,7 +1612,8 @@ void TestDownloadQueuePanel() {
   if (reload) check_statements(check_statements, *reload);
   auto landscape = StoreMenuScreenRecord();
   CHECK_TRUE(rb_blitz::store::AddSearchKeyboard(&landscape, &why));
-  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(&landscape, 1, "open_store_search", &why));
+  CHECK_TRUE(rb_blitz::store::RouteSearchRowToKeyboard(
+      &landscape, rb_blitz::store::kSearchMenuRow, "open_store_search", &why));
   CHECK_TRUE(rb_blitz::store::AddDownloadQueue(&landscape, &why, false, false));
   const auto landscape_queue = std::ranges::find_if(landscape, [](const Node& node) {
     return node.kids.size() >= 3 && node.kids[2].text == rb_blitz::store::kDownloadQueuePanel;

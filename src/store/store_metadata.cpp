@@ -329,8 +329,8 @@ Offer OfferFromSong(const SongFile& song, std::string_view resolved_download_url
 
 FrontMenu RhythmVerseFrontMenu(std::string_view downloads_label) {
   FrontMenu menu;
-  menu.entries.push_back({kRecentlyAddedMenuId, kRecentlyAddedLabel});
   menu.entries.push_back({kSearchMenuId, kSearchMenuLabel});
+  menu.entries.push_back({kRecentlyAddedMenuId, kRecentlyAddedLabel});
   menu.entries.push_back({kDownloadsMenuId, std::string(downloads_label)});
   return menu;
 }
@@ -461,7 +461,10 @@ std::string BuildFrontMenuText(const FrontMenu& menu, std::string* why) {
     out += ")\n";
   }
   out += ")\n(new_releases ";
-  out += Quote(MenuProviderPath(menu.locale, menu.entries.front().id));
+  // The new releases shortcut follows Recently Added independently of row order.
+  const auto recent = std::ranges::find(menu.entries, kRecentlyAddedMenuId, &FrontMenuEntry::id);
+  out += Quote(MenuProviderPath(menu.locale, recent == menu.entries.end() ? menu.entries.front().id
+                                                                        : recent->id));
   out += ")\n";
   return out;
 }

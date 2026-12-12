@@ -62,7 +62,7 @@ python3 installer/macos/package.py --arch arm64 \
 Following the sibling Zombies project's separate build/run route:
 
 ```sh
-export DEVELOPER_DIR=/Applications/Xcode_26.0.1.app/Contents/Developer
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 # Put CMake, Ninja, and Python 3.11+ on PATH first.
 sh scripts/macos/build.sh --source '/path/to/your/game-package'
 # Later incremental builds reuse the verified private game/ input.

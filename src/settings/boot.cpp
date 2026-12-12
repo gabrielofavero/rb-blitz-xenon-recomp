@@ -1209,7 +1209,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
           SettingId::kDlcScanThreads, SettingId::kDlcMenuSongs,
           SettingId::kLoadGuard, SettingId::kStartup,
           SettingId::kHiddenSongsInSearch, SettingId::kAutoHideFailedSongs,
-          SettingId::kHideOfflinePrompts,
+          SettingId::kHideOfflinePrompts, SettingId::kScrollbarShortcuts,
           SettingId::kHideMainMenu, SettingId::kHiddenMainMenu, SettingId::kVsync,
           SettingId::kFpsLimit, SettingId::kFpsCounter,
           SettingId::kFiltering, SettingId::kResolution, SettingId::kAntiAliasing,

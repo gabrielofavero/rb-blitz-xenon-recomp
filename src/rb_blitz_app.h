@@ -466,6 +466,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       return rex::Err(rex::ErrorCategory::kModule, "mobile activation event watch is unavailable");
     mobile_event_watch_ = true;
 #endif
+#if defined(RB_BLITZ_IOS)
+    rb_blitz::platform::StartIOSInterruptionObservers();
+#endif
     auto& atlas = GetUI().GetFonts();
     rb_blitz::ui::help::ConfigureCaptionFont(&atlas);
     rb_blitz::ui::ConfigureKeyboardFonts(&atlas);
@@ -728,6 +731,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     settings_boot_.reset();
     if (on_init_complete_) REXLOG_INFO("Title shutdown completed");
 #if defined(RB_BLITZ_IOS)
+    rb_blitz::platform::StopIOSInterruptionObservers();
     rb_blitz::platform::StopIOSCrashLog();
 #endif
   }
@@ -750,14 +754,6 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       RevertDisplayPreview();
       rb_blitz::diag::boot_heartbeat::Finish("window close");
     }
-#if defined(RB_BLITZ_IOS)
-    if (event.GetType() == rex::ui::UIEvent::Type::kFocus) {
-      auto native = GetUI().GetNativeWindow();
-      if (native && native->sdl)
-        SetMobileActive((SDL_GetWindowFlags(static_cast<SDL_Window*>(native->sdl)) &
-                         SDL_WINDOW_INPUT_FOCUS) != 0);
-    }
-#endif
   }
   void OnInputEvent([[maybe_unused]] rex::InputEvent& event) override {
 #if !defined(RB_BLITZ_XBOX_UWP)
@@ -784,12 +780,22 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   void SetMobileActive(bool active, bool checkpoint_frame_timing = false) {
+#if defined(RB_BLITZ_IOS)
+    // UIKit lifecycle events are synchronous. A queued SDL window focus event
+    // can arrive later and describes keyboard focus, not scene activation.
+    if (ios_active_ == active) return;
+    ios_active_ = active;
+    if (!active) rb_blitz::platform::SetIOSApplicationActive(false);
+#endif
     auto* activity = REX_INTERFACE(rex::ui::IApplicationActivity);
     const auto changed = activity
         ? activity->SetActive(active)
         : rex::Err(rex::ErrorCategory::kModule, "application activity service is unavailable");
     if (!changed) {
       REXLOG_ERROR("mobile_lifecycle: activation transition failed: {}", changed.error().message);
+#if defined(RB_BLITZ_IOS)
+      rb_blitz::platform::SetIOSApplicationActive(true);
+#endif
       RequestShutdown();
       return;
     }
@@ -797,8 +803,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rb_blitz::platform::SetAndroidActive(active);
     if (active) rb_blitz::settings::bridge::RequestMobilePerformanceApply();
 #else
-    rb_blitz::platform::SetIOSApplicationActive(active);
-    rb_blitz::diag::framerate_probe::ResetIOSSwapCadence();
+    if (active) rb_blitz::platform::SetIOSApplicationActive(true);
 #endif
     if (!active) {
       rb_blitz::platform::g_mobile_window_geometry.Suspend();
@@ -806,12 +811,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       rb_blitz::input::InvalidateGameplayInput();
       if (checkpoint_frame_timing)
         rb_blitz::diag::framerate_probe::CheckpointFrameCapture();
-#if defined(RB_BLITZ_IOS)
-      if (checkpoint_frame_timing) rex::log::Flush();
-#endif
     }
 #if defined(RB_BLITZ_IOS)
-    else {
+    else if (ios_backgrounded_) {
       rb_blitz::platform::LogIOSPresentationState();
     }
 #endif
@@ -821,15 +823,32 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     switch (event->type) {
       case SDL_EVENT_WILL_ENTER_BACKGROUND:
         rb_blitz::ui::download_prompt::SetForeground(false);
+#if defined(RB_BLITZ_IOS)
+        app.SetMobileActive(false);
+#else
         app.SetMobileActive(false, true);
+#endif
         break;
       case SDL_EVENT_DID_ENTER_BACKGROUND:
         app.SetMobileActive(false);
+#if defined(RB_BLITZ_IOS)
+        if (!std::exchange(app.ios_backgrounded_, true)) {
+          rb_blitz::diag::framerate_probe::CheckpointFrameCapture();
+          rex::log::Flush();
+        }
+#endif
         break;
       case SDL_EVENT_DID_ENTER_FOREGROUND:
         rb_blitz::ui::download_prompt::SetForeground(true);
         app.SetMobileActive(true);
+#if defined(RB_BLITZ_IOS)
+        app.ios_backgrounded_ = false;
+        break;
+      // SDL emits foreground before it restores the native window.
+      case SDL_EVENT_WINDOW_RESTORED:
+#else
         [[fallthrough]];
+#endif
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
       case SDL_EVENT_WINDOW_RESIZED:
       case SDL_EVENT_WINDOW_METAL_VIEW_RESIZED:
@@ -1098,6 +1117,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   bool mobile_event_watch_ = false;
 #endif
 #if defined(RB_BLITZ_IOS)
+  bool ios_active_ = true;
+  bool ios_backgrounded_ = false;
   std::filesystem::path ios_documents_root_;
 #elif defined(RB_BLITZ_XBOX_UWP)
   rb_blitz::platform::xbox::GameStorage xbox_storage_;

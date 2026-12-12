@@ -35,7 +35,8 @@ SDL_Window* GetSDLWindow(rex::ui::IUISystem& context) {
   return native ? static_cast<SDL_Window*>(native->sdl) : nullptr;
 }
 
-bool ObserveWindow(SDL_Window* window) {
+bool ObserveWindow(SDL_Window* window, [[maybe_unused]] rex::ui::IUISystem* repair_queue = nullptr,
+                   [[maybe_unused]] bool repair_frame = false) {
   using namespace platform;
   if (!settings::schema::CurrentReleaseUsesMobileWindowOrientation()) return false;
   if (!window || !SDL_IsMainThread()) return true;
@@ -45,8 +46,24 @@ bool ObserveWindow(SDL_Window* window) {
   SDL_GetWindowSizeInPixels(window, &sample.drawable_width, &sample.drawable_height);
   sample.active = !(SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
 #if defined(RB_BLITZ_IOS)
-  CompleteIOSWindowSample(sample, SDL_GetPointerProperty(SDL_GetWindowProperties(window),
-                        SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr));
+  const auto source = SDL_TextInputActive(window) ? IOSWindowSampleSource::kTextInput
+      : repair_frame ? IOSWindowSampleSource::kRepair : IOSWindowSampleSource::kObserve;
+  if (CompleteIOSWindowSample(sample, SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                              SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr), source)) {
+    static SDL_WindowID pending_repair = 0;
+    const auto id = SDL_GetWindowID(window);
+    if (repair_frame) {
+      REXLOG_INFO("mobile_geometry: restored the iOS Metal view to its window bounds");
+    } else if (repair_queue && pending_repair != id) {
+      pending_repair = id;
+      // The current paint may already own a drawable. Recheck the live view
+      // between frames before touching its geometry.
+      repair_queue->PostTask([id] {
+        if (pending_repair == id) pending_repair = 0;
+        ObserveWindow(SDL_GetWindowFromID(id), nullptr, true);
+      });
+    }
+  }
 #elif defined(RB_BLITZ_ANDROID)
   CompleteAndroidWindowSample(sample);
 #else
@@ -87,7 +104,7 @@ class GameplayPresentation final : public rex::ui::DialogBase {
 #else
     (void)io;
     auto* window = GetSDLWindow(context_);
-    const bool follows_window = ObserveWindow(window);
+    const bool follows_window = ObserveWindow(window, &context_);
     int width = 0, height = 0;
     SDL_Rect safe{};
     if (window && !follows_window) {

@@ -67,13 +67,15 @@ Transition-time scene lookups convert the PanelDir drawable view back to its
 ObjectDir view and validate their shared virtual base before reading the scene's
 object table. The virtual Hmx::Object pointer is used only for object names.
 Album art, song title, artist, album, genre/year and difficulty occupy a fixed
-card above the Back, Shortcuts and Select actions. Wider portrait layouts reduce
+card above the Back, Manage and Select actions. Wider portrait layouts reduce
 the visible row count to keep the list clear of that card.
 
-Shortcuts keeps the landscape neon frame, list highlight and hints, with a taller
-frame and larger text in a private portrait list resource. Selecting a group
-updates the song selection; Cancel returns focus to the songs. Search retains its
-keyboard and result provider, with a separate portrait row resource. The existing
+Dragging the scrollbar previews the native song group when it occupies enough
+of the track to target reliably. Releasing in a different group jumps to the
+start of that group. Dragging within the starting group keeps the chosen
+position. The mouse wheel scrolls continuously. Landscape also offers the
+Shortcuts popup. The Interface setting Scrollbar Shortcuts is on by default.
+Search retains its keyboard and result provider, with a separate portrait row resource. The existing
 keyboard dialog fills the phone width and uses larger input and action controls,
 positioned above the screen center to leave room for the platform keyboard. Mouse and
 touch targets use the projected guest geometry and respect modal input ownership.

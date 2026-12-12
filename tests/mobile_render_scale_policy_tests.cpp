@@ -216,7 +216,7 @@ void IOSInterfaceReturn() {
   MobileScaleController controller;
   controller.Reset(kQuality, interface_tiers, 1620);
   CHECK_EQ(controller.LimitForContextEntry(
-      IOSInterfaceEntryCeiling(display, true, true, scale, 1620, 720, {330, 720})), 720);
+      IOSInterfaceEntryCeiling(display, scale, 1620, 720, {330, 720})), 720);
   for (int step = 0; step < 4; ++step)
     CHECK_FALSE(controller.Observe(60, false, 0, 60, false));
   CHECK_FALSE(controller.Observe(60, false));
@@ -224,12 +224,11 @@ void IOSInterfaceReturn() {
   CHECK_EQ(controller.Observe(60, false).value_or(0), 810);
 
   BeginCase("iOS interface entry preserves a lower tier and uses the floor for a wider layout");
-  CHECK_EQ(IOSInterfaceEntryCeiling(display, true, true, scale, 810, 900, {414, 900}), 810);
+  CHECK_EQ(IOSInterfaceEntryCeiling(display, scale, 810, 900, {414, 900}), 810);
   controller.Reset(kQuality, interface_tiers, 1620);
   CHECK_EQ(controller.LimitForContextEntry(
-      IOSInterfaceEntryCeiling(display, true, true, scale, 1620, 900, {372, 810})), 810);
-  CHECK_EQ(IOSInterfaceEntryCeiling(display, true, false, scale, 1620, 900, {414, 900}), 720);
-  CHECK_EQ(IOSInterfaceEntryCeiling(display, false, false, scale, 1620, 900, {414, 900}), 720);
+      IOSInterfaceEntryCeiling(display, scale, 1620, 900, {372, 810})), 810);
+  CHECK_EQ(IOSInterfaceEntryCeiling({2622, 1206}, scale, 1620, 900, {414, 900}), 720);
 
   BeginCase("iOS interface entry rounds down to a supported tier and skips a refused tier");
   controller.Reset(kQuality, interface_tiers, 1620);
@@ -378,6 +377,38 @@ void MobileModeCapacity() {
   const auto proposal = PlanMobileRenderExtents(phone, true, true, 810, 720, warm_ceiling.capacity);
   CHECK_TRUE(AssessMobileRenderRisk(proposal.interface_pixels, proposal.gameplay_pixels, false,
                                    proposal.capacity, warm).high);
+}
+
+void IOSWindowTiers() {
+  constexpr DisplayMode portrait{1206, 2622};
+  constexpr DisplayMode landscape{2622, 1206};
+  constexpr int capacity = 2;
+  constexpr int startup_ceiling = 1206;
+  BeginCase("iOS can promote past the startup landscape ceiling on a compact portrait drawable");
+  const auto tiers = IOSWindowAdaptiveTiers(portrait, capacity, startup_ceiling, startup_ceiling);
+  CHECK_EQ(tiers.back(), 1440);
+  for (int tier : tiers)
+    CHECK_TRUE(PlanMobileWindowFrame(portrait, tier, capacity).target.supported);
+  MobileScaleController controller;
+  controller.Reset(kPerformance, tiers, startup_ceiling);
+  CHECK_EQ(controller.ceiling(), 1440);
+  CHECK_FALSE(controller.Observe(90, false));
+  CHECK_FALSE(controller.Observe(90, false));
+  CHECK_EQ(controller.Observe(90, false).value_or(0), 1260);
+  const auto next = PlanMobileWindowFrame(portrait, 1260, capacity).target;
+  CHECK_EQ(next.guest_size.width * next.draw_scale, 580);
+  CHECK_EQ(next.guest_size.height * next.draw_scale, 1260);
+
+  BeginCase("iOS rotation preserves a supported running tier and respects the landscape endpoint");
+  const auto rotated = IOSWindowAdaptiveTiers(landscape, capacity, startup_ceiling, 1440);
+  CHECK_EQ(rotated.back(), 1206);
+  controller.Reset(kPerformance, rotated, rotated.back());
+  for (int step = 0; step < 3; ++step) CHECK_FALSE(controller.Observe(90, false));
+  CHECK_EQ(controller.hold(), MobileScaleHold::kCeiling);
+  controller.SetMode(kPerformancePlus);
+  CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
+  CHECK_EQ(IOSWindowAdaptiveTiers(landscape, capacity, 1080, 900).back(), 1080);
+  CHECK_EQ(IOSWindowAdaptiveTiers(portrait, 4, startup_ceiling, 900).back(), 2622);
 }
 
 void IOSStartupTier() {
@@ -740,6 +771,7 @@ int main() {
   SongRestartAndReplay();
   SongForegroundInvalidation();
   MobileModeCapacity();
+  IOSWindowTiers();
   IOSStartupTier();
   IOSResizePreparation();
   IOSPromotionCadence();

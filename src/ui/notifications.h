@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -32,6 +33,8 @@ class Queue {
   struct Frame {
     Notice notice;
     float visibility;
+    uint64_t id;
+    bool dismissing;
   };
 
   void Clear() {
@@ -45,8 +48,8 @@ class Queue {
     if (notice.key.empty() || notice.title.empty() || notice.description.empty()) return;
     std::lock_guard lock(mutex_);
     if (active_ && active_->notice.key == notice.key) {
-      if (!Same(active_->notice, notice) || active_->dismissed) {
-        active_ = Active{std::move(notice), now, {}};
+      if (!Same(active_->notice, notice) || (active_->dismissed && !active_->closed)) {
+        active_ = Active{std::move(notice), now, ++next_id_};
       }
       return;
     }
@@ -80,6 +83,13 @@ class Queue {
       active_->dismissed = now;
   }
 
+  void Close(uint64_t id, Clock::time_point now = Clock::now()) {
+    std::lock_guard lock(mutex_);
+    if (!active_ || active_->id != id || active_->dismissed) return;
+    active_->dismissed = now;
+    active_->closed = true;
+  }
+
   bool TryPost(const Notice& notice) {
     std::lock_guard lock(mutex_);
     if (pending_.size() >= kCapacity) return false;
@@ -91,15 +101,17 @@ class Queue {
                             bool hold_refresh = false) {
     std::lock_guard lock(mutex_);
     if (active_ && active_->notice.menu_only && !in_menu) {
-      pending_.push_front(std::move(active_->notice));
-      active_.reset();
+      if (!active_->dismissed) {
+        pending_.push_front(std::move(active_->notice));
+        active_.reset();
+      }
     }
     if (active_ && active_->notice.refresh_action && hold_refresh && !active_->dismissed) {
       const auto latest_start = now - std::chrono::seconds(5);
       active_->since = std::max(active_->since, latest_start);
     }
     if (active_ && Visibility(*active_, now) < 0.0f) {
-      if (!active_->dismissed) recent_.push_back({active_->notice, now});
+      if (!active_->dismissed || active_->closed) recent_.push_back({active_->notice, now});
       if (recent_.size() > 32) recent_.pop_front();
       active_.reset();
     }
@@ -111,19 +123,22 @@ class Queue {
             (next == pending_.end() || it->level > next->level)) next = it;
       }
       if (next != pending_.end()) {
-        active_ = Active{std::move(*next), now, {}};
+        active_ = Active{std::move(*next), now, ++next_id_};
         pending_.erase(next);
       }
     }
-    if (!active_) return std::nullopt;
-    return Frame{active_->notice, Visibility(*active_, now)};
+    if (!active_ || (active_->notice.menu_only && !in_menu)) return std::nullopt;
+    return Frame{active_->notice, Visibility(*active_, now), active_->id,
+                 active_->dismissed.has_value()};
   }
 
  private:
   struct Active {
     Notice notice;
     Clock::time_point since;
-    std::optional<Clock::time_point> dismissed;
+    uint64_t id;
+    std::optional<Clock::time_point> dismissed{};
+    bool closed = false;
   };
   struct Recent { Notice notice; Clock::time_point when; };
   static bool Same(const Notice& a, const Notice& b) {
@@ -148,6 +163,7 @@ class Queue {
   std::deque<Notice> pending_;
   std::optional<Active> active_;
   std::deque<Recent> recent_;
+  uint64_t next_id_ = 0;
 };
 
 inline Queue& SharedQueue() {

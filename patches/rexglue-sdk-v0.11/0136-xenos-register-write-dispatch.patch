@@ -1,0 +1,163 @@
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -28,6 +28,7 @@
+ #include <rex/chrono.h>
+ #include "gpu/xenos/command_processor.h"
+ #include "gpu/xenos/pm4_capture.h"
++#include "gpu/xenos/register_metadata.h"
+ #include "gpu/xenos/xenos_graphics_driver_base.h"
+ #include "gpu/xenos/physical_memory.h"
+ #include <rex/xenos/texture.h>
+@@ -513,7 +514,7 @@
+ 
+   // Volatile for the WAIT_REG_MEM loop.
+   const_cast<volatile u32&>(regs.values[index]) = value;
+-  if (!regs.GetRegisterInfo(index)) {
++  if (!HasXenosRegisterMetadata(index)) {
+     REXGPU_WARN_ONCE(unknown_write_once_, index, "GPU: Write to unknown register ({:04X} = {:08X})",
+                      index, value);
+   }
+@@ -922,7 +923,7 @@
+ }
+ 
+ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, u32 packet) {
+-  u32 count = ((packet >> 16) & 0x3FFF) + 1;
++  const u32 count = ((packet >> 16) & 0x3FFF) + 1;
+   if (reader->GetReadCount() < count * sizeof(u32)) {
+     REXGPU_ERROR("ExecutePacketType0 overflow (read count {:08X}, packet count {:08X})",
+                 reader->GetReadCount(), count * sizeof(u32));
+@@ -930,12 +931,16 @@
+     return false;
+   }
+ 
+-  u32 base_index = (packet & 0x7FFF);
+-  u32 write_one_reg = (packet >> 15) & 0x1;
+-  for (u32 m = 0; m < count; m++) {
+-    u32 reg_data = reader->ReadAndSwap<u32>();
+-    u32 target_index = write_one_reg ? base_index : base_index + m;
+-    WriteRegister(target_index, reg_data);
++  u32 index = packet & 0x7FFF;
++  const u32 step = !(packet & 0x8000);
++  if (step && count > 1 && index >= std::to_underlying(Register::SHADER_CONSTANT_000_X) &&
++      index + count - 1 <= std::to_underlying(Register::SHADER_CONSTANT_LOOP_31)) {
++    // Use the backend's range path for shader constants, including ring wrap.
++    WriteRegisterRangeFromRing(reader, index, count);
++    return true;
++  }
++  for (u32 m = 0; m < count; ++m, index += step) {
++    WriteRegister(index, reader->ReadAndSwap<u32>());
+   }
+ 
+   return true;
+diff --git a/src/gpu/xenos/register_metadata.h b/src/gpu/xenos/register_metadata.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/register_metadata.h
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <array>
++
++#include <rex/xenos/register.h>
++
++namespace rex::gpu {
++
++// PM4 writes only need to know whether to warn. Keep the metadata lookup for
++// callers that need the name or type, and derive both from the same table.
++inline bool HasXenosRegisterMetadata(u32 index) {
++  static constexpr auto known = [] {
++    std::array<u64, (xenos::RegisterFile::kRegisterCount + 63) / 64> result{};
++#define REXGPU_REGISTER(index, type, name) result[(index) / 64] |= u64{1} << ((index) % 64);
++#include <rex/xenos/register_table.inc>
++#undef REXGPU_REGISTER
++    return result;
++  }();
++  return index < xenos::RegisterFile::kRegisterCount &&
++         ((known[index / 64] >> (index % 64)) & 1);
++}
++
++}  // namespace rex::gpu
+diff --git a/tests/unit/gpu/xenos_base_test.cpp b/tests/unit/gpu/xenos_base_test.cpp
+--- a/tests/unit/gpu/xenos_base_test.cpp
++++ b/tests/unit/gpu/xenos_base_test.cpp
+@@ -29,6 +29,7 @@
+ #include "fake_title_context.h"
+ #include "gpu/xenos/null/null_xenos_graphics_driver.h"
+ #include "gpu/xenos/pipeline/render_target/compact_height.h"
++#include "gpu/xenos/register_metadata.h"
+ #include "gpu/xenos/shader_constant_write.h"
+ #include "gpu/xenos/shared_memory.h"
+ #include "test_memory.h"
+@@ -132,6 +133,70 @@
+   CHECK(Get(memory, ring.target) == 0xCAFEF00D);
+   CHECK(Get(memory, ring.target + 4) == 0x12345678);
+ 
++  driver.DetachTitle();
++  driver.Shutdown();
++}
++
++REX_TEST_CASE("Register write metadata covers the full Xenos register table", "[gpu][xenos]") {
++  using rex::xenos::RegisterFile;
++  for (u32 index = 0; index < RegisterFile::kRegisterCount + 1; ++index) {
++    CAPTURE(index);
++    CHECK(rex::gpu::HasXenosRegisterMetadata(index) ==
++          (RegisterFile::GetRegisterInfo(index) != nullptr));
++  }
++  CHECK_FALSE(rex::gpu::HasXenosRegisterMetadata(UINT32_MAX));
++}
++
++REX_TEST_CASE_METHOD(Fixture, "Type-0 register ranges preserve ring wrap and repeated writes",
++                     "[gpu][xenos]") {
++  using rex::xenos::BuildPacketType0;
++  using rex::xenos::Register;
++  auto& memory = rex::test::GetTestMemory();
++  FakeTitleContext title(memory);
++  FakeDriverContext context;
++  rex::gpu::null::NullXenosGraphicsDriver driver;
++  REQUIRE(driver.Initialize(context));
++  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
++
++  constexpr u32 kRingSizeLog2 = 5;
++  constexpr u32 kRingWords = (1u << (kRingSizeLog2 + 3)) / sizeof(u32);
++  const u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
++  REQUIRE(block);
++  const u32 ring = memory.GetPhysicalAddress(block);
++  const u32 writeback = ring + 0x1000, scratch = ring + 0x1100;
++  driver.InitializeRingBuffer(ring, kRingSizeLog2);
++  driver.EnableReadPointerWriteBack(writeback, 6);
++
++  for (u32 i = 0; i < kRingWords - 3; ++i) {
++    Put(memory, ring + i * 4, rex::xenos::BuildPacketType2());
++  }
++  driver.WriteRegister(kWritePointerRegister, kRingWords - 3);
++  REQUIRE(WaitFor([&] { return Get(memory, writeback) == kRingWords - 3; }));
++
++  const u32 packets[] = {
++      BuildPacketType0(std::to_underlying(Register::SHADER_CONSTANT_000_X), 4),
++      0x80000000, 0x7FC05678, 0x01234567, 0xFEDCBA98,
++      BuildPacketType0(std::to_underlying(Register::SCRATCH_ADDR), 1), scratch,
++      BuildPacketType0(std::to_underlying(Register::SCRATCH_UMSK), 1), 1,
++      BuildPacketType0(std::to_underlying(Register::SCRATCH_REG0), 3, true), 7, 9, 13,
++  };
++  for (u32 i = 0; i < std::size(packets); ++i) {
++    Put(memory, ring + ((kRingWords - 3 + i) % kRingWords) * 4, packets[i]);
++  }
++  const u32 end = std::size(packets) - 3;
++  driver.WriteRegister(kWritePointerRegister, end);
++  REQUIRE(WaitFor([&] { return Get(memory, writeback) == end; }));
++  CHECK(driver.ReadRegister(std::to_underlying(Register::SHADER_CONSTANT_000_X)) == 0x80000000);
++  CHECK(driver.ReadRegister(std::to_underlying(Register::SHADER_CONSTANT_000_Y)) == 0x7FC05678);
++  CHECK(driver.ReadRegister(std::to_underlying(Register::SHADER_CONSTANT_000_Z)) == 0x01234567);
++  CHECK(driver.ReadRegister(std::to_underlying(Register::SHADER_CONSTANT_000_W)) == 0xFEDCBA98);
++
++  const auto stores = title.GetStores();
++  std::vector<u32> scratch_writes;
++  for (const auto& store : stores) {
++    if (store.address == scratch) scratch_writes.push_back(store.value);
++  }
++  CHECK(scratch_writes == std::vector<u32>{7, 9, 13});
+   driver.DetachTitle();
+   driver.Shutdown();
+ }

@@ -2,11 +2,12 @@
 
 `ui/notifications.h` provides the thread-safe interface:
 `Post(key, Level::kInfo/kWarning/kError, title, description)` and `Dismiss(key)`.
-Use a stable key per interaction. The top-right overlay has a borderless black
-background like the music player, a bold heading, smaller
-description, and slide/fade animations. It never takes input and works independently
-of Settings Labels. Font measurements bound titles to two lines and descriptions
-to four lines, shortening overflow.
+Use a stable key per interaction. Landscape uses a top-right banner. Portrait
+uses a bottom snackbar within the safe area, above the guest's footer controls.
+Its close button has a 44-point touch target and dismisses on release. Download
+notices can also offer a separate press-and-hold refresh action. Notifications
+work independently of Settings Labels. Font measurements bound titles to two
+lines and descriptions to four lines, shortening overflow.
 
 Notices last 6/8/10 seconds by severity, starting when displayed. Errors precede
 warnings and information; ties keep arrival order. A matching key updates an
@@ -28,7 +29,7 @@ important failures promoted from logs under the owner's exception.
 | Catalogue stops after some pages | Warning | Log only; usable results remain incomplete. |
 | Search too short or RhythmVerse disabled | Warning | Validation/status caption. |
 | Search retry backoff | Warning | Refusal/status caption or log when retaining earlier results. |
-| Search count/no matches | Info | Terminal status caption. |
+| Search finds no matches | Info | Terminal status caption. |
 | Search network/HTTP/response failure | Error | Caption could disappear with keyboard closure. Stale generations stay silent. |
 | Search stops after some pages | Warning | Log only; partial results remain usable. |
 | Binding capture receives wrong device type | Warning | Status caption; countdown continues separately. |
@@ -44,8 +45,9 @@ important failures promoted from logs under the owner's exception.
 | Packages found but content manager unavailable | Error | Log only; discovered songs cannot be registered. |
 | Update opens releases but cannot queue game close | Error | Log only; player must close before installing. |
 
-Search's generic terminal popups are replaced by the same notifications, avoiding
-duplicate empty/short/error reports. The guest loading/cancel/focus route stays.
+Search opens the result list directly when it finds matches. Empty results,
+validation errors, and request failures use notifications. The guest loading
+panel handles progress and cancellation.
 
 ## Retained interfaces
 

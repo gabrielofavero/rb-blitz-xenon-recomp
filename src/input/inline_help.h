@@ -8,11 +8,27 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
 namespace rb_blitz::input {
 struct InlineHelpEntry { uint32_t label, action, record = 0; };
+inline constexpr uint32_t kInlineHelpActionBytes = 28;
+inline constexpr uint32_t kInlineHelpMaxEntries = 15;
+
+inline bool TouchFooterHasDirectRows(std::string_view screen, std::string_view hint,
+                                    std::string_view focus) {
+  if (screen == "store_browser_screen") return hint == "store.ihp" && focus == "song.lst";
+  if (screen == "store_menu_screen") return hint == "InlineHelp.ihp" && focus == "filter.lst";
+  if (screen == "song_select_screen") return hint == "InlineHelp.ihp" && focus == "song_search.lst";
+  if (screen == "av_options_screen" || screen == "av_options_pause_screen")
+    return hint == "nav.ihp" && focus == "checkbox.lst";
+  if (screen == "options_screen" || screen.starts_with("settings_") || screen.starts_with("tutorials_"))
+    return (hint == "InlineHelp.ihp" || hint == "nav.ihp") &&
+           (focus == "options.lst" || focus == "checkbox.lst");
+  return false;
+}
 
 // The source Symbol is at +4; +16 points to its localized display string.
 // Match the Symbol so navigation policy does not depend on the current language.
@@ -136,15 +152,46 @@ std::vector<InlineHelpEntry> ReadInlineHelpEntries(uint32_t object, Read32 read3
   if (!range(object, 100)) return {};
   const uint32_t begin = read32(object + 80), end = read32(object + 84);
   const uint32_t labels = read32(object + 92), labels_end = read32(object + 96);
-  if (end < begin || end - begin > 15 * 28 || (end - begin) % 28 ||
+  if (end < begin || end - begin > kInlineHelpMaxEntries * kInlineHelpActionBytes ||
+      (end - begin) % kInlineHelpActionBytes ||
       labels_end < labels || labels_end - labels != (end - begin) / 7 ||
       !range(begin, end - begin) || !range(labels, labels_end - labels)) return {};
   std::vector<InlineHelpEntry> entries;
-  for (uint32_t i = 0; i < (end - begin) / 28; ++i) {
+  for (uint32_t i = 0; i < (end - begin) / kInlineHelpActionBytes; ++i) {
     const uint32_t label = read32(labels + i * 4);
-    if (range(label, 4)) entries.push_back({label, read32(begin + i * 28), begin + i * 28});
+    const uint32_t record = begin + i * kInlineHelpActionBytes;
+    if (range(label, 4)) entries.push_back({label, read32(record), record});
   }
   return entries;
+}
+
+// Draw a subset in the widget's native layout using temporary parallel vectors.
+// The guest retains its complete actions for input changes and later updates.
+template <typename Read32, typename Write32, typename Draw>
+void DrawInlineHelpSubset(uint32_t object, std::span<const InlineHelpEntry> entries,
+                          uint32_t scratch, Read32 read32, Write32 write32, Draw draw) {
+  if (entries.empty()) return;
+  const std::array fields{object + 80, object + 84, object + 92, object + 96};
+  struct Restore {
+    Write32& write;
+    std::array<uint32_t, 4> fields, values;
+    ~Restore() {
+      for (size_t i = 0; i < fields.size(); ++i) write(fields[i], values[i]);
+    }
+  } restore{write32, fields, {read32(fields[0]), read32(fields[1]),
+                             read32(fields[2]), read32(fields[3])}};
+  const auto count = uint32_t(entries.size());
+  const auto labels = scratch + count * kInlineHelpActionBytes;
+  for (uint32_t i = 0; i < count; ++i) {
+    for (uint32_t offset = 0; offset < kInlineHelpActionBytes; offset += 4)
+      write32(scratch + i * kInlineHelpActionBytes + offset, read32(entries[i].record + offset));
+    write32(labels + i * 4, entries[i].label);
+  }
+  write32(fields[0], scratch);
+  write32(fields[1], labels);
+  write32(fields[2], labels);
+  write32(fields[3], labels + count * 4);
+  draw();
 }
 
 // Let the guest draw each live label at a separate position without cloning the

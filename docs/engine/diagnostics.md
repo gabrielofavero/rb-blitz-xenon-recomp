@@ -375,15 +375,11 @@ install line names the job it finished â€” `store_download: job <job> insta
 <path> (<N> bytes, title <id>)` â€” which is what lets a later boot say *which* song it must find
 on the title's list (the receipt stays a transfer history with no name in it, by design).
 
-**The search route, end to end (P9-11, 2026-10-23).** `scripts/diagnostics/probe_search.ps1 -Query bush
--SearchMenuRow 1 -StoreRow 3` walks the shipped path: main menu â†’ **RhythmVerse** â†’ the store's
-front menu â†’ its **Search** row (RECENT is 0, SEARCH 1) â†’ the **title's own keyboard**
-(`virtual_keyboard show_keyboard`, the object the Ultimate payload's song search drives; retail's
-does not). On a seeded boot (`-Query` fills the field) the same press submits instead of drawing
-the keyboard, because the screen asks the `rbbz-store/search/seed` bit, so one press exercises the
-request; the caption strip then reads `15 MATCHES FOR "BUSH". PRESS SEARCH TO LIST THEM.`, and the
-same row asks for the page the answer fills. `-RowOnly` is the control leg that presses the row and
-captures what it opened without submitting (`-SearchMenuRow 0` is Recently Added).
+**The search route, end to end.** `scripts/diagnostics/probe_search.ps1 -Query bush
+-SearchMenuRow 0 -StoreRow 3` selects RhythmVerse and opens its first row, Search. On a seeded
+boot, the screen reads `rbbz-store/search/seed` and submits the query directly. Use `-NoSeed`
+to open the title's keyboard. With matches, the browser opens the result list. An empty
+result shows a notification. `-RowOnly -SearchMenuRow 1` captures the Recently Added page.
 
 **The keyboard's record (P9-11, measured 2026-10-23).** The class is native and in the
 **retail** image: `.?AVVirtualKeyboard@@`'s vtable slot 5 is `sub_8237AD10`, whose literals are

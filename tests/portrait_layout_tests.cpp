@@ -150,6 +150,9 @@ int main() {
     CHECK_TRUE(left.x + left.width / 2 < right.x - right.width / 2);
     CHECK_TRUE(right.z + right.height / 2 < layout.rail_bottom);
     const PortraitViewport viewport{aspect * 1000, 1000, 8, 64, aspect * 1000 - 8, 906};
+    CHECK_TRUE(layout.BackdropWidth(viewport) > 480 * aspect);
+    const PortraitViewport wider{800, 1000, 0, 60, 800, 900};
+    CHECK_TRUE(layout.BackdropWidth(wider) > 480 * .8f);
     const auto fit = FitPortraitViewport(aspect, viewport,
         PortraitContentBounds{layout.width / 2, layout.top, layout.bottom});
     CHECK_TRUE(fit.X(-layout.width / 2) > (8 - viewport.width / 2) * .48f);
@@ -198,35 +201,58 @@ int main() {
   CHECK_TRUE(title.top - title.height >= artist.top + 4);
   // The frame reaches 2.7 units above the artwork.
   CHECK_TRUE(artist.top - artist.height >= offer.art_top + 2.7f + 6);
-  BeginCase("portrait Manage Songs keeps four footer targets and fits its confirmation rows");
+  BeginCase("portrait Manage Songs fits a second action row below its metadata");
   for (float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {
     const auto layout = PortraitSongManage(aspect);
-    const auto entry = PortraitManageEntry(aspect);
-    CHECK_TRUE(entry.x + entry.width / 2 < layout.offer.width / 2);
-    CHECK_TRUE(entry.z + entry.height / 2 < PortraitSongsLayout::card_z + PortraitSongsLayout::card_height / 2);
+    const auto songs = PortraitSongs(aspect);
+    Close(songs.DetailTextX() + songs.DetailTextWidth(), songs.width / 2 - 6);
+    const auto manage = PortraitLibraryFooter(aspect, 1, 3);
+    Close(manage.x, 0);
+    CHECK_TRUE(manage.z + manage.height / 2 <= songs.card_z - songs.card_height / 2);
     const float last_row = layout.ListZ() - (layout.PromptRows() - 1) * kPortraitSongRowStep * layout.ListScale();
     CHECK_TRUE(last_row - kPortraitSongRowHeight * layout.ListScale() / 2 >= -layout.prompt_height / 2 + 14);
     CHECK_TRUE(layout.PromptRows() >= 2);
     float right = -layout.offer.width / 2;
-    for (size_t i = 0; i < kPortraitManageFooterCount; ++i) {
-      const auto slot = PortraitManageAction(aspect, i);
+    for (const auto action : kPortraitManageFooter) {
+      const auto slot = PortraitManageAction(aspect, action);
       CHECK_TRUE(slot.x - slot.width / 2 >= right - .001f);
-      CHECK_TRUE(slot.z + slot.height / 2 < layout.bottom);
       right = slot.x + slot.width / 2;
     }
     Close(right, layout.offer.width / 2);
     const auto back = PortraitManageAction(aspect, kPortraitManageBack);
     Close(back.x - back.width / 2, -layout.offer.width / 2);
-    const auto importer = PortraitManageAction(aspect, kPortraitManageImport);
-    CHECK_TRUE(importer.z - importer.height / 2 > back.z + layout.footer_height / 2);
+    const auto package = PortraitManageAction(aspect, kPortraitManagePackage, false);
+    Close(package.x, 0);
+    Close(package.width, layout.offer.width);
+    CHECK_TRUE(package.z - package.height / 2 > back.z + back.height / 2);
+    CHECK_TRUE(package.z + package.height / 2 < layout.bottom);
+    CHECK_TRUE(layout.BodyTop() - layout.BodyHeight() > layout.bottom);
+    CHECK_TRUE(layout.BodyHeight() >= 2 * layout.BodySize());
+    const auto android_package = PortraitManageAction(aspect, kPortraitManagePackage, true);
+    const auto importer = PortraitManageAction(aspect, kPortraitManageImport, true);
+    Close(android_package.z, package.z);
+    Close(importer.z, package.z);
+    CHECK_TRUE(android_package.width > importer.width);
+    CHECK_TRUE(android_package.x + android_package.width / 2 < importer.x - importer.width / 2);
     const auto cancel = PortraitManagePromptAction(aspect, true, false);
     const auto confirm = PortraitManagePromptAction(aspect, false, false);
     const auto single = PortraitManagePromptAction(aspect, false, true);
     CHECK_TRUE(cancel.x + cancel.width / 2 < confirm.x - confirm.width / 2);
     CHECK_TRUE(layout.ConfirmationBodyTop() - layout.ConfirmationBodyHeight() > confirm.z + confirm.height / 2);
     CHECK_TRUE(confirm.z - confirm.height / 2 > -layout.ConfirmationHeight() / 2);
-    Close(single.width, layout.offer.TextWidth());
+    Close(single.width, layout.PromptContentWidth());
   }
+  BeginCase("portrait Manage Songs moves focus across each row and skips disabled actions");
+  const unsigned single_song = (1u << kPortraitManageBack) | (1u << kPortraitManageVisibility);
+  CHECK_EQ(PortraitManageMoveFocus(kPortraitManageBack, single_song, 1, false), kPortraitManageVisibility);
+  CHECK_EQ(PortraitManageMoveFocus(kPortraitManageVisibility, single_song, 1, false), kPortraitManageBack);
+  CHECK_EQ(PortraitManageMoveFocus(kPortraitManageBack, single_song, -1, true), kPortraitManageBack);
+  const unsigned packaged_song = single_song | (1u << kPortraitManagePackage) | (1u << kPortraitManageDelete);
+  CHECK_EQ(PortraitManageMoveFocus(kPortraitManageVisibility, packaged_song, 1, false), kPortraitManageDelete);
+  CHECK_EQ(PortraitManageMoveFocus(kPortraitManageDelete, packaged_song, -1, true), kPortraitManagePackage);
+  CHECK_EQ(PortraitManageMoveFocus(kPortraitManagePackage, packaged_song, 1, true), kPortraitManageBack);
+  const unsigned with_import = single_song | (1u << kPortraitManageImport);
+  CHECK_EQ(PortraitManageMoveFocus(kPortraitManageBack, with_import, -1, true), kPortraitManageImport);
   BeginCase("portrait powerups separate the complete song card, three choices and footer");
   CHECK_TRUE(PortraitSplashScreen("powerup_select_screen", "powerup_select_panel"));
   for (float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {

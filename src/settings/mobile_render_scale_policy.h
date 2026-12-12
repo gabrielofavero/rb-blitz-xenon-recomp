@@ -167,6 +167,8 @@ class MobileScaleController {
   }
 
   MobileScaleHold hold() const { return hold_; }
+  int tier() const { return tiers_.empty() ? 720 : tiers_[applied_]; }
+  int ceiling() const { return tiers_.empty() ? 720 : tiers_.back(); }
 
   void Acknowledge(int tier, bool applied) {
     if (!pending_ || tiers_[*pending_] != tier) return;

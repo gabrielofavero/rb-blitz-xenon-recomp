@@ -261,11 +261,7 @@ void NotifyOutcomeLocked() {
       title = std::string(localization::Text("recomp.store.search.empty"));
       text = NoMatchesTextLocked();
       break;
-    case SearchState::kResults:
-      title = std::string(localization::Text("recomp.store.search.title"));
-      text = ResultsTextLocked();
-      break;
-    default: return;  // Editing stays beside the field; progress has a guest loading modal.
+    default: return;  // The keyboard, loading modal, and result list show the normal search flow.
   }
   ui::notifications::Post("store.search", level, std::move(title), std::move(text));
 }

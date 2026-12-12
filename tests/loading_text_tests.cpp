@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <iostream>
 
+#include "input/tutorial_text.h"
 #include "loading/loading_text.h"
 #include "localization/catalog.h"
 
@@ -75,6 +76,36 @@ int main() {
               shake.contains("<alt1>Overdrive</alt1>") && tap != tilt && tap != shake && tilt != shake,
           "Tap, tilt and shake instructions use the same inline Overdrive art");
   }
+
+  using rb_blitz::input::TouchTutorialText;
+  using rb_blitz::input::touch::MotionMode;
+  for (const auto locale : rb_blitz::localization::kLocales) {
+    rb_blitz::localization::SetActiveLocale(locale);
+    for (const auto token : {"tutorial1_lesson1_goal", "tutorial1_lesson1_goal_retry",
+                             "tutorial1_lesson2_goal", "tutorial1_lesson2_goal_retry",
+                             "tutorial2_lesson2_goal", "tutorial2_lesson2_goal_retry"}) {
+      const auto lesson = TouchTutorialText(token, false, MotionMode::kNone);
+      Check(!lesson.empty() && !lesson.contains('{') && !lesson.contains("<alt"),
+            "Every input-specific lesson and retry has localized touch instructions");
+    }
+    for (const auto token : {"tutorial1_lesson2_goal", "tutorial1_lesson2_goal_retry"}) {
+      const auto left = rb_blitz::localization::Text("recomp.tutorial.swipe_left");
+      const auto right = rb_blitz::localization::Text("recomp.tutorial.swipe_right");
+      const auto normal = TouchTutorialText(token, false, MotionMode::kNone);
+      const auto inverted = TouchTutorialText(token, true, MotionMode::kNone);
+      Check(normal.find(right) < normal.rfind(left) && inverted.find(left) < inverted.rfind(right),
+            "The first swipe moves right and the second moves left in either swipe mode");
+    }
+    for (const auto token : {"tutorial2_lesson2_goal", "tutorial2_lesson2_goal_retry"}) {
+      const auto tap = TouchTutorialText(token, false, MotionMode::kNone);
+      const auto tilt = TouchTutorialText(token, false, MotionMode::kTilt);
+      const auto shake = TouchTutorialText(token, false, MotionMode::kShake);
+      Check(tilt.starts_with(tap) && shake.starts_with(tap) && tilt != tap && shake != tap &&
+                tilt != shake, "Motion instructions retain the tap action for both deployment lessons");
+    }
+  }
+  Check(TouchTutorialText("tutorial1_lesson4_checkpoint", false, MotionMode::kNone).empty(),
+        "Lessons that describe the rules keep the native wording");
 
   Check(Resolve("deu", catalog, Mode::kMouse, original, {}) ==
             Template("deu", catalog, Mode::kDefault),

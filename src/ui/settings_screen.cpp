@@ -1339,7 +1339,9 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       SubmenuRow("settings_pause_menu", "settings_pause_menu_screen", "Pause Menu", "Customize the pause menu"),
       SubmenuRow("settings_music_library_store", "settings_music_library_store_screen", "Music Library & Store", "Library visibility and headers"),
       SubmenuRow("settings_labels_menu", "settings_labels_screen", "Settings Labels", "Choose whether and how to show captions like this one"),
-      BoolRow("settings_offline", "interface.hide_offline_prompts", "Skip Offline Prompts", "Skip repeated offline mode warnings at startup")
+      BoolRow("settings_offline", "interface.hide_offline_prompts", "Skip Offline Prompts", "Skip repeated offline mode warnings at startup"),
+      BoolRow("settings_scrollbar_shortcuts", "interface.scrollbar_shortcuts", "Scrollbar Shortcuts",
+              "Preview and jump to song groups when dragging the scrollbar")
   }});
 
   out.push_back(PanelSpec{"settings_labels_panel", "settings_labels_screen",
@@ -3141,6 +3143,8 @@ void AddMobileSceneLayout(dtb::Node& panel, const input_font::MobileSceneLayout&
         commands.push_back(Cmd({Sym("unless"), Cmd({Sym("=="), Cmd({target, Sym("get"), field}),
                                                     Sym(style)}), Cmd(std::move(change))}));
       }
+      if (const auto scroll_time = portrait ? item.portrait_scroll_time : item.wide_scroll_time)
+        commands.push_back(set(Sym("scroll_time"), number(*scroll_time)));
       if (const auto showing = portrait ? item.portrait_showing : item.wide_showing)
         commands.push_back(Cmd({target, Sym("set_showing"), Sym(*showing ? "TRUE" : "FALSE")}));
     }

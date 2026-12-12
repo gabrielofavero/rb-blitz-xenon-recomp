@@ -579,8 +579,8 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
       show("download_queue_list_fill.mesh", cmd({sym("!"), confirm_mode})),
       scroll_bar(sym("FALSE")),
       show("download_queue_back.grp", sym("TRUE")),
-      show("download_queue_back_focus.mesh", cmd({sym("!"), jobs_mode})),
-      show("download_queue_back_focus_border.mesh", cmd({sym("!"), jobs_mode})),
+      show("download_queue_back_focus.mesh", confirm_mode),
+      show("download_queue_back_focus_border.mesh", confirm_mode),
       show("download_queue_history.grp", jobs_mode)};
   if (mobile) {
     for (const auto* name : {"portrait_queue_frame_panel.mesh", "portrait_queue_frame_rail_0.mesh",
@@ -589,8 +589,8 @@ Node DownloadQueuePanel(bool portrait, bool four_by_three, bool mobile) {
       layout.push_back(show(name, show_queue));
     for (const auto* name : {"rbbz_portrait_download_queue_viewport.mesh", "rbbz_portrait_download_queue_list_fill.mesh"})
       layout.push_back(show(name, cmd({sym("!"), confirm_mode})));
-    layout.push_back(show("rbbz_portrait_download_queue_back_focus.mesh", cmd({sym("!"), jobs_mode})));
-    layout.push_back(show("rbbz_portrait_download_queue_back_focus_border.mesh", cmd({sym("!"), jobs_mode})));
+    layout.push_back(show("rbbz_portrait_download_queue_back_focus.mesh", confirm_mode));
+    layout.push_back(show("rbbz_portrait_download_queue_back_focus_border.mesh", confirm_mode));
   }
   const Node show_jobs = cmd({sym("&&"), jobs_mode, queue_available});
   layout.push_back(show("download_queue_pause_all.grp", show_jobs));

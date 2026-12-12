@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -10,6 +11,9 @@ std::vector<std::string> IOSCommandLineArguments();
 std::filesystem::path PrepareIOSDocuments();
 void StartIOSCrashLog(const std::filesystem::path& documents);
 void StopIOSCrashLog();
+void StartIOSInterruptionObservers();
+void StopIOSInterruptionObservers();
+std::chrono::steady_clock::time_point IOSMenuPlaybackNow();
 void SetIOSApplicationActive(bool active);
 void SetIOSInSong(bool in_song);  // Guest-authored game_screen enter/exit.
 bool ConsumeIOSAutoPause();      // Guest poll, when the native game can pause.

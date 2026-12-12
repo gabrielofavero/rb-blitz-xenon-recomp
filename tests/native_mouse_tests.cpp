@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "input/native_menu.h"
+#include "input/portrait_results_pager.h"
 #include "input/touch_scroll.h"
 #include "input/reading_viewport.h"
 #include "input/inline_help.h"
@@ -18,6 +19,26 @@ using namespace rb_blitz::input;
 using namespace rb_blitz::test;
 
 int main() {
+  BeginCase("tutorial action requires a fresh tap inside the same button");
+  {
+    TutorialDialogPress press;
+    using Phase = MenuTouchPhase;
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, false));
+    CHECK_FALSE(press.Observe(Phase::kUp, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, true));
+    CHECK_TRUE(press.held());
+    CHECK_FALSE(press.Observe(Phase::kMove, {23, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kUp, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, true));
+    press.Reset();
+    CHECK_FALSE(press.Observe(Phase::kUp, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kCancel, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kUp, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, true));
+    CHECK_TRUE(press.Observe(Phase::kUp, {11, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kUp, {11, 20}, true));
+  }
   BeginCase("portrait overlay consumes one current native action and rejects stale owners");
   {
     namespace modal = rb_blitz::ui::portrait_dialog;
@@ -100,6 +121,51 @@ int main() {
     words[directory + 4] = 0;
     CHECK_EQ(PanelDirectoryFromDrawable(drawable, read), 0u);
     CHECK_EQ(PanelDirectoryFromDrawable(0, read), 0u);
+  }
+  BeginCase("portrait results indicator changes ease in either direction and can reverse in flight");
+  {
+    PortraitResultsPager pager;
+    CHECK_TRUE(pager.Position(0) == 0.f);
+    pager.Select(true, 1.);
+    const float position = pager.Position(1.10);
+    CHECK_TRUE(position > 0.f && position < 1.f);
+    pager.Select(false, 1.10);
+    CHECK_TRUE(pager.Position(1.10) == position);
+    CHECK_TRUE(pager.Position(1.20) < position);
+    CHECK_TRUE(pager.Position(1.40) == 0.f);
+  }
+  BeginCase("portrait results swipes track the finger and settle on the chosen page");
+  {
+    PortraitResultsPager pager;
+    CHECK_TRUE(PortraitResultsPager::Horizontal(-30.f, 5.f, 12.f));
+    CHECK_FALSE(PortraitResultsPager::Horizontal(-30.f, 35.f, 12.f));
+    pager.Drag(-.2f, 1.);
+    CHECK_TRUE(pager.Position(2.) == .2f);
+    pager.Release(-40.f, 5.f, 2.);
+    CHECK_TRUE(pager.Position(2.) == .2f);
+    CHECK_TRUE(pager.Position(2.30) == 1.f);
+    pager.Drag(.25f, 3.);
+    CHECK_TRUE(pager.Position(3.) == .75f);
+    pager.Release(50.f, 5.f, 3.);
+    CHECK_TRUE(pager.Position(3.30) == 0.f);
+    pager.Drag(.25f, 4.);
+    pager.Release(50.f, 0.f, 4.);
+    CHECK_TRUE(pager.Position(4.) == 0.f);
+  }
+  BeginCase("portrait results short, diagonal and canceled drags return to the selected page");
+  {
+    PortraitResultsPager pager;
+    pager.Drag(-.05f, 1.);
+    pager.Release(-20.f, 2.f, 1.);
+    CHECK_TRUE(pager.Position(1.30) == 0.f);
+    pager.Drag(-.2f, 2.);
+    pager.Release(-60.f, 70.f, 2.);
+    CHECK_TRUE(pager.Position(2.30) == 0.f);
+    pager.Select(true, 3.);
+    pager.Drag(.3f, 4.);
+    pager.CancelDrag(4.);
+    CHECK_TRUE(pager.Position(4.) == .7f);
+    CHECK_TRUE(pager.Position(4.30) == 1.f);
   }
   const auto scroll_point = [](float y, float x = 100.f, float pitch = 40.f) {
     return TouchScrollPoint{x, y, y / pitch};
@@ -731,6 +797,45 @@ int main() {
   }
   CHECK_EQ(MenuHintButton(entries.at(1).action), 0x2000); // Back uses its own record
   CHECK_EQ(MenuHintButton(entries.at(2).action), 0x10);   // Search is Start
+  BeginCase("touch footers can omit Select when rows activate directly");
+  CHECK_TRUE(TouchFooterHasDirectRows("settings_screen", "InlineHelp.ihp", "options.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("settings_game_pause_screen", "InlineHelp.ihp", "options.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("tutorials_screen", "InlineHelp.ihp", "options.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("av_options_screen", "nav.ihp", "checkbox.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("store_menu_screen", "InlineHelp.ihp", "filter.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("store_browser_screen", "store.ihp", "song.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("song_select_screen", "InlineHelp.ihp", "song_search.lst"));
+  CHECK_FALSE(TouchFooterHasDirectRows("store_browser_screen", "pop_up_help.ihp", "song.lst"));
+  CHECK_FALSE(TouchFooterHasDirectRows("store_info_screen", "store_info.ihp", "buttons.lst"));
+  CHECK_FALSE(TouchFooterHasDirectRows("av_options_screen", "nav.ihp", "sound_effects_slider.sld"));
+  CHECK_FALSE(TouchFooterHasDirectRows("cal_welcome_screen", "InlineHelp.ihp", "cal_mode.lst"));
+
+  BeginCase("filtered landscape footer draws only Back and Filters with full guest records");
+  {
+    auto memory = words;
+    const std::array visible{entries[1], entries[2]};
+    for (const auto& entry : visible)
+      for (uint32_t offset = 4; offset < kInlineHelpActionBytes; offset += 4)
+        memory[entry.record + offset] = entry.record + offset;
+    const auto before = memory;
+    unsigned draws = 0;
+    const auto load = [&](uint32_t address) { return memory.at(address); };
+    const auto store = [&](uint32_t address, uint32_t value) { memory[address] = value; };
+    DrawInlineHelpSubset(footer, visible, 0x40004000, load, store, [&] {
+      ++draws;
+      const auto drawn = ReadInlineHelpEntries(footer, load);
+      CHECK_EQ(drawn.size(), visible.size());
+      for (size_t i = 0; i < drawn.size(); ++i) {
+        CHECK_EQ(drawn[i].label, visible[i].label);
+        CHECK_EQ(drawn[i].action, visible[i].action);
+        for (uint32_t offset = 0; offset < kInlineHelpActionBytes; offset += 4)
+          CHECK_EQ(load(drawn[i].record + offset), load(visible[i].record + offset));
+      }
+    });
+    CHECK_EQ(draws, 1u);
+    for (const auto& [address, value] : before) CHECK_EQ(memory.at(address), value);
+  }
+
   BeginCase("separate footer draws preserve dynamic labels and restore both native vectors");
   const auto original_words = words;
   unsigned drawn = 0;
@@ -1242,6 +1347,22 @@ int main() {
   CHECK_EQ(grab.Begin(7, .5f, {}, 0, 300), 0); CHECK_FALSE(grab.active);
   CHECK_EQ(RailFirstFromY(NAN, .2f, .01f, 100), 0);
   CHECK_EQ(RailFirstFromY(1e30f, .2f, .01f, 100), 100);
+
+  BeginCase("scrollbar shortcuts skip narrow groups and preserve movement inside a large group");
+  const std::vector<MenuRailSection> sections{{1, "Five Stars"}, {40, "Four Stars"},
+                                               {42, "Zero Stars"}, {104, "Other"}};
+  const auto section = [&](int first) { return RailSectionAt(sections, first, 100, .006f, .035f); };
+  CHECK_TRUE(section(0) == nullptr);
+  CHECK_TRUE(section(41) == nullptr);
+  CHECK_TRUE(section(42) == &sections[2]);
+  CHECK_EQ(RailSectionRelease(section(87), section(10), 87), 42);
+  CHECK_EQ(RailSectionRelease(section(87), section(55), 87), 87);
+  CHECK_EQ(RailSectionRelease(section(65), section(100), 65), 65);
+  CHECK_EQ(RailSectionRelease(section(19), section(87), 19), 1);
+  CHECK_EQ(RailSectionRelease(section(41), section(87), 41), 41);
+  CHECK_TRUE(RailSectionAt(sections, 7, 10, .002f, .035f) == nullptr);
+  const std::vector<MenuRailSection> unnamed{{1, "Title"}, {40, " \t"}, {65, "Artist"}};
+  CHECK_TRUE(RailSectionAt(unnamed, 50, 100, .006f, .035f) == nullptr);
 
   BeginCase("final pad packets expose mouse edges beside an idle controller");
   PadPacket packets;
