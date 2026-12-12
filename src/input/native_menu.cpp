@@ -2066,20 +2066,40 @@ ui::PortraitCalibrationAction PortraitMenuHintSlot(PPCContext& ctx, uint8_t* bas
   return PortraitFooterSlot(ctx, base, header ? U32(base, header + 36) : 0, index, count);
 }
 
-std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* base, uint32_t owner) {
-  const auto entries = ReadInlineHelpEntries(owner,
+std::string_view MenuHintCaption(uint8_t* base, const InlineHelpEntry& entry) {
+  return InlineHelpCaptionToken(entry, [base](uint32_t address) { return U32(base, address); },
+      [base](uint32_t address) {
+        const char* token = address ? reinterpret_cast<const char*>(base + address) : "";
+        return std::string_view(token, strnlen(token, 64));
+      });
+}
+
+std::vector<InlineHelpEntry> VisibleMenuHintEntries(PPCContext& ctx, uint8_t* base, uint32_t owner) {
+  auto entries = ReadInlineHelpEntries(owner,
       [base](uint32_t address) { return U32(base, address); });
-  if (!PortraitLayoutForScreen(DrawScreenName())) return entries;
+  if (entries.empty()) return entries;
+  const auto screen = DrawScreenName();
   const auto header = ObjectBase(base, owner);
+  const auto hint = ObjectName(base, header);
+  if (!current_input_scope && ui::screen::CurrentMenuConfiguration().mobile_window_orientation &&
+      last_device::Current().using_touch &&
+      TouchFooterHasDirectRows(screen, hint, ObjectName(base, ObjectBase(base, current_focus)))) {
+    std::erase_if(entries, [base, screen](const auto& entry) {
+      if (entry.action != 1) return false;
+      const auto caption = MenuHintCaption(base, entry);
+      return caption == "select" || (screen == "store_menu_screen" && caption == "inline_help_continue");
+    });
+  }
+  if (!PortraitLayoutForScreen(screen)) return entries;
   const auto dir = header ? U32(base, header + 36) : 0;
-  if (drawing_results_panel == ResultsPanel::kShared && ObjectName(base, header) == "InlineHelp.ihp") {
+  if (drawing_results_panel == ResultsPanel::kShared && hint == "InlineHelp.ihp") {
     std::vector<InlineHelpEntry> visible;
     for (const auto action : {1u, 3u})
       for (const auto& entry : entries) if (entry.action == action) visible.push_back(entry);
     return visible;
   }
   if (RecommendationFooter(ctx, base, dir)) return RecommendationFooterEntries(entries);
-  if (DrawScreenName() == "inbox_screen" && ObjectName(base, header) == "InlineHelp.ihp" &&
+  if (screen == "inbox_screen" && hint == "InlineHelp.ihp" &&
       ui::screen::CurrentMenuConfiguration().mobile_window_orientation) {
     std::vector<InlineHelpEntry> visible;
     for (const auto action : {2u, 4u, 1u, 3u, 14u})
@@ -2087,16 +2107,14 @@ std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* b
         if (entry.action == action && visible.size() < 3) visible.push_back(entry);
     return visible;
   }
-  if (PortraitStoreActive() && DrawScreenName() == "store_menu_screen" &&
-      ObjectName(base, header) == "InlineHelp.ihp") {
+  if (PortraitStoreActive() && screen == "store_menu_screen" && hint == "InlineHelp.ihp") {
     std::vector<InlineHelpEntry> visible;
     for (const auto action : {2u, 4u})  // Cancel (Back), Start (Filters).
       for (const auto& entry : entries) if (entry.action == action) visible.push_back(entry);
     return visible;
   }
-  if (PortraitStoreActive() && DrawScreenName() == "store_info_screen" &&
-      ObjectName(base, header) == "store_info.ihp") return RecommendationFooterEntries(entries);
-  const auto hint = ObjectName(base, header);
+  if (PortraitStoreActive() && screen == "store_info_screen" && hint == "store_info.ihp")
+    return RecommendationFooterEntries(entries);
   if (dir && SceneObject(ctx, base, dir, "portrait_powerups.color") &&
       (hint == "help.ihp" || hint == "portrait_powerup_help.ihp")) {
     auto ordered = entries;
@@ -2106,20 +2124,14 @@ std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* b
     return ordered;
   }
   if (dir && SceneObject(ctx, base, dir, "portrait_songs.color") &&
-      ObjectName(base, header) == "InlineHelp.ihp" && DrawScreenName() == "song_select_screen") {
+      hint == "InlineHelp.ihp" && screen == "song_select_screen") {
     std::vector<InlineHelpEntry> visible;
     for (const auto action : {2u, 14u, 1u})
       for (const auto& entry : entries) if (entry.action == action) visible.push_back(entry);
     return visible;
   }
   if (!dir || !SceneObject(ctx, base, dir, "portrait_calibration_footer.color")) return entries;
-  return CalibrationFooterEntries(entries, [base](const auto& entry) {
-    return InlineHelpCaptionToken(entry, [base](uint32_t address) { return U32(base, address); },
-        [base](uint32_t address) {
-          const char* token = address ? reinterpret_cast<const char*>(base + address) : "";
-          return std::string_view(token, strnlen(token, 64));
-        });
-  });
+  return CalibrationFooterEntries(entries, [base](const auto& entry) { return MenuHintCaption(base, entry); });
 }
 
 InlineHelpPlacement PortraitMenuHintPlacement(PPCContext& ctx, uint8_t* base, uint32_t owner,
@@ -2127,13 +2139,7 @@ InlineHelpPlacement PortraitMenuHintPlacement(PPCContext& ctx, uint8_t* base, ui
   const auto header = ObjectBase(base, owner);
   const auto dir = header ? U32(base, header + 36) : 0;
   const bool calibration = dir && SceneObject(ctx, base, dir, "portrait_calibration_footer.color");
-  const auto caption = InlineHelpCaptionToken(entry,
-      [base](uint32_t address) { return U32(base, address); },
-      [base](uint32_t address) {
-        const char* text = address ? reinterpret_cast<const char*>(base + address) : "";
-        return std::string_view(text, strnlen(text, 64));
-      });
-  return CalibrationFooterPlacement(calibration, caption, index, count);
+  return CalibrationFooterPlacement(calibration, MenuHintCaption(base, entry), index, count);
 }
 
 void DrawMenuHints(PPCContext& ctx, uint8_t* base, uint32_t owner, size_t index, size_t count,
@@ -3904,7 +3910,7 @@ void CaptureMenuHint(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t ac
     const auto dir = header ? U32(base, header + 36) : 0;
     std::string name;
     {
-      const auto entries = PortraitMenuHintEntries(ctx, base, owner);
+      const auto entries = VisibleMenuHintEntries(ctx, base, owner);
       const auto entry = std::find_if(entries.begin(), entries.end(),
           [label](const auto& entry) { return entry.label == label; });
       if (entry == entries.end()) return;
@@ -4254,12 +4260,6 @@ void PublishPortraitDialogLabel(uint8_t* base, uint32_t label) {
 // Defined after DrawList; declared here because the draw is what discovers a new list.
 void DrawList(PPCContext& ctx, uint8_t* base) {
   const uint32_t list = ctx.r5.u32 - 176;
-  // The details footer invokes the native focused action list. Keep that list
-  // enabled and focused, but draw its actions only through InlineHelp.
-  if (settings::AuthoredInterfacePortraitEnabled() && PortraitStoreActive() &&
-      !ui::screen::CurrentMenuConfiguration().mobile_window_orientation &&
-      DrawScreenName() == "store_info_screen" &&
-      ObjectName(base, ObjectBase(base, list)) == "buttons.lst") return;
   // Record the focused list's identity for the help caption observer (src/hooks/help_observer.cpp)
   // before the mouse-specific early-outs: this is the only place a list is *positively* identified
   // as the focused component by the engine itself, and the observer must not depend on the mouse
@@ -4276,6 +4276,10 @@ void DrawList(PPCContext& ctx, uint8_t* base) {
   // preference - the queue is disabled when it is off, so none of those ever runs.
   const auto list_header = ObjectBase(base, list);
   const auto list_name = ObjectName(base, list_header);
+  // Orientation reflow still needs the focused list observation above.
+  // In portrait the footer draws the actions from that same list.
+  if (list_name == "buttons.lst" && DrawScreenName() == "store_info_screen" &&
+      PortraitStoreActive() && PortraitLayoutForScreen(DrawScreenName())) return;
   const bool belongs = dialog_scope != MenuDialogScope::kPanel ||
       (list_header && U32(base, list_header + 36) == current_dialog_dir);
   const bool focused = list == current_focus && menu_available && belongs;

@@ -731,6 +731,45 @@ int main() {
   }
   CHECK_EQ(MenuHintButton(entries.at(1).action), 0x2000); // Back uses its own record
   CHECK_EQ(MenuHintButton(entries.at(2).action), 0x10);   // Search is Start
+  BeginCase("touch footers can omit Select when rows activate directly");
+  CHECK_TRUE(TouchFooterHasDirectRows("settings_screen", "InlineHelp.ihp", "options.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("settings_game_pause_screen", "InlineHelp.ihp", "options.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("tutorials_screen", "InlineHelp.ihp", "options.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("av_options_screen", "nav.ihp", "checkbox.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("store_menu_screen", "InlineHelp.ihp", "filter.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("store_browser_screen", "store.ihp", "song.lst"));
+  CHECK_TRUE(TouchFooterHasDirectRows("song_select_screen", "InlineHelp.ihp", "song_search.lst"));
+  CHECK_FALSE(TouchFooterHasDirectRows("store_browser_screen", "pop_up_help.ihp", "song.lst"));
+  CHECK_FALSE(TouchFooterHasDirectRows("store_info_screen", "store_info.ihp", "buttons.lst"));
+  CHECK_FALSE(TouchFooterHasDirectRows("av_options_screen", "nav.ihp", "sound_effects_slider.sld"));
+  CHECK_FALSE(TouchFooterHasDirectRows("cal_welcome_screen", "InlineHelp.ihp", "cal_mode.lst"));
+
+  BeginCase("filtered landscape footer draws only Back and Filters with full guest records");
+  {
+    auto memory = words;
+    const std::array visible{entries[1], entries[2]};
+    for (const auto& entry : visible)
+      for (uint32_t offset = 4; offset < kInlineHelpActionBytes; offset += 4)
+        memory[entry.record + offset] = entry.record + offset;
+    const auto before = memory;
+    unsigned draws = 0;
+    const auto load = [&](uint32_t address) { return memory.at(address); };
+    const auto store = [&](uint32_t address, uint32_t value) { memory[address] = value; };
+    DrawInlineHelpSubset(footer, visible, 0x40004000, load, store, [&] {
+      ++draws;
+      const auto drawn = ReadInlineHelpEntries(footer, load);
+      CHECK_EQ(drawn.size(), visible.size());
+      for (size_t i = 0; i < drawn.size(); ++i) {
+        CHECK_EQ(drawn[i].label, visible[i].label);
+        CHECK_EQ(drawn[i].action, visible[i].action);
+        for (uint32_t offset = 0; offset < kInlineHelpActionBytes; offset += 4)
+          CHECK_EQ(load(drawn[i].record + offset), load(visible[i].record + offset));
+      }
+    });
+    CHECK_EQ(draws, 1u);
+    for (const auto& [address, value] : before) CHECK_EQ(memory.at(address), value);
+  }
+
   BeginCase("separate footer draws preserve dynamic labels and restore both native vectors");
   const auto original_words = words;
   unsigned drawn = 0;

@@ -55,9 +55,10 @@ ProjectionFit CameraFit(uint8_t* base, uint32_t camera) {
           word(756), number(728), number(732), number(736), number(740))) return {};
   const float crop = rb_blitz::settings::PortraitRenderTargetProjectionScale();
   // The compact projection normally preserves vertical coverage and crops X.
-  // Fit startup logos to the portrait width, with extra zoom for Ultimate Mods.
+  // Scale that projected image uniformly to fit the entire native logo scene
+  // inside the portrait width. Its black background supplies the letterbox.
   if (startup_logo_camera == camera && crop > 1.f && rb_blitz::ui::MobileViewportActive()) {
-    const float zoom = ultimate_logo ? 1.5f : 1.f;
+    const float zoom = ultimate_logo ? 1.5f : .85f;
     return {zoom, zoom / crop};
   }
   return {crop, 1.f};

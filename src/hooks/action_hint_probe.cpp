@@ -296,7 +296,27 @@ REX_HOOK_RAW(sub_824D85E8) {
   // InlineHelp sets every label's world transform before drawing it. Capture
   // those labels directly after the draw instead of depending on a nested
   // UILabel callback (which may receive an adjusted base-class this pointer).
-  const auto visible = rb_blitz::input::PortraitMenuHintEntries(ctx, base, owner);
+  const auto visible = rb_blitz::input::VisibleMenuHintEntries(ctx, base, owner);
+  const auto read = [base](uint32_t address) { return Be32(base, address); };
+  const auto put = [base](uint32_t address, uint32_t value) {
+    rex::memory::store_and_swap<uint32_t>(base + address, value);
+  };
+  const auto draw_default = [&] {
+    if (visible.size() == entries.size()) {
+      rb_blitz::input::DrawMenuHints(ctx, base, owner, 0, entries.size(), __imp__sub_824D85E8);
+    } else if (!visible.empty()) {
+      // The wide footer lays out the remaining labels at its normal spacing.
+      PPCContext call = ctx;
+      constexpr uint32_t scratch_offset = 0x80;
+      constexpr uint32_t scratch_bytes = rb_blitz::input::kInlineHelpMaxEntries *
+          (rb_blitz::input::kInlineHelpActionBytes + 4);
+      rex::ppc::OpenCallFrame(call, base, scratch_offset + scratch_bytes);
+      rb_blitz::input::DrawInlineHelpSubset(owner, visible, call.r1.u32 + scratch_offset, read, put, [&] {
+        rb_blitz::input::DrawMenuHints(call, base, owner, 0, visible.size(), __imp__sub_824D85E8);
+      });
+      ctx.fpscr = call.fpscr;
+    }
+  };
   constexpr size_t footer_capacity = 3;
   if (!visible.empty() && visible.size() <= footer_capacity &&
       rb_blitz::input::PortraitMenuHintsAvailable(ctx, base, owner)) {
@@ -308,15 +328,11 @@ REX_HOOK_RAW(sub_824D85E8) {
         [base](uint32_t address) { return base[address]; },
         [&](uint32_t object) { return rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, object); });
     const auto x = Be32(base, world + 48), z = Be32(base, world + 56);
-    const auto put = [&](uint32_t address, uint32_t value) {
-      rex::memory::store_and_swap<uint32_t>(base + address, value);
-    };
     rex::ScopeGuard restore([&] {
       put(world + 48, x); put(world + 56, z);
     });
     const auto incoming = ctx;
-    const bool drawn = rb_blitz::input::DrawInlineHelpLabelsSeparately(owner,
-        [base](uint32_t address) { return Be32(base, address); }, put, [&](size_t i) {
+    const bool drawn = rb_blitz::input::DrawInlineHelpLabelsSeparately(owner, read, put, [&](size_t i) {
       const auto entry = std::find_if(visible.begin(), visible.end(),
           [&](const auto& entry) { return entry.label == entries[i].label; });
       if (entry == visible.end()) return;
@@ -331,9 +347,9 @@ REX_HOOK_RAW(sub_824D85E8) {
       ctx = incoming;
       rb_blitz::input::DrawMenuHints(ctx, base, owner, placement.index, placement.count, __imp__sub_824D85E8);
     });
-    if (!drawn) rb_blitz::input::DrawMenuHints(ctx, base, owner, 0, entries.size(), __imp__sub_824D85E8);
+    if (!drawn) draw_default();
   } else {
-    rb_blitz::input::DrawMenuHints(ctx, base, owner, 0, entries.size(), __imp__sub_824D85E8);
+    draw_default();
   }
   for (const auto& entry : visible)
     rb_blitz::input::CaptureMenuHint(ctx, base, entry.label, entry.action, owner);

@@ -911,10 +911,10 @@ struct PopupColumn {
 
 // Stretch the middle of the popup texture while preserving the corner strips.
 void FitPopupStrips(std::vector<uint8_t>& bytes, std::span<const size_t> meshes,
-                    float half_height, float edge_height, std::span<const PopupColumn> columns = {}) {
+                    float half_height, float edge_height, std::span<const PopupColumn> columns = {},
+                    std::array<uint16_t, 4> texture_v = {0x0000, 0x3400, 0x3A00, 0x3C00}) {
   const std::array<float, 4> row_z{half_height, half_height - edge_height,
                                  edge_height - half_height, -half_height};
-  constexpr std::array<uint8_t, 4> texture_v{0x00, 0x34, 0x3A, 0x3C};  // Half floats: 0, ¼, ¾, 1.
   constexpr size_t vertex_size = 36;
   constexpr size_t original_faces = 4 + 2 * 3 * 2;
   const size_t column_count = columns.empty() ? 2 : columns.size();
@@ -937,8 +937,8 @@ void FitPopupStrips(std::vector<uint8_t>& bytes, std::span<const size_t> meshes,
           geometry[offset + 17] = uint8_t(columns[col].u);
         }
         PutFloat(geometry.data() + offset + 8, row_z[row]);
-        geometry[offset + 18] = texture_v[row];
-        geometry[offset + 19] = 0;
+        geometry[offset + 18] = uint8_t(texture_v[row] >> 8);
+        geometry[offset + 19] = uint8_t(texture_v[row]);
       }
     }
     SceneWord(geometry, triangles);
@@ -2655,6 +2655,31 @@ bool PrepareMobileSongs(const std::vector<uint8_t>& source,
 
 namespace {
 
+void FitPortraitStoreOfferFrame(PortraitScene& scene, const ui::PortraitStoreOfferLayout& offer) {
+  // Both retail layers use the same atlas bounds. Skip the transparent top
+  // and bottom padding and stretch only the middle of the frame on each axis.
+  constexpr float edge = 24;
+  const float half_width = offer.width / 2;
+  const float half_height = (offer.top - offer.Bottom()) / 2;
+  const float center = (offer.top + offer.Bottom()) / 2;
+  const std::array<PopupColumn, 4> columns{{{half_width, 0x3C00}, {half_width - edge, 0x3B80},
+                                            {edge - half_width, 0x2C00}, {-half_width, 0x0000}}};
+  // Half-float V coordinates, at 58, 74, 182 and 198 out of 256 texels.
+  constexpr std::array<uint16_t, 4> rows{0x3340, 0x34A0, 0x39B0, 0x3A30};
+  constexpr std::array<size_t, 1> vertices{0xE1};
+  for (const auto& [original, name] : {
+      std::pair{"neon_panel.mesh", "portrait_store_info.mesh"},
+      {"neon_light.mesh", "portrait_store_info_light.mesh"}}) {
+    auto mesh = *scene.Find(original);
+    FitPopupStrips(mesh.data, vertices, half_height, edge, columns, rows);
+    PortraitPose(mesh, 1, 0, center, "all.grp");
+    RenameSceneString(mesh.data, original, name);
+    mesh.name = name;
+    scene.objects.push_back(std::move(mesh));
+  }
+  scene.Before("cost.lbl", {"portrait_store_info.mesh", "portrait_store_info_light.mesh"});
+}
+
 bool ResizePortraitStoreArt(PortraitScene& scene, float size, float x, float z, std::string* error) {
   // Album mesh geometry is baked in the landscape right column. Normalize
   // that geometry to a square rather than retaining its old pivot/offset.
@@ -2809,11 +2834,7 @@ bool PreparePortraitStore(const std::vector<uint8_t>& source,
     if (!info) PortraitHubArrowSurfaces(edited, buttons, layout);
     if (menu) label("store_unavailable.lbl", -layout.width * .43f, 30, 17, layout.width * .86f);
     if (info) {
-      // Price and artist labels precede the title in the retail draw group.
-      // Put the surface ahead of all of them so recycled price labels stay legible.
-      PortraitSurface(edited, buttons, "portrait_store_info", offer.width, offer.top - offer.Bottom(),
-                      0, (offer.top + offer.Bottom()) / 2, "cost.lbl");
-      SceneColor(edited.Find("portrait_store_info.mat")->data, 0x19, .045f, .026f, .073f, .95f);
+      FitPortraitStoreOfferFrame(edited, offer);
       for (const auto& text : ui::PortraitStoreOfferLabels(offer))
         label(text.name.data(), offer.Left(), text.top, text.size, offer.TextWidth());
     }

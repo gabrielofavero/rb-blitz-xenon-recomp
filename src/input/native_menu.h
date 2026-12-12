@@ -778,7 +778,7 @@ bool CalibrationMenuActive();
 bool PortraitMenuHintsAvailable(PPCContext& ctx, uint8_t* base, uint32_t owner);
 struct InlineHelpEntry;
 struct InlineHelpPlacement;
-std::vector<InlineHelpEntry> PortraitMenuHintEntries(PPCContext& ctx, uint8_t* base, uint32_t owner);
+std::vector<InlineHelpEntry> VisibleMenuHintEntries(PPCContext& ctx, uint8_t* base, uint32_t owner);
 InlineHelpPlacement PortraitMenuHintPlacement(PPCContext& ctx, uint8_t* base, uint32_t owner,
                                              const InlineHelpEntry& entry, size_t index, size_t count);
 ui::PortraitCalibrationAction PortraitMenuHintSlot(PPCContext& ctx, uint8_t* base, uint32_t owner,
