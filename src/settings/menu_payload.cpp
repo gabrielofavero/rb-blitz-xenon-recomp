@@ -4193,13 +4193,18 @@ bool AddMobilePowerupsLayout(std::vector<Node>* roots, float aspect,
   const auto details = Layout::Property("rbbz_powerup_info");
   const auto geometry = Node::Var("rbbz_powerups_geometry");
   auto* enter = PanelMethod(roots, kPanel, "enter");
+  auto* load = PanelMethod(roots, kPanel, "finish_load");
   auto* exit = PanelMethod(roots, kPanel, "exit");
   auto* poll = PanelMethod(roots, kPanel, "poll");
   if (!enter || !exit || !poll) return false;
-  enter->kids.push_back(Layout::Set(kVersion, Node::Int(uint32_t(-1))));
+  const auto invalidate = Layout::Set(kVersion, Node::Int(uint32_t(-1)));
+  const auto reset_mode = Layout::Set(kMode, Node::Int(0));
+  enter->kids.push_back(invalidate);
   poll->kids.insert(poll->kids.begin() + 1, call("rbbz_mobile_powerups_layout"));
   exit->kids.push_back(c({s("if"), details, call("rbbz_close_powerup_info")}));
-  exit->kids.push_back(c({s("if"), portrait, call("rbbz_restore_powerups_layout")}));
+  // The selector still draws after exit while the next screen loads. Keep its
+  // layout with the loaded directory and reset the snapshots on a fresh load.
+  if (load) load->kids.insert(load->kids.end(), {reset_mode, invalidate});
 
   Layout change;
   const auto layout = ui::PortraitPowerups(aspect);
@@ -4311,6 +4316,7 @@ bool AddMobilePowerupsLayout(std::vector<Node>* roots, float aspect,
   change.restore.push_back(write("restore"));
   for (auto& root : *roots) {
     if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 || root.kids[2].text != kPanel) continue;
+    if (!load) root.kids.push_back(Node::Array({s("finish_load"), reset_mode, invalidate}));
     root.kids.insert(root.kids.end(), change.bookmarks.begin(), change.bookmarks.end());
     root.kids.push_back(Node::Array({s(kMode), Node::Int(0)}));
     root.kids.push_back(Node::Array({s(kVersion), Node::Int(uint32_t(-1))}));

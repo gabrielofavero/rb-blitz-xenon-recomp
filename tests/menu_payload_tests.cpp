@@ -4559,14 +4559,21 @@ int main(int argc, char** argv) {
       const auto& powerup_record = mobile.at("ui/powerup_select/gen/powerup_select.dtb");
       std::vector<dtb::Node> powerups;
       CHECK_TRUE(dtb::Parse(powerup_record.data(), powerup_record.size(), &powerups, nullptr, &why));
+      const auto* powerup_load = header_test::Method(powerups, "powerup_select_panel", "finish_load");
       const auto* powerup_poll = header_test::Method(powerups, "powerup_select_panel", "poll");
+      const auto* powerup_exit = header_test::Method(powerups, "powerup_select_panel", "exit");
       const auto* powerup_layout = header_test::Method(powerups, "powerup_select_panel", "rbbz_mobile_powerups_layout");
       const auto* powerup_restore = header_test::Method(powerups, "powerup_select_panel", "rbbz_restore_powerups_layout");
+      CHECK_TRUE(powerup_load && header_test::Has(*powerup_load, "rbbz_mobile_powerups_portrait") &&
+                 header_test::Has(*powerup_load, "rbbz_mobile_powerups_revision"));
       CHECK_TRUE(powerup_poll && header_test::Has(*powerup_poll, "rbbz_mobile_powerups_layout"));
       CHECK_TRUE(powerup_layout && header_test::Has(*powerup_layout, "rbbz-mobile-layout/lists/ready"));
       CHECK_TRUE(powerup_layout && header_test::Has(*powerup_layout, "portrait_powerup_choices"));
       CHECK_TRUE(powerup_layout && !header_test::Has(*powerup_layout, "set_provider"));
+      CHECK_TRUE(powerup_layout && header_test::Has(*powerup_layout, "rbbz_restore_powerups_layout"));
       CHECK_TRUE(powerup_restore && header_test::Has(*powerup_restore, "list_powerup_left_to_right_temp"));
+      CHECK_TRUE(powerup_exit && header_test::Has(*powerup_exit, "set_equipped_powerups") &&
+                 !header_test::Has(*powerup_exit, "rbbz_restore_powerups_layout"));
 
       const auto song_scene = stored_objects(mobile.at(font::kSongSelectRecord));
       for (const auto* name : {"songs.lst", "right_col.grp", "side_panel.mesh", "mini_leaders.lst",
