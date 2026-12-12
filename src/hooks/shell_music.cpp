@@ -78,6 +78,10 @@
 #include "settings/ultimate_adapter.h"
 #include "graphics/preparation_loading.h"
 
+#if defined(RB_BLITZ_IOS)
+#include "platform/ios_runtime.h"
+#endif
+
 #if defined(_WIN32)
 #include <windows.h>
 #endif
@@ -284,6 +288,23 @@ int64_t NowMs() {
              std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+std::chrono::steady_clock::time_point PlaybackNow() {
+#if defined(RB_BLITZ_IOS)
+  return rb_blitz::platform::IOSMenuPlaybackNow();
+#else
+  return std::chrono::steady_clock::now();
+#endif
+}
+
+int64_t PlaybackMilliseconds(std::chrono::steady_clock::time_point at = PlaybackNow()) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();
+}
+
+int64_t PlaybackMillisecondsSince(std::chrono::steady_clock::time_point from,
+                                  std::chrono::steady_clock::time_point now = PlaybackNow()) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(now - from).count();
+}
+
 // Record the completed source before starting the next one.
 void NoteSeam(uint32_t samples) {
   g_seam_at = std::chrono::steady_clock::now();
@@ -291,7 +312,7 @@ void NoteSeam(uint32_t samples) {
               "menu, native EOF) (R9)",
               g_playing_name.empty() ? std::string("?") : g_playing_name,
               static_cast<double>(samples) / kSamplesPerSecond,
-              static_cast<double>(MillisecondsSince(g_track_started_at)) / 1000.0);
+              PlaybackMillisecondsSince(g_track_started_at) / 1000.0);
 }
 
 // The guest is big-endian, and its pointers are plain ints in its own image.
@@ -1018,9 +1039,9 @@ void LoadOnGuest(uint8_t* base, PPCContext& parent, uint32_t music, uint32_t buf
   if (loop) for (int i = 0; i < 3; ++i) if (path == kTitleTracks[i]) g_title_index = i;
   g_pos = 0;
   g_nav_age.Reset();
-  g_track_started_at = std::chrono::steady_clock::now();
-  g_heartbeat_at = g_track_started_at;
-  g_playback.Begin(NowMs());
+  g_track_started_at = PlaybackNow();
+  g_heartbeat_at = std::chrono::steady_clock::now();
+  g_playback.Begin(PlaybackMilliseconds(g_track_started_at));
   g_setting_up_music = was_setting_up;
 }
 
@@ -1089,7 +1110,7 @@ void NoteFailedCandidate(uint8_t* base, PPCContext& parent, uint32_t music) {
   }
   REXLOG_WARN("shell_music: \"{}\" failed to start or stopped advancing ({} ms since start); "
               "it sits out the rest of this rotation (R9)",
-              failed, MillisecondsSince(g_track_started_at));
+              failed, PlaybackMillisecondsSince(g_track_started_at));
   // A single startup candidate can fail before the post-A cache-loading event.
   // Start bounded recovery preparation now instead of waiting for that event.
   rb_blitz::shell_music::StartQueuedPool();
@@ -1210,7 +1231,7 @@ void ApplyNavigatorCommand(uint8_t* base, PPCContext& ctx, uint32_t music) {
         g_nav_pause_position = LoadBe32(base, stream + kPositionOffset);
         g_nav_pause_log_at = std::chrono::steady_clock::now();
       }
-      g_playback.DeferWatchdog(NowMs());
+      g_playback.DeferWatchdog(PlaybackMilliseconds());
       const auto after = LoadBe32(base, stream + 20);
       REXLOG_INFO("music_nav: {} stream {:08X} state {} -> {} samples {} -> {} pause_samples {}",
                   resume ? "resume" : "pause", stream, state, after, position,
@@ -1383,7 +1404,8 @@ bool SubstituteFilename(uint8_t* base, PPCContext& ctx) {
     g_watch = false;
     g_watch_title = false;
     g_waiting_for_pool = true;
-    g_heartbeat_at = g_track_started_at = std::chrono::steady_clock::now();
+    g_heartbeat_at = std::chrono::steady_clock::now();
+    g_track_started_at = PlaybackNow();
     REXLOG_INFO("shell_music: waiting silently for the library's first random song");
     return true;
   }
@@ -1414,9 +1436,8 @@ bool SubstituteFilename(uint8_t* base, PPCContext& ctx) {
     pool_size = g_session.Sources().size();
     index = g_pending_index;
   }
-  g_track_started_at = std::chrono::steady_clock::now();
-  g_seam_at = g_track_started_at;
-  g_heartbeat_at = g_track_started_at;
+  g_track_started_at = PlaybackNow();
+  g_seam_at = g_heartbeat_at = std::chrono::steady_clock::now();
   g_playback.Stop();  // Load only stages a path; Start arms the startup watchdog.
   g_watch = true;
   g_watch_title = false;
@@ -1777,7 +1798,7 @@ void PublishQueuedPool(bool during_loading) {
   UpdateSongVisibilityLocked();
   // This also runs before the queue starts and on the final loading query.
   // Preparing caches is not evidence that the current music source failed.
-  if (during_loading) g_playback.DeferWatchdog(NowMs());
+  if (during_loading) g_playback.DeferWatchdog(PlaybackMilliseconds());
   const bool active = during_loading || g_watch || g_watch_title || g_waiting_for_pool;
   g_catalog_io_allowed = !g_closing && active;
   if (g_closing || !g_queue_started || g_setting_up_music) return;
@@ -2001,15 +2022,17 @@ extern "C" REX_FUNC(sub_82758B98) {
         // replacement; repeated Start on the same playing stream retains progress.
         if (!g_playback.active() || replaced_stream) {
           REXLOG_INFO("shell_music: native Start {} ms after Load for '{}' (stream {:08X})",
-                      MillisecondsSince(g_track_started_at), g_playing_name,
+                      PlaybackMillisecondsSince(g_track_started_at), g_playing_name,
                       LoadBe32(base, music + kStreamOffset));
-          g_playback.Begin(NowMs());
-          g_track_started_at = g_heartbeat_at = std::chrono::steady_clock::now();
+          g_track_started_at = PlaybackNow();
+          g_playback.Begin(PlaybackMilliseconds(g_track_started_at));
+          g_heartbeat_at = std::chrono::steady_clock::now();
         }
       }
       else if (g_watch_title) {
         g_stream_song = rb_blitz::shell_music::kNoIndex;
-        if (!g_playback.active() || replaced_stream) g_playback.Begin(NowMs());
+        if (!g_playback.active() || replaced_stream)
+          g_playback.Begin(PlaybackMilliseconds());
       }
     }
   }
@@ -2105,10 +2128,12 @@ extern "C" REX_FUNC(sub_827586D8) {
     const uint32_t stream = LoadBe32(base, music + kStreamOffset);
     const uint32_t state = stream ? LoadBe32(base, stream + 20) : 0;
     const uint32_t position = stream ? LoadBe32(base, stream + kPositionOffset) : 0;
+    const auto playback_now = PlaybackNow();
+    const auto playback_ms = PlaybackMilliseconds(playback_now);
     const bool paused = stream && stream == g_nav_paused_stream && state == 5;
     if (g_nav_paused_stream && !paused) g_nav_paused_stream = 0;
     if (paused) {
-      g_playback.DeferWatchdog(NowMs());
+      g_playback.DeferWatchdog(playback_ms);
       if (g_nav_pause_trace && MillisecondsSince(g_nav_pause_log_at) >= 1000) {
         g_nav_pause_log_at = std::chrono::steady_clock::now();
         REXLOG_INFO("music_nav: paused stream {:08X} state {} samples {} pause_samples {}",
@@ -2121,7 +2146,7 @@ extern "C" REX_FUNC(sub_827586D8) {
         PublishNavigator(base, music);
         FinishNavigator(nav::CompletionStatus::kApplied);
       }
-      if (g_nav_started && MillisecondsSince(g_track_started_at) >=
+      if (g_nav_started && PlaybackMillisecondsSince(g_track_started_at, playback_now) >=
           rb_blitz::shell_music::Playback::kStartupDeadlineMs && !(state == 3 && position > 0))
         FinishNavigator(nav::CompletionStatus::kFailed, "title stream failed to start");
       if (state == 6 || (stream == 0 && g_playback.active())) {
@@ -2150,9 +2175,9 @@ extern "C" REX_FUNC(sub_827586D8) {
       // IsFinished == state 6 (0x823E30D8). Observe EOF before Poll can restart anything.
       // A renderer preparation call can itself block longer than the watchdog,
       // after the loading poll's keepalive. Check the live gate here as well.
-      if (rb_blitz::graphics::GraphicsLoadingPending()) g_playback.DeferWatchdog(NowMs());
+      if (rb_blitz::graphics::GraphicsLoadingPending()) g_playback.DeferWatchdog(playback_ms);
       const auto drain_blocks = stream && state == 3 ? ReceiverDrainBlocks(base, stream) : 0;
-      const auto event = g_playback.Observe(NowMs(), stream, state == 3, state == 6, position, drain_blocks);
+      const auto event = g_playback.Observe(playback_ms, stream, state == 3, state == 6, position, drain_blocks);
       using Event = rb_blitz::shell_music::Playback::Event;
       if (event == Event::kEnded) {
         NoteSeam(std::max(position, g_playback.position()));

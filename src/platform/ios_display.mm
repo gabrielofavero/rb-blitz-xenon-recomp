@@ -19,6 +19,15 @@ MobileOrientation SceneOrientation(UIWindowScene* scene) {
     default: return MobileOrientation::kUnknown;
   }
 }
+
+bool MatchesPhoneOrientation(UIWindow* window, CGSize size, MobileOrientation orientation) {
+  if (size.width <= 0 || size.height <= 0 || orientation == MobileOrientation::kUnknown)
+    return false;
+  // A windowed iPad scene can have an aspect independent of device rotation.
+  return window.traitCollection.userInterfaceIdiom != UIUserInterfaceIdiomPhone ||
+         (size.width != size.height &&
+          (size.width < size.height) == (orientation == MobileOrientation::kPortrait));
+}
 }  // namespace
 
 std::pair<int, int> IOSNativeDisplaySize() {
@@ -28,7 +37,8 @@ std::pair<int, int> IOSNativeDisplaySize() {
   }
 }
 
-void CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window) {
+bool CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window,
+                             IOSWindowSampleSource source) {
   @autoreleasepool {
     static uintptr_t last_window;
     static __weak CAMetalLayer* last_layer;
@@ -50,7 +60,7 @@ void CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window) {
     if (!window || window.hidden || !scene || scene.activationState != UISceneActivationStateForegroundActive ||
         view.window != window) {
       sample.active = false;
-      return;
+      return false;
     }
 
     // The SDL Vulkan surface is backed by the Metal root view. Its layout
@@ -63,23 +73,44 @@ void CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window) {
     }
     if (has_layer && !layer) {
       sample.active = false;
-      return;
+      return false;
     }
     sample.orientation = SceneOrientation(scene);
+    // SDL owns this full-window Metal view. A stale frame can retain its
+    // offset or extent even after UIKit returns to the foreground. Wait for
+    // UIKit's transition and next layout before sampling the corrected drawable.
+    if (sample.active && layer && view.superview && source != IOSWindowSampleSource::kTextInput) {
+      const CGRect window_bounds = window.bounds;
+      if (!MatchesPhoneOrientation(window, window_bounds.size, sample.orientation) ||
+          !CGAffineTransformIsIdentity(view.transform)) {
+        sample.transitioning = true;
+        return false;
+      }
+      const CGRect target = view.superview == window
+          ? window_bounds : [view.superview convertRect:window_bounds fromView:window];
+      if (!CGRectEqualToRect(view.frame, target) || !CGPointEqualToPoint(view.bounds.origin, CGPointZero)) {
+        sample.transitioning = true;
+        if (window.rootViewController.transitionCoordinator) return false;
+        if (source == IOSWindowSampleSource::kRepair) {
+          [UIView performWithoutAnimation:^{
+            view.bounds = CGRectMake(0, 0, view.bounds.size.width, view.bounds.size.height);
+            view.frame = target;
+            [view setNeedsLayout];
+          }];
+        }
+        return true;
+      }
+    }
     const CGRect bounds = view.bounds;
-    // A windowed iPad scene can have an aspect independent of device rotation.
-    const bool phone_aspect_mismatch = window.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
-        (sample.drawable_width == sample.drawable_height ||
-         (sample.orientation == MobileOrientation::kPortrait) != sample.IsPortrait());
-    if (sample.orientation == MobileOrientation::kUnknown || phone_aspect_mismatch ||
-        sample.drawable_width <= 0 || sample.drawable_height <= 0 ||
+    if (!MatchesPhoneOrientation(window, CGSizeMake(sample.drawable_width, sample.drawable_height),
+                                 sample.orientation) ||
         int(bounds.size.width) != sample.logical_width ||
         int(bounds.size.height) != sample.logical_height ||
         (layer && (int(layer.drawableSize.width) != sample.drawable_width ||
                    int(layer.drawableSize.height) != sample.drawable_height))) {
       sample.orientation = MobileOrientation::kUnknown;
       sample.transitioning = true;
-      return;
+      return false;
     }
 
     // The keyboard covers the game view temporarily. Keep the guest viewport
@@ -89,6 +120,7 @@ void CompleteIOSWindowSample(MobileWindowSample& sample, void* native_window) {
     sample.safe_y = int(std::ceil(insets.top));
     sample.safe_width = int(std::floor(bounds.size.width - insets.right)) - sample.safe_x;
     sample.safe_height = int(std::floor(bounds.size.height - insets.bottom)) - sample.safe_y;
+    return false;
   }
 }
 

@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack, 2026-12-05. **107 SDK patches** target exact
+Status: registered production stack. **108 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0135**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0136**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -45,6 +45,16 @@ MoltenVK), independent of host architecture. Windows AMD64 compilation and
 full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
+
+[0136](0136-xenos-register-write-dispatch.patch) owns the shared PM4
+register dispatch optimization. In-range writes use a register membership
+bitmap generated from the existing metadata. Consecutive Type-0 shader
+constant writes reuse backend range handling across ring wrap. Ordinary
+registers and repeated writes keep their per-write path. Patch 0018 retains
+packet validation and recovery. Patch 0109 owns identical shader constant
+reuse, including the bitwise NEON comparison on iOS and macOS arm64.
+The iOS arm64 importer builds and the macOS arm64 register regressions pass.
+iPhone thermals and Windows, Linux and Android runtime coverage remain unverified.
 
 [0128](0128-vulkan-resize-target-retirement.patch) adds an optional submission-fence
 retirement path for unused attachments after a Vulkan frontbuffer resize.
