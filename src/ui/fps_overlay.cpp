@@ -33,15 +33,23 @@ class FpsOverlay final : public rex::ui::DialogBase {
     const auto stats = graphics->GetFrameStats();
     if (!stats.frame_count) return true;
 
+    const auto viewport = CurrentPortraitViewport();
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     const auto internal = settings::CurrentInternalRenderSize();
     if (internal.width <= 0 || internal.height <= 0) return true;
     char resolution[32];
+#if defined(RB_BLITZ_IOS)
+    std::snprintf(resolution, sizeof(resolution), "Target %dx%d", internal.width, internal.height);
+    char drawable[32]{};
+    if (viewport.drawable_width > 0 && viewport.drawable_height > 0)
+      std::snprintf(drawable, sizeof(drawable), "Display %dx%d", viewport.drawable_width,
+                    viewport.drawable_height);
+#else
     std::snprintf(resolution, sizeof(resolution), "%d x %d", internal.width, internal.height);
+#endif
 #endif
 
     ImVec2 safe_min(0, 0), safe_max = display;
-    const auto viewport = CurrentPortraitViewport();
     if (viewport.width > 0 && viewport.height > 0 &&
         viewport.safe_width > 0 && viewport.safe_height > 0 &&
         std::abs(viewport.width / viewport.height - display.x / display.y) <= .02f) {
@@ -66,6 +74,14 @@ class FpsOverlay final : public rex::ui::DialogBase {
     text.x = std::max(text.x, resolution_text.x);
     text.y = second_line + resolution_text.y;
 #endif
+#if defined(RB_BLITZ_IOS)
+    const float third_line = text.y + 2.f * scale;
+    if (drawable[0]) {
+      const auto drawable_text = font->CalcTextSizeA(font_size, FLT_MAX, 0, drawable);
+      text.x = std::max(text.x, drawable_text.x);
+      text.y = third_line + drawable_text.y;
+    }
+#endif
     const ImVec2 size(text.x + padding.x * 2, text.y + padding.y * 2);
     if (size.x + margin * 2 > safe_max.x - safe_min.x ||
         size.y + margin * 2 > safe_max.y - safe_min.y) return true;
@@ -87,6 +103,11 @@ class FpsOverlay final : public rex::ui::DialogBase {
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y + second_line},
                   IM_COL32_WHITE, resolution);
+#endif
+#if defined(RB_BLITZ_IOS)
+    if (drawable[0])
+      draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y + third_line},
+                    IM_COL32_WHITE, drawable);
 #endif
     return true;
   }

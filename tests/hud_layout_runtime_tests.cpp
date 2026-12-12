@@ -17,6 +17,7 @@
 #include "settings/runtime_settings.h"
 #include <rex/ppc/hook.h>
 #include <rex/memory/endian.h>
+#include "input/native_menu.h"
 #include "input/touch_controls.h"
 #include "ui/portrait_viewport.h"
 REX_EXTERN(sub_823FF258);
@@ -157,6 +158,7 @@ uint32_t GameplayPortraitHeight() { return crop_height; }
 namespace rb_blitz::input {
 void CaptureLanePowerup(PPCContext&, uint8_t*, uint32_t) { ++lane_captures; }
 bool PortraitLibraryActive() { return portrait_library; }
+bool DrawTutorialPane(PPCContext&, uint8_t*, uint32_t, void (*)(PPCContext&, uint8_t*)) { return false; }
 }
 namespace rb_blitz::input::touch {
 Layout CurrentLayout() { return touch_layout; }
