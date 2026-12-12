@@ -14,6 +14,7 @@
 #include "input/dialog_prompts.h"
 #include "input/last_device.h"
 #include "input/start_prompt.h"
+#include "input/tutorial_text.h"
 #include "library/song_management_guest.h"
 #include "input/calibration_text.h"
 #include "diag/shader_trace.h"
@@ -41,6 +42,7 @@
 #include "ui/input_font_scene.h"
 #include "ui/achievements_overlay.h"
 #include "ui/portrait_menu.h"
+#include "ui/tutorial_dialog.h"
 #include "ui/portrait_dialog.h"
 #include "hooks/portrait_layout.h"
 #include "input/portrait_panel.h"
@@ -87,6 +89,7 @@ REX_EXTERN(sub_821FF4A0);       // RndCam::WorldToScreen
 REX_EXTERN(sub_824E3008);       // UIListState::Selected (logical index)
 REX_EXTERN(sub_824C0C08);       // UIList::NumData (dispatches to the current provider)
 REX_EXTERN(sub_82402DE8);       // ObjectDir::FindObject
+REX_EXTERN(__imp__sub_8239E110); // Tutorial: pause for an instruction or resume the lesson
 REX_EXTERN(sub_821F12C8);       // RndTransformable::SetWorldXfm
 REX_EXTERN(sub_821F13D0);       // RndTransformable::WorldXfm
 REX_EXTERN(sub_821F0300);       // RndTransformable::SetWorldDirty
@@ -146,12 +149,22 @@ bool menu_available = false;
 bool song_search_shortcut_available = false;
 int song_search_shortcut_polls = 0;
 bool game_screen_active = false;
+bool tutorial_paused = false;
+MenuMouseQueue tutorial_pad;
+std::optional<MenuBounds> tutorial_target;
+uint32_t tutorial_target_frame = 0;
+TutorialDialogPress tutorial_press;
 bool gameplay_resolution_active = false;
 bool portrait_splash_active = false;
 PortraitPanelPublisher portrait_panel_state;
 DialogTargetPublisher dialog_target_state;
 uint32_t current_screen = 0, current_focus = 0;
 uint32_t current_panel = 0;
+void ResetTutorialPointer() {
+  tutorial_target.reset();
+  tutorial_press.Reset();
+  tutorial_pad.Reset();
+}
 thread_local uint32_t current_panel_dir = 0, current_dialog_dir = 0, current_input_scope = 0;
 thread_local MenuDialogScope dialog_scope = MenuDialogScope::kNone;
 thread_local uint32_t setting_prompt_label = 0;
@@ -653,6 +666,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   if (changed_context) {
     ResetTouchScroll();
     powerup_categories = {};
+    ResetTutorialPointer();
   }
   if (changed_geometry) {
     // Preserve the guest selection and reader position. Discard hit regions
@@ -680,6 +694,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
     slider_buttons_geometry = {};
     slider_drag = -1;
     dialog_target_state.Context({}, frame_number);
+    ResetTutorialPointer();
     if (pointer_version && *pointer_version)
       REXLOG_INFO("mobile_geometry: input version={} rebuilding native hit regions", *pointer_version);
   }
@@ -713,7 +728,12 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   dialog_scope = scope;
   observed_menu_frame = frame_number;
   if (current_screen_name != name) current_screen_name = name;
+  if (game_screen_active && !in_song) tutorial_paused = false;
   game_screen_active = in_song;
+  tutorial_pad.Context(screen, focus, in_song && tutorial_paused &&
+      window_focused && pointer_geometry_ready && !SystemUIActive() &&
+      !ui::achievements::Active(), panel);
+  tutorial_pad.NextFrame();
 #if defined(RB_BLITZ_IOS)
   // Start a fresh power sample when entering or leaving timing-sensitive play.
   platform::SetIOSFrameTimingSensitive(in_song || name.starts_with("cal_"));
@@ -936,6 +956,7 @@ void MouseMenuFocus(bool focused) {
     REXLOG_INFO("native_mouse: window focus={} queue={}", focused, focused && menu_available && MouseSupportEnabled());
   window_focused = focused;
   if (!focused) {
+    ResetTutorialPointer();
     menu_pointer.reset();
     ResetTouchScroll();
     download_queue_stick.Suspend();
@@ -972,6 +993,7 @@ void QueueMenuScrollbar(MouseAction action, MenuPoint point) {
 }
 void CancelMenuTouch() {
   std::lock_guard lock(mutex);
+  tutorial_press.Reset();
   ResetListTouch();
   reading_target.scroll.Reset(); reading_target.captured = false;
   audio_slider_target = {};
@@ -983,6 +1005,15 @@ void CancelMenuTouch() {
 bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, double age_seconds) {
   std::lock_guard lock(mutex);
   if (!PointerGeometryUsable()) return true;
+  if (tutorial_paused && game_screen_active) {
+    const bool on_button = window_focused && tutorial_pad.enabled() && tutorial_target &&
+        !SystemUIActive() && !ui::achievements::Active() &&
+        tutorial_target_frame + 1 >= observed_menu_frame && tutorial_target->Contains(point);
+    menu_pointer = phase == MenuTouchPhase::kCancel ? std::optional<MenuPoint>{} : point;
+    if (tutorial_press.Observe(phase, {x, y}, on_button) && tutorial_pad.CanPulse())
+      tutorial_pad.PulseButton(MenuHintButton(4));
+    return true;
+  }
   const double now = TouchTime() - std::max(0.0, age_seconds);
   if (phase == MenuTouchPhase::kCancel || !queue.enabled()) {
     const bool slider_captured = audio_slider_touch.Reset();
@@ -1220,6 +1251,27 @@ bool MainMenuMusicInputAvailable() {
 bool GameScreenActive() {
   std::lock_guard lock(mutex);
   return game_screen_active;
+}
+bool TutorialDialogActive() {
+  std::lock_guard lock(mutex);
+  return tutorial_paused && game_screen_active;
+}
+uint16_t SampleTutorialDialogPad() {
+  std::lock_guard lock(mutex);
+  const auto buttons = tutorial_pad.SamplePad();
+  return tutorial_paused && window_focused && PointerGeometryUsable() ? buttons : 0;
+}
+
+void SetTutorialPaused(bool paused) {
+  {
+    std::lock_guard lock(mutex);
+    if (tutorial_paused == paused) return;
+    tutorial_paused = paused;
+    ResetTutorialPointer();
+  }
+  // A contact already held when the lesson opens or closes cannot act in the
+  // next context. Pending touch notes and swipes are released by the song tick.
+  touch::CancelGameplay();
 }
 bool GameplayResolutionActive() {
   std::lock_guard lock(mutex);
@@ -2880,6 +2932,194 @@ std::optional<MenuBounds> ProjectMenuBox(PPCContext& ctx, uint8_t* base,
   }
   return bounds;
 }
+
+namespace {
+struct TutorialPaneDraw {
+  uint32_t directory;
+  uint64_t geometry;
+  bool portrait;
+};
+thread_local const TutorialPaneDraw* tutorial_draw = nullptr;
+
+void DrawTutorialNativeMesh(PPCContext& ctx, uint8_t* base, uint32_t mesh) {
+  if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, mesh) + 24)))
+    rex::ppc::Call<void>(ctx, base, *draw, mesh);
+}
+}  // namespace
+
+bool DrawTutorialPane(PPCContext& ctx, uint8_t* base, uint32_t header,
+                      void (*draw)(PPCContext&, uint8_t*)) {
+  const auto directory = U32(base, header + 36);
+  const auto shade = SceneMesh(ctx, base, directory, "tutorial_shade.mesh");
+  const auto projected = shade ? ProjectMenuBox(ctx, base, 0, 0, 0, 100, 100) : std::nullopt;
+  if (!projected || !(projected->right > projected->left && projected->bottom > projected->top))
+    return false;
+
+  const auto viewport = ui::CurrentPortraitViewport();
+  const bool portrait = viewport.geometry_version ? viewport.width < viewport.height
+                                                 : settings::GameplayPortraitEnabled();
+  const auto layout = portrait ? ui::kPortraitTutorialDialog : ui::kLandscapeTutorialDialog;
+  // Use the live HUD camera to fit the authored scene. Its render dimensions
+  // can change independently of the logical size and safe area of the window.
+  const float width = 100 / (projected->right - projected->left);
+  const float height = 100 / (projected->bottom - projected->top);
+  const float left = -projected->left * width, top = projected->bottom * height;
+  const bool safe = viewport.width > 0 && viewport.height > 0 &&
+                    viewport.safe_width > 0 && viewport.safe_height > 0;
+  const float usable_w = safe ? width * viewport.safe_width / viewport.width : width;
+  const float usable_h = safe ? height * viewport.safe_height / viewport.height : height;
+  const float safe_x = left + (safe ? (viewport.safe_x + viewport.safe_width / 2) /
+                                     viewport.width : .5f) * width;
+  const float safe_z = top - (safe ? (viewport.safe_y + viewport.safe_height / 2) /
+                                    viewport.height : .5f) * height;
+  const float fit = std::min({1.f, usable_w * .92f / layout.width, usable_h * .92f / layout.height});
+
+  // Shade uses its own transform and fills the viewport, including the cutouts.
+  const auto shade_world = rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, shade + 64);
+  std::array<uint8_t, 64> shade_prior{};
+  std::memcpy(shade_prior.data(), base + shade_world, shade_prior.size());
+  Float(base, shade_world, width / 300);
+  Float(base, shade_world + 24, height / 30);
+  Float(base, shade_world + 48, left);
+  Float(base, shade_world + 56, top);
+  DrawTutorialNativeMesh(ctx, base, shade);
+  std::memcpy(base + shade_world, shade_prior.data(), shade_prior.size());
+
+  // Keep the lesson's pop animation, clipping its overshoot at the available
+  // viewport. The guest group owns both the text and the frame geometry.
+  const auto transform = header - 0x108;
+  const auto local = transform + 8;
+  std::array<uint8_t, 64> prior{};
+  std::memcpy(prior.data(), base + local, prior.size());
+  const float pop = std::clamp(F32(base, local), 0.f, 1.f);
+  Float(base, local, fit * pop);
+  Float(base, local + 40, fit * pop);
+  Float(base, local + 48, safe_x);
+  Float(base, local + 56, safe_z);
+  rex::ppc::Call<void>(ctx, base, sub_821F0300, transform);
+  const TutorialPaneDraw pane{directory, viewport.geometry_version, portrait};
+  const auto previous = std::exchange(tutorial_draw, &pane);
+  rex::ScopeGuard restore([&] {
+    tutorial_draw = previous;
+    std::memcpy(base + local, prior.data(), prior.size());
+    rex::ppc::Call<void>(ctx, base, sub_821F0300, transform);
+  });
+  const std::string prefix = portrait ? "tutorial_portrait_" : "tutorial_landscape_";
+  for (const char* part : {"panel.mesh", "rail_0.mesh", "rail_1.mesh", "rail_2.mesh"}) {
+    if (const auto mesh = SceneMesh(ctx, base, directory, (prefix + part).c_str()))
+      DrawTutorialNativeMesh(ctx, base, mesh);
+  }
+  draw(ctx, base);
+  return true;
+}
+
+void DrawMenuCaptionColor(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t color,
+                          float brightness);
+
+namespace {
+void UpdateTutorialLabel(PPCContext& ctx, uint8_t* base, uint32_t label, bool action) {
+  struct LabelText {
+    uint32_t label = 0, token = 0;
+    std::string original, displayed;
+  };
+  static thread_local std::array<LabelText, 2> labels;
+  auto& last = labels[action];
+  const auto token = U32(base, label + 164);
+  const auto* key = token ? reinterpret_cast<const char*>(base + token) : "";
+  const auto actual = MarqueeLabelText(base, label);
+  if (last.label != label || last.token != token || last.displayed != actual)
+    last = {label, token, std::string(actual), std::string(actual)};
+  std::string desired;
+  if (last_device::Current().using_touch) {
+    if (action) {
+      desired = localization::Text("recomp.loading.continue");
+    } else {
+      const auto motion = touch::MotionAvailable()
+          ? touch::ParseMotionMode(settings::title::touch_motion_deploy.Get()) : touch::MotionMode::kNone;
+      desired = TouchTutorialText({key, strnlen(key, 64)},
+          settings::title::touch_lane_swipe.Get() == "inverted", motion);
+    }
+  }
+  if (desired.empty()) desired = last.original;
+  if (desired == actual) return;
+  GuestCall call(ctx, base, uint32_t(256 + desired.size()));
+  std::memcpy(base + call.scratch, desired.c_str(), desired.size() + 1);
+  rex::ppc::Call<void>(call.ctx, base, __imp__sub_824BC7D0, label, call.scratch, uint32_t(0));
+  last.displayed = std::move(desired);
+}
+
+bool DrawTutorialLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
+  if (!tutorial_draw) return false;
+  const auto header = ObjectBase(base, label);
+  if (!header || U32(base, header + 36) != tutorial_draw->directory) return false;
+  const auto name = ObjectName(base, header);
+  const bool action = name == "tutorial_continue.lbl";
+  if (!action && name != "tutorial_instructions.lbl") return false;
+  const auto layout = tutorial_draw->portrait ? ui::kPortraitTutorialDialog : ui::kLandscapeTutorialDialog;
+  const float text_width = layout.TextWidth() - (action ? 16 : 0);
+  if (F32(base, label + 84) != text_width) {
+    Float(base, label + 84, text_width);
+    base[label + 178] = 1;
+  }
+  UpdateTutorialLabel(ctx, base, label, action);
+  if (base[label + 178]) UpdateMarqueeLabel(ctx, base, label, true);
+  else RetainMarqueeGlyphs(ctx, base, label);
+  const auto ink = InlineHelpGlyphBounds(label,
+      [base](uint32_t at) { return U32(base, at); },
+      [base](uint32_t at) { return F32(base, at); });
+
+  bool pressed = false;
+  bool enabled = false;
+  if (action) {
+    {
+      std::lock_guard lock(mutex);
+      enabled = tutorial_pad.enabled();
+      pressed = enabled && tutorial_press.held();
+      pressed |= tutorial_target && MenuFooterHovered(menu_pointer, *tutorial_target, enabled,
+          HostPointerIsTouch());
+    }
+    const auto stem = tutorial_draw->portrait ? "tutorial_portrait_action" : "tutorial_landscape_action";
+    std::optional<MenuBounds> bounds;
+    DrawPortraitFooterSurface(ctx, base, tutorial_draw->directory, stem, 0, 1, false,
+                              true, {}, &bounds, pressed, enabled);
+    // Include only the button surface captured with this camera and viewport.
+    std::lock_guard lock(mutex);
+    if (enabled && tutorial_paused && PointerGeometryUsable() &&
+        observed_pointer_geometry == tutorial_draw->geometry) {
+      tutorial_target = bounds;
+      tutorial_target_frame = frame_number;
+    }
+  }
+
+  if (!ink) {
+    __imp__sub_824BC668(ctx, base);
+    return true;
+  }
+  const auto transformable = label + 72 + U32(base, U32(base, label + 72) + 16);
+  const auto world = WorldTransformForDraw(transformable,
+      [base](uint32_t at) { return base[at]; },
+      [&](uint32_t object) { return rex::ppc::Call<uint32_t>(ctx, base, sub_821F13D0, object); });
+  std::array<uint8_t, 64> prior{};
+  std::memcpy(prior.data(), base + world, prior.size());
+  rex::ScopeGuard restore([&] { std::memcpy(base + world, prior.data(), prior.size()); });
+  const float height = action ? layout.action_height - 12 : layout.body_top - layout.body_bottom;
+  const float scale = CalibrationTextFit((*ink)[2] - (*ink)[0], (*ink)[3] - (*ink)[1],
+                                         text_width, height);
+  const float sx = F32(base, world) * scale, sz = F32(base, world + 40) * scale;
+  const float body_center = (layout.body_top + layout.body_bottom) / 2;
+  Float(base, world + 56, F32(base, world + 56) + (action ? 0 : body_center * F32(base, world + 40)) -
+          ((*ink)[1] + (*ink)[3]) / 2 * sz);
+  Float(base, world + 48, F32(base, world + 48) - ((*ink)[0] + (*ink)[2]) / 2 * sx);
+  for (uint32_t row = 0; row < 3; ++row)
+    for (uint32_t column = 0; column < 3; ++column)
+      Float(base, world + row * 16 + column * 4, F32(base, world + row * 16 + column * 4) * scale);
+  const auto black = pressed ? SceneObject(ctx, base, tutorial_draw->directory,
+                                           "portrait_caption_black.color") : 0;
+  if (black) DrawMenuCaptionColor(ctx, base, label, black, 0);
+  else __imp__sub_824BC668(ctx, base);
+  return true;
+}
+}  // namespace
 
 std::optional<MenuBounds> ProjectLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto style = rex::ppc::Call<uint32_t>(ctx, base, sub_824BA9F8, label, uint32_t(0));
@@ -5055,6 +5295,7 @@ REX_HOOK_RAW(sub_824E8920) {
 }
 REX_HOOK_RAW(sub_824BC668) {
   const auto label = ctx.r3.u32 - 260;
+  if (rb_blitz::input::DrawTutorialLabel(ctx, base, label)) return;
   if (rb_blitz::hooks::HidePortraitHudLabel(base, label)) return;
   if (!rb_blitz::input::UpdateLoadingTip(ctx, base, label))
     rb_blitz::input::UpdateTouchPrompt(ctx, base, label);
@@ -5066,6 +5307,12 @@ REX_HOOK_RAW(sub_824BC668) {
   rb_blitz::input::CaptureDialogPrompt(ctx, base, label);
   rb_blitz::input::CaptureHeader(ctx, base, label);
   rb_blitz::input::CapturePowerupCategoryCaption(ctx, base, label);
+}
+
+REX_HOOK_RAW(sub_8239E110) {
+  const bool paused = ctx.r4.u8 != 0;
+  rb_blitz::input::SetTutorialPaused(paused);
+  __imp__sub_8239E110(ctx, base);
 }
 
 REX_HOOK_RAW(sub_824BC7D0) {

@@ -93,7 +93,8 @@ Layout g_layout;
 std::optional<uint64_t> g_layout_geometry{0};
 bool Available() {
   return g_foreground && GameScreenActive() && HostInputFocused() &&
-         !SystemUIActive() && !ui::achievements::Active() && !capture::Armed();
+         !TutorialDialogActive() && !SystemUIActive() && !ui::achievements::Active() &&
+         !capture::Armed();
 }
 MenuPoint LanePointToWindow(float x, float y) {
   using namespace rb_blitz::settings;

@@ -732,6 +732,29 @@ void QueueMenuMouse(MouseAction action, MenuPoint point);
 void QueueMenuWheel(int delta, MenuPoint point);
 void QueueMenuScrollbar(MouseAction action, MenuPoint point);
 enum class MenuTouchPhase { kDown, kMove, kUp, kCancel };
+
+class TutorialDialogPress {
+ public:
+  void Reset() { start_.reset(); }
+  bool held() const { return start_.has_value(); }
+  bool Observe(MenuTouchPhase phase, MenuPoint logical, bool on_button) {
+    if (phase == MenuTouchPhase::kDown) {
+      start_ = on_button ? std::optional(logical) : std::nullopt;
+      return false;
+    }
+    if (!start_) return false;
+    if (!on_button || phase == MenuTouchPhase::kCancel ||
+        std::hypot(logical.x - start_->x, logical.y - start_->y) > 12) {
+      Reset();
+      return false;
+    }
+    if (phase != MenuTouchPhase::kUp) return false;
+    Reset();
+    return true;
+  }
+ private:
+  std::optional<MenuPoint> start_;
+};
 // Primary touch events (including the mouse-as-touch preview) bypass pad repeat.
 // Window points determine tap slop; presented coordinates determine row travel.
 bool QueueMenuTouch(MenuTouchPhase phase, MenuPoint point, float x, float y, double age_seconds = 0);
@@ -791,6 +814,10 @@ void DrawMenuHints(PPCContext& ctx, uint8_t* base, uint32_t owner, size_t index,
 // (the same split `MenuAvailable` uses to let pause take the pad). False on every menu, on
 // the title, the loading screens and while paused.
 bool GameScreenActive();
+bool TutorialDialogActive();
+uint16_t SampleTutorialDialogPad();
+bool DrawTutorialPane(PPCContext& ctx, uint8_t* base, uint32_t header,
+                      void (*draw)(PPCContext&, uint8_t*));
 
 // Pause keeps the song's frame. Its inline options list and separate settings
 // screens use the interface frame; native quit/restart confirmations keep gameplay.

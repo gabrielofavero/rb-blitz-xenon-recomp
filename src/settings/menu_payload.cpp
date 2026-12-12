@@ -5908,12 +5908,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         return true;
 #endif
       })) return false;
-  if (portrait_hud || touch_hud) {
-    std::vector<uint8_t> source;
-    if (!read(ui::input_font::kHudRecord, &source, error) ||
-        !ui::input_font::PrepareGameplayHud(source, portrait_hud, touch_hud,
-                                           &built[ui::input_font::kHudRecord], error,
-                                           screen::CurrentMenuConfiguration().portrait_aspect))
+  if (portrait_hud || touch_hud || mobile_splash) {
+    namespace font = ui::input_font;
+    std::vector<uint8_t> source, buttons;
+    if (!read(font::kHudRecord, &source, error) ||
+        !read(font::kListRecord, &buttons, error) ||
+        (touch_hud && !font::PrepareTouchGameplayHud(source, &source, error)) ||
+        !font::PrepareTutorialDialog(source, buttons, &built[font::kHudRecord], error))
       return false;
   }
   {

@@ -14,6 +14,7 @@
 #include <string_view>
 #include <tuple>
 #include "ui/portrait_menu.h"
+#include "ui/tutorial_dialog.h"
 #include "ui/download_queue_view.h"
 
 // stb's project dependency supplies the raw DEFLATE decoder used by Milo chunks.
@@ -590,7 +591,8 @@ struct PortraitScene {
   void Before(std::string_view member, const std::vector<std::string>& names) {
     InsertDrawMembers(member, names);
   }
-  void RemoveDrawMember(std::string_view member) {
+  bool RemoveDrawMember(std::string_view member) {
+    bool removed = false;
     for (auto& object : objects) {
       if (object.type != "Group") continue;
       auto& data = object.data;
@@ -603,11 +605,13 @@ struct PortraitScene {
         if (std::string_view(reinterpret_cast<const char*>(data.data() + at + 4), size) == member) {
           data.erase(data.begin() + at, data.begin() + at + 4 + size);
           PutBe32(data.data() + count_at, --count);
+          removed = true;
           break;
         }
         at += 4 + size;
       }
     }
+    return removed;
   }
   std::vector<uint8_t> Build() const {
     auto result = header;
@@ -721,7 +725,7 @@ void PortraitHiddenGroup(PortraitScene& scene, PortraitScene& templates,
 
 void PortraitSurface(PortraitScene& scene, const std::vector<uint8_t>& buttons,
                      std::string name, float width, float height, float x, float z,
-                     std::string_view before, bool loading = false) {
+                     std::string_view before, bool loading = false, bool shade = false) {
   std::vector<std::string> members;
   PortraitScene templates(buttons);
   if (!scene.Find("portrait_caption_black.color")) {
@@ -731,11 +735,13 @@ void PortraitSurface(PortraitScene& scene, const std::vector<uint8_t>& buttons,
     scene.objects.push_back(std::move(color));
   }
   for (bool border : {true, false}) {
+    if (shade && border) continue;
     const auto stem = name + (border ? "_border" : "");
     auto material = templates.Find("slot.mat")->data;
     RenameSceneString(material, "options_slot.tex", "");
     PutBe32(material.data() + 0x15, 3); // Source-alpha blend, as on the menu rows.
-    const auto color = loading ? ui::LoadingButtonColor(border) : ui::FooterButtonColor(border);
+    const auto color = shade ? std::array{0.f, 0.f, 0.f, ui::kTutorialShadeOpacity} :
+        loading ? ui::LoadingButtonColor(border) : ui::FooterButtonColor(border);
     SceneColor(material, 0x19, color[0], color[1], color[2], color[3]);
     material[0x29] = 0; // Unlit, untextured native surface.
     auto mesh = templates.Find("slot.mesh")->data;
@@ -4308,8 +4314,8 @@ bool PrepareHudHints(const std::vector<uint8_t>& source, std::vector<uint8_t>* s
                             {"remedial_help.grp", "tutorial_pane.grp"}, 4, error)) return false;
   return PackStored(bytes, scene, error);
 }
-bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool touch,
-                        std::vector<uint8_t>* scene, std::string* error, float portrait_aspect) {
+bool PrepareTouchGameplayHud(const std::vector<uint8_t>& source,
+                             std::vector<uint8_t>* scene, std::string* error) {
   std::vector<uint8_t> bytes;
   if (!DecodeStream(source, &bytes, error)) return false;
   // Pinned installed HUD: the tail after the inline Flow directories contains
@@ -4317,28 +4323,6 @@ bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool 
   // before editing offsets, including an already generated HUD.
   if (bytes.size() != 4838050 || Crc32(bytes.data(), bytes.size()) != 0xA70E19B1)
     return Fail(error, "gameplay HUD source revision changed");
-  if (portrait) {
-    const float width = ui::PortraitSplash(portrait_aspect).width;
-    // Both native error-panel proxies inherit the tutorial pane. Fit their
-    // 512-unit artwork horizontally while retaining the height of the rails.
-    for (size_t matrix : {0x978F4, 0x97CE6})
-      PutFloat(bytes.data() + matrix, width * .92f / 512);
-    // Keep the native pop timing and vertical bounce within the side margins.
-    PutFloat(bytes.data() + 0x49D275, 1.06f);
-
-    PortraitObject instructions{"UILabel", "tutorial_instructions.lbl",
-        {bytes.begin() + 0x49D039, bytes.begin() + 0x49D1A8}};
-    PortraitText(instructions, std::min(15.f, width / 14), width * .81f, 0x22, 162);
-    for (size_t matrix : {0x19, 0x49})
-      PutFloat(instructions.data.data() + matrix + 44, 16);
-    std::copy(instructions.data.begin(), instructions.data.end(), bytes.begin() + 0x49D039);
-
-    PortraitObject advance{"UILabel", "tutorial_continue.lbl",
-        {bytes.begin() + 0x49CAE6, bytes.begin() + 0x49CC78}};
-    PortraitText(advance, std::min(19.f, width / 10), width * .81f);
-    std::copy(advance.data.begin(), advance.data.end(), bytes.begin() + 0x49CAE6);
-  }
-  if (!touch) return PackStored(bytes, scene, error);
   auto copy = [&](size_t from, size_t to) {
     return std::vector<uint8_t>(bytes.begin() + from, bytes.begin() + to);
   };
@@ -4464,6 +4448,47 @@ bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool 
   edited.RemoveDrawMember("blitz_text_flat.mesh");
   edited.Before("band_meter_hud", {top.name});
   edited.objects.push_back(std::move(top));
+  return PackStored(edited.Build(), scene, error);
+}
+bool PrepareTutorialDialog(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source,
+                           std::vector<uint8_t>* scene, std::string* error) {
+  std::vector<uint8_t> bytes, buttons;
+  if (!DecodeStream(source, &bytes, error, 8 * 1024 * 1024) ||
+      !DecodeStream(button_source, &buttons, error)) return false;
+  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+    return Fail(error, "tutorial dialog button template revision changed");
+  PortraitScene edited(bytes), templates(buttons);
+  constexpr std::string_view pane = "tutorial_pane.grp";
+  auto* instructions = edited.Find("tutorial_instructions.lbl");
+  auto* advance = edited.Find("tutorial_continue.lbl");
+  if (!instructions || !advance || !edited.Find("error_panel") ||
+      !edited.RemoveDrawMember("error_panel"))
+    return Fail(error, "tutorial dialog widgets changed");
+
+  const auto compact = ui::kPortraitTutorialDialog;
+  PortraitPose(*instructions, 1, 0, 0, pane);
+  PortraitText(*instructions, 15, compact.TextWidth(), 0x22, 0);
+  PortraitPose(*advance, 1, 0, compact.action_z, pane);
+  PortraitText(*advance, 24, compact.TextWidth(), 0x22, 0);
+  // Keep the native proxy available to the tutorial Flow, outside the pane's
+  // draw list. The shared frame and button meshes use the stock UI materials.
+  PortraitHiddenGroup(edited, templates, "tutorial_stock_frame.grp", {"error_panel"});
+  PortraitSurface(edited, buttons, "tutorial_shade", 300, 30, 0, 0, {}, false, true);
+  for (const bool portrait : {true, false}) {
+    const auto layout = portrait ? compact : ui::kLandscapeTutorialDialog;
+    const std::string prefix = portrait ? "tutorial_portrait_" : "tutorial_landscape_";
+    PortraitStoreDialogFrame(edited, templates, {layout.width, layout.height}, {}, prefix);
+    PortraitSurface(edited, buttons, prefix + "action", layout.TextWidth(), layout.action_height,
+                    0, layout.action_z, {});
+    std::vector<std::string> frame;
+    for (auto& object : edited.objects) {
+      if (object.type != "Mesh" || !object.name.starts_with(prefix)) continue;
+      PortraitParent(object, pane);
+      if (object.name.find("action") == std::string::npos) frame.push_back(object.name);
+    }
+    PortraitHiddenGroup(edited, templates, prefix + "frame.grp", frame);
+  }
   return PackStored(edited.Build(), scene, error);
 }
 bool PreparePowerupSelect(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,

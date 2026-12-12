@@ -19,6 +19,26 @@ using namespace rb_blitz::input;
 using namespace rb_blitz::test;
 
 int main() {
+  BeginCase("tutorial action requires a fresh tap inside the same button");
+  {
+    TutorialDialogPress press;
+    using Phase = MenuTouchPhase;
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, false));
+    CHECK_FALSE(press.Observe(Phase::kUp, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, true));
+    CHECK_TRUE(press.held());
+    CHECK_FALSE(press.Observe(Phase::kMove, {23, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kUp, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, true));
+    press.Reset();
+    CHECK_FALSE(press.Observe(Phase::kUp, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kCancel, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kUp, {10, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kDown, {10, 20}, true));
+    CHECK_TRUE(press.Observe(Phase::kUp, {11, 20}, true));
+    CHECK_FALSE(press.Observe(Phase::kUp, {11, 20}, true));
+  }
   BeginCase("portrait overlay consumes one current native action and rejects stale owners");
   {
     namespace modal = rb_blitz::ui::portrait_dialog;

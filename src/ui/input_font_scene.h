@@ -266,10 +266,12 @@ using CalibrationButtons = std::array<std::vector<std::vector<uint8_t>>, 4>;
 std::shared_ptr<const CalibrationButtons> OriginalCalibrationButtons();
 bool PrepareHudHints(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                      std::string* error);
-// Author portrait HUD layout and optional touch controls before replacing hint fonts.
-bool PrepareGameplayHud(const std::vector<uint8_t>& source, bool portrait, bool touch,
-                        std::vector<uint8_t>* scene, std::string* error,
-                        float portrait_aspect = 9.f / 16.f);
+// Author native touch controls before replacing hint fonts.
+bool PrepareTouchGameplayHud(const std::vector<uint8_t>& source,
+                             std::vector<uint8_t>* scene, std::string* error);
+bool PrepareTutorialDialog(const std::vector<uint8_t>& source,
+                           const std::vector<uint8_t>& button_source,
+                           std::vector<uint8_t>* scene, std::string* error);
 bool PreparePowerupSelect(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                           std::string* error);
 bool PrepareErrorReturn(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,

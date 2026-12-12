@@ -721,7 +721,7 @@ class MouseCursor final : public rex::ui::DialogBase, public rex::ui::IUIEventLi
     SDL_CaptureMouse(false);
   }
   bool TouchListEvent(MenuTouchPhase phase, rex::InputEvent& e) {
-    if ((!e.is_touch && !rb_blitz::settings::title::mouse_as_touch.Get()) ||
+    if ((!e.is_touch && !rb_blitz::settings::title::mouse_as_touch.Get() && !TutorialDialogActive()) ||
         (phase != MenuTouchPhase::kMove && e.button != rex::MouseButton::kLeft)) return false;
     if (ui_.GetImGuiIO().WantCaptureMouse) {
       CancelMenuTouch();

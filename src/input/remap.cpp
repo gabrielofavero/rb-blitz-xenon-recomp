@@ -273,7 +273,8 @@ struct RemapContext {
       poll.controller_buttons = controller_buttons;
     }
     // Touch has fixed bindings and never produces mouse or pad sources.
-    const auto touch_actions = touch::SampleGameplay(gameplay && input.window_focused);
+    const auto touch_actions = touch::SampleGameplay(gameplay && input.window_focused &&
+                                                     !TutorialDialogActive());
     // Touch notes/swipes retain their origin and gesture identity at the guest
     // seam. Only Pause joins the pad overlay; physical bindings keep their path.
     const auto pause = static_cast<size_t>(profile::gameplay_remap::Action::kPause);
@@ -647,7 +648,7 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
                 controller_buttons);
             state.buttons =
                 uint16_t((uint16_t(state.buttons) & ~overlay.clear_buttons) |
-                         overlay.set_buttons);
+                         overlay.set_buttons | SampleTutorialDialogPad());
           }
           // Offscreen UI acceptance on a desktop whose foreground window is unavailable.
           // A diagnostic command file contains a serial and one XInput button mask, for example

@@ -27,6 +27,7 @@
 #include "ui/download_queue_view.h"
 #include "ui/menu_options.h"
 #include "ui/input_font_scene.h"
+#include "ui/tutorial_dialog.h"
 #include "ui/milo_object_boundaries.h"
 #include "ui/portrait_menu.h"
 #include "ui/portrait_dialog_payload.h"
@@ -3459,7 +3460,7 @@ int main(int argc, char** argv) {
     const auto before = source;
     std::vector<uint8_t> scene;
     std::string why;
-    CHECK_TRUE(font::PrepareGameplayHud(source, false, true, &scene, &why));
+    CHECK_TRUE(font::PrepareTouchGameplayHud(source, &scene, &why));
     CHECK_TRUE(source == before);
     if (scene.size() <= 0x810) return Finish();
     const auto* data = scene.data() + 0x810;
@@ -3481,40 +3482,13 @@ int main(int argc, char** argv) {
     CHECK_TRUE(std::find(names.begin(), names.end(), "touch_powerup.grp") == names.end());
     for (size_t i = 0; i < added.size(); ++i) CheckStrEq(names[112 + i], added[i]);
     BeginCase("HUD preparation preserves native star animation keys for live rotation");
-    std::vector<uint8_t> portrait, portrait_touch;
-    CHECK_TRUE(font::PrepareGameplayHud(source, true, false, &portrait, &why));
-    CHECK_TRUE(font::PrepareGameplayHud(source, true, true, &portrait_touch, &why));
-    CHECK_EQ(portrait.size(), size_t{0x810 + 4838050});
-    CHECK_EQ(portrait_touch.size(), scene.size());
-    if (portrait.size() != 0x810 + 4838050 || portrait_touch.size() != scene.size())
-      return Finish();
-    BeginCase("portrait tutorial rails and lesson text fit a narrow screen");
-    constexpr float phone_aspect = .46f;
-    std::vector<uint8_t> narrow_hud;
-    CHECK_TRUE(font::PrepareGameplayHud(source, true, false, &narrow_hud, &why, phone_aspect));
-    CHECK_EQ(narrow_hud.size(), portrait.size());
-    if (narrow_hud.size() != portrait.size()) return Finish();
-    const auto hud_float = [&](size_t offset) {
-      return std::bit_cast<float>(u32(narrow_hud.data() + 0x810 + offset));
-    };
-    const float width = rb_blitz::ui::PortraitSplash(phone_aspect).width;
-    for (size_t offset : {0x978F4, 0x97CE6}) {
-      CHECK_TRUE(hud_float(offset) * 512 * hud_float(0x49D275) < width);
-      CHECK_TRUE(hud_float(offset) * 512 > hud_float(0x49D102));
-    }
-    CHECK_TRUE(hud_float(0x49D102) > width * .75f);
-    CHECK_TRUE(hud_float(0x49D14B) < hud_float(0x49CC1B));
-    CHECK_TRUE(hud_float(0x49D113) / 2 - hud_float(0x49D07E) <
-               -hud_float(0x49CB2B) - hud_float(0x49CC1B) / 2);
     const size_t touch_shift = at - 0xDA4;
     for (size_t star = 0; star < 5; ++star) {
       for (size_t frame = 0; frame < 5; ++frame) {
         const size_t key = 0x810 + 0x415B85 + star * 0x89 + frame * 16;
-        const float stock_x = star == 0 ? -2.5f * frame : frame >= star ? 5.f : 0.f;
-        CHECK_EQ(std::bit_cast<float>(u32(scene.data() + key + touch_shift)), stock_x);
-        CHECK_EQ(std::bit_cast<float>(u32(portrait.data() + key)), stock_x);
-        CHECK_EQ(std::bit_cast<float>(u32(portrait_touch.data() + key + touch_shift)), stock_x);
-        CHECK_EQ(std::bit_cast<float>(u32(portrait.data() + key + 12)), 5.f * frame);
+        const float stock_x = frame == 0 ? 0.f : star == 0 ? -2.5f * frame : frame >= star ? 5.f : 0.f;
+        CHECK_EQ(u32(scene.data() + key + touch_shift), std::bit_cast<uint32_t>(stock_x));
+        CHECK_EQ(u32(scene.data() + key + touch_shift + 12), std::bit_cast<uint32_t>(5.f * frame));
       }
     }
     std::vector<size_t> markers;
@@ -3551,7 +3525,7 @@ int main(int argc, char** argv) {
     CHECK_TRUE(contains(object(8), "blitz_text_flat.mesh"));
     std::vector<uint8_t> hints;
     CHECK_TRUE(font::PrepareHudHints(scene, &hints, &why));
-    CHECK_FALSE(font::PrepareGameplayHud(scene, true, true, &hints, &why));
+    CHECK_FALSE(font::PrepareTouchGameplayHud(scene, &hints, &why));
 
     const auto game = read(argv[3]);
     std::vector<dtb::Node> roots;
@@ -4326,6 +4300,7 @@ int main(int argc, char** argv) {
     CHECK_TRUE(read(font::kSplashListRecord, &retail_list, &why));
     std::vector<uint8_t> shared_splash;
     std::vector<uint8_t> shared_game;
+    std::vector<uint8_t> shared_tutorial_hud;
     std::array<std::vector<uint8_t>, 3> shared_startup;
     settings::MenuRecords shared_results;
     for (const bool boot_portrait : {false, true}) {
@@ -4382,6 +4357,29 @@ int main(int argc, char** argv) {
                  header_test::Has(*hud_layout, "get") && header_test::Has(*hud_layout, "alignment"));
       for (const auto* label : {"score.lbl", "timer.lbl", "pb.lbl"})
         CHECK_TRUE(hud_layout && header_test::Has(*hud_layout, label));
+
+      BeginCase("mobile lessons share one native HUD with both frames and buttons");
+      const auto& tutorial_hud = mobile.at(font::kHudRecord);
+      if (shared_tutorial_hud.empty()) shared_tutorial_hud = tutorial_hud;
+      else CHECK_TRUE(tutorial_hud == shared_tutorial_hud);
+      const auto tutorial_objects = stored_objects(tutorial_hud);
+      const auto has_text = [](const auto& object, std::string_view name) {
+        return std::search(object.begin(), object.end(), name.begin(), name.end()) != object.end();
+      };
+      const auto& pane = tutorial_objects.at("tutorial_pane.grp");
+      CHECK_FALSE(has_text(pane, "error_panel"));
+      CHECK_TRUE(has_text(pane, "tutorial_continue.lbl"));
+      CHECK_TRUE(has_text(pane, "tutorial_instructions.lbl"));
+      CHECK_TRUE(has_text(tutorial_objects.at("tutorial_stock_frame.grp"), "error_panel"));
+      CHECK_EQ(u32(tutorial_objects.at("tutorial_shade.mat").data() + 0x25),
+               std::bit_cast<uint32_t>(rb_blitz::ui::kTutorialShadeOpacity));
+      for (const std::string stem : {"tutorial_portrait_", "tutorial_landscape_"}) {
+        const auto& frame = tutorial_objects.at(stem + "frame.grp");
+        for (const char* part : {"panel.mesh", "rail_0.mesh", "rail_1.mesh", "rail_2.mesh"})
+          CHECK_TRUE(has_text(frame, stem + part));
+        CHECK_TRUE(has_text(tutorial_objects.at(stem + "action.mesh"), "tutorial_pane.grp"));
+        CHECK_TRUE(has_text(tutorial_objects.at(stem + "action_border.mesh"), "tutorial_pane.grp"));
+      }
 
       const auto layouts = [&](const char* path) {
         std::vector<dtb::Node> result;
