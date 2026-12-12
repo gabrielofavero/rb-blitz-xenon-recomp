@@ -4572,6 +4572,38 @@ int main(int argc, char** argv) {
       CHECK_TRUE(powerup_restore && header_test::Has(*powerup_restore, "list_powerup_left_to_right_temp"));
       CHECK_TRUE(powerup_exit && header_test::Has(*powerup_exit, "set_equipped_powerups") &&
                  !header_test::Has(*powerup_exit, "rbbz_restore_powerups_layout"));
+      const auto powerup_swap = [&](const auto& self, const dtb::Node& node) -> const dtb::Node* {
+        for (const auto& child : node.kids) {
+          if (child.tag == dtb::kCommand && child.kids.size() == 3 &&
+              child.kids[0].text == "write_file" &&
+              child.kids[1].text == "rbbz-mobile-layout/lists/capture") return &node;
+          if (const auto* swap = self(self, child)) return swap;
+        }
+        return nullptr;
+      };
+      for (const auto* route : {powerup_layout, powerup_restore}) {
+        const auto* swap = route ? powerup_swap(powerup_swap, *route) : nullptr;
+        CHECK_TRUE(swap);
+        if (!swap) continue;
+        for (const char* list : {"active_powerups.lst", "passive_powerups_a.lst", "passive_powerups_b.lst"}) {
+          const auto& steps = swap->kids;
+          const auto saved = std::ranges::find_if(steps, [&](const auto& node) {
+            return node.tag == dtb::kArray && node.kids.size() == 2 && node.kids[0].tag == dtb::kVar &&
+                   header_test::Has(node.kids[1], list) && header_test::Has(node.kids[1], "selected_pos");
+          });
+          const auto refresh = std::ranges::find_if(steps, [&](const auto& node) {
+            return node.kids.size() == 2 && node.kids[0].text == list && node.kids[1].text == "refresh";
+          });
+          const auto restored = std::ranges::find_if(steps, [&](const auto& node) {
+            if (node.kids.size() != 3 || node.kids[0].text != "if") return false;
+            const auto& select = node.kids[2];
+            return select.kids.size() == 3 && select.kids[0].text == list &&
+                   select.kids[1].text == "set_selected" && saved != steps.end() &&
+                   select.kids[2].text == saved->kids[0].text;
+          });
+          CHECK_TRUE(saved < refresh && refresh < restored && restored != steps.end());
+        }
+      }
 
       const auto song_scene = stored_objects(mobile.at(font::kSongSelectRecord));
       for (const auto* name : {"songs.lst", "right_col.grp", "side_panel.mesh", "mini_leaders.lst",

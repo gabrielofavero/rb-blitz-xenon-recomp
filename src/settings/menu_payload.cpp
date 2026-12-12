@@ -4223,6 +4223,8 @@ bool AddMobilePowerupsLayout(std::vector<Node>* roots, float aspect,
   pose("powerup_select.lst", -120 * layout.category_scale, layout.categories_z, layout.category_scale);
   static constexpr std::array choices{"active_powerups.lst", "passive_powerups_a.lst",
                                       "passive_powerups_b.lst"};
+  std::vector<Node> choice_rows, restore_choice_rows;
+  size_t choice_index = 0;
   for (const char* name : choices) {
     // The Overdrive strip inherits sub_in.trans, even after its native
     // entrance settles. Keep that animation and offset its authored endpoint.
@@ -4231,6 +4233,12 @@ bool AddMobilePowerupsLayout(std::vector<Node>* roots, float aspect,
          layout.choices_z + (overdrive ? 31.57781f : 0.f), layout.choices_scale);
     change.Field(s(name), s("display_num"), Node::Int(layout.choices));
     change.Field(s(name), s("max_display"), Node::Int(layout.choices - 1));
+    const auto row = Node::Var("rbbz_powerup_row_" + std::to_string(choice_index++));
+    const auto selected = c({s(name), s("selected_pos")});
+    choice_rows.push_back(Node::Array({row, selected}));
+    restore_choice_rows.push_back(c({s("if"),
+        c({s("&&"), c({s(">="), row, Node::Int(0)}), c({s("!="), row, selected})}),
+        c({s(name), s("set_selected"), row})}));
   }
   for (const char* name : {"powerup_select.lst", choices[0], choices[1], choices[2]}) {
     const bool categories = name == std::string_view("powerup_select.lst");
@@ -4310,10 +4318,15 @@ bool AddMobilePowerupsLayout(std::vector<Node>* roots, float aspect,
     change.apply.push_back(showing(group, false));
     change.restore.push_back(showing(group, true));
   }
-  change.apply.insert(change.apply.begin() + 1, write("capture"));
-  change.apply.push_back(write("restore"));
-  change.restore.insert(change.restore.begin() + 1, write("capture"));
-  change.restore.push_back(write("restore"));
+  // On entry the focused category list shows the equipped icons, but gameplay
+  // reads the three hidden choice lists. Preserve their rows across both
+  // resource swaps as well as the focused list's scroll position.
+  for (auto* script : {&change.apply, &change.restore}) {
+    script->insert(script->begin() + 1, write("capture"));
+    script->insert(script->begin() + 1, choice_rows.begin(), choice_rows.end());
+    script->push_back(write("restore"));
+    script->insert(script->end(), restore_choice_rows.begin(), restore_choice_rows.end());
+  }
   for (auto& root : *roots) {
     if (root.tag != ui::dtb::kCommand || root.kids.size() < 3 || root.kids[2].text != kPanel) continue;
     if (!load) root.kids.push_back(Node::Array({s("finish_load"), reset_mode, invalidate}));

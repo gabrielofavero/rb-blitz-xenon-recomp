@@ -39,10 +39,10 @@ class FpsOverlay final : public rex::ui::DialogBase {
     if (internal.width <= 0 || internal.height <= 0) return true;
     char resolution[32];
 #if defined(RB_BLITZ_IOS)
-    std::snprintf(resolution, sizeof(resolution), "Target %dx%d", internal.width, internal.height);
+    std::snprintf(resolution, sizeof(resolution), "T: %dx%d", internal.width, internal.height);
     char drawable[32]{};
     if (viewport.drawable_width > 0 && viewport.drawable_height > 0)
-      std::snprintf(drawable, sizeof(drawable), "Display %dx%d", viewport.drawable_width,
+      std::snprintf(drawable, sizeof(drawable), "D: %dx%d", viewport.drawable_width,
                     viewport.drawable_height);
 #else
     std::snprintf(resolution, sizeof(resolution), "%d x %d", internal.width, internal.height);
