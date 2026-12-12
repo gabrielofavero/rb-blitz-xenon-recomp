@@ -1302,6 +1302,10 @@ bool PreparePortraitSettings(const std::vector<uint8_t>& source,
 }
 
 namespace {
+constexpr size_t kScrollTimeAfterDisplayNum = 9;
+constexpr float kWideCreditsRowStep = 35.f;
+constexpr float kPortraitCreditsRowStep = 56.f;
+
 using SceneAffine = std::array<float, 12>;
 size_t LayoutMatrix(const PortraitObject& object) {
   return object.type == "Trans" ? 0x11 : PortraitMatrix(object);
@@ -1313,6 +1317,10 @@ std::string_view SceneParent(const PortraitObject& object) {
   const auto at = LayoutMatrix(object) + 105;
   const auto count = Be32(object.data.data() + at);
   return {reinterpret_cast<const char*>(object.data.data() + at + 4), count};
+}
+size_t CreditsDisplayNumOffset(const PortraitObject& list) {
+  // The portrait scene detaches the list, shortening its serialized transform.
+  return 0xD2 + SceneParent(list).size();
 }
 SceneAffine SceneLocal(const PortraitObject& object) {
   SceneAffine result;
@@ -1452,8 +1460,12 @@ bool PrepareMobileScene(const std::vector<uint8_t>& wide, const std::vector<uint
       change.portrait_list = "list_mobile_splash_portrait";
     }
     if (object.name == "credits.lst") {
-      change.wide_rows = Be32(old->data.data() + 0xDA);
-      change.portrait_rows = 6;
+      const auto wide_display_num = CreditsDisplayNumOffset(*old);
+      const auto portrait_display_num = CreditsDisplayNumOffset(object);
+      change.wide_rows = Be32(old->data.data() + wide_display_num);
+      change.portrait_rows = Be32(object.data.data() + portrait_display_num);
+      change.wide_scroll_time = SceneFloat(*old, wide_display_num + kScrollTimeAfterDisplayNum);
+      change.portrait_scroll_time = SceneFloat(object, portrait_display_num + kScrollTimeAfterDisplayNum);
       change.wide_list = LayoutListResource(*old);
       change.portrait_list = "list_mobile_credits_portrait";
     }
@@ -1599,8 +1611,15 @@ bool PreparePortraitCredits(const std::vector<uint8_t>& source,
     return Fail(error, "portrait credits button template revision changed");
   PortraitScene edited(bytes);
   auto& list = *edited.Find("credits.lst");
+  const auto display_num = CreditsDisplayNumOffset(list);
   // The taller rows need fewer display slots to clear the footer during scrolling.
-  PutBe32(list.data.data() + 0xDA, 6);  // UIList display_num
+  PutBe32(list.data.data() + display_num, 6);
+  // UIList measures scroll_time in seconds per row. Scale it with the row
+  // spacing to preserve the vertical speed of the credits.
+  const auto scroll_time_offset = display_num + kScrollTimeAfterDisplayNum;
+  const float scroll_time = SceneFloat(list, scroll_time_offset);
+  PutFloat(list.data.data() + scroll_time_offset,
+           scroll_time * (kPortraitCreditsRowStep / kWideCreditsRowStep));
   PortraitPose(list, 1, 0, 162.09f);
   PortraitFooter(edited, buttons, aspect);
   return PackStored(edited.Build(), scene, error);
@@ -1615,7 +1634,7 @@ bool PreparePortraitCreditsList(const std::vector<uint8_t>& source, float aspect
   PortraitScene edited(bytes);
   // Allow four lines of condensed text per row. The column width also limits
   // the font size on narrow screens so long roles and names stay readable.
-  PutFloat(edited.directory.data() + edited.directory.size() - 29, 56.f);
+  PutFloat(edited.directory.data() + edited.directory.size() - 29, kPortraitCreditsRowStep);
   const float width = ui::PortraitSplash(aspect).width * .94f;
   constexpr float column_inset = 6.f;
   const float column_width = width / 2 - column_inset;

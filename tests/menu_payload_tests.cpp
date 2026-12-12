@@ -4295,6 +4295,20 @@ int main(int argc, char** argv) {
         CHECK_TRUE(font_start != label.end());
         if (font_start != label.end()) CHECK_EQ(u32(&*font_start - 33), 0u);
       }
+
+      BeginCase("fixed portrait credits use the longer row timing in the scene");
+      const auto credits_scene = stored_objects(fixed.at("ui/credits/gen/credits.milo_xbox"));
+      const auto& credits_list = credits_scene.at("credits.lst");
+      constexpr std::string_view credits_resource = "../resource/lists/list_credits.milo";
+      const auto resource = std::search(credits_list.begin(), credits_list.end(),
+                                        credits_resource.begin(), credits_resource.end());
+      CHECK_TRUE(resource != credits_list.end());
+      if (resource != credits_list.end()) {
+        const auto* display_num = &*resource + credits_resource.size();
+        CHECK_EQ(u32(display_num), 6u);
+        const float scroll_time = std::bit_cast<float>(u32(display_num + 9));
+        CHECK_TRUE(std::abs(scroll_time - .64f) < .0001f);
+      }
     }
     BeginCase("mobile title ships both list styles and keeps one native panel in either starting orientation");
     mobile_config.mobile_window_orientation = true;
@@ -4458,8 +4472,27 @@ int main(int argc, char** argv) {
       for (const auto& [path, panel] : {
           std::pair{"ui/av_options/gen/av_options.dtb", "av_options_panel"},
           {"ui/controller_config/gen/controller_config.dtb", "controller_config_panel"},
-          {"ui/credits/gen/credits.dtb", "credits_panel"}, {"ui/tutorials/gen/tutorials.dtb", "tutorials_panel"}}) {
+          {"ui/tutorials/gen/tutorials.dtb", "tutorials_panel"}}) {
         check_panel(layouts(path), panel);
+      }
+      const auto credits = layouts("ui/credits/gen/credits.dtb");
+      const auto* credits_update = check_panel(credits, "credits_panel");
+      const auto* switch_layout = credits_update ? header_test::Find(*credits_update, dtb::kCommand, "if_else") : nullptr;
+      CHECK_TRUE(switch_layout && switch_layout->kids.size() == 4);
+      if (switch_layout && switch_layout->kids.size() == 4) {
+        for (const auto& [branch, seconds] : {std::pair{2, .64f}, {3, .4f}}) {
+          const auto& commands = switch_layout->kids[branch].kids;
+          const auto timing = std::find_if(commands.begin(), commands.end(), [](const auto& command) {
+            const auto& args = command.kids;
+            return command.tag == dtb::kCommand && args.size() == 4 &&
+                args[0].text == "credits.lst" && args[1].text == "set" && args[2].text == "scroll_time";
+          });
+          CHECK_TRUE(timing != commands.end());
+          if (timing != commands.end()) {
+            CHECK_EQ(timing->kids[3].tag, dtb::kFloat);
+            CHECK_TRUE(std::abs(std::bit_cast<float>(timing->kids[3].scalar) - seconds) < .0001f);
+          }
+        }
       }
       const auto calibration = layouts("ui/calibration/gen/calibration.dtb");
       const auto* welcome_update = check_panel(calibration, "cal_welcome_panel");

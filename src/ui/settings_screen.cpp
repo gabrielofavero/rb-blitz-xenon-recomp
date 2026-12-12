@@ -3143,6 +3143,8 @@ void AddMobileSceneLayout(dtb::Node& panel, const input_font::MobileSceneLayout&
         commands.push_back(Cmd({Sym("unless"), Cmd({Sym("=="), Cmd({target, Sym("get"), field}),
                                                     Sym(style)}), Cmd(std::move(change))}));
       }
+      if (const auto scroll_time = portrait ? item.portrait_scroll_time : item.wide_scroll_time)
+        commands.push_back(set(Sym("scroll_time"), number(*scroll_time)));
       if (const auto showing = portrait ? item.portrait_showing : item.wide_showing)
         commands.push_back(Cmd({target, Sym("set_showing"), Sym(*showing ? "TRUE" : "FALSE")}));
     }

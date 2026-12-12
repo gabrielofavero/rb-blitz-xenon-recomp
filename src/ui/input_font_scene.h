@@ -118,6 +118,7 @@ struct MobileSceneObjectLayout {
   std::optional<MobileSceneText> wide_text, portrait_text;
   std::string wide_list, portrait_list;
   int wide_rows = 0, portrait_rows = 0;
+  std::optional<float> wide_scroll_time, portrait_scroll_time;
   std::optional<bool> wide_showing, portrait_showing;
 };
 using MobileSceneLayout = std::vector<MobileSceneObjectLayout>;
