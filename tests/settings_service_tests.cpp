@@ -222,7 +222,7 @@ void TestRefreshSongsDefaultAndOverride() {
 }
 
 void TestControllerSchemeRoundTrip() {
-  BeginCase("controller layout: stable id persists and an absent package cannot be selected");
+  BeginCase("controller layout: Auto is the default and preserves the saved Manual layout");
   schema::SetControllerSchemes({{"retail", "Xbox 360"}, {"one-glyph", "One Glyph"}});
   Scratch scratch;
   const auto paths = Paths(scratch);
@@ -230,10 +230,13 @@ void TestControllerSchemeRoundTrip() {
   service.Boot(nullptr, PathEntry{}, nullptr);
   service.SetCapabilities(CapabilitySnapshot{});
   constexpr auto id = SettingId::kButtonScheme;
+  constexpr auto mode = SettingId::kButtonLayoutMode;
   CHECK_TRUE(service.EffectiveValue(id).text == "retail");
+  CHECK_TRUE(service.EffectiveValue(mode).text == "auto");
   const auto txn = service.BeginEdit(service.revision());
   CHECK_FALSE(service.Set(txn, id, EnumV("missing"), service.capability_revision()).ok);
   CHECK_TRUE(service.Set(txn, id, EnumV("one-glyph"), service.capability_revision()).ok);
+  CHECK_TRUE(service.Set(txn, mode, EnumV("manual"), service.capability_revision()).ok);
   const auto result = service.Commit(txn);
   CHECK_TRUE(result.status == CommitStatus::kSaved);
   CHECK_FALSE(result.restart_required);
@@ -241,7 +244,12 @@ void TestControllerSchemeRoundTrip() {
   reloaded.Boot(nullptr, PathEntry{}, nullptr);
   reloaded.SetCapabilities(CapabilitySnapshot{});
   CHECK_TRUE(reloaded.EffectiveValue(id).text == "one-glyph");
-  CHECK_TRUE(reloaded.store().document().values.at(id).text == "one-glyph");
+  CHECK_TRUE(reloaded.EffectiveValue(mode).text == "manual");
+  const auto use_auto = reloaded.BeginEdit(reloaded.revision());
+  CHECK_TRUE(reloaded.Set(use_auto, mode, EnumV("auto"), reloaded.capability_revision()).ok);
+  CHECK_TRUE(reloaded.Commit(use_auto).status == CommitStatus::kSaved);
+  CHECK_TRUE(reloaded.EffectiveValue(mode).text == "auto");
+  CHECK_TRUE(reloaded.EffectiveValue(id).text == "one-glyph");
   schema::SetControllerSchemes({{"retail", "Xbox 360"}});
 }
 

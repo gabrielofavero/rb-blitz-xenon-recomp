@@ -16,6 +16,7 @@
 #include <rex/logging/log_category.h>
 
 #include "settings/schema.h"
+#include "settings/boot.h"
 #include "assets/texture_override.h"
 #include "loading/load_policy.h"
 #include "store/store_settings.h"
@@ -196,7 +197,7 @@ class CvarHotApplier : public HotApplier {
     if (id == SettingId::kMobileRenderScaleMode) return true;
 #endif
     if (IsResolutionProfile(id)) return true;
-    if (id == SettingId::kButtonScheme) return true;
+    if (IsControllerLayoutSetting(id)) return true;
     if (FindStoreRow(id) != nullptr) {
       return true;
     }
@@ -219,12 +220,18 @@ class CvarHotApplier : public HotApplier {
     }
 #endif
     if (IsResolutionProfile(id)) return QueueResolutionProfile(id, value, error);
-    if (id == SettingId::kButtonScheme) {
+    if (IsControllerLayoutSetting(id)) {
+      const auto* boot = boot::SettingsBoot::Current();
+      const auto* service = boot ? boot->service() : nullptr;
+      const Value mode = id == SettingId::kButtonLayoutMode ? value :
+          service ? service->EffectiveValue(SettingId::kButtonLayoutMode) : Value{};
+      const Value scheme = id == SettingId::kButtonScheme ? value :
+          service ? service->EffectiveValue(SettingId::kButtonScheme) : Value{};
       uint64_t ticket = 0;
-      if (value.kind != ValueKind::kEnum ||
-          !assets::SelectControllerScheme(value.text, &ticket)) {
+      if (mode.kind != ValueKind::kEnum || scheme.kind != ValueKind::kEnum ||
+          !assets::ConfigureControllerLayout(mode.text == "auto", scheme.text, &ticket)) {
         g_controller_scheme_ticket.store(0, std::memory_order_release);
-        *error = "controller layout is not in this boot's catalog";
+        *error = "controller layouts are unavailable";
         return false;
       }
       g_controller_scheme_ticket.store(ticket, std::memory_order_release);
@@ -295,6 +302,7 @@ SettingId IdForToken(std::string_view token) {
 
 std::string_view HotRowToken(SettingId id) {
   if (id == SettingId::kButtonScheme) return "controller.scheme";
+  if (id == SettingId::kButtonLayoutMode) return "controller.layout_mode";
   for (const StoreRow& row : kStoreRows) {
     if (row.id == id) {
       return row.token;

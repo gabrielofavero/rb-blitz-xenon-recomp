@@ -2388,41 +2388,41 @@ void SettingsBoot::AcknowledgeSongSelectionRefresh(uint64_t revision) {
                   {{SettingId::kShowPb, HotApplyStatus::kApplied, {}}}, generation);
 }
 
-void SettingsBoot::NoteControllerLayoutQueued(uint64_t ticket, uint64_t generation,
+void SettingsBoot::NoteControllerLayoutQueued(SettingId id, uint64_t ticket, uint64_t generation,
                                               const Value& value) {
   if (!service_ || ticket == 0 || value.kind != ValueKind::kEnum) return;
-  const auto* record = application_ledger_.Find(SettingId::kButtonScheme);
+  const auto* record = application_ledger_.Find(id);
   if (!record || record->generation != generation || record->phase != ApplyPhase::kQueued ||
       !ValueEquals(record->saved, value)) return;
-  controller_layout_ticket_ = ticket;
-  controller_layout_generation_ = generation;
-  controller_layout_value_ = value;
+  controller_layout_queue_.insert_or_assign(id, QueuedControllerLayout{ticket, generation, value});
   if (application_diagnostics_logged_ < 96) {
     REXLOG_INFO("settings_apply: defer {} rev={} gen={} boundary=next_gpu_frame ticket={}",
-                SettingIdToken(SettingId::kButtonScheme), record->revision, generation, ticket);
+                SettingIdToken(id), record->revision, generation, ticket);
     ++application_diagnostics_logged_;
   }
 }
 
 void SettingsBoot::AcknowledgeControllerLayout(uint64_t ticket, const std::string& scheme) {
-  if (!service_ || ticket == 0 || ticket != controller_layout_ticket_ ||
-      controller_layout_value_.text != scheme ||
-      !ValueEquals(service_->EffectiveValue(SettingId::kButtonScheme),
-                   controller_layout_value_)) return;
-  const auto* record = application_ledger_.Find(SettingId::kButtonScheme);
-  if (!record || record->generation != controller_layout_generation_ ||
-      record->phase != ApplyPhase::kQueued) return;
-  const Value applied = controller_layout_value_;
-  const uint64_t generation = controller_layout_generation_;
-  controller_layout_ticket_ = 0;
-  if (application_diagnostics_logged_ < 96) {
-    REXLOG_INFO("settings_apply: consumer {} rev={} gen={} surface=gpu_frame ticket={} value='{}'",
-                SettingIdToken(SettingId::kButtonScheme), record->revision, generation,
-                ticket, scheme.substr(0, 96));
-    ++application_diagnostics_logged_;
+  if (!service_ || ticket == 0) return;
+  for (auto it = controller_layout_queue_.begin(); it != controller_layout_queue_.end();) {
+    const auto& [id, queued] = *it;
+    // A pad change can supersede this texture request while leaving both preferences intact.
+    if (ticket < queued.ticket) {
+      ++it;
+      continue;
+    }
+    const auto* record = application_ledger_.Find(id);
+    if (record && record->generation == queued.generation && record->phase == ApplyPhase::kQueued &&
+        ValueEquals(service_->EffectiveValue(id), queued.value)) {
+      if (application_diagnostics_logged_ < 96) {
+        REXLOG_INFO("settings_apply: consumer {} rev={} gen={} surface=gpu_frame ticket={} layout='{}'",
+                    SettingIdToken(id), record->revision, queued.generation, ticket, scheme);
+        ++application_diagnostics_logged_;
+      }
+      NoteAppliedRows({{id, queued.value}}, {{id, HotApplyStatus::kApplied, {}}}, queued.generation);
+    }
+    it = controller_layout_queue_.erase(it);
   }
-  NoteAppliedRows({{SettingId::kButtonScheme, applied}},
-                  {{SettingId::kButtonScheme, HotApplyStatus::kApplied, {}}}, generation);
 }
 
 bool SettingsBoot::ObserveResolutionAllocationFailure() {
@@ -2579,8 +2579,11 @@ bool SettingsBoot::RestartPending() const {
     const ApplicationRecord* record = application_ledger_.Find(id);
     if (record && IsResolutionProfile(id) && resolution_profiles_queued_.contains(id) &&
         record->phase == ApplyPhase::kQueued) continue;
-    if (record && id == SettingId::kButtonScheme &&
-        record->phase == ApplyPhase::kQueued && controller_layout_ticket_ != 0) continue;
+    if (record && record->phase == ApplyPhase::kQueued) {
+      const auto queued_layout = controller_layout_queue_.find(id);
+      if (queued_layout != controller_layout_queue_.end() &&
+          queued_layout->second.generation == record->generation) continue;
+    }
     if (record && (record->boundary == ApplyBoundary::kMenuReturn ||
                    record->boundary == ApplyBoundary::kNextSong) &&
         record->phase == ApplyPhase::kDeferred) continue;

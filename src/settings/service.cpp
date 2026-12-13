@@ -757,6 +757,7 @@ ValidationResult Service::StageRestore(uint64_t txn, RestoreProfile profile) {
         {SettingId::kShowCurrency, boolean(true)},
         {SettingId::kSettingsLabels, boolean(false)},
         {SettingId::kButtonScheme, token("retail")},
+        {SettingId::kButtonLayoutMode, token("manual")},
     };
     const Reconciler* reconciler = reconciler_ ? reconciler_ : &default_reconciler_;
     for (const auto& [id, value] : vanilla) {

@@ -828,11 +828,11 @@ void ApplyHotRows(bool force_restart) {
       boot->NoteResolutionProfileQueued(outcome.id, generation, plan.live.at(outcome.id));
       continue;
     }
-    if (outcome.id == ::rb_blitz::settings::SettingId::kButtonScheme &&
+    if (::rb_blitz::settings::IsControllerLayoutSetting(outcome.id) &&
         outcome.status == ::rb_blitz::settings::HotApplyStatus::kApplied) {
       const uint64_t ticket = ::rb_blitz::settings::RuntimeControllerSchemeTicket();
       if (boot && ticket != 0) {
-        boot->NoteControllerLayoutQueued(ticket, generation, plan.live.at(outcome.id));
+        boot->NoteControllerLayoutQueued(outcome.id, ticket, generation, plan.live.at(outcome.id));
         continue;
       }
       outcome.status = ::rb_blitz::settings::HotApplyStatus::kFailed;
@@ -857,7 +857,7 @@ void ApplyHotRows(bool force_restart) {
     const auto found = tokens_by_id.find(outcome.id);
     const std::string token =
         found == tokens_by_id.end() ? std::string(SettingIdToken(outcome.id)) : found->second;
-    if (outcome.id == ::rb_blitz::settings::SettingId::kButtonScheme &&
+    if (::rb_blitz::settings::IsControllerLayoutSetting(outcome.id) &&
         outcome.status == ::rb_blitz::settings::HotApplyStatus::kApplied) {
       REXLOG_INFO("settings_bridge: queued '{}' for provider refresh at the GPU poll boundary",
                   token);

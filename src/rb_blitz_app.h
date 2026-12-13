@@ -212,6 +212,20 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     return needs;
   }
 
+  void OnRun() override {
+    using Clock = std::chrono::steady_clock;
+    if (rex::app::IsShutdownRequested()) return;
+    auto* input = REX_INTERFACE(rex::hid::IInputSystem);
+    auto next_layout_check = Clock::now();
+    while (RunFrame()) {
+      const auto now = Clock::now();
+      if (now >= next_layout_check) {
+        rb_blitz::assets::RefreshAutomaticControllerLayout(input);
+        next_layout_check = now + std::chrono::milliseconds(250);
+      }
+    }
+  }
+
   rex::Result<void> OnConfigure(rex::SettingsRegistry& registry) override {
     using namespace rb_blitz::settings;
     REX_TRY_VOID(RegisterTitleSettings(registry));
@@ -577,25 +591,14 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
           rb_blitz::platform::BundleResources(rex::platform::GetExecutableFolder()) / "assets" / "controller" / "schemes",
           UserRoot() / "controller_schemes",
           [this] { PumpStartupWindow(); });
-      std::string selected = "retail";
-      if (settings_boot_ && settings_boot_->service()) {
-        auto* service = settings_boot_->service();
+      if (auto* service = settings_boot_->service()) {
+        using rb_blitz::settings::SettingId;
         service->RefreshControllerSchemes();
-        const std::string requested =
-            service->RequestedValue(rb_blitz::settings::SettingId::kButtonScheme).text;
-        if (rb_blitz::assets::SelectControllerScheme(requested)) {
-          selected = requested;
-        } else {
-          REXLOG_WARN("button_schemes: saved scheme {} is missing, using retail", requested);
-          rb_blitz::settings::Value fallback;
-          fallback.kind = rb_blitz::settings::ValueKind::kEnum;
-          fallback.text = "retail";
-          service->store().MarkChanged(rb_blitz::settings::SettingId::kButtonScheme,
-                                       fallback, rb_blitz::settings::Origin::kAutomatic);
-          service->store().Save();
-        }
+        rb_blitz::assets::ConfigureControllerLayout(
+            service->EffectiveValue(SettingId::kButtonLayoutMode).text == "auto",
+            service->EffectiveValue(SettingId::kButtonScheme).text);
+        rb_blitz::assets::RefreshAutomaticControllerLayout(REX_INTERFACE(rex::hid::IInputSystem));
       }
-      rb_blitz::assets::SelectControllerScheme(selected);
       if (const char* probe = std::getenv("RB_BLITZ_SCHEME")) {
         if (!rb_blitz::assets::SelectControllerScheme(probe))
           REXLOG_WARN("button_schemes: probe scheme '{}' is unavailable", probe);

@@ -67,6 +67,7 @@ constexpr char kRenderScaleReturnRow[] = "rbbz_scale_return_row";
 constexpr char kRenderScaleRecommended[] = "settings_scale_recommended";
 constexpr char kRenderScaleAdaptiveQuery[] = "rbbz-settings/snapshot/render_scale.adaptive_available/b:1";
 constexpr char kUnhideSongsAction[] = "interface.unhide_all_songs";
+constexpr char kControllerLayoutMode[] = "controller.layout_mode";
 constexpr char kHiddenSongsScreen[] = "settings_hidden_songs_screen";
 constexpr char kUnhideSongsConfirmScreen[] = "settings_unhide_songs_confirm_screen";
 constexpr char kUnhideSongsMessage[] = "settings_unhide_songs_message";
@@ -772,6 +773,9 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       layout_rows[LayoutGroupFor(token)].push_back(LayoutChoiceRow(token, label));
   }
   std::vector<Row> group_rows;
+  group_rows.push_back(SelectRow("settings_layout_mode", kControllerLayoutMode, "Mode",
+                                 "Match your controller automatically or choose a layout in Manual mode",
+                                 Choices({"auto", "Auto", "manual", "Manual"})));
   for (size_t i = 0; i < layout_groups.size(); ++i) {
     const LayoutGroup& group = layout_groups[i];
     const std::string symbol = std::string("settings_layout_") + group.key;
@@ -1831,17 +1835,18 @@ Node UltimateTrialMember(const PanelSpec& panel) {
                    Cmd(std::move(cases))})});
 }
 
-Node UltimateTrialSuccess(const Row& row) {
+Node UltimateTrialSuccess(const Row& row, bool suppress_help) {
   const auto keep_selection = Cmd({Sym("set"), Var("rbbz_settings_index"),
                                    Cmd({Sym(kList), Sym("selected_pos")})});
+  const auto help = HelpWrite(suppress_help ? std::string_view{} : row.symbol);
   const auto* binding = settings::ultimate_adapter::BindingForToken(row.setting);
   if (binding == nullptr ||
       (g_emitting_pause && !settings::ultimate_runtime::CanTrialDuringSong(*binding))) {
     return Cmd({Sym("do"), keep_selection, Cmd({Var("this"), Sym("populate_menu")}),
-                HelpWrite(row.symbol)});
+                help});
   }
   return Cmd({Sym("do"), Cmd({Var("this"), Sym("apply_ultimate_value")}),
-              keep_selection, Cmd({Var("this"), Sym("populate_menu")}), HelpWrite(row.symbol)});
+              keep_selection, Cmd({Var("this"), Sym("populate_menu")}), help});
 }
 
 // `populate_menu`: build the row array, drop what does not apply, then fill the list.
@@ -1896,7 +1901,10 @@ Node PopulateMenu(const PanelSpec& panel) {
   body.push_back(Arr({Var("rows"), Cmd({Sym("array"), Arr(std::move(literal))})}));
 
   std::vector<std::string> hidden;
+  std::vector<std::string> manual_layout_rows;
   for (const Row& row : panel.rows) {
+    if (panel.name.starts_with("settings_controller_layout_") && row.kind == Kind::kSubmenu)
+      manual_layout_rows.push_back(row.symbol);
     if (!row.provider_only) {
       continue;
     }
@@ -1907,6 +1915,11 @@ Node PopulateMenu(const PanelSpec& panel) {
   if (!hidden.empty()) {
     body.push_back(Cmd({Sym("if"), Cmd({Sym("!"), Cmd({Sym("file_exists"), Str(kProviderQuery)})}),
                         DropAll(hidden)}));
+  }
+  if (!manual_layout_rows.empty()) {
+    body.push_back(Cmd({Sym("if"), Cmd({Sym("!"), Cmd({Sym("file_exists"),
+                        Str(Path("snapshot", kControllerLayoutMode, "t:manual"))})}),
+                        DropAll(manual_layout_rows)}));
   }
 
   for (const Row& row : panel.rows) {
@@ -2043,7 +2056,7 @@ size_t ChoiceIndexForSymbol(const Row& row, const std::string_view symbol) {
   return 0;
 }
 
-Node RowCase(const Row& row, const std::string_view symbol) {
+Node RowCase(const Row& row, const std::string_view symbol, bool suppress_help) {
   switch (row.kind) {
     case Kind::kBool: {
       if (row.setting == "guest.overscan") {
@@ -2057,7 +2070,7 @@ Node RowCase(const Row& row, const std::string_view symbol) {
       // shows `On` while its setting is *false*, so it writes the opposite of that.
       const bool write_on_value = is_on != row.inverted;
       return Arr({Sym(symbol), ChangeSetting(row.setting, write_on_value ? "b:0" : "b:1",
-                  g_emitting_pause, UltimateTrialSuccess(row))});
+                  g_emitting_pause, UltimateTrialSuccess(row, suppress_help))});
     }
     case Kind::kSelect: {
       // Confirm advances to the **next** choice and wraps at the last one: a horizontal selector
@@ -2068,7 +2081,7 @@ Node RowCase(const Row& row, const std::string_view symbol) {
         return Arr({Sym(symbol), PreviewDisplayChoice(row.choices[next], g_emitting_pause)});
       return Arr({Sym(symbol), Write(ChoiceSet(row, row.choices[next])),
                   Write(Path("commit", "-", "-")),
-                  CommitResult(g_emitting_pause, UltimateTrialSuccess(row))});
+                  CommitResult(g_emitting_pause, UltimateTrialSuccess(row, suppress_help))});
     }
     case Kind::kSubmenu:
       return Arr({Sym(symbol), EnterScreen(row.screen)});
@@ -2164,11 +2177,14 @@ Node RowCase(const Row& row, const std::string_view symbol) {
 }
 
 // Every case the row table needs, in row order.
+bool SuppressesHelp(const PanelSpec& panel);
+
 std::vector<Node> RowCases(const PanelSpec& panel) {
   std::vector<Node> cases;
+  const bool suppress_help = SuppressesHelp(panel);
   if (LiveBindingRows(panel)) {
     for (size_t i = 0; i < panel.rows.size(); ++i) {
-      Node item = RowCase(panel.rows[i], panel.rows[i].symbol);
+      Node item = RowCase(panel.rows[i], panel.rows[i].symbol, suppress_help);
       item.kids[0] = Node::Int(static_cast<int>(i));
       cases.push_back(std::move(item));
     }
@@ -2176,7 +2192,7 @@ std::vector<Node> RowCases(const PanelSpec& panel) {
   }
   for (const Row& row : panel.rows) {
     for (const std::string& symbol : RowSymbols(row)) {
-      cases.push_back(RowCase(row, symbol));
+      cases.push_back(RowCase(row, symbol, suppress_help));
     }
   }
   return cases;
@@ -2231,6 +2247,7 @@ std::vector<Node> ScrollHelpCases(const PanelSpec& panel) {
 // durable as A is.
 std::vector<Node> DirectionCases(const PanelSpec& panel, const bool forward) {
   std::vector<Node> cases;
+  const bool suppress_help = SuppressesHelp(panel);
   for (const Row& row : panel.rows) {
     if (row.kind != Kind::kSelect) {
       continue;
@@ -2244,7 +2261,8 @@ std::vector<Node> DirectionCases(const PanelSpec& panel, const bool forward) {
                                ? PreviewDisplayChoice(row.choices[target], g_emitting_pause)
                                : Cmd({Sym("do"), Write(ChoiceSet(row, row.choices[target])),
                                       Write(Path("commit", "-", "-")),
-                                      CommitResult(g_emitting_pause, UltimateTrialSuccess(row))})}));
+                                      CommitResult(g_emitting_pause,
+                                                   UltimateTrialSuccess(row, suppress_help))})}));
     }
   }
   return cases;
@@ -2485,7 +2503,7 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
       for (const auto& symbol : RowSymbols(row)) {
         literal.push_back(Sym(symbol));
         preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite(row.symbol)})}));
-        select.push_back(RowCase(row, symbol));
+        select.push_back(RowCase(row, symbol, SuppressesHelp(panel)));
       }
       if (row.kind == Kind::kBool) fill.push_back(FilterBooleanRow(row));
       continue;

@@ -127,7 +127,12 @@ enum class SettingId : uint16_t {
   kFpsLimit = 106,
   kAchievementSize = 107,
   kScrollbarShortcuts = 108,
+  kButtonLayoutMode = 109,
 };
+
+constexpr bool IsControllerLayoutSetting(SettingId id) {
+  return id == SettingId::kButtonScheme || id == SettingId::kButtonLayoutMode;
+}
 
 constexpr bool IsPauseMenuSetting(SettingId id) {
   return id == SettingId::kHidePauseAchievements || id == SettingId::kHidePauseExitGame ||

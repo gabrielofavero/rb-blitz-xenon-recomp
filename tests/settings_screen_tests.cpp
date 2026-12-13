@@ -5311,6 +5311,7 @@ void TestControllerLayoutCatalogPage() {
   CHECK_TRUE(PageRows("settings_controls_pause_panel") ==
              PageRows("settings_controls_panel"));
   const std::vector<std::string> groups = {
+      "settings_layout_mode_auto", "settings_layout_mode_manual",
       "settings_layout_xbox", "settings_layout_playstation",
       "settings_layout_nintendo", "settings_layout_others"};
   CHECK_TRUE(PageRows("settings_controller_layout_panel") == groups);
@@ -5336,10 +5337,33 @@ void TestControllerLayoutCatalogPage() {
   CHECK_TRUE(active_label);
   const auto requests = RequestPaths();
   CHECK_TRUE(std::find(requests.begin(), requests.end(),
+                       "rbbz-settings/snapshot/controller.layout_mode/t:manual") != requests.end());
+  CHECK_TRUE(std::find(requests.begin(), requests.end(),
+                       "rbbz-settings/set/controller.layout_mode/t:auto") != requests.end());
+  CHECK_TRUE(std::find(requests.begin(), requests.end(),
+                       "rbbz-settings/set/controller.layout_mode/t:manual") != requests.end());
+  CHECK_TRUE(std::find(requests.begin(), requests.end(),
                        "rbbz-settings/set/controller.scheme/t:test-markers") != requests.end());
   CHECK_TRUE(std::find(requests.begin(), requests.end(),
                        "rbbz-settings/snapshot/controller.scheme/t:retail") != requests.end());
   const auto authored = DefinitionRoots();
+  for (const auto* panel : {"settings_controller_layout_panel", "settings_controller_layout_pause_panel"}) {
+    bool gates_manual_groups = false;
+    for (const auto& root : authored) {
+      if (root.kids.size() < 3 || root.kids[2].text != panel) continue;
+      std::vector<const dtb::Node*> members;
+      CollectMembers(root, "populate_menu", &members);
+      for (const auto* member : members) {
+        for (const auto* statement : DoStatements(*member)) {
+          gates_manual_groups |= HasWord(*statement, "rbbz-settings/snapshot/controller.layout_mode/t:manual") &&
+                                 HasWord(*statement, "remove_elem") &&
+                                 HasWord(*statement, "settings_layout_xbox") &&
+                                 HasWord(*statement, "settings_layout_others");
+        }
+      }
+    }
+    CHECK_TRUE(gates_manual_groups);
+  }
   const auto browse = CaseWords(authored, "settings_layout_xbox");
   CHECK_TRUE(std::find(browse.begin(), browse.end(), "rbbz-settings/set/controller.scheme/t:retail") ==
              browse.end());

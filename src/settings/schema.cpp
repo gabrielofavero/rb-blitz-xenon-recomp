@@ -412,6 +412,13 @@ std::vector<SchemaRow> BuildTable() {
     rows.push_back(Row(std::move(d), {"interface", "settings_label_size"}, "settings_labels",
                        "Size", "Choose the settings description size. Applies immediately."));
   }
+  {
+    Descriptor d = Make(SettingId::kButtonLayoutMode, Category::kController, Provider::kNative,
+                        WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("auto"));
+    d.choices = Choices({{"auto", "Auto"}, {"manual", "Manual"}});
+    rows.push_back(Row(std::move(d), {"controller", "layout_mode"}, "", "Mode",
+                       "Match your controller automatically or choose a layout in Manual mode."));
+  }
   rows.push_back(Row(Make(SettingId::kButtonScheme, Category::kController, Provider::kNative,
                           WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("retail"),
                           "controller_schemes"),
@@ -736,10 +743,10 @@ constexpr StrategyEntry kStrategies[] = {
      "hid the caption on the next frame (docs/settings/status.md, Settings Labels)"},
     {SettingId::kSettingsLabelSize, ApplicationStrategy::kHot,
      "the caption renderer reads settings_help_size on every draw; no guest rebuild is needed"},
+    {SettingId::kButtonLayoutMode, ApplicationStrategy::kHot,
+     "The texture provider switches between the detected controller and the saved layout."},
     {SettingId::kButtonScheme, ApplicationStrategy::kHot,
-     "P3 owner screenshots show One Glyph changing A, Test Markers changing A/B, and Xbox 360 "
-     "restoring retail art in the Controls footer. The live log records GPU texture invalidation "
-     "and button-sheet replacement (docs/settings/status.md, Layout selector)."},
+     "The texture provider refreshes button art when the active layout changes."},
     {SettingId::kHideExitGame, ApplicationStrategy::kRestart, ""},
     {SettingId::kHidePauseAchievements, ApplicationStrategy::kMenuReturn,
      "The pause panel rebuilds its native list and acknowledges the saved visibility at entry."},
