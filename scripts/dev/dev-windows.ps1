@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('build', 'run', 'run-game', 'run-normal', 'run-window', 'run-no-dlc', 'no-dlc', 'run-mobile', 'quick', 'installer', 'build-installer', 'help', '--help', '-h')]
+    [ValidateSet('build', 'run', 'run-game', 'run-normal', 'run-window', 'run-no-dlc', 'no-dlc', 'run-mobile', 'quick', 'installer', 'build-installer', 'build-portable', 'help', '--help', '-h')]
     [string]$Action = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -550,12 +550,14 @@ Usage:
   bash ./dev.sh run [game] [options] [engine arguments]
   bash ./dev.sh build [-Configure] [cmake arguments]
   bash ./dev.sh build-installer [installer arguments]
+  bash ./dev.sh build-portable [--output DIR]
   bash ./dev.sh --help
 
 In Bash, load with: source ./dev.sh
   run-game [options] [engine arguments]
   build-game [-Configure] [cmake arguments]
   build-installer [installer arguments]
+  build-portable [--output DIR]
   dev-help
 
 Launch options (combine as needed):
@@ -602,6 +604,15 @@ Set-Alias -Name run-game-quick -Value Run-BlitzQuick -Force
 Set-Alias -Name run-game-no-dlc -Value Run-BlitzNoDlc -Force
 Set-Alias -Name run-game-mobile -Value Run-BlitzMobile -Force
 Set-Alias -Name build-installer -Value Invoke-InstallerBuild -Force
+function build-portable {
+    if ('--help' -notin $args -and '-h' -notin $args) {
+        Build-Blitz -ErrorAction Stop
+    }
+    $arch = $Global:RbBlitzPreset.Split('-')[1]
+    $build = Join-Path $Global:RbBlitzRoot "out/build/$Global:RbBlitzPreset"
+    & python (Join-Path $Global:RbBlitzRoot 'installer/tools/portable_zip.py') --build-dir $build --arch $arch @args
+    if ($LASTEXITCODE -ne 0) { throw "Portable packaging failed (exit $LASTEXITCODE)." }
+}
 Set-Alias -Name dev-help -Value Get-BlitzHelp -Force
 
 # In an interactive session, show all matching aliases when Tab is pressed
@@ -636,6 +647,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         'quick' { Run-BlitzQuick @Rest }
         'installer' { Invoke-InstallerBuild @Rest }
         'build-installer' { Invoke-InstallerBuild @Rest }
+        'build-portable' { build-portable @Rest }
         default { Get-BlitzHelp }
     }
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

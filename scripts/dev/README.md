@@ -81,6 +81,7 @@ Platform acceptance limits still apply; see the main guide's platform table.
 | `run-game-mobile` | `run-mobile` | Launch with `--mobile`. |
 | `run-game-quick` | `quick` | Launch with `--quick`; Windows also injects title-screen input by default. |
 | `build-installer [arguments]` | `build-installer` or `installer` | Build and dispatch to the existing platform package pipeline. |
+| `build-portable [--output DIR]` | `build-portable` | Build a desktop ZIP with first-launch game import. |
 | `dev-help` | `help`, `--help`, or `-h` | Show help without building or launching. |
 
 `build --configure` forces configure before building on desktop. Bash functions
@@ -194,6 +195,32 @@ Mac configuration defaults to `~/Library/Application Support/rb_blitz`. See the
 Additional arguments go to the packager, not to CMake. Packaging details and
 outputs: [Windows](../../installer/README.md), [Mac](../../installer/macos/README.md),
 [Linux](../../installer/linux/README.md), [iOS](../../installer/ios/README.md).
+
+## Portable desktop ZIPs
+
+Run `bash ./dev.sh build-portable` on Windows, Linux, or macOS, or
+`./dev.ps1 build-portable` in Windows PowerShell. In a sourced shell, use
+`build-portable`. The command builds the native architecture and writes
+`out/portable/RockBandBlitz-<version>-<arch>-<platform>-portable.zip`.
+Use `--output DIR` to change the destination.
+
+The ZIP includes the runtime, libraries, redistributable resources, and notices.
+Extract it into a writable folder and open `rb_blitz.exe`, `rb_blitz`, or
+`Rock Band Blitz.app`. First launch imports the player's Xbox 360 package or
+extracted game folder and offers a download, local import, or skip for Ultimate.
+The checkout still needs the normal private build input for recompilation.
+
+Each copy keeps imported game files, settings, saves, and DLC in its own
+`Data` folder. Players can select an existing save folder and a DLC library
+during setup. The game scans the local library too, and downloads use it when
+the selected library is unavailable for writing. Run the executable with
+`--portable-setup` to revisit locations, or use
+`open -n "Rock Band Blitz.app" --args --portable-setup` on macOS. Keep `Data`
+beside the executable or app when moving a copy.
+
+Linux needs the host graphics stack, libcurl, and XDG Desktop Portal or Zenity for
+the file picker. Native Wayland setup dialogs use Zenity. macOS development ZIPs
+use the audited ad-hoc-signed app.
 
 ## iOS commands on a Mac
 

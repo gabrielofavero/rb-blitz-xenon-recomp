@@ -3,7 +3,9 @@
 #include "zip.h"
 #include "util/sha256.h"
 
-#if !defined(RB_BLITZ_IOS) && !defined(__ANDROID__) && !defined(RB_BLITZ_XBOX_UWP)
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+#include "download.h"
+#elif !defined(RB_BLITZ_IOS) && !defined(__ANDROID__) && !defined(RB_BLITZ_XBOX_UWP)
 #include <curl/curl.h>
 #endif
 #include <algorithm>
@@ -30,6 +32,19 @@ bool Download(const fs::path& file, const PinsUltimate& pins, const ImportCallba
 #if defined(RB_BLITZ_IOS) || defined(__ANDROID__) || defined(RB_BLITZ_XBOX_UWP)
   SetError(error, "The platform Ultimate download transport is unavailable");
   return false;
+#elif defined(_WIN32)
+  DownloadRequest request;
+  request.url = pins.url;
+  request.destination = file;
+  request.expected_size = pins.size;
+  request.expected_sha256 = pins.sha256;
+  request.cancelled = callbacks.cancelled;
+  request.progress = [&](int percent) {
+    if (callbacks.progress) callbacks.progress(percent * 40 / 100,
+        callbacks.Text("recomp.setup.downloading_ultimate", "Downloading Ultimate"));
+  };
+  DownloadResult result;
+  return DownloadToFile(request, &result, error);
 #else
   static std::once_flag initialized;
   static CURLcode init_result;
@@ -56,7 +71,7 @@ bool Download(const fs::path& file, const PinsUltimate& pins, const ImportCallba
   curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
   curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(curl, CURLOPT_USERAGENT, "rb_blitz_macos_launcher/0.1");
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, "rb_blitz_setup/1.0");
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &state);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +[](char* bytes, size_t size, size_t count, void* opaque) -> size_t {
     auto& state = *static_cast<State*>(opaque);

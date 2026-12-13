@@ -1,16 +1,26 @@
 # Portable desktop packages
 
-**Status** — Planning, 2026-12-05. Implementation, package builds, and native acceptance are pending.
+**Status** — Desktop development ZIPs implemented. Native release acceptance and
+the full Advanced experience are pending. The development ZIP, first-launch
+setup, and relocatable `Data/` layout are described in the
+[development commands](../../../scripts/dev/README.md#portable-desktop-zips).
+The [portable acceptance inventory](../../../scripts/acceptance/portable_coverage.json)
+tracks Windows, Linux, and macOS coverage.
+
+Windows amd64 development validation used `./dev.ps1 build-portable`. The
+resulting ZIP passed the archive audit with 1,248 files. Headless importer,
+filesystem, DLC, and command-routing checks passed. Native Linux, macOS, and
+Windows arm64 builds and both live portable acceptance cases remain pending.
 
 ## 1. Deliverables
 
 | Platform | Download | First launch | Default storage |
 | --- | --- | --- | --- |
-| Windows | `RockBandBlitz-<version>-<arch>-windows-portable.zip` | Extract to a writable folder and open `Rock Band Blitz.exe`. Include a separate `Rock Band Blitz Advanced.exe`. | `Data/` beside the launchers. |
-| Linux | `RockBandBlitz-<version>-<arch>-linux-portable.tar.gz` | Extract to a writable folder. Run the game launcher or the separate Advanced launcher. | `Data/` beside the launchers. |
-| macOS | `RockBandBlitz-<version>-<arch>-macos.dmg` | Copy the folder containing `Rock Band Blitz.app` and `Rock Band Blitz Advanced.app` to a writable location and open the game. | Existing per-user locations. Setup and Advanced offer **Use a portable data folder**. |
+| Windows | `RockBandBlitz-<version>-<arch>-windows-portable.zip` | Extract to a writable folder and open `rb_blitz.exe`. | `Data/` beside the executable. |
+| Linux | `RockBandBlitz-<version>-<arch>-linux-portable.zip` | Extract to a writable folder and open `rb_blitz`. | `Data/` beside the executable. |
+| macOS | `RockBandBlitz-<version>-<arch>-macos-portable.zip` | Extract into a writable folder and open `Rock Band Blitz.app`. | `Data/` beside the app. |
 
-The archives contain the recompiled runtime, its libraries, project-authored resources, and third-party notices. Players supply their Xbox 360 game data and choose whether to install Ultimate during setup. Keep the existing Windows installer, Linux `.deb`/`.rpm`, and macOS `.pkg` routes available. Qualify each architecture individually. Windows amd64, Linux amd64, and macOS arm64 are the initial targets. Windows/Linux arm64 and macOS amd64 need separate acceptance before publication. AppImage is outside the initial delivery.
+The archives contain the recompiled runtime, its libraries, project-authored resources, and third-party notices. Players supply their Xbox 360 game data and choose whether to install Ultimate during setup. The development ZIP opens platform dialogs before starting the guest. `--portable-setup` reopens folder settings. The remaining sequence covers release qualification and the separate Advanced launchers. Keep the existing Windows installer, Linux `.deb`/`.rpm`, and macOS `.pkg` routes available. Qualify each architecture individually. Windows amd64, Linux amd64, and macOS arm64 are the initial targets. Windows/Linux arm64 and macOS amd64 need separate acceptance before publication.
 
 ## 2. Existing implementation
 
@@ -26,8 +36,8 @@ The archives contain the recompiled runtime, its libraries, project-authored res
 
 | ID | Decision |
 | --- | --- |
-| D1 | Anchor portable defaults to the extracted package root. A release-owned launcher or marker selects portable mode on Windows and Linux. Launching from a shortcut or another working directory resolves the same roots. Use `Data/game/` for the imported base and its Ultimate overlay, `Data/saves/` for the runtime user-data root, `Data/config/` for preferences and controller profiles, and `Data/DLCs/` for the local song library. Keep other app-owned writes, including caches, logs and download state, under `Data/` where the runtime supports custom roots. Audit actual write paths before calling the package portable. |
-| D2 | Store paths inside the portable data tree relative to it. Persist an external folder as an explicit override and show its resolved location in Advanced. Keep legacy markers and profile/path precedence compatible, including explicit developer overrides. On macOS reuse existing per-user data by default and keep portable data outside both `.app` bundles. If the player moves the selected folder or takes it to a new Mac, they can select it again in Advanced and reuse its import and preferences. |
+| D1 | Anchor portable defaults to the extracted package root. A package marker selects portable mode. Launching from a shortcut or another working directory resolves the same roots. Use `Data/game/` for the imported base and its Ultimate overlay, `Data/saves/` for the runtime user-data root, `Data/config/` for preferences and controller profiles, and `Data/DLCs/` for the local song library. Keep caches and updates under `Data/`. Diagnostics and download receipts follow the selected save root. |
+| D2 | Store paths inside the portable data tree relative to it. Persist an external folder as an explicit override and show its resolved location in setup. Keep legacy markers and explicit developer overrides supported. On macOS keep portable data beside the app and use the per-user locations for installed builds. |
 | D3 | Show the effective save and DLC locations and allow **Change folder** without requiring a picker. Existing files stay at their original location when a path changes. Show both paths before confirmation, including when the new save folder is empty. To take existing saves along, let the player select an existing compatible save folder or copy saves with the game closed. Validate writability and reject a user-data root inside the imported game tree. |
 | D4 | **Use an existing DLC folder** scans that library in place as well as the local `DLCs/` folder. Use the selected library for downloads when it is writable. Otherwise, use the local DLC folder and show the effective destination. A missing external folder leaves local content available and retains the selection for reconnection. Reuse existing DLC identity, precedence, and on-disk path handling so scans, download receipts, and library operations agree. |
 | D5 | A normal launch opens the standalone Blitz setup window when the selected data root has no valid install. Select an Xbox 360 STFS package or extracted folder, preview the matched game and destination, and offer **Download Ultimate**, **Choose ZIP or folder**, or **Skip Ultimate**. Show progress and cancellation, then start the game with the committed roots. A valid completed install starts directly. Use verified local content when offline. Repair and retries reuse recoverable imports, keep prior verified content, and preserve the player's Game Version unless they explicitly install and select Ultimate. |
@@ -76,7 +86,7 @@ The picker returns the selection to the same setup page for validation. Cancel r
 
 ### 5. Package and qualify each release artifact
 
-- Assemble the Windows ZIP from the audited Windows payload and launchers. Assemble the Linux tarball from the reviewed native stage with relative runtime paths and preserved executable bits. Extend the macOS bundle audit for both app entry points, then create and qualify the Developer ID-signed, notarized DMG. Check the signed artifact with Gatekeeper on a clean Mac. Keep architecture and platform checks independent. [Apple packaging guidance](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+- Assemble the Windows ZIP from the audited Windows payload. Assemble the Linux ZIP from the reviewed native stage with relative runtime paths and preserved executable bits. Qualify the macOS app ZIP with Developer ID signing, notarization, and Gatekeeper on a clean Mac. Keep architecture and platform checks independent. [Apple packaging guidance](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
 - Keep distributables free of the build machine's imported game, Ultimate, user files and machine-specific paths. Audit expanded inventories and dependency closure and publish hashes alongside approved artifacts. Package updates replace managed runtime files and preserve the entire data tree. Verify an update within a portable folder and a Finder replacement of the macOS apps. Document how to move the portable data folder and how to recover or repoint it after moving a disk.
 - **Exit gate.** Every published filename matches its audited architecture and platform. Release docs include the package contents, first-launch flow, data locations, update steps, and qualified native configurations. Developer ID access, Linux dependency qualification and untested architectures are reported per artifact.
 
@@ -86,7 +96,7 @@ The picker returns the selection to the same setup page for validation. Cancel r
 | --- | --- |
 | Host tests | Extend the existing importer, paths, DLC and packaging suites for relocation, two-copy isolation, legacy settings, read-only paths, Unicode, corrupt inputs, cancellation, disk-full rollback, concurrent launch/recovery, and upgrades. Use synthetic fixtures for the automated import and package audits. |
 | Native release builds | Build Windows with `cmake --build --preset win-amd64-release` and the relevant existing `linux-*-release` and `mac-*-release` presets on native hosts. Run Windows payload executables through the CTest registrations or `rb_blitz_windows_test_runner.exe`. Inspect Windows runtime dependencies, Linux ELF dependency closure, and macOS signatures and dependency resolution. |
-| Fresh and warm launch | From the final archive or DMG on each qualified platform, test an extracted folder and a supported STFS package, Retail and Ultimate, skipping Ultimate, a lost or canceled picker, invalid source, and retry. Remove the original import source after success and relaunch. Test from the file manager with spaces and Unicode in the package and data paths. |
+| Fresh and warm launch | From the final ZIP on each qualified platform, test an extracted folder and a supported STFS package, Retail and Ultimate, skipping Ultimate, a lost or canceled picker, invalid source, and retry. Remove the original import source after success and relaunch. Test from the file manager with spaces and Unicode in the package and data paths. |
 | Shared panels and native pickers | Compare setup, progress, error, confirmation and Advanced screenshots across all three desktops. Check high DPI, narrow windows, long translated labels, visible focus, and keyboard, mouse and controller input on the shared panels. Confirm and cancel native pickers, check focus and held-input release on return, and exercise Linux picker fallbacks. |
 | Data and recovery | Save progress, change an option, and install or load a DLC song. Move the portable data and verify the save, settings and library after relaunch. Check an external DLC drive across read-only, disconnect and reconnect states. Run Advanced after a failed game start, repair a damaged import and restore settings, then verify saves and DLC survive. |
 | Installed regressions | Check the existing Windows installer and built Linux/macOS installed routes for install, upgrade, launch and preservation of existing paths and data. Verify that the portable release neither claims the installer identity nor requires an installer receipt. |

@@ -39,7 +39,12 @@
 #include "generated/toolchain_build.h"
 #include "diag/probe.h"
 #include "enhancements.h"
+#include "fs/atomic_file.h"
 #include "fs/path_policy.h"
+#include "platform/desktop_portable_paths.h"
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+#include "platform/desktop_portable_setup.h"
+#endif
 #include "hooks/gpu_ring_wait.h"
 #include "hooks/render_settings.h"
 #include "hooks/menu_filter.h"
@@ -158,6 +163,23 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   int RunEntry(const rex::CLIArgList& args) {
     InitializeEarlyLocale();
     startup_args_ = rb_blitz::platform::NormalizeBootstrapArguments(args);
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+    rb_blitz::fs::FileLock portable_run;
+    portable_data_ = rb_blitz::platform::DesktopPortableData(rex::platform::GetExecutableFolder());
+    if (!portable_data_.empty()) {
+      std::string error;
+      // Hold the package lock through gameplay, including any setup transactions.
+      if (!portable_run.Acquire(portable_data_ / ".runtime", &error, false)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Rock Band Blitz", error.c_str(), nullptr);
+        return 1;
+      }
+      const auto command = rb_blitz::platform::CommandLineArguments();
+      const auto setup = rb_blitz::platform::RunDesktopPortableSetup(
+          portable_data_, std::ranges::find(command, rb_blitz::platform::kDesktopPortableSetupSwitch) != command.end());
+      if (!setup) return 0;
+      portable_ultimate_ = *setup;
+    }
+#endif
 #if defined(RB_BLITZ_IOS)
     if (!rb_blitz::platform::RunIOSStartupAdvancedMenu()) return 1;
 #endif
@@ -301,6 +323,18 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(SetTitleDefault(log_root, (native.user / "Diagnostics").string()));
 #else
     REX_TRY_VOID(SetTitleDefault(root, rex::platform::GetExecutableFolder().string()));
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+    if (!portable_data_.empty()) {
+      REX_TRY_VOID(SetTitleDefault(title_paths.game_root, (portable_data_ / "game").string()));
+      REX_TRY_VOID(SetTitleDefault(title_paths.update_root, (portable_data_ / "updates").string()));
+      REX_TRY_VOID(SetTitleDefault(title::dlc_root, (portable_data_ / "DLCs").string()));
+      REX_TRY_VOID(SetTitleDefault(REX_PATHS().user_root, (portable_data_ / "saves").string()));
+      REX_TRY_VOID(SetTitleDefault(REX_PATHS().cache_root, (portable_data_ / "cache").string()));
+      REX_TRY_VOID(SetTitleDefault(REX_PATHS().config_file, (portable_data_ / "config/rb_blitz.toml").string()));
+      REX_TRY_VOID(SetTitleDefault(log_root, "{app.user_root}/Diagnostics"));
+    } else
+#endif
+    {
     REX_TRY_VOID(SetTitleDefault(title_paths.game_root, (rex::platform::GetExecutableFolder() / "game").string()));
 #if defined(_WIN32)
     REX_TRY_VOID(SetTitleDefault(REX_PATHS().user_root, (rex::platform::GetUserFolder() / "Rock Band Blitz").string()));
@@ -323,6 +357,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(SetTitleDefault(title::dlc_root, (ios_documents_root_ / "DLCs").string()));
 #endif
 #endif
+    }
 #endif
     schema::SetMobilePreviewEnabled(title::mobile_preview.Get(),
 #if defined(__APPLE__) && !defined(RB_BLITZ_IOS)
@@ -346,6 +381,13 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     settings_boot_->ConfigurePaths(config_root, std::move(release));
 #elif defined(RB_BLITZ_ANDROID)
     settings_boot_->ConfigurePaths(rb_blitz::platform::AndroidAppPaths().user);
+#elif defined(RBBLITZ_DESKTOP_PORTABLE)
+    auto release = schema::CurrentReleaseSettings();
+    if (!portable_data_.empty()) {
+      release.rules[SettingId::kTarget].default_value =
+          Value{.kind = ValueKind::kEnum, .text = portable_ultimate_ ? "ultimate" : "common"};
+    }
+    settings_boot_->ConfigurePaths(rex::platform::GetExecutableFolder(), std::move(release));
 #else
     settings_boot_->ConfigurePaths(rex::platform::GetExecutableFolder());
 #endif
@@ -1000,10 +1042,17 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     const auto safe_updates = xbox_storage_.local_state / "Updates";
 #else
     const auto native = rb_blitz::settings::NativeUserRootsFromEnvironment();
-    const auto safe_user = native.data.empty()
+    auto safe_user = native.data.empty()
         ? rex::platform::GetUserFolder() / "Rock Band Blitz" : native.data;
-    const auto safe_cache = native.cache.empty() ? safe_user / "cache" : native.cache;
-    const auto safe_updates = safe_user / "updates";
+    auto safe_cache = native.cache.empty() ? safe_user / "cache" : native.cache;
+    auto safe_updates = safe_user / "updates";
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+    if (!portable_data_.empty()) {
+      safe_user = portable_data_ / "saves";
+      safe_cache = portable_data_ / "cache";
+      safe_updates = portable_data_ / "updates";
+    }
+#endif
 #endif
     auto redirect = [&](auto& setting, const std::filesystem::path& fallback) -> rex::Result<void> {
       if (!setting.Get().empty() && rb_blitz::fs::IsSameOrInside(setting.Get(), game)) {
@@ -1019,6 +1068,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(redirect(GetTitleRuntime().GetTitlePaths().update_root, safe_updates));
     return rex::Ok();
   }
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+  std::filesystem::path portable_data_;
+  bool portable_ultimate_ = false;
+#endif
 #if !defined(RB_BLITZ_XBOX_UWP)
   static bool VulkanLoaderIsUsable() {
     rex::platform::DynamicLibrary loader;
@@ -1260,6 +1313,7 @@ inline void RbBlitzApp::ConfigureDisplayAndRestart() {
     context.target = target;
     context.developer_arguments = rb_blitz::platform::CommandLineArguments();
     if (!context.developer_arguments.empty()) context.developer_arguments.erase(context.developer_arguments.begin());
+    std::erase(context.developer_arguments, rb_blitz::platform::kDesktopPortableSetupSwitch);
     rb_blitz::dlc::DrainRefreshForRestart();
     bool ready = false;
     if (!GetUI().RunSynchronous([&] {

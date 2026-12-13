@@ -32,6 +32,9 @@ class DevCommandsTests(unittest.TestCase):
         self.env_patch = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "config")}, clear=True)
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
+        home = patch.object(Path, "home", return_value=self.root)
+        home.start()
+        self.addCleanup(home.stop)
 
     def test_native_architectures(self):
         for target in ("linux", "mac"):
@@ -153,6 +156,27 @@ class DevCommandsTests(unittest.TestCase):
             self.assertEqual(dev.main(["linux", "build-installer", "--version", "1.0.0"]), 17)
             execute.assert_not_called()
 
+    def test_build_portable_uses_native_architecture_and_packager(self):
+        with patch.object(dev.platform, "system", return_value="Linux"), \
+                patch.object(dev.platform, "machine", return_value="aarch64"), \
+                patch.object(dev, "build_game", return_value=0) as build, \
+                patch.object(dev, "execute", return_value=0) as execute:
+            self.assertEqual(dev.main(["linux", "build-portable", "--output", "out/with spaces"]), 0)
+            build.assert_called_once_with("linux", ["--target", "rb_blitz", "rb_blitz_controller_schemes"])
+            self.assertEqual(execute.call_args.args[0][2:], [
+                "--build-dir", str(self.root / "out/build/linux-arm64-release"),
+                "--portable", "arm64", "--output", "out/with spaces"])
+            build.return_value = 17
+            execute.reset_mock()
+            self.assertEqual(dev.main(["linux", "build-portable"]), 17)
+            execute.assert_not_called()
+        with patch.object(dev.platform, "system", return_value="Darwin"), \
+                patch.object(dev, "execute", return_value=0) as execute:
+            self.assertEqual(dev.main(["mac", "build-portable"]), 0)
+            execute.assert_called_once_with(["sh", str(self.root / "installer/macos/build.sh"), "--portable"])
+            with self.assertRaisesRegex(ValueError, "Use build-ios"):
+                dev.main(["ios", "build-portable"])
+
     def test_ios_uses_device_paths_and_never_host_game_directory(self):
         with patch.object(dev, "execute", return_value=0) as execute:
             dev.run_game("ios", ["--device", "device with spaces", "--normal", "--bundle-id", "test.app"])
@@ -202,7 +226,9 @@ run-game-mobile "$2"
         )
         env = dict(SHELL_ENV, RBBLITZ_DEV_PLATFORM="mac", DEVELOPER_DIR="/Parent Xcode")
         args = ["--ultimate-source", "Archive with spaces.zip"]
-        expected = [b"/Xcode with spaces", os.fsencode(str(self.root / "local tools")), *map(os.fsencode, args)]
+        shell_root = subprocess.check_output([BASH, "-c", 'cd -- "$1" && pwd', "dev-test", str(self.root)],
+                                             env=SHELL_ENV).strip()
+        expected = [b"/Xcode with spaces", shell_root + b"/local tools", *map(os.fsencode, args)]
         for command in ([BASH, str(entry), "build-ios", *args],
                         [BASH, str(entry), "--platform", "ios", "build", *args]):
             result = subprocess.run(command, env=env, capture_output=True)

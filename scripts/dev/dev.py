@@ -20,10 +20,11 @@ Or load commands in Bash/zsh: source ./dev.sh
   run-game [--mobile | --mobile-rotation] [--touch] [--window] [--normal] [--no-dlc] [engine arguments]
   run-game-quick                 Windowed, empty DLC, skip offline dialogs
   build-installer [packager arguments]
+  build-portable [--output DIR]   Desktop first-launch importer ZIP
   dev-help
 
 Actions: build, build-ios, run (or run-game), run-normal, run-window, run-mobile,
-         run-no-dlc (or no-dlc), quick, build-installer (or installer), help
+         run-no-dlc (or no-dlc), quick, build-installer (or installer), build-portable, help
 
 Mobile runs use mobile settings and mouse-as-touch in a portrait window.
 Settings are copied under out/dev-mobile; saved settings are never edited.
@@ -259,6 +260,16 @@ def main(argv: list[str]) -> int:
         if argv[:1] == ["game"]:
             argv.pop(0)
         return run_game(target, argv)
+    if action == "build-portable":
+        if target == "ios":
+            raise ValueError("build-portable is for Windows, Linux and macOS. Use build-ios for an IPA.")
+        if target == "mac":
+            return execute(["sh", str(ROOT / "installer/macos/build.sh"), "--portable", *argv])
+        name = preset(target)
+        result = build_game(target, ["--target", "rb_blitz", "rb_blitz_controller_schemes"])
+        return result or execute([sys.executable, str(ROOT / "installer/linux/package.py"),
+                                  "--build-dir", str(ROOT / "out/build" / name),
+                                  "--portable", name.split("-")[1], *argv])
     if action in ("installer", "build-installer"):
         if target == "ios":
             return build_game(target, argv)

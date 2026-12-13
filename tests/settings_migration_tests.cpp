@@ -15,6 +15,7 @@
 #include "profile/profile_path.h"
 #include "settings/migration.h"
 #include "settings/paths.h"
+#include "platform/desktop_portable_paths.h"
 #include "settings/store.h"
 
 #include <filesystem>
@@ -139,6 +140,26 @@ void TestPathFile() {
   CHECK_STR_EQ(ResolvePathValue("saves", file, fs::path("fallback")).string(),
                (file.parent_path() / "saves").string());
   CHECK_STR_EQ(ResolvePathValue("", file, fs::path("fallback")).string(), "fallback");
+
+  BeginCase("paths: a portable desktop copy resolves relative roots after a move");
+  for (const auto& name : {"portable copy", "moved copy"}) {
+    const auto root = scratch.base / name;
+#if defined(__APPLE__)
+    const auto bin = root / "Rock Band Blitz.app/Contents/MacOS";
+#else
+    const auto bin = root;
+#endif
+    WriteFile(bin / rb_blitz::platform::kDesktopPortableMarker, "");
+    const auto paths = ResolvePathFile(bin);
+    CHECK_TRUE(paths == root / "Data/paths.toml");
+    CHECK_TRUE(SavePathFile(paths, PathEntry{.dlc_root = "DLCs"}, &error));
+    const auto saved = LoadPathFile(paths);
+    CHECK_TRUE(ResolvePathValue(saved.paths.dlc_root, paths, {}) == root / "Data/DLCs");
+    rb_blitz::profile::ProfilePathInputs profile_inputs;
+    profile_inputs.executable_dir = bin;
+    profile_inputs.app_data_dir = scratch.base / "installed";
+    CHECK_TRUE(ResolveSettingsFile(profile_inputs) == root / "Data/config/settings.toml");
+  }
 
   BeginCase("paths: the settings sibling mapping (§4.1)");
   CHECK_STR_EQ(SettingsFileForProfile(scratch.base / "rb_blitz" / "launcher.toml").filename().string(),

@@ -22,6 +22,7 @@
 #include "localization/format.h"
 #include "ultimate_import_core.h"
 #include "platform/bundle_resources.h"
+#include "platform/desktop_portable_paths.h"
 #include "settings/paths.h"
 #include "settings/store.h"
 #include "setup_preferences.h"
@@ -313,10 +314,17 @@ int main(int argc, char** argv) {
     if (const char* tag = NSLocale.preferredLanguages.firstObject.UTF8String) {
       localization::SetActiveLocale(localization::LocaleForHostTag(tag));
     }
+    const fs::path bin = ExecutableDir();
+    if (!rb_blitz::platform::DesktopPortableData(bin).empty()) {
+      const fs::path executable = bin / "rb_blitz";
+      argv[0] = const_cast<char*>(executable.c_str());
+      execv(executable.c_str(), argv);
+      Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.cannot_start_game", std::strerror(errno)));
+      return 1;
+    }
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp activateIgnoringOtherApps:YES];
-    const fs::path bin = ExecutableDir();
     const fs::path game = GameDestination();
     if (bin.empty() || game.empty()) {
       Alert(NSAlertStyleCritical, SetupCopy("recomp.setup.cannot_locate_data"));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include <rex/cli.h>
+#include "platform/desktop_portable_paths.h"
 #include "platform/game_restart.h"
 #include "platform/song_load_monitor.h"
 #include "platform/window_host.h"
@@ -20,7 +21,8 @@ inline rex::CLIArgList NormalizeBootstrapArguments(const rex::CLIArgList& argume
     if (normalized.starts_with("--no_")) normalized.replace(0, 5, "--no-");
     const std::string_view token = normalized;
     if (token.starts_with(window_host::kSwitch) || token.starts_with(kHandoffSwitch) ||
-        token.starts_with(song_load::kFailedAttemptSwitch) || token == kBootstrapSwitch) continue;
+        token.starts_with(song_load::kFailedAttemptSwitch) || token == kBootstrapSwitch ||
+        token == kDesktopPortableSetupSwitch) continue;
     if (!token.starts_with("--")) {
       retained.emplace_back(token);
       continue;

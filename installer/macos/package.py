@@ -27,6 +27,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "installer/tools"))
 from native_assets import controller_entries
+from portable_zip import DESKTOP, MARKER, README, portable_path, write_zip
 from runtime_inventory import (target_filename, manifest_entries, vulkan_source,
                                molten_dependency_license, runtime_targets, enabled)
 
@@ -124,7 +125,9 @@ def stage(build: Path, stage_root: Path, config: dict, version: str, temporary: 
             template = source.read_text(encoding="utf-8")
             if template.count("@RBBLITZ_GAME_VERSION@") != 2:
                 fail("Info.plist version template has changed")
-            destination.write_text(template.replace("@RBBLITZ_GAME_VERSION@", version), encoding="utf-8")
+            destination.write_text(
+                template.replace("@RBBLITZ_GAME_VERSION@", version).replace(config["packageId"], config["bundleId"]),
+                encoding="utf-8")
         else:
             shutil.copyfile(source, destination)
         destination.chmod(0o755 if "fromTarget" in entry else 0o644)
@@ -367,9 +370,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=("arm64", "x86_64"), required=True)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--output", type=Path, default=ROOT / "out/macos/packages")
-    parser.add_argument("--stage-only", action="store_true")
-    parser.add_argument("--development", action="store_true",
+    parser.add_argument("--output", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stage-only", action="store_true")
+    mode.add_argument("--portable", action="store_true", help="build a first-launch importer ZIP")
+    mode.add_argument("--development", action="store_true",
                         help="build a local test pkg while gameplay release acceptance is pending")
     args = parser.parse_args()
     if sys.platform != "darwin":
@@ -386,19 +391,31 @@ def main() -> None:
         fail("architecture is absent from the stage contract")
     config["stageManifest"] += controller_entries(
         ROOT, args.build_dir.resolve() / "rb_blitz_controller_schemes", config["controllerAssets"])
+    if args.portable:
+        config["bundleId"] += ".portable"
+        config["stageManifest"].append({
+            "from": (DESKTOP / MARKER).relative_to(ROOT).as_posix(),
+            "to": f"{config['bundleName']}/Contents/MacOS/{MARKER}",
+        })
     with (ROOT / "installer/config/pins.toml").open("rb") as stream:
         version = tomllib.load(stream)["installer"]["version"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         fail("package version is invalid")
-    stage_root = ROOT / "out/macos/stage" / args.arch
-    if stage_root.exists():
-        shutil.rmtree(stage_root)
     with tempfile.TemporaryDirectory(prefix="rb-blitz-macos-") as temp_name:
         temporary = Path(temp_name)
+        stage_root = temporary / "stage" if args.portable else ROOT / "out/macos/stage" / args.arch
+        if stage_root.exists():
+            shutil.rmtree(stage_root)
         app = stage(args.build_dir.resolve(), stage_root, config, version, temporary)
         prepare_binaries(app)
         audit_preparation(app)
         audit_app(app, stage_root, args.arch, config)
+        artifact_arch = "amd64" if args.arch == "x86_64" else args.arch
+        if args.portable:
+            shutil.copyfile(DESKTOP / README, stage_root / README)
+            output = (args.output or ROOT / "out/portable").resolve()
+            write_zip(stage_root, portable_path("macos", artifact_arch, output))
+            return
         inventory = {path.relative_to(stage_root).as_posix(): sha256(path)
                      for path in sorted(app.rglob("*")) if path.is_file()}
         report = {"version": version, "architecture": args.arch,
@@ -418,9 +435,8 @@ def main() -> None:
         if config["releaseAuditPending"] and not args.development:
             fail("release acceptance is pending; use --development for an audited local test installer")
         pkgbuild = run("xcrun", "--find", "pkgbuild")
-        output = args.output.resolve()
+        output = (args.output or ROOT / "out/macos/packages").resolve()
         output.mkdir(parents=True, exist_ok=True)
-        artifact_arch = "amd64" if args.arch == "x86_64" else args.arch
         package = output / f"RockBandBlitz-{version}-{artifact_arch}-macos.pkg"
         if package.exists():
             fail(f"archive the existing package before rebuilding: {package}")

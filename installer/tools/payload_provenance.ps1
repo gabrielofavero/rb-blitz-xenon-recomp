@@ -95,14 +95,12 @@ function Get-PayloadRepoFiles {
 function Get-PayloadBackends {
     param([Parameter(Mandatory = $true)][string] $BuildDir)
 
-    $backends = @()
     $cache = Join-Path $BuildDir 'CMakeCache.txt'
-    if (-not (Test-Path -LiteralPath $cache)) { return $backends }
-    foreach ($line in @(Get-Content -LiteralPath $cache)) {
-        if ($line -match '^REXGLUE_USE_D3D12:BOOL=ON') { $backends += 'd3d12' }
-        if ($line -match '^REXGLUE_USE_VULKAN:BOOL=ON') { $backends += 'vulkan' }
+    if (-not (Test-Path -LiteralPath $cache)) { return }
+    $runtime = @(Get-PayloadRuntimeFiles -BuildDir $BuildDir)
+    foreach ($backend in @('d3d12', 'vulkan')) {
+        if ($runtime -contains "rexgpu-xenos-$backend.dll") { $backend }
     }
-    return $backends
 }
 
 # A payload manifest, as far as the provenance checks read it: the [payload] table and the

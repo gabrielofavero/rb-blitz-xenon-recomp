@@ -183,7 +183,7 @@ if (-not (Test-Path -LiteralPath $SourceDir)) {
     throw "no recompiled build to snapshot: $SourceDir does not exist. Build the game first."
 }
 
-$treeBackends = Get-PayloadBackends -BuildDir $SourceDir
+$treeBackends = @(Get-PayloadBackends -BuildDir $SourceDir)
 $haveSnapshot = Test-Path -LiteralPath $payloadManifest
 
 # A snapshot is a copy of a build tree that was correct the day it was taken, so it can

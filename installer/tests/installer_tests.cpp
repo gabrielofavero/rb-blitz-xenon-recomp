@@ -2168,7 +2168,7 @@ static void TestPayloadScripts() {
   CHECK_CONTAINS(module, "function Read-PayloadManifest");
   CHECK_CONTAINS(module, "function Test-PayloadSnapshotCurrent");
   CHECK_CONTAINS(module, "CMakeCache.txt");
-  CHECK_CONTAINS(module, "REXGLUE_USE_VULKAN:BOOL=ON");
+  CHECK_CONTAINS(module, "REXGLUE_USE_VULKAN");
   CHECK_CONTAINS(packer, "payload_provenance.ps1");
   CHECK_CONTAINS(build, "payload_provenance.ps1");
 

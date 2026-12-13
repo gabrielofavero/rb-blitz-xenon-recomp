@@ -5,6 +5,8 @@
 // items this pass states instead of guessing.
 
 #include "settings/boot.h"
+#include "fs/path_policy.h"
+#include "platform/desktop_portable_paths.h"
 #include "hooks/anti_aliasing_runtime.h"
 #include "settings/ios_defaults.h"
 #if defined(RB_BLITZ_ANDROID)
@@ -1156,8 +1158,11 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   // profile's path fields (ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§9.1) and are written at the config rank so the game's own rb_blitz.toml
   // still outranks them. An explicit environment/CLI value outranks both and is left alone.
   PathRoots roots;
-  if (!path_file_.paths.dlc_root.empty()) {
-    roots.dlc_root = PathText(ResolvePathValue(path_file_.paths.dlc_root, paths_.paths_file, {}));
+  const auto portable_data = platform::DesktopPortableData(rex::platform::GetExecutableFolder());
+  const auto configured_dlc = ResolvePathValue(path_file_.paths.dlc_root, paths_.paths_file, {});
+  if (!configured_dlc.empty() &&
+      (portable_data.empty() || !fs::IsSameOrInside(configured_dlc, portable_data / "game"))) {
+    roots.dlc_root = portable_data.empty() ? PathText(configured_dlc) : configured_dlc.string();
     if (ExplicitlyOwned("dlc_root", SettingId::kUnknown)) {
       diagnostics_.push_back(
           "dlc_root is set by an explicit source; the path file's value was not applied");
@@ -1166,8 +1171,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     }
   }
   if (!path_file_.paths.user_data_root.empty()) {
-    roots.user_data_root =
-        PathText(ResolvePathValue(path_file_.paths.user_data_root, paths_.paths_file, {}));
+    const auto configured = ResolvePathValue(path_file_.paths.user_data_root, paths_.paths_file, {});
+    roots.user_data_root = portable_data.empty() ? PathText(configured) : configured.string();
     if (ExplicitlyOwned("user_data_root", SettingId::kUnknown)) {
       diagnostics_.push_back(
           "user_data_root is set by an explicit source; the path file's value was not applied");
@@ -1178,7 +1183,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   }
 #if !defined(_WIN32)
   else if (const auto native_data = NativeUserRootsFromEnvironment().data;
-           !native_data.empty() && !ExplicitlyOwned("user_data_root", SettingId::kUnknown)) {
+           portable_data.empty() && !native_data.empty() &&
+           !ExplicitlyOwned("user_data_root", SettingId::kUnknown)) {
     // Native packages are read-only. Keep saves under the user's data root when
     // paths.toml does not explicitly select another location.
     roots.user_data_root = PathText(native_data);

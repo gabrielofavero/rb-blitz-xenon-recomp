@@ -19,6 +19,7 @@
 // `app_data_dir` is user-writable and expected to exist, so it is the one place that is always
 // there, whichever folder the settings were moved to.
 #include "profile/profile_path.h"
+#include "platform/desktop_portable_paths.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -123,6 +124,9 @@ fs::path ResolveProfilePath(const ProfilePathInputs& inputs) {
   }
   if (!inputs.environment_value.empty()) {
     return fs::path(inputs.environment_value);
+  }
+  if (const auto data = platform::DesktopPortableData(inputs.executable_dir); !data.empty()) {
+    return data / "config" / kProfileFileName;
   }
   if (fs::path chosen = ReadSettingsDirPointer(inputs.app_data_dir); !chosen.empty()) {
     return chosen / kProfileFileName;

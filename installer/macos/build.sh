@@ -14,13 +14,18 @@ direct=false
 source_path=
 ultimate=false
 ultimate_source=
-output=out/macos/packages
+output=
 mode=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --direct) direct=true; shift ;;
     --ultimate) ultimate=true; shift ;;
-    --stage-only|--development) mode=$1; shift ;;
+    --stage-only|--development)
+      test "$mode" != --portable || { echo 'Choose one packaging mode' >&2; exit 2; }
+      mode=$1; shift ;;
+    --portable)
+      test -z "$mode" || { echo 'Choose one packaging mode' >&2; exit 2; }
+      mode=$1; shift ;;
     --arch|--source|--output|--ultimate-source)
       test "$#" -ge 2 || { echo "Missing value for $1" >&2; exit 2; }
       case "$1" in
@@ -31,13 +36,17 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2 ;;
     --help|-h)
-      echo 'Usage: sh installer/macos/build.sh [--direct | --stage-only | --development] [--source FILE_OR_FOLDER] [--ultimate | --ultimate-source ZIP_OR_FOLDER] [--arch arm64|x86_64] [--output DIR]'
+      echo 'Usage: sh installer/macos/build.sh [--direct | --stage-only | --development | --portable] [--source FILE_OR_FOLDER] [--ultimate | --ultimate-source ZIP_OR_FOLDER] [--arch arm64|x86_64] [--output DIR]'
       exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 if [ "$direct" = true ] && [ -n "$mode" ]; then
-  echo '--direct cannot be combined with --stage-only or --development' >&2
+  echo '--direct cannot be combined with a packaging mode' >&2
+  exit 2
+fi
+if [ "$mode" = --portable ] && [ "$ultimate" = true ]; then
+  echo 'Portable ZIPs import Ultimate at first launch.' >&2
   exit 2
 fi
 case "$arch" in
@@ -119,5 +128,6 @@ if [ "$direct" = true ]; then
   python3 scripts/macos/stage_direct.py --build-dir "out/build/$preset"
 else
   if [ -n "$mode" ]; then set -- "$mode"; else set --; fi
-  python3 installer/macos/package.py --arch "$arch" --build-dir "out/build/$preset" --output "$output" "$@"
+  if [ -n "$output" ]; then set -- "$@" --output "$output"; fi
+  python3 installer/macos/package.py --arch "$arch" --build-dir "out/build/$preset" "$@"
 fi

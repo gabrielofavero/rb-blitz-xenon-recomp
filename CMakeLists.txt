@@ -663,7 +663,7 @@ elseif(NOT RBBLITZ_IOS AND NOT ANDROID)
     target_link_libraries(rb_blitz PRIVATE CURL::libcurl ${CMAKE_DL_LIBS})
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT RBBLITZ_IOS))
+if((WIN32 AND NOT RBBLITZ_XBOX_UWP) OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT RBBLITZ_IOS))
     # Native desktop first-launch importers use the same SDK-free transaction
     # core as the Windows setup helper.
     add_library(rb_blitz_game_import_core STATIC
@@ -675,13 +675,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR (APPLE AND NOT RBBLITZ_IOS))
         src/util/sha256.cpp)
     target_include_directories(rb_blitz_game_import_core PUBLIC installer/src src)
     target_compile_features(rb_blitz_game_import_core PUBLIC cxx_std_20)
+    if(WIN32)
+        target_compile_definitions(rb_blitz_game_import_core PRIVATE
+            _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+    endif()
+    include(installer/portable/ultimate.cmake)
+    target_sources(rb_blitz PRIVATE installer/desktop/setup.cpp installer/ios/import_session.cpp)
+    target_include_directories(rb_blitz PRIVATE installer/ios)
+    target_compile_definitions(rb_blitz PRIVATE RBBLITZ_DESKTOP_PORTABLE=1)
+    target_link_libraries(rb_blitz PRIVATE rb_blitz_ultimate_import_core)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(rb_blitz_linux_launcher installer/linux/importer_main.cpp)
     target_link_libraries(rb_blitz_linux_launcher PRIVATE rb_blitz_game_import_core rb_blitz_localization)
     set_target_properties(rb_blitz PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
 elseif(APPLE AND NOT RBBLITZ_IOS)
-    include(installer/portable/ultimate.cmake)
     include(installer/macos/setup.cmake)
     add_executable(rb_blitz_macos_launcher installer/macos/importer_main.mm)
     set_target_properties(rb_blitz_macos_launcher PROPERTIES

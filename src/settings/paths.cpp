@@ -7,6 +7,7 @@
 // rewrite and a failed write must keep the file it had.
 
 #include "settings/paths.h"
+#include "platform/desktop_portable_paths.h"
 
 #include <string>
 #include <cstdlib>
@@ -67,6 +68,9 @@ NativeUserRoots NativeUserRootsFromEnvironment() {
 fs::path ResolvePathFile(const fs::path& executable_dir) {
   if (executable_dir.empty()) {
     return {};
+  }
+  if (const auto data = platform::DesktopPortableData(executable_dir); !data.empty()) {
+    return data / kPathFileName;
   }
 #if !defined(_WIN32)
   if (!profile::IsPortable(executable_dir)) {

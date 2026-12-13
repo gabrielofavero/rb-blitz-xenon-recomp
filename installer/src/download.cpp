@@ -198,9 +198,7 @@ bool DownloadToFile(const DownloadRequest& request, DownloadResult* out, std::st
   }
   // GitHub release assets answer with a redirect to a signed storage URL, so
   // every hop has to be followed rather than just the first.
-  DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-  WinHttpSetOption(http_request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy,
-                   sizeof(redirect_policy));
+  // WinHTTP's default follows redirects while refusing HTTPS downgrades.
 
   // One extra header at most, and only when the caller named one: the release
   // API needs `Accept` to answer in the shape the reader expects, and a payload
@@ -252,7 +250,8 @@ bool DownloadToFile(const DownloadRequest& request, DownloadResult* out, std::st
   int last_percent = -1;
   bool ok = true;
   for (;;) {
-    if (CancellationRequested(request.progress_file)) {
+    if ((request.cancelled && request.cancelled()) ||
+        CancellationRequested(request.progress_file)) {
       SetError(error, "download canceled");
       ok = false;
       break;
@@ -276,18 +275,24 @@ bool DownloadToFile(const DownloadRequest& request, DownloadResult* out, std::st
     if (read == 0) {
       break;
     }
+    if (expected != 0 && read > expected - total) {
+      SetError(error, "received more than the expected download size");
+      ok = false;
+      break;
+    }
     if (!writer.Write(buffer.data(), read, error)) {
       ok = false;
       break;
     }
     sha.Update(buffer.data(), read);
     total += read;
-    if (expected != 0 && !request.progress_file.empty()) {
+    if (expected != 0 && (request.progress || !request.progress_file.empty())) {
       const int percent = static_cast<int>(
           std::min<std::uint64_t>(99, (total * 100) / std::max<std::uint64_t>(1, expected)));
       if (percent != last_percent) {
         last_percent = percent;
-        WriteProgressFile(request.progress_file, percent);
+        if (!request.progress_file.empty()) WriteProgressFile(request.progress_file, percent);
+        if (request.progress) request.progress(percent);
       }
     }
   }

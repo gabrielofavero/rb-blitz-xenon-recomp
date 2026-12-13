@@ -1,0 +1,28 @@
+Rock Band Blitz Recomp — portable edition
+
+Extract the entire ZIP into a writable folder and open rb_blitz.exe (Windows),
+rb_blitz (Linux), or Rock Band Blitz.app (macOS). On macOS keep the app in a
+writable folder of its own so the Data folder can sit beside it.
+
+On first launch, choose your Xbox 360 game package or extracted game folder.
+You can also download or import Rock Band Blitz Ultimate, or skip that step.
+The game copies its verified files into Data/game. After setup you can put
+away the original source.
+
+The default library is Data/DLCs and saves go into Data/saves. Setup lets you
+choose an existing DLC library or an existing save folder. Downloads use the
+selected DLC library when it is writable and Data/DLCs otherwise. The local
+library is always scanned. Settings go into Data/config and folder selections
+are saved in Data/paths.toml.
+
+To change locations, close the game and pass --portable-setup to the game
+executable. On macOS run this from the folder containing the app.
+  open -n "Rock Band Blitz.app" --args --portable-setup
+You can also edit Data/paths.toml while the game is closed. Relative paths are
+resolved from Data. Changing a selection leaves existing files in place.
+
+To move or update a copy, keep the Data folder with it. External folder
+selections still refer to their original locations.
+
+Linux requires the host's desktop, libcurl, graphics driver, and a desktop
+file picker (XDG Desktop Portal or Zenity).

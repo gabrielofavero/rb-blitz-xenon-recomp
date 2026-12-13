@@ -8,10 +8,12 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "installer/tools"))
 import runtime_inventory as runtime
+from portable_zip import MARKER, portable_path, write_zip
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, ROOT / path)
@@ -24,6 +26,47 @@ linux = load("desktop_linux_package", "installer/linux/package.py")
 direct = load("desktop_direct_stage", "scripts/macos/stage_direct.py")
 
 class DesktopInventoryTests(unittest.TestCase):
+    def test_portable_archive_preserves_permissions_and_refuses_private_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage = root / "stage"
+            stage.mkdir()
+            (stage / MARKER).touch()
+            launcher = stage / "rb_blitz"
+            launcher.write_bytes(b"fake executable")
+            launcher.chmod(0o755)
+            archive = portable_path("linux", "arm64", root)
+            write_zip(stage, archive)
+            with ZipFile(archive) as bundle:
+                self.assertEqual(set(bundle.namelist()), {MARKER, "rb_blitz"})
+                if sys.platform != "win32":
+                    self.assertEqual((bundle.getinfo("rb_blitz").external_attr >> 16) & 0o777, 0o755)
+            previous = archive.read_bytes()
+            (stage / "renamed.bin").write_bytes(b"LIVE" + bytes(32))
+            with self.assertRaisesRegex(ValueError, "Xbox game data"):
+                write_zip(stage, archive)
+            self.assertEqual(archive.read_bytes(), previous)
+            (stage / "renamed.bin").unlink()
+            (stage / "Data").mkdir()
+            with self.assertRaisesRegex(ValueError, "game data or developer file"):
+                write_zip(stage, archive)
+
+    def test_linux_portable_inventory_keeps_runtime_and_omits_system_registration(self):
+        config = json.loads((ROOT / "installer/config/platform-packaging.json").read_text())["linux"]
+        with tempfile.TemporaryDirectory() as temporary:
+            build = Path(temporary)
+            (build / "CMakeCache.txt").write_text("REXGLUE_USE_VULKAN:BOOL=OFF\nREXGLUE_ENABLE_TRACY:BOOL=OFF\n")
+            with patch.object(linux, "controller_entries", return_value=[
+                {"from": "source.png", "to": "assets/controller/button.png"}
+            ]):
+                entries = runtime.manifest_entries(linux.portable_config(config, build), build)
+            destinations = {entry["to"] for entry in entries}
+            self.assertTrue({"rb_blitz", "libSDL3.so.0", "assets/controller/button.png", MARKER} <= destinations)
+            self.assertTrue(any(name.startswith("share/licenses/") for name in destinations))
+            self.assertFalse(any(name.startswith(("opt/", "usr/")) for name in destinations))
+            self.assertNotIn("rb_blitz_linux_launcher", destinations)
+            self.assertNotIn("libvulkan.so.1", destinations)
+
     def test_cmake_cache_comments_and_blank_lines_preserve_disabled_features(self):
         with tempfile.TemporaryDirectory() as temporary:
             build = Path(temporary)
@@ -137,16 +180,24 @@ class DesktopInventoryTests(unittest.TestCase):
             build = Path(temporary)
             (build / "CMakeCache.txt").write_text("REXGLUE_USE_VULKAN:BOOL=OFF\nREXGLUE_ENABLE_TRACY:BOOL=OFF\nREXGLUE_USE_D3D12:BOOL=ON\n")
             script = build / "probe.ps1"
-            script.write_text("param([string] $Module, [string] $BuildDir)\n. $Module\n@(Get-PayloadRuntimeFiles -BuildDir $BuildDir) | ConvertTo-Json -Compress\n")
-            result = subprocess.run([shell, "-NoProfile", "-File", str(script),
-                str(ROOT / "installer/tools/payload_provenance.ps1"), str(build)], check=True, text=True, capture_output=True)
-            files = set(json.loads(result.stdout))
+            script.write_text("param([string] $Module, [string] $BuildDir)\n. $Module\n"
+                              "@{ files = @(Get-PayloadRuntimeFiles -BuildDir $BuildDir); "
+                              "backends = @(Get-PayloadBackends -BuildDir $BuildDir) } | ConvertTo-Json -Compress\n")
+            command = [shell, "-NoProfile", "-File", str(script),
+                       str(ROOT / "installer/tools/payload_provenance.ps1"), str(build)]
+            result = subprocess.run(command, check=True, text=True, capture_output=True)
+            payload = json.loads(result.stdout)
+            files = set(payload["files"])
+            self.assertEqual(payload["backends"], ["d3d12"])
             self.assertEqual(files, {runtime.target_filename(name, "windows") for name in runtime.runtime_targets(build, "windows")})
             self.assertIn("rexhid-xinput.dll", files)
             self.assertIn("rexgpu-xenos-d3d12.dll", files)
             self.assertIn("rexui-sdl3.dll", files)
             self.assertNotIn("rexgpu-xenos-vulkan.dll", files)
             self.assertNotIn("rexgpu-xenos-base.dll", files)
+            (build / "CMakeCache.txt").write_text("REXGLUE_USE_VULKAN:BOOL=ON\nREXGLUE_ENABLE_TRACY:BOOL=OFF\n")
+            result = subprocess.run(command, check=True, text=True, capture_output=True)
+            self.assertEqual(json.loads(result.stdout)["backends"], ["d3d12", "vulkan"])
 
 
     @unittest.skipUnless(shutil.which("pwsh") or shutil.which("powershell"), "requires PowerShell")

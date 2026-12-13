@@ -103,6 +103,7 @@
 #include "fs/native_song_folders.h"
 #include "hooks/shell_music.h"
 #include "library/song_management_runtime.h"
+#include "platform/desktop_portable_paths.h"
 #include "platform/guest_memory.h"
 #include "graphics/preparation_loading.h"
 #include <chrono>
@@ -223,9 +224,12 @@ std::vector<std::filesystem::path> DesktopFallbackDlcRoots(
   // The Windows installer offers Downloaded Content under the default save root.
   // Keep it available when the game data itself is on read-only storage.
   const auto user_root = REX_PATHS().user_root.Get();
-  for (const auto& root : {fs::ResolveDlcRoot({}, game_data_root),
-                           user_root.empty() ? std::filesystem::path{}
-                                             : user_root / "Downloaded Content"}) {
+  const auto portable_data = platform::DesktopPortableData(rex::platform::GetExecutableFolder());
+  const auto local = portable_data.empty() ? fs::ResolveDlcRoot({}, game_data_root)
+                                           : portable_data / "DLCs";
+  const auto downloaded = portable_data.empty() && !user_root.empty()
+      ? user_root / "Downloaded Content" : std::filesystem::path{};
+  for (const auto& root : {local, downloaded}) {
     if (root.empty()) continue;
     std::error_code ec;
     const auto absolute = std::filesystem::absolute(root, ec).lexically_normal();
@@ -844,12 +848,15 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     downloads.install_roots = {root};
     downloads.install_roots.insert(downloads.install_roots.end(), fallback_roots.begin(),
                                    fallback_roots.end());
-    if (!fs::CanWriteDlcRoot(root, rex::platform::IsDirectoryWritable)) {
+    const auto portable_data = platform::DesktopPortableData(rex::platform::GetExecutableFolder());
+    const bool offline_portable_library = !portable_data.empty() && !is_directory &&
+        fs::LibraryRootKey(root) != fs::LibraryRootKey(portable_data / "DLCs");
+    if (offline_portable_library || !fs::CanWriteDlcRoot(root, rex::platform::IsDirectoryWritable)) {
       downloads.protected_roots.push_back(root);
       for (const auto& fallback : fallback_roots) {
         if (fs::CanWriteDlcRoot(fallback, rex::platform::IsDirectoryWritable)) {
           downloads.layout = {fallback, fs::HasStructuredLayout(fallback)};
-          REXLOG_INFO("dlc: store downloads use '{}' while '{}' is read-only",
+          REXLOG_INFO("dlc: store downloads use '{}' while '{}' is unavailable for writing",
                       fallback.string(), root.string());
           break;
         }
