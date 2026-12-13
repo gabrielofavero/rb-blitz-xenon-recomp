@@ -272,11 +272,11 @@ Icon Resolve(const Source& source, std::string_view controller_scheme,
     icon.art = icon.slot.empty() ? Art::kBuiltIn : Art::kSchemeSlot;
     if (icon.art == Art::kBuiltIn) DrawKeycap(&icon);
     if (icon.art == Art::kSchemeSlot && registry && icon.scheme != "retail") {
-      const auto scheme = registry->schemes.find(icon.scheme);
-      if (scheme == registry->schemes.end()) {
+      const auto* scheme = registry->Find(icon.scheme);
+      if (!scheme) {
         icon.diagnostic = "controller package unavailable; retail glyph used";
-      } else if (const auto image = scheme->second.buttons.find(icon.slot);
-                 image != scheme->second.buttons.end()) {
+      } else if (const auto image = scheme->buttons.find(icon.slot);
+                 image != scheme->buttons.end()) {
         icon.art = Art::kPackageImage;
         icon.width = image->second.width;
         icon.height = image->second.height;

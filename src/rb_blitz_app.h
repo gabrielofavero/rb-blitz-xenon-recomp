@@ -319,6 +319,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     );
 #if defined(RB_BLITZ_IOS)
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
+#elif defined(RB_BLITZ_ANDROID)
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "Game");
 #endif
     profile_apply_ = rb_blitz::profile::ApplyProfileSettings();
     settings_boot_ = std::make_unique<boot::SettingsBoot>();
@@ -412,6 +414,12 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     // Detailed timings take locks on the guest and GPU threads. Enable them
     // explicitly for a profiling run and keep ordinary logs buffered.
     REX_TRY_VOID(SetTitleDefault(registry, "diagnostics.shader_compile_trace", "false"));
+#elif defined(RB_BLITZ_ANDROID)
+    if (!title::settings_safe_graphics.Get()) {
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.direct_rgba8_texture_load", "true"));
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.resolve_direct_to_texture", "true"));
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.defer_scaled_rgba8_resolves", "true"));
+    }
 #endif
     std::string art_error;
     boot_icon_art_loaded_ = rb_blitz::ui::boot_loading_art::LoadBootLoadingFrames(
@@ -670,6 +678,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnTitleStopping(rex::kernel::TitleRuntime&) override {
+#if defined(RB_BLITZ_ANDROID)
+    rb_blitz::platform::SetAndroidInSong(false);
+#endif
     rb_blitz::diag::framerate_probe::StopFrameCapture();
     rb_blitz::content_progress::Close();
     rb_blitz::store::ClosePathProbe();
@@ -697,6 +708,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnShutdown() override {
+#if defined(RB_BLITZ_ANDROID)
+    rb_blitz::platform::SetAndroidActive(false);
+#endif
     rb_blitz::diag::framerate_probe::StopFrameCapture();
     rb_blitz::loading::CloseCrashRecovery();
     CloseDisplayTrial();

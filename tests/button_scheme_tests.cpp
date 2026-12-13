@@ -13,7 +13,10 @@
 namespace fs = std::filesystem;
 using namespace rb_blitz::controller_schemes;
 
+static unsigned png_reads = 0;
+
 static bool FakePng(const fs::path& path, Image* out, std::string* why) {
+  ++png_reads;
   const auto name = path.filename().string();
   if (name == "corrupt.png") { *why = "corrupt PNG"; return false; }
   uint32_t w = 128, h = 128;
@@ -77,6 +80,34 @@ int main() {
   const fs::path root = fs::temp_directory_path() / "rb_blitz_button_scheme_tests";
   std::error_code ec;
   fs::remove_all(root, ec);
+  {
+    const auto indexed = root / "indexed", indexed_user = root / "indexed-user";
+    for (const std::string id : {"primary", "inactive"}) {
+      const auto package = Package(indexed, id, "[buttons]\na_button = \"a.png\"\n");
+      Write(package / "a.png", "PNG");
+    }
+    Write(indexed / "index.txt", "RBBLITZ_CONTROLLER_INDEX_1\nprimary\tTest\ninactive\tTest\n");
+    png_reads = 0;
+    const auto deferred = Discover(indexed, indexed_user, FakePng, nullptr, true);
+    Check(deferred.schemes.size() == 2 && png_reads == 0,
+          "bundled scheme index decoded inactive art during discovery");
+    const auto* selected = deferred.Find("primary");
+    Check(selected && selected->buttons.contains("a_button") && png_reads == 1 &&
+              deferred.Find("primary") == selected && png_reads == 1,
+          "indexed scheme was not loaded once on first use");
+
+    const auto override = Package(indexed_user, "primary", "[buttons]\nb_button = \"b.png\"\n");
+    Write(override / "b.png", "PNG");
+    const auto shadowed = Discover(indexed, indexed_user, FakePng, nullptr, true);
+    Check(shadowed.Find("primary") && shadowed.Find("primary")->buttons.contains("b_button"),
+          "bundled scheme index hid a valid user override");
+
+    Write(indexed / "index.txt", "RBBLITZ_CONTROLLER_INDEX_1\nprimary\tTest\n");
+    png_reads = 0;
+    const auto recovered = Discover(indexed, {}, FakePng, nullptr, true);
+    Check(recovered.schemes.size() == 2 && png_reads == 2,
+          "incomplete scheme index did not fall back to source discovery");
+  }
   const auto install = root / "install", user = root / "user";
   auto one = Package(install, "one", "[buttons]\na_button = \"buttons/a.png\"\n");
   Write(one / "buttons/a.png", "PNG");

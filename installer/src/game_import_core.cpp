@@ -339,6 +339,16 @@ bool VerifyTree(const fs::path& root, const GameFingerprint& print,
   return false;
 }
 
+bool ImportNeedsRecovery(const fs::path& root) {
+  const auto may_exist = [](const fs::path& path) {
+    std::error_code error;
+    const auto status = fs::symlink_status(path, error);
+    return status.type() != fs::file_type::not_found ||
+           (error && error != std::errc::no_such_file_or_directory);
+  };
+  return may_exist(StagePath(root)) || may_exist(BackupPath(root));
+}
+
 bool RecoverImport(const fs::path& root, const GameFingerprint& print,
                    const std::vector<std::string>& roles, std::string* error) {
   const fs::path stage = StagePath(root), backup = BackupPath(root);

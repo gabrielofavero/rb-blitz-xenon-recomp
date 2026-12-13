@@ -779,8 +779,13 @@ void InstallControllerSchemes(const std::filesystem::path& install_root,
     LogSchemeDiscovery(folder, begin, accepted, elapsed_ms);
     if (pump_startup_window) pump_startup_window();
   };
-  auto registry = controller_schemes::Discover(install_root, user_root,
-                                                DecodeSchemePngTimed, observer);
+#if defined(RB_BLITZ_ANDROID)
+  constexpr bool use_installed_index = true;
+#else
+  constexpr bool use_installed_index = false;
+#endif
+  auto registry = controller_schemes::Discover(install_root, user_root, DecodeSchemePngTimed,
+                                               observer, use_installed_index);
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - started).count();
   REXLOG_INFO("controller_schemes: discovery end elapsed_ms={}", elapsed);

@@ -53,6 +53,13 @@ keeps eligible 2× RGBA8 resolves in their cached image until an overlapping
 guest-layout access needs the deferred pixels. It requires `resolve_direct_to_texture`.
 Patch 0114 owns the native backing lifetime and materialization.
 
+On Android, Blitz supplies title defaults for direct RGBA8 loads, write-through
+resolves and deferred resolves during regular startup. Vulkan format support,
+the storage image layout and texture eligibility determine which operations use
+these paths. The existing graphics recovery preset uses the SDK defaults.
+Physical-device qualification is tracked in the
+[Android runtime optimization plan](../plans/finished/2026-12-12-android-runtime-optimization-plan.md).
+
 `gpu.xenos.gpu_timing` (SDK default **false**, startup-only) enables native
 graphics queue timestamps on D3D12 and Vulkan, shared Xenos packet counters
 and logical host-attachment work by destination EDRAM owner.

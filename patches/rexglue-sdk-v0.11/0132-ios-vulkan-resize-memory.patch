@@ -453,9 +453,9 @@ diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/textu
 --- a/src/gpu/xenos/vulkan/texture_cache.cpp
 +++ b/src/gpu/xenos/vulkan/texture_cache.cpp
 @@ -2541,6 +2541,9 @@
-     // textures and uploads. Count old in-flight buffers during migrations too.
-     scaled_resolve_segment_budget_ = std::min<u64>(scaled_resolve_segment_budget_,
-         u64(REX_PLATFORM_IOS ? 512 : 1024) << 20);
+       scaled_resolve_segment_budget_ = std::min<u64>(scaled_resolve_segment_budget_,
+           u64(REX_PLATFORM_IOS ? 512 : 1024) << 20);
+     }
 +#if REX_PLATFORM_IOS
 +    vulkan_device->GetResizeMemory()->SetScaledResolveLimit(scaled_resolve_segment_budget_);
 +#endif

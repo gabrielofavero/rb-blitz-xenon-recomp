@@ -32,6 +32,7 @@ RUNTIME_RESOURCES = {
     "runtime/LICENSE", "runtime/graphics-preparation.json", "runtime/assets/messages/feed.json",
     "runtime/assets/controller/Attributions.txt", "runtime/assets/controller/README.md",
 }
+OPTIONAL_RUNTIME_RESOURCES = {"runtime/assets/controller/schemes/index.txt"}
 CONTENT_EXTENSIONS = {
     ".ark", ".bak", ".con", ".god", ".hdr", ".iso", ".live", ".pdb", ".pirs", ".pkg",
     ".rba", ".rbpkg", ".stfs", ".xex", ".zip",
@@ -180,7 +181,7 @@ def validate_stage(assets: dict[str, Path], native: dict[str, Path], debug: bool
     runtime_licenses.add("runtime/licenses/android-ndk/NOTICE")
     if (RUNTIME_RESOURCES | runtime_licenses) - assets.keys():
         raise ValueError("stage is missing an approved runtime resource or license")
-    for name in assets.keys() - RUNTIME_RESOURCES - runtime_licenses:
+    for name in assets.keys() - RUNTIME_RESOURCES - OPTIONAL_RUNTIME_RESOURCES - runtime_licenses:
         if not re.fullmatch(
                 r"runtime/assets/controller/(?:keyboard-mouse|touch|schemes/[a-z0-9-]+)/"
                 r"(?:scheme\.toml|[A-Za-z0-9_.+/-]+\.png)", name):

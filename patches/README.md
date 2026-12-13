@@ -295,18 +295,22 @@ supported architectures. Live testing is scoped to Windows AMD64 Vulkan FBO. Lin
 other architectures and Vulkan FSI have no live draw-trace validation. D3D12 has no watch path.
 
 The separate [0102 range-backed resolve patch](rexglue-sdk-v0.11/0102-vulkan-range-backed-scaled-resolves.patch)
-owns compact scaled-address mapping on non-sparse MoltenVK. It allocates accessed
-ranges, migrates overlapping aliases by GPU copy and preserves superseded buffers
-until submission completion, including descriptor-relative CPU readback. It
-reuses 0098's host imports and adds optional allocation-size ceilings; existing
+owns compact scaled-address mapping on MoltenVK and on Android ARM64 and x86-64
+Vulkan devices without sparse buffer residency. It allocates accessed ranges,
+migrates overlapping aliases by GPU copy and preserves superseded buffers until
+submission completion, including descriptor-relative CPU readback. Android
+uses the driver-reported heap budget when available to size the allocation pool.
+Each Android descriptor is range-checked independently of the merged buffer size.
+The patch reuses 0098's host imports and adds optional allocation-size ceilings. Existing
 helper callers retain their defaults. 0097 continues to own dense/sparse admission:
 0102 skips its monolithic-size gate only for the compact policy and enforces
 actual per-block and peak limits instead. No existing sparse/dense path is removed.
 Presentation interface version 2 exposes latched allocation failure through detach
 so title recovery can reject incomplete output after GPU drain. Other Vulkan
 drivers and D3D12 retain their storage policies. The shared presentation ABI is
-rebuilt on all hosts; native validation here is macOS/iOS arm64, with Windows,
-Linux, Intel macOS and other architectures untested. See the
+rebuilt on all hosts. Previous native validation covered macOS/iOS arm64. The
+Android selection is covered by the resolve-policy test, with device rendering
+unverified. See the
 [delivery record](../docs/plans/finished/2026-11-26-interface-render-memory.md).
 
 The separate [0101 unchanged-upload patch](rexglue-sdk-v0.11/0101-vulkan-unchanged-upload-snapshots.patch)

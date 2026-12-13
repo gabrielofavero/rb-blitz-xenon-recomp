@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <jni.h>
+#include <sys/stat.h>
 
 #include <exception>
 #include <string>
@@ -26,6 +27,17 @@ setup::ImportSessionConfig AndroidConfig() {
   auto config = setup::EmbeddedImportSessionConfig();
   config.marker_name = ".android-import-v1";
   config.marker_magic = "rb-blitz-android-import";
+  config.verified_file_identity = [](const std::filesystem::path& path)
+      -> std::optional<setup::VerifiedFileIdentity> {
+    struct stat info {};
+    if (lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) {
+      return std::nullopt;
+    }
+    return setup::VerifiedFileIdentity{
+        static_cast<std::uint64_t>(info.st_dev), static_cast<std::uint64_t>(info.st_ino),
+        static_cast<std::uint64_t>(info.st_size), info.st_mtim.tv_sec, info.st_mtim.tv_nsec,
+        info.st_ctim.tv_sec, info.st_ctim.tv_nsec};
+  };
   return config;
 }
 
@@ -74,7 +86,7 @@ Java_org_rbblitz_android_NativeSetup_open(JNIEnv* env, jclass, jstring destinati
   try {
     setup::ImportSession session(String(env, destination), AndroidConfig());
     std::string error;
-    session.Open(&error);
+    session.OpenVerified(&error);
     return Result(env, &session, error);
   } catch (const std::exception& error) {
     return Result(env, nullptr, error.what());

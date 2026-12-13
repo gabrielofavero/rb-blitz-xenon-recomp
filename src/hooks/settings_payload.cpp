@@ -41,6 +41,9 @@
 #include "platform/game_restart.h"
 #include "platform/mobile_window_geometry.h"
 #include "ui/menu_options.h"
+#if defined(RB_BLITZ_ANDROID)
+#include "hooks/android_menu_record_cache.h"
+#endif
 
 
 namespace rb_blitz::settings {
@@ -229,13 +232,16 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
         !ultimate_adapter::ReadArkIndex(bytes.data(), bytes.size(), &patch, &error)) return fail();
   }
   MenuRecords originals;
-  RecordReader read = [&](const std::string& path, Bytes* out, std::string* why) {
-    auto found = originals.find(path);
-    if (found != originals.end()) { *out = found->second; maybe_pump(); return true; }
+  auto read_into = [&](MenuRecords& source, const std::string& path, Bytes* out, std::string* why) {
+    auto found = source.find(path);
+    if (found != source.end()) { *out = found->second; maybe_pump(); return true; }
     if (!ReadRecord(vfs, patch.Find(path) ? patch : main, path, out, why)) return false;
-    originals[path] = *out;
+    source[path] = *out;
     maybe_pump();
     return true;
+  };
+  const RecordReader read = [&](const std::string& path, Bytes* out, std::string* why) {
+    return read_into(originals, path, out, why);
   };
   std::set<std::string> locale_set;
   for (const auto* index : {&main, &patch}) {
@@ -535,12 +541,58 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   // skips offline prompts; use the same reason for the logo and first screen.
   const bool skip_startup_logos = settings_restart_boot ||
       rb_blitz::settings::InspectRuntimeSetting("startup_mode").active_value == "fast";
-  if (!BuildMenuRecords(read, {locale_set.begin(), locale_set.end()}, &records, &error,
-                        ultimate::Provider().Active(), refresh_row_on, &build_notes, menu_filter::HiddenRows(),
-                        skip_startup_logos, &refresh_routes, maybe_pump,
-                        InterfacePortraitEnabled(), menu_filter::SkipOfflinePromptsEnabled(),
-                        GameplayPortraitEnabled(), title::enhancements_rename_mod_settings.Get()))
-    return fail();
+  const std::vector<std::string> locales(locale_set.begin(), locale_set.end());
+  const bool merge_provider = ultimate::Provider().Active();
+  const bool portrait_interface = InterfacePortraitEnabled();
+  const bool skip_offline_prompts = menu_filter::SkipOfflinePromptsEnabled();
+  const bool portrait_gameplay = GameplayPortraitEnabled();
+  const bool rename_ultimate_settings = title::enhancements_rename_mod_settings.Get();
+  auto build_records = [&](const RecordReader& source) {
+    return BuildMenuRecords(source, locales, &records, &error, merge_provider, refresh_row_on,
+                            &build_notes, menu_filter::HiddenRows(), skip_startup_logos,
+                            &refresh_routes, maybe_pump, portrait_interface, skip_offline_prompts,
+                            portrait_gameplay, rename_ultimate_settings);
+  };
+#if defined(RB_BLITZ_ANDROID)
+  const auto menu_cache_root = REX_PATHS().cache_root.Get();
+  const auto menu_cache_path = menu_cache_root / "settings-menu" / "android-records.bin";
+  const auto menu_cache_key = android_menu_cache::Key(
+      locales, merge_provider, refresh_row_on, menu_filter::HiddenRows(), skip_startup_logos,
+      portrait_interface, skip_offline_prompts, portrait_gameplay, rename_ultimate_settings);
+  auto load_cache = [&] {
+    MenuRecords verified_sources;
+    const RecordReader verify = [&](const std::string& path, Bytes* out, std::string* why) {
+      return read_into(originals.contains(path) ? originals : verified_sources, path, out, why);
+    };
+    if (!android_menu_cache::Load(menu_cache_path, menu_cache_key, verify, &records,
+                                  &refresh_routes, &build_notes)) return false;
+    // The checksum database must only see originals used by the current recipe.
+    originals.merge(verified_sources);
+    return true;
+  };
+  if (menu_cache_key.empty() || menu_cache_root.empty()) {
+    if (!build_records(read)) return fail();
+  } else if (load_cache()) {
+    REXLOG_INFO("settings_menu: reused {} generated Android records", records.size());
+  } else {
+    android_menu_cache::Dependencies dependencies;
+    const RecordReader track_inputs = [&](const std::string& path, Bytes* out, std::string* why) {
+      const bool found = read(path, out, why);
+      if (!dependencies.contains(path)) {
+        dependencies.emplace(path, found ? android_menu_cache::Digest(*out) : std::string{});
+      }
+      return found;
+    };
+    if (!build_records(track_inputs)) return fail();
+    std::string cache_error;
+    if (!android_menu_cache::Save(menu_cache_path, menu_cache_key, dependencies, records,
+                                  refresh_routes, build_notes, &cache_error) && !cache_error.empty()) {
+      REXLOG_WARN("settings_menu: could not cache generated records: {}", cache_error);
+    }
+  }
+#else
+  if (!build_records(read)) return fail();
+#endif
   ApplyLoadingTipProbe(read, records);
   if (ui::screen::CurrentMenuConfiguration().controller_layout_enabled && assets::InputIconsAvailable()) {
     // The native lane scene references this texture and embeds the same mip data.
@@ -678,16 +730,28 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     REXLOG_WARN("settings_menu: menu-return refresh unavailable (rows={}, headers={}); "
                 "affected settings retain their restart requirement",
                 refresh_routes.rows, refresh_routes.headers);
+#if defined(RB_BLITZ_ANDROID)
+  std::vector<menu_filter::ChecksumRetarget> checksums;
+  checksums.reserve(records.size());
+#endif
   for (const auto& [path, replacement] : records) {
     const auto original = originals.find(path);
     if (original == originals.end()) continue;
+#if defined(RB_BLITZ_ANDROID)
+    auto& change = checksums.emplace_back();
+    menu_options::Sha1Digest(original->second.data(), original->second.size(), change.before.data());
+    menu_options::Sha1Digest(replacement.data(), replacement.size(), change.after.data());
+#else
     uint8_t before[20], after[20];
     menu_options::Sha1Digest(original->second.data(), original->second.size(), before);
     menu_options::Sha1Digest(replacement.data(), replacement.size(), after);
-    menu_filter::RetargetRecord(runtime->GetMembase().GetBase(), before, after,
-                                maybe_pump);
+    menu_filter::RetargetRecord(runtime->GetMembase().GetBase(), before, after, maybe_pump);
+#endif
     maybe_pump();
   }
+#if defined(RB_BLITZ_ANDROID)
+  menu_filter::RetargetRecords(runtime->GetMembase().GetBase(), checksums, maybe_pump);
+#endif
   REXLOG_INFO("settings_menu: mounted {} generated records over {} provider records in {} ms "
               "(build={} ms, assemble={} ms, write={} ms)",
               records.size(), patch.entries.size(),

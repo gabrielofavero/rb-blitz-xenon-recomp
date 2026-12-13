@@ -17,6 +17,7 @@
 #include "windows_test_crash.h"
 
 #include "settings/menu_payload.h"
+#include "hooks/android_menu_record_cache.h"
 #include "loading/hidden_tips.h"
 #include "loading/loading_text.h"
 #include "localization/catalog.h"
@@ -3216,6 +3217,56 @@ void TestNotePrecisionScoring() {
   CHECK_TRUE(patched == retail);
 }
 
+void TestAndroidMenuRecordCache() {
+  namespace cache = rb_blitz::settings::android_menu_cache;
+  using rb_blitz::settings::MenuRefreshRoutes;
+  BeginCase("Android menu records retain routes and validate their source dependencies");
+  const auto file = std::filesystem::temp_directory_path() / "rb-blitz-menu-record-cache-test";
+  const auto source = std::vector<uint8_t>{1, 2, 3};
+  const cache::Dependencies dependencies{{"original.dtb", cache::Digest(source)}, {"optional.dtb", {}}};
+  const MenuRecords records{{"rebuilt.dtb", {4, 5, 6}}};
+  const std::vector<std::string> notes{"native fallback retained"};
+  std::string error;
+  CHECK_TRUE(cache::Save(file, "current boot", dependencies, records, {true, true}, notes, &error));
+
+  auto original = source;
+  bool optional_installed = false;
+  const rb_blitz::settings::RecordReader read = [&](const std::string& name,
+                                                    std::vector<uint8_t>* out, std::string*) {
+    if (name == "original.dtb" || (name == "optional.dtb" && optional_installed)) {
+      *out = original;
+      return true;
+    }
+    return false;
+  };
+  MenuRecords loaded;
+  MenuRefreshRoutes routes;
+  std::vector<std::string> loaded_notes;
+  auto load = [&](std::string_view key) {
+    return cache::Load(file, key, read, &loaded, &routes, &loaded_notes);
+  };
+  CHECK_TRUE(load("current boot"));
+  CHECK_TRUE(loaded == records && routes.ready() && loaded_notes == notes);
+  CHECK_FALSE(load("different settings"));
+  original.front() = 9;
+  CHECK_FALSE(load("current boot"));
+  original = source;
+  optional_installed = true;
+  CHECK_FALSE(load("current boot"));
+  optional_installed = false;
+  {
+    std::fstream corrupt(file, std::ios::in | std::ios::out | std::ios::binary);
+    corrupt.seekg(-1, std::ios::end);
+    const auto last = corrupt.get();
+    CHECK_TRUE(last != std::char_traits<char>::eof());
+    corrupt.seekp(-1, std::ios::end);
+    corrupt.put(static_cast<char>(last ^ 1));
+  }
+  CHECK_FALSE(load("current boot"));
+  std::error_code ec;
+  std::filesystem::remove(file, ec);
+}
+
 int main(int argc, char** argv) {
   if (argc == 3 && std::string_view(argv[1]) == "check-download-queue")
     return CheckInstalledDownloadQueue(argv[2]);
@@ -3224,6 +3275,7 @@ int main(int argc, char** argv) {
   if (argc == 3 && std::string_view(argv[1]) == "check-song-management")
     return CheckInstalledSongManagement(argv[2]);
   TestNotePrecisionScoring();
+  TestAndroidMenuRecordCache();
   if (argc == 3 && std::string(argv[1]) == "check-render-scale-source") {
     namespace font = rb_blitz::ui::input_font;
     const auto u32 = [](const uint8_t* p) {

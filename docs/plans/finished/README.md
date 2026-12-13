@@ -17,6 +17,7 @@ decisions behind code that is running today, and the per-prompt tables are how a
 
 | Plan | Delivered |
 | --- | --- |
+| [Android runtime optimization](2026-12-12-android-runtime-optimization-plan.md) | Delivered 2026-12-12. ARM64 importer APK audited, Windows Release built, and the two existing host test failures reproduced on the baseline. Device performance remains unverified. |
 | [Framerate expansion](2026-10-25-framerate-expansion-plan.md) | Live 30, recommended 60, 120 and Unlocked limits for menus and gameplay. The Xbox trial averaged 64.3 guest draws/s during gameplay, and the standard settings build was installed on Xbox. |
 | [Windows x64 performance](2026-12-02-windows-performance-plan.md) | Automatic 32 MiB upload cache and known-zero stencil skip. Release build, 17 focused tests, rollback for both backends and one full Retail song verified. |
 | [Xbox Dev Mode port](2026-11-25-xbox-dev-mode-release-plan.md) | x64 UWP probe, private bundled game, and Series X evidence. The first-launch importer has its own [delivery record](../in-progress/2026-12-03-xbox-first-launch-importer-plan.md). |

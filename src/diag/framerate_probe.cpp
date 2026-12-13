@@ -20,6 +20,8 @@
 #include "settings/runtime_settings.h"
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_runtime.h"
+#elif defined(RB_BLITZ_ANDROID)
+#include "platform/android_lifecycle.h"
 #endif
 #include <rex/diagnostics/compile_trace.h>
 #include <rex/platform/thread.h>
@@ -397,10 +399,9 @@ void CompleteIteration() {
 
 namespace {
 
-void PaceGuestFrame() {
+void PaceGuestFrame(int fps) {
   using Clock = std::chrono::steady_clock;
   thread_local auto last_frame = Clock::time_point::min();
-  const int fps = rb_blitz::settings::FrameRateLimit(rb_blitz::settings::title::fps_limit.Get());
 #if defined(RB_BLITZ_IOS)
   rb_blitz::platform::SampleIOSPerformance(fps);
 #endif
@@ -440,6 +441,9 @@ REX_HOOK_RAW(sub_82190218) {
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   rb_blitz::settings::bridge::ApplyPendingMobilePerformancePlus();
 #endif
+#if defined(RB_BLITZ_ANDROID)
+  const auto android_work = rb_blitz::platform::BeginAndroidFrameWork();
+#endif
   {
     const rb_blitz::diag::framerate_probe::ScopedDrawTiming frame_timing;
     rex::diagnostics::compile_trace::Scope trace_draw(
@@ -448,7 +452,11 @@ REX_HOOK_RAW(sub_82190218) {
     frame_timing.Complete();
     trace_draw.Success();
   }
-  PaceGuestFrame();
+  const int fps = rb_blitz::settings::FrameRateLimit(rb_blitz::settings::title::fps_limit.Get());
+#if defined(RB_BLITZ_ANDROID)
+  rb_blitz::platform::CompleteAndroidFrameWork(android_work, fps);
+#endif
+  PaceGuestFrame(fps);
   rb_blitz::diag::framerate_probe::CompleteIteration();
 }
 
