@@ -482,12 +482,14 @@ class InstalledProviderSink final : public ProviderSink {
         result.error = "value absent from installed provider choices: " + variable;
         return result;
       }
-      // The payload's boolean-with-submenu pair is persisted as the **position** of the choice its
-      // own screen wrote (`{set $which_skybox {$component selected_pos}}`), so the token goes into
-      // the file as an index. Every other provider variable keeps the spelling its writer uses.
+      // Skyboxes store their selected position. Plots store their symbol or FALSE for Off.
       const ultimate_adapter::RowBinding* binding = ultimate_adapter::BindingForVariable(variable);
       if (binding != nullptr && binding->position_value) {
-        encoded = std::to_string(found - choices->second.begin());
+        if (binding->id == SettingId::kForcePlot) {
+          if (found == choices->second.begin()) encoded = "FALSE";
+        } else {
+          encoded = std::to_string(found - choices->second.begin());
+        }
       }
     }
     result.durable = ::rb_blitz::ultimate::SaveProvider(updates, &result.error);
@@ -2252,8 +2254,7 @@ bool MenuRefreshOwns(SettingId id, MenuRefreshSurface surface) {
 bool NextSongRefreshOwns(SettingId id) {
   return id == SettingId::kHideHud || id == SettingId::kProgressBar ||
          id == SettingId::kShowTimer || id == SettingId::kShowSteak ||
-         id == SettingId::kInputViewer || id == SettingId::kCameraAngle ||
-         id == SettingId::kGems;
+         id == SettingId::kInputViewer;
 }
 }  // namespace
 
@@ -2334,21 +2335,29 @@ void SettingsBoot::AcknowledgeNextSongRefresh(uint64_t revision) {
   if (!service_) return;
   for (const auto& descriptor : service_->descriptors()) {
     const SettingId id = descriptor.id;
-    if (!NextSongRefreshOwns(id)) continue;
-    const ApplicationRecord* record = application_ledger_.Find(id);
-    if (!record || record->boundary != ApplyBoundary::kNextSong ||
-        record->phase != ApplyPhase::kDeferred || record->revision > revision ||
-        !ValueEquals(record->saved, service_->EffectiveValue(id))) continue;
-    const Value applied = record->saved;
-    const uint64_t generation = record->generation;
-    if (application_diagnostics_logged_ < 96) {
-      REXLOG_INFO("settings_apply: consumer {} rev={} gen={} surface=song value='{}'",
-                  SettingIdToken(id), revision, generation,
-                  ValueToString(applied).substr(0, 96));
-      ++application_diagnostics_logged_;
-    }
-    NoteAppliedRows({{id, applied}}, {{id, HotApplyStatus::kApplied, {}}}, generation);
+    if (NextSongRefreshOwns(id) && schema::StrategyOf(id) != ApplicationStrategy::kNextSong)
+      AcknowledgeNextSongSetting(id, revision);
   }
+}
+
+bool SettingsBoot::NextSongSettingPending(SettingId id, uint64_t revision) const {
+  const ApplicationRecord* record = application_ledger_.Find(id);
+  return service_ && record && record->boundary == ApplyBoundary::kNextSong &&
+         record->phase == ApplyPhase::kDeferred && record->revision <= revision &&
+         ValueEquals(record->saved, service_->EffectiveValue(id));
+}
+
+void SettingsBoot::AcknowledgeNextSongSetting(SettingId id, uint64_t revision) {
+  if (!NextSongSettingPending(id, revision)) return;
+  const ApplicationRecord* record = application_ledger_.Find(id);
+  const Value applied = record->saved;
+  const uint64_t generation = record->generation;
+  if (application_diagnostics_logged_ < 96) {
+    REXLOG_INFO("settings_apply: consumer {} rev={} gen={} surface=song value='{}'",
+                SettingIdToken(id), revision, generation, ValueToString(applied).substr(0, 96));
+    ++application_diagnostics_logged_;
+  }
+  NoteAppliedRows({{id, applied}}, {{id, HotApplyStatus::kApplied, {}}}, generation);
 }
 
 void SettingsBoot::NoteSongSelectionRows(const std::map<SettingId, Value>& changed,

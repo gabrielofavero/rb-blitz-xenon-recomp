@@ -26,10 +26,12 @@ inline constexpr std::string_view kTrialQuery = "rbbz-settings/ultimate/trial-en
 inline constexpr std::string_view kSongBeginQuery = "rbbz-ultimate/song-begin";
 inline constexpr std::string_view kSongAppliedQuery = "rbbz-ultimate/song-applied";
 inline constexpr std::string_view kSongSetPrefix = "rbbz-ultimate/song-set/";
+inline constexpr std::string_view kLoadingGameplayBeginQuery = "rbbz-ultimate/loading-gameplay-begin";
+inline constexpr std::string_view kGameSpeedAppliedQuery = "rbbz-ultimate/game-speed-applied";
+inline constexpr std::string_view kTrackWigglesAppliedQuery = "rbbz-ultimate/track-wiggles-applied";
 inline constexpr std::string_view kSelectionTrialQuery = "rbbz-ultimate/selection-trial";
 inline constexpr std::string_view kSelectionSetQuery = "rbbz-ultimate/selection-set/show_pb";
 inline constexpr std::string_view kSelectionAppliedQuery = "rbbz-ultimate/selection-applied";
-inline constexpr std::string_view kConstructionSetPrefix = "rbbz-ultimate/construction-set/";
 inline constexpr char kHudRouteQuery[] = "rbbz-ultimate/hud-live";
 inline constexpr char kHudRefreshMethod[] = "rbbz_refresh_ultimate_hud";
 inline constexpr std::string_view kHudAppliedPrefix = "rbbz-ultimate/hud-applied/";
@@ -122,22 +124,6 @@ inline std::string HudAppliedPath(std::string_view token) {
   return std::string(kHudAppliedPrefix) + std::string(token);
 }
 
-inline constexpr std::array<std::string_view, 1> kTrackTokens = {
-    "gameplay.disable_random_wiggles"};
-inline constexpr std::array<std::string_view, 3> kPlotTokens = {
-    "gameplay.disable_plots", "gameplay.forceplot", "gameplay.which_skybox"};
-
-inline bool IsConstructionBinding(const ultimate_adapter::RowBinding& binding) {
-  const auto has = [&](std::span<const std::string_view> tokens) {
-    return std::find(tokens.begin(), tokens.end(), binding.token) != tokens.end();
-  };
-  return has(kTrackTokens) || has(kPlotTokens);
-}
-
-inline std::string ConstructionSetPath(std::string_view token) {
-  return std::string(kConstructionSetPrefix) + std::string(token);
-}
-
 // These eight provider globals are read by the installed ulti_game_enter record while it builds
 // the HUD, camera or gem visuals. Other provider settings have different or untraced consumers.
 inline constexpr std::array<std::string_view, 8> kSongEntryTokens = {
@@ -151,6 +137,38 @@ inline void SetSongEntryRouteReady(bool ready) {
 }
 inline bool SongEntryRouteReady() {
   return g_song_entry_route_ready.load(std::memory_order_acquire);
+}
+
+inline std::atomic<bool> g_loading_gameplay_route_ready{false};
+inline void SetLoadingGameplayRouteReady(bool ready) {
+  g_loading_gameplay_route_ready.store(ready, std::memory_order_release);
+}
+inline bool LoadingGameplayRouteReady() {
+  return g_loading_gameplay_route_ready.load(std::memory_order_acquire);
+}
+
+inline std::atomic<bool> g_gems_loader_route_ready{false};
+inline void SetGemsLoaderRouteReady(bool ready) {
+  g_gems_loader_route_ready.store(ready, std::memory_order_release);
+}
+inline bool GemsLoaderRouteReady() {
+  return g_gems_loader_route_ready.load(std::memory_order_acquire);
+}
+
+inline std::atomic<bool> g_game_speed_route_ready{false};
+inline void SetGameSpeedRouteReady(bool ready) {
+  g_game_speed_route_ready.store(ready, std::memory_order_release);
+}
+inline bool GameSpeedRouteReady() {
+  return g_game_speed_route_ready.load(std::memory_order_acquire);
+}
+
+inline std::atomic<bool> g_track_wiggles_route_ready{false};
+inline void SetTrackWigglesRouteReady(bool ready) {
+  g_track_wiggles_route_ready.store(ready, std::memory_order_release);
+}
+inline bool TrackWigglesRouteReady() {
+  return g_track_wiggles_route_ready.load(std::memory_order_acquire);
 }
 
 inline std::atomic<bool> g_selection_route_ready{false};
@@ -181,6 +199,16 @@ inline bool IsSongEntryBinding(const ultimate_adapter::RowBinding& binding) {
          kSongEntryTokens.end();
 }
 
+inline bool IsProductionSongEntryBinding(const ultimate_adapter::RowBinding& binding) {
+  return binding.id == SettingId::kCameraAngle || binding.id == SettingId::kGems;
+}
+
+inline const ultimate_adapter::RowBinding* ProductionSongEntryBindingForPath(std::string_view path) {
+  if (!path.starts_with(kSongSetPrefix)) return nullptr;
+  const auto* binding = ultimate_adapter::BindingForToken(path.substr(kSongSetPrefix.size()));
+  return binding && IsProductionSongEntryBinding(*binding) ? binding : nullptr;
+}
+
 inline std::string SongSetPath(std::string_view token) {
   return std::string(kSongSetPrefix) + std::string(token);
 }
@@ -193,7 +221,7 @@ class SongEntryReceipt {
              bool trial_enabled = true) {
     for (const auto token : kSongEntryTokens) {
       const auto* binding = ultimate_adapter::BindingForToken(token);
-      if (!binding || binding->id == SettingId::kLetterbox ||
+      if (!binding || binding->id == SettingId::kLetterbox || IsProductionSongEntryBinding(*binding) ||
           (!trial_enabled && binding->id != SettingId::kShowTimer) ||
           changed.find(binding->id) == changed.end()) continue;
       pending_[binding->id] = revision;
@@ -204,7 +232,8 @@ class SongEntryReceipt {
   bool Witness(std::string_view path) {
     if (!path.starts_with(kSongSetPrefix)) return false;
     const auto* binding = ultimate_adapter::BindingForToken(path.substr(kSongSetPrefix.size()));
-    if (!binding || !IsSongEntryBinding(*binding)) return false;
+    if (!binding || !IsSongEntryBinding(*binding) || IsProductionSongEntryBinding(*binding))
+      return false;
     if (pending_.contains(binding->id)) witnessed_.insert(binding->id);
     return true;
   }
@@ -253,30 +282,39 @@ class SelectionReceipt {
   bool witnessed_ = false;
 };
 
-inline std::string HelpSymbolForApplicationState(std::string_view symbol,
-                                                  const Snapshot& snapshot) {
-  if (symbol == "settings_hud_pb") {
-    for (const FieldState& field : snapshot.fields)
-      if (field.id == SettingId::kShowPb && field.application_phase == ApplyPhase::kDeferred &&
-          field.application_boundary == ApplyBoundary::kNextSong)
-        return "settings_hud_pb_next_selection";
-  }
-  constexpr std::array<std::pair<std::string_view, SettingId>, 7> rows{{
+inline SettingId NextSongHelpSetting(std::string_view symbol) {
+  constexpr std::pair<std::string_view, SettingId> rows[]{
       {"settings_hud_hide", SettingId::kHideHud},
       {"settings_hud_progress", SettingId::kProgressBar},
       {"settings_hud_timer", SettingId::kShowTimer},
       {"settings_hud_streak", SettingId::kShowSteak},
       {"settings_hud_input", SettingId::kInputViewer},
       {"settings_camera", SettingId::kCameraAngle},
-      {"settings_gems", SettingId::kGems}}};
-  const auto match = std::find_if(rows.begin(), rows.end(), [&](const auto& row) {
-    return row.first == symbol;
-  });
-  if (match == rows.end()) return std::string(symbol);
+      {"settings_gems", SettingId::kGems},
+      {"settings_speed", SettingId::kGameSpeed},
+      {"settings_wiggles", SettingId::kDisableRandomWiggles},
+      {"settings_disable_plots", SettingId::kDisablePlots},
+      {"settings_force_plot", SettingId::kForcePlot},
+      {"settings_force_skybox", SettingId::kForceSkybox},
+      {"settings_note_precision", SettingId::kNotePrecision},
+      {"settings_note_precision_default", SettingId::kNotePrecision},
+      {"settings_note_precision_loose", SettingId::kNotePrecision},
+      {"settings_note_precision_precise", SettingId::kNotePrecision}};
+  for (const auto& [row, id] : rows)
+    if (row == symbol) return id;
+  return SettingId::kUnknown;
+}
+
+inline std::string HelpSymbolForApplicationState(std::string_view symbol,
+                                                  const Snapshot& snapshot) {
+  const SettingId id = symbol == "settings_hud_pb" ? SettingId::kShowPb : NextSongHelpSetting(symbol);
+  if (id == SettingId::kUnknown) return std::string(symbol);
   for (const FieldState& field : snapshot.fields) {
-    if (field.id == match->second && field.application_phase == ApplyPhase::kDeferred &&
-        field.application_boundary == ApplyBoundary::kNextSong)
+    if (field.id == id && field.application_phase == ApplyPhase::kDeferred &&
+        field.application_boundary == ApplyBoundary::kNextSong) {
+      if (id == SettingId::kShowPb) return "settings_hud_pb_next_selection";
       return std::string(symbol) + "_next_song";
+    }
   }
   return std::string(symbol);
 }
@@ -305,7 +343,7 @@ inline bool CanTrialDuringSong(const ultimate_adapter::RowBinding& binding) {
   return binding.id == SettingId::kGoldProgress;
 }
 
-// The provider's own globals use integer booleans and choice positions, a symbol for Gems,
+// The provider's globals use integer booleans and choice positions, symbols for plots and gems,
 // and a fractional float for Game Speed. Resolve payload-owned choices against this installation,
 // never against a fixed token list. The caller must supply the value from a durable commit.
 inline bool EncodeRuntimeValue(const ultimate_adapter::ProviderRuntime& provider,
@@ -340,7 +378,12 @@ inline bool EncodeRuntimeValue(const ultimate_adapter::ProviderRuntime& provider
     if (choices == nullptr) return fail("provider choice list unavailable");
     const auto found = std::find(choices->begin(), choices->end(), value.text);
     if (found == choices->end()) return fail("token missing from installed provider choice list");
-    result.scalar = static_cast<uint32_t>(found - choices->begin());
+    if (binding.id == SettingId::kForcePlot && found != choices->begin()) {
+      result.kind = RuntimeValue::Kind::kSymbol;
+      result.symbol = *found;
+    } else {
+      result.scalar = static_cast<uint32_t>(found - choices->begin());
+    }
   } else if (binding.id == SettingId::kGems) {
     if (value.kind != ValueKind::kEnum) return fail("Gems token required");
     const auto* choices = provider.ChoicesFor(binding.variable);
@@ -378,51 +421,187 @@ inline ui::dtb::Node SongEntryAssignmentFor(const ultimate_adapter::RowBinding& 
   return guarded;
 }
 
-// This trial is installed in the original scoring, track and plot records, before their own
-// expressions read the provider globals. It does not claim those records reload every song: the
-// receipt only proves the assignment ran, and the row stays restart-scoped pending a game check.
-inline bool PatchConstructionRecord(const std::vector<uint8_t>& source,
-                                    std::span<const std::string_view> tokens,
-                                    std::vector<uint8_t>* patched,
-                                    std::string* reason = nullptr) {
+inline constexpr std::string_view kCameraPrepared = "rbbz_camera_prepared";
+inline constexpr std::string_view kGemsPrepared = "rbbz_gems_prepared";
+inline constexpr std::string_view kGemsForAttempt = "rbbz_gems_for_attempt";
+inline constexpr std::string_view kSpeedPrepared = "rbbz_speed_prepared";
+inline constexpr std::string_view kSpeedForAttempt = "rbbz_speed_for_attempt";
+inline constexpr std::string_view kSpeedAwaitingBeat = "rbbz_speed_awaiting_beat";
+
+inline ui::dtb::Node SetGuestFlag(std::string_view variable, bool enabled) {
   using ui::dtb::Node;
-  const auto fail = [&](const char* why) {
-    if (reason) *reason = why;
-    return false;
-  };
-  if (!patched || tokens.empty()) return fail("no construction output or bindings");
+  return Node::Command({Node::Symbol("set"), Node::Var(variable), Node::Int(enabled ? 1 : 0)});
+}
+
+inline ui::dtb::Node PrepareGameplayValue(const ultimate_adapter::RowBinding& binding,
+                                          std::string_view destination, std::string_view flag) {
+  using ui::dtb::Node;
+  Node guarded = GuestAssignmentFor(binding);
+  guarded.kids[2].kids[1] = Node::Var(destination);
+  guarded.kids.push_back(SetGuestFlag(flag, true));
+  return guarded;
+}
+
+inline bool PatchLoadingGameplayRecord(const std::vector<uint8_t>& source,
+                                       std::vector<uint8_t>* output,
+                                       std::string* reason = nullptr) {
+  using namespace ui::dtb;
+  if (!output) return false;
   std::vector<Node> roots;
-  ui::dtb::RootHeader header;
-  std::string parse_error;
-  if (!ui::dtb::Parse(source.data(), source.size(), &roots, &header, &parse_error) || roots.empty())
-    return fail("cannot parse construction record");
-  const auto reads_var = [](const auto& self, const Node& node, std::string_view variable) -> bool {
-    if (node.tag == ui::dtb::kVar && node.text == variable) return true;
-    return std::any_of(node.kids.begin(), node.kids.end(), [&](const Node& child) {
-      return self(self, child, variable);
-    });
-  };
-  std::vector<Node> assignments{Node::Symbol("do")};
-  for (const auto token : tokens) {
-    const auto* binding = ultimate_adapter::BindingForToken(token);
-    if (!binding || !IsConstructionBinding(*binding))
-      return fail("unknown construction binding");
-    if (!std::any_of(roots.begin(), roots.end(), [&](const Node& root) {
-          return reads_var(reads_var, root, binding->variable);
-        })) return fail("construction consumer is absent from installed record");
-    Node guarded = GuestAssignmentFor(*binding);
-    Node assignment = std::move(guarded.kids[2]);
-    guarded.kids[2] = Node::Command({
-        Node::Symbol("do"), std::move(assignment),
-        Node::Command({Node::Symbol("file_exists"),
-                       Node::String(ConstructionSetPath(token))})});
-    assignments.push_back(std::move(guarded));
+  RootHeader header;
+  if (!Parse(source.data(), source.size(), &roots, &header, reason)) return false;
+  const auto* gems = ultimate_adapter::BindingForToken("gameplay.gems");
+  const auto* speed = ultimate_adapter::BindingForToken("gameplay.game_speed");
+  Node* enter = nullptr;
+  size_t load_index = 0;
+  for (auto& root : roots) {
+    if (root.tag != kCommand || root.kids.size() < 4 || root.kids[0].text != "new" ||
+        root.kids[1].text != "LoadingScreen" || root.kids[2].text != "loading_screen") continue;
+    for (auto& method : root.kids) {
+      if (method.tag != kArray || method.kids.empty() || method.kids[0].text != "enter")
+        continue;
+      for (size_t i = 1; i < method.kids.size(); ++i) {
+        const Node& statement = method.kids[i];
+        if (statement.tag != kCommand || statement.kids.size() != 1 ||
+            statement.kids[0].text != "load_gems") continue;
+        if (enter) {
+          if (reason) *reason = "the Ultimate loading screen has multiple gem loaders";
+          return false;
+        }
+        enter = &method;
+        load_index = i;
+      }
+    }
   }
-  roots.insert(roots.begin(), Node::Command({
-      Node::Symbol("if"),
-      Node::Command({Node::Symbol("file_exists"), Node::String(kTrialQuery)}),
-      Node::Command(std::move(assignments))}));
-  *patched = ui::dtb::Compile(roots, header);
+  if (!enter || !gems || !speed) {
+    if (reason) *reason = "the Ultimate loading gameplay route changed";
+    return false;
+  }
+  // Gems must use the selected visual assets when LoadingScreen calls the provider loader.
+  // Stage the speed separately until game entry so the preceding game cannot see it.
+  enter->kids.insert(enter->kids.begin() + load_index, Node::Command({Node::Symbol("do"),
+      SetGuestFlag(kGemsPrepared, false), SetGuestFlag(kSpeedPrepared, false),
+      SetGuestFlag(kSpeedAwaitingBeat, false),
+      Node::Command({Node::Symbol("if"),
+          Node::Command({Node::Symbol("file_exists"), Node::String(kLoadingGameplayBeginQuery)}),
+          PrepareGameplayValue(*gems, kGemsForAttempt, kGemsPrepared),
+          Node::Command({Node::Symbol("if"), Node::Var(kGemsPrepared),
+              Node::Command({Node::Symbol("set"), Node::Var(gems->variable),
+                             Node::Var(kGemsForAttempt)})}),
+          PrepareGameplayValue(*speed, kSpeedForAttempt, kSpeedPrepared)})}));
+  *output = Compile(roots, header);
+  if (reason) reason->clear();
+  return true;
+}
+
+inline bool PatchGemsLoaderRecord(const std::vector<uint8_t>& source,
+                                  std::vector<uint8_t>* output, std::string* reason = nullptr) {
+  using namespace ui::dtb;
+  if (!output) return false;
+  std::vector<Node> roots;
+  RootHeader header;
+  if (!Parse(source.data(), source.size(), &roots, &header, reason)) return false;
+  Node* cleanup = nullptr;
+  for (auto& root : roots) {
+    if (root.tag != kCommand || root.kids.size() != 3 || root.kids[0].text != "func" ||
+        root.kids[1].text != "load_gems") continue;
+    Node& refresh = root.kids[2];
+    if (refresh.tag != kCommand || refresh.kids.size() < 3 || refresh.kids[0].text != "unless")
+      continue;
+    for (auto& statement : refresh.kids) {
+      if (statement.tag != kCommand || statement.kids.size() != 3 ||
+          statement.kids[0].text != "if" || statement.kids[1].tag != kVar ||
+          statement.kids[1].text != "gems_dir") continue;
+      const auto& discard = statement.kids[2];
+      if (discard.tag == kCommand && discard.kids.size() == 2 && discard.kids[0].text == "delete" &&
+          discard.kids[1].tag == kVar && discard.kids[1].text == "gems_dir") cleanup = &statement;
+    }
+  }
+  if (!cleanup) {
+    if (reason) *reason = "the Ultimate gem directory cleanup changed";
+    return false;
+  }
+  // Styles without an asset directory leave this variable unset. Clear the old object after
+  // deletion so the next pickup cannot use it when testing whether its style already matches.
+  cleanup->kids.push_back(SetGuestFlag("gems_dir", false));
+  *output = Compile(roots, header);
+  if (reason) reason->clear();
+  return true;
+}
+
+inline bool PatchBeatmatcherRecord(const std::vector<uint8_t>& source,
+                                  std::vector<uint8_t>* output, std::string* reason = nullptr) {
+  using namespace ui::dtb;
+  if (!output) return false;
+  std::vector<Node> roots;
+  RootHeader header;
+  if (!Parse(source.data(), source.size(), &roots, &header, reason)) return false;
+  Node* speed = nullptr;
+  for (auto& root : roots) {
+    if (root.tag != kArray || root.kids.empty() || root.kids[0].text != "sixteenth_note") continue;
+    for (auto& statement : root.kids) {
+      if (statement.tag != kCommand || statement.kids.size() != 3 ||
+          statement.kids[0].text != "audio" || statement.kids[1].text != "set_music_speed")
+        continue;
+      const Node& value = statement.kids[2];
+      if (value.tag == kCommand && value.kids.size() == 3 && value.kids[0].text == "max" &&
+          value.kids[1].tag == kVar && value.kids[1].text == "speedmod" &&
+          value.kids[2].tag == kFloat && value.kids[2].scalar == 0x3f800000) speed = &statement;
+    }
+  }
+  if (!speed) {
+    if (reason) *reason = "the Ultimate beatmatcher music speed consumer changed";
+    return false;
+  }
+  const auto line = speed->line;
+  *speed = Node::Command({Node::Symbol("do"), std::move(*speed),
+      Node::Command({Node::Symbol("if"), Node::Var(kSpeedAwaitingBeat),
+          SetGuestFlag(kSpeedAwaitingBeat, false),
+          Node::Command({Node::Symbol("file_exists"), Node::String(kGameSpeedAppliedQuery)})})},
+      line);
+  *output = Compile(roots, header);
+  if (reason) reason->clear();
+  return true;
+}
+
+inline bool PatchTrackWigglesRecord(const std::vector<uint8_t>& source,
+                                   std::vector<uint8_t>* output, std::string* reason = nullptr) {
+  using namespace ui::dtb;
+  if (!output) return false;
+  std::vector<Node> roots;
+  RootHeader header;
+  if (!Parse(source.data(), source.size(), &roots, &header, reason)) return false;
+  const auto* binding = ultimate_adapter::BindingForToken("gameplay.disable_random_wiggles");
+  if (!binding) return false;
+  Node* consumer = nullptr;
+  for (auto& root : roots) {
+    if (root.tag != kArray || root.kids.empty() || root.kids[0].text != "curvature") continue;
+    for (auto& property : root.kids) {
+      if (property.tag != kArray || property.kids.size() != 2 ||
+          property.kids[0].text != "apply_random_wiggles") continue;
+      Node& value = property.kids[1];
+      if (value.tag == kCommand && value.kids.size() == 2 && value.kids[0].text == "!" &&
+          value.kids[1].tag == kVar && value.kids[1].text == binding->variable) consumer = &value;
+    }
+  }
+  if (!consumer) {
+    if (reason) *reason = "the Ultimate track wiggles consumer changed";
+    return false;
+  }
+  // Track construction evaluates this config expression for each new geometry. Keep the
+  // original provider value as fallback and send the resulting boolean to the native caller.
+  const auto path = ValuePath(binding->token);
+  const auto result = Node::Var("rbbz_apply_random_wiggles");
+  const auto line = consumer->line;
+  *consumer = Node::Command({Node::Symbol("if_else"),
+      Node::Command({Node::Symbol("file_exists"), Node::String(path)}),
+      Node::Command({Node::Symbol("do"), Node::Array({result,
+          Node::Command({Node::Symbol("!"),
+              Node::Command({Node::Symbol("read_file"), Node::String(path)})})}),
+          Node::Command({Node::Symbol("file_exists"), Node::String(kTrackWigglesAppliedQuery)}),
+          result}),
+      std::move(*consumer)}, line);
+  *output = Compile(roots, header);
   if (reason) reason->clear();
   return true;
 }
@@ -482,9 +661,9 @@ inline bool PatchSongSelectionRecord(const std::vector<uint8_t>& source,
 }
 
 // The generated archive substitutes this provider-owned script only when its installed shape
-// matches the read sites above. Assign before any original root executes, then signal completion
-// after all original roots have returned. The signal is a construction boundary acknowledgment,
-// not a rendered-frame or visual-effect measurement.
+// matches the read sites above. Apply the attempt's values before the original roots execute.
+// Camera and Gems acknowledge after the original roots have returned. Game Speed acknowledges
+// separately when the existing beatmatcher callback passes the activated value to audio.
 inline bool PatchSongEntryRecord(const std::vector<uint8_t>& source,
                                  std::vector<uint8_t>* patched, std::string* reason = nullptr) {
   using ui::dtb::Node;
@@ -526,11 +705,14 @@ inline bool PatchSongEntryRecord(const std::vector<uint8_t>& source,
     if (!std::any_of(roots.begin(), roots.end(), [&](const Node& root) {
           return contains_var(contains_var, root, binding->variable);
         })) return fail("song-entry consumer is absent from installed record");
-    if (binding->id != SettingId::kShowTimer)
+    if (binding->id != SettingId::kShowTimer && !IsProductionSongEntryBinding(*binding))
       assignments.push_back(SongEntryAssignmentFor(*binding));
   }
   const auto* timer = ultimate_adapter::BindingForToken("interface.show_timer");
-  if (!timer) return fail("missing Timer binding");
+  const auto* camera = ultimate_adapter::BindingForToken("gameplay.camera_angle");
+  const auto* gems = ultimate_adapter::BindingForToken("gameplay.gems");
+  const auto* speed = ultimate_adapter::BindingForToken("gameplay.game_speed");
+  if (!timer || !camera || !gems || !speed) return fail("missing production song-entry binding");
   roots.insert(roots.begin(), Node::Command({
       Node::Symbol("if"),
       Node::Command({Node::Symbol("file_exists"), Node::String(kTrialQuery)}),
@@ -538,9 +720,22 @@ inline bool PatchSongEntryRecord(const std::vector<uint8_t>& source,
   roots.insert(roots.begin(), Node::Command({
       Node::Symbol("if"),
       Node::Command({Node::Symbol("file_exists"), Node::String(kSongBeginQuery)}),
-      SongEntryAssignmentFor(*timer)}));
-  roots.push_back(Node::Command({
-      Node::Symbol("file_exists"), Node::String(kSongAppliedQuery)}));
+      SongEntryAssignmentFor(*timer), SetGuestFlag(kCameraPrepared, false),
+      PrepareGameplayValue(*camera, camera->variable, kCameraPrepared),
+      Node::Command({Node::Symbol("if"), Node::Var(kGemsPrepared),
+          Node::Command({Node::Symbol("set"), Node::Var(gems->variable),
+                         Node::Var(kGemsForAttempt)})}),
+      Node::Command({Node::Symbol("if"), Node::Var(kSpeedPrepared),
+          Node::Command({Node::Symbol("set"), Node::Var(speed->variable),
+                         Node::Var(kSpeedForAttempt)}),
+          SetGuestFlag(kSpeedPrepared, false), SetGuestFlag(kSpeedAwaitingBeat, true)})}));
+  const auto acknowledge = [](std::string_view prepared, std::string_view token) {
+    return Node::Command({Node::Symbol("if"), Node::Var(prepared), SetGuestFlag(prepared, false),
+        Node::Command({Node::Symbol("file_exists"), Node::String(SongSetPath(token))})});
+  };
+  roots.push_back(Node::Command({Node::Symbol("do"),
+      acknowledge(kCameraPrepared, camera->token), acknowledge(kGemsPrepared, gems->token),
+      Node::Command({Node::Symbol("file_exists"), Node::String(kSongAppliedQuery)})}));
   *patched = ui::dtb::Compile(roots, header);
   if (reason) reason->clear();
   return true;

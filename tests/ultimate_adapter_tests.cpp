@@ -30,6 +30,7 @@
 #include "check.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
+#include "settings/ultimate_scenery.h"
 #include "ui/dtb_author.h"
 
 namespace {
@@ -251,6 +252,9 @@ void TestRecordTable() {
 void TestBindings() {
   rb_blitz::test::BeginCase("the bindings are the plan's rows: one token, one variable each");
   const std::vector<RowBinding>& bindings = RowBindings();
+  constexpr std::array next_song_rows{
+      SettingId::kDisableRandomWiggles, SettingId::kCameraAngle, SettingId::kGameSpeed,
+      SettingId::kDisablePlots, SettingId::kForcePlot, SettingId::kForceSkybox, SettingId::kGems};
   CHECK_EQ(bindings.size(), 17);
   for (size_t i = 0; i < bindings.size(); ++i) {
     CHECK_FALSE(bindings[i].token.empty());
@@ -258,6 +262,9 @@ void TestBindings() {
     CHECK_TRUE(bindings[i].id != SettingId::kUnknown);
     if (rb_blitz::settings::ultimate_runtime::IsHudBinding(bindings[i])) {
       CHECK_TRUE(bindings[i].strategy == Strategy::kHot);
+      CHECK_FALSE(bindings[i].evidence.empty());
+    } else if (std::ranges::find(next_song_rows, bindings[i].id) != next_song_rows.end()) {
+      CHECK_TRUE(bindings[i].strategy == Strategy::kNextSong);
       CHECK_FALSE(bindings[i].evidence.empty());
     } else {
       CHECK_TRUE(bindings[i].strategy == Strategy::kRestart);
@@ -346,9 +353,11 @@ void TestRuntimeCommands() {
   CHECK_EQ(result.scalar, 2);
   value.text = "plot_bodega_a";
   CHECK_TRUE(encode("forceplot", value));
-  CHECK_EQ(result.scalar, 1);
+  CHECK_TRUE(result.kind == RuntimeValue::Kind::kSymbol);
+  CHECK_TRUE(result.symbol == "plot_bodega_a");
   value.text = "off";
   CHECK_TRUE(encode("forceplot", value));
+  CHECK_TRUE(result.kind == RuntimeValue::Kind::kInt);
   CHECK_EQ(result.scalar, 0);
   value.text = "not_installed";
   CHECK_FALSE(encode("forceplot", value));
@@ -366,6 +375,12 @@ void TestRuntimeCommands() {
   const std::string path = ValuePath(binding.token);
   CHECK_TRUE(BindingForValuePath(path) == &binding);
   CHECK_TRUE(BindingForValuePath(path + "/bad") == nullptr);
+  CHECK_TRUE(ProductionSongEntryBindingForPath(SongSetPath("gameplay.camera_angle")) ==
+             BindingForVariable("camera_angle"));
+  CHECK_TRUE(ProductionSongEntryBindingForPath(SongSetPath("gameplay.gems")) ==
+             BindingForVariable("gems"));
+  CHECK_TRUE(ProductionSongEntryBindingForPath(SongSetPath("interface.show_timer")) == nullptr);
+  CHECK_TRUE(ProductionSongEntryBindingForPath(SongSetPath("gameplay.gems") + "/bad") == nullptr);
   CHECK_TRUE(CanTrialDuringSong(*BindingForVariable("goldprogress")));
   CHECK_FALSE(CanTrialDuringSong(*BindingForVariable("speedmod")));
   CHECK_FALSE(CanTrialDuringSong(*BindingForVariable("hide_hud")));
@@ -428,44 +443,63 @@ void TestRuntimeCommands() {
     CHECK_TRUE(std::any_of(roots.begin(), roots.end(), [&](const Node& root) {
       return has_global(has_global, root, "goldprogress");
     }));
+    std::vector<uint8_t> patched;
+    std::vector<Node> after;
+    CHECK_TRUE(PatchBeatmatcherRecord(bytes, &patched, &error));
+    CHECK_TRUE(rb_blitz::ui::dtb::Parse(patched.data(), patched.size(), &after, &header, &error));
+    CHECK_EQ(after.size(), 1u);
+    if (after.size() == 1 && after[0].kids.size() > 1) {
+      Node& original = after[0].kids.back();
+      CHECK_TRUE(original.kids[0].text == "do");
+      CHECK_TRUE(original.kids[1].kids[1].text == "set_music_speed");
+      CHECK_TRUE(original.kids[2].kids[1].text == kSpeedAwaitingBeat);
+      CHECK_TRUE(original.kids[2].kids[3].kids[1].text == kGameSpeedAppliedQuery);
+      Node consumer = std::move(original.kids[1]);
+      original = std::move(consumer);
+      CHECK_TRUE(rb_blitz::ui::dtb::SerializeNodes(after) ==
+                 rb_blitz::ui::dtb::SerializeNodes(roots));
+      original.kids[1].text = "unknown_consumer";
+      CHECK_FALSE(PatchBeatmatcherRecord(rb_blitz::ui::dtb::Compile(after, header), &patched, &error));
+    }
   }
   {
-    rb_blitz::test::BeginCase("Ultimate construction trials preserve installed consumers");
-    for (const auto& [path, tokens] : std::array{
-             std::pair{"assets/game/360/config/gen/track.dtb",
-                       std::span<const std::string_view>(kTrackTokens)},
-             std::pair{"assets/game/360/config/gen/plot_info.dtb",
-                       std::span<const std::string_view>(kPlotTokens)}}) {
-      std::filesystem::path source;
-      for (auto root = std::filesystem::current_path(); !root.empty();) {
-        const auto candidate = root / path;
-        if (std::filesystem::exists(candidate)) { source = candidate; break; }
-        const auto parent = root.parent_path();
-        if (parent == root) break;
-        root = parent;
-      }
-      std::vector<uint8_t> bytes, patched;
-      std::string error;
-      CHECK_TRUE(ReadFileBytes(source, &bytes, &error));
-      CHECK_TRUE(PatchConstructionRecord(bytes, tokens, &patched, &error));
-      std::vector<Node> before, after;
-      rb_blitz::ui::dtb::RootHeader header;
-      CHECK_TRUE(rb_blitz::ui::dtb::Parse(bytes.data(), bytes.size(), &before, &header, &error));
-      CHECK_TRUE(rb_blitz::ui::dtb::Parse(patched.data(), patched.size(), &after, &header, &error));
-      CHECK_EQ(after.size(), before.size() + 1);
-      if (after.size() == before.size() + 1) {
-        CHECK_TRUE(rb_blitz::ui::dtb::SerializeNodes(before) ==
-                   rb_blitz::ui::dtb::SerializeNodes(
-                       std::vector<Node>(after.begin() + 1, after.end())));
-        CHECK_TRUE(after.front().kids[1].kids[1].text == kTrialQuery);
-        CHECK_EQ(after.front().kids[2].kids.size(), tokens.size() + 1);
-        for (size_t i = 0; i < tokens.size(); ++i)
-          CHECK_TRUE(after.front().kids[2].kids[i + 1].kids[2].kids[2].kids[1].text ==
-                     ConstructionSetPath(tokens[i]));
-      }
-      const std::array<std::string_view, 1> unrelated{"interface.show_timer"};
-      CHECK_FALSE(PatchConstructionRecord(bytes, unrelated, &patched, &error));
-      CHECK_FALSE(PatchConstructionRecord({}, tokens, &patched, &error));
+    rb_blitz::test::BeginCase("Ultimate track construction reads the stop-wiggles choice");
+    std::filesystem::path source;
+    for (auto root = std::filesystem::current_path(); !root.empty();) {
+      const auto candidate = root / "assets/game/360/config/gen/track.dtb";
+      if (std::filesystem::exists(candidate)) { source = candidate; break; }
+      const auto parent = root.parent_path();
+      if (parent == root) break;
+      root = parent;
+    }
+    std::vector<uint8_t> bytes, patched;
+    std::string error;
+    CHECK_TRUE(ReadFileBytes(source, &bytes, &error));
+    CHECK_TRUE(PatchTrackWigglesRecord(bytes, &patched, &error));
+    std::vector<Node> before, after;
+    rb_blitz::ui::dtb::RootHeader header;
+    CHECK_TRUE(rb_blitz::ui::dtb::Parse(bytes.data(), bytes.size(), &before, &header, &error));
+    CHECK_TRUE(rb_blitz::ui::dtb::Parse(patched.data(), patched.size(), &after, &header, &error));
+    Node* expression = nullptr;
+    for (Node& root : after) {
+      if (root.kids.empty() || root.kids[0].text != "curvature") continue;
+      for (Node& property : root.kids)
+        if (property.kids.size() == 2 && property.kids[0].text == "apply_random_wiggles")
+          expression = &property.kids[1];
+    }
+    CHECK_TRUE(expression != nullptr);
+    if (expression) {
+      CHECK_TRUE(expression->kids[0].text == "if_else");
+      CHECK_TRUE(expression->kids[1].kids[1].text == ValuePath("gameplay.disable_random_wiggles"));
+      CHECK_TRUE(expression->kids[2].kids[1].kids[1].kids[0].text == "!");
+      CHECK_TRUE(expression->kids[2].kids[2].kids[1].text == kTrackWigglesAppliedQuery);
+      Node fallback = std::move(expression->kids[3]);
+      *expression = std::move(fallback);
+      CHECK_TRUE(rb_blitz::ui::dtb::SerializeNodes(before) ==
+                 rb_blitz::ui::dtb::SerializeNodes(after));
+      expression->kids[1].text = "unknown_wiggles_setting";
+      CHECK_FALSE(PatchTrackWigglesRecord(rb_blitz::ui::dtb::Compile(after, header), &patched,
+                                         &error));
     }
   }
   {
@@ -493,19 +527,24 @@ void TestRuntimeCommands() {
                  rb_blitz::ui::dtb::SerializeNodes({after[2], after[3], after[4]}));
       CHECK_TRUE(after.front().kids[1].kids[1].text == kSongBeginQuery);
       CHECK_TRUE(after[1].kids[1].kids[1].text == kTrialQuery);
-      CHECK_EQ(after[1].kids[2].kids.size(), kSongEntryTokens.size());
+      CHECK_EQ(after[1].kids[2].kids.size(), kSongEntryTokens.size() - 2);
       CHECK_TRUE(after.front().kids[2].kids[2].kids[2].kids[1].text ==
                  SongSetPath("interface.show_timer"));
-      for (size_t i = 0; i < kSongEntryTokens.size(); ++i) {
-        if (kSongEntryTokens[i] == "interface.show_timer") continue;
-        const size_t trial_index = i < 1 ? i + 1 : i;
-        const Node& guarded = after[1].kids[2].kids[trial_index];
+      size_t trial_index = 1;
+      for (const auto token : kSongEntryTokens) {
+        if (token == "interface.show_timer" ||
+            IsProductionSongEntryBinding(*BindingForToken(token))) continue;
+        const Node& guarded = after[1].kids[2].kids[trial_index++];
         CHECK_TRUE(guarded.kids.size() == 3);
         CHECK_TRUE(guarded.kids[2].kids.size() == 3);
-        CHECK_TRUE(guarded.kids[2].kids[2].kids[1].text ==
-                   SongSetPath(kSongEntryTokens[i]));
+        CHECK_TRUE(guarded.kids[2].kids[2].kids[1].text == SongSetPath(token));
       }
-      CHECK_TRUE(after.back().kids[1].text == kSongAppliedQuery);
+      CHECK_TRUE(after.front().kids[4].kids[1].kids[1].text == ValuePath("gameplay.camera_angle"));
+      CHECK_TRUE(after.front().kids[5].kids[2].kids[2].text == kGemsForAttempt);
+      CHECK_TRUE(after.front().kids[6].kids[2].kids[2].text == kSpeedForAttempt);
+      CHECK_TRUE(after.back().kids[1].kids[3].kids[1].text == SongSetPath("gameplay.camera_angle"));
+      CHECK_TRUE(after.back().kids[2].kids[3].kids[1].text == SongSetPath("gameplay.gems"));
+      CHECK_TRUE(after.back().kids[3].kids[1].text == kSongAppliedQuery);
     }
     {
       std::vector<Node> wrong_consumer = before;
@@ -547,6 +586,81 @@ void TestRuntimeCommands() {
     }
     CHECK_FALSE(PatchSongEntryRecord({}, &patched, &error));
     CHECK_FALSE(error.empty());
+  }
+  {
+    rb_blitz::test::BeginCase("Ultimate stages gameplay values before the provider loads gems");
+    std::filesystem::path installed_root;
+    for (auto root = std::filesystem::current_path(); !root.empty();) {
+      const auto candidate = root / "assets/game/360";
+      if (std::filesystem::exists(candidate / "ui/loading/gen/loading.dtb")) {
+        installed_root = candidate;
+        break;
+      }
+      const auto parent = root.parent_path();
+      if (parent == root) break;
+      root = parent;
+    }
+    std::vector<uint8_t> bytes, patched;
+    std::string error;
+    CHECK_TRUE(ReadFileBytes(installed_root / "ui/loading/gen/loading.dtb", &bytes, &error));
+    CHECK_TRUE(PatchLoadingGameplayRecord(bytes, &patched, &error));
+    std::vector<Node> before, after;
+    rb_blitz::ui::dtb::RootHeader header;
+    CHECK_TRUE(rb_blitz::ui::dtb::Parse(bytes.data(), bytes.size(), &before, &header, &error));
+    CHECK_TRUE(rb_blitz::ui::dtb::Parse(patched.data(), patched.size(), &after, &header, &error));
+    const auto find_enter = [](std::vector<Node>& roots) -> Node* {
+      for (auto& root : roots) {
+        if (root.kids.size() < 4 || root.kids[2].text != "loading_screen") continue;
+        for (auto& method : root.kids)
+          if (!method.kids.empty() && method.kids[0].text == "enter") return &method;
+      }
+      return nullptr;
+    };
+    Node* enter = find_enter(after);
+    CHECK_TRUE(enter != nullptr);
+    if (enter && enter->kids.size() > 2) {
+      CHECK_TRUE(enter->kids[2].kids[0].text == "load_gems");
+      const Node& stage = enter->kids[1].kids.back();
+      CHECK_TRUE(stage.kids[1].kids[1].text == kLoadingGameplayBeginQuery);
+      CHECK_TRUE(stage.kids[2].kids[2].kids[1].text == kGemsForAttempt);
+      CHECK_TRUE(stage.kids[2].kids[2].kids[2].kids[1].text == ValuePath("gameplay.gems"));
+      CHECK_TRUE(stage.kids[3].kids[2].kids[1].text == "gems");
+      CHECK_TRUE(stage.kids[4].kids[2].kids[1].text == kSpeedForAttempt);
+      CHECK_TRUE(stage.kids[4].kids[2].kids[2].kids[1].text == ValuePath("gameplay.game_speed"));
+      enter->kids.erase(enter->kids.begin() + 1);
+      CHECK_TRUE(rb_blitz::ui::dtb::SerializeNodes(before) ==
+                 rb_blitz::ui::dtb::SerializeNodes(after));
+      enter->kids[1].kids[0].text = "unknown_gems_loader";
+      CHECK_FALSE(PatchLoadingGameplayRecord(rb_blitz::ui::dtb::Compile(after, header), &patched,
+                                             &error));
+    }
+
+    CHECK_TRUE(ReadFileBytes(installed_root / "ulti/gen/ulti_funcs.dtb", &bytes, &error));
+    CHECK_TRUE(PatchGemsLoaderRecord(bytes, &patched, &error));
+    CHECK_TRUE(rb_blitz::ui::dtb::Parse(bytes.data(), bytes.size(), &before, &header, &error));
+    CHECK_TRUE(rb_blitz::ui::dtb::Parse(patched.data(), patched.size(), &after, &header, &error));
+    Node* cleanup = nullptr;
+    for (auto& root : after) {
+      if (root.kids.size() != 3 || root.kids[0].text != "func" ||
+          root.kids[1].text != "load_gems") continue;
+      for (auto& statement : root.kids[2].kids) {
+        if (statement.kids.size() >= 3 && statement.kids[0].text == "if" &&
+            statement.kids[1].text == "gems_dir") cleanup = &statement;
+      }
+    }
+    CHECK_TRUE(cleanup != nullptr);
+    if (cleanup) {
+      CHECK_EQ(cleanup->kids.size(), 4u);
+      CHECK_TRUE(cleanup->kids[2].kids[0].text == "delete");
+      CHECK_TRUE(cleanup->kids[3].kids[0].text == "set");
+      CHECK_TRUE(cleanup->kids[3].kids[1].text == "gems_dir");
+      CHECK_EQ(cleanup->kids[3].kids[2].scalar, 0u);
+      cleanup->kids.pop_back();
+      CHECK_TRUE(rb_blitz::ui::dtb::SerializeNodes(before) ==
+                 rb_blitz::ui::dtb::SerializeNodes(after));
+      cleanup->kids[2].kids[0].text = "unknown_cleanup";
+      CHECK_FALSE(PatchGemsLoaderRecord(rb_blitz::ui::dtb::Compile(after, header), &patched, &error));
+    }
   }
   {
     std::filesystem::path selection;
@@ -630,10 +744,14 @@ void TestRuntimeCommands() {
   {
     SongEntryReceipt receipt;
     const std::map<SettingId, Value> changed{{SettingId::kHideHud, Value{ValueKind::kBool}},
-                                             {SettingId::kShowTimer, Value{ValueKind::kBool}}};
+                                             {SettingId::kShowTimer, Value{ValueKind::kBool}},
+                                             {SettingId::kCameraAngle, Value{ValueKind::kEnum}},
+                                             {SettingId::kGems, Value{ValueKind::kEnum}}};
     receipt.Queue(changed, 5);
     CHECK_FALSE(receipt.Ready(5));
     CHECK_FALSE(receipt.Witness(SongSetPath("unknown.row")));
+    CHECK_FALSE(receipt.Witness(SongSetPath("gameplay.camera_angle")));
+    CHECK_FALSE(receipt.Witness(SongSetPath("gameplay.gems")));
     CHECK_TRUE(receipt.Witness(SongSetPath("interface.hide_hud")));
     CHECK_FALSE(receipt.Ready(5));
     CHECK_TRUE(receipt.Witness(SongSetPath("interface.show_timer")));
@@ -1489,12 +1607,64 @@ void TestRealPayload(const char* payload_root) {
   std::filesystem::remove_all(user_root, ec);
 }
 
+void TestSceneryRefreshRoutes() {
+  rb_blitz::test::BeginCase("the scenery loader refreshes the checked provider selectors together");
+  using namespace rb_blitz::settings::ultimate_runtime;
+  using rb_blitz::ui::dtb::Compile;
+
+  const Node palette = Arr({Sym("which_palette"), Cmd({Sym("cond"),
+      Arr({Var("disable_plots"), Sym("performance_test")}),
+      Arr({Var("forceplot"), Sym("force_plot")}), Sym("simple")})});
+  const Node skybox = Arr({Sym("which_skybox"), Cmd({Sym("switch"), Var("which_skybox"),
+      Arr({Int(1)}), Arr({Int(2), Sym("mw2012_skybox")}), Sym("default_skybox")})});
+  const Node palettes = Arr({Sym("palette_list"), Arr({Sym("force_plot"),
+      Cmd({Sym("symbol"), Var("forceplot")}), Sym("plot_outro_blitz")})});
+  std::string error;
+  CHECK_TRUE(HasScenerySelectors(Compile({Arr({Sym("settings"), palette, skybox}), palettes}),
+                                 &error));
+  CHECK_FALSE(HasScenerySelectors(Compile({Arr({Sym("settings"), palette}), palettes}), &error));
+
+  const Node previous_patch = Cmd({Sym("file_exists"), Str("rbbz-ultimate/loading-gameplay")});
+  const Node load_gems = Cmd({Sym("load_gems")});
+  const Node original = Cmd({Sym("new"), Sym("LoadingScreen"), Sym("loading_screen"),
+                             Arr({Sym("enter"), previous_patch, load_gems})});
+  std::vector<uint8_t> output;
+  CHECK_TRUE(PatchLoadingSceneryRecord(Compile({original}), &output, &error));
+  const auto query = [](std::string_view path) {
+    return Cmd({Sym("file_exists"), Node::String(path)});
+  };
+  Node guard = query(kSceneryPendingQuery);
+  std::vector<Node> commands{Sym("do")};
+  const auto add_value = [&](std::string_view token, const char* variable) {
+    const std::string path = ValuePath(token);
+    guard = Cmd({Sym("&&"), std::move(guard), query(path)});
+    commands.push_back(Cmd({Sym("set"), Var(variable),
+                           Cmd({Sym("read_file"), Node::String(path)})}));
+  };
+  add_value("gameplay.disable_plots", "disable_plots");
+  add_value("gameplay.forceplot", "forceplot");
+  add_value("gameplay.which_skybox", "which_skybox");
+  commands.push_back(Cmd({Sym("plots_cache"), Sym("assign_palettes")}));
+  commands.push_back(Cmd({Sym("plots_cache"), Sym("begin_loading")}));
+  commands.push_back(Cmd({Sym("plots_cache"), Sym("finish_load")}));
+  commands.push_back(query(kSceneryAppliedQuery));
+  Node expected = original;
+  expected.kids.back().kids.insert(expected.kids.back().kids.begin() + 2,
+      Cmd({Sym("if"), std::move(guard), Cmd(std::move(commands))}));
+  CHECK_TRUE(output == Compile({expected}));
+
+  Node changed = original;
+  changed.kids.back().kids.pop_back();
+  CHECK_FALSE(PatchLoadingSceneryRecord(Compile({changed}), &output, &error));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   TestRecordTable();
   TestBindings();
   TestRuntimeCommands();
+  TestSceneryRefreshRoutes();
   TestShapeAcceptsAFixture();
   TestShapeRefusals();
   TestReadiness();

@@ -45,9 +45,9 @@ The table lists the English row names and their authored help captions in Help &
 | Gameplay → Tracks & Gems | Note Precision | Adjust how forgiving note hits are |
 | Gameplay → Tracks & Gems | Stop Track Wiggles | Stop random track and note wobble |
 | Gameplay → Tracks & Gems | Gems | Choose note style |
-| Tracks & Gems → Note Precision | Loose | Allow earlier or later hits (restart to apply) |
-| Tracks & Gems → Note Precision | Default | Use standard note timing (restart to apply) |
-| Tracks & Gems → Note Precision | Precise | Require tighter timing (restart to apply) |
+| Tracks & Gems → Note Precision | Loose | Allow earlier or later hits |
+| Tracks & Gems → Note Precision | Default | Use standard note timing |
+| Tracks & Gems → Note Precision | Precise | Require tighter timing |
 | Gameplay → Scenery | Disable Plots | Remove scenery behind the tracks, which can greatly improve performance |
 | Gameplay → Scenery | Force Plot | Override the song scenery |
 | Gameplay → Scenery | Force Skybox | Force a sky, or remove it entirely |

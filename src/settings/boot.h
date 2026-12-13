@@ -179,6 +179,8 @@ class SettingsBoot {
   // acknowledged only after the authored song-entry commands return.
   void NoteNextSongRows(const std::map<SettingId, Value>& changed, uint64_t revision);
   void AcknowledgeNextSongRefresh(uint64_t revision);
+  bool NextSongSettingPending(SettingId id, uint64_t revision) const;
+  void AcknowledgeNextSongSetting(SettingId id, uint64_t revision);
   void NoteSongSelectionRows(const std::map<SettingId, Value>& changed, uint64_t revision);
   void AcknowledgeSongSelectionRefresh(uint64_t revision);
   void NoteControllerLayoutQueued(SettingId id, uint64_t ticket, uint64_t generation,

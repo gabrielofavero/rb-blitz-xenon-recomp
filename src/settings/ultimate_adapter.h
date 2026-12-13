@@ -229,14 +229,9 @@ struct RowBinding {
   RowKind kind = RowKind::kUnknown;
   Strategy strategy = Strategy::kRestart;
   std::string_view evidence;  // what was observed to justify kHot; empty = nothing yet
-  // The payload's **boolean-with-submenu** pair (`os_force_plot` -> `mod_force_plot_panel`): the
-  // row itself is a toggle, its choices live in a panel of their own, and that panel's SELECT_MSG
-  // stores the selected **position** (`{set $which_skybox {$component selected_pos}}`). This build
-  // exposes the whole choice set as one select over the provider's own tokens (plan §3.4), so the
-  // codec kind is `kSelect` while the payload's row stays a boolean - and the provider's *file*
-  // carries the position, which is what this flag says. The token/position translation lives in
-  // `ConfigureProvider` (read) and the provider sink's `Save` (write), both against the payload's
-  // own inventory, never a list of ours.
+  // The provider exposes plots and skyboxes as toggles with a separate choice panel. Resolve
+  // their positions against the installed choice list, including legacy numeric plot values.
+  // New plot saves use the provider's selected symbol. Skybox saves use its selected position.
   bool position_value = false;
 };
 
@@ -356,6 +351,7 @@ struct ProviderRuntime {
   ShapeReport shape;
   std::map<SettingId, Value> values;  // the provider file, over the payload's own defaults
   std::map<std::string, std::vector<std::string>> choices;
+  bool legacy_numeric_force_plot = false;
   ProviderReadiness readiness = ProviderReadiness::kAbsent;
   std::filesystem::path user_root;      // <user_data_root>/ultimate
   std::filesystem::path settings_path;  // <user_root>/ulti_settings.dta

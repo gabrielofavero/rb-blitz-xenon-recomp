@@ -28,6 +28,9 @@ and qualification.
   to identify the useful routes and their known limits, then qualify them against
   the current binaries. Use the [runtime UI acceptance backlog](2026-10-31-runtime-ui-acceptance-plan.md)
   to seed cases for the unresolved settings and controls checks.
+- The [Windows settings coverage inventory](../../../scripts/acceptance/live_achievements_coverage.json)
+  defines `GAME-01` through `GAME-08` for changing Gameplay settings and consuming the
+  saved values through the next song or pause retry in the same process.
 - The [Windows diagnostics](../../engine/diagnostics.md) provide UI observation,
   screenshots, and guest trace events. The [shader route](../../../scripts/shaders/shader_run_route.ps1)
   already pairs native navigation with song checkpoints and can inform the shared

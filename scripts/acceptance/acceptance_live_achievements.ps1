@@ -1,7 +1,7 @@
 # Windows opt-in cases. Prepare a disposable profile and position its game window as
 # described in live_achievements_coverage.json. This script attaches to that PID.
 param(
-    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation')]
+    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox')]
     [string]$Case = 'List',
     [int]$ProcessId,
     [string]$ProfileRoot,
@@ -11,7 +11,10 @@ param(
     [ValidateSet('Retail', 'Ultimate')][string]$Edition,
     [ValidateSet('Menu', 'Pause')][string]$Surface = 'Menu',
     [string]$PriorRun,
-    [switch]$SingleChange
+    [switch]$SingleChange,
+    [string]$ExpectedValue,
+    [string[]]$AttemptActions,
+    [string]$AttemptScreen
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,6 +34,10 @@ if ($Edition -notin $caseEntry.editions -or $Surface -notin $caseEntry.surfaces)
 }
 if ($SingleChange -and $Case -notin @('UltimateUnlockAll', 'RetailPowerups', 'Currency')) {
     throw 'SingleChange is available for Unlock All, Unlock Powerups, and Coins & Blitz Cred.'
+}
+$gameplayCase = $caseEntry.id -like 'GAME-*'
+if ($gameplayCase -and (!$ExpectedValue -or !$AttemptActions -or !$AttemptScreen)) {
+    throw 'Supply the expected saved value, inputs to start the next attempt, and an OCR pattern for gameplay.'
 }
 
 $profile = (Resolve-Path -LiteralPath $ProfileRoot).Path
@@ -142,7 +149,35 @@ $receipt = [ordered]@{
 }
 
 try {
-    if ($Case -eq 'CurrencyCost') {
+    if ($gameplayCase) {
+        $labelPattern = [regex]::Escape($caseEntry.label)
+        $settingToken = [regex]::Escape(($caseEntry.setting -split '\.')[-1])
+        $valuePattern = [regex]::Escape($ExpectedValue)
+        $focusSymbol = if ($Case -eq 'NotePrecision') {
+            $labelPattern = "\b$valuePattern\b"
+            'settings_note_precision_' + $ExpectedValue.ToLowerInvariant()
+        } else { $caseEntry.symbol }
+        Assert-FocusedRow $focusSymbol
+        Save-Screen '00-before' $labelPattern | Out-Null
+        $offset = (Read-Log).Length
+        Send-Input @('key:key_enter')
+        $delta = Read-LogDelta $offset
+        $request = [regex]::Match($delta, "settings_apply: request $settingToken rev=(\d+) gen=(\d+) boundary=$($caseEntry.boundary) old='[^']*' new='$valuePattern'")
+        if (!$request.Success) { throw "The settings commit did not queue $ExpectedValue at the expected boundary." }
+        $generation = $request.Groups[2].Value
+        $consumer = "settings_apply: consumer $settingToken rev=\d+ gen=$generation surface=song value='$valuePattern'"
+        if ($caseEntry.boundary -eq 'next_song' -and $delta -match $consumer) {
+            throw 'The setting was acknowledged before starting the next attempt.'
+        }
+        Send-Input $AttemptActions
+        Save-Screen '01-attempt' $AttemptScreen | Out-Null
+        $delta = Read-LogDelta $offset
+        $consumed = if ($caseEntry.boundary -eq 'next_song') { $delta -match $consumer } else {
+            $delta -match "settings_bridge: applied '$([regex]::Escape($caseEntry.setting))' to the running game"
+        }
+        if (!$consumed) { throw 'The game did not acknowledge the saved value in the original process.' }
+        $receipt.checks += "$($caseEntry.label) applied $ExpectedValue at $($caseEntry.boundary) on the original PID."
+    } elseif ($Case -eq 'CurrencyCost') {
         if (!$PriorRun) { throw 'Provide the Currency evidence directory with -PriorRun.' }
         $prior = Get-Content -LiteralPath (Join-Path $PriorRun 'receipt.json') -Raw | ConvertFrom-Json
         if ($prior.caseId -ne 'CUR-01' -or $prior.status -ne 'passed' -or $prior.pid -ne $ProcessId -or

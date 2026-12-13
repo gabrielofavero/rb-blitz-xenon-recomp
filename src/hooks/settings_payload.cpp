@@ -26,6 +26,7 @@
 #include "hooks/menu_filter.h"
 #include "hooks/settings_bridge_hooks.h"
 #include "hooks/offline_powerups.h"
+#include "hooks/note_precision.h"
 #include "hooks/render_settings.h"
 #include "hooks/dlc.h"
 #include "hooks/shell_music.h"
@@ -38,6 +39,7 @@
 #include "settings/schema.h"
 #include "settings/ultimate_runtime.h"
 #include "settings/ultimate_hud_payload.h"
+#include "settings/ultimate_scenery.h"
 #include "store/store_probe.h"
 #include "ui/settings_screen.h"
 #include "platform/game_restart.h"
@@ -207,6 +209,11 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
                         bool settings_restart_boot, const std::function<void()>& pump_startup_window) {
   offline_powerups::ConfigureRoutes(false, false);
   ultimate_runtime::SetSongEntryRouteReady(false);
+  ultimate_runtime::SetLoadingGameplayRouteReady(false);
+  ultimate_runtime::SetGemsLoaderRouteReady(false);
+  ultimate_runtime::SetGameSpeedRouteReady(false);
+  ultimate_runtime::SetTrackWigglesRouteReady(false);
+  ultimate_runtime::SetSceneryRouteReady(false);
   ultimate_runtime::SetSelectionRouteReady(false);
   ultimate_runtime::SetUnlockAllRouteReady(false);
   const auto started = std::chrono::steady_clock::now();
@@ -348,10 +355,13 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     const std::string precision = boot->service()->EffectiveValue(SettingId::kNotePrecision).text;
     Bytes original_scoring;
     std::string scoring_reason;
-    if (read(kScoring, &original_scoring, &scoring_reason) &&
-        PatchNotePrecision(original_scoring, precision, &scoring, &scoring_reason)) {
+    const bool has_scoring = read(kScoring, &original_scoring, &scoring_reason);
+    if (has_scoring && note_precision::Configure(original_scoring, precision, &scoring_reason)) {
+      REXLOG_INFO("settings_menu: note precision applies at song construction");
+    } else if (has_scoring &&
+               PatchNotePrecision(original_scoring, precision, &scoring, &scoring_reason)) {
       if (scoring == original_scoring) scoring.clear();
-      REXLOG_INFO("settings_menu: note precision {}", precision);
+      REXLOG_INFO("settings_menu: note precision at boot {}", precision);
     } else {
       configuration.hidden.insert("gameplay.note_precision");
       REXLOG_WARN("settings_menu: note precision unavailable: {}", scoring_reason);
@@ -595,6 +605,11 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     REXLOG_INFO("offline_powerups: disabled by boot preference");
   PumpStartupWindow(pump_startup_window);
   bool song_entry_patched = false;
+  bool loading_gameplay_patched = false;
+  bool gems_loader_patched = false;
+  bool game_speed_patched = false;
+  bool track_wiggles_patched = false;
+  bool scenery_patched = false;
   bool song_selection_patched = false;
   bool live_hud_patched = false;
   bool unlock_all_patched = false;
@@ -621,24 +636,37 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     }
     if (!song_entry_patched)
       REXLOG_WARN("settings_menu: Ultimate song-entry refresh unavailable: {}", reason);
-    // Track and scenery retain their guarded construction trials.
-    for (const auto& [path, tokens] : std::array{
-             std::pair{"config/gen/track.dtb",
-                       std::span<const std::string_view>(ultimate_runtime::kTrackTokens)},
-             std::pair{"config/gen/plot_info.dtb",
-                       std::span<const std::string_view>(ultimate_runtime::kPlotTokens)}}) {
-      Bytes original;
-      std::string trial_reason;
-      if (read(path, &original, &trial_reason)) {
-        Bytes patched;
-        if (ultimate_runtime::PatchConstructionRecord(original, tokens, &patched, &trial_reason)) {
-          records[path] = std::move(patched);
-          REXLOG_INFO("settings_menu: Ultimate construction trial installed at '{}'", path);
-          continue;
-        }
+    const auto patch_gameplay_record = [&](const char* path, auto patch) {
+      Bytes source, patched;
+      std::string why;
+      const auto staged = records.find(path);
+      if ((staged != records.end() || read(path, &source, &why)) &&
+          patch(staged != records.end() ? staged->second : source, &patched, &why)) {
+        records.insert_or_assign(path, std::move(patched));
+        return true;
       }
-      REXLOG_WARN("settings_menu: Ultimate construction trial unavailable at '{}': {}",
-                  path, trial_reason);
+      REXLOG_WARN("settings_menu: Ultimate gameplay refresh unavailable at '{}': {}", path, why);
+      return false;
+    };
+    if (song_entry_patched) {
+      loading_gameplay_patched = patch_gameplay_record(
+          "ui/loading/gen/loading.dtb", ultimate_runtime::PatchLoadingGameplayRecord);
+      if (loading_gameplay_patched) {
+        gems_loader_patched = patch_gameplay_record(
+            "ulti/gen/ulti_funcs.dtb", ultimate_runtime::PatchGemsLoaderRecord);
+        game_speed_patched = patch_gameplay_record(
+            "ulti/gen/beatmatcher_callbacks.dtb", ultimate_runtime::PatchBeatmatcherRecord);
+      }
+    }
+    track_wiggles_patched = patch_gameplay_record(
+        "config/gen/track.dtb", ultimate_runtime::PatchTrackWigglesRecord);
+    Bytes plot_info;
+    if (read("config/gen/plot_info.dtb", &plot_info, &reason) &&
+        ultimate_runtime::HasScenerySelectors(plot_info, &reason)) {
+      scenery_patched = patch_gameplay_record(
+          "ui/loading/gen/loading.dtb", ultimate_runtime::PatchLoadingSceneryRecord);
+    } else {
+      REXLOG_WARN("settings_menu: Ultimate scenery selectors unavailable: {}", reason);
     }
     constexpr char kSongSelection[] = "ui/song_select/gen/song_select.dtb";
     if (const auto found = records.find(kSongSelection); found != records.end()) {
@@ -725,6 +753,11 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   offline_powerups::ConfigureRoutes(offline_powerup_routes, offline_powerups_requested);
   if (offline_powerup_routes) REXLOG_INFO("offline_powerups: retail routes ready for offline play");
   ultimate_runtime::SetSongEntryRouteReady(song_entry_patched);
+  ultimate_runtime::SetLoadingGameplayRouteReady(loading_gameplay_patched);
+  ultimate_runtime::SetGemsLoaderRouteReady(gems_loader_patched);
+  ultimate_runtime::SetGameSpeedRouteReady(game_speed_patched);
+  ultimate_runtime::SetTrackWigglesRouteReady(track_wiggles_patched);
+  ultimate_runtime::SetSceneryRouteReady(scenery_patched);
   ultimate_runtime::SetSelectionRouteReady(song_selection_patched);
   ultimate_runtime::SetHudRouteReady(live_hud_patched);
   ultimate_runtime::SetUnlockAllRouteReady(unlock_all_patched);

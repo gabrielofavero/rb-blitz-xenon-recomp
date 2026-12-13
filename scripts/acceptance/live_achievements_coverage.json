@@ -7,14 +7,15 @@
     "architecture": "x86-64",
     "backends": ["D3D12", "Vulkan"],
     "input": "Keyboard via the default mouse and keyboard controller emulation bindings",
-    "execution": "The Windows x86-64 D3D12 keyboard paths were exercised in a batched UI session on 2026-12-13. The delivery record lists the results. Vulkan remains unverified."
+    "execution": "The achievement D3D12 keyboard paths were exercised on 2026-12-13. The GAME cases and Vulkan gameplay paths remain unverified."
   },
   "setup": [
     "Use an English Windows OCR language pack, an English game UI, and the current Windows x86-64 build.",
     "Use a new disposable directory under out for the profile and separate new directories for logs and evidence. Keep the game ready for keyboard input.",
     "Launch rb_blitz with explicit absolute --user_data_root and --log_file paths, --mnk_mode=1, --log_level=debug, --log_flush_interval=1, and --gpu_backend=d3d12 or --gpu_backend=vulkan. Use the offline Retail launch route or the installed Ultimate payload as indicated.",
-    "Open Help & Options > Game > Achievements & Unlocks in the specified surface. Highlight the named row before running a case. Do not change focus or send input during a run.",
+    "Open the indicated Help & Options page in the specified surface. Highlight the named row before running a case. Do not change focus or send input during a run.",
     "Run with PowerShell 7 and pass -Case, -ProcessId, -ProfileRoot, -LogPath, -OutDir, -Backend, and -Edition. For in-song settings pass -Surface Pause. Supply a fresh evidence directory inside the workspace.",
+    "For a GAME case, pass the expected saved token as -ExpectedValue, the keyboard actions that start a pinned song or retry as -AttemptActions, and a gameplay HUD OCR pattern as -AttemptScreen. Retain a separate run for each value and surface.",
     "Each run retains screenshots, OCR text, a log delta, and a JSON receipt. The script does not start or stop the game."
   ],
   "commandExample": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/acceptance/acceptance_live_achievements.ps1 -Case RetailPowerups -ProcessId <game PID> -ProfileRoot <fixture profile directory> -LogPath <fixture log> -OutDir out/live-achievements/retail-powerups -Backend D3D12 -Edition Retail",
@@ -128,6 +129,62 @@
       "fixture": "Enable Library Music and leave Music Player Hidden. Highlight Menu Music Navigation on the Background Music page.",
       "expected": "On and Off both apply live in the original process.",
       "remaining": "Verify real controller and media-key edges are consumed only while navigation is On, and that disabling the last transport control resumes a paused menu track."
+    },
+    {
+      "id": "GAME-01", "case": "NotePrecision", "setting": "gameplay.note_precision", "label": "Note Precision", "boundary": "next_song",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight a different Loose, Default, or Precise choice in Tracks & Gems > Note Precision.",
+      "expected": "The next song or retry acknowledges the chosen timing window in the original PID.",
+      "remaining": "Use repeatable timed inputs just inside and outside each actual hit window."
+    },
+    {
+      "id": "GAME-02", "case": "CameraAngle", "setting": "gameplay.camera_angle", "label": "Camera Angle", "symbol": "settings_camera", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Camera Angle under Gameplay. Choose a different angle.",
+      "expected": "The next song or retry acknowledges the angle in the original PID.",
+      "remaining": "Compare track perspective in screenshots at fixed song checkpoints."
+    },
+    {
+      "id": "GAME-03", "case": "GameSpeed", "setting": "gameplay.game_speed", "label": "Game Speed", "symbol": "settings_speed", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Game Speed under Gameplay and use the same pinned song for each speed.",
+      "expected": "The next song or retry acknowledges the speed in the original PID.",
+      "remaining": "Measure audio and chart timing from the countdown through gameplay at 100% and faster speeds."
+    },
+    {
+      "id": "GAME-04", "case": "TrackWiggles", "setting": "gameplay.disable_random_wiggles", "label": "Stop Track Wiggles", "symbol": "settings_wiggles", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Stop Track Wiggles in Tracks & Gems. Repeat with each state.",
+      "expected": "The next song or retry acknowledges the state in the original PID.",
+      "remaining": "Measure track and note movement over a fixed song section."
+    },
+    {
+      "id": "GAME-05", "case": "Gems", "setting": "gameplay.gems", "label": "Gems", "symbol": "settings_gems", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Gems in Tracks & Gems. Cycle between Default and a distinct installed style.",
+      "expected": "The next song or retry acknowledges the installed style in the original PID.",
+      "remaining": "Compare note shapes and colors at fixed song checkpoints."
+    },
+    {
+      "id": "GAME-06", "case": "DisablePlots", "setting": "gameplay.disable_plots", "label": "Disable Plots", "symbol": "settings_disable_plots", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Disable Plots under Scenery. Use a song with visible scenery and repeat with each state.",
+      "expected": "The next song or retry acknowledges the state in the original PID.",
+      "remaining": "Compare rendered scenery at fixed song checkpoints."
+    },
+    {
+      "id": "GAME-07", "case": "ForcePlot", "setting": "gameplay.forceplot", "label": "Force Plot", "symbol": "settings_force_plot", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Force Plot under Scenery. Compare Off with named installed plots while Disable Plots is off.",
+      "expected": "The next song or retry acknowledges the requested installed plot in the original PID.",
+      "remaining": "Compare rendered plots and verify precedence when Disable Plots is on."
+    },
+    {
+      "id": "GAME-08", "case": "ForceSkybox", "setting": "gameplay.which_skybox", "label": "Force Skybox", "symbol": "settings_force_skybox", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Force Skybox under Scenery. Compare Default, No Skybox, and an installed custom skybox.",
+      "expected": "The next song or retry acknowledges the requested installed skybox in the original PID.",
+      "remaining": "Compare the rendered sky at fixed song checkpoints."
     }
   ],
   "targetGaps": [

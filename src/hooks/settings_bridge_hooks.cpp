@@ -75,6 +75,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "settings/runtime_settings.h"
@@ -90,6 +91,7 @@
 #include "hooks/action_hint_probe.h"
 #include "hooks/shell_music.h"
 #include "hooks/menu_music_guest.h"
+#include "hooks/note_precision.h"
 #include "hooks/menu_filter.h"
 #include "hooks/hot_apply_runtime.h"
 #include "hooks/render_settings.h"
@@ -112,6 +114,7 @@
 #include "settings/schema.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
+#include "settings/ultimate_scenery.h"
 #include "store/store_catalogue.h"
 #include "store/album_art.h"
 #include "store/store_download_service.h"
@@ -162,6 +165,11 @@ uint32_t g_system_language = 0;
 std::array<bool, localization::kLocales.size()> g_installed_locales{};
 ultimate_runtime::SongEntryReceipt g_song_entry_receipt;
 ultimate_runtime::SelectionReceipt g_selection_receipt;
+std::optional<uint64_t> g_loading_gameplay_revision;
+std::optional<uint64_t> g_scenery_revision;
+bool g_legacy_plot_applied = false;
+constexpr std::array kSceneryRows{SettingId::kDisablePlots, SettingId::kForcePlot,
+                                 SettingId::kForceSkybox};
 struct PendingHudApply {
   Value value;
   uint64_t generation;
@@ -171,6 +179,34 @@ std::map<SettingId, PendingHudApply> g_pending_hud;
 bool HudRouteEnabled() {
   return ultimate_runtime::CanRunSongEntry(::rb_blitz::ultimate::Provider(),
       ultimate_runtime::HudRouteReady(), false, g_enabled, g_forward_only);
+}
+
+bool GameplayRouteEnabled(SettingId id) {
+  bool ready = ultimate_runtime::SongEntryRouteReady();
+  switch (id) {
+    case SettingId::kCameraAngle:
+      break;
+    case SettingId::kGems:
+      ready = ready && ultimate_runtime::LoadingGameplayRouteReady() &&
+              ultimate_runtime::GemsLoaderRouteReady();
+      break;
+    case SettingId::kGameSpeed:
+      ready = ready && ultimate_runtime::LoadingGameplayRouteReady() &&
+              ultimate_runtime::GameSpeedRouteReady();
+      break;
+    case SettingId::kDisableRandomWiggles:
+      ready = ultimate_runtime::TrackWigglesRouteReady();
+      break;
+    case SettingId::kDisablePlots:
+    case SettingId::kForcePlot:
+    case SettingId::kForceSkybox:
+      ready = ultimate_runtime::SceneryRouteReady();
+      break;
+    default:
+      return false;
+  }
+  return ultimate_runtime::CanRunSongEntry(::rb_blitz::ultimate::Provider(), ready,
+                                           false, g_enabled, g_forward_only);
 }
 
 // The guest mapping list keeps its row identities while left/right pages through long image rows.
@@ -535,10 +571,29 @@ bool UltimateRuntimeValue(std::string_view path,
   if (binding == nullptr || sink == nullptr || boot == nullptr || boot->service() == nullptr ||
       !::rb_blitz::ultimate::Provider().Active())
     return false;
+  if ((ultimate_runtime::IsProductionSongEntryBinding(*binding) ||
+       ultimate_runtime::IsSceneryBinding(*binding) ||
+       binding->id == SettingId::kDisableRandomWiggles ||
+       binding->id == SettingId::kGameSpeed) && !GameplayRouteEnabled(binding->id))
+    return false;
+  const auto& provider = ::rb_blitz::ultimate::Provider();
   const ModelValue* value = boot->service()->CommittedProviderValue(binding->id);
+  // A fresh Ultimate profile leaves the scenery globals unset. The cache refresh needs all
+  // three values together, including the defaults for siblings that have never been edited.
+  ModelValue default_scenery;
+  if (value == nullptr && ultimate_runtime::IsSceneryBinding(*binding)) {
+    if (binding->position_value) {
+      const auto* choices = provider.ChoicesFor(binding->variable);
+      if (choices == nullptr || choices->empty()) return false;
+      default_scenery.kind = ModelValueKind::kEnum;
+      default_scenery.text = choices->front();
+    } else {
+      default_scenery.kind = ModelValueKind::kBool;
+    }
+    value = &default_scenery;
+  }
   if (value == nullptr) return false;
-  return ultimate_runtime::EncodeRuntimeValue(::rb_blitz::ultimate::Provider(), *binding,
-                                              *value, out);
+  return ultimate_runtime::EncodeRuntimeValue(provider, *binding, *value, out);
 }
 
 // The provider's readiness and its current values, put into the store before the guest can ask.
@@ -935,8 +990,26 @@ void ApplyHotRows(PPCContext* ctx, uint8_t* base, bool force_restart,
     }
   }
   for (auto it = plan.deferred_song.begin(); it != plan.deferred_song.end();) {
-    const bool ready = it->first == ::rb_blitz::settings::SettingId::kShowPb
-                           ? selection_ready : song_entry_ready;
+    bool ready = song_entry_ready;
+    switch (it->first) {
+      case SettingId::kShowPb:
+        ready = selection_ready;
+        break;
+      case SettingId::kNotePrecision:
+        ready = note_precision::Ready();
+        break;
+      case SettingId::kCameraAngle:
+      case SettingId::kGems:
+      case SettingId::kGameSpeed:
+      case SettingId::kDisableRandomWiggles:
+      case SettingId::kDisablePlots:
+      case SettingId::kForcePlot:
+      case SettingId::kForceSkybox:
+        ready = GameplayRouteEnabled(it->first);
+        break;
+      default:
+        break;
+    }
     if (ready) {
       ++it;
     } else {
@@ -954,6 +1027,11 @@ void ApplyHotRows(PPCContext* ctx, uint8_t* base, bool force_restart,
   const uint64_t generation = boot ? boot->NoteCommittedRows(
       changed, plan, boot->service() ? boot->service()->revision() : 0) : 0;
   if (boot && !plan.pending_restart.empty()) boot->NoteRestartRows(plan.pending_restart);
+  if (service) {
+    const auto precision = plan.deferred_song.find(SettingId::kNotePrecision);
+    if (precision != plan.deferred_song.end())
+      note_precision::Queue(precision->second.text, service->revision());
+  }
   if (!force_restart && boot && boot->service() && ::rb_blitz::menu_filter::RuntimeMenuRefreshReady())
     boot->NoteMenuReturnRows(changed, boot->service()->revision());
   if (!force_restart && boot && boot->service() && ultimate_runtime::CanRunSongEntry(
@@ -1152,6 +1230,67 @@ bool TakeExists(PPCContext& ctx, uint8_t* base) {
     WriteResultCell(base, ctx.r3.u32, enabled ? 1u : 0u);
     return true;
   }
+  if (path == ultimate_runtime::kLoadingGameplayBeginQuery) {
+    auto* boot = boot::SettingsBoot::Current();
+    g_loading_gameplay_revision.reset();
+    if (boot && boot->service() && (GameplayRouteEnabled(SettingId::kGems) ||
+                                     GameplayRouteEnabled(SettingId::kGameSpeed)))
+      g_loading_gameplay_revision = boot->service()->revision();
+    WriteResultCell(base, ctx.r3.u32, g_loading_gameplay_revision ? 1u : 0u);
+    return true;
+  }
+  if (const auto* binding = ultimate_runtime::ProductionSongEntryBindingForPath(path)) {
+    auto* boot = boot::SettingsBoot::Current();
+    const auto revision = binding->id == SettingId::kGems ? g_loading_gameplay_revision :
+        (boot && boot->service() ? std::optional{boot->service()->revision()} : std::nullopt);
+    const bool enabled = boot && revision && GameplayRouteEnabled(binding->id);
+    if (enabled)
+      boot->AcknowledgeNextSongSetting(binding->id, *revision);
+    WriteResultCell(base, ctx.r3.u32, enabled ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kGameSpeedAppliedQuery) {
+    auto* boot = boot::SettingsBoot::Current();
+    const bool enabled = boot && g_loading_gameplay_revision &&
+                         GameplayRouteEnabled(SettingId::kGameSpeed);
+    if (enabled)
+      boot->AcknowledgeNextSongSetting(SettingId::kGameSpeed, *g_loading_gameplay_revision);
+    WriteResultCell(base, ctx.r3.u32, enabled ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kTrackWigglesAppliedQuery) {
+    // The loading screen's transition-complete handler builds track geometry on the UI thread.
+    constexpr auto id = SettingId::kDisableRandomWiggles;
+    auto* boot = boot::SettingsBoot::Current();
+    const bool enabled = boot && boot->service() && GameplayRouteEnabled(id);
+    if (enabled) boot->AcknowledgeNextSongSetting(id, boot->service()->revision());
+    WriteResultCell(base, ctx.r3.u32, enabled ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kSceneryPendingQuery) {
+    auto* boot = boot::SettingsBoot::Current();
+    g_scenery_revision.reset();
+    if (boot && boot->service() && GameplayRouteEnabled(SettingId::kForcePlot)) {
+      const uint64_t revision = boot->service()->revision();
+      const bool legacy_plot = !g_legacy_plot_applied &&
+          ::rb_blitz::ultimate::Provider().legacy_numeric_force_plot;
+      if (legacy_plot || std::ranges::any_of(kSceneryRows, [&](SettingId id) {
+            return boot->NextSongSettingPending(id, revision);
+          })) g_scenery_revision = revision;
+    }
+    WriteResultCell(base, ctx.r3.u32, g_scenery_revision ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kSceneryAppliedQuery) {
+    auto* boot = boot::SettingsBoot::Current();
+    const auto revision = std::exchange(g_scenery_revision, std::nullopt);
+    if (boot && revision) {
+      g_legacy_plot_applied = true;
+      for (const SettingId id : kSceneryRows) boot->AcknowledgeNextSongSetting(id, *revision);
+    }
+    WriteResultCell(base, ctx.r3.u32, boot && revision ? 1u : 0u);
+    return true;
+  }
   if (::rb_blitz::settings::ultimate_runtime::CanRunSongEntry(
           ::rb_blitz::ultimate::Provider(),
           ::rb_blitz::settings::ultimate_runtime::SongEntryRouteReady(),
@@ -1204,21 +1343,6 @@ bool TakeExists(PPCContext& ctx, uint8_t* base) {
       }
     }
     WriteResultCell(base, ctx.r3.u32, applied ? 1u : 0u);
-    return true;
-  }
-  if (path.starts_with(::rb_blitz::settings::ultimate_runtime::kConstructionSetPrefix)) {
-    const std::string_view token = std::string_view(path).substr(
-        ::rb_blitz::settings::ultimate_runtime::kConstructionSetPrefix.size());
-    const auto* binding = ::rb_blitz::settings::ultimate_adapter::BindingForToken(token);
-    const bool accepted = binding &&
-        ::rb_blitz::settings::ultimate_runtime::IsConstructionBinding(*binding) &&
-        ::rb_blitz::settings::ultimate_runtime::CanRunTrial(
-            ::rb_blitz::ultimate::Provider(), true, g_ultimate_refresh_trial,
-            g_enabled, g_forward_only);
-    WriteResultCell(base, ctx.r3.u32, accepted ? 1u : 0u);
-    if (accepted)
-      REXLOG_INFO("settings_bridge: Ultimate construction assignment '{}' ran on guest thread",
-                  token);
     return true;
   }
   bool menu_answer = false;
@@ -1767,6 +1891,9 @@ void Configure(uint32_t system_language) {
   g_ultimate_refresh_trial = rb_blitz::settings::title::settings_ultimate_refresh_trial.Get();
   g_song_entry_receipt.Complete();
   g_selection_receipt.Complete();
+  g_loading_gameplay_revision.reset();
+  g_scenery_revision.reset();
+  g_legacy_plot_applied = false;
   g_pending_hud.clear();
 
   // P7: one writer for the controller profile. The two device gates are read from the cvars here

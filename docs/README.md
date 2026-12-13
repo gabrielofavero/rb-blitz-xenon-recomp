@@ -167,6 +167,7 @@ IPA build; the original bundled-assets route remains available.
 | Document | Status |
 | --- | --- |
 | [Live Achievements & Unlocks](plans/finished/2026-12-13-live-achievements-and-unlocks.md) | Delivered. Same-session settings in Retail and Ultimate, Windows release and 19 focused host suites. Game acceptance remains open. |
+| [Gameplay settings without a game restart](plans/finished/2026-12-13-gameplay-settings-live-apply.md) | Delivered. Timing, camera, track and scenery settings apply on the next song or retry. Windows Release and focused suites passed. |
 | [End-to-end testing](plans/todo/2026-12-13-end-to-end-testing-plan.md) | Planning. Automated full-song, settings, and input coverage for every target, with opt-in execution. |
 | [Portable desktop packages](plans/todo/2026-12-05-portable-desktop-plan.md) | Planning. Windows ZIP, Linux tarball, macOS DMG, portable data, first-launch import, and Advanced recovery. |
 | [Windows x64 performance](plans/finished/2026-12-02-windows-performance-plan.md) | Delivered. Automatic upload cache and stencil settings, matched D3D12 and Vulkan measurements, rollback, and Retail validation. |

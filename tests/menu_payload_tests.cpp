@@ -3237,18 +3237,23 @@ void TestPortraitCanvas() {
 
 void TestNotePrecisionScoring() {
   using namespace rb_blitz::ui::dtb;
+  using rb_blitz::settings::NotePrecisionWindows;
   using rb_blitz::settings::PatchNotePrecision;
+  using rb_blitz::settings::ReadNotePrecisionWindows;
   BeginCase("Note Precision changes only the native hit window in each difficulty");
-  const auto make_scoring = [](const Node& window) {
+  const auto make_difficulty_scoring = [](const std::array<Node, 4>& windows) {
     std::vector<Node> difficulties{Node::Symbol("per_difficulty")};
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t i = 0; i < windows.size(); ++i) {
       difficulties.push_back(Node::Array({
           Node::Array({Node::Symbol("beatmatch"),
-                       Node::Array({Node::Symbol("slop_window_ms"), window})}),
+                       Node::Array({Node::Symbol("slop_window_ms"), windows[i]})}),
           Node::Array({Node::Symbol("score"), Node::Int(i + 10)})}));
     }
     return Compile({Node::Array({Node::Symbol("test_scoring"), Node::Int(25)}),
                     Node::Array(std::move(difficulties))}, RootHeader{1234, 1, 0});
+  };
+  const auto make_scoring = [&](const Node& window) {
+    return make_difficulty_scoring({window, window, window, window});
   };
   const auto float_window = [](float ms) {
     Node node;
@@ -3277,6 +3282,28 @@ void TestNotePrecisionScoring() {
   CHECK_FALSE(PatchNotePrecision(unsupported, "loose", &patched, &why));
   CHECK_FALSE(why.empty());
   CHECK_TRUE(patched == retail);
+
+  BeginCase("Note Precision preserves each difficulty's installed windows at runtime");
+  NotePrecisionWindows windows;
+  CHECK_TRUE(ReadNotePrecisionWindows(
+      make_difficulty_scoring({float_window(115.5f), Node::Int(116), Node::Int(117),
+                               float_window(118.25f)}), &windows, &why));
+  CHECK_TRUE((windows.default_ms == std::array{115.5f, 116.f, 117.f, 118.25f}));
+  CHECK_TRUE((windows.precise_ms == std::array{70.f, 70.f, 70.f, 70.f}));
+  const auto provider_window = [](const Node& precise, const Node& default_window) {
+    return Node::Command({Node::Symbol("if_else"), Node::Var("freq_ms"), precise, default_window});
+  };
+  CHECK_TRUE(ReadNotePrecisionWindows(
+      make_difficulty_scoring({provider_window(Node::Int(72), float_window(116.25f)),
+                               provider_window(float_window(73.5f), Node::Int(117)),
+                               provider_window(Node::Int(74), float_window(118.5f)),
+                               provider_window(float_window(75.25f), Node::Int(119))}),
+      &windows, &why));
+  CHECK_TRUE((windows.default_ms == std::array{116.25f, 117.f, 118.5f, 119.f}));
+  CHECK_TRUE((windows.precise_ms == std::array{72.f, 73.5f, 74.f, 75.25f}));
+  CHECK_FALSE(ReadNotePrecisionWindows(unsupported, &windows, &why));
+  CHECK_FALSE(why.empty());
+  CHECK_TRUE((windows.precise_ms == std::array{72.f, 73.5f, 74.f, 75.25f}));
 }
 
 void TestAndroidMenuRecordCache() {

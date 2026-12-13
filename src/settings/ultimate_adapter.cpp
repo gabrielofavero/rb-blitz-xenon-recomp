@@ -305,22 +305,28 @@ const std::vector<RowBinding>& AllBindings() {
       {SettingId::kPrecisionMode, "gameplay.precision_mode", "freq_ms", RowKind::kBool,
        Strategy::kRestart, ""},
       {SettingId::kDisableRandomWiggles, "gameplay.disable_random_wiggles",
-       "disable_random_wiggles", RowKind::kBool, Strategy::kRestart, ""},
+       "disable_random_wiggles", RowKind::kBool, Strategy::kNextSong,
+       "Ultimate reads the setting while constructing the attempt's track geometry."},
       {SettingId::kCameraAngle, "gameplay.camera_angle", "camera_angle", RowKind::kSlider,
-       Strategy::kRestart, ""},
+       Strategy::kNextSong,
+       "Ultimate's game entry reads the saved camera angle before setting up the track."},
       {SettingId::kGameSpeed, "gameplay.game_speed", "speedmod", RowKind::kSlider,
-       Strategy::kRestart, ""},
+       Strategy::kNextSong,
+       "Ultimate latches the saved speed for the next attempt before the audio callback consumes it."},
       {SettingId::kDisableDof, "gameplay.disable_dof", "disable_dof", RowKind::kBool,
        Strategy::kRestart, ""},
       {SettingId::kDisablePlots, "gameplay.disable_plots", "disable_plots", RowKind::kBool,
-       Strategy::kRestart, ""},
-      // The boolean-with-submenu pair: the payload's row toggles, the panel behind it chooses, and
-      // what is stored is the position (see `RowBinding::position_value`).
+       Strategy::kNextSong,
+       "The loading screen rebuilds the plot cache before constructing the next track."},
+      // The original toggles open separate choice panels. Accept legacy position saves for both.
       {SettingId::kForcePlot, "gameplay.forceplot", "forceplot", RowKind::kSelect,
-       Strategy::kRestart, "", true},
+       Strategy::kNextSong,
+       "The loading screen selects the installed plot before constructing the next track.", true},
       {SettingId::kForceSkybox, "gameplay.which_skybox", "which_skybox", RowKind::kSelect,
-       Strategy::kRestart, "", true},
-      {SettingId::kGems, "gameplay.gems", "gems", RowKind::kSelect, Strategy::kRestart, ""},
+       Strategy::kNextSong,
+       "The loading screen selects and loads the skybox before constructing the next track.", true},
+      {SettingId::kGems, "gameplay.gems", "gems", RowKind::kSelect, Strategy::kNextSong,
+       "Ultimate's game entry reads the saved gem style before setting up note visuals."},
       // Interface (plan §3.5)
       {SettingId::kLetterbox, "interface.letterbox", "letterbox", RowKind::kBool,
        Strategy::kRestart, ""},
@@ -1739,12 +1745,8 @@ void ConfigureProvider(ProviderRuntime* runtime, const std::filesystem::path& pa
   for (const auto& [id, value] : DefaultsFromShape(runtime->shape)) {
     runtime->values.emplace(id, value);
   }
-  // The payload's flat-panel writers store a **position**; the screen, the store and the requests
-  // all speak the provider's tokens, so each such value is resolved here, once, against the
-  // payload's own inventory. A value that names no position (a foreign payload, or a spelling an
-  // earlier build wrote) is dropped rather than carried: the row then reads the compiled default
-  // and the next press writes a token this installation can encode. Keeping an unnameable value
-  // is what would poison the provider's file on the next commit.
+  // Resolve numeric skyboxes and legacy numeric plots to the installed panel's choice tokens.
+  // Unknown values fall back to the row default so the next edit can be saved correctly.
   for (const RowBinding& binding : FileBackedBindings()) {
     if (!binding.position_value) continue;
     auto found = runtime->values.find(binding.id);
@@ -1758,6 +1760,8 @@ void ConfigureProvider(ProviderRuntime* runtime, const std::filesystem::path& pa
       continue;  // already a token this payload reports
     } else if (ParseIntText(text, &index) && index >= 0 &&
                static_cast<size_t>(index) < tokens.size()) {
+      if (binding.id == SettingId::kForcePlot && index != 0)
+        runtime->legacy_numeric_force_plot = true;
       found->second.text = tokens[static_cast<size_t>(index)];
     } else if (text == "FALSE" || text == "false" || text == "TRUE" || text == "true") {
       // What this build used to write for the pair: a boolean. Off is position 0; `TRUE` names no

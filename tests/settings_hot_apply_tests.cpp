@@ -190,7 +190,13 @@ void StrategyTableIsComplete() {
                              SettingId::kAutoHideFailedSongs})
     CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(id) == ApplicationStrategy::kHot);
   CHECK_EQ(menu_return, 5);
-  CHECK_EQ(next_song, 0);
+  CHECK_EQ(next_song, 8);
+  for (const SettingId id : {SettingId::kNotePrecision, SettingId::kCameraAngle,
+                             SettingId::kGameSpeed, SettingId::kDisableRandomWiggles,
+                             SettingId::kGems, SettingId::kDisablePlots, SettingId::kForcePlot,
+                             SettingId::kForceSkybox}) {
+    CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(id) == ApplicationStrategy::kNextSong);
+  }
   for (const SettingId id : {SettingId::kPlayCurrentSong, SettingId::kHideDownloadContent}) {
     const auto* row = rb_blitz::settings::schema::FindRow(id);
     CHECK_TRUE(row != nullptr && row->descriptor.strategy == ApplicationStrategy::kMenuReturn);

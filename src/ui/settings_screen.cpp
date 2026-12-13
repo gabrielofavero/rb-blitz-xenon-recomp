@@ -1301,18 +1301,17 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   PanelSpec note_precision{"settings_note_precision_panel", "settings_note_precision_screen",
                            "settings_tracks_screen", MenuPanels(), {
       ChooseRow("settings_note_precision_loose", "gameplay.note_precision", "loose",
-                "Loose", "Allow earlier or later hits (restart to apply)"),
+                "Loose", "Allow earlier or later hits"),
       ChooseRow("settings_note_precision_default", "gameplay.note_precision", "default",
-                "Default", "Use standard note timing (restart to apply)"),
+                "Default", "Use standard note timing"),
       ChooseRow("settings_note_precision_precise", "gameplay.note_precision", "precise",
-                "Precise", "Require tighter timing (restart to apply)"),
+                "Precise", "Require tighter timing"),
   }};
   for (Row& row : note_precision.rows) row.mark_selected = true;
   out.push_back(std::move(note_precision));
 
   // 4b. Plots & Skyboxes. Force Plot and Force Skybox are the payload's *boolean-with-submenu*
-  // pair: its own row toggles, a panel behind it chooses, and the provider's file keeps the chosen
-  // **position** (0 = off/default). This build draws the whole choice set as one select over the
+  // pair: each row toggles and opens a panel of choices. This build draws one select over the
   // payload's own tokens (plan §3.4), so the tokens below are placeholders that the boot replaces
   // with the inventory of the installed payload (`settings_payload.cpp`), while the token ⇄ position
   // translation lives with the adapter (`ultimate_adapter.h`'s `RowBinding::position_value`).
@@ -2998,10 +2997,8 @@ std::string HelpTextFor(std::string_view symbol) {
   for (const PanelSpec& panel : AllPanels()) {
     for (const Row& row : panel.rows) {
       if (row.symbol != symbol) continue;
-      if (next_song) {
-        const auto* binding = settings::ultimate_adapter::BindingForToken(row.setting);
-        if (!binding || !settings::ultimate_runtime::IsSongEntryBinding(*binding)) return {};
-      }
+      if (next_song && settings::ultimate_runtime::NextSongHelpSetting(symbol) ==
+                           settings::SettingId::kUnknown) return {};
       auto key = "recomp.settings.caption." + row.symbol;
       if (row.setting == "general.language" && g_configuration.disabled.contains(row.setting)) {
         key = "recomp.settings.caption.language_override";
@@ -3016,7 +3013,8 @@ std::string HelpTextFor(std::string_view symbol) {
       const std::string_view description = translated.empty() ? std::string_view(row.description)
                                                                : translated;
       if (timing.empty()) return std::string(description);
-      if (description.empty()) return std::string(timing);
+      if (description.empty() || description.size() + timing.size() + 3 > 96)
+        return std::string(timing);
       return std::string(description) + " - " + std::string(timing);
     }
   }

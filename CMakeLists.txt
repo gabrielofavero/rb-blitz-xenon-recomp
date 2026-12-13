@@ -223,6 +223,7 @@ set(RBBLITZ_SOURCES
     src/hooks/menu_filter.cpp
     src/hooks/settings_bridge.cpp
     src/hooks/settings_bridge_hooks.cpp
+    src/hooks/note_precision.cpp
     src/library/song_management_guest.cpp
     src/hooks/action_hint_probe.cpp
     src/hooks/input_font_alloc_trace.cpp

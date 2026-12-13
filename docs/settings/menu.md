@@ -32,6 +32,11 @@ their penalties. Mouse and controller bindings remain independent.
 
 ## Current organization (2026-11-17)
 
+Changes to Note Precision, Camera Angle, Game Speed, Stop Track Wiggles, Gems, and
+Scenery take effect when starting a song or retrying from pause. The active attempt
+keeps its settings when you resume. Ultimate uses the applicable loading or gameplay
+route from its installed records.
+
 [tree] The six root entries are Game, Calibration, Controls, Audio / Video,
 How to Play, and Credits. Every fixed page has at most six entries; installed
 layout catalogs retain More... pagination. `src/ui/settings_screen.cpp` owns the
@@ -49,7 +54,7 @@ same tree in main-menu and in-song contexts.
 | Song Progress | Song Progress Bar; Timer |
 | Player Feedback | Note Streak; Input Viewer |
 | Tracks & Gems | Note Precision; Stop Track Wiggles and Gems (Ultimate) |
-| Note Precision | Loose (150 ms); Default (115 ms); Precise (70 ms). Changes apply after restart. |
+| Note Precision | Loose (150 ms), Default (title timing), or Precise (70 ms in Retail and the installed precision timing in Ultimate). |
 | Scenery | Disable Plots; Force Plot; Force Skybox |
 | Menus & Prompts | Main Menu; Pause Menu; Music Library & Store; Settings Labels; Skip Offline Prompts |
 | Main Menu | Refresh Songs; Download Content; Leaderboards; Achievements; Exit Game; Unlock Full Game |

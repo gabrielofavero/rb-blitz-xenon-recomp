@@ -2142,19 +2142,25 @@ bool BuildUltimateRatingScene(const RecordReader& read, std::vector<uint8_t>* ou
   return true;
 }
 
-bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view mode,
-                        std::vector<uint8_t>* patched, std::string* why) {
-  constexpr uint32_t kLooseWindowMs = 150;
-  constexpr uint32_t kRetailPreciseWindowMs = 70;
+namespace {
+constexpr uint32_t kRetailPreciseWindowMs = 70;
+
+struct NotePrecisionWindowNodes {
+  Node* value;
+  const Node* default_value;
+  const Node* ultimate_precise_value;
+};
+
+using NotePrecisionTable = std::array<NotePrecisionWindowNodes, 4>;
+
+bool ParseNotePrecision(const std::vector<uint8_t>& original, std::vector<Node>* roots,
+                        ui::dtb::RootHeader* header, NotePrecisionTable* table,
+                        std::string* why) {
   const auto refuse = [why](const char* reason) {
     if (why) *why = reason;
     return false;
   };
-  if (!patched || (mode != "loose" && mode != "default" && mode != "precise"))
-    return refuse("invalid note precision mode or output");
-  std::vector<Node> roots;
-  ui::dtb::RootHeader header;
-  if (!ui::dtb::Parse(original.data(), original.size(), &roots, &header, why)) return false;
+  if (!ui::dtb::Parse(original.data(), original.size(), roots, header, why)) return false;
   const auto find_array = [](std::vector<Node>& nodes, std::string_view name) -> Node* {
     const auto it = std::find_if(nodes.begin(), nodes.end(), [name](const Node& node) {
       return node.tag == ui::dtb::kArray && !node.kids.empty() &&
@@ -2162,8 +2168,8 @@ bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view m
     });
     return it == nodes.end() ? nullptr : &*it;
   };
-  Node* difficulties = find_array(roots, "per_difficulty");
-  if (!difficulties || difficulties->kids.size() != 5)
+  Node* difficulties = find_array(*roots, "per_difficulty");
+  if (!difficulties || difficulties->kids.size() != table->size() + 1)
     return refuse("unsupported scoring difficulty table");
   const auto is_number = [](const Node& node) {
     return node.tag == ui::dtb::kInt || node.tag == ui::dtb::kFloat;
@@ -2176,28 +2182,71 @@ bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view m
     if (!window || window->kids.size() != 2) return refuse("missing beatmatcher hit window");
 
     Node& value = window->kids[1];
-    const bool ultimate = value.tag == ui::dtb::kCommand;
-    if (ultimate) {
-      // Resolve the installed Ultimate setting's own branches at boot.
-      // Its old boolean remains a profile fallback in the settings service.
+    if (value.tag == ui::dtb::kCommand) {
       if (value.kids.size() != 4 ||
           value.kids[0].tag != ui::dtb::kSymbol || value.kids[0].text != "if_else" ||
           value.kids[1].tag != ui::dtb::kVar || value.kids[1].text != "freq_ms" ||
           !is_number(value.kids[2]) || !is_number(value.kids[3]))
         return refuse("unsupported beatmatcher hit window");
-      Node chosen = value.kids[mode == "precise" ? 2 : 3];
-      value = std::move(chosen);
-    } else if (!is_number(value)) {
-      return refuse("unsupported beatmatcher hit window");
+      (*table)[i - 1] = {&value, &value.kids[3], &value.kids[2]};
+    } else {
+      if (!is_number(value)) return refuse("unsupported beatmatcher hit window");
+      (*table)[i - 1] = {&value, &value, nullptr};
+    }
+  }
+  if (why) why->clear();
+  return true;
+}
+
+float ReadWindowMs(const Node& value) {
+  return value.tag == ui::dtb::kFloat ? std::bit_cast<float>(value.scalar)
+                                     : static_cast<float>(std::bit_cast<int32_t>(value.scalar));
+}
+}  // namespace
+
+bool ReadNotePrecisionWindows(const std::vector<uint8_t>& original,
+                              NotePrecisionWindows* windows, std::string* why) {
+  if (!windows) {
+    if (why) *why = "missing note precision output";
+    return false;
+  }
+  NotePrecisionTable table;
+  std::vector<Node> roots;
+  ui::dtb::RootHeader header;
+  if (!ParseNotePrecision(original, &roots, &header, &table, why)) return false;
+  for (size_t i = 0; i < table.size(); ++i) {
+    windows->default_ms[i] = ReadWindowMs(*table[i].default_value);
+    windows->precise_ms[i] = table[i].ultimate_precise_value
+                                 ? ReadWindowMs(*table[i].ultimate_precise_value)
+                                 : kRetailPreciseWindowMs;
+  }
+  return true;
+}
+
+bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view mode,
+                        std::vector<uint8_t>* patched, std::string* why) {
+  if (!patched || (mode != "loose" && mode != "default" && mode != "precise")) {
+    if (why) *why = "invalid note precision mode or output";
+    return false;
+  }
+  NotePrecisionTable table;
+  std::vector<Node> roots;
+  ui::dtb::RootHeader header;
+  if (!ParseNotePrecision(original, &roots, &header, &table, why)) return false;
+  for (auto& entry : table) {
+    const bool ultimate = entry.ultimate_precise_value != nullptr;
+    if (ultimate) {
+      Node chosen = mode == "precise" ? *entry.ultimate_precise_value : *entry.default_value;
+      *entry.value = std::move(chosen);
     }
     if (mode == "loose" || (mode == "precise" && !ultimate)) {
-      const uint32_t milliseconds = mode == "loose" ? kLooseWindowMs : kRetailPreciseWindowMs;
-      value.scalar = value.tag == ui::dtb::kFloat
-          ? std::bit_cast<uint32_t>(static_cast<float>(milliseconds)) : milliseconds;
+      const float milliseconds =
+          mode == "loose" ? NotePrecisionWindows::kLooseMs : kRetailPreciseWindowMs;
+      entry.value->scalar = entry.value->tag == ui::dtb::kFloat
+          ? std::bit_cast<uint32_t>(milliseconds) : static_cast<uint32_t>(milliseconds);
     }
   }
   *patched = ui::dtb::Compile(roots, header);
-  if (why) why->clear();
   return true;
 }
 

@@ -37,6 +37,7 @@
 #include "input/title_input.h"
 #include "hooks/help_observer.h"
 #include "hooks/menu_filter.h"
+#include "hooks/note_precision.h"
 #include "store/store_settings.h"
 #include "hooks/action_hint_probe.h"
 #include "ui/dtb_author.h"
@@ -5189,6 +5190,7 @@ REX_HOOK_RAW(sub_824B2958) {
   rb_blitz::content_progress::Tick(ctx, base);
   rb_blitz::loading::ObserveLoadFrame(base, manager);
   rb_blitz::input::Context(ctx, base, manager);
+  if (rb_blitz::input::GameScreenActive()) rb_blitz::note_precision::AcknowledgeFromGameplayPoll();
   // The help captions' observer (owner request, 2026-10-13): the frame's input has been
   // dispatched by now, so a selection that moved this frame is already visible and the observer
   // can publish its row's description - or retire a caption when the surface was left.
