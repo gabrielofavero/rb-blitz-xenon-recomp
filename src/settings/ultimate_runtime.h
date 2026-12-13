@@ -30,6 +30,97 @@ inline constexpr std::string_view kSelectionTrialQuery = "rbbz-ultimate/selectio
 inline constexpr std::string_view kSelectionSetQuery = "rbbz-ultimate/selection-set/show_pb";
 inline constexpr std::string_view kSelectionAppliedQuery = "rbbz-ultimate/selection-applied";
 inline constexpr std::string_view kConstructionSetPrefix = "rbbz-ultimate/construction-set/";
+inline constexpr char kHudRouteQuery[] = "rbbz-ultimate/hud-live";
+inline constexpr char kHudRefreshMethod[] = "rbbz_refresh_ultimate_hud";
+inline constexpr std::string_view kHudAppliedPrefix = "rbbz-ultimate/hud-applied/";
+inline constexpr std::string_view kUnlockAllCommitOffline = "rbbz-ultimate/unlock-all/commit-offline";
+inline constexpr std::string_view kUnlockAllCommitOnline = "rbbz-ultimate/unlock-all/commit-online";
+inline constexpr std::string_view kUnlockAllClear = "rbbz-ultimate/unlock-all/clear";
+
+inline std::atomic<bool> g_unlock_all_route_ready{false};
+inline void SetUnlockAllRouteReady(bool ready) {
+  g_unlock_all_route_ready.store(ready, std::memory_order_release);
+}
+inline bool UnlockAllRouteReady() {
+  return g_unlock_all_route_ready.load(std::memory_order_acquire);
+}
+
+inline bool PatchUnlockAllRecord(const std::vector<uint8_t>& source, std::vector<uint8_t>* output,
+                                 std::string* reason) {
+  using namespace ui::dtb;
+  std::vector<Node> roots;
+  RootHeader header;
+  if (!Parse(source.data(), source.size(), &roots, &header, reason)) return false;
+  const auto named = [](const Node& node, uint32_t tag, std::string_view name) {
+    return node.tag == tag && node.text == name;
+  };
+  Node* route = nullptr;
+  for (auto& root : roots) {
+    if (root.tag != kCommand || root.kids.size() < 3 ||
+        !named(root.kids[2], kSymbol, "splash_panel")) continue;
+    for (auto& method : root.kids) {
+      if (method.tag != kArray || method.kids.empty() ||
+          !named(method.kids[0], kSymbol, "check_trial")) continue;
+      for (auto& statement : method.kids) {
+        if (statement.tag != kCommand) continue;
+        for (auto& child : statement.kids) {
+          if (child.tag != kCommand || child.kids.size() != 3 ||
+              !named(child.kids[0], kSymbol, "if")) continue;
+          const auto& condition = child.kids[1];
+          const auto& setter = child.kids[2];
+          if (condition.tag != kCommand || condition.kids.size() != 3 ||
+              !named(condition.kids[0], kSymbol, "&&") ||
+              !named(condition.kids[1], kVar, "unlockall") ||
+              setter.tag != kCommand || setter.kids.size() != 2 ||
+              !named(setter.kids[1], kSymbol, "set_unlock_all")) continue;
+          if (route) {
+            if (reason) *reason = "multiple Ultimate splash unlock routes";
+            return false;
+          }
+          route = &child;
+        }
+      }
+    }
+  }
+  if (!route) {
+    if (reason) *reason = "the Ultimate splash unlock route changed";
+    return false;
+  }
+  auto condition = route->kids[1].kids[2];  // The provider's own offline check.
+  auto setter = route->kids[2];
+  *route = Node::Command({Node::Symbol("if"), std::move(condition),
+      Node::Command({Node::Symbol("if_else"), Node::Var("unlockall"), std::move(setter),
+          Node::Command({Node::Symbol("file_exists"), Node::String(kUnlockAllClear)})})}, route->line);
+  *output = Compile(roots, header);
+  return true;
+}
+
+inline bool IsHudBinding(const ultimate_adapter::RowBinding& binding) {
+  switch (binding.id) {
+    case SettingId::kHideHud:
+    case SettingId::kGoldProgress:
+    case SettingId::kProgressBar:
+    case SettingId::kShowTimer:
+    case SettingId::kShowPb:
+    case SettingId::kShowSteak:
+    case SettingId::kInputViewer:
+      return true;
+    default:
+      return false;
+  }
+}
+
+inline std::atomic<bool> g_hud_route_ready{false};
+inline void SetHudRouteReady(bool ready) {
+  g_hud_route_ready.store(ready, std::memory_order_release);
+}
+inline bool HudRouteReady() {
+  return g_hud_route_ready.load(std::memory_order_acquire);
+}
+
+inline std::string HudAppliedPath(std::string_view token) {
+  return std::string(kHudAppliedPrefix) + std::string(token);
+}
 
 inline constexpr std::array<std::string_view, 1> kTrackTokens = {
     "gameplay.disable_random_wiggles"};

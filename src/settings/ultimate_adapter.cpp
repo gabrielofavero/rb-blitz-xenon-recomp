@@ -324,25 +324,26 @@ const std::vector<RowBinding>& AllBindings() {
       // Interface (plan §3.5)
       {SettingId::kLetterbox, "interface.letterbox", "letterbox", RowKind::kBool,
        Strategy::kRestart, ""},
-      {SettingId::kHideHud, "interface.hide_hud", "hide_hud", RowKind::kBool, Strategy::kRestart,
-       ""},
+      {SettingId::kHideHud, "interface.hide_hud", "hide_hud", RowKind::kBool, Strategy::kHot,
+       "The guest refresh hides and restores the existing HUD drawables."},
       {SettingId::kGoldProgress, "interface.goldprogress", "goldprogress", RowKind::kBool,
-       Strategy::kRestart, ""},
+       Strategy::kHot,
+       "The guest refresh updates or restores the star frame materials."},
       {SettingId::kProgressBar, "interface.progressbar", "progressbar", RowKind::kBool,
-       Strategy::kRestart, ""},
+       Strategy::kHot,
+       "The guest refresh sets visibility on the progress slider."},
       {SettingId::kShowTimer, "interface.show_timer", "show_timer", RowKind::kBool,
-       Strategy::kNextSong,
-       "C3 2026-11-09: Hidden at next song and Visible after in-song reversal; guest song-entry "
-       "receipts and restart readback in docs/plans/finished/2026-10-24-settings-hot-apply-plan.md"},
+       Strategy::kHot,
+       "The guest refresh sets visibility on the timer label."},
       {SettingId::kShowPb, "interface.show_pb", "show_pb", RowKind::kBool,
-       Strategy::kNextSong,
-       "C3 2026-11-10: with a recorded 9,770-point score, next-selection Hidden removed the "
-       "in-song Your Best marker and Visible restored it; guest receipts in "
-       "docs/plans/finished/2026-10-24-settings-hot-apply-plan.md"},
+       Strategy::kHot,
+       "The guest refresh sets visibility on the offline Personal Best widgets."},
       {SettingId::kShowSteak, "interface.show_steak", "show_steak", RowKind::kBool,
-       Strategy::kRestart, ""},
+       Strategy::kHot,
+       "The guest refresh sets visibility on the streak label."},
       {SettingId::kInputViewer, "interface.input_viewer", "input_viewer", RowKind::kBool,
-       Strategy::kRestart, ""},
+       Strategy::kHot,
+       "The guest refresh sets visibility on the input label."},
   };
   return bindings;
 }

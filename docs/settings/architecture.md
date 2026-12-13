@@ -737,7 +737,12 @@ an installed copy, 2026-10-14; records: part 5 §3/§6.2 and the plan's P7).
 **Provider seam (§5.7/§6.2).** `ProviderSink` is P6's; with no sink a commit touching a provider row is
 `kPartial` with `settings.provider_unavailable` — P3 never reports an Ultimate save as durable on its own
 word. `kUnlockAll` is the one provider row persisted in `settings.toml` (`[ultimate_overrides] unlock_all`),
-per §6.2.
+per §6.2. A successful live commit updates Ultimate's `$unlockall` and
+synchronizes the participating offline player's unlock flag. The splash's
+existing offline check also synchronizes that flag when a player enters the
+main menu. Retail Unlock Powerups has separate, mounted routes that consult
+the live retail preference at selection and restart. The loading record
+preserves the launch route for Results.
 
 **Reconciliation seam.** `Reconciler` is P4's. The default enforces only the row's kind and choice set; P4
 supplies the graphics policy. Tested: a stored `dlc_scan_threads = 16` on a machine now exposing 4 logical
@@ -1116,19 +1121,17 @@ payload inventory), `interface.letterbox`←`letterbox`, `interface.hide_hud`←
 `interface.show_timer`←`show_timer`, `interface.show_pb`←`show_pb`, `interface.show_steak`←`show_steak`,
 `interface.input_viewer`←`input_viewer` (all boolean).
 
-As of C3 on 2026-11-10, Timer and Personal Best are `next_song`. A compatible Ultimate run with the trial flag off
-acknowledged `show_timer` on song entry, hid and restored the elapsed-time HUD, retained the value
-after a later provider save, and read it back after process restart. Personal Best was hidden
-and restored after a recorded score, with selection receipts and matching in-song **Your Best**
-marker states. The other 15 Ultimate rows remain `restart`; see the
-[C3 final strategy pass](../plans/finished/2026-10-24-settings-hot-apply-plan.md#c3-final-strategy-pass--2026-11-10).
+The seven Ultimate slots under **Gameplay → HUD** apply after saving. A pause-menu
+edit assigns the durable value to the guest variable and refreshes the current
+song’s HUD before the settings bridge acknowledges the change. The master
+toggle restores the guest drawables’ previous visibility. Gold Star Progress
+restores the underlying star-frame textures while the score is still below gold.
+Personal Best retains the offline score target so the same widgets can be shown
+or hidden during a song.
 
-`TestsBindings` fails if a row claims a non-restart strategy with an empty evidence string, so
-"make this row live" is a measurement, not an edit. The provider's file write alone does not change
-the running game. Timer's guest song-entry assignment reaches its consumer in the same process;
-the other provider rows still need a proven boundary. `Hide HUD`'s P1 live effect was the *stub*
-store's, not the provider's. Personal Best is acknowledged at song selection, while Timer is
-acknowledged at song entry.
+The live route is enabled after the four matching guest records are installed.
+If that route is unavailable, compatible song-entry records still apply Timer
+on the next song and Personal Best on the next song pick.
 
 Where the choices come from (plan §3.4, "the provider's inventory is authoritative"):
 
@@ -1298,7 +1301,11 @@ payload's identity is its contents, not a version).
 
 ### 6. Open items
 
-#### 6.1 The achievements action is not wired
+#### 6.1 Historical bridge Invoke placeholder
+
+The current merged menu dispatches the native guest grant after the player
+confirms. The older bridge Invoke path below is a historical transport
+record.
 
 `general.unlock_online_achievements` is a one-shot **guest** action: the provider's own body is `{foreach
 $acc (acc_high_cred …) {acc_mgr earn_accomplishment $acc}}`, a call on the guest thread through objects the

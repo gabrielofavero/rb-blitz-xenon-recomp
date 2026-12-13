@@ -35,7 +35,17 @@ constexpr size_t kSymbolBytes = [] {
   return length + 1;
 }();
 
-std::atomic<bool> routes_ready{false};
+enum class RouteState : uint8_t {
+  kUnavailable,
+  kDisabled,
+  kEnabled,
+};
+
+std::atomic<RouteState> route_state{RouteState::kUnavailable};
+
+constexpr RouteState EnabledState(bool enabled) {
+  return enabled ? RouteState::kEnabled : RouteState::kDisabled;
+}
 
 const uint8_t* GuestAddress(const uint8_t* base, uint32_t address) {
   return rex::memory::GuestPtr<const uint8_t*>(const_cast<uint8_t*>(base), address);
@@ -63,7 +73,7 @@ uint32_t Word(const uint8_t* object, uint32_t offset = 0) {
 }
 
 uint32_t OfflineUserMgr(const uint8_t* base) {
-  if (!base || !routes_ready.load(std::memory_order_acquire)) return 0;
+  if (!base || route_state.load(std::memory_order_acquire) != RouteState::kEnabled) return 0;
   // Readiness is applied for the loaded, fingerprinted retail image. The
   // singleton slots remain mapped for its lifetime. Their objects can change
   // during sign-in and are checked before reading guest fields.
@@ -109,8 +119,22 @@ bool SelectableSymbol(const uint8_t* base, uint32_t symbol) {
 
 }  // namespace
 
-void SetRoutesReady(bool ready) {
-  routes_ready.store(ready, std::memory_order_release);
+void ConfigureRoutes(bool ready, bool enabled) {
+  route_state.store(ready ? EnabledState(enabled) : RouteState::kUnavailable,
+                    std::memory_order_release);
+}
+
+bool RoutesReady() {
+  return route_state.load(std::memory_order_acquire) != RouteState::kUnavailable;
+}
+
+bool SetEnabled(bool enabled) {
+  auto state = route_state.load(std::memory_order_acquire);
+  while (state != RouteState::kUnavailable) {
+    if (route_state.compare_exchange_weak(state, EnabledState(enabled),
+                                         std::memory_order_acq_rel)) return true;
+  }
+  return false;
 }
 
 bool Active(const uint8_t* base) {

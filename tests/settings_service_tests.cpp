@@ -600,7 +600,7 @@ void TestHideAchievementsRoundTrip() {
   CHECK_TRUE(service.Set(txn, id, BoolV(true), service.capability_revision()).ok);
   const auto result = service.Commit(txn);
   CHECK_TRUE(result.status == CommitStatus::kSaved);
-  CHECK_TRUE(result.restart_required);
+  CHECK_FALSE(result.restart_required);
   {
     Service reloaded(paths);
     reloaded.Boot(nullptr, PathEntry{}, nullptr);
@@ -631,7 +631,7 @@ void TestRetiredExtraSongFormatsProfile() {
 }
 
 void TestUnlockPowerupsRoundTrip() {
-  BeginCase("offline powerups default on, apply at restart, and persist independently of Ultimate");
+  BeginCase("offline powerups default on, apply live, and persist independently of Ultimate");
   Scratch scratch;
   const auto paths = Paths(scratch);
   constexpr auto id = SettingId::kUnlockPowerups;
@@ -650,7 +650,7 @@ void TestUnlockPowerupsRoundTrip() {
   CHECK_TRUE(descriptor->provider == Provider::kNative);
   CHECK_TRUE(descriptor->widget == WidgetKind::kBoolean);
   CHECK_TRUE(descriptor->compiled_default.boolean);
-  CHECK_TRUE(descriptor->strategy == ApplicationStrategy::kRestart);
+  CHECK_TRUE(descriptor->strategy == ApplicationStrategy::kHot);
   CHECK_TRUE(CvarForSetting(id) == "enhancements_unlock_powerups");
   CHECK_TRUE(service.EffectiveValue(id).boolean);
   CHECK_TRUE(service.EffectiveSource(id) == Source::kCompiledDefault);
@@ -662,11 +662,11 @@ void TestUnlockPowerupsRoundTrip() {
   const auto edit = service.BeginEdit(service.revision());
   CHECK_TRUE(service.Set(edit, id, BoolV(false), service.capability_revision()).ok);
   const auto saved = service.Commit(edit);
-  CHECK_TRUE(saved.status == CommitStatus::kSaved && saved.restart_required);
+  CHECK_TRUE(saved.status == CommitStatus::kSaved && !saved.restart_required);
   CHECK_FALSE(saved.provider_written);
   const auto plan = PlanHotApply(service.last_commit_changes(), service.descriptors());
-  CHECK_TRUE(plan.pending_restart == std::vector<SettingId>{id});
-  CHECK_TRUE(plan.live.empty() && plan.deferred_menu.empty() && plan.deferred_song.empty());
+  CHECK_TRUE(plan.pending_restart.empty());
+  CHECK_TRUE(plan.live.contains(id) && plan.deferred_menu.empty() && plan.deferred_song.empty());
   application.Queue(saved.saved_revision, service.last_commit_changes(), ApplyBoundary::kProcessRestart);
   const auto* restart = application.Find(id);
   CHECK_TRUE(restart);
@@ -712,7 +712,7 @@ void TestUnlockPowerupsRoundTrip() {
 
   const auto disable = reloaded.BeginEdit(reloaded.revision());
   CHECK_TRUE(reloaded.Set(disable, id, BoolV(false), reloaded.capability_revision()).ok);
-  CHECK_TRUE(reloaded.Commit(disable).restart_required);
+  CHECK_FALSE(reloaded.Commit(disable).restart_required);
   const auto restore = reloaded.BeginEdit(reloaded.revision());
   CHECK_TRUE(reloaded.StageDefaults(restore).ok);
   CHECK_TRUE(reloaded.Commit(restore).restart_required);
@@ -1022,7 +1022,7 @@ void TestCombinedCommitAndRestart() {
   const CommitResult combined = service.Commit(txn);
   CHECK_TRUE(combined.status == CommitStatus::kSaved);
   CHECK_TRUE(combined.provider_written);
-  CHECK_TRUE(combined.restart_required);
+  CHECK_FALSE(combined.restart_required);
   CHECK_EQ(combined.saved_revision, 1);
   fs::path journal = paths.settings_file;
   journal += ".commit-journal";

@@ -3606,7 +3606,7 @@ void TestUnlockPowerupsSurface() {
   const auto caption = HelpTextFor("settings_unlock_powerups");
   CHECK_TRUE(caption.find("free") != std::string::npos);
   CHECK_TRUE(caption.find("offline") != std::string::npos);
-  CHECK_TRUE(caption.find("restart") != std::string::npos);
+  CHECK_TRUE(caption.find("restart") == std::string::npos);
   CHECK_TRUE(caption.size() <= kMaxHelpTextChars);
   CHECK_TRUE(std::all_of(caption.begin(), caption.end(), [](unsigned char c) {
     return c >= 0x20 && c < 0x7F;
@@ -3911,6 +3911,51 @@ void TestAchievementActionWording() {
   for (const auto& item : labels) {
     CHECK_TRUE(item.second.find("Unlock Online Only") == std::string::npos);
   }
+}
+
+void TestAchievementGrantAfterConfirmation() {
+  BeginCase("the main and pause confirmations can each repeat the four native grants immediately");
+  constexpr char kConfirmPanel[] = "settings_achievements_confirm_panel";
+  const std::string pause_confirm_panel = PausePanel(kConfirmPanel);
+  const std::vector<std::string> confirmation_rows = {"settings_close", "settings_earn_achievements"};
+  CHECK_TRUE(PanelRowSymbols(kConfirmPanel) == confirmation_rows);
+  CHECK_TRUE(PanelRowSymbols(pause_confirm_panel) == confirmation_rows);
+
+  int confirm_panels = 0;
+  for (const auto& root : DefinitionRoots()) {
+    std::vector<const dtb::Node*> grants;
+    FindCalls(root, "earn_accomplishment", &grants);
+    if (root.kids.size() < 3 ||
+        (root.kids[2].text != kConfirmPanel && root.kids[2].text != pause_confirm_panel)) {
+      CHECK_TRUE(grants.empty());
+      continue;
+    }
+    ++confirm_panels;
+    CHECK_EQ(grants.size(), 1u);
+    std::vector<const dtb::Node*> actions;
+    CollectMembers(root, "settings_earn_achievements", &actions);
+    std::erase_if(actions, [](const dtb::Node* member) {
+      return !HasText(*member, "earn_accomplishment");
+    });
+    CHECK_EQ(actions.size(), 1u);
+    if (actions.size() != 1 || grants.size() != 1) continue;
+    const auto& action = *actions.front();
+    CHECK_EQ(action.kids.size(), 3u);
+    if (action.kids.size() != 3) continue;
+    const auto& loop = action.kids[1];
+    CHECK_TRUE(loop.tag == dtb::kCommand && loop.kids.size() == 4);
+    if (loop.kids.size() != 4) continue;
+    CHECK_TRUE(loop.kids[0].text == "foreach");
+    CHECK_TRUE(loop.kids[1].tag == dtb::kVar && loop.kids[1].text == "acc");
+    CHECK_TRUE(loop.kids[2].tag == dtb::kArray && Words(loop.kids[2]) ==
+        std::vector<std::string>({"acc_high_cred", "acc_higher_cred", "acc_total_coins_spent",
+                                  "acc_create_challenge"}));
+    CHECK_TRUE(&loop.kids[3] == grants.front());
+    CHECK_TRUE(loop.kids[3].kids.size() == 3 && loop.kids[3].kids[0].text == "acc_mgr" &&
+               loop.kids[3].kids[2].tag == dtb::kVar && loop.kids[3].kids[2].text == "acc");
+    CHECK_TRUE(HasText(action.kids[2], "back_screen"));
+  }
+  CHECK_EQ(confirm_panels, 2);
 }
 
 void TestMobileVideoModeRows() {
@@ -5460,6 +5505,10 @@ void TestUltimateTrialDispatchIsCommitGuarded() {
   }
   CHECK_TRUE(pause_hud != nullptr);
   if (pause_hud) {
+    CHECK_TRUE(HasText(*pause_hud, "rbbz-ultimate/hud-live"));
+    CHECK_TRUE(HasSymbol(*pause_hud, "rbbz_refresh_ultimate_hud"));
+    CHECK_TRUE(HasText(*pause_hud, "rbbz-ultimate/hud-applied/interface.goldprogress"));
+    CHECK_TRUE(HasText(*pause_hud, "rbbz-ultimate/hud-applied/interface.show_pb"));
     methods.clear();
     CollectMembers(*pause_hud, "apply_ultimate_value", &methods);
     CHECK_EQ(methods.size(), 1u);
@@ -5595,6 +5644,7 @@ int main(int argc, char** argv) {
   TestLaunchSurface();
   TestLoadGuardSurface();
   TestAchievementActionWording();
+  TestAchievementGrantAfterConfirmation();
   TestControllerLayoutCatalogPage();
   TestUltimateTrialDispatchIsCommitGuarded();
   return Finish();

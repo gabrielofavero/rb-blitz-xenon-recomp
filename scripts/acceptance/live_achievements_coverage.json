@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "runner": "acceptance_live_achievements.ps1",
+  "scope": "Opt-in gameplay UI. The runner attaches to an existing game and validates each step against the same PID.",
+  "target": {
+    "platform": "Windows desktop",
+    "architecture": "x86-64",
+    "backends": ["D3D12", "Vulkan"],
+    "input": "Keyboard via the default mouse and keyboard controller emulation bindings",
+    "execution": "The Windows x86-64 D3D12 keyboard paths were exercised in a batched UI session on 2026-12-13. The delivery record lists the results. Vulkan remains unverified."
+  },
+  "setup": [
+    "Use an English Windows OCR language pack, an English game UI, and the current Windows x86-64 build.",
+    "Use a new disposable directory under out for the profile and separate new directories for logs and evidence. Keep the game ready for keyboard input.",
+    "Launch rb_blitz with explicit absolute --user_data_root and --log_file paths, --mnk_mode=1, --log_level=debug, --log_flush_interval=1, and --gpu_backend=d3d12 or --gpu_backend=vulkan. Use the offline Retail launch route or the installed Ultimate payload as indicated.",
+    "Open Help & Options > Game > Achievements & Unlocks in the specified surface. Highlight the named row before running a case. Do not change focus or send input during a run.",
+    "Run with PowerShell 7 and pass -Case, -ProcessId, -ProfileRoot, -LogPath, -OutDir, -Backend, and -Edition. For in-song settings pass -Surface Pause. Supply a fresh evidence directory inside the workspace.",
+    "Each run retains screenshots, OCR text, a log delta, and a JSON receipt. The script does not start or stop the game."
+  ],
+  "commandExample": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/acceptance/acceptance_live_achievements.ps1 -Case RetailPowerups -ProcessId <game PID> -ProfileRoot <fixture profile directory> -LogPath <fixture log> -OutDir out/live-achievements/retail-powerups -Backend D3D12 -Edition Retail",
+  "cases": [
+    {
+      "id": "ACH-01",
+      "case": "Alerts",
+      "setting": "general.hide_achievements",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Achievement Alerts.",
+      "expected": "Confirm toggles between Visible and Hidden and applies both values on the original game PID.",
+      "remaining": "Earn fresh achievements with alerts visible and hidden. Verify the toast presence or absence and that both unlocks persist. Repeat while a toast is already on screen. Toast generation and pixel assertions need a dedicated achievement fixture."
+    },
+    {
+      "id": "ACH-02",
+      "case": "Size",
+      "setting": "general.achievement_size",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Achievement Size.",
+      "expected": "Confirm cycles Small, Normal, and Big with live-apply receipts on the original PID.",
+      "remaining": "Measure fresh toast sizes on the running game, including Big falling back to Normal in limited space. Pixel assertions need a repeatable toast fixture and a controlled viewport."
+    },
+    {
+      "id": "ACH-03",
+      "case": "UltimateUnlockAll",
+      "setting": "general.unlock_all",
+      "editions": ["Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a fresh offline Ultimate profile with at least one power-up that normal progression would lock. Highlight Unlock All.",
+      "expected": "Confirm applies On and Off on the original PID.",
+      "remaining": "Verify the next genuine song choice and pause Restart use each value for the power-up chooser. Run each direction separately with -SingleChange, retaining the same PID. Choose a real song or restart from pause. Capture normally locked power-ups and costs on Off and unlocked availability on On. The chooser navigation and consumer OCR assertions are pending."
+    },
+    {
+      "id": "ACH-04",
+      "case": "RetailPowerups",
+      "setting": "general.unlock_powerups",
+      "editions": ["Retail"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a licensed full Retail game with a participating local player and the game's online service disconnected. Highlight Unlock Powerups.",
+      "expected": "Confirm applies On and Off on the original PID.",
+      "remaining": "Verify the next real song selection and pause Restart take the matching native route. Run each direction separately with -SingleChange and keep the same PID. Choose a real song or restart the current song. Capture the free unlocked selector on On and the direct song loading on Off. Finish the song and check the named results. Selector navigation and results assertions are pending."
+    },
+    {
+      "id": "ACH-05",
+      "case": "OnlineGrant",
+      "setting": "general.unlock_online_achievements",
+      "editions": ["Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a fresh local Ultimate achievement profile. Highlight Unlock Online Achievements. This case permanently grants achievements in the disposable profile.",
+      "expected": "Back cancels without a grant or save change. Confirmation persists the same four new IDs recorded in the game log. A second intentional confirmation returns without duplicate awards or a save rewrite.",
+      "remaining": "The fixture starts with an empty achievement save. Provider failures and recovery after an interrupted grant need a corresponding fault fixture."
+    },
+    {
+      "id": "ACH-06",
+      "case": "OnlineReload",
+      "setting": "general.unlock_online_achievements",
+      "editions": ["Ultimate"],
+      "surfaces": ["Menu"],
+      "fixture": "After passing OnlineGrant, quit normally and relaunch with the same profile, a new debug log, and a new PID. Open Achievements & Unlocks. Pass the prior evidence directory as -PriorRun.",
+      "expected": "The new session loads four preserved unlocks and their saved timestamps are unchanged.",
+      "remaining": "The runner attaches to the relaunched game. Launch and quit are fixture steps."
+    }
+  ],
+  "targetGaps": [
+    "Windows ARM64, packaged Windows, real controller paths, and mouse navigation need target and input qualification.",
+    "Linux x86-64/ARM64 and macOS Apple Silicon/Intel need window, input, and capture adapters.",
+    "iOS and iPadOS, Android, and Xbox Dev Mode need device input, capture, and safe fixture management."
+  ]
+}

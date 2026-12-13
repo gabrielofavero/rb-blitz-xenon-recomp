@@ -14,7 +14,7 @@
 
 namespace rb_blitz::settings::android_menu_cache {
 
-inline constexpr std::string_view kMagic = "rb-blitz-android-menu-v2";
+inline constexpr std::string_view kMagic = "rb-blitz-android-menu-v4";
 inline constexpr size_t kMaxCacheBytes = 32 * 1024 * 1024;
 inline constexpr uint32_t kMaxEntries = 512;
 using Dependencies = std::map<std::string, std::string>;

@@ -1,0 +1,193 @@
+# End-to-end testing
+
+**Status (2026-12-13)** — Planning. The repository review rule is documented. The
+shared runner, coverage inventory, and platform adapters still need implementation
+and qualification.
+
+## Requirements
+
+- Drive the real game automatically from launch through the title, menus, gameplay,
+  Results, return to menu, and clean exit. Complete a named song on every supported
+  native architecture and renderer. For platforms with multiple supported input
+  types, complete the primary route with the platform's default input and prove
+  navigation and gameplay with every other supported input path.
+- Exercise every player-facing setting through its actual UI. Verify availability,
+  changes, effective behavior, and persistence for each applicable target and game
+  variant. Cover setup, content, save, and recovery paths that can prevent play.
+- Keep a shared baseline and explicit platform cases. A passing desktop leg or
+  emulator result covers only the configuration named in its receipt.
+- Keep live execution opt-in. Review E2E coverage for every feature and bugfix, as
+  required by the [repository instructions](../../../AGENTS.md).
+
+## Starting point
+
+- Windows already has song, settings/controls, save, persistence, recovery, DLC,
+  Ultimate, and store routes in [the acceptance scripts](../../../scripts/acceptance).
+  Some fixtures, waits, and assertions depend on a particular build layout or
+  diagnostic format. Use the [historical Windows matrix](../../../post-smoke-ui-matrix.md)
+  to identify the useful routes and their known limits, then qualify them against
+  the current binaries. Use the [runtime UI acceptance backlog](2026-10-31-runtime-ui-acceptance-plan.md)
+  to seed cases for the unresolved settings and controls checks.
+- The [Windows diagnostics](../../engine/diagnostics.md) provide UI observation,
+  screenshots, and guest trace events. The [shader route](../../../scripts/shaders/shader_run_route.ps1)
+  already pairs native navigation with song checkpoints and can inform the shared
+  runner. Its diagnostic pad path exercises a different input layer from an OS
+  keyboard, controller, or touchscreen.
+- The [build and run guide](../../tech-guides/build-and-run.md) lists the native
+  targets. The [iOS guide](../../../installer/ios/README.md),
+  [Android guide](../../../installer/android/README.md), and
+  [Xbox guide](../../../installer/xbox/README.md) describe their setup and device
+  routes. Those routes and the Windows scripts provide starting points for the
+  cross-platform harness.
+
+## Test design
+
+### D1. Drive player-facing routes
+
+Define shared scenarios as ordered inputs and observable checkpoints. Give each
+platform adapter responsibility for deployment or launch, native input, app and
+device lifecycle controls, screen capture, logs, and teardown. Reuse existing
+Windows drivers where they meet the same contract. Select the running window,
+app, or device explicitly before sending input.
+
+Wait for state changes with bounded deadlines. Use screen recognition or available
+accessibility labels, plus read-only signals such as named song state, input source,
+guest song clock, and effective settings. Corroborate internal state with the
+visible screen or user-facing output at important transitions. Use timed input
+relative to the song clock for fixed note or power-up actions. Direct guest calls,
+prewritten settings, and diagnostic pad injection may assist fixture setup or
+diagnostics. Credit input coverage only when the action traverses the corresponding
+production input path.
+
+### D2. Track coverage by behavior and configuration
+
+Add a versioned inventory alongside the acceptance scripts with stable case IDs,
+expected behavior, fixtures, required capabilities, platform/backend/variant
+applicability, and the input path each case proves. Generate a coverage report
+from that inventory and run receipts. Expand the platform release matrix from
+supported presets and package routes. Run the full settings inventory across
+each applicable capability profile, with explicit cases for backend-, device-,
+or variant-specific choices. Require a named reason for hardware-dependent
+exclusions and track missing rigs or adapters as blocked coverage.
+
+| Shared journey | Required proof |
+| --- | --- |
+| Launch and onboarding | Fresh and warm launch reach the expected title/menu. Each supported installer/importer route handles a valid import, cancellation, invalid input and retry, and relaunch with the installed content. Exercise existing-install upgrades with retained saves and settings. |
+| Full song | Navigate to a pinned local song by identity, start it through the regular flow, verify audio output and advancing gameplay, perform timed actions with observable lane or score changes, pause and resume, reach Results for that song, return to the menu, and exit cleanly. Use a real audio output observation or platform loopback where available and record its scope. |
+| Input | For every supported source, enter the title/menu, move and confirm selection, go back, navigate a modal where supported, and exercise gameplay actions. Cover source switching and prompts, remapping, reset, calibration, hold/release, and disconnect/reconnect where applicable. |
+| Content | Search and sort the song list, import local DLC, refresh, and play a known added song. Exercise Retail and installed Ultimate, including an Ultimate song/payload lookup. Cover supported store browse/search, download-to-library, failure/retry, and offline behavior against controlled fixtures. |
+| Save and recovery | Verify Results and local score/save after relaunch, settings and bindings across restart, launcher recovery/reset, and supported load-failure recovery back to a usable menu. |
+| Settings and display | Run the settings inventory below. Include changes that affect gameplay, rendering, sound, input, or content visibility, and verify the relevant effect in the owning screen or subsystem. |
+
+### D3. Put every setting under an executable case
+
+Build the inventory from the runtime [settings schema](../../../src/settings/schema.cpp),
+the [guest settings payload](../../../src/hooks/settings_payload.cpp), the
+[settings screen routes](../../../src/ui/settings_screen.cpp), and the supported
+setup/launcher settings. Include native and Ultimate provider rows, the Controls
+mapping and calibration surfaces, and action rows such as Reset that may lack a
+persisted descriptor. Use the [settings status](../../settings/status.md) and
+[hot-apply export](../../../scripts/settings/export_hot_apply_inventory.py) to
+identify the intended consumer and apply boundary, then verify it in a running title.
+
+For each applicable setting, cover the following.
+
+1. Navigate to it from every applicable entry point, including pause settings
+   where exposed. Verify default, current value, and the expected available,
+   disabled, or hidden state against the target's capabilities and game variant.
+2. Change both directions for toggles and exercise every selectable enum option.
+   For numeric ranges, exercise the bounds, a representative interior value,
+   and stepping or wrapping rules. For structured settings, cover each editable
+   control plus reset and invalid or cancelled input. Exercise each action row's
+   result and cancellation where available.
+3. Verify the requested value and actual effect at the declared boundary
+   (immediate, menu return, next song, or restart). Check the pending and
+   confirmation state, cancel/timeout rollback, and any device-dependent
+   fallback. For persistent settings, reopen the page and relaunch to confirm
+   the effective value and the restored baseline.
+4. Add an inventory check that can run without driving the UI. Compare the
+   schema and exposed routes with the coverage manifest for missing or stale
+   IDs, missing choices or availability cases, and incorrect apply boundaries.
+   Include a runtime check for visible rows that the static inventory missed.
+
+### Platform matrix
+
+Every row runs the shared baseline on the listed configurations. The native
+input columns identify the paths each adapter must qualify. Verify any
+capability-dependent path against the target's current feature set before
+marking it required or inapplicable. Use the [input flow](../../engine/input-flow.md)
+for routing and precedence.
+
+| Target | Required configurations | Native input and platform cases |
+| --- | --- | --- |
+| Windows | Native x86-64 and ARM64, D3D12 and Vulkan | Keyboard-only, keyboard and mouse, and supported OS controller backends. Reuse the native window driver, qualify controller automation, and exercise focus, window/fullscreen changes, renderer restart, and packaged setup/import as shipped. Add multi-display and HDR cases on capable rigs. |
+| Linux | Native x86-64 and ARM64, Vulkan | Keyboard, mouse, and gamepad. Qualify session-appropriate input and capture on supported X11/Wayland routes, then cover window/fullscreen, device discovery, audio output, and the applicable package/import route. |
+| macOS | Native Apple Silicon and Intel, Vulkan via MoltenVK | Keyboard, mouse/trackpad, and gamepad. Qualify native event automation, then cover app packaging, focus/fullscreen, Retina input and presentation coordinates, display changes, and audio device changes. |
+| iOS / iPadOS | Physical ARM64 iPhone and iPad, Vulkan via MoltenVK | Touch and supported external gamepads. Qualify UI automation for the Files importer, multitouch and gameplay gestures, safe areas, supported interface/gameplay orientations, background/foreground and audio interruption, and adaptive and fixed graphics modes. Use the importer IPA for launch qualification and cover the private bundled route when explicitly selected. |
+| Android | Physical ARM64 Adreno and Mali, oldest supported and current OS, 4 KiB and 16 KiB pages, phone and tablet, plus x86-64 emulator, all using system Vulkan | Touch and supported external gamepads. Qualify ADB/device UI automation for document selection, Android Back, and text entry. Cover multitouch, orientation, audio focus, activity recreation and surface loss, background/resume, process death, Advanced recovery, and signed APK update with retained data. Use physical devices for hardware-specific graphics and Bluetooth controller assertions. |
+| Xbox Dev Mode | Physical Xbox Series X and Series S with x64 UWP and D3D12 | Qualify controller automation through the normal device path or controlled hardware input. Use Device Portal for deployment, logs, and files. Cover App-mode guidance, Game-mode launch, importer staging and resume, reboot/relaunch and retained data, controller reconnect, console display/overscan, and adaptive profiles. Add a private-bundle leg when that package is in scope. |
+
+Use separate input-path cases for supported desktop window-system or controller
+backends even when their game-level routes are shared. Run touch taps, swipes,
+holds, and simultaneous contacts where gameplay uses them. A full-song case
+uses one primary source per matrix row and an explicit route uses each additional
+source through both menus and gameplay. Require physical-device evidence for
+device-specific assertions such as real controller reconnect, display changes,
+and touch timing. During adapter qualification, verify which native input and
+capture facilities are viable on signed iOS builds, individual Linux sessions,
+and Xbox Dev Mode before selecting the final implementation.
+
+Keep target-specific device requirements aligned with the
+[Android release record](../finished/2026-11-29-android-release-plan.md) and the
+[Xbox importer record](../finished/2026-12-03-xbox-first-launch-importer-plan.md).
+
+### D4. Keep runs reproducible and isolated
+
+Use private, fingerprinted retail content and a versioned fixture manifest for
+the song ID, chart, inputs, DLC, and optional Ultimate. Store fixture assets
+outside source control. Give each run isolated saves, profiles, caches, and
+download roots, or a dedicated test installation on devices. Seed fixtures
+before launch and exercise edits through the UI. Use deterministic service
+fixtures for required store and download checks. A live-service check can be
+dispatched separately.
+
+Record build and package digests, target and hardware, OS and graphics backend,
+variant, input source, fixtures, ordered checkpoints, timeouts, logs, and
+screenshots. Keep evidence under a local or access-controlled run directory.
+Retain the first failure even after a diagnostic retry. Report failed assertions,
+infrastructure failures, blocked prerequisites, and capability exclusions
+explicitly. Release qualification requires a pass on every applicable required
+case, including a named Results and clean-exit receipt for every target. A crash,
+hang, or forced teardown fails the corresponding lifecycle assertion.
+
+### D5. Run on demand
+
+Provide one cross-platform command that can list cases, validate coverage
+without launching, or run a selected target, path, and case. Support a short
+smoke selection and the full release matrix from the same inventory. Add a
+manually dispatched workflow on controlled runners once target adapters are
+qualified. Build using the normal target commands or use a verified matching
+candidate artifact. Keep device-driving jobs out of default CTest, push builds,
+and ordinary PR checks. Follow the repository's authorization and screenshot
+requirements when running a live UI test.
+
+## Implementation sequence
+
+| Step | Work | Exit evidence |
+| --- | --- | --- |
+| 1 | Inventory the shipped target, package, capability, setting, and input routes. Map them to existing acceptance cases and identify device or adapter gaps. | Validated manifest of required scenarios and applicable configurations, with named gaps and no unowned setting categories. |
+| 2 | Build the runner, fixture checks, receipts, and Windows x86-64 adapter. Port the existing full-song, controls, readback, and clean-launch/exit flows first. | Current D3D12 and Vulkan builds each reach named Results and clean exit. An intentionally wrong checkpoint fails with screenshots and logs. |
+| 3 | Implement settings, input, content, and recovery scenarios and the static inventory check. Prove the shared contract on Windows, including Retail and Ultimate and a current packaged run. | Every applicable setting and input path is mapped to passing cases or an explicit blocker. The inventory check rejects a missing setting case, and the runner detects a deliberately mismatched expected effect. |
+| 4 | Add native desktop, mobile, and Xbox adapters. Bring each one up with a full song and add its target-specific cases as the adapter qualifies. | Each target has its own song, settings, input, and lifecycle evidence. Physical-device cases name the device and exercised capabilities. |
+| 5 | Add manual release dispatch, publish the run commands, and qualify a candidate. Record timings, repeatability, and any remaining infrastructure gaps. | The candidate report resolves every required matrix entry to a passing receipt. Routine build and CTest workflows remain unchanged. |
+
+## Open implementation questions
+
+- Which test rigs can provide each supported architecture, graphics capability,
+  and device class, including Windows ARM64, Intel macOS, Linux ARM64, both
+  Android GPU families, and the supported Xbox consoles?
+- Which signed-device automation, controller rigs, and audio capture paths
+  deliver repeatable assertions on iOS, Android, and Xbox?
+- Which song IDs, charts, and licensed local content can seed repeatable Retail,
+  DLC, and Ultimate runs? Measure case durations and timing tolerances against
+  those fixtures during adapter qualification.

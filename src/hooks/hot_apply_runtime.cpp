@@ -6,6 +6,7 @@
 
 #include "settings/runtime_values.h"
 #include "hooks/hot_apply_runtime.h"
+#include "hooks/offline_powerups.h"
 
 #include <atomic>
 #include <string>
@@ -38,6 +39,9 @@ struct HotRow {
 };
 
 constexpr HotRow kHotRows[] = {
+    {SettingId::kHideAchievements, "general.hide_achievements", "enhancements_hide_achievements"},
+    {SettingId::kUnlockPowerups, "general.unlock_powerups", "enhancements_unlock_powerups"},
+    {SettingId::kShowRunComparison, "interface.show_run_comparison", "show_run_comparison"},
     {SettingId::kLoadGuard, "general.load_guard", "song_load_guard"},
     {SettingId::kHiddenSongsInSearch, "interface.hidden_songs_in_search", "hidden_songs_in_search"},
     {SettingId::kAutoHideFailedSongs, "interface.auto_hide_failed_songs", "auto_hide_failed_songs"},
@@ -210,6 +214,10 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Apply(SettingId id, const Value& value, std::string* error) override {
+    if (id == SettingId::kUnlockPowerups && !offline_powerups::RoutesReady()) {
+      *error = "the offline powerup route is unavailable";
+      return false;
+    }
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (id == SettingId::kMobileRenderScaleMode) {
       if (value.kind != ValueKind::kEnum) {
@@ -275,8 +283,13 @@ class CvarHotApplier : public HotApplier {
     worker.join();
     if (!ok) {
       *error = thread_error;
+      return false;
     }
-    return ok;
+    if (id == SettingId::kUnlockPowerups && !offline_powerups::SetEnabled(value.boolean)) {
+      *error = "the offline powerup route is no longer available";
+      return false;
+    }
+    return true;
   }
 };
 

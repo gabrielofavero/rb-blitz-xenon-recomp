@@ -1,5 +1,18 @@
 # In-game settings — status, evidence and remaining work
 
+## Achievements & Unlocks (2026-12-13)
+
+[tree] Achievement Alerts updates the running notification service and
+Achievement Size continues to use the current value. Ultimate's Unlock All
+updates song routing and the participating offline player's unlock flag on
+commit. The four online achievement substitutes are submitted immediately
+through the game's native grant action after confirmation. The native
+achievement manager deduplicates awards.
+
+For supported full retail installations, Unlock Powerups takes effect at
+the next song selection or pause restart. A song in progress retains the
+results destination set by its launch route. The [delivery record](../plans/finished/2026-12-13-live-achievements-and-unlocks.md) keeps the Windows validation and pending game checks.
+
 ## Mobile orientation settings (2026-12-05)
 
 [tree] iOS and Android omit the Interface and Gameplay orientation controls.
@@ -44,8 +57,8 @@ for release build and acceptance evidence.
 ## Retail offline powerups (2026-11-28)
 
 [tree] General → Achievements & Unlocks offers **Unlock Powerups** on supported
-full retail boots. The preference defaults On and applies after restart. Offline
-selection uses native equipment and loading, with zero prices for the 16
+full retail boots. The preference defaults On. Offline selection uses native
+equipment and loading, with zero prices for the 16
 selectable powerups. The [delivery plan](../plans/finished/2026-10-26-offline-powerups-restoration-plan.md)
 records the initial delivery. The [retail offline verification](../engine/main-menu.md)
 records the corrected live trial-state address and the Windows 1280×720

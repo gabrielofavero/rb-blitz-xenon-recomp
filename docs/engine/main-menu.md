@@ -584,7 +584,8 @@ title's own online-store branch — the refresh sentinel belongs to `splash_dlc`
 
 On supported full retail boots, **Unlock Powerups** routes this shortcut and
 the song library through the same native powerup selector when offline. The
-original direct-to-loading route applies with the setting Off after restart.
+original direct-to-loading route applies with the setting Off. Changes take
+effect at the next song selection or pause restart.
 The 2026-11-28 implementation and validation limits are in the
 [offline powerups restoration plan](../plans/finished/2026-10-26-offline-powerups-restoration-plan.md).
 

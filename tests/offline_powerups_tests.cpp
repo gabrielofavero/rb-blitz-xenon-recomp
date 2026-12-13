@@ -173,9 +173,11 @@ int main() {
     CHECK_EQ(Call(sub_822C4F98, base, names[0]), 1);
     Call(sub_822C6390, base);
   };
-  powerups::SetRoutesReady(false);
+  powerups::ConfigureRoutes(false, true);
+  CHECK_FALSE(powerups::RoutesReady());
+  CHECK_FALSE(powerups::SetEnabled(true));
   original();
-  powerups::SetRoutesReady(true);
+  powerups::ConfigureRoutes(true, true);
   Put(base, kUserMgr + 80, 0);
   original();
   Put(base, kUserMgr + 80, kUser);
@@ -251,9 +253,31 @@ int main() {
   Put(base, kUserMgr + 80, new_user);
   CHECK_TRUE(powerups::Active(base));
   CHECK_EQ(Call(sub_822C4F98, base, names[10]), 0);
-  powerups::SetRoutesReady(false);
+  powerups::ConfigureRoutes(false, false);
   CHECK_FALSE(powerups::Active(base));
   CHECK_EQ(Call(sub_822C4F98, base, names[10]), 1);
+
+  BeginCase("a mounted Off route toggles on, off, and on for the same retail session");
+  powerups::ConfigureRoutes(true, false);
+  CHECK_TRUE(powerups::RoutesReady());
+  CHECK_FALSE(powerups::Active(base));
+  CHECK_EQ(Call(sub_822C4B08, base, names[10]), kOriginalCost);
+  CHECK_EQ(Call(sub_822C4F98, base, names[10]), 1);
+  CHECK_TRUE(powerups::SetEnabled(true));
+  CHECK_TRUE(powerups::Active(base));
+  CHECK_EQ(Call(sub_822C4B08, base, names[10]), 0);
+  CHECK_EQ(Call(sub_822C4F98, base, names[10]), 0);
+  std::memcpy(snapshot.data(), base + kHeap, snapshot.size());
+  CHECK_TRUE(powerups::SetEnabled(false));
+  CHECK_FALSE(powerups::Active(base));
+  CHECK_EQ(Call(sub_822C4B08, base, names[10]), kOriginalCost);
+  CHECK_EQ(Call(sub_822C4F98, base, names[10]), 1);
+  CHECK_MEM_EQ(base + kHeap, snapshot.data(), snapshot.size());
+  CHECK_TRUE(powerups::SetEnabled(true));
+  base[new_user + 12] = 1;
+  CHECK_FALSE(powerups::Active(base));
+  base[new_user + 12] = 0;
+  CHECK_TRUE(powerups::Active(base));
 
   return Finish();
 }

@@ -429,7 +429,7 @@
 "recomp.settings.caption.settings_unhide_songs" = "Restore all hidden songs"
 "recomp.settings.caption.settings_unlock_all" = "Unlock all content, such as power-ups"
 "recomp.settings.caption.settings_unlock_online" = "Unlock online-only achievements that can no longer be earned"
-"recomp.settings.caption.settings_unlock_powerups" = "All powerups free offline after restart"
+"recomp.settings.caption.settings_unlock_powerups" = "Unlock all powerups for free offline"
 "recomp.settings.caption.settings_video_menu" = "Display and graphics settings"
 "recomp.settings.caption.settings_video_mode" = "Choose how render resolution adapts"
 "recomp.settings.caption.settings_video_mode_performance" = "Lower resolution only below 60 FPS."

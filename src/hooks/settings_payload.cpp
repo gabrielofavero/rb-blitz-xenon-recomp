@@ -37,6 +37,7 @@
 #include "settings/store.h"
 #include "settings/schema.h"
 #include "settings/ultimate_runtime.h"
+#include "settings/ultimate_hud_payload.h"
 #include "store/store_probe.h"
 #include "ui/settings_screen.h"
 #include "platform/game_restart.h"
@@ -204,9 +205,10 @@ void CollectLocale(const ui::dtb::Node& node, std::map<std::string, std::string>
 
 bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache& cache,
                         bool settings_restart_boot, const std::function<void()>& pump_startup_window) {
-  offline_powerups::SetRoutesReady(false);
+  offline_powerups::ConfigureRoutes(false, false);
   ultimate_runtime::SetSongEntryRouteReady(false);
   ultimate_runtime::SetSelectionRouteReady(false);
+  ultimate_runtime::SetUnlockAllRouteReady(false);
   const auto started = std::chrono::steady_clock::now();
   // The boot icon shares this UI thread. Repaint between record reads and
   // checksum updates so a large generated menu cannot freeze its animation.
@@ -609,18 +611,30 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   const bool offline_powerups_requested = offline_powerups_eligible && title::enhancements_unlock_powerups.Get();
   std::string offline_powerup_reason;
   const bool offline_powerup_routes = InstallOfflinePowerupRoutes(
-      read, offline_powerups_requested, &records, &offline_powerup_reason);
-  if (offline_powerups_requested && !offline_powerup_routes)
+      read, offline_powerups_eligible, &records, &offline_powerup_reason);
+  if (offline_powerups_eligible && !offline_powerup_routes)
     REXLOG_WARN("offline_powerups: retail routes declined: {}", offline_powerup_reason);
   if (offline_powerups_eligible && !offline_powerups_requested)
     REXLOG_INFO("offline_powerups: disabled by boot preference");
   PumpStartupWindow(pump_startup_window);
   bool song_entry_patched = false;
   bool song_selection_patched = false;
+  bool live_hud_patched = false;
+  bool unlock_all_patched = false;
   if (ultimate::Provider().Active()) {
+    constexpr char kSplash[] = "ui/splash/gen/splash.dtb";
     constexpr char kSongEntry[] = "ulti/gen/ulti_game_enter.dtb";
     Bytes original;
     std::string reason;
+    if (auto splash = records.find(kSplash); splash != records.end()) {
+      Bytes patched;
+      if (ultimate_runtime::PatchUnlockAllRecord(splash->second, &patched, &reason)) {
+        splash->second = std::move(patched);
+        unlock_all_patched = true;
+      }
+    }
+    if (!unlock_all_patched)
+      REXLOG_WARN("settings_menu: Ultimate Unlock All live route unavailable: {}", reason);
     if (read(kSongEntry, &original, &reason)) {
       Bytes patched;
       if (ultimate_runtime::PatchSongEntryRecord(original, &patched, &reason)) {
@@ -659,6 +673,11 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     }
     if (!song_selection_patched)
       REXLOG_WARN("settings_menu: Ultimate Personal Best selection refresh unavailable: {}", reason);
+    if (song_entry_patched && song_selection_patched) {
+      live_hud_patched = ultimate_runtime::InstallLiveHud(read, records, &reason);
+      if (!live_hud_patched)
+        REXLOG_WARN("settings_menu: Ultimate live HUD refresh unavailable: {}", reason);
+    }
   }
   if (skip_startup_logos) REXLOG_INFO("startup: native logo playlist skipped for this boot ({})",
                                       settings_restart_boot ? "settings restart" : "fast preference");
@@ -726,10 +745,12 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   hooks::startup_splasher::ultimate_logo_playlist_installed =
       records.contains("ui/startup/gen/esrb.milo_xbox");
   ultimate::EnableSettingsArchive(runtime);
-  offline_powerups::SetRoutesReady(offline_powerup_routes);
+  offline_powerups::ConfigureRoutes(offline_powerup_routes, offline_powerups_requested);
   if (offline_powerup_routes) REXLOG_INFO("offline_powerups: retail routes ready for offline play");
   ultimate_runtime::SetSongEntryRouteReady(song_entry_patched);
   ultimate_runtime::SetSelectionRouteReady(song_selection_patched);
+  ultimate_runtime::SetHudRouteReady(live_hud_patched);
+  ultimate_runtime::SetUnlockAllRouteReady(unlock_all_patched);
   if (song_entry_patched)
     REXLOG_INFO("settings_menu: Ultimate song-entry refresh installed in the mounted archive");
   menu_filter::SetRuntimeMenuRefreshReady(refresh_routes.ready(), true);

@@ -24,6 +24,7 @@
 #include "hooks/offline_powerups.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
+#include "settings/ultimate_hud_payload.h"
 #include "store/store_payload.h"
 #include "ui/download_queue_view.h"
 #include "ui/menu_options.h"
@@ -1025,7 +1026,10 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
   constexpr char kSong[] = "ui/song_select/gen/song_select.dtb";
   constexpr char kPause[] = "ui/pause/gen/pause.dtb";
   constexpr char kSelector[] = "ui/powerup_select/gen/powerup_select.dtb";
+  constexpr char kLoading[] = "ui/loading/gen/loading.dtb";
   constexpr char kResults[] = "ui/results_hub/gen/results_shared.dtb";
+  constexpr char kLaunchStarted[] = "rbbz_offline_launch_started";
+  constexpr char kRunUsedSelector[] = "rbbz_run_used_offline_selector";
   std::string why;
   std::vector<uint8_t> header;
   ArkIndex index;
@@ -1072,7 +1076,8 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
     CHECK_TRUE(records == installed);
 
     for (const auto& [path, bytes] : records) {
-      if (path != kSong && path != kPause && path != kSelector && path != kResults) {
+      if (path != kSong && path != kPause && path != kSelector &&
+          path != kLoading && path != kResults) {
         CHECK_TRUE(baseline.contains(path) && baseline.at(path) == bytes);
       }
     }
@@ -1087,14 +1092,23 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
     const auto song = parse(records.at(kSong));
     const auto* chosen_song = Method(song, "song_select_screen", "song_chosen");
     CHECK_TRUE(chosen_song && Has(*chosen_song, query) && Has(*chosen_song, "is_fake_song") &&
-               Has(*chosen_song, "fake_powerups") && Has(*chosen_song, "is_participating_user_online"));
+               Has(*chosen_song, "fake_powerups") && Has(*chosen_song, "is_participating_user_online") &&
+               Has(*chosen_song, "rbbz-store/library/play-blocked"));
     const auto pause = parse(records.at(kPause));
     const auto* restart = Method(pause, "pause_panel", "restart_song");
-    CHECK_TRUE(restart && Has(*restart, query) && Has(*restart, "is_tutorial") && Has(*restart, "quick_start_song"));
+    CHECK_TRUE(restart && Has(*restart, query) && Has(*restart, "is_tutorial") &&
+               Has(*restart, "quick_start_song") && Has(*restart, "rbbz-store/library/play-blocked"));
+    const auto loading = parse(records.at(kLoading));
+    const auto* begin_load = Method(loading, "loading_screen", "enter");
+    CHECK_TRUE(begin_load && begin_load->kids.size() >= 4 &&
+               Has(begin_load->kids[1], "is_load_done") &&
+               Has(begin_load->kids[2], kRunUsedSelector) &&
+               Has(begin_load->kids[2], kLaunchStarted) &&
+               Has(begin_load->kids[3], kLaunchStarted) && Has(begin_load->kids[3], "FALSE"));
     const auto results = parse(records.at(kResults));
     const auto* destination = Method(results, "results_shared_panel", "get_return_screen");
-    CHECK_TRUE(destination && Has(*destination, query) && Has(*destination, "prev_screen") &&
-               Has(*destination, "tutorials_screen"));
+    CHECK_TRUE(destination && Has(*destination, kRunUsedSelector) && !Has(*destination, query) &&
+               Has(*destination, "prev_screen") && Has(*destination, "tutorials_screen"));
 
     const auto baseline_selector = parse(baseline.at(kSelector));
     const auto selector = parse(records.at(kSelector));
@@ -1104,11 +1118,15 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
         chosen->kids[1].kids[2].kids.size() == 4) {
       const auto& guard = chosen->kids[1];
       const auto& branch = guard.kids[2];
-      CHECK_TRUE(guard.kids[0].text == "unless" && Has(guard.kids[1], "rbbz_offline_launch_started"));
+      CHECK_TRUE(guard.kids[0].text == "unless" && Has(guard.kids[1], kLaunchStarted));
       CHECK_TRUE(Has(branch.kids[1], query) && Has(branch.kids[1], "is_fake_song"));
       CHECK_TRUE(Has(branch.kids[2], "loading_screen") && Has(branch.kids[2], "goto_screen") &&
                  Has(branch.kids[2], "powerups_transaction_ticket") && !Has(branch.kids[2], "purchase_powerups") &&
                  !Has(branch.kids[2], "purchase_complete") && !Has(branch.kids[2], "get_money"));
+      const auto& launch = branch.kids[2];
+      CHECK_TRUE(launch.kids.size() == 3 && launch.kids[0].text == "unless" &&
+                 Has(launch.kids[1], "rbbz-store/library/play-blocked") &&
+                 Has(launch.kids[2], kLaunchStarted));
       const auto* stock = Method(baseline_selector, kPanel, "powerups_chosen");
       CHECK_TRUE(stock && dtb::SerializeNodes({branch.kids[3]}) == dtb::SerializeNodes({stock->kids[1]}));
     } else {
@@ -1370,6 +1388,32 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     CHECK_EQ(portrait_records.contains(shared_locale_path), provider);
     CHECK_EQ(portrait_records.contains(shared_sources_path), provider);
     if (provider) {
+      BeginCase("Ultimate splash preserves the offline unlock gate and can clear the player flag");
+      auto unlock_records = portrait_records;
+      auto& splash = unlock_records.at("ui/splash/gen/splash.dtb");
+      CHECK_TRUE(settings::ultimate_runtime::PatchUnlockAllRecord(splash, &splash, &why));
+      if (!why.empty()) std::printf("Ultimate unlock route: %s\n", why.c_str());
+      const auto unlock_splash = parse(unlock_records, "ui/splash/gen/splash.dtb");
+      const auto* check_trial = Method(unlock_splash, "splash_panel", "check_trial");
+      CHECK_TRUE(check_trial && Has(*check_trial, "unlockall") && Has(*check_trial, "is_online") &&
+                 Has(*check_trial, "set_unlock_all") &&
+                 Has(*check_trial, settings::ultimate_runtime::kUnlockAllClear.data()));
+
+      BeginCase("Ultimate HUD refresh composes with the installed song and selection records");
+      auto live_records = portrait_records;
+      std::vector<uint8_t> original_entry;
+      CHECK_TRUE(read("ulti/gen/ulti_game_enter.dtb", &original_entry, &why));
+      CHECK_TRUE(settings::ultimate_runtime::PatchSongEntryRecord(
+          original_entry, &live_records["ulti/gen/ulti_game_enter.dtb"], &why));
+      auto& selection = live_records.at("ui/song_select/gen/song_select.dtb");
+      CHECK_TRUE(settings::ultimate_runtime::PatchSongSelectionRecord(selection, &selection, &why));
+      CHECK_TRUE(settings::ultimate_runtime::InstallLiveHud(read, live_records, &why));
+      if (!why.empty()) std::printf("Ultimate live HUD: %s\n", why.c_str());
+      CHECK_TRUE(live_records.contains("ulti/gen/ulti_game_enter.dtb"));
+      CHECK_TRUE(live_records.contains("ulti/gen/beatmatcher_callbacks.dtb"));
+      const auto gameplay = parse(live_records, "ui/gen/game.dtb");
+      const auto* refresh = Method(gameplay, "game_screen", settings::ultimate_runtime::kHudRefreshMethod);
+      CHECK_TRUE(refresh && Has(*refresh, "set_showing") && Has(*refresh, "diffuse_tex"));
       const auto shared_locale = parse(portrait_records, shared_locale_path);
       const auto shared_sources = parse(portrait_records, shared_sources_path);
       CHECK_TRUE(!shared_locale.empty() && shared_locale.front().text == "locale_sources.dta");

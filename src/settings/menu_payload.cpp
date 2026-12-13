@@ -4460,6 +4460,8 @@ bool AddPortraitLoadingLayout(std::vector<Node>* roots, bool song_loading,
 namespace {
 
 Node PowerupCommand(std::initializer_list<Node> nodes) { return Node::Command(nodes); }
+constexpr char kOfflineLaunchStarted[] = "rbbz_offline_launch_started";
+constexpr char kRunUsedOfflineSelector[] = "rbbz_run_used_offline_selector";
 
 bool SamePowerupShape(const Node& a, const Node& b) {
   return a.tag == b.tag && a.text == b.text && a.scalar == b.scalar &&
@@ -4485,6 +4487,17 @@ Node RetailUserOnline() {
   return PowerupCommand({Node::Symbol("user_mgr"), Node::Symbol("is_participating_user_online")});
 }
 
+Node GuardedSongLaunch(Node launch) {
+  const auto s = Node::Symbol;
+  return PowerupCommand({s("unless"), PowerupCommand({s("file_exists"),
+      Node::String("rbbz-store/library/play-blocked")}), std::move(launch)});
+}
+
+bool SameSongLaunchShape(const Node& command, const Node& launch) {
+  return SamePowerupShape(command, launch) ||
+      SamePowerupShape(command, GuardedSongLaunch(launch));
+}
+
 bool ExtendRetailPowerupGate(Node& condition, Node offline) {
   const auto s = Node::Symbol;
   const auto original = PowerupCommand({s("||"),
@@ -4501,7 +4514,7 @@ bool EditOfflineSongChoice(std::vector<Node>& roots) {
   auto* chosen = PanelMethod(&roots, "song_select_screen", "song_chosen");
   auto* branch = chosen ? FindNode(*chosen, ui::dtb::kCommand, "if_else") : nullptr;
   return branch && branch->kids.size() == 4 &&
-      SamePowerupShape(branch->kids[2], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
+      SameSongLaunchShape(branch->kids[2], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
       FindNode(branch->kids[3], ui::dtb::kCommand, "loading_screen", "set_equipped_powerups") &&
       ExtendRetailPowerupGate(branch->kids[1],
           PowerupCommand({s("&&"), OfflinePowerupQuery(), IsNormalPowerupSong()}));
@@ -4518,7 +4531,7 @@ bool EditOfflineRestart(std::vector<Node>& roots) {
   return can_select && can_select->kids.size() == 2 && can_select->kids[0].tag == ui::dtb::kVar &&
       branch && branch->kids.size() == 4 && SamePowerupShape(branch->kids[1], bypass) &&
       FindNode(branch->kids[2], ui::dtb::kCommand, "pause_to_new_game_screen", "quick_start_song") &&
-      SamePowerupShape(branch->kids[3], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
+      SameSongLaunchShape(branch->kids[3], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
       ExtendRetailPowerupGate(can_select->kids[1], OfflinePowerupQuery());
 }
 
@@ -4529,8 +4542,36 @@ bool EditOfflineResultsReturn(std::vector<Node>& roots) {
   return branch && branch->kids.size() == 4 &&
       FindNode(branch->kids[2], ui::dtb::kCommand, "powerup_select_screen", "get") &&
       FindNode(branch->kids[3], ui::dtb::kCommand, "if_else", "is_tutorial") &&
-      ExtendRetailPowerupGate(branch->kids[1], PowerupCommand({s("&&"), OfflinePowerupQuery(),
+      ExtendRetailPowerupGate(branch->kids[1], PowerupCommand({s("&&"),
+          PowerupCommand({s("loading_screen"), s("get"), s(kRunUsedOfflineSelector)}),
           PowerupCommand({s("!"), Node::Var("is_tutorial")})}));
+}
+
+bool EditOfflineLoading(std::vector<Node>& roots) {
+  const auto s = Node::Symbol;
+  auto loading = std::ranges::find_if(roots, [](const Node& node) {
+    return node.tag == ui::dtb::kCommand && node.kids.size() >= 3 &&
+        node.kids[0].text == "new" && node.kids[1].text == "LoadingScreen" &&
+        node.kids[2].text == "loading_screen";
+  });
+  if (loading == roots.end()) return false;
+  auto* enter = PanelMethod(&roots, "loading_screen", "enter");
+  const auto original = PowerupCommand({Node::Var("this"), s("set"), s("is_load_done"), s("FALSE")});
+  if (!enter || enter->kids.size() < 2 || !SamePowerupShape(enter->kids[1], original)) return false;
+
+  // Results must follow the actual launch when settings change during the song.
+  const auto field = Node::Array({s(kRunUsedOfflineSelector), s("FALSE")});
+  const auto remember = PowerupCommand({Node::Var("this"), s("set"), s(kRunUsedOfflineSelector),
+      PowerupCommand({s("powerup_select_panel"), s("get"), s(kOfflineLaunchStarted)})});
+  const auto reset = PowerupCommand({s("powerup_select_panel"), s("set"),
+      s(kOfflineLaunchStarted), s("FALSE")});
+  if (const auto* installed = FindNode(*loading, ui::dtb::kArray, kRunUsedOfflineSelector)) {
+    return SamePowerupShape(*installed, field) && enter->kids.size() >= 4 &&
+        SamePowerupShape(enter->kids[2], remember) && SamePowerupShape(enter->kids[3], reset);
+  }
+  enter->kids.insert(enter->kids.begin() + 2, {remember, reset});
+  loading->kids.push_back(field);
+  return true;
 }
 
 bool EditOfflineConfirmation(std::vector<Node>& roots) {
@@ -4539,6 +4580,7 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
   auto* chosen = PanelMethod(&roots, "powerup_select_panel", "powerups_chosen");
   auto* enter = PanelMethod(&roots, "powerup_select_panel", "enter");
   auto* exit = PanelMethod(&roots, "powerup_select_panel", "exit");
+  const auto* purchase_complete = PanelMethod(&roots, "powerup_select_panel", "purchase_complete");
   auto* afford = PanelMethod(&roots, "powerup_select_panel", "update_ability_to_afford");
   auto* selection = PanelMethod(&roots, "powerup_select_panel", "SELECT_MSG");
   auto* buttons = PanelMethod(&roots, "powerup_select_panel", "BUTTON_DOWN_MSG");
@@ -4553,20 +4595,27 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
   const auto purchase = PowerupCommand({v("this"), s("purchase_powerups")});
   // The selector's exit performs the normal equip handoff. Only the local launch
   // setup runs here. The result panel's native ticket starts as an empty string.
-  const auto flag = Node::Property({s("rbbz_offline_launch_started")});
+  const auto flag = Node::Property({s(kOfflineLaunchStarted)});
   const auto reset = PowerupCommand({s("set"), flag, s("FALSE")});
   const auto can_afford = Node::Property({s("can_afford")});
   const auto free_afford = PowerupCommand({s("set"), can_afford, s("TRUE")});
   const auto afford_check = PowerupCommand({s("||"), local, can_afford});
+  const auto loading = PowerupCommand({s("ui"), s("goto_screen"), s("loading_screen")});
+  if (!purchase_complete || !ContainsPowerupShape(*purchase_complete, loading)) return false;
+  auto local_launch = PowerupCommand({s("do"),
+      PowerupCommand({s("set"), flag, s("TRUE")}),
+      PowerupCommand({PowerupCommand({s("user_mgr"), s("get_participating_user")}),
+                      s("set_difficulty"), s("kDifficultyExpert")}),
+      PowerupCommand({s("shell_sfx"), s("play_splash")}),
+      PowerupCommand({s("loading_screen"), s("set"), s("wait_for_button_press"), s("TRUE")}),
+      PowerupCommand({s("submit_results_panel"), s("set"), s("powerups_transaction_ticket"), Node::String("")}),
+      loading});
+  // Mirror the installed package-removal guard before changing the launch state.
+  if (ContainsPowerupShape(*purchase_complete, GuardedSongLaunch(loading))) {
+    local_launch = GuardedSongLaunch(std::move(local_launch));
+  }
   auto continuation = PowerupCommand({s("unless"), flag,
-      PowerupCommand({s("if_else"), local, PowerupCommand({s("do"),
-          PowerupCommand({s("set"), flag, s("TRUE")}),
-          PowerupCommand({PowerupCommand({s("user_mgr"), s("get_participating_user")}),
-                          s("set_difficulty"), s("kDifficultyExpert")}),
-          PowerupCommand({s("shell_sfx"), s("play_splash")}),
-          PowerupCommand({s("loading_screen"), s("set"), s("wait_for_button_press"), s("TRUE")}),
-          PowerupCommand({s("submit_results_panel"), s("set"), s("powerups_transaction_ticket"), Node::String("")}),
-          PowerupCommand({s("ui"), s("goto_screen"), s("loading_screen")})}), purchase})});
+      PowerupCommand({s("if_else"), local, std::move(local_launch), purchase})});
   if (SamePowerupShape(chosen->kids[1], continuation)) {
     return enter->kids.size() > 1 && SamePowerupShape(enter->kids[1], reset) &&
            ContainsPowerupShape(afford->kids[2], free_afford) &&
@@ -4581,7 +4630,7 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
     return root.tag == ui::dtb::kCommand && root.kids.size() >= 3 && root.kids[0].text == "new" &&
            root.kids[1].text == "PowerupSelectPanel" && root.kids[2].text == "powerup_select_panel";
   });
-  if (panel == roots.end() || FindNode(*panel, ui::dtb::kArray, "rbbz_offline_launch_started")) return false;
+  if (panel == roots.end() || FindNode(*panel, ui::dtb::kArray, kOfflineLaunchStarted)) return false;
   continuation.kids[2].kids[3] = std::move(chosen->kids[1]);
   chosen->kids[1] = std::move(continuation);
   enter->kids.insert(enter->kids.begin() + 1, reset);
@@ -4591,7 +4640,7 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
   // the same policy at the input gate before it can reject an otherwise free choice.
   *selection_afford = afford_check;
   *button_afford = afford_check;
-  panel->kids.push_back(Node::Array({s("rbbz_offline_launch_started"), s("FALSE")}));
+  panel->kids.push_back(Node::Array({s(kOfflineLaunchStarted), s("FALSE")}));
   return true;
 }
 
@@ -4642,6 +4691,7 @@ bool InstallOfflinePowerupRoutes(const RecordReader& read, bool requested, MenuR
       {"ui/song_select/gen/song_select.dtb", EditOfflineSongChoice, true},
       {"ui/pause/gen/pause.dtb", EditOfflineRestart, true},
       {"ui/powerup_select/gen/powerup_select.dtb", EditOfflineConfirmation, true},
+      {"ui/loading/gen/loading.dtb", EditOfflineLoading, true},
       {"ui/results_hub/gen/results_shared.dtb", EditOfflineResultsReturn, true},
   };
   MenuRecords staged;
@@ -4683,9 +4733,7 @@ static bool GuardSongLaunches(Node& node) {
       (named(0, "pause_to_new_game_screen") && named(1, "quick_start_song")) ||
       (named(0, "loading_screen") && named(1, "set_song"));
   if (!launch) return changed;
-  const auto blocked = Node::Command({Node::Symbol("file_exists"),
-      Node::String("rbbz-store/library/play-blocked")});
-  node = Node::Command({Node::Symbol("unless"), blocked, std::move(node)});
+  node = GuardedSongLaunch(std::move(node));
   return true;
 }
 

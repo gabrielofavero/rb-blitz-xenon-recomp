@@ -1109,7 +1109,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       ActionRow("settings_unlock_online", "general.unlock_online_achievements", "Unlock Online Achievements", "Unlock online-only achievements that can no longer be earned", true),
       VisibilityRow("settings_hide_achievements", "general.hide_achievements", "Achievement Alerts", "Show a notification when you earn an achievement"),
       BoolRow("settings_unlock_powerups", "general.unlock_powerups", "Unlock Powerups",
-              "All powerups free offline after restart"),
+              "All powerups free offline"),
       SelectRow("settings_achievement_size", "general.achievement_size", "Achievement Size",
                 "Big uses Normal if space is tight",
                 Choices({"small", "Small", "normal", "Normal", "big", "Big"}))
@@ -1840,6 +1840,22 @@ Node UltimateTrialSuccess(const Row& row, bool suppress_help) {
                                    Cmd({Sym(kList), Sym("selected_pos")})});
   const auto help = HelpWrite(suppress_help ? std::string_view{} : row.symbol);
   const auto* binding = settings::ultimate_adapter::BindingForToken(row.setting);
+  namespace ultimate = settings::ultimate_runtime;
+  if (binding && ultimate::IsHudBinding(*binding)) {
+    const auto receipt = Cmd({Sym("file_exists"), Str(ultimate::HudAppliedPath(binding->token))});
+    const auto refresh = g_emitting_pause
+        ? Cmd({Sym("if"), Cmd({Sym("game_screen"), Sym(ultimate::kHudRefreshMethod)}), receipt})
+        : receipt;
+    auto assignment = ultimate::GuestAssignmentFor(*binding);
+    Node old = std::move(assignment.kids[2]);
+    assignment.kids[2] = Cmd({Sym("do"), std::move(old), refresh});
+    const auto fallback = (!g_emitting_pause || ultimate::CanTrialDuringSong(*binding))
+        ? Cmd({Var("this"), Sym("apply_ultimate_value")}) : Node::Int(0);
+    return Cmd({Sym("do"),
+                Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(ultimate::kHudRouteQuery)}),
+                     std::move(assignment), fallback}),
+                keep_selection, Cmd({Var("this"), Sym("populate_menu")}), help});
+  }
   if (binding == nullptr ||
       (g_emitting_pause && !settings::ultimate_runtime::CanTrialDuringSong(*binding))) {
     return Cmd({Sym("do"), keep_selection, Cmd({Var("this"), Sym("populate_menu")}),
@@ -2015,8 +2031,12 @@ Node PreviewDisplayChoice(const Choice& choice, const bool pause) {
 Node ChangeSetting(const std::string_view setting, const std::string_view value,
                    const bool pause, Node success) {
   const bool linked = settings::dependencies::Contains(setting);
-  const Node commit = Cmd({Sym("do"), Write(Path("commit", "-", "-")),
-                           CommitResult(pause, std::move(success))});
+  const auto commit_request = setting == "general.unlock_all"
+      ? Cmd({Sym("if_else"), Cmd({Sym("is_online")}),
+             Write(settings::ultimate_runtime::kUnlockAllCommitOnline),
+             Write(settings::ultimate_runtime::kUnlockAllCommitOffline)})
+      : Write(Path("commit", "-", "-"));
+  const Node commit = Cmd({Sym("do"), commit_request, CommitResult(pause, std::move(success))});
   return Cmd({Sym("do"), Write(Path("set", linked ? "linked." + std::string(setting) : std::string(setting), value)),
       linked ? Cmd({Sym("if_else"),
                     Cmd({Sym("file_exists"), Str(Path("snapshot", "linked.pending", "b:1"))}),
@@ -2176,13 +2196,13 @@ Node RowCase(const Row& row, const std::string_view symbol, bool suppress_help) 
           Cmd({Sym("options_screen"), Sym("set"), Sym("back_screen"), Sym("splash_screen")}),
           Cmd({Sym("ui"), Sym("goto_screen"), Sym("pause_confirm_quit_song_screen")})});
     case Kind::kAchievements:
-      // The installed provider's four named grants, executed by its own guest API. No host-built
-      // DataNodes or untraced allocator ABI. The session latch makes a repeated confirm harmless.
-      return Arr({Sym(symbol), Cmd({Sym("if"), Cmd({Sym("!"), Var("rbbz_achievements_granted")}),
-          Cmd({Sym("do"), Cmd({Sym("set"), Var("rbbz_achievements_granted"), Node::Int(1)}),
-            Cmd({Sym("foreach"), Var("acc"), Arr({Sym("acc_high_cred"), Sym("acc_higher_cred"),
-              Sym("acc_total_coins_spent"), Sym("acc_create_challenge")}),
-              Cmd({Sym("acc_mgr"), Sym("earn_accomplishment"), Var("acc")})})})}), Leave()});
+      // Let the provider and achievement manager handle repeat grants after each confirmation.
+      return Arr({Sym(symbol),
+                  Cmd({Sym("foreach"), Var("acc"),
+                       Arr({Sym("acc_high_cred"), Sym("acc_higher_cred"),
+                            Sym("acc_total_coins_spent"), Sym("acc_create_challenge")}),
+                       Cmd({Sym("acc_mgr"), Sym("earn_accomplishment"), Var("acc")})}),
+                  Leave()});
   }
   return Arr({Sym(symbol)});
 }

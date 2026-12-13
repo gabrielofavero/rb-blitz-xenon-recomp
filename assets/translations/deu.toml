@@ -428,7 +428,7 @@
 "recomp.settings.caption.settings_unhide_songs" = "Blende alle ausgeblendeten Songs wieder ein"
 "recomp.settings.caption.settings_unlock_all" = "Schalte alle Inhalte frei, etwa Power-ups"
 "recomp.settings.caption.settings_unlock_online" = "Schalte nicht mehr erreichbare Online-Erfolge frei"
-"recomp.settings.caption.settings_unlock_powerups" = "Alle Power-ups nach Neustart offline gratis"
+"recomp.settings.caption.settings_unlock_powerups" = "Alle Power-ups gratis offline"
 "recomp.settings.caption.settings_video_menu" = "Anzeige und Grafik einstellen"
 "recomp.settings.caption.settings_video_mode" = "Wähle, wie sich die Auflösung anpasst."
 "recomp.settings.caption.settings_video_mode_performance" = "Skaliert erst unter 60 FPS herunter."

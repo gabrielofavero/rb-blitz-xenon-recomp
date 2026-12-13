@@ -220,7 +220,7 @@ std::vector<SchemaRow> BuildTable() {
   rows.push_back(Row(Make(SettingId::kUnlockPowerups, Category::kGeneral, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"general", "unlock_powerups"}, "achievements", "Unlock Powerups",
-                     "All powerups free offline after restart"));
+                     "All powerups free offline"));
   rows.push_back(ProviderRow(Make(SettingId::kUnlockAll, Category::kGeneral, Provider::kUltimate,
                                   WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                              "achievements", "Unlock All",
@@ -657,12 +657,16 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kRhythmVerseKeys, ApplicationStrategy::kHot,
      "the applier replaces the store's in-process snapshot; `store_client` observes the filter "
      "change after a commit"},
-    {SettingId::kUnlockAll, ApplicationStrategy::kRestart, ""},
-    {SettingId::kUnlockOnlineAchievements, ApplicationStrategy::kRestart, ""},
-    {SettingId::kHideAchievements, ApplicationStrategy::kRestart, ""},
+    {SettingId::kUnlockAll, ApplicationStrategy::kHot,
+     "Updates the Ultimate script and offline player from the same settings commit."},
+    {SettingId::kUnlockOnlineAchievements, ApplicationStrategy::kHot,
+     "The confirmed button submits the four grants to the guest accomplishment manager."},
+    {SettingId::kHideAchievements, ApplicationStrategy::kHot,
+     "The running notification service subscribes to the active alert preference."},
     {SettingId::kAchievementSize, ApplicationStrategy::kHot,
      "the themed achievement alert reads the active size each time it draws"},
-    {SettingId::kUnlockPowerups, ApplicationStrategy::kRestart, ""},
+    {SettingId::kUnlockPowerups, ApplicationStrategy::kHot,
+     "The mounted retail selectors and load routes read the active offline powerup policy."},
     // Graphics
     {SettingId::kInterfaceResolution, ApplicationStrategy::kHot,
      "guest frame boundary rebuilds render targets and resolve textures; visual acceptance pending"},
@@ -720,19 +724,22 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kMusicPlayer, ApplicationStrategy::kRestart, ""},
     {SettingId::kHideMainMenu, ApplicationStrategy::kRestart, ""},
     {SettingId::kHiddenMainMenu, ApplicationStrategy::kRestart, ""},
-    {SettingId::kHideHud, ApplicationStrategy::kRestart, ""},
-    {SettingId::kShowRunComparison, ApplicationStrategy::kRestart, ""},
-    {SettingId::kGoldProgress, ApplicationStrategy::kRestart, ""},
-    {SettingId::kProgressBar, ApplicationStrategy::kRestart, ""},
-    {SettingId::kShowTimer, ApplicationStrategy::kNextSong,
-     "C3 2026-11-09: Hidden at next song and Visible after in-song reversal; guest song-entry "
-     "receipts and restart readback in docs/plans/finished/2026-10-24-settings-hot-apply-plan.md"},
-    {SettingId::kShowPb, ApplicationStrategy::kNextSong,
-     "C3 2026-11-10: with a recorded 9,770-point score, next-selection Hidden removed the "
-     "in-song Your Best marker and Visible restored it; guest receipts in "
-     "docs/plans/finished/2026-10-24-settings-hot-apply-plan.md"},
-    {SettingId::kShowSteak, ApplicationStrategy::kRestart, ""},
-    {SettingId::kInputViewer, ApplicationStrategy::kRestart, ""},
+    {SettingId::kHideHud, ApplicationStrategy::kHot,
+     "The guest refresh hides and restores the existing HUD drawables."},
+    {SettingId::kShowRunComparison, ApplicationStrategy::kHot,
+     "The comparison draw hook reads the current visibility setting."},
+    {SettingId::kGoldProgress, ApplicationStrategy::kHot,
+     "The guest refresh updates or restores the star frame materials."},
+    {SettingId::kProgressBar, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the progress slider."},
+    {SettingId::kShowTimer, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the timer label."},
+    {SettingId::kShowPb, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the offline Personal Best widgets."},
+    {SettingId::kShowSteak, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the streak label."},
+    {SettingId::kInputViewer, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the input label."},
     // The second hot row, and the same shape as `kVsync`: the caption overlay re-reads its cvar in
     // `HelpOverlayDialog::OnDraw` (src/ui/help_overlay.cpp) on every frame, so a write to it takes
     // effect on the next draw without a new process. Measured in a boot: the row is flipped in
