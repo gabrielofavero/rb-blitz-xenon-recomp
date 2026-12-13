@@ -76,6 +76,7 @@ Clock::time_point g_changed_at{};
 Clock::time_point g_retry_at{};
 std::vector<Offer> g_offers;
 std::string g_reason;  // why the last attempt failed, or why the last fetch started
+std::uint64_t g_requested_generation = 0;
 std::uint64_t g_fetched_generation = 0;
 
 std::string_view TokenOf(State state) {
@@ -106,9 +107,7 @@ CatalogueFetchState StatusOf(State state) {
   return CatalogueFetchState::kIdle;
 }
 
-// The caption strip's copy of the worker's state (`store_catalogue_status.h`). Called after the
-// worker's own lock is released: the two modules have their own mutexes and nothing here needs
-// them held together.
+// Publish each state transition in worker-lock order so it cannot overtake a newer request.
 void PublishStatus(State state, int pages, std::size_t offers, const std::string& reason) {
   PublishCatalogueFetchState(StatusOf(state), pages, offers, reason);
 }
@@ -196,7 +195,19 @@ bool StillWanted(std::uint64_t generation) {
       return false;
     }
   }
-  return SettingsGeneration() == generation && Settings()->enabled;
+  return SettingsGeneration() == generation;
+}
+
+// Called with g_mutex held. A newer request can wait behind the current HTTP call.
+bool DiscardStaleFetch(std::uint64_t generation) {
+  const auto current_generation = SettingsGeneration();
+  if (current_generation == generation) return false;
+  g_offers.clear();
+  g_retry_at = {};
+  g_pending = g_requested_generation == current_generation;
+  g_state = g_pending ? State::kFetching : State::kIdle;
+  PublishStatus(g_state, 0, 0, {});
+  return true;
 }
 
 // The pause between two pages, interruptible: a cancel is noticed inside a slice, not only after
@@ -217,19 +228,20 @@ bool PauseBetweenPages(std::uint64_t generation) {
 // fetch is still running already sees the offers fetched so far - the retail browser reads the
 // snapshot when it is asked for the page, and asking for the page is what starts this.
 void RunOne() {
-  const SettingsSnapshot settings = Settings();
-  const std::uint64_t generation = SettingsGeneration();
+  std::uint64_t generation = 0;
+  const SettingsSnapshot settings = Settings(&generation);
   if (!settings->enabled) {
     // The master went off between the request and the fetch: publish nothing and stay idle, so a
     // later boot/commit with the switch on fetches fresh. A list the old filter produced is not
     // this boot's answer any more (plan Ã‚Â§1.6: off cancels outstanding work).
     {
       const std::lock_guard<std::mutex> lock(g_mutex);
+      if (DiscardStaleFetch(generation)) return;
       g_state = State::kIdle;
       g_pending = false;
       g_offers.clear();
+      PublishStatus(State::kIdle, 0, 0, {});
     }
-    PublishStatus(State::kIdle, 0, 0, {});
     return;
   }
 
@@ -244,6 +256,7 @@ void RunOne() {
       State state = State::kFailed;
       {
         const std::lock_guard<std::mutex> lock(g_mutex);
+        if (DiscardStaleFetch(generation)) return;
         g_pending = false;
         g_retry_at = Clock::now() + backoff;
         g_changed_at = Clock::now();
@@ -255,11 +268,11 @@ void RunOne() {
           g_fetched_generation = generation;
         }
         g_state = state;
+        PublishStatus(state, fetched, offers.size(), failure);
       }
       REXLOG_WARN("store_catalogue: page {} failed after {} page(s): {}; the next attempt waits "
                   "{} s",
                   page_number, fetched, failure, backoff.count());
-      PublishStatus(state, fetched, offers.size(), failure);
       return;
     }
     ++fetched;
@@ -290,33 +303,17 @@ void RunOne() {
       }
     }
 
-    bool dropped = false;
     {
       const std::lock_guard<std::mutex> lock(g_mutex);
-      if (SettingsGeneration() != generation) {
-        // A commit landed while the answer was in flight: drop everything and let the next request
-        // re-fetch with the new filter. Clearing the published list is part of that - a page
-        // written from the old filter must not survive the filter that replaced it.
-        g_offers.clear();
-        g_state = State::kIdle;
-        g_pending = false;
-        dropped = true;
-      } else {
-        g_offers = offers;  // the snapshot a page is built from, grown page by page
-        g_fetched_generation = generation;
-        g_changed_at = Clock::now();
-        g_retry_at = {};  // a page landed: an earlier failure's wait no longer applies
-      }
-    }
-    if (dropped) {
-      REXLOG_INFO("store_catalogue: the settings changed during the fetch; the answer was "
-                  "dropped");
-      PublishStatus(State::kIdle, 0, 0, {});
-      return;
+      if (DiscardStaleFetch(generation)) return;
+      g_offers = offers;  // the snapshot a page is built from, grown page by page
+      g_fetched_generation = generation;
+      g_changed_at = Clock::now();
+      g_retry_at = {};  // a page landed: an earlier failure's wait no longer applies
+      PublishStatus(State::kFetching, fetched, offers.size(), {});
     }
     REXLOG_INFO("store_catalogue: page {} -> {} eligible offer(s) of {} record(s) ({} total)",
                 page_number, shaped.size(), page.returned, offers.size());
-    PublishStatus(State::kFetching, fetched, offers.size(), {});
     // Boot can still be opening the guest's first screen here. Encoding every
     // fetched cover at once competes with those reads for disk and CPU. A served
     // store page requests its own covers through StartArtPrefetch, and a selected
@@ -327,19 +324,8 @@ void RunOne() {
       break;  // the site says this was the last page, or the per-visit budget is spent
     }
     if (!PauseBetweenPages(generation)) {
-      // Cancelled between pages. Whatever landed is dropped: the filter that produced it is not the
-      // current one (or the master is off), so keeping it would be a page the player cannot
-      // explain.
-      const bool enabled = Settings()->enabled;
-      {
-        const std::lock_guard<std::mutex> lock(g_mutex);
-        g_pending = false;
-        g_offers.clear();
-        g_state = State::kIdle;
-      }
-      REXLOG_INFO("store_catalogue: the fetch stopped after {} page(s) ({})", fetched,
-                  enabled ? "the filter changed" : "RhythmVerse was switched off");
-      PublishStatus(State::kIdle, fetched, 0, {});
+      const std::lock_guard<std::mutex> lock(g_mutex);
+      DiscardStaleFetch(generation);
       return;
     }
     page_number = after;
@@ -347,14 +333,15 @@ void RunOne() {
 
   {
     const std::lock_guard<std::mutex> lock(g_mutex);
+    if (DiscardStaleFetch(generation)) return;
     g_pending = false;
     g_state = State::kReady;
     g_fetched_generation = generation;
     g_changed_at = Clock::now();
+    PublishStatus(State::kReady, fetched, offers.size(), {});
   }
   REXLOG_INFO("store_catalogue: {} page(s) -> {} offer(s) for the Recent list", fetched,
               offers.size());
-  PublishStatus(State::kReady, fetched, offers.size(), {});
 }
 
 void Run() {
@@ -396,7 +383,7 @@ Worker& TheWorker() {
 
 std::vector<Offer> Snapshot() {
   std::lock_guard<std::mutex> lock(g_mutex);
-  return g_offers;
+  return g_fetched_generation == SettingsGeneration() ? g_offers : std::vector<Offer>{};
 }
 
 // The walk request both public entries share. `ignore_backoff` is P9-10's user-initiated press:
@@ -406,25 +393,22 @@ void RequestRefresh(std::string_view why, bool ignore_backoff) {
   if (!g_on || !g_fetch_enabled) {
     return;
   }
-  const SettingsSnapshot settings = Settings();
-  if (!settings->enabled) {
-    // Master off: the store must make no network request at all (plan Ã‚Â§1.6).
-    return;
-  }
-  std::size_t offers_now = 0;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+    std::uint64_t generation = 0;
+    if (!Settings(&generation)->enabled) return;
     const Clock::time_point now = Clock::now();
     switch (g_state) {
       case State::kFetching:
-        return;  // single flight
+        g_requested_generation = generation;
+        return;  // a new generation is picked up after the current request finishes
       case State::kReady:
         // A page that landed inside this visit clears the wait; a partial list keeps it, so the
         // pages that failed are retried after their backoff rather than on the next keypress.
         if (now < g_retry_at && !ignore_backoff) {
           return;
         }
-        if (SettingsGeneration() == g_fetched_generation && now - g_changed_at < g_ttl) {
+        if (generation == g_fetched_generation && now - g_changed_at < g_ttl) {
           return;  // fresh enough
         }
         break;
@@ -440,12 +424,13 @@ void RequestRefresh(std::string_view why, bool ignore_backoff) {
         break;
     }
     g_state = State::kFetching;
+    g_requested_generation = generation;
+    if (g_fetched_generation != generation) g_offers.clear();
     g_pending = true;
     g_changed_at = now;
-    offers_now = g_offers.size();
+    PublishStatus(State::kFetching, 0, g_offers.size(), {});
   }
   g_wake.notify_one();
-  PublishCatalogueFetchState(CatalogueFetchState::kFetching, 0, offers_now, {});
   REXLOG_INFO("store_catalogue: fetching up to {} page(s) ({})", g_pages, why);
 }
 
@@ -500,7 +485,8 @@ bool AnswerCatalogueQuery(std::string_view path, bool* answer) {
   }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    *answer = g_state == State::kFailed && g_offers.empty();
+    *answer = g_state == State::kFailed && g_requested_generation == SettingsGeneration() &&
+              g_offers.empty();
   }
   return true;
 }

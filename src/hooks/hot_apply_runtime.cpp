@@ -21,6 +21,7 @@
 #include "assets/texture_override.h"
 #include "loading/load_policy.h"
 #include "store/store_settings.h"
+#include "store/store_catalogue.h"
 #include "hooks/render_settings.h"
 #include "settings/resolution_profiles.h"
 
@@ -60,20 +61,14 @@ constexpr HotRow kHotRows[] = {
     {SettingId::kTouchMotionDeploy, "controller.touch_motion_deploy", "touch_motion_deploy"},
 };
 
-// The RhythmVerse store's filter rows (plan P6). They write no cvar: their consumer is the store's
-// own snapshot (src/store/store_settings.h), which the workers read before every request. The
-// write is therefore a host-side swap of an immutable value - no guest state, no cvar registry -
-// and the next catalogue request sees it.
-//
-// **The master is deliberately absent** (`restart` since 2026-10-22, plan Â§9/P9-2). The switch also
-// owns what the boot *drew* - the main-menu row and the store's heading - so the seam never applies
-// it; listing it here would be a second, quieter claim that it can.
+// Store workers and guest visibility queries read the same immutable settings snapshot.
 struct StoreRow {
   SettingId id;
   const char* token;
 };
 
 constexpr StoreRow kStoreRows[] = {
+    {SettingId::kRhythmVerse, "general.rhythmverse"},
     {SettingId::kRhythmVerseGuitar, "general.rhythmverse_guitar"},
     {SettingId::kRhythmVerseBass, "general.rhythmverse_bass"},
     {SettingId::kRhythmVerseDrums, "general.rhythmverse_drums"},
@@ -182,7 +177,9 @@ class CvarHotApplier : public HotApplier {
                      applied ? std::string{} : error};
       }
       if (applied)
-        REXLOG_INFO("hot_apply: published {} RhythmVerse filters in one store snapshot",
+        if (store_rows.contains(SettingId::kRhythmVerse) && store::Settings()->enabled)
+          store::RequestCatalogueRefreshNow("RhythmVerse was enabled");
+        REXLOG_INFO("hot_apply: published {} RhythmVerse settings in one store snapshot",
                     store_rows.size());
     }
     for (HotApplyOutcome& outcome : HotApplier::ApplyBatch(other_rows))
@@ -253,6 +250,8 @@ class CvarHotApplier : public HotApplier {
       if (!store::ApplyCommittedRow(id, value, error)) {
         return false;
       }
+      if (id == SettingId::kRhythmVerse && value.boolean)
+        store::RequestCatalogueRefreshNow("RhythmVerse was enabled");
       REXLOG_INFO("hot_apply: {} = {}, applied to the store's settings snapshot", store_row->token,
                   value.boolean ? "true" : "false");
       return true;

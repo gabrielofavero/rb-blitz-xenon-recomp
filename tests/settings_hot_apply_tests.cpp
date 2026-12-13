@@ -96,27 +96,19 @@ Value Enum(std::string token) {
 
 // The rows the parent plan's §3 names as the ones people will ask about by name, so a future
 // session cannot quietly promote one of them without the evidence column changing too. `kVsync` is
-// deliberately NOT here: it is the one row with measured live evidence (R7's frame pacing,
-// docs/tech-guides/dlc.md), and its promotion is asserted below. `kRhythmVerse` (the store's master)
-// joined on 2026-10-22: the owner pass's P9-2 made it `restart` because the surfaces the switch
-// owns are drawn at boot, so re-promoting it needs a measurement of both of them changing live.
+// deliberately NOT here: its live application is asserted below.
 constexpr SettingId kRowsThatMustStayRestart[] = {
     SettingId::kBackgroundMusicNavigation,
     SettingId::kTarget,     SettingId::kLetterbox,   SettingId::kHideOfflinePrompts,
     SettingId::kResolution, SettingId::kRenderer,   SettingId::kAntiAliasing,
-    SettingId::kFiltering,  SettingId::kRhythmVerse, SettingId::kShowMessages, SettingId::kShowRecommendations,
+    SettingId::kFiltering,  SettingId::kShowMessages, SettingId::kShowRecommendations,
     SettingId::kShowCurrency, SettingId::kForce16By9,
 };
 
 // The hot set, by name, so a promotion is a deliberate edit to this list and not a side effect.
-// The five RhythmVerse **filter** leaves joined it on 2026-10-20 (RhythmVerse plan P6): the store's
-// applier replaces the in-process settings snapshot its workers read before every request, which
-// is a live effect with its own evidence in `src/settings/schema.cpp`. The master is NOT here
-// since the owner pass of 2026-10-22 (plan §9/P9-2): it became `restart` because the switch also
-// owns what the boot drew - the main-menu row and the store's heading - which a live value would
-// leave lying until the next start.
 constexpr SettingId kRowsThatMustBeHot[] = {
     SettingId::kLoadGuard,         SettingId::kDisplay,
+    SettingId::kRhythmVerse,
     SettingId::kVsync,             SettingId::kSettingsLabels,  SettingId::kRhythmVerseGuitar,
     SettingId::kRhythmVerseBass,   SettingId::kRhythmVerseDrums, SettingId::kRhythmVerseVocals,
     SettingId::kRhythmVerseKeys,   SettingId::kButtonScheme, SettingId::kSettingsLabelSize,
@@ -191,7 +183,7 @@ void StrategyTableIsComplete() {
              descriptor.strategy == ApplicationStrategy::kRestart);
   }
 
-  CHECK_EQ(hot, 38);
+  CHECK_EQ(hot, 39);
   const auto* shortcuts = rb_blitz::settings::schema::FindRow(SettingId::kScrollbarShortcuts);
   CHECK_TRUE(shortcuts && shortcuts->descriptor.compiled_default.boolean);
   for (const SettingId id : {SettingId::kLanguage, SettingId::kHiddenSongsInSearch,

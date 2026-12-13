@@ -629,15 +629,8 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kDlcMenuSongs, ApplicationStrategy::kRestart, ""},
     {SettingId::kPlayCurrentSong, ApplicationStrategy::kMenuReturn,
      "D3D12 hide and restore on first menu return: docs/plans/finished/2026-10-24-settings-hot-apply-plan.md C2 (2026-11-09)"},
-    // RhythmVerse store (plan P6; the master made restart-scoped by the owner pass, plan §9/P9-2,
-    // 2026-10-22). The **master** owns what is drawn, not only what a worker reads: the main-menu
-    // row is baked into the record the boot generates (plan §5/P1) and the store's heading is a
-    // locale entry `SetStoreHeading` replaces in that same payload, so a value committed mid-boot
-    // would leave one of the two surfaces lying until the next start. A restart is therefore the
-    // honest answer, and the prompt asked when Help & Options is left is what carries it. A hot
-    // master would also owe P9-9's RhythmVerse tab and P9-10's hidden flow in the same boot, which
-    // is the second reason it is not hot today.
-    {SettingId::kRhythmVerse, ApplicationStrategy::kRestart, ""},
+    {SettingId::kRhythmVerse, ApplicationStrategy::kHot,
+     "Store workers, main-menu visibility and library headers read the committed store snapshot."},
     // The **filter leaves** are `hot`: nothing in the guest reads them. The store's own workers read
     // the snapshot the applier replaces in-process, so a commit is effective for the next request
     // with no restart. The behaviour is measured by the `store_client` suite (a committed leaf bumps

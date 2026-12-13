@@ -84,7 +84,6 @@ struct RuntimeVisibility {
   bool refresh_songs = false;
   bool play_current_song = false;
   bool download_content = false;
-  bool rhythmverse = false;
   bool messages = true;
   bool recommendations = false;
   bool pause_achievements = true;

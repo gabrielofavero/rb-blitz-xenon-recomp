@@ -5019,9 +5019,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             note("the Play Current Song row was refused: " + why);
           }
         }
-        // The RhythmVerse entry (plan P1): built only when the store's master switch was on
-        // for this boot, so a store the player turned off never draws a row that would refuse the
-        // press. A refusal here is not fatal - the row simply is not there.
+        // The canonical list keeps the shortcut so menu entry can reveal it after a live toggle.
         if (screen::CurrentMenuConfiguration().rhythmverse_row) {
           std::string why;
           if (!screen::AddRhythmVerseRow(&roots, &why)) {
@@ -5053,6 +5051,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           if (!screen::CurrentMenuConfiguration().play_current_song)
             boot_hidden.push_back(screen::kPlayCurrentRow);
         }
+        if (screen::CurrentMenuConfiguration().rhythmverse_hidden_at_boot)
+          boot_hidden.push_back(screen::kRhythmVerseRow);
         if (!boot_hidden.empty()) {
           std::string why;
           if (!screen::HideMenuRows(&roots, boot_hidden, &why)) {
@@ -5608,7 +5608,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     }
   }
   const bool four_by_three = menu_config.four_by_three;
-  const LibraryHeaderOptions headers{menu_config.rhythmverse_row, menu_config.show_messages,
+  const LibraryHeaderOptions headers{menu_config.rhythmverse_row && !menu_config.rhythmverse_hidden_at_boot,
+                                     menu_config.show_messages,
                                      menu_config.show_recommendations};
   if (!edit("ui/background/gen/background.dtb", [&](auto& roots) {
         if (!(menu_config.menu_refresh_trial
@@ -5663,8 +5664,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         })) return false;
   }
   installed_routes.headers = menu_config.menu_refresh_trial;
-  // P3's data lane (RhythmVerse plan §5/P3). With the store's master switch on, the retail store's
-  // own DTA records are edited so the retail screens can show our catalogue:
+  // Prepare the native store records for the first live enable, including on an Off boot:
   //
   //   * `store.dtb` - the commerce bypass (the panel starts its first request only from its own
   //     `on_init_commerce_success`, which offline never fires), the price footer retail shows on the

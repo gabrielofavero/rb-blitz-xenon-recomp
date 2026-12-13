@@ -37,6 +37,7 @@
 #include "input/title_input.h"
 #include "hooks/help_observer.h"
 #include "hooks/menu_filter.h"
+#include "store/store_settings.h"
 #include "hooks/action_hint_probe.h"
 #include "ui/dtb_author.h"
 #include "ui/input_font_scene.h"
@@ -933,7 +934,7 @@ bool AnswerMenuHeaderQuery(std::string_view path, bool* answer) {
       suffix.back() < '0' || suffix.back() > '3') return true;
   const int target = suffix.back() - '0';
   const auto visibility = rb_blitz::menu_filter::SnapshotRuntimeVisibility();
-  if ((target == 1 && !visibility.rhythmverse) ||
+  if ((target == 1 && !store::Settings()->enabled) ||
       (target == 2 && !visibility.messages) ||
       (target == 3 && !visibility.recommendations)) return true;
   std::lock_guard lock(mutex);

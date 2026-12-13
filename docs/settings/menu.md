@@ -275,6 +275,10 @@ the visible effect and reversal are unverified.
 
 Shortcut, library, and HUD visibility controls use Visible/Hidden. Library Music and RhythmVerse use On/Off.
 The RhythmVerse shortcut can be hidden while the store is on.
+Changing **Game → Library & Store → RhythmVerse** applies in the running game.
+The library tab follows the switch, and the main-menu shortcut refreshes on return.
+Turning RhythmVerse off with a visible shortcut offers to hide it. Turning the
+store back on restores the tab. To bring back the shortcut, set **Main Menu Shortcut** to Visible.
 Controls, gameplay, graphics quality, and their deeper pages retain their previous organization.
 
 **Pause Menu** controls Achievements and Exit Game independently of the main menu.

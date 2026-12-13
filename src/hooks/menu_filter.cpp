@@ -32,6 +32,7 @@
 #include <rex/platform/thread.h>
 #include "settings/menu_compat.h"
 #include "settings/boot.h"
+#include "store/store_settings.h"
 #include "ui/menu_options.h"
 
 #if defined(_WIN32)
@@ -87,7 +88,7 @@ bool Visible(const rb_blitz::menu_filter::RuntimeVisibility& state, std::string_
   if (row == "splash_dlc" && !state.refresh_songs) return false;
   if (row == "splash_play_current" && !state.play_current_song) return false;
   if (row == "splash_dlc_store" && !state.download_content) return false;
-  if (row == "rbbz_rhythmverse" && !state.rhythmverse) return false;
+  if (row == "rbbz_rhythmverse" && !rb_blitz::store::Settings()->enabled) return false;
   return std::find(state.hidden_rows.begin(), state.hidden_rows.end(), row) ==
          state.hidden_rows.end();
 }
@@ -746,7 +747,7 @@ bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer) {
   } else if (suffix == "recommendations") {
     *answer = g_runtime_visibility.recommendations;
   } else if (suffix == "rhythmverse") {
-    *answer = g_runtime_visibility.rhythmverse;
+    *answer = rb_blitz::store::Settings()->enabled;
   }
   if (suffix == "hidden/splash_leaderboard" &&
       g_runtime_menu_query_logs.fetch_add(1, std::memory_order_relaxed) < 64)

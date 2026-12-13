@@ -33,6 +33,8 @@
 #   Control - a boot with RhythmVerse **Off**: no store activity in the log at all, no store row on
 #             the main menu, and the main menu's own **Refresh Songs** row still dispatches
 #             its sentinel (`dlc: refresh asked for` - the line names the refresh, not one entry).
+#   HotToggle - an Off boot with a loopback catalogue. Toggle On, Off, and On in the same game,
+#               covering both the shortcut and the library tab.
 #
 # Two scratch fixtures, never the owner's files: a profile directory per leg family (the launcher
 # profile and its `settings.toml` sidecar, which is where a committed setting lives) and a DLC root.
@@ -58,8 +60,11 @@ param(
     # Which legs to run. `Enable` must come first on a fresh evidence directory: it is the boot that
     # proves the store's shipped default (On) on the fixture the later legs then use. It no longer
     # turns the store on - the switch is on unless someone writes it off.
-    [ValidateSet('Enable', 'Store', 'Install', 'Control')]
+    [ValidateSet('Enable', 'Store', 'Install', 'Control', 'HotToggle')]
     [string[]]$Legs = @('Enable', 'Store', 'Install', 'Control'),
+    [ValidateSet('d3d12', 'vulkan')]
+    [string]$HotToggleBackend = 'd3d12',
+    [uri]$HotToggleApiBase,
     # A query the live catalogue answers with eligible offers. The API matches artist OR title,
     # one at a time (plan section 1.5), so this is one word or one name, never both.
     [string]$SearchQuery = 'bush',
@@ -101,6 +106,15 @@ $profileDir = Join-Path $base 'profile'
 $controlProfileDir = Join-Path $base 'control-profile'
 $dlcRoot = Join-Path $base 'dlc'
 $controlDlc = Join-Path $base 'control-dlc'
+$hotToggleProfile = Join-Path $base 'hot-toggle-profile'
+$hotToggleDlc = Join-Path $base 'hot-toggle-dlc'
+
+if ('HotToggle' -in $Legs -and (-not $HotToggleApiBase -or
+    -not $HotToggleApiBase.IsAbsoluteUri -or -not $HotToggleApiBase.IsLoopback -or
+    $HotToggleApiBase.Scheme -ne 'http' -or $HotToggleApiBase.AbsolutePath -ne '/' -or
+    $HotToggleApiBase.Query -or $HotToggleApiBase.Fragment)) {
+    throw 'HotToggle requires the HTTP origin of a running loopback RhythmVerse fixture.'
+}
 
 if (-not (Test-Path -LiteralPath $exe)) { throw "missing $exe" }
 if (-not (Test-Path -LiteralPath (Join-Path $GameRoot 'default.xex'))) { throw "no default.xex under $GameRoot" }
@@ -482,6 +496,10 @@ function Start-Leg([string]$Leg, [string]$Profile, [string]$Dlc, [int]$BootTimeo
     # That one press exercises the request, the answer and the strip. Only the Store leg seeds it -
     # the other legs never open the store.
     if ($SearchSeed -ne '') { $arguments += "--store_search_seed=$SearchSeed" }
+    if ($Leg -eq 'HotToggle') {
+        $arguments += @("--store_api_base=$($HotToggleApiBase.GetLeftPart([UriPartial]::Authority))",
+                        '--store_catalogue_pages=1', "--gpu_backend=$HotToggleBackend")
+    }
     Write-Host ''
     Write-Host "=== $Leg (profile=$Profile dlc=$Dlc) ==="
     Write-Host "  args: $($arguments -join ' ')"
@@ -591,7 +609,7 @@ function Invoke-EnableLeg {
         Add-Step 'enable: RhythmVerse submenu opens' $true "row $RhythmVerseRow"
         $rvText = Get-ScreenText 'rhythmverse-rows.png'
         Assert-Label $rvText @('FILTERS') 'enable: the renamed filter is reachable'
-        Assert-Label $rvText @('RHYTHMVERSE ACCESS', 'ENABLED') 'enable: RhythmVerse Access is enabled with no committed value'
+        Assert-Label $rvText @('RHYTHMVERSEON') 'enable: RhythmVerse is On with no committed value'
         Copy-Item -LiteralPath (Join-Path $profileDir 'settings.toml') -Destination (Join-Path $base 'profile-after-enable.toml') -Force
 
         # A read must not become a write: the fixture's file never named the master, so an absent
@@ -986,6 +1004,94 @@ function Invoke-InstallLeg {
     }
 }
 
+function Open-RhythmVerseSettings {
+    $index = Open-ScreenByRow 'settings_screen' $HelpOptionsRow 'hot-toggle-options'
+    if ($index -lt 0 -or -not (ClickRow $HelpGeneralRow 'hot-toggle-game') -or
+        -not (Wait-ForScreenName 'settings_general_screen' 15 'Game settings') -or
+        -not (ClickRow $RhythmVerseRow 'hot-toggle-library-store') -or
+        -not (Wait-ForScreenName 'settings_rhythmverse_screen' 15 'Library & Store')) {
+        throw "Could not open the RhythmVerse settings from $(Get-Screen)."
+    }
+}
+
+function Set-RhythmVerseInGame([bool]$Enabled, [bool]$Confirm, [string]$Tag) {
+    Open-RhythmVerseSettings
+    if (-not (ClickRow 0 "$Tag-switch")) { throw 'Could not reach the RhythmVerse switch.' }
+    if ($Confirm) {
+        if (-not (Wait-ForScreenName 'settings_linked_screen' 15 'linked shortcut confirmation')) {
+            throw 'The linked shortcut confirmation did not open.'
+        }
+        Save-Shot "$Tag-confirmation.png" | Out-Null
+        if (-not (ClickRow 1 "$Tag-confirm")) { throw 'Could not confirm the linked settings.' }
+    }
+    if (-not (Wait-ForScreenName 'settings_rhythmverse_screen' 15 'saved Library & Store settings')) {
+        throw 'The settings page did not return after saving.'
+    }
+    Save-Shot "$Tag-settings.png" | Out-Null
+    $savedValue = $Enabled.ToString().ToLowerInvariant()
+    $settings = Get-FileText (Join-Path $hotToggleProfile 'settings.toml')
+    Add-Step "$Tag saved the switch" ($settings -match "(?m)^\s*rhythmverse\s*=\s*$savedValue\s*$")
+    Drive @('key:b', 'wait:1', 'key:b', 'wait:1', 'key:b', 'wait:2')
+    if (-not (Wait-ForScreenName 'splash_screen' 15 'main menu without a restart prompt')) {
+        throw "Leaving Help & Options went to $(Get-Screen) instead of the main menu."
+    }
+}
+
+function Open-SongsForHotToggle([string]$Tag) {
+    if (-not (ClickRow 0 "$Tag-play") -or
+        -not (Wait-ForScreenName 'song_select_screen' 20 'Your Songs')) {
+        throw 'Play did not open Your Songs.'
+    }
+}
+
+function Invoke-HotToggleLeg {
+    if (Test-Path -LiteralPath $hotToggleProfile) { throw 'HotToggle requires a fresh fixture label.' }
+    New-Item -ItemType Directory -Path $hotToggleDlc | Out-Null
+    Write-LauncherProfile $hotToggleProfile
+    Write-StoreSettings $hotToggleProfile $false
+    Add-Content -LiteralPath (Join-Path $hotToggleProfile 'settings.toml') -Value @(
+        'show_messages = false', 'show_recommendations = false')
+    $proc = Start-Leg 'HotToggle' $hotToggleProfile $hotToggleDlc $BootTimeoutSec
+    try {
+        if (-not (Enter-MainMenu $BootTimeoutSec)) { return }
+        Assert-Lacks (Get-ScreenText 'hot-toggle-initial-off.png') 'HYTH' 'Off boot hides the shortcut'
+        Refresh-LogText
+        Assert-LogAbsent 'store_catalogue: fetching' 'Off boot sends no catalogue request'
+
+        Set-RhythmVerseInGame $true $false 'hot-toggle-on'
+        Assert-Label (Get-ScreenText 'hot-toggle-on-menu.png') @('HYTH') 'Enabling reveals the shortcut'
+        $index = Open-ScreenByRow 'store_menu_screen' $StoreRow 'hot-toggle-store'
+        Add-Step 'The enabled shortcut opens the store' ($index -ge 0)
+        if ($index -lt 0) { return }
+        Assert-Label (Wait-ForScreen 'hot-toggle-store.png' 'RECENTLY' $ScreenTimeoutSec 'store front menu') `
+            @('RHYTHMVERSE', 'RECENTLY', 'SEARCH') 'The Off boot prepared the working RhythmVerse store'
+        if (-not (Return-ToMenu)) { throw 'Could not return from RhythmVerse.' }
+
+        Set-RhythmVerseInGame $false $true 'hot-toggle-off'
+        Assert-Lacks (Get-ScreenText 'hot-toggle-off-menu.png') 'HYTH' 'Turning Off hides the shortcut'
+        Open-SongsForHotToggle 'hot-toggle-off'
+        Assert-Lacks (Get-ScreenText 'hot-toggle-off-library.png') 'HYTH' 'Turning Off hides the library tab'
+        Drive @('key:trigger_r', 'wait:2')
+        Add-Step 'Right trigger cannot enter the store while Off' ((Get-Screen) -eq 'song_select_screen')
+        if (-not (Return-ToMenu)) { throw 'Could not return from Your Songs.' }
+
+        Set-RhythmVerseInGame $true $false 'hot-toggle-on-again'
+        Assert-Lacks (Get-ScreenText 'hot-toggle-on-again-menu.png') 'HYTH' 'Re-enabling keeps the shortcut preference hidden'
+        Open-SongsForHotToggle 'hot-toggle-on-again'
+        Assert-Label (Get-ScreenText 'hot-toggle-on-again-library.png') @('HYTH') 'Re-enabling restores the library tab'
+        Drive @('key:trigger_r', 'wait:2')
+        Add-Step 'The restored library tab opens the store' (Wait-ForScreenName 'store_menu_screen' 20 'restored store tab')
+        Save-Shot 'hot-toggle-restored-store.png' | Out-Null
+        $proc.Refresh()
+        Add-Step 'The original game process is still running' (-not $proc.HasExited) "PID $($proc.Id)"
+        Refresh-LogText
+        Assert-Log "settings_bridge: applied 'general\.rhythmverse' to the running game" 'All three switches applied live' 3
+        Assert-LogAbsent 'request_restart|settings_restart_screen' 'No game restart was requested'
+    } finally {
+        Stop-Leg $proc
+    }
+}
+
 function Invoke-ControlLeg {
     $proc = Start-Leg 'Control' $controlProfileDir $controlDlc $BootTimeoutSec
     try {
@@ -1052,6 +1158,7 @@ foreach ($leg in $Legs) {
             'Store' { Invoke-StoreLeg }
             'Install' { Invoke-InstallLeg }
             'Control' { Invoke-ControlLeg }
+            'HotToggle' { Invoke-HotToggleLeg }
         }
     } catch {
         Add-Step "$leg leg" $false $_.Exception.Message

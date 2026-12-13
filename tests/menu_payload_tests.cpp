@@ -718,7 +718,8 @@ void TestHeaderRuntimeRefresh() {
     CHECK_TRUE(Has(*enter, "rbbz_refresh_headers"));
     CHECK_TRUE(Has(*poll, "rbbz_refresh_headers"));
     CHECK_TRUE(Has(*poll, "rbbz_header_mask") && Has(*poll, "!="));
-    CHECK_FALSE(Has(*mode, "rbbz_refresh_headers"));
+    CHECK_TRUE(Has(*mode, "rbbz_refresh_headers"));
+    CHECK_FALSE(Has(*refresh, "set_offline_mode_headers"));
     CHECK_TRUE(Has(*inbox, "rbbz-menu/messages"));
     CHECK_TRUE(Has(*inbox, "rbbz_header_new_msgs") &&
                Has(refresh->kids[refresh->kids.size() - 2], "update_inbox_header"));
@@ -1714,6 +1715,7 @@ int CheckInstalledRuntimeHeaderRecords(const char* asset_root, bool offline_only
   screen::MenuConfiguration config;
   config.menu_refresh_trial = true;
   config.rhythmverse_row = true;
+  config.rhythmverse_hidden_at_boot = true;
   config.show_messages = true;
   config.show_recommendations = true;
   config.controller_layout_enabled = true;
@@ -1761,6 +1763,8 @@ int CheckInstalledRuntimeHeaderRecords(const char* asset_root, bool offline_only
     if (skip_offline) CHECK_TRUE(copy == found->second);
   }
   if (offline_only) return Finish();
+  BeginCase("the Off boot keeps a RhythmVerse entry in the live menu inventory and prepares its store");
+  CHECK_TRUE(records.contains("ui/store/gen/store_info.dtb"));
   const auto splash = records.find("ui/splash/gen/splash.dtb");
   CHECK_TRUE(splash != records.end());
   if (splash != records.end()) {
@@ -1768,11 +1772,14 @@ int CheckInstalledRuntimeHeaderRecords(const char* asset_root, bool offline_only
     dtb::RootHeader header;
     CHECK_TRUE(dtb::Parse(splash->second.data(), splash->second.size(), &roots, &header, &why));
     const Node* refresh = Method(roots, "splash_panel", "rbbz_refresh_menu");
+    const Node* initial = Method(roots, "splash_panel", "check_trial");
+    CHECK_TRUE(initial && !Has(*initial, screen::kRhythmVerseRow));
     CHECK_TRUE(refresh != nullptr);
     if (refresh) {
       const Node* inventory = CompleteSplashArray(*refresh);
       CHECK_TRUE(inventory != nullptr);
       if (inventory) {
+        CHECK_TRUE(Has(*inventory, screen::kRhythmVerseRow));
         CHECK_TRUE(std::any_of(inventory->kids.begin(), inventory->kids.end(),
             [](const Node& row) { return row.tag == dtb::kSymbol &&
                 row.text == "splash_leaderboard"; }));

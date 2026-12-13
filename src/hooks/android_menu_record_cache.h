@@ -150,6 +150,7 @@ inline std::string Key(const std::vector<std::string>& locales, bool merge_provi
   key.Add(config.controller_layout_enabled);
   key.Add(config.refresh_row_on);
   key.Add(config.rhythmverse_row);
+  key.Add(config.rhythmverse_hidden_at_boot);
   key.Add(config.show_messages);
   key.Add(config.show_recommendations);
   key.Add(config.show_currency);

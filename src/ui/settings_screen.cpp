@@ -4010,7 +4010,7 @@ bool AddRhythmVerseRow(std::vector<dtb::Node>* nodes, std::string* reason) {
     return refuse("nothing to edit");
   }
   if (!g_configuration.rhythmverse_row) {
-    return refuse("the RhythmVerse setting is off");
+    return refuse("the RhythmVerse store records are unavailable");
   }
   // The retail array lists `splash_dlc` last, after `splash_exit`; the store entry is appended in
   // that same place, and it is the only position measured to be *selectable*: inserted before
@@ -4048,11 +4048,11 @@ bool AddRhythmVerseRow(std::vector<dtb::Node>* nodes, std::string* reason) {
   const Node failure_popup = Cmd({Sym("error_popup_panel"), Sym("show_popup"),
                                   Sym(kStoreUnreachableKey), Sym("splash_panel")});
   const Node unreachable = Cmd({Sym("do"), retry_write, failure_popup});
-  const Node store_entry = Cmd({Sym("if"), Cmd({Sym("file_exists"), Str(kStoreEnabledQuery)}),
-                                Cmd({Sym("ui"), Sym("goto_screen"), Sym("store_menu_screen")})});
+  const Node store_entry = Cmd({Sym("ui"), Sym("goto_screen"), Sym("store_menu_screen")});
   const std::vector<Node> body{
-      Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(store::kCatalogueFailedQuery)}),
-           unreachable, store_entry})};
+      Cmd({Sym("if"), Cmd({Sym("file_exists"), Str(store::kStoreEnabledQuery)}),
+           Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(store::kCatalogueFailedQuery)}),
+                unreachable, store_entry})})};
   return AddMainMenuSwitchCase(nodes, kRhythmVerseRow, body, reason);
 }
 
@@ -4384,8 +4384,7 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
   if (g_configuration.download_content_row || g_configuration.menu_refresh_trial) {
     add(kDownloadContentRow, kDownloadContentLabel);
   }
-  // The RhythmVerse entry (plan P1) is the same kind of key: only the boot that builds the
-  // row carries its string.
+  // Supply the label for the canonical shortcut even if it starts hidden.
   if (g_configuration.rhythmverse_row) {
     add(kRhythmVerseRow, kRhythmVerseLabel);
   }

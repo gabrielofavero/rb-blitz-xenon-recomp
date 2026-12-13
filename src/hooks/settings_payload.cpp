@@ -307,18 +307,6 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
         boot->service()->EffectiveValue(SettingId::kPlayCurrentSong).boolean;
   }
   const bool play_current_row = play_current_setting && menu_music_pool;
-  // The RhythmVerse entry (RhythmVerse plan P1): the store's master switch, read from the
-  // service that loaded `settings.toml`. Its own hot applier keeps the store's snapshot current, but
-  // the menu record is built once per boot, so the row's *presence* follows the boot value: switching
-  // it off stops a press immediately (the case re-checks the live gate) and removes the row on the
-  // next start, which the settings status records as P1's honest limitation.
-  bool rhythmverse_setting = false;
-  if (auto* boot = boot::SettingsBoot::Current(); boot && boot->service()) {
-    rhythmverse_setting = boot->service()->EffectiveValue(SettingId::kRhythmVerse).boolean;
-  }
-  REXLOG_INFO("settings_menu: the RhythmVerse entry is {}",
-              rhythmverse_setting ? "requested (its setting is on; a refusal is logged below)"
-                                  : "off (its setting is off)");
   REXLOG_INFO("settings_menu: \"DLC Menu Songs\" is {}; {} menu-music song(s); the Play Current "
               "Song entry is {}",
               menu_music_on ? "on" : "off", menu_music_songs.size(),
@@ -471,9 +459,6 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
       configuration.availability["general.play_current_song"] =
           localization::Text("recomp.settings.availability.no_playable_library_songs");
     }
-    if (!rhythmverse_setting)
-      configuration.availability["interface.hidden_main_menu.rbbz_rhythmverse"] =
-          localization::Text("recomp.settings.availability.rhythmverse_disabled");
     configuration.trial_mode = boot->service()->EffectiveValue(SettingId::kTarget).text == "demo";
     if (boot->sink()) {
       const auto& hidden = menu_filter::HiddenRows();
@@ -487,7 +472,9 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
                 "(P2 action bindings; Next/Previous and native pause/resume connected)",
                 configuration.background_music_navigation ? "on" : "off");
     configuration.play_current_song = play_current_row;
-    configuration.rhythmverse_row = rhythmverse_setting;
+    configuration.rhythmverse_row = true;
+    configuration.rhythmverse_hidden_at_boot =
+        !boot->service()->EffectiveValue(SettingId::kRhythmVerse).boolean;
     configuration.show_messages =
         boot->service()->EffectiveValue(SettingId::kShowMessages).boolean;
     configuration.show_recommendations =
@@ -529,7 +516,6 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     visibility.refresh_songs = refresh_row_on;
     visibility.play_current_song = play_current_row;
     visibility.download_content = download_content_row;
-    visibility.rhythmverse = rhythmverse_setting;
     visibility.messages = configuration.show_messages;
     visibility.recommendations = configuration.show_recommendations;
     menu_filter::ReadPauseMenuVisibility(visibility, *boot->service());

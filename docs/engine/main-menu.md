@@ -706,10 +706,9 @@ On an unavailable press the `settings_play_unavailable` page remains; arms and c
 
 **The feature.** The main menu's second store entry, and the way into the retail
 `store_menu_screen` without Xbox LIVE: the retail row's own case is gated by
-`{user_mgr is_participating_user_online}`, which offline always answers false. The row is built only
-while `general.rhythmverse` was on at boot; its label is `RhythmVerse`
-(`rbbz_rhythmverse`, a locale entry of its own on that boot only) - `RhythmVerse Customs` until the
-owner shortened it on 2026-10-22.
+`{user_mgr is_participating_user_online}`, which offline always answers false. The generated
+records include the RhythmVerse shortcut and label (`rbbz_rhythmverse`) even when the saved
+switch starts Off.
 
 **The edit.** `ui::screen::AddRhythmVerseRow` ([src/ui/settings_screen.cpp](../../src/ui/settings_screen.cpp))
 inserts the symbol into the option array directly after the restored *Download Content* row when
@@ -722,9 +721,9 @@ one-bit query the host answers from the store's settings snapshot
 works even on a boot that turns the settings channel off). R7's `splash_dlc` refresh keeps its own
 row, action and label untouched.
 
-**Limits.** The menu record is baked once per boot, so the master switch's *presence* effect is a
-next-start matter: off stops a press immediately (the case re-reads the gate on every entry) but the
-row stays drawn until the next boot, and turning the store on needs a restart for the row to appear.
+The main menu rebuilds from the complete row list on return. The RhythmVerse shortcut requires
+both an enabled store and a visible shortcut preference. The master switch and the library tab
+consult the same live store snapshot.
 
 **Measured 2026-10-20, and the two defects that measurement found** (boots under
 `out/_swap/store-probe/`, plan §5/P2 record). With the master on: the menu reads **PLAY / PLAY
@@ -808,8 +807,8 @@ the message badge, compact animation positions and the authored LT/RT Flow/offli
 one group. It signals
 `rbbz-menu/headers-applied` only after this group finishes. LT/RT trigger cases
 select one of eight matching navigation routes, and mouse destinations check the same live
-predicates. The generated path is now enabled on every boot. The RhythmVerse master and store
-catalogue are still boot-seeded, so this does not establish a live master switch. The host
+predicates. The generated path is enabled on every boot. The RhythmVerse settings commit
+publishes the new state for these predicates and prewarms the catalogue when enabling it. The host
 payload test checks all eight generated header masks and trigger routes, the matching mouse
 destinations, recovery of every selected splash row across visibility combinations, and
 atomic refusal when the screen-entry call is absent or ambiguous. On 2026-11-07, one

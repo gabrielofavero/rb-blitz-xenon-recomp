@@ -11,6 +11,7 @@
 #include "ui/download_queue_view.h"
 #include "store/album_art.h"
 #include "store/store_metadata.h"
+#include "store/store_settings.h"
 #include "ui/input_font_scene.h"
 #include "ui/menu_options.h"
 #include "ui/song_management_payload.h"
@@ -267,15 +268,20 @@ bool AddStoreEntryBypass(std::vector<ui::dtb::Node>* store_ui_roots, std::string
   if (enter == nullptr) {
     return refuse("the record carries no store_menu_screen enter method");
   }
+  const auto drives_callback = [](const Node& node) {
+    return node.tag == ui::dtb::kCommand && node.kids.size() == 2 &&
+           IsSymbol(node.kids[0], "store_panel") &&
+           IsSymbol(node.kids[1], "on_init_commerce_success");
+  };
   for (const Node& kid : enter->kids) {
-    if (kid.tag == ui::dtb::kCommand && kid.kids.size() >= 2 &&
-        IsSymbol(kid.kids[0], "store_panel") &&
-        IsSymbol(kid.kids[1], "on_init_commerce_success")) {
+    if (drives_callback(kid) || (kid.tag == ui::dtb::kCommand && kid.kids.size() == 3 &&
+                                IsSymbol(kid.kids[0], "if") && drives_callback(kid.kids[2]))) {
       return refuse("the enter method already drives the commerce callback");
     }
   }
-  enter->kids.push_back(
-      Node::Command({Node::Symbol("store_panel"), Node::Symbol("on_init_commerce_success")}));
+  enter->kids.push_back(Node::Command({Node::Symbol("if"),
+      Node::Command({Node::Symbol("file_exists"), Node::String(kStoreEnabledQuery)}),
+      Node::Command({Node::Symbol("store_panel"), Node::Symbol("on_init_commerce_success")})}));
   return true;
 }
 

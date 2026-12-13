@@ -5075,7 +5075,7 @@ void TestRhythmVerseRow() {
   bool asks_gate = false;
   bool enters_store = false;
   const auto visit = [&](auto&& self, const Node& node) -> void {
-    if (node.text == kStoreEnabledQuery) asks_gate = true;
+    if (node.text == rb_blitz::store::kStoreEnabledQuery) asks_gate = true;
     if (node.tag == dtb::kSymbol && node.text == "store_menu_screen") enters_store = true;
     if (node.tag == dtb::kArray && node.kids.size() >= 3) {
       bool has_start = false;
@@ -5102,15 +5102,7 @@ void TestRhythmVerseRow() {
   CHECK_TRUE(asks_gate);
   CHECK_TRUE(enters_store);
 
-  // P9-10: the case's failed-catalogue branch, in the shape the payload builds:
-  //
-  //   {if_else {file_exists "rbbz-store/catalogue/failed"}
-  //      {do {write_file "rbbz-store/catalogue/retry" 0}
-  //          {error_popup_panel show_popup rbbz_store_unreachable splash_panel}}
-  //      {if {file_exists "rbbz-store/enabled"} {ui goto_screen <destination>}}}
-  //
-  // The retry write is first and the popup last (nothing re-focuses after the panel takes the
-  // focus), and the enabled gate is still the branch that enters the store.
+  // A stale shortcut must stop before both entry and catalogue retry when the store is Off.
   const auto find_case_body = [](const Node& node, const auto& self) -> const Node* {
     if (node.tag == dtb::kArray && node.kids.size() >= 2 && node.kids[0].tag == dtb::kSymbol &&
         node.kids[0].text == kRhythmVerseRow) {
@@ -5128,9 +5120,17 @@ void TestRhythmVerseRow() {
   }
   CHECK_TRUE(case_body != nullptr);
   if (case_body != nullptr) {
-    CHECK_TRUE(case_body->tag == dtb::kCommand && case_body->kids.size() >= 4 &&
+    CHECK_TRUE(case_body->tag == dtb::kCommand && case_body->kids.size() == 3 &&
+               case_body->kids[0].text == "if");
+    if (case_body->kids.size() == 3) {
+      const Node& gate = case_body->kids[1];
+      CHECK_TRUE(gate.kids.size() == 2 && gate.kids[0].text == "file_exists" &&
+                 gate.kids[1].text == rb_blitz::store::kStoreEnabledQuery);
+      case_body = &case_body->kids[2];
+    }
+    CHECK_TRUE(case_body->tag == dtb::kCommand && case_body->kids.size() == 4 &&
                case_body->kids[0].text == "if_else");
-    if (case_body->kids.size() >= 4) {
+    if (case_body->kids.size() == 4) {
       const Node& test = case_body->kids[1];
       CHECK_TRUE(test.kids.size() >= 2 && test.kids[0].text == "file_exists" &&
                  test.kids[1].text == rb_blitz::store::kCatalogueFailedQuery);
@@ -5148,10 +5148,8 @@ void TestRhythmVerseRow() {
                    popup.kids[3].text == "splash_panel");
       }
       const Node& otherwise = case_body->kids[3];
-      CHECK_TRUE(otherwise.kids.size() >= 3 && otherwise.kids[0].text == "if" &&
-                 otherwise.kids[1].kids.size() >= 2 &&
-                 otherwise.kids[1].kids[0].text == "file_exists" &&
-                 otherwise.kids[1].kids[1].text == kStoreEnabledQuery);
+      CHECK_TRUE(otherwise.kids.size() == 3 && otherwise.kids[0].text == "ui" &&
+                 otherwise.kids[1].text == "goto_screen" && otherwise.kids[2].text == "store_menu_screen");
     }
   }
 
