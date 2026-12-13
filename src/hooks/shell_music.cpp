@@ -706,7 +706,8 @@ std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& packa
                                          : FindSongMetadata(*prepared.device);
     const std::string alias = std::format("menumusic{}", index);
     std::vector<std::string> artwork;
-    if (g_navigation_enabled) CollectArtwork(*prepared.device, 0, 0, artwork);
+    // The player can be enabled later while any of these songs is already playing.
+    if (!streams.empty()) CollectArtwork(*prepared.device, 0, 0, artwork);
     for (auto& stream : streams) {
       if (alias.size() + stream.size() + 2 > kBufferBytes) continue;
       auto key = rb_blitz::shell_music::SongKeyForStream(metadata, stream);
