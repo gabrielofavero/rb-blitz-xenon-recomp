@@ -845,33 +845,44 @@ void TestMessagesUpdateInbox() {
 }
 void TestCurrencyVisibility() {
   using namespace header_test;
-  BeginCase("currency chrome is hidden after retail setup without changing purchase or reward data");
+  BeginCase("currency visibility gates native labels without changing purchase or reward data");
   auto powerups = std::vector<Node>{C({S("new"), S("PowerupSelectPanel"), S("powerup_select_panel"),
       A({S("enter"), C({S("your_monies_text.lbl"), S("set_token_fmt"), S("current_monies")}),
+                      C({S("your_monies_text.lbl"), S("set"), S("showing"), S("not_trial")}),
                       C({S("your_cred.lbl"), S("set_token_fmt"), S("current_cred")}),
-                      C({S("your_cred.lbl"), S("set"), S("showing"), S("TRUE")})})})};
+                      C({S("your_cred.lbl"), S("set"), S("showing"), S("not_trial")})}),
+      A({S("update_powerup_cost_display"), C({S("do"),
+          C({S("cost_text.lbl"), S("set_showing"), S("TRUE")}),
+          C({S("cost_text.lbl"), S("set_token_fmt"), S("cost")}),
+          C({S("update_ability_to_afford")})}),
+          C({S("cost_text.lbl"), S("set_showing"), S("FALSE")})}),
+      A({S("update_powerup_desc"), C({S("cost_text.lbl"), S("set_token_fmt"), S("powerup_upgrade")})})})};
   auto results = std::vector<Node>{C({S("new"), S("UIPanel"), S("song_results_panel"),
       A({S("enter"), C({S("retail_enter")})}), A({S("poll"), C({S("retail_poll")})})})};
   std::string why;
-  CHECK_TRUE(settings::HidePowerupCurrency(&powerups, &why));
-  CHECK_TRUE(settings::HideResultsCurrency(&results, &why));
+  CHECK_TRUE(settings::ConfigurePowerupCurrency(&powerups, &why));
+  CHECK_TRUE(settings::ConfigureResultsCurrency(&results, &why));
   const auto* enter = Method(powerups, "powerup_select_panel", "enter");
-  CHECK_TRUE(enter && enter->kids.size() == 6 && enter->kids[3].kids[0].text == "your_cred.lbl" &&
-             enter->kids[4].kids[0].text == "your_monies_text.lbl" &&
-             enter->kids[5].kids[0].text == "your_cred.lbl" &&
-             enter->kids[4].kids[2].text == "FALSE" && enter->kids[5].kids[2].text == "FALSE");
-  for (const char* method : {"enter", "poll"}) {
-    const auto* body = Method(results, "song_results_panel", method);
-    CHECK_TRUE(body && body->kids.size() == 4 && body->kids[1].kids[0].text ==
-               std::string(method == std::string("enter") ? "retail_enter" : "retail_poll") &&
-               body->kids[2].kids[0].text == "Coins.grp" &&
-               body->kids[3].kids[0].text == "cred.grp" &&
-               body->kids[2].kids[2].text == "FALSE" && body->kids[3].kids[2].text == "FALSE");
-  }
+  CHECK_TRUE(enter && enter->kids.size() == 5 && Has(enter->kids[2], "rbbz-menu/currency") &&
+             Has(enter->kids[4], "rbbz-menu/currency") && Has(enter->kids[2], "not_trial"));
+  const auto* cost = Method(powerups, "powerup_select_panel", "update_powerup_cost_display");
+  CHECK_TRUE(cost && cost->kids.size() == 3 && cost->kids[1].kids.size() == 4 &&
+             Has(cost->kids[1].kids[1], "rbbz-menu/currency") && Has(*cost, "set_token_fmt") &&
+             Has(*cost, "update_ability_to_afford") && Has(cost->kids[2], "FALSE"));
+  const auto* desc = Method(powerups, "powerup_select_panel", "update_powerup_desc");
+  CHECK_TRUE(desc && Has(*desc, "powerup_upgrade") && !Has(*desc, "rbbz-menu/currency"));
+  const auto* results_enter = Method(results, "song_results_panel", "enter");
+  const auto* results_poll = Method(results, "song_results_panel", "poll");
+  CHECK_TRUE(results_enter && results_enter->kids.size() == 4 && Has(*results_enter, "retail_enter") &&
+             Has(results_enter->kids[2], "Coins.grp") && Has(results_enter->kids[2], "rbbz-menu/currency") &&
+             Has(results_enter->kids[3], "cred.grp") && Has(results_enter->kids[3], "rbbz-menu/currency"));
+  CHECK_TRUE(results_poll && results_poll->kids.size() == 3 && Has(*results_poll, "retail_poll") &&
+             Has(results_poll->kids.back(), "unless") && Has(results_poll->kids.back(), "rbbz-menu/currency") &&
+             Has(results_poll->kids.back(), "Coins.grp") && Has(results_poll->kids.back(), "cred.grp"));
   auto invalid = powerups;
-  invalid[0].kids[3].kids.erase(invalid[0].kids[3].kids.begin() + 1);
+  invalid[0].kids[3].kids.erase(invalid[0].kids[3].kids.begin() + 2);
   const auto before = dtb::Compile(invalid);
-  CHECK_FALSE(settings::HidePowerupCurrency(&invalid, &why));
+  CHECK_FALSE(settings::ConfigurePowerupCurrency(&invalid, &why));
   CHECK_TRUE(dtb::Compile(invalid) == before);
 }
 void TestHeaderNavigation() {
@@ -1868,7 +1879,6 @@ int CheckInstalledHeaderRecords(const char* asset_root, const char* output_root,
     config.rhythmverse_row = state.store;
     config.show_messages = state.messages;
     config.show_recommendations = state.recommendations;
-    config.show_currency = (boot_case & 1) != 0;
     config.controller_layout_enabled = single;
     screen::ConfigureMenu(config);
     settings::MenuRecords records;
@@ -1904,19 +1914,19 @@ int CheckInstalledHeaderRecords(const char* asset_root, const char* output_root,
              {"ui/results_hub/gen/song_results.dtb", "song_results_panel",
               {"Coins.grp", "cred.grp"}}}}) {
       const auto found = records.find(path);
-      CHECK_TRUE((found != records.end()) == !config.show_currency);
+      CHECK_TRUE(found != records.end());
       if (found == records.end()) continue;
       std::vector<dtb::Node> roots;
       dtb::RootHeader header;
       CHECK_TRUE(dtb::Parse(found->second.data(), found->second.size(), &roots, &header, &why));
       const auto* enter = Method(roots, panel, "enter");
-      CHECK_TRUE(enter && enter->kids.size() >= 3);
-      if (!enter || enter->kids.size() < 3) continue;
-      for (size_t i = 0; i < 2; ++i) {
-        const auto& hide = enter->kids[enter->kids.size() - 2 + i];
-        CHECK_TRUE(hide.tag == dtb::kCommand && hide.kids.size() == 3 &&
-                   hide.kids[0].text == names[i] && hide.kids[1].text == "set_showing" &&
-                   hide.kids[2].text == "FALSE");
+      CHECK_TRUE(enter && Has(*enter, "rbbz-menu/currency"));
+      if (!enter) continue;
+      for (auto name : names) CHECK_TRUE(Has(*enter, name));
+      if (std::string_view(panel) == "powerup_select_panel") {
+        const auto* cost = Method(roots, panel, "update_powerup_cost_display");
+        CHECK_TRUE(cost && Has(*cost, "cost_text.lbl") && Has(*cost, "rbbz-menu/currency") &&
+                   Has(*cost, "update_ability_to_afford"));
       }
     }
     if (boot_case == 0) {

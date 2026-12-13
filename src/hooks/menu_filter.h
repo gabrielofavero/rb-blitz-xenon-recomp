@@ -96,6 +96,7 @@ RuntimeVisibility SnapshotRuntimeVisibility();
 void SetRuntimeMenuRefreshReady(bool ready, bool pause_ready);
 bool RuntimeMenuRefreshReady();
 bool RuntimePauseMenuRefreshReady();
+void SetRuntimeCurrencyVisibility(bool visible);
 bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer);
 
 }  // namespace rb_blitz::menu_filter

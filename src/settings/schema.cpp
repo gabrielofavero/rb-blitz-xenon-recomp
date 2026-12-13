@@ -478,7 +478,7 @@ std::vector<SchemaRow> BuildTable() {
   rows.push_back(Row(Make(SettingId::kShowCurrency, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"interface", "show_currency"}, "music_library_store", "Coins & Blitz Cred",
-                     "Show coin and Blitz Cred balances on power-up selection and song results. Requires a restart."));
+                     "Show power-up costs and coin and Blitz Cred balances."));
   rows.push_back(Row(Make(SettingId::kHiddenSongsInSearch, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "hidden_songs_in_search"}, "hidden_songs",
@@ -705,7 +705,8 @@ constexpr StrategyEntry kStrategies[] = {
      "D3D12 show and hide on first menu return: docs/plans/finished/2026-10-24-settings-hot-apply-plan.md C2 (2026-11-09)"},
     {SettingId::kShowMessages, ApplicationStrategy::kRestart, ""},
     {SettingId::kShowRecommendations, ApplicationStrategy::kRestart, ""},
-    {SettingId::kShowCurrency, ApplicationStrategy::kRestart, ""},
+    {SettingId::kShowCurrency, ApplicationStrategy::kHot,
+     "The power-up chooser and song results read the committed currency visibility predicate."},
     {SettingId::kHiddenSongsInSearch, ApplicationStrategy::kHot,
      "SongManagementSearchIncludesHidden reads the applied value when building library results"},
     {SettingId::kAutoHideFailedSongs, ApplicationStrategy::kHot,

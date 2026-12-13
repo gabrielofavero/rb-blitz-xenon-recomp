@@ -62,8 +62,8 @@ bool BuildUltimateRatingScene(const RecordReader& read, std::vector<uint8_t>* ou
 // screen directly on fast boots, for either retail or Ultimate UI records.
 bool SetFirstBootScreen(std::vector<ui::dtb::Node>* roots, bool fast, std::string* why);
 // Remove the retail balance chrome from the two screens that draw it.
-bool HidePowerupCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
-bool HideResultsCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
+bool ConfigurePowerupCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
+bool ConfigureResultsCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Start the native button fade when calibration's countdown releases input sampling.
 bool FadeCalibrationButtonAfterCountdown(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Separate the result toast from portrait calibration art, restoring art on retry.

@@ -76,6 +76,7 @@ std::shared_mutex g_runtime_visibility_mutex;
 rb_blitz::menu_filter::RuntimeVisibility g_runtime_visibility;
 std::atomic<bool> g_runtime_menu_refresh_ready{false};
 std::atomic<bool> g_runtime_pause_menu_refresh_ready{false};
+std::atomic<bool> g_runtime_currency_visible{false};
 std::atomic<unsigned> g_runtime_menu_query_logs{0};
 
 bool Visible(const rb_blitz::menu_filter::RuntimeVisibility& state, std::string_view row) {
@@ -710,12 +711,20 @@ bool RuntimePauseMenuRefreshReady() {
   return g_runtime_pause_menu_refresh_ready.load(std::memory_order_acquire);
 }
 
+void SetRuntimeCurrencyVisibility(bool visible) {
+  g_runtime_currency_visible.store(visible, std::memory_order_release);
+}
+
 bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer) {
   constexpr std::string_view prefix = "rbbz-menu/";
   if (!path.starts_with(prefix)) return false;
   if (!answer) return true;
   *answer = false;
   const auto suffix = path.substr(prefix.size());
+  if (suffix == "currency") {
+    *answer = g_runtime_currency_visible.load(std::memory_order_acquire);
+    return true;
+  }
   if (suffix == "rows-applied" || suffix == "headers-applied" || suffix == "pause-applied") {
     using rb_blitz::settings::boot::MenuRefreshSurface;
     const auto surface = suffix == "pause-applied" ? MenuRefreshSurface::kPause :

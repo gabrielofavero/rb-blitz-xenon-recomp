@@ -153,7 +153,6 @@ inline std::string Key(const std::vector<std::string>& locales, bool merge_provi
   key.Add(config.rhythmverse_hidden_at_boot);
   key.Add(config.show_messages);
   key.Add(config.show_recommendations);
-  key.Add(config.show_currency);
   key.Add(config.store_local_server_root);
   key.Add(config.has_dlc_library);
   return Digest(key.bytes());

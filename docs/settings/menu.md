@@ -279,6 +279,10 @@ Changing **Game → Library & Store → RhythmVerse** applies in the running gam
 The library tab follows the switch, and the main-menu shortcut refreshes on return.
 Turning RhythmVerse off with a visible shortcut offers to hide it. Turning the
 store back on restores the tab. To bring back the shortcut, set **Main Menu Shortcut** to Visible.
+
+**Coins & Blitz Cred** applies live. Hidden removes the balances from the power-up chooser and song
+results, and hides the chooser's currency cost label. Power-up affordability and song rewards use
+their usual rules.
 Controls, gameplay, graphics quality, and their deeper pages retain their previous organization.
 
 **Pause Menu** controls Achievements and Exit Game independently of the main menu.

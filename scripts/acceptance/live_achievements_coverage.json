@@ -78,6 +78,26 @@
       "fixture": "After passing OnlineGrant, quit normally and relaunch with the same profile, a new debug log, and a new PID. Open Achievements & Unlocks. Pass the prior evidence directory as -PriorRun.",
       "expected": "The new session loads four preserved unlocks and their saved timestamps are unchanged.",
       "remaining": "The runner attaches to the relaunched game. Launch and quit are fixture steps."
+    },
+    {
+      "id": "CUR-01",
+      "case": "Currency",
+      "setting": "interface.show_currency",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Coins & Blitz Cred under Game > Menus & Prompts > Music Library & Store. Pass -SingleChange to leave the new visibility selected before checking the power-up screen with CurrencyCost.",
+      "expected": "Both visibility choices apply in the original process and emit a live-apply receipt.",
+      "remaining": "Run both directions. Live song results still need a controlled reward and screenshot assertions for the two currency groups."
+    },
+    {
+      "id": "CUR-02",
+      "case": "CurrencyCost",
+      "setting": "interface.show_currency",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "In the same process as a Currency run, navigate to the free power-up chooser with Point Doubler highlighted and its description displayed. Pass the Currency evidence directory with -PriorRun.",
+      "expected": "The attached game shows Cost: 0 coins when Visible and omits it when Hidden. The Point Doubler description is still present.",
+      "remaining": "Navigation into the chooser is a fixture step. Run both visibility choices. Touch controllers and alternate layouts require device input and capture adapters."
     }
   ],
   "targetGaps": [

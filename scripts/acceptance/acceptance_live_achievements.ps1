@@ -1,7 +1,7 @@
 # Windows opt-in cases. Prepare a disposable profile and position its game window as
 # described in live_achievements_coverage.json. This script attaches to that PID.
 param(
-    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload')]
+    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost')]
     [string]$Case = 'List',
     [int]$ProcessId,
     [string]$ProfileRoot,
@@ -29,8 +29,8 @@ $caseEntry = $inventory.cases | Where-Object case -eq $Case
 if ($Edition -notin $caseEntry.editions -or $Surface -notin $caseEntry.surfaces) {
     throw "$Case does not support $Edition from the $Surface surface. See the coverage inventory."
 }
-if ($SingleChange -and $Case -notin @('UltimateUnlockAll', 'RetailPowerups')) {
-    throw 'SingleChange is available for the two power-up paths.'
+if ($SingleChange -and $Case -notin @('UltimateUnlockAll', 'RetailPowerups', 'Currency')) {
+    throw 'SingleChange is available for Unlock All, Unlock Powerups, and Coins & Blitz Cred.'
 }
 
 $profile = (Resolve-Path -LiteralPath $ProfileRoot).Path
@@ -142,7 +142,22 @@ $receipt = [ordered]@{
 }
 
 try {
-    if ($Case -eq 'OnlineReload') {
+    if ($Case -eq 'CurrencyCost') {
+        if (!$PriorRun) { throw 'Provide the Currency evidence directory with -PriorRun.' }
+        $prior = Get-Content -LiteralPath (Join-Path $PriorRun 'receipt.json') -Raw | ConvertFrom-Json
+        if ($prior.caseId -ne 'CUR-01' -or $prior.status -ne 'passed' -or $prior.pid -ne $ProcessId -or
+            $prior.profileRoot -ne $profile -or $prior.edition -ne $Edition -or $prior.backend -ne $Backend -or
+            $prior.currencyVisibility -notin @('Visible', 'Hidden')) {
+            throw 'CurrencyCost requires a passed Currency receipt from the same running game.'
+        }
+        $screen = Save-Screen '01-powerup-cost' 'SELECT POWER.?UPS.*POINT DOUBLER|POINT DOUBLER.*SELECT POWER.?UPS'
+        if ($screen -notmatch 'double all score multipliers') { throw 'Point Doubler description was not visible.' }
+        $costVisible = $screen -match '\bCost\W+0\s+coins\b'
+        if ($costVisible -ne ($prior.currencyVisibility -eq 'Visible')) {
+            throw "Point Doubler cost visibility did not match $($prior.currencyVisibility). OCR found '$screen'."
+        }
+        $receipt.checks += "Point Doubler cost was $($prior.currencyVisibility) on the same PID."
+    } elseif ($Case -eq 'OnlineReload') {
         if (!$PriorRun) { throw 'Provide the OnlineGrant evidence directory with -PriorRun.' }
         $prior = Get-Content -LiteralPath (Join-Path $PriorRun 'receipt.json') -Raw | ConvertFrom-Json
         if ($prior.caseId -ne 'ACH-05' -or $prior.status -ne 'passed' -or $prior.pid -eq $ProcessId -or
@@ -202,6 +217,7 @@ try {
             Size = @{ symbol = 'settings_achievement_size'; label = 'Achievement Size'; values = @('Small', 'Normal', 'Big') }
             UltimateUnlockAll = @{ symbol = 'settings_unlock_all'; label = 'Unlock All'; values = @('On', 'Off') }
             RetailPowerups = @{ symbol = 'settings_unlock_powerups'; label = 'Unlock Powerups'; values = @('On', 'Off') }
+            Currency = @{ symbol = 'settings_show_currency'; label = 'Coins & Blitz Cred'; values = @('Visible', 'Hidden') }
         }
         $row = $rows[$Case]
         $label = [regex]::Escape($row.label)
@@ -221,6 +237,7 @@ try {
                 throw "$($row.label) changed to $expected without a live-apply receipt."
             }
             $receipt.checks += "$($row.label) applied $expected."
+            if ($Case -eq 'Currency') { $receipt.currencyVisibility = $expected }
         }
     }
     Assert-GameRunning

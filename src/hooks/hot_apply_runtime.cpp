@@ -23,6 +23,7 @@
 #include "store/store_settings.h"
 #include "store/store_catalogue.h"
 #include "hooks/render_settings.h"
+#include "hooks/menu_filter.h"
 #include "settings/resolution_profiles.h"
 
 namespace rb_blitz::settings {
@@ -194,6 +195,7 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Knows(SettingId id) const override {
+    if (id == SettingId::kShowCurrency) return true;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (id == SettingId::kMobileRenderScaleMode) return true;
 #endif
@@ -211,6 +213,14 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Apply(SettingId id, const Value& value, std::string* error) override {
+    if (id == SettingId::kShowCurrency) {
+      if (value.kind != ValueKind::kBool) {
+        *error = "currency visibility must be a boolean";
+        return false;
+      }
+      menu_filter::SetRuntimeCurrencyVisibility(value.boolean);
+      return true;
+    }
     if (id == SettingId::kUnlockPowerups && !offline_powerups::RoutesReady()) {
       *error = "the offline powerup route is unavailable";
       return false;
@@ -313,6 +323,7 @@ SettingId IdForToken(std::string_view token) {
 }
 
 std::string_view HotRowToken(SettingId id) {
+  if (id == SettingId::kShowCurrency) return "interface.show_currency";
   if (id == SettingId::kButtonScheme) return "controller.scheme";
   if (id == SettingId::kButtonLayoutMode) return "controller.layout_mode";
   for (const StoreRow& row : kStoreRows) {
@@ -329,7 +340,7 @@ std::string_view HotRowToken(SettingId id) {
 }
 
 std::string HotApplierSummary() {
-  std::string out = "controller.scheme -> GPU texture override";
+  std::string out = "controller.scheme -> GPU texture override, interface.show_currency -> menu visibility";
   for (const HotRow& row : kHotRows) {
     if (!out.empty()) {
       out += ", ";

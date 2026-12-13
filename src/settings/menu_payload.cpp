@@ -2247,37 +2247,65 @@ bool SetFirstBootScreen(std::vector<Node>* roots, bool fast, std::string* why) {
   return true;
 }
 
-bool HidePowerupCurrency(std::vector<Node>* roots, std::string* why) {
-  Node* enter = PanelMethod(roots, "powerup_select_panel", "enter");
-  if (!enter) { if (why) *why = "power-up selection has no enter method"; return false; }
+namespace {
+Node CurrencyVisible() {
+  return Node::Command({Node::Symbol("file_exists"), Node::String("rbbz-menu/currency")});
+}
+}  // namespace
+
+bool ConfigurePowerupCurrency(std::vector<Node>* roots, std::string* why) {
+  if (!roots) { if (why) *why = "no power-up selection record"; return false; }
+  auto staged = *roots;
+  Node* enter = PanelMethod(&staged, "powerup_select_panel", "enter");
+  Node* cost = PanelMethod(&staged, "powerup_select_panel", "update_powerup_cost_display");
+  if (!enter || !cost) { if (why) *why = "power-up selection lacks enter or cost update"; return false; }
   constexpr std::array<const char*, 2> labels = {"your_monies_text.lbl", "your_cred.lbl"};
   for (const char* label : labels) {
-    const bool present = std::any_of(enter->kids.begin(), enter->kids.end(), [label](const Node& child) {
-      return child.tag == ui::dtb::kCommand && child.kids.size() >= 2 &&
-             child.kids[0].tag == ui::dtb::kSymbol && child.kids[0].text == label &&
-             child.kids[1].text == "set_token_fmt";
+    const auto showing = std::find_if(enter->kids.begin(), enter->kids.end(), [label](const Node& node) {
+      return node.tag == ui::dtb::kCommand && node.kids.size() == 4 && node.kids[0].text == label &&
+             node.kids[1].text == "set" && node.kids[2].text == "showing";
     });
-    if (!present) { if (why) *why = std::string("power-up selection lacks ") + label; return false; }
+    if (showing == enter->kids.end()) {
+      if (why) *why = std::string("power-up selection lacks visibility for ") + label;
+      return false;
+    }
+    showing->kids[3] = Node::Command({Node::Symbol("&&"), std::move(showing->kids[3]), CurrencyVisible()});
   }
-  for (const char* label : labels) {
-    enter->kids.push_back(Node::Command({Node::Symbol(label), Node::Symbol("set_showing"),
-                                         Node::Symbol("FALSE")}));
+
+  // Guard the currency branches of this label. The separate description callback still shows
+  // the trial upgrade message, and the cost callback still updates affordability and focus.
+  const auto guard_cost = [&](auto&& visit, Node& node) -> bool {
+    if (node.tag == ui::dtb::kCommand && node.kids.size() == 3 &&
+        node.kids[0].text == "cost_text.lbl" && node.kids[1].text == "set_showing" &&
+        node.kids[2].text == "TRUE") {
+      node.kids[2] = CurrencyVisible();
+      return true;
+    }
+    bool found = false;
+    for (auto& child : node.kids) found |= visit(visit, child);
+    return found;
+  };
+  if (!guard_cost(guard_cost, *cost)) {
+    if (why) *why = "power-up cost label visibility changed";
+    return false;
   }
+  *roots = std::move(staged);
   return true;
 }
 
-bool HideResultsCurrency(std::vector<Node>* roots, std::string* why) {
+bool ConfigureResultsCurrency(std::vector<Node>* roots, std::string* why) {
   Node* enter = PanelMethod(roots, "song_results_panel", "enter");
   Node* poll = PanelMethod(roots, "song_results_panel", "poll");
   if (!enter || !poll) { if (why) *why = "song results lacks enter or poll"; return false; }
-  // The scene owns these two groups. Its poll animates earnings, so enforce the
-  // visibility after both lifecycle methods have done their normal work.
-  for (Node* method : {enter, poll}) {
-    for (const char* group : {"Coins.grp", "cred.grp"}) {
-      method->kids.push_back(Node::Command({Node::Symbol(group), Node::Symbol("set_showing"),
-                                            Node::Symbol("FALSE")}));
-    }
+  std::vector<Node> hide{Node::Symbol("unless"), CurrencyVisible()};
+  for (const char* group : {"Coins.grp", "cred.grp"}) {
+    enter->kids.push_back(Node::Command({Node::Symbol(group), Node::Symbol("set_showing"),
+                                         CurrencyVisible()}));
+    hide.push_back(Node::Command({Node::Symbol(group), Node::Symbol("set_showing"),
+                                  Node::Symbol("FALSE")}));
   }
+  // Preserve the native earnings animation and suppress anything it re-shows when Hidden.
+  poll->kids.push_back(Node::Command(std::move(hide)));
   return true;
 }
 
@@ -4911,16 +4939,12 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           !font::PreparePortraitPowerupList(source, categories, &built[path], error)) return false;
     }
   }
-  if (!screen::CurrentMenuConfiguration().show_currency || portrait_interface || mobile_splash) {
-    if (!edit("ui/powerup_select/gen/powerup_select.dtb", [&](auto& roots) {
-          if (!screen::CurrentMenuConfiguration().show_currency && !HidePowerupCurrency(&roots, error))
-            return false;
-          const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
-          return mobile_splash ? AddMobilePowerupsLayout(&roots, aspect, mobile_powerup_groups, error)
-                               : !portrait_interface || AddPortraitPowerupsLayout(&roots, aspect, error);
-        })) return false;
-  }
-  const bool show_results_currency = screen::CurrentMenuConfiguration().show_currency;
+  if (!edit("ui/powerup_select/gen/powerup_select.dtb", [&](auto& roots) {
+        if (!ConfigurePowerupCurrency(&roots, error)) return false;
+        const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
+        return mobile_splash ? AddMobilePowerupsLayout(&roots, aspect, mobile_powerup_groups, error)
+                             : !portrait_interface || AddPortraitPowerupsLayout(&roots, aspect, error);
+      })) return false;
   const bool native_screenshots = screen::CurrentMenuConfiguration().native_results_screenshots;
   const auto edit_results = [&](std::string_view screen_name, auto transform) {
     const std::string name(screen_name);
@@ -4930,11 +4954,11 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       return true;
     });
   };
-  if (!show_results_currency || portrait_results || native_screenshots) {
+  {
     const auto leaderboard = Node::Command(
         {Node::Symbol("transition_to"), Node::Symbol("leaderboard_results_screen")});
     if (!edit_results("song_results", [&](auto& roots) {
-          return (show_results_currency || HideResultsCurrency(&roots, error)) &&
+          return ConfigureResultsCurrency(&roots, error) &&
               (!portrait_results || ReplacePortraitResultsTransition(&roots, "song_results_panel",
                   "career_results_screen", leaderboard, mobile_splash, error));
         })) return false;
