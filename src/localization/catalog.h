@@ -9,6 +9,7 @@ namespace rb_blitz::localization {
 
 inline constexpr std::array<std::string_view, 6> kLocales{
     "eng", "fre", "deu", "ita", "esl", "ptb"};
+inline constexpr char kGuestLocaleToken[] = "rbbz_active_locale";
 
 // The setting stores "auto" or one of the six guest locale IDs.
 uint32_t LanguageId(std::string_view preference);

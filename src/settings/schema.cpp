@@ -131,7 +131,7 @@ std::vector<SchemaRow> BuildTable() {
                          {"deu", "Deutsch"}, {"ita", "Italiano"}, {"esl", "Español"},
                          {"ptb", "Português"}});
     rows.push_back(Row(std::move(d), {"general", "language"}, "launch", "Language",
-                       "Choose a language or follow the system. Applies after restart."));
+                       "Choose a language or follow the system."));
   }
   // The main menu's refresh entry (owner request, 2026-10-15): the row `splash_dlc` carries
   // TapNativeDiscovery, so it is a feature toggle of its own - a player who does not
@@ -618,7 +618,8 @@ constexpr StrategyEntry kStrategies[] = {
     // General
     {SettingId::kTarget, ApplicationStrategy::kRestart, ""},
     {SettingId::kStartup, ApplicationStrategy::kRestart, ""},
-    {SettingId::kLanguage, ApplicationStrategy::kRestart, ""},
+    {SettingId::kLanguage, ApplicationStrategy::kHot,
+     "The guest settings commit reloads the native locale and repopulates the current page."},
     {SettingId::kRefreshMusicLibrary, ApplicationStrategy::kRestart, ""},
     {SettingId::kDlcScanThreads, ApplicationStrategy::kRestart, ""},
     {SettingId::kLoadGuard, ApplicationStrategy::kHot,

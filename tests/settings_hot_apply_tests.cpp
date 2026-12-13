@@ -187,10 +187,11 @@ void StrategyTableIsComplete() {
              descriptor.strategy == ApplicationStrategy::kRestart);
   }
 
-  CHECK_EQ(hot, 24);
+  CHECK_EQ(hot, 26);
   const auto* shortcuts = rb_blitz::settings::schema::FindRow(SettingId::kScrollbarShortcuts);
   CHECK_TRUE(shortcuts && shortcuts->descriptor.compiled_default.boolean);
-  for (const SettingId id : {SettingId::kHiddenSongsInSearch, SettingId::kAutoHideFailedSongs})
+  for (const SettingId id : {SettingId::kLanguage, SettingId::kHiddenSongsInSearch,
+                             SettingId::kAutoHideFailedSongs})
     CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(id) == ApplicationStrategy::kHot);
   CHECK_EQ(menu_return, 5);
   CHECK_EQ(next_song, 2);

@@ -366,7 +366,7 @@
 "recomp.settings.caption.settings_labels" = "Mostra descrizioni delle impostazioni come questa"
 "recomp.settings.caption.settings_labels_menu" = "Scegli se e come mostrare descrizioni come questa"
 "recomp.settings.caption.settings_scrollbar_shortcuts" = "Mostra e raggiungi i gruppi di brani trascinando la barra"
-"recomp.settings.caption.settings_language" = "Scegli la lingua. Richiede il riavvio."
+"recomp.settings.caption.settings_language" = "Scegli la lingua del gioco"
 "recomp.settings.caption.settings_launch" = "Scegli versione, lingua e opzioni di avvio."
 "recomp.settings.caption.settings_layout_mode" = "Rileva il controller automaticamente o scegli una disposizione in modalità Manuale"
 "recomp.settings.caption.settings_layout_others" = "Console portatili e VR"

@@ -13,13 +13,19 @@
 
 #pragma once
 
+#include <array>
+
 #include "hooks/settings_bridge.h"
+#include "localization/catalog.h"
 
 namespace rb_blitz::settings::bridge {
 
 // Reads settings_bridge / settings_bridge_forward_only and logs the result. Idempotent; safe to
 // call more than once, and safe not to call at all (the defaults are the faithful ones).
-void Configure();
+void Configure(uint32_t system_language);
+
+// Published from the mounted menu archive before the guest starts.
+void SetInstalledLocales(std::array<bool, localization::kLocales.size()> installed);
 
 // P11a: point the channel at the boot's own store - the settings service
 // (src/settings/bridge_sink.h), whose rows are the same tokens, ops and one-bit answers the

@@ -366,7 +366,7 @@
 "recomp.settings.caption.settings_labels" = "Afficher les descriptions des réglages comme celle-ci"
 "recomp.settings.caption.settings_labels_menu" = "Choisir d’afficher ou non ces descriptions et régler leur taille"
 "recomp.settings.caption.settings_scrollbar_shortcuts" = "Affiche les groupes et permet de les rejoindre en faisant glisser la barre"
-"recomp.settings.caption.settings_language" = "Choisir la langue. Redémarrage requis."
+"recomp.settings.caption.settings_language" = "Choisir la langue du jeu"
 "recomp.settings.caption.settings_launch" = "Choisir la version, la langue et les options de démarrage."
 "recomp.settings.caption.settings_layout_mode" = "Détectez la manette automatiquement ou choisissez une disposition en mode manuel"
 "recomp.settings.caption.settings_layout_others" = "Consoles portables et VR"

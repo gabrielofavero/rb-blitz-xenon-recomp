@@ -366,7 +366,7 @@
 "recomp.settings.caption.settings_labels" = "Muestra descripciones como esta en los ajustes"
 "recomp.settings.caption.settings_labels_menu" = "Elige si quieres mostrar estas descripciones y su tamaño"
 "recomp.settings.caption.settings_scrollbar_shortcuts" = "Previsualiza y salta a grupos de canciones al arrastrar la barra"
-"recomp.settings.caption.settings_language" = "Elige el idioma. Requiere reiniciar."
+"recomp.settings.caption.settings_language" = "Elige el idioma del juego"
 "recomp.settings.caption.settings_launch" = "Elige la versión, el idioma y las opciones de inicio."
 "recomp.settings.caption.settings_layout_mode" = "Detecta el mando automáticamente o elige una disposición en modo Manual"
 "recomp.settings.caption.settings_layout_others" = "Portátiles y RV"

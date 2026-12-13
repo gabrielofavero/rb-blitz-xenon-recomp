@@ -1867,6 +1867,16 @@ bool LiveBindingRows(const PanelSpec& panel) {
   });
 }
 
+bool HasLanguageSelector(const PanelSpec& panel) {
+  return std::ranges::any_of(panel.rows, [](const Row& row) {
+    return row.setting == "general.language";
+  });
+}
+
+Node SetPageTitle(const PanelSpec& panel) {
+  return Cmd({Sym("header.lbl"), Sym("set"), Sym("text_token"), Sym(panel.title_key)});
+}
+
 Node FilterBooleanRow(const Row& row) {
   const auto query = row.inverted ? Path("snapshot", row.setting, "b:0") : QueryPath(row);
   const auto enabled = row.setting == "guest.overscan"
@@ -1877,6 +1887,7 @@ Node FilterBooleanRow(const Row& row) {
 
 Node PopulateMenu(const PanelSpec& panel) {
   std::vector<Node> body;
+  if (HasLanguageSelector(panel)) body.push_back(SetPageTitle(panel));
 
   if (LiveBindingRows(panel)) {
     body.push_back(
@@ -2616,10 +2627,8 @@ Node PanelDefinition(const PanelSpec& panel) {
   // The page's own title. The scene's `header.lbl` is a UILabel, so it is editable text (and a
   // locale token), not a baked-in texture: every page of ours renames it as it is entered. Retail's
   // own pages keep their own title, and the confirmation scene has no header label of ours.
-  if (!panel.title_key.empty()) {
-    enter.kids.push_back(Cmd({Sym("header.lbl"), Sym("set"), Sym("text_token"),
-                              Sym(panel.title_key)}));
-  }
+  if (!panel.title_key.empty() && !HasLanguageSelector(panel))
+    enter.kids.push_back(SetPageTitle(panel));
   // The open-time caption (owner request, 2026-10-13): entering a page places the highlight on its
   // first visible row, so the overlay is told which row that is. Emitted here rather than inside
   // populate_menu because a commit re-runs populate and must not drag the caption back to row 0.

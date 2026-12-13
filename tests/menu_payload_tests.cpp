@@ -1384,6 +1384,7 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       const auto locale = rb_blitz::localization::kLocales[i];
       const auto text = [&](const char* key) { return rb_blitz::localization::Text(locale, key); };
       const auto localized = parse(portrait_records, locale_paths[i].c_str());
+      CHECK_EQ(count(localized, rb_blitz::localization::kGuestLocaleToken, locale), 1);
       CHECK_EQ(count(localized, "pause_quick_restart", text("recomp.menu.quick_restart")), 1);
       CHECK_EQ(count(localized, "splash_dlc", text("recomp.library.refresh_songs")), 1);
       CHECK_EQ(count(localized, "rbbz_download_progress",

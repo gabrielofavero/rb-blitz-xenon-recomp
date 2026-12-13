@@ -366,7 +366,7 @@
 "recomp.settings.caption.settings_labels" = "Zeige Beschreibungen zu Einstellungen wie diese"
 "recomp.settings.caption.settings_labels_menu" = "Wähle, ob und wie diese Beschreibungen erscheinen"
 "recomp.settings.caption.settings_scrollbar_shortcuts" = "Beim Ziehen der Scrollleiste Songgruppen anzeigen und anspringen"
-"recomp.settings.caption.settings_language" = "Sprache wählen. Neustart nötig."
+"recomp.settings.caption.settings_language" = "Sprache des Spiels wählen"
 "recomp.settings.caption.settings_launch" = "Spielversion, Sprache und Startoptionen wählen."
 "recomp.settings.caption.settings_layout_mode" = "Das Layout automatisch erkennen oder im manuellen Modus auswählen"
 "recomp.settings.caption.settings_layout_others" = "Handhelds und VR"

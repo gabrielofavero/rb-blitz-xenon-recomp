@@ -635,7 +635,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
             &title, menu_archive_cache_, settings_restart_boot_, [this] { PumpStartupWindow(); });
     if (!graphics_loading_payload_ready_)
       return rex::Err(rex::ErrorCategory::kValidation, "the required startup menu payload could not be installed");
-    rb_blitz::settings::bridge::Configure();
+    rb_blitz::settings::bridge::Configure(
+        static_cast<rex::u32>(rex::xam::GetLanguageForLocales(GetUI().GetPreferredLocales())));
     log_stage("menu_services_and_payload");
     CreateRegularDialogs();
 

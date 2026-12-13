@@ -24,6 +24,7 @@
 #include "localization/catalog.h"
 #include "loading/hidden_tips.h"
 #include "hooks/menu_filter.h"
+#include "hooks/settings_bridge_hooks.h"
 #include "hooks/offline_powerups.h"
 #include "hooks/render_settings.h"
 #include "hooks/dlc.h"
@@ -714,6 +715,12 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   PumpStartupWindow(pump_startup_window);
   constexpr std::string_view mount = "\\Device\\BlitzSettingsMenu";
   if(!fs::MountPayloadOverlay(*vfs,mount,root,"game:",{}, {}, {}, &error))return fail();
+  std::array<bool, localization::kLocales.size()> installed_locales{};
+  for (size_t i = 0; i < installed_locales.size(); ++i) {
+    installed_locales[i] = records.contains(
+        "ui/locale/" + std::string(localization::kLocales[i]) + "/gen/locale_keep.dtb");
+  }
+  bridge::SetInstalledLocales(installed_locales);
   // In the generated Ultimate playlist the logo with the replacement artwork
   // is the final entry. Publish that contract only after mounting the records.
   hooks::startup_splasher::ultimate_logo_playlist_installed =

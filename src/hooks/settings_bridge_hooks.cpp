@@ -39,6 +39,7 @@
 #include "settings/runtime_values.h"
 #include "settings/resolution_profiles.h"
 #include "hooks/settings_bridge.h"
+#include "hooks/settings_bridge_hooks.h"
 #include "hooks/dlc_refresh.h"
 #include "library/song_management_guest.h"
 #include "ui/notifications.h"
@@ -128,6 +129,9 @@ REX_EXTERN(__imp__sub_8241DD48);  // read_file(path), registered at 0x82421A60
 REX_EXTERN(__imp__sub_82457F50);  // size-class allocator (size, class)
 REX_EXTERN(__imp__sub_823FB260);  // DataArray(this, node_count), initial refcount 1
 REX_EXTERN(__imp__sub_8245C878);  // Symbol(out_slot, chars)
+REX_EXTERN(sub_82362520);          // SystemSetLanguage(Symbol, cheat)
+REX_EXTERN(sub_824192D0);          // Clear the DataReadFile cache
+REX_EXTERN(sub_82462FA0);          // Localize(Symbol, found, Locale*)
 
 
 
@@ -150,6 +154,8 @@ std::atomic<bool> g_mobile_mode_requested{false};
 bool g_enabled = true;
 bool g_forward_only = false;
 bool g_ultimate_refresh_trial = false;
+uint32_t g_system_language = 0;
+std::array<bool, localization::kLocales.size()> g_installed_locales{};
 ultimate_runtime::SongEntryReceipt g_song_entry_receipt;
 ultimate_runtime::SelectionReceipt g_selection_receipt;
 
@@ -350,9 +356,9 @@ bool ParseAnyRequest(const std::string_view path, Request* out, std::string* err
 void PersistProviderRows();
 
 // P9's live half, defined below with the rest of the application-strategy seam.
-void ApplyHotRows(bool force_restart = false);
+void ApplyHotRows(PPCContext* ctx = nullptr, uint8_t* base = nullptr, bool force_restart = false);
 
-void HandleRequest(const std::string_view path) {
+void HandleRequest(const std::string_view path, PPCContext& ctx, uint8_t* base) {
   Request request;
   std::string error;
   if (!ParseAnyRequest(path, &request, &error)) {
@@ -400,7 +406,7 @@ void HandleRequest(const std::string_view path) {
     // P9: and every row the commit changed whose strategy is `hot` is applied to the running
     // process now; the rest keep their restart, which is what the menu's prompt covers.
     const auto* service_sink = dynamic_cast<ServiceSink*>(g_sink);
-    ApplyHotRows(service_sink && service_sink->last_commit_restored_defaults());
+    ApplyHotRows(&ctx, base, service_sink && service_sink->last_commit_restored_defaults());
   }
 }
 
@@ -697,7 +703,62 @@ void PublishMenuVisibility(const std::map<::rb_blitz::settings::SettingId, Model
   REXLOG_INFO("settings_bridge: published menu visibility after durable commit");
 }
 
-void ApplyHotRows(bool force_restart) {
+HotApplyOutcome ApplyGuestLanguage(const Value& value, PPCContext* ctx, uint8_t* base) {
+  constexpr auto id = SettingId::kLanguage;
+  constexpr uint32_t locale_instance = 0x8298D810;
+  const auto locale = value.text == "auto" ? localization::LocaleForLanguageId(g_system_language)
+                                           : std::string_view(value.text);
+  const auto target = std::ranges::find(localization::kLocales, locale);
+  if (!ctx || value.kind != ModelValueKind::kEnum || target == localization::kLocales.end() ||
+      !g_installed_locales[target - localization::kLocales.begin()]) {
+    return {id, HotApplyStatus::kRefused, "the requested guest locale is unavailable"};
+  }
+
+  // This runs on the guest UI thread inside the settings commit, after the profile
+  // is durable and before the script repopulates the page.
+  PPCContext call = *ctx;
+  rex::ScopeGuard restore_fpscr([&] { ctx->fpscr = call.fpscr; });
+  rex::ppc::OpenCallFrame(call, base, 0x100);
+  const uint32_t slot = call.r1.u32 + 0x80;
+  const uint32_t chars = slot + 4;
+  const auto symbol = [&](std::string_view text) {
+    std::memcpy(base + chars, text.data(), text.size());
+    base[chars + text.size()] = 0;
+    rex::ppc::Call<void>(call, base, __imp__sub_8245C878, slot, chars);
+    return rex::memory::load_and_swap<uint32_t>(base + slot);
+  };
+  const uint32_t marker = symbol(localization::kGuestLocaleToken);
+  const auto read_locale = [&]() -> std::string_view {
+    const uint32_t translated =
+        rex::ppc::Call<uint32_t>(call, base, sub_82462FA0, marker, 0u, locale_instance);
+    if (!translated) return {};
+    const auto* text = reinterpret_cast<const char*>(base + translated);
+    const auto known = std::ranges::find(localization::kLocales, std::string_view(text));
+    return known == localization::kLocales.end() ? std::string_view{} : *known;
+  };
+  const auto previous = read_locale();
+  if (previous.empty())
+    return {id, HotApplyStatus::kRefused, "the active guest locale could not be identified"};
+
+  const auto reload = [&](std::string_view language) {
+    const uint32_t token = symbol(language);
+    // The reader caches the original English path before FileOpen substitutes
+    // the current language. Finish the read session on both sides of the reload.
+    rex::ppc::Call<void>(call, base, sub_824192D0);
+    rex::ppc::Call<void>(call, base, sub_82362520, token, 0u);
+    rex::ppc::Call<void>(call, base, sub_824192D0);
+    return read_locale();
+  };
+  if (locale != previous && reload(locale) != locale) {
+    if (reload(previous) != previous)
+      REXLOG_ERROR("settings_bridge: could not restore guest locale '{}'", previous);
+    return {id, HotApplyStatus::kFailed, "the guest did not load the requested locale"};
+  }
+  localization::SetActiveLocale(locale);
+  return {id, HotApplyStatus::kApplied, {}};
+}
+
+void ApplyHotRows(PPCContext* ctx, uint8_t* base, bool force_restart) {
   const std::vector<std::string>& tokens = g_queries->last_commit_changes();
   if (tokens.empty()) {
     return;
@@ -819,8 +880,13 @@ void ApplyHotRows(bool force_restart) {
     return;
   }
 
+  auto language = plan.live.extract(SettingId::kLanguage);
   std::vector<::rb_blitz::settings::HotApplyOutcome> outcomes =
       ::rb_blitz::settings::ApplyHotPlan(plan, ::rb_blitz::settings::RuntimeHotApplier());
+  if (language) {
+    outcomes.push_back(ApplyGuestLanguage(language.mapped(), ctx, base));
+    plan.live.insert(std::move(language));
+  }
   std::vector<::rb_blitz::settings::HotApplyOutcome> completed;
   for (auto& outcome : outcomes) {
     if (boot && ::rb_blitz::settings::IsResolutionProfile(outcome.id) &&
@@ -1540,12 +1606,17 @@ bool TakeWrite(PPCContext& ctx, uint8_t* base) {
     WriteResultCell(base, ctx.r3.u32, 0);
     return true;
   }
-  HandleRequest(path);
+  HandleRequest(path, ctx, base);
   WriteResultCell(base, ctx.r3.u32, 0);
   return true;
 }
 
-void Configure() {
+void SetInstalledLocales(std::array<bool, localization::kLocales.size()> installed) {
+  g_installed_locales = installed;
+}
+
+void Configure(uint32_t system_language) {
+  g_system_language = system_language;
   g_enabled = rb_blitz::settings::title::settings_bridge.Get();
   g_forward_only = rb_blitz::settings::title::settings_bridge_forward_only.Get();
   g_ultimate_refresh_trial = rb_blitz::settings::title::settings_ultimate_refresh_trial.Get();

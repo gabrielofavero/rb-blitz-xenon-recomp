@@ -367,7 +367,7 @@
 "recomp.settings.caption.settings_labels" = "Show captions like this one that describe settings"
 "recomp.settings.caption.settings_labels_menu" = "Choose whether and how to show captions like this one"
 "recomp.settings.caption.settings_scrollbar_shortcuts" = "Preview and jump to song groups when dragging the scrollbar"
-"recomp.settings.caption.settings_language" = "Choose a language, then restart"
+"recomp.settings.caption.settings_language" = "Choose the game language"
 "recomp.settings.caption.settings_launch" = "Choose the game version, language, and startup options"
 "recomp.settings.caption.settings_layout_mode" = "Match your controller automatically or choose a layout in Manual mode"
 "recomp.settings.caption.settings_layout_others" = "Handhelds and VR"

@@ -2,10 +2,11 @@
 
 `kernel.user_language` (Blitz default **0**, applied at launch) follows the
 system at 0 or selects an XLanguage ID. Help & Options → Game → Startup stores
-Auto or a locale token in the profile. File, environment, and command-line
-settings have precedence. The SDK and the title resolve the effective language
-before localized guest records and host text are used. See the
-[translation plan](../plans/in-progress/2026-11-29-translation-plan.md).
+Auto or a locale token in the profile. Changing it there reloads the game's
+locale immediately and refreshes the settings page. Auto uses the system
+language detected at launch. File, environment, and command-line settings
+have precedence. See the
+[translation plan](../plans/finished/2026-11-29-translation-plan.md).
 
 | Setting | Behavior | Default and scope | Implementation |
 | --- | --- | --- | --- |

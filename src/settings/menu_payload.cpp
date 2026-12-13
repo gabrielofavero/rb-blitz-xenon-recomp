@@ -5424,6 +5424,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           }
         }
       }
+      if (!screen::AddLocaleEntry(&roots, localization::kGuestLocaleToken, locale_id, error))
+        return false;
       for (const auto& [key, text] : screen::Labels(locale_id)) {
         std::string why;
         if (!screen::AddLocaleEntry(&roots, key, text, &why) &&
