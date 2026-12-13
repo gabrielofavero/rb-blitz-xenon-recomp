@@ -395,6 +395,9 @@ struct Row {
   bool mark_selected = false;
   std::vector<Choice> choices;
   std::string display_state;
+  std::optional<bool> forced_resolution_aspect;
+  std::string original_symbol;
+  const std::string& LocaleSymbol() const { return original_symbol.empty() ? symbol : original_symbol; }
 };
 
 struct PanelSpec {
@@ -420,6 +423,14 @@ struct PanelSpec {
   std::string title_key;
   std::string message_query = "commit.failed";
 };
+
+constexpr char kResolutionBasisProperty[] = "rbbz_resolution_basis";
+
+bool HasResolutionBasisChoices(const PanelSpec& panel) {
+  return std::ranges::any_of(panel.rows, [](const Row& row) {
+    return row.forced_resolution_aspect.has_value();
+  });
+}
 
 Row BoolRow(const char* symbol, const char* setting, const char* label, const char* description,
             bool provider_only = false) {
@@ -1172,10 +1183,10 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
     out.push_back(PanelSpec{"settings_orientation_panel", "settings_orientation_screen",
         "settings_display_screen", MenuPanels(), {
         SelectRow("settings_interface_orientation", "graphics.interface_orientation", "Interface",
-                  "Set menu orientation (restart required)",
+                  "Set menu orientation",
                   Choices({"landscape", "Landscape", "portrait", "Portrait"})),
         SelectRow("settings_gameplay_orientation", "graphics.gameplay_orientation", "Gameplay",
-                  "Rotate gameplay and HUD (restart required)",
+                  "Rotate gameplay and HUD",
                   Choices({"landscape", "Landscape", "portrait", "Portrait"})),
     }});
   }
@@ -1188,7 +1199,20 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
         SelectRow("settings_gameplay_resolution", "graphics.gameplay_resolution", "Gameplay",
                   "Set gameplay detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
         BoolRow("settings_force_16_by_9", "graphics.force_16_by_9", "Force 16:9",
-                "Use 16:9 resolutions (restart required)")}});
+                "Use 16:9 rendering proportions")}});
+    if (!g_configuration.desktop_resolution_choices[0].empty()) {
+      auto& rows = out.back().rows;
+      std::vector<Row> forced;
+      for (size_t i = 0; i < 2; ++i) {
+        rows[i].forced_resolution_aspect = false;
+        Row alternate = rows[i];
+        alternate.original_symbol = alternate.symbol;
+        alternate.symbol += "_16_by_9";
+        alternate.forced_resolution_aspect = true;
+        forced.push_back(std::move(alternate));
+      }
+      rows.insert(rows.begin() + 2, forced.begin(), forced.end());
+    }
     PanelSpec scale_panel{"settings_scale_panel", "settings_scale_screen",
         "settings_display_screen", MenuPanels(), {
         SelectRow(kScaleModeRow, kRenderScaleMode, "Mode", "Choose a render scale policy",
@@ -1224,7 +1248,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                           "settings_video_screen", MenuPanels(),
                           {
                               SelectRow("settings_aa", "graphics.anti_aliasing", "Anti-Aliasing",
-                                        "Changes to edge smoothing take effect after a restart",
+                                        "Switching into or out of Native (2x) requires a restart",
                                         Choices({"none", "None", "native", "Native (2x)",
                                                  "fxaa", "FXAA", "fxaa_extreme", "FXAA Extreme"})),
                               SelectRow("settings_filtering", "graphics.filtering",
@@ -1561,7 +1585,12 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
         row.screen = "settings_achievements_confirm_screen";
       }
       const auto choices = g_configuration.choices.find(row.setting);
-      if (choices != g_configuration.choices.end()) {
+      if (row.forced_resolution_aspect.has_value()) {
+        row.choices.clear();
+        for (const auto& [token, label] :
+             g_configuration.desktop_resolution_choices[*row.forced_resolution_aspect])
+          row.choices.push_back({token, label});
+      } else if (choices != g_configuration.choices.end()) {
         if (row.kind == Kind::kSelect) {
           row.choices.clear();
           for (const auto& [token, label] : choices->second) row.choices.push_back({token, label});
@@ -1925,6 +1954,17 @@ Node PopulateMenu(const PanelSpec& panel) {
   // byte for byte, and then crashes the guest on entry with `read of guest 0x00000008` - measured.
   // `TestDoTakesStatementsDirectly` pins the shape.
   body.push_back(Arr({Var("rows"), Cmd({Sym("array"), Arr(std::move(literal))})}));
+  if (HasResolutionBasisChoices(panel)) {
+    // The guest's `do` binds local declarations before its runnable statements.
+    const auto forced = Var("resolution_basis");
+    body.push_back(Arr({forced, Cmd({Sym("file_exists"), Str(kForcedResolutionProfileQuery)})}));
+    body.push_back(Cmd({Var("this"), Sym("set"), Sym(kResolutionBasisProperty), forced}));
+    for (const Row& row : panel.rows) {
+      if (!row.forced_resolution_aspect.has_value()) continue;
+      const auto hide = *row.forced_resolution_aspect ? Cmd({Sym("!"), forced}) : forced;
+      body.push_back(Cmd({Sym("if"), hide, DropAll(RowSymbols(row))}));
+    }
+  }
 
   std::vector<std::string> hidden;
   std::vector<std::string> manual_layout_rows;
@@ -1985,7 +2025,6 @@ Node PopulateMenu(const PanelSpec& panel) {
                           Drop(row.symbol), Drop(row.symbol + "_selected")}));
     }
   }
-
   for (Node& statement : FillStatements()) {
     body.push_back(std::move(statement));
   }
@@ -2323,12 +2362,15 @@ struct Cell {
   size_t index = 0;
 };
 
-std::vector<Cell> Cells(const PanelSpec& panel, const bool provider_active) {
+std::vector<Cell> Cells(const PanelSpec& panel, const bool provider_active,
+                        std::optional<bool> forced_aspect = {}) {
   std::vector<Cell> cells;
   for (const Row& row : panel.rows) {
     if (row.provider_only && !provider_active) {
       continue;
     }
+    if (forced_aspect && row.forced_resolution_aspect && forced_aspect != row.forced_resolution_aspect)
+      continue;
     Cell cell;
     cell.row = &row;
     cell.symbols = RowSymbols(row);
@@ -2434,7 +2476,12 @@ Node MoveMember(const PanelSpec& panel, const char* name, const bool forward) {
     return false;
   }();
   Node body = DirectionTable(Cells(panel, false), forward, suppress_help, LiveBindingRows(panel));
-  if (has_provider_row) {
+  if (HasResolutionBasisChoices(panel)) {
+    const auto rendered_basis = Cmd({Var("this"), Sym("get"), Sym(kResolutionBasisProperty)});
+    body = Cmd({Sym("if_else"), rendered_basis,
+                DirectionTable(Cells(panel, false, true), forward, suppress_help, false),
+                DirectionTable(Cells(panel, false, false), forward, suppress_help, false)});
+  } else if (has_provider_row) {
     body = Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(kProviderQuery)}),
                 DirectionTable(Cells(panel, true), forward, suppress_help, LiveBindingRows(panel)),
                 std::move(body)});
@@ -2715,6 +2762,13 @@ Node PanelDefinition(const PanelSpec& panel) {
       std::move(exit_member),
       Arr({Sym("on_select_msg"), Cmd({Sym("shell_sfx"), Sym("play_select")})}),
   };
+  if (HasResolutionBasisChoices(panel)) {
+    members.emplace_back(Arr({Sym(kResolutionBasisProperty), Node::Int(0)}));
+    members.emplace_back(Arr({Sym("poll"), Cmd({Sym("if"),
+        Cmd({Sym("!="), Cmd({Var("this"), Sym("get"), Sym(kResolutionBasisProperty)}),
+                        Cmd({Sym("file_exists"), Str(kForcedResolutionProfileQuery)})}),
+        Cmd({Var("this"), Sym("populate_menu")})})}));
+  }
   if (panel.name == "settings_display_confirm_panel" ||
       panel.name == "settings_display_confirm_pause_panel") {
     // The host timer can revert without a button press. Leave the guest's
@@ -2999,7 +3053,7 @@ std::string HelpTextFor(std::string_view symbol) {
       if (row.symbol != symbol) continue;
       if (next_song && settings::ultimate_runtime::NextSongHelpSetting(symbol) ==
                            settings::SettingId::kUnknown) return {};
-      auto key = "recomp.settings.caption." + row.symbol;
+      auto key = "recomp.settings.caption." + row.LocaleSymbol();
       if (row.setting == "general.language" && g_configuration.disabled.contains(row.setting)) {
         key = "recomp.settings.caption.language_override";
       } else if (row.symbol == "settings_fps_limit" && g_configuration.mobile_video_modes) {
@@ -4321,7 +4375,7 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
       const bool scale_on_display = g_configuration.render_scales_in_display &&
                                     (row.symbol == kInterfaceScale || row.symbol == kGameplayScale);
       const std::string label = translate("label", scale_on_display ? row.symbol + "_inline"
-                                                                    : row.symbol, row.label);
+                                                                    : row.LocaleSymbol(), row.label);
       if (row.kind == Kind::kBool) {
         const bool visibility = row.visibility != Row::Visibility::kToggle;
         const bool shows_when_on = row.visibility == Row::Visibility::kShowWhenOn;

@@ -156,12 +156,12 @@ The table lists the English row names and their authored help captions in Help &
 | Video → Display | Overscan | Fill the screen to its edges |
 | Display → Resolution | Interface | Set menu detail (higher resolutions may require a restart) |
 | Display → Resolution | Gameplay | Set gameplay detail (higher resolutions may require a restart) |
-| Display → Resolution | Force 16:9 | Use 16:9 resolutions (restart required) |
+| Display → Resolution | Force 16:9 | Use 16:9 resolutions |
 | Display → Render Scale | Interface | 1.0 uses native device pixels and may require a restart |
 | Display → Render Scale | Gameplay | 1.0 uses native device pixels and may require a restart |
-| Display → Orientation (desktop) | Interface | Set menu orientation (restart required) |
-| Display → Orientation (desktop) | Gameplay | Rotate gameplay and HUD (restart required) |
-| Video → Graphics | Anti-Aliasing | Smooth edges at a possible performance cost |
+| Display → Orientation (desktop) | Interface | Set menu orientation |
+| Display → Orientation (desktop) | Gameplay | Rotate gameplay and HUD |
+| Video → Graphics | Anti-Aliasing | Switching into or out of Native (2x) requires a restart |
 | Video → Graphics | Texture Filtering | Sharpen textures at a possible performance cost |
 | Video → Graphics | Depth of Field | Blur distant scenery |
 | Video → Graphics | Renderer | Set graphics backend (restart required) |

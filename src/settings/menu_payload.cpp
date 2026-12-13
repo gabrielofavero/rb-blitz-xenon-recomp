@@ -4829,7 +4829,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   const bool portrait_hud = portrait_gameplay.value_or(portrait_interface);
   namespace screen = ui::screen;
   namespace font = ui::input_font;
-  const bool mobile_splash = screen::CurrentMenuConfiguration().mobile_window_orientation;
+  const bool mobile_splash = screen::CurrentMenuConfiguration().DynamicWindowLayout();
   const bool portrait_results = portrait_interface || mobile_splash;
   const bool download_prompt = screen::CurrentMenuConfiguration().rhythmverse_row ||
                                screen::CurrentMenuConfiguration().menu_refresh_trial;
@@ -5154,7 +5154,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             !screen::RerouteRow(&roots, screen::kPauseMenuRow,
             {Node::Command({Node::Symbol("ui"), Node::Symbol("goto_screen"),
                              Node::Symbol(screen::kRootPauseScreen)})}, error)) return false;
-        if (screen::CurrentMenuConfiguration().mobile_window_orientation &&
+        if (screen::CurrentMenuConfiguration().DynamicWindowLayout() &&
             !AddMobilePauseLayout(&roots, screen::CurrentMenuConfiguration().portrait_aspect,
                                   false, error)) return false;
         // P7: the in-song list's Controls row is retail's own `pause_controls` case, which opened
@@ -5167,7 +5167,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       }) || !edit("ui/av_options/gen/av_options.dtb", [&](auto& roots) {
         return screen::ReorganizeAudioPage(&roots, error) && RetargetAudioBassBoost(&roots, error);
       })) return false;
-  if (screen::CurrentMenuConfiguration().mobile_window_orientation &&
+  if (screen::CurrentMenuConfiguration().DynamicWindowLayout() &&
       !edit("ui/pause/gen/exit_game_confirmation.dtb", [&](auto& roots) {
         return AddMobilePauseLayout(&roots, screen::CurrentMenuConfiguration().portrait_aspect,
                                     true, error);
@@ -5633,7 +5633,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   // Independently enabled tabs share one cyclic route and one header appearance.
   const auto& menu_config = screen::CurrentMenuConfiguration();
-  const bool mobile_songs = menu_config.mobile_window_orientation;
+  const bool mobile_songs = menu_config.DynamicWindowLayout();
   ui::input_font::MobileSongSceneGroups mobile_song_groups;
   if (mobile_songs) {
     namespace font = ui::input_font;
@@ -6362,10 +6362,6 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           !ui::input_font::PreparePortraitSongList(source, buttons, grouped, &scene, error)) return false;
       built[grouped ? ui::input_font::kPortraitSongListRecord : ui::input_font::kPortraitSongSearchRecord] = std::move(scene);
     }
-    if (!read(ui::input_font::kInlineHelpRecord, &source, error) ||
-        !ui::input_font::PreparePortraitActions(source,
-            screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
-    built[ui::input_font::kPortraitActionsRecord] = std::move(scene);
     if (!mobile_splash) {
       if (!read(ui::input_font::kLoadingRecord, &source, error) ||
           !ui::input_font::PreparePortraitSongLoading(source, songs_aspect, &scene, error)) return false;
@@ -6406,6 +6402,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       built[ui::input_font::kSplashRecord] = std::move(themed);
     }
   }
+  if (portrait_interface || mobile_splash) {
+    // Dual-layout scenes load their hidden portrait footers in landscape too.
+    std::vector<uint8_t> source, scene;
+    if (!read(font::kInlineHelpRecord, &source, error) ||
+        !font::PreparePortraitActions(source, menu_config.portrait_aspect, &scene, error)) return false;
+    built[font::kPortraitActionsRecord] = std::move(scene);
+  }
   if (mobile_splash) {
     namespace font = ui::input_font;
     std::vector<uint8_t> source, buttons, scene;
@@ -6438,7 +6441,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   if (!read("ui/pause/gen/confirmation_message.milo_xbox",
             &built["ui/pause/gen/settings_confirmation.milo_xbox"], error)) return false;
-  if (screen::CurrentMenuConfiguration().mobile_window_orientation) {
+  if (screen::CurrentMenuConfiguration().DynamicWindowLayout()) {
     namespace font = ui::input_font;
     std::vector<uint8_t> pause, buttons;
     const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;

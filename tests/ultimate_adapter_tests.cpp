@@ -260,7 +260,8 @@ void TestBindings() {
     CHECK_FALSE(bindings[i].token.empty());
     CHECK_FALSE(bindings[i].variable.empty());
     CHECK_TRUE(bindings[i].id != SettingId::kUnknown);
-    if (rb_blitz::settings::ultimate_runtime::IsHudBinding(bindings[i])) {
+    if (rb_blitz::settings::ultimate_runtime::IsHudBinding(bindings[i]) ||
+        bindings[i].id == SettingId::kDisableDof) {
       CHECK_TRUE(bindings[i].strategy == Strategy::kHot);
       CHECK_FALSE(bindings[i].evidence.empty());
     } else if (std::ranges::find(next_song_rows, bindings[i].id) != next_song_rows.end()) {

@@ -187,6 +187,8 @@ class SettingsBoot {
                                   const Value& value);
   void AcknowledgeControllerLayout(uint64_t ticket, const std::string& scheme);
   void NoteResolutionProfileQueued(SettingId id, uint64_t generation, const Value& value);
+  void NoteAntiAliasingQueued(uint64_t ticket, uint64_t generation, const Value& value);
+  void ObserveAntiAliasingReceipt();
   void AcknowledgeResolutionProfile(SettingId id, const Value& value, bool applied,
                                     const std::string& error = {});
   // A successful live write advances the running baseline. A failed write leaves it unchanged,
@@ -277,6 +279,7 @@ class SettingsBoot {
   };
   std::map<SettingId, QueuedControllerLayout> controller_layout_queue_;
   std::map<SettingId, std::pair<uint64_t, Value>> resolution_profiles_queued_;
+  uint64_t anti_aliasing_ticket_ = 0;
   unsigned application_diagnostics_logged_ = 0;
   // Rows a live apply pass could not apply this session (see `NoteRestartRows`).
   std::vector<SettingId> restart_rows_noted_;

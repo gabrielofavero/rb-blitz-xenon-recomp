@@ -1,0 +1,327 @@
+diff --git a/include/rex/gpu/graphics_anti_aliasing.h b/include/rex/gpu/graphics_anti_aliasing.h
+new file mode 100644
+--- /dev/null
++++ b/include/rex/gpu/graphics_anti_aliasing.h
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <rex/module.h>
++#include <rex/types.h>
++
++namespace rex::gpu {
++
++enum class AntiAliasingMode : u8 { kNone, kNative2x, kFxaa, kFxaaExtreme };
++enum class AntiAliasingQueueResult : u8 { kUnavailable, kNeedsRestart, kQueued };
++
++struct AntiAliasingReceipt {
++  u64 ticket = 0;
++  bool applied = false;
++};
++
++/** Optional swap post effect control. Calls are serialized with title attach and detach.
++ * Queue requests use nonzero tickets. A receipt identifies the first submitted output that
++ * consumed or declined the request. Native sample layout is fixed for the attached title.
++ */
++REX_DECLARE_INTERFACE(IGraphicsAntiAliasing, 1)
++  virtual AntiAliasingQueueResult QueueAntiAliasing(AntiAliasingMode mode, u64 ticket) = 0;
++  virtual AntiAliasingReceipt GetAntiAliasingReceipt() const = 0;
++};
++
++}  // namespace rex::gpu
+diff --git a/include/rex/gpu/xenos_graphics_driver.h b/include/rex/gpu/xenos_graphics_driver.h
+--- a/include/rex/gpu/xenos_graphics_driver.h
++++ b/include/rex/gpu/xenos_graphics_driver.h
+@@ -11,6 +11,7 @@
+ #pragma once
+ 
+ #include <rex/gpu/graphics_driver.h>
++#include <rex/gpu/graphics_anti_aliasing.h>
+ #include <rex/gpu/graphics_preparation_service.h>
+ #include <rex/gpu/texture_override.h>
+ #include <rex/types.h>
+@@ -56,6 +57,11 @@
+ 
+   /** Writes a GPU register for the guest. Any guest thread. */
+   virtual void WriteRegister(u32 index, u32 value) = 0;
++
++  virtual AntiAliasingQueueResult QueueAntiAliasing(AntiAliasingMode, u64) {
++    return AntiAliasingQueueResult::kUnavailable;
++  }
++  virtual AntiAliasingReceipt GetAntiAliasingReceipt() const { return {}; }
+ };
+ 
+ }  // namespace rex::gpu
+diff --git a/src/gpu/graphics_module.cpp b/src/gpu/graphics_module.cpp
+--- a/src/gpu/graphics_module.cpp
++++ b/src/gpu/graphics_module.cpp
+@@ -108,8 +108,9 @@
+ }
+ 
+ IInterface* GraphicsModule::QueryInterface(std::string_view name, u32 version) {
+-  return FindModuleInterface<rex::gpu::IGraphicsSystem, IGraphicsControl, IGraphicsPreparation, IGraphicsPresentation, ITextureOverrides, IGraphicsActivity>(GetOrCreateSystem(), name,
+-                                                                          version);
++  return FindModuleInterface<rex::gpu::IGraphicsSystem, IGraphicsControl, IGraphicsPreparation,
++                             IGraphicsPresentation, ITextureOverrides, IGraphicsActivity,
++                             IGraphicsAntiAliasing>(GetOrCreateSystem(), name, version);
+ }
+ 
+ }  // namespace rex::gpu
+diff --git a/src/gpu/graphics_module.h b/src/gpu/graphics_module.h
+--- a/src/gpu/graphics_module.h
++++ b/src/gpu/graphics_module.h
+@@ -36,7 +36,8 @@
+  public:
+   REX_MODULE_SERVES(::rex::gpu::IGraphicsSystem, ::rex::gpu::IGraphicsControl,
+                     ::rex::gpu::IGraphicsPreparation, ::rex::gpu::IGraphicsPresentation,
+-                    ::rex::gpu::ITextureOverrides, ::rex::gpu::IGraphicsActivity)
++                    ::rex::gpu::ITextureOverrides, ::rex::gpu::IGraphicsActivity,
++                    ::rex::gpu::IGraphicsAntiAliasing)
+ 
+   std::string_view GetName() const override { return "rexgpu"; }
+   std::span<const InterfaceType> GetRequiredInterfaces() const override;
+diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
+--- a/src/gpu/graphics_system.cpp
++++ b/src/gpu/graphics_system.cpp
+@@ -76,6 +76,15 @@
+ GraphicsPreparationProgress GraphicsSystem::QueryShaderStoragePreparation() const {
+   return state_->xenos ? state_->xenos->QueryShaderStoragePreparation()
+                        : GraphicsPreparationProgress{};
++}
++
++AntiAliasingQueueResult GraphicsSystem::QueueAntiAliasing(AntiAliasingMode mode, u64 ticket) {
++  return state_->xenos ? state_->xenos->QueueAntiAliasing(mode, ticket)
++                       : AntiAliasingQueueResult::kUnavailable;
++}
++
++AntiAliasingReceipt GraphicsSystem::GetAntiAliasingReceipt() const {
++  return state_->xenos ? state_->xenos->GetAntiAliasingReceipt() : AntiAliasingReceipt{};
+ }
+ 
+ PresentationState GraphicsSystem::GetPresentationState() const {
+diff --git a/src/gpu/graphics_system.h b/src/gpu/graphics_system.h
+--- a/src/gpu/graphics_system.h
++++ b/src/gpu/graphics_system.h
+@@ -18,6 +18,7 @@
+ #include <rex/gpu/graphics_driver.h>
+ #include <rex/gpu/graphics_system.h>
+ #include <rex/gpu/graphics_activity.h>
++#include <rex/gpu/graphics_anti_aliasing.h>
+ #include <rex/gpu/graphics_preparation_service.h>
+ #include <rex/gpu/texture_override.h>
+ #include <rex/utility.h>
+@@ -33,7 +34,9 @@
+ 
+ /** Runs the graphics driver and routes the Vd calls. The app starts and stops it. */
+ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsControl,
+-                             public IGraphicsPreparation, public IGraphicsPresentation, public ITextureOverrides, public IGraphicsActivity {
++                             public IGraphicsPreparation, public IGraphicsPresentation,
++                             public ITextureOverrides, public IGraphicsActivity,
++                             public IGraphicsAntiAliasing {
+  public:
+   GraphicsSystem();
+   ~GraphicsSystem() override;
+@@ -51,6 +54,8 @@
+                                      u64 configuration = 0) override;
+   void RequestCancelShaderStoragePreparation() override;
+   GraphicsPreparationProgress QueryShaderStoragePreparation() const override;
++  AntiAliasingQueueResult QueueAntiAliasing(AntiAliasingMode mode, u64 ticket) override;
++  AntiAliasingReceipt GetAntiAliasingReceipt() const override;
+   PresentationState GetPresentationState() const override;
+   bool CaptureGuestOutput(CaptureImage& image) override;
+   void ReportFrame() override;
+diff --git a/src/gpu/xenos/command_processor.cpp b/src/gpu/xenos/command_processor.cpp
+--- a/src/gpu/xenos/command_processor.cpp
++++ b/src/gpu/xenos/command_processor.cpp
+@@ -410,6 +410,27 @@
+   }
+   swap_post_effect_desired_ = swap_post_effect;
+   CallInThread([this, swap_post_effect]() { swap_post_effect_actual_ = swap_post_effect; });
++}
++
++void CommandProcessor::QueueSwapPostEffect(SwapPostEffect effect, u64 ticket) {
++  CallInThread([this, effect, ticket]() {
++    pending_swap_post_effect_ = effect;
++    pending_swap_post_effect_ticket_ = ticket;
++  });
++}
++
++AntiAliasingReceipt CommandProcessor::GetAntiAliasingReceipt() const {
++  std::lock_guard lock(anti_aliasing_receipt_mutex_);
++  return anti_aliasing_receipt_;
++}
++
++void CommandProcessor::CompleteSwapPostEffect(SwapPostEffect submitted_effect) {
++  if (!HasPendingSwapPostEffect()) return;
++  const bool applied = submitted_effect == pending_swap_post_effect_;
++  if (applied) swap_post_effect_actual_ = submitted_effect;
++  std::lock_guard lock(anti_aliasing_receipt_mutex_);
++  anti_aliasing_receipt_ = {pending_swap_post_effect_ticket_, applied};
++  pending_swap_post_effect_ticket_ = 0;
+ }
+ 
+ void CommandProcessor::WorkerThreadMain() {
+diff --git a/src/gpu/xenos/command_processor.h b/src/gpu/xenos/command_processor.h
+--- a/src/gpu/xenos/command_processor.h
++++ b/src/gpu/xenos/command_processor.h
+@@ -12,6 +12,7 @@
+ #pragma once
+ 
+ #include <rex/gpu/graphics_preparation.h>
++#include <rex/gpu/graphics_anti_aliasing.h>
+ #include <atomic>
+ #include <chrono>
+ #include <bit>
+@@ -124,6 +125,8 @@
+ 
+   // "Desired" is for the external thread managing the post processing effect.
+   void SetDesiredSwapPostEffect(SwapPostEffect swap_post_effect);
++  void QueueSwapPostEffect(SwapPostEffect effect, u64 ticket);
++  AntiAliasingReceipt GetAntiAliasingReceipt() const;
+   /**
+    * Issues a swap. The front buffer may be a texture written by the CPU, not a resolve destination.
+    */
+@@ -396,6 +399,11 @@
+   virtual bool IssueCopy() = 0;
+ 
+   SwapPostEffect GetActualSwapPostEffect() const { return swap_post_effect_actual_; }
++  bool HasPendingSwapPostEffect() const { return pending_swap_post_effect_ticket_ != 0; }
++  SwapPostEffect GetSwapPostEffectForFrame() const {
++    return HasPendingSwapPostEffect() ? pending_swap_post_effect_ : swap_post_effect_actual_;
++  }
++  void CompleteSwapPostEffect(SwapPostEffect submitted_effect);
+ 
+   ReadbackResolveMode GetReadbackResolveMode(bool legacy_readback_resolve_enabled) const;
+   bool IsReadbackMemexportEnabled() const;
+@@ -470,6 +478,10 @@
+ 
+   SwapPostEffect swap_post_effect_desired_ = SwapPostEffect::kNone;
+   SwapPostEffect swap_post_effect_actual_ = SwapPostEffect::kNone;
++  SwapPostEffect pending_swap_post_effect_ = SwapPostEffect::kNone;
++  u64 pending_swap_post_effect_ticket_ = 0;
++  mutable std::mutex anti_aliasing_receipt_mutex_;
++  AntiAliasingReceipt anti_aliasing_receipt_;
+ 
+   PresentResizeTracker present_resize_tracker_;
+ 
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -2227,7 +2227,7 @@
+         const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+         ID3D12Device* device = provider.GetDevice();
+ 
+-        SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
++        SwapPostEffect swap_post_effect = GetSwapPostEffectForFrame();
+         bool use_fxaa = swap_post_effect == SwapPostEffect::kFXAA ||
+                         swap_post_effect == SwapPostEffect::kFXAAExtreme;
+         if (use_fxaa) {
+@@ -2465,7 +2465,10 @@
+         // Submit all commands before returning the image, as the presenter submits its own after.
+         SubmitBarriers();
+         present_timing.Finish();
+-        EndSubmission(true);
++        const u64 submission = GetCurrentSubmission();
++        if (EndSubmission(true) && GetCurrentSubmission() > submission) {
++          CompleteSwapPostEffect(swap_post_effect);
++        }
+         return true;
+       });
+ 
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -2689,7 +2689,7 @@
+     return;
+   }
+ 
+-  SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
++  SwapPostEffect swap_post_effect = GetSwapPostEffectForFrame();
+ 
+   u32 frontbuffer_width_scaled, frontbuffer_height_scaled;
+   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
+@@ -3342,7 +3342,7 @@
+         vulkan_device->GetResizeMemory()->SubmitFrontbufferSize(
+             frontbuffer_width, frontbuffer_height, submission, swap_geometry_version_);
+ #else
+-        if (swap_geometry_version_) {
++        if (swap_geometry_version_ || HasPendingSwapPostEffect()) {
+           const u64 submission = GetCurrentSubmission();
+           if (!EndSubmission(true) || GetCurrentSubmission() <= submission)
+             return false;
+@@ -3350,6 +3350,7 @@
+           EndSubmission(true);
+         }
+ #endif
++        CompleteSwapPostEffect(use_fxaa ? swap_post_effect : SwapPostEffect::kNone);
+         return true;
+       },
+       observed_swap_id, swap_geometry_version_, swap_drawable_width_, swap_drawable_height_);
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+--- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
++++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+@@ -157,6 +157,7 @@
+     CreateProvider(false);
+   }
+ 
++  native_2x_at_attach_ = native_2x_msaa.Get();
+   command_processor_ = CreateCommandProcessor();
+   if (!command_processor_->Initialize()) {
+     REXGPU_ERROR("Unable to initialize command processor");
+@@ -225,6 +226,36 @@
+                             : GraphicsPreparationProgress{};
+ }
+ 
++AntiAliasingQueueResult XenosGraphicsDriverBase::QueueAntiAliasing(AntiAliasingMode mode, u64 ticket) {
++  if (!ticket || !command_processor_ || !GetHostPresenter()) {
++    return AntiAliasingQueueResult::kUnavailable;
++  }
++  // Native 2x determines EDRAM ownership, transfer pipelines and shader translation at attach.
++  if ((mode == AntiAliasingMode::kNative2x) != native_2x_at_attach_) {
++    return AntiAliasingQueueResult::kNeedsRestart;
++  }
++  using Effect = CommandProcessor::SwapPostEffect;
++  switch (mode) {
++    case AntiAliasingMode::kNone:
++    case AntiAliasingMode::kNative2x:
++      command_processor_->QueueSwapPostEffect(Effect::kNone, ticket);
++      break;
++    case AntiAliasingMode::kFxaa:
++      command_processor_->QueueSwapPostEffect(Effect::kFXAA, ticket);
++      break;
++    case AntiAliasingMode::kFxaaExtreme:
++      command_processor_->QueueSwapPostEffect(Effect::kFXAAExtreme, ticket);
++      break;
++    default:
++      return AntiAliasingQueueResult::kUnavailable;
++  }
++  return AntiAliasingQueueResult::kQueued;
++}
++
++AntiAliasingReceipt XenosGraphicsDriverBase::GetAntiAliasingReceipt() const {
++  return command_processor_ ? command_processor_->GetAntiAliasingReceipt() : AntiAliasingReceipt{};
++}
++
+ void XenosGraphicsDriverBase::DetachTitle() {
+   vsync_worker_running_ = false;
+   vsync_worker_thread_ = ScopeGuard();
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_graphics_driver_base.h
+--- a/src/gpu/xenos/xenos_graphics_driver_base.h
++++ b/src/gpu/xenos/xenos_graphics_driver_base.h
+@@ -88,6 +88,8 @@
+                                      u64 configuration) override;
+   void RequestCancelShaderStoragePreparation() override;
+   GraphicsPreparationProgress QueryShaderStoragePreparation() const override;
++  AntiAliasingQueueResult QueueAntiAliasing(AntiAliasingMode mode, u64 ticket) override;
++  AntiAliasingReceipt GetAntiAliasingReceipt() const override;
+ 
+   FrameStatus WaitForFrame(u32 timeout_ms) override;
+   void ResizeSurface(u32 width, u32 height) override;
+@@ -200,6 +202,7 @@
+   std::shared_ptr<ITextureOverrideSource> texture_override_source_;
+   bool shader_storage_opened_ = false;
+   bool shader_storage_deferred_ = false;
++  bool native_2x_at_attach_ = false;
+   std::mutex frame_mutex_;
+   std::condition_variable frame_signal_;
+   u64 swap_count_ = 0;

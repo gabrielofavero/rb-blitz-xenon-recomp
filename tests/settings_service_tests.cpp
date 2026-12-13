@@ -186,7 +186,8 @@ void TestNotePrecisionRoundTrip() {
   CHECK_FALSE(service.Set(txn, id, EnumV("wide"), service.capability_revision()).ok);
   CHECK_TRUE(service.Set(txn, id, EnumV("loose"), service.capability_revision()).ok);
   const auto saved = service.Commit(txn);
-  CHECK_TRUE(saved.status == CommitStatus::kSaved && saved.restart_required);
+  CHECK_TRUE(saved.status == CommitStatus::kSaved && !saved.restart_required);
+  CHECK_TRUE(service.DescriptorFor(id)->strategy == ApplicationStrategy::kNextSong);
   CHECK_FALSE(saved.provider_written);
 
   Service reloaded(paths);
@@ -544,7 +545,7 @@ void TestShowHeadersRoundTrip() {
 }
 
 void TestMusicNavigationRoundTrip() {
-  BeginCase("service: menu-music navigation is a default-on native restart setting and persists off");
+  BeginCase("service: menu-music navigation is a default-on live native setting and persists off");
   Scratch scratch;
   const auto paths = Paths(scratch);
   Service service(paths);
@@ -560,14 +561,14 @@ void TestMusicNavigationRoundTrip() {
   CHECK_TRUE(descriptor->category == Category::kInterface);
   CHECK_TRUE(descriptor->provider == Provider::kNative);
   CHECK_TRUE(descriptor->widget == WidgetKind::kBoolean);
-  CHECK_TRUE(descriptor->strategy == ApplicationStrategy::kRestart);
+  CHECK_TRUE(descriptor->strategy == ApplicationStrategy::kHot);
   CHECK_TRUE(descriptor->compiled_default.boolean);
   CHECK_TRUE(service.EffectiveValue(id).boolean);
   const auto txn = service.BeginEdit(service.revision());
   CHECK_TRUE(service.Set(txn, id, BoolV(false), service.capability_revision()).ok);
   const auto committed = service.Commit(txn);
   CHECK_TRUE(committed.status == CommitStatus::kSaved);
-  CHECK_TRUE(committed.restart_required);
+  CHECK_FALSE(committed.restart_required);
   Service reloaded(paths);
   reloaded.Boot(nullptr, PathEntry{}, nullptr);
   CHECK_FALSE(reloaded.EffectiveValue(id).boolean);
@@ -1251,12 +1252,15 @@ void TestCvarVocabulary() {
   const std::vector<CvarAssignment> fxaa = AntiAliasingToCvars("fxaa");
   CHECK_TRUE(fxaa[0].value == "false" && fxaa[1].value == "fxaa");
 
-  BeginCase("cvars: filtering never writes the label as the value");
+  BeginCase("cvars: texture filtering converts every selection to the live GPU value");
+  constexpr std::pair<std::string_view, int32_t> kFilteringValues[] = {
+      {"native", -1}, {"none", 0}, {"1x", 1}, {"2x", 2}, {"4x", 3}, {"8x", 4}, {"16x", 5}};
   int32_t value = 0;
-  CHECK_TRUE(FilteringToCvarValue("16x", &value));
-  CHECK_EQ(value, 5);
-  CHECK_TRUE(FilteringToCvarValue("native", &value));
-  CHECK_EQ(value, -1);
+  for (const auto& [token, expected] : kFilteringValues) {
+    CHECK_TRUE(FilteringToCvarValue(token, &value));
+    CHECK_EQ(value, expected);
+  }
+  CHECK_FALSE(FilteringToCvarValue("32x", &value));
 
   BeginCase("cvars: target translates to ultimate_mode and license_mask");
   LicensePolicy policy;
@@ -1905,7 +1909,7 @@ void TestOrientationProfiles() {
                              service.capability_revision()).ok);
       const auto saved = service.Commit(txn);
       CHECK_TRUE(saved.status == CommitStatus::kSaved);
-      CHECK_TRUE(saved.restart_required);
+      CHECK_FALSE(saved.restart_required);
       Service reloaded(paths, release);
       reloaded.Boot(nullptr, {}, nullptr);
       reloaded.SetCapabilities(Capabilities());
@@ -2191,19 +2195,28 @@ void TestResolutionProfileAspectBootPolicy() {
       if (!force) CHECK_TRUE(field.correction_reason_key == "settings.graphics.for_display");
     }
 
-    BeginCase("Force 16:9 saves a restart change without replacing the active profile choices");
+    BeginCase("Force 16:9 follows the applied aspect and preserves both saved resolution tiers");
     const auto txn = service.BeginEdit(service.revision());
     CHECK_TRUE(service.Set(txn, SettingId::kForce16By9, BoolV(!force),
                            service.capability_revision()).ok);
     const auto saved = service.Commit(txn);
     CHECK_TRUE(saved.status == CommitStatus::kSaved);
-    CHECK_TRUE(saved.restart_required);
+    CHECK_FALSE(saved.restart_required);
     ++caps.revision;
     service.SetCapabilities(caps);
     CHECK_TRUE(tokens(service) == expected);
     CHECK_EQ(service.ResolutionProfileDisplay().width, force ? 1920 : 2560);
     CHECK_TRUE(service.store().document().values.at(SettingId::kInterfaceResolution).text == "1280x720");
     CHECK_TRUE(service.store().document().values.at(SettingId::kGameplayResolution).text == "1600x900");
+    service.SetResolutionProfileAspect(!force);
+    CHECK_EQ(service.UsesForcedResolutionAspect(), !force);
+    CHECK_EQ(service.ResolutionProfileDisplay().width, force ? 2560 : 1920);
+    CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceResolution).text ==
+               (force ? "1707x720" : "1280x720"));
+    CHECK_TRUE(service.EffectiveValue(SettingId::kGameplayResolution).text ==
+               (force ? "2133x900" : "1600x900"));
+    service.SetResolutionProfileAspect(force);
+    CHECK_TRUE(tokens(service) == expected);
 
     Service reloaded(paths, schema::SettingsForRelease(schema::HostPlatform::kWindows, "test"));
     CHECK_TRUE(reloaded.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);

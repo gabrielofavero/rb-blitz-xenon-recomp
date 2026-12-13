@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack. **108 SDK patches** target exact
+Status: registered production stack. **109 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0136**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0137**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -45,6 +45,16 @@ MoltenVK), independent of host architecture. Windows AMD64 compilation and
 full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
+
+[0137](0137-runtime-swap-anti-aliasing.patch) owns the optional live swap
+post effect request and its completion receipt. The renderer commits None,
+FXAA or FXAA Extreme after submitting the matching D3D12 or Vulkan output.
+If an FXAA request reaches gamma-only fallback, it retains the previous
+mode and reports a refusal to the title. Vulkan attachment, transfer and
+shader caches still capture the Native 2x sample layout during initialization,
+as do the D3D12 render-target and transfer caches. Changes into or out of
+Native 2x require a restart. Shader preparation remains under patch 0021.
+The null Xenos backend declines requests because it has no swap presenter.
 
 [0136](0136-xenos-register-write-dispatch.patch) owns the shared PM4
 register dispatch optimization. In-range writes use a register membership

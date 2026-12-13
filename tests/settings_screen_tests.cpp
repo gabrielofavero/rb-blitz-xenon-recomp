@@ -4056,7 +4056,7 @@ void TestResolutionProfileRows() {
     const auto caption = HelpTextFor(std::string("settings_") + scope + "_orientation");
     CHECK_TRUE(!caption.empty() && caption.size() <= 96);
   }
-  BeginCase("Force 16:9 is an optional desktop resolution preference requiring restart");
+  BeginCase("Force 16:9 is an optional desktop resolution preference with a live path");
   CHECK_EQ(static_cast<uint16_t>(settings::SettingId::kForce16By9), 33);
   CHECK_TRUE(settings::SettingIdToken(settings::SettingId::kForce16By9) == "force_16_by_9");
   const auto* force = settings::schema::FindRow(settings::SettingId::kForce16By9);
@@ -4064,7 +4064,7 @@ void TestResolutionProfileRows() {
   if (force) {
     CHECK_TRUE(force->descriptor.value_kind == settings::ValueKind::kBool);
     CHECK_FALSE(force->descriptor.compiled_default.boolean);
-    CHECK_TRUE(force->descriptor.strategy == settings::ApplicationStrategy::kRestart);
+    CHECK_TRUE(force->descriptor.strategy == settings::ApplicationStrategy::kHot);
     CHECK_TRUE(force->group == "resolution_profiles");
   }
   for (const auto platform : {settings::schema::HostPlatform::kWindows,
@@ -4087,7 +4087,13 @@ void TestResolutionProfileRows() {
   for (const bool mobile : {false, true}) {
     MenuConfiguration configuration;
     if (mobile) configuration.hidden.insert("graphics.force_16_by_9");
-    else configuration.hidden.insert("graphics.mobile_render_scale_mode");
+    else {
+      configuration.hidden.insert("graphics.mobile_render_scale_mode");
+      configuration.desktop_resolution_choices[0] =
+          {{"native", "2560x1080"}, {"2133x900", "2133x900"}, {"1707x720", "1707x720"}};
+      configuration.desktop_resolution_choices[1] =
+          {{"native", "1920x1080"}, {"1600x900", "1600x900"}, {"1280x720", "1280x720"}};
+    }
     for (const auto* scope : {"interface", "gameplay"}) {
       configuration.hidden.insert(std::string("graphics.") + scope +
                                   (mobile ? "_resolution" : "_render_scale"));
@@ -4107,6 +4113,7 @@ void TestResolutionProfileRows() {
     CHECK_TRUE(PanelRowSymbols("settings_resolution_panel") == (mobile
         ? std::vector<std::string>{}
         : std::vector<std::string>{"settings_interface_resolution", "settings_gameplay_resolution",
+                                   "settings_interface_resolution_16_by_9", "settings_gameplay_resolution_16_by_9",
                                    "settings_force_16_by_9"}));
     const auto paths = RequestPaths();
     for (const auto* value : {"0", "1"}) {
@@ -4117,6 +4124,41 @@ void TestResolutionProfileRows() {
       const auto setting = std::string("graphics.") + scope + (mobile ? "_render_scale/i:" : "_resolution/t:");
       const auto path = std::string("rbbz-settings/set/") + setting + (mobile ? "720" : "1707x720");
       CHECK_TRUE(std::find(paths.begin(), paths.end(), path) != paths.end());
+      if (!mobile) CHECK_TRUE(std::find(paths.begin(), paths.end(),
+          std::string("rbbz-settings/set/") + setting + "1280x720") != paths.end());
+    }
+    if (!mobile) {
+      for (const auto& root : DefinitionRoots()) {
+        if (root.kids.size() < 3 || (root.kids[2].text != "settings_resolution_panel" &&
+                                    root.kids[2].text != "settings_resolution_pause_panel")) continue;
+        std::vector<const Node*> populations, moves;
+        CollectMembers(root, "populate_menu", &populations);
+        CHECK_EQ(populations.size(), 1u);
+        if (populations.size() == 1 && populations.front()->kids.size() == 2) {
+          const auto& statements = populations.front()->kids[1].kids;
+          CHECK_TRUE(statements.size() > 3);
+          if (statements.size() > 3) {
+            CHECK_EQ(statements[2].tag, dtb::kArray);
+            CHECK_TRUE(HasVariable(statements[2], "resolution_basis"));
+            CHECK_TRUE(HasText(statements[2], kForcedResolutionProfileQuery));
+          }
+        }
+        CollectMembers(root, "move_down", &moves);
+        CHECK_EQ(moves.size(), 1u);
+        if (moves.size() == 1) {
+          std::vector<const Node*> tables;
+          CollectRowTables(*moves.front(), &tables);
+          CHECK_EQ(tables.size(), 2u);
+          if (tables.size() == 2) {
+            for (size_t i = 0; i < tables.size(); ++i) {
+              const bool forced = i == 0;
+              CHECK_EQ(HasSymbol(*tables[i], "settings_interface_resolution_16_by_9_1280x720"), forced);
+              CHECK_EQ(HasSymbol(*tables[i], "settings_interface_resolution_1707x720"), !forced);
+              CHECK_TRUE(HasText(*tables[i], "rbbz-settings/help/settings_force_16_by_9/-"));
+            }
+          }
+        }
+      }
     }
     if (mobile) {
       CHECK_TRUE(PanelRowSymbols("settings_scale_panel") ==
@@ -4358,7 +4400,7 @@ void TestResolutionProfileRows() {
   }));
   ConfigureMenu({});
   CHECK_TRUE(HelpTextFor("settings_force_16_by_9") ==
-             "Use 16:9 resolutions (restart required)");
+             "Use 16:9 resolutions");
 }
 
 // A backend row lists what this build and this machine can run: the payload fills

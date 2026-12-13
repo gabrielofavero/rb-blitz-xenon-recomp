@@ -14,9 +14,9 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **108 registered production SDK patches** for exact release commit
+contains the **109 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0136**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0137**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
@@ -28,6 +28,13 @@ updates that arrive after the window resize or only change drawable pixels.
 [0077](rexglue-sdk-v0.11/0077-moltenvk-replacement-drawable-size.patch) owns
 the native swapchain extent and [0080](rexglue-sdk-v0.11/0080-ios-resume-swapchain-retention.patch)
 owns retaining the swapchain when its size matches.
+
+[0137](rexglue-sdk-v0.11/0137-runtime-swap-anti-aliasing.patch) exposes a live
+None, FXAA and FXAA Extreme selection. D3D12 and Vulkan acknowledge the ticket
+when they submit a frame using the requested swap effect. Native 2x changes
+still require title attachment to establish a consistent EDRAM sample layout,
+transfer pipeline cache, and shader translation. The patch uses the existing
+swap effects on Windows, Linux, macOS, iOS, Android and Xbox where supported.
 
 [0136](rexglue-sdk-v0.11/0136-xenos-register-write-dispatch.patch) reduces CPU
 work decoding Xenos register writes. A compact table answers whether a

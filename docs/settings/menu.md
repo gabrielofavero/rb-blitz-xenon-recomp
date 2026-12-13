@@ -84,7 +84,7 @@ same tree in main-menu and in-song contexts.
 | Display (desktop) | Resolution; Window Mode; Orientation and other controls where supported |
 | Display (iOS and Android) | FPS Limit; Overlay; other controls where supported |
 | Graphics | Anti-Aliasing; Texture Filtering; Depth of Field (Ultimate); Renderer (Windows with multiple backends) |
-| Anti-Aliasing | Cycle None, Native (2x), FXAA and FXAA Extreme on the Graphics row, subject to backend capabilities. Changes apply after restarting. |
+| Anti-Aliasing | Cycle None, Native (2x), FXAA and FXAA Extreme on the Graphics row, subject to backend capabilities. Switching into or out of Native (2x) requires a restart. |
 | How to Play | Basic Tutorial; Advanced Tutorial |
 | Credits | Native credits page |
 

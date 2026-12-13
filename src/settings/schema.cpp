@@ -244,7 +244,7 @@ std::vector<SchemaRow> BuildTable() {
   rows.push_back(Row(Make(SettingId::kForce16By9, Category::kGraphics, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"graphics", "force_16_by_9"}, "resolution_profiles", "Force 16:9",
-                     "Use 16:9 resolution options after restarting."));
+                     "Use 16:9 rendering proportions."));
   {
     auto d = Make(SettingId::kMobileRenderScaleMode, Category::kGraphics, Provider::kNative,
                   WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("manual"));
@@ -671,11 +671,14 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kGameplayRenderScale, ApplicationStrategy::kHot,
      "guest frame boundary rebuilds render targets and resolve textures; visual acceptance pending"},
     {SettingId::kMobileRenderScaleMode, ApplicationStrategy::kRestart, ""},
-    {SettingId::kForce16By9, ApplicationStrategy::kRestart, ""},
+    {SettingId::kForce16By9, ApplicationStrategy::kHot,
+     "The desktop render frame applies the new aspect and preserves the selected resolution tiers."},
     {SettingId::kResolution, ApplicationStrategy::kRestart, ""},
     {SettingId::kOrientation, ApplicationStrategy::kRestart, ""},
-    {SettingId::kInterfaceOrientation, ApplicationStrategy::kRestart, ""},
-    {SettingId::kGameplayOrientation, ApplicationStrategy::kRestart, ""},
+    {SettingId::kInterfaceOrientation, ApplicationStrategy::kHot,
+     "Desktop presentation reads the interface orientation published at frame setup."},
+    {SettingId::kGameplayOrientation, ApplicationStrategy::kHot,
+     "Desktop presentation reads the gameplay orientation published at frame setup."},
     {SettingId::kAspectRatio, ApplicationStrategy::kRestart, ""},
     {SettingId::kRenderScale, ApplicationStrategy::kRestart, ""},
     // The first row promoted to `hot`, and its evidence is a measurement rather than a guess about
@@ -698,8 +701,10 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kDisplay, ApplicationStrategy::kHot,
      "all six Windowed/Borderless/Full Screen transitions and rollback were observed on D3D12 "
      "and Vulkan; Keep requires a post-switch UI presentation"},
-    {SettingId::kAntiAliasing, ApplicationStrategy::kRestart, ""},
-    {SettingId::kFiltering, ApplicationStrategy::kRestart, ""},
+    {SettingId::kAntiAliasing, ApplicationStrategy::kHot,
+     "The compositor applies post-processing changes on the GPU and acknowledges the submitted frame."},
+    {SettingId::kFiltering, ApplicationStrategy::kHot,
+     "Both backends read the live anisotropy override when binding sampler state."},
     // Interface
     {SettingId::kLetterbox, ApplicationStrategy::kRestart, ""},
     {SettingId::kHideDownloadContent, ApplicationStrategy::kMenuReturn,
@@ -775,7 +780,8 @@ constexpr StrategyEntry kStrategies[] = {
      "Ultimate's game entry reads the saved camera angle before setting up the track."},
     {SettingId::kGameSpeed, ApplicationStrategy::kNextSong,
      "Ultimate latches the saved speed for the next attempt before the audio callback consumes it."},
-    {SettingId::kDisableDof, ApplicationStrategy::kRestart, ""},
+    {SettingId::kDisableDof, ApplicationStrategy::kHot,
+     "The native depth-of-field render pass reads the committed guest variable on every draw."},
     {SettingId::kDisablePlots, ApplicationStrategy::kNextSong,
      "The loading screen rebuilds the plot cache before constructing the next track."},
     {SettingId::kForcePlot, ApplicationStrategy::kNextSong,

@@ -113,6 +113,8 @@ class GameplayPresentation final : public rex::ui::DialogBase {
     }
     PortraitViewport viewport{float(width), float(height), float(safe.x), float(safe.y),
                               float(safe.w), float(safe.h)};
+    if (!follows_window && window && settings::DesktopOrientationRouteReady())
+      UpdateDesktopLayoutViewport(window, viewport);
 #if defined(RB_BLITZ_IOS)
     void* native_window = window ? SDL_GetPointerProperty(
         SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr) : nullptr;
@@ -206,6 +208,38 @@ class GameplayPresentation final : public rex::ui::DialogBase {
     return true;
   }
 #if !defined(RB_BLITZ_XBOX_UWP)
+  void UpdateDesktopLayoutViewport(SDL_Window* window, PortraitViewport& viewport) {
+    if (viewport.width <= 0 || viewport.height <= 0) return;
+    SDL_GetWindowSizeInPixels(window, &viewport.drawable_width, &viewport.drawable_height);
+    const std::array orientation{settings::InterfacePortraitEnabled(),
+                                 settings::GameplayPortraitEnabled(), input::GameScreenActive()};
+    const bool portrait = orientation[orientation[2] ? 1 : 0];
+    const auto crop_height = settings::BootPortraitHeight();
+    const auto crop_width = settings::BootPortraitWidth();
+    if (portrait && crop_height && crop_width && viewport.width > viewport.height) {
+      // Fullscreen keeps the native window size. Lay out the guest inside its centered crop.
+      const float aspect = float(crop_width) / crop_height;
+      const float width = std::min(viewport.width, viewport.height * aspect);
+      const float left = (viewport.width - width) / 2;
+      const float safe_left = std::clamp(viewport.safe_x - left, 0.f, width);
+      const float safe_right = std::clamp(viewport.safe_x + viewport.safe_width - left, safe_left, width);
+      viewport.safe_x = safe_left;
+      viewport.safe_width = safe_right - safe_left;
+      viewport.width = width;
+      viewport.drawable_width = std::min(viewport.drawable_width, int(viewport.drawable_height * aspect));
+    }
+    const auto previous = CurrentPortraitViewport();
+    if (layout_orientation_ != orientation || viewport.width != previous.width ||
+        viewport.height != previous.height || viewport.drawable_width != previous.drawable_width ||
+        viewport.drawable_height != previous.drawable_height || viewport.safe_x != previous.safe_x ||
+        viewport.safe_y != previous.safe_y || viewport.safe_width != previous.safe_width ||
+        viewport.safe_height != previous.safe_height) {
+      layout_orientation_ = orientation;
+      ++layout_revision_;
+    }
+    viewport.geometry_version = layout_revision_;
+  }
+
   bool ApplyOrientation(bool portrait) {
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
     (void)portrait;
@@ -242,6 +276,8 @@ class GameplayPresentation final : public rex::ui::DialogBase {
 #if !defined(RB_BLITZ_XBOX_UWP)
   std::optional<bool> orientation_;
   std::array<SDL_Point, 2> window_sizes_{};
+  std::optional<std::array<bool, 3>> layout_orientation_;
+  uint64_t layout_revision_ = 0;
 #endif
   std::function<rex::gpu::IGraphicsPresentation*()> presentation_;
   std::function<void()> preview_notification_;

@@ -1,7 +1,7 @@
 # Windows opt-in cases. Prepare a disposable profile and position its game window as
 # described in live_achievements_coverage.json. This script attaches to that PID.
 param(
-    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox')]
+    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox', 'AntiAliasing', 'NativeMsaa', 'TextureFiltering', 'DepthOfField', 'Force16By9', 'InterfaceOrientation', 'GameplayOrientation')]
     [string]$Case = 'List',
     [int]$ProcessId,
     [string]$ProfileRoot,
@@ -36,8 +36,16 @@ if ($SingleChange -and $Case -notin @('UltimateUnlockAll', 'RetailPowerups', 'Cu
     throw 'SingleChange is available for Unlock All, Unlock Powerups, and Coins & Blitz Cred.'
 }
 $gameplayCase = $caseEntry.id -like 'GAME-*'
+$displayCase = $caseEntry.id -like 'DISPLAY-*'
 if ($gameplayCase -and (!$ExpectedValue -or !$AttemptActions -or !$AttemptScreen)) {
     throw 'Supply the expected saved value, inputs to start the next attempt, and an OCR pattern for gameplay.'
+}
+if ($displayCase -and !$ExpectedValue) { throw 'Supply the expected saved value.' }
+if ($Case -in @('Force16By9', 'NativeMsaa', 'GameplayOrientation') -and !$AttemptScreen) {
+    throw 'Supply the OCR pattern for the resulting resolution, restart prompt, or gameplay HUD.'
+}
+if ($Case -eq 'GameplayOrientation' -and !$AttemptActions) {
+    throw 'Supply the inputs that enter or resume the song after changing Gameplay orientation.'
 }
 
 $profile = (Resolve-Path -LiteralPath $ProfileRoot).Path
@@ -149,7 +157,7 @@ $receipt = [ordered]@{
 }
 
 try {
-    if ($gameplayCase) {
+    if ($gameplayCase -or $displayCase) {
         $labelPattern = [regex]::Escape($caseEntry.label)
         $settingToken = [regex]::Escape(($caseEntry.setting -split '\.')[-1])
         $valuePattern = [regex]::Escape($ExpectedValue)
@@ -165,18 +173,38 @@ try {
         $request = [regex]::Match($delta, "settings_apply: request $settingToken rev=(\d+) gen=(\d+) boundary=$($caseEntry.boundary) old='[^']*' new='$valuePattern'")
         if (!$request.Success) { throw "The settings commit did not queue $ExpectedValue at the expected boundary." }
         $generation = $request.Groups[2].Value
-        $consumer = "settings_apply: consumer $settingToken rev=\d+ gen=$generation surface=song value='$valuePattern'"
-        if ($caseEntry.boundary -eq 'next_song' -and $delta -match $consumer) {
-            throw 'The setting was acknowledged before starting the next attempt.'
+        if ($gameplayCase) {
+            $consumer = "settings_apply: consumer $settingToken rev=\d+ gen=$generation surface=song value='$valuePattern'"
+            if ($delta -match $consumer) { throw 'The setting was acknowledged before starting the next attempt.' }
+            Send-Input $AttemptActions
+        } else {
+            $ack = "settings_apply: ack $settingToken rev=\d+ gen=$generation"
+            $consumer = if ($Case -eq 'NativeMsaa') { "$ack status=(?:failed|refused).*sample layout" } else {
+                "$ack status=applied phase=applied running='$valuePattern'"
+            }
+            $deadline = (Get-Date).AddSeconds(15)
+            while ((Read-LogDelta $offset) -notmatch $consumer -and (Get-Date) -lt $deadline) {
+                Assert-GameRunning
+                Start-Sleep -Milliseconds 200
+            }
+            if ($AttemptActions) { Send-Input $AttemptActions }
         }
-        Send-Input $AttemptActions
-        Save-Screen '01-attempt' $AttemptScreen | Out-Null
+        $afterPattern = if ($AttemptScreen) { $AttemptScreen } else { $labelPattern }
+        Save-Screen '01-after' $afterPattern | Out-Null
         $delta = Read-LogDelta $offset
-        $consumed = if ($caseEntry.boundary -eq 'next_song') { $delta -match $consumer } else {
-            $delta -match "settings_bridge: applied '$([regex]::Escape($caseEntry.setting))' to the running game"
+        if ($delta -notmatch $consumer) { throw 'The game did not report the expected result in the original process.' }
+        if ($Case -in @('InterfaceOrientation', 'GameplayOrientation')) {
+            $png = [IO.File]::ReadAllBytes((Join-Path $evidence '01-after.png'))
+            $width = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($png, 16))
+            $height = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($png, 20))
+            $landscape = $ExpectedValue -eq 'landscape' -and $width -gt $height
+            $portrait = $ExpectedValue -eq 'portrait' -and $height -gt $width
+            if (!$landscape -and !$portrait) { throw "The $width x $height client did not match $ExpectedValue." }
+            $receipt.checks += "The windowed client measured $width x $height."
         }
-        if (!$consumed) { throw 'The game did not acknowledge the saved value in the original process.' }
-        $receipt.checks += "$($caseEntry.label) applied $ExpectedValue at $($caseEntry.boundary) on the original PID."
+        $receipt.checks += if ($Case -eq 'NativeMsaa') { 'Native 2x reported the restart boundary on the original PID.' } else {
+            "$($caseEntry.label) applied $ExpectedValue at $($caseEntry.boundary) on the original PID."
+        }
     } elseif ($Case -eq 'CurrencyCost') {
         if (!$PriorRun) { throw 'Provide the Currency evidence directory with -PriorRun.' }
         $prior = Get-Content -LiteralPath (Join-Path $PriorRun 'receipt.json') -Raw | ConvertFrom-Json

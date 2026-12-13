@@ -5,6 +5,7 @@
 // items this pass states instead of guessing.
 
 #include "settings/boot.h"
+#include "hooks/anti_aliasing_runtime.h"
 #include "settings/ios_defaults.h"
 #if defined(RB_BLITZ_ANDROID)
 #include "platform/android_paths.h"
@@ -2523,12 +2524,33 @@ void SettingsBoot::NoteResolutionProfileQueued(SettingId id, uint64_t generation
   resolution_profiles_queued_[id] = {generation, value};
 }
 
+void SettingsBoot::NoteAntiAliasingQueued(uint64_t ticket, uint64_t generation, const Value& value) {
+  anti_aliasing_ticket_ = ticket;
+  NoteResolutionProfileQueued(SettingId::kAntiAliasing, generation, value);
+}
+
+void SettingsBoot::ObserveAntiAliasingReceipt() {
+  if (!anti_aliasing_ticket_) return;
+  const auto receipt = PollAntiAliasingReceipt();
+  if (!receipt || receipt->ticket != anti_aliasing_ticket_) return;
+  anti_aliasing_ticket_ = 0;
+  const auto queued = resolution_profiles_queued_.find(SettingId::kAntiAliasing);
+  if (queued == resolution_profiles_queued_.end()) return;
+  const Value value = queued->second.second;
+  AcknowledgeResolutionProfile(SettingId::kAntiAliasing, value, receipt->applied,
+                               receipt->applied ? "" : "the GPU did not apply the swap filter");
+}
+
 void SettingsBoot::AcknowledgeResolutionProfile(SettingId id, const Value& value, bool applied,
                                                 const std::string& error) {
   const auto queued = resolution_profiles_queued_.find(id);
   if (queued == resolution_profiles_queued_.end() || !ValueEquals(queued->second.second, value)) return;
   const auto generation = queued->second.first;
   resolution_profiles_queued_.erase(queued);
+  if (!applied && id == SettingId::kForce16By9 && service_) {
+    const auto running = running_values_.find(id);
+    if (running != running_values_.end()) service_->SetResolutionProfileAspect(running->second.boolean);
+  }
   NoteAppliedRows({{id, value}}, {{id, applied ? HotApplyStatus::kApplied : HotApplyStatus::kFailed, error}},
                   generation);
   if (!applied) NoteRestartRows({id});
@@ -2586,7 +2608,7 @@ bool SettingsBoot::RestartPending() const {
   for (SettingId id : PendingRestartRows(running_values_, current, service_->descriptors(),
                                          restart_rows_noted_)) {
     const ApplicationRecord* record = application_ledger_.Find(id);
-    if (record && IsResolutionProfile(id) && resolution_profiles_queued_.contains(id) &&
+    if (record && resolution_profiles_queued_.contains(id) &&
         record->phase == ApplyPhase::kQueued) continue;
     if (record && record->phase == ApplyPhase::kQueued) {
       const auto queued_layout = controller_layout_queue_.find(id);

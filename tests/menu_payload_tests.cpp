@@ -4379,7 +4379,9 @@ int main(int argc, char** argv) {
     }
     return Finish();
   }
-  if (argc == 3 && std::string_view(argv[1]) == "check-mobile-splash-records") {
+  if (argc == 3 && (std::string_view(argv[1]) == "check-mobile-splash-records" ||
+                   std::string_view(argv[1]) == "check-desktop-orientation-records")) {
+    const bool desktop = std::string_view(argv[1]) == "check-desktop-orientation-records";
     namespace settings = rb_blitz::settings;
     namespace dtb = rb_blitz::ui::dtb;
     namespace screen = rb_blitz::ui::screen;
@@ -4434,7 +4436,8 @@ int main(int argc, char** argv) {
       }
     }
     BeginCase("mobile title ships both list styles and keeps one native panel in either starting orientation");
-    mobile_config.mobile_window_orientation = true;
+    mobile_config.mobile_window_orientation = !desktop;
+    mobile_config.desktop_window_orientation = desktop;
     mobile_config.menu_refresh_trial = true;
     screen::ConfigureMenu(mobile_config);
     std::vector<uint8_t> retail_list;
@@ -4689,6 +4692,12 @@ int main(int argc, char** argv) {
                                "retained_powerup_select.lst", "retained_active_powerups.lst",
                                "portrait_powerup_info.grp", "portrait_powerup_choices_surface.grp"})
         CHECK_TRUE(powerup_scene.contains(name));
+      CHECK_TRUE(mobile.contains(font::kPortraitActionsRecord));
+      const auto& portrait_footer = powerup_scene.at("portrait_powerup_help.ihp");
+      constexpr std::string_view portrait_actions_path = "../resource/inline_help/portrait_actions.milo";
+      CHECK_TRUE(std::search(portrait_footer.begin(), portrait_footer.end(),
+                             portrait_actions_path.begin(), portrait_actions_path.end()) !=
+                 portrait_footer.end());
       CHECK_TRUE(mobile.contains(font::kPortraitPowerupCategoriesRecord));
       CHECK_TRUE(mobile.contains(font::kPortraitPowerupChoicesRecord));
       const auto categories = stored_objects(mobile.at(font::kPortraitPowerupCategoriesRecord));

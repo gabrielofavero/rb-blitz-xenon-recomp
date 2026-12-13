@@ -37,6 +37,8 @@
 #include "settings/menu_payload.h"
 #include "settings/store.h"
 #include "settings/schema.h"
+#include "settings/resolution_profiles.h"
+#include "settings/window_policy.h"
 #include "settings/ultimate_runtime.h"
 #include "settings/ultimate_hud_payload.h"
 #include "settings/ultimate_scenery.h"
@@ -208,6 +210,7 @@ void CollectLocale(const ui::dtb::Node& node, std::map<std::string, std::string>
 bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache& cache,
                         bool settings_restart_boot, const std::function<void()>& pump_startup_window) {
   offline_powerups::ConfigureRoutes(false, false);
+  SetDesktopOrientationRouteReady(false);
   ultimate_runtime::SetSongEntryRouteReady(false);
   ultimate_runtime::SetLoadingGameplayRouteReady(false);
   ultimate_runtime::SetGemsLoaderRouteReady(false);
@@ -378,6 +381,18 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     configuration.native_results_screenshots = true;
 #endif
     configuration.mobile_window_orientation = schema::CurrentReleaseUsesMobileWindowOrientation();
+    const auto release = schema::CurrentReleaseSettings();
+    configuration.desktop_window_orientation = !configuration.mobile_window_orientation &&
+        !schema::IsMobile(release.platform) && release.platform != schema::HostPlatform::kXbox;
+    const auto native_basis = boot->service()->ResolutionProfileDisplay(false);
+    const auto forced_basis = boot->service()->ResolutionProfileDisplay(true);
+    if (!schema::UsesDeviceRenderScale(release) &&
+        (native_basis.width != forced_basis.width || native_basis.height != forced_basis.height)) {
+      for (const bool force : {false, true}) {
+        for (const auto& choice : ProfileResolutionChoices(boot->service()->ResolutionProfileDisplay(force)))
+          configuration.desktop_resolution_choices[force].emplace_back(choice.token, choice.label);
+      }
+    }
     configuration.controller_layout_enabled =
         rb_blitz::settings::InspectRuntimeSetting("enhancements_icon_schemes").active_value == "true";
     const auto& provider = ultimate::Provider();
@@ -499,6 +514,9 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     if (configuration.mobile_window_orientation && geometry.active) {
       const auto [short_side, long_side] = std::minmax(geometry.drawable_width, geometry.drawable_height);
       configuration.portrait_aspect = float(short_side) / long_side;
+    } else if (configuration.desktop_window_orientation) {
+      const auto portrait = PortraitCropSize(boot->service()->ResolutionProfileDisplay());
+      if (portrait.height > 0) configuration.portrait_aspect = float(portrait.width) / portrait.height;
     } else if (InterfacePortraitEnabled() && BootPortraitHeight())
       configuration.portrait_aspect = float(BootPortraitWidth()) / BootPortraitHeight();
     else if (GameplayPortraitEnabled() && GameplayPortraitHeight())
@@ -538,10 +556,12 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   const bool portrait_gameplay = GameplayPortraitEnabled();
   const bool rename_ultimate_settings = title::enhancements_rename_mod_settings.Get();
   auto build_records = [&](const RecordReader& source) {
+    const bool desktop_layout = ui::screen::CurrentMenuConfiguration().desktop_window_orientation;
     return BuildMenuRecords(source, locales, &records, &error, merge_provider, refresh_row_on,
                             &build_notes, menu_filter::HiddenRows(), skip_startup_logos,
-                            &refresh_routes, maybe_pump, portrait_interface, skip_offline_prompts,
-                            portrait_gameplay, rename_ultimate_settings);
+                            &refresh_routes, maybe_pump, portrait_interface && !desktop_layout,
+                            skip_offline_prompts, portrait_gameplay && !desktop_layout,
+                            rename_ultimate_settings);
   };
 #if defined(RB_BLITZ_ANDROID)
   const auto menu_cache_root = REX_PATHS().cache_root.Get();
@@ -581,7 +601,17 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     }
   }
 #else
-  if (!build_records(read)) return fail();
+  if (!build_records(read)) {
+    auto configuration = ui::screen::CurrentMenuConfiguration();
+    if (!configuration.desktop_window_orientation) return fail();
+    REXLOG_WARN("settings_menu: could not install live desktop orientation: {}", error);
+    configuration.desktop_window_orientation = false;
+    ui::screen::ConfigureMenu(std::move(configuration));
+    records.clear();
+    build_notes.clear();
+    error.clear();
+    if (!build_records(read)) return fail();
+  }
 #endif
   ApplyLoadingTipProbe(read, records);
   if (ui::screen::CurrentMenuConfiguration().controller_layout_enabled && assets::InputIconsAvailable()) {
@@ -750,6 +780,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   hooks::startup_splasher::ultimate_logo_playlist_installed =
       records.contains("ui/startup/gen/esrb.milo_xbox");
   ultimate::EnableSettingsArchive(runtime);
+  SetDesktopOrientationRouteReady(ui::screen::CurrentMenuConfiguration().desktop_window_orientation);
   offline_powerups::ConfigureRoutes(offline_powerup_routes, offline_powerups_requested);
   if (offline_powerup_routes) REXLOG_INFO("offline_powerups: retail routes ready for offline play");
   ultimate_runtime::SetSongEntryRouteReady(song_entry_patched);

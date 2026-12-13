@@ -192,21 +192,28 @@ DocumentStatus Service::Boot(const Profile* legacy, const PathEntry& existing_pa
     }
   }
   const auto force = store_.document().values.find(SettingId::kForce16By9);
-  force_16_by_9_at_boot_ = !schema::UsesDeviceRenderScale(release_) &&
+  force_16_by_9_ = !schema::UsesDeviceRenderScale(release_) &&
       force != store_.document().values.end() && force->second.kind == ValueKind::kBool &&
       force->second.boolean;
   RefreshDescriptors();
   return load_status_;
 }
 
-DisplayMode Service::ResolutionProfileDisplay() const {
+DisplayMode Service::ResolutionProfileDisplay(std::optional<bool> force_16_by_9) const {
   if (release_.platform == schema::HostPlatform::kXbox) return kXboxRenderScaleBasis;
   const auto drawable = capabilities_.mobile_drawable_size;
   if (schema::UsesMobileWindowOrientation(release_) && drawable.width > 0 && drawable.height > 0)
     return MobileModeDisplayBasis(drawable);
   if (release_.mobile_preview) return MobilePreviewDisplayBasis(capabilities_.primary_display_size);
   if (schema::IsMobile(release_.platform)) return MobileModeDisplayBasis(capabilities_.primary_display_size);
-  return ProfileDisplayBasis(capabilities_.primary_display_size, force_16_by_9_at_boot_);
+  return ProfileDisplayBasis(capabilities_.primary_display_size, force_16_by_9.value_or(force_16_by_9_));
+}
+
+void Service::SetResolutionProfileAspect(bool force_16_by_9) {
+  const bool use_16_by_9 = !schema::UsesDeviceRenderScale(release_) && force_16_by_9;
+  if (force_16_by_9_ == use_16_by_9) return;
+  force_16_by_9_ = use_16_by_9;
+  RefreshDescriptors();
 }
 
 DisplayMode Service::RenderScalePixels(SettingId /*id*/, int value) const {
@@ -354,10 +361,7 @@ void Service::SetOverrides(std::map<SettingId, Value> values, std::map<SettingId
 void Service::SetBootValues(std::map<SettingId, Value> values, std::string reason) {
   if (const auto force = values.find(SettingId::kForce16By9);
       force != values.end() && force->second.kind == ValueKind::kBool) {
-    // Recovery may select an earlier working aspect before scenes are loaded.
-    // A normal settings commit never changes the running aspect this way.
-    force_16_by_9_at_boot_ = !schema::UsesDeviceRenderScale(release_) && force->second.boolean;
-    RefreshDescriptors();
+    SetResolutionProfileAspect(force->second.boolean);
   }
   for (auto& [id, value] : values) {
     if (WindowManagedOrientationPreference(id)) continue;

@@ -1,5 +1,13 @@
 # In-game settings — status, evidence and remaining work
 
+## Live graphics and display settings (2026-12-13)
+
+[tree] The compositor applies None, FXAA and FXAA Extreme on the GPU. Native 2x
+still requires restart when changing the sample layout. Texture Filtering is read
+at sampler binding and Ultimate Depth of Field is read by the native post-process
+pass. Desktop orientation changes apply at frame setup. Force 16:9 preserves the
+saved quality tiers and applies within the backend allocation available to the session.
+
 ## Achievements & Unlocks (2026-12-13)
 
 [tree] Achievement Alerts updates the running notification service and

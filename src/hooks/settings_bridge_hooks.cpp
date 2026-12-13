@@ -89,6 +89,7 @@
 #include "hooks/offline_powerups.h"
 #include "assets/texture_override.h"
 #include "hooks/action_hint_probe.h"
+#include "hooks/anti_aliasing_runtime.h"
 #include "hooks/shell_music.h"
 #include "hooks/menu_music_guest.h"
 #include "hooks/note_precision.h"
@@ -888,6 +889,53 @@ HotApplyOutcome ApplyGuestUnlockAll(const Value& value, PPCContext* ctx, uint8_t
   return {id, HotApplyStatus::kApplied, {}};
 }
 
+HotApplyOutcome ApplyGuestDepthOfField(const Value& value, PPCContext* ctx, uint8_t* base) {
+  constexpr auto id = SettingId::kDisableDof;
+  const auto& provider = ::rb_blitz::ultimate::Provider();
+  if (!ctx || !base || value.kind != ModelValueKind::kBool ||
+      !provider.Active() || !provider.shape.ok) {
+    return {id, HotApplyStatus::kRefused, "the Ultimate Depth of Field guest route is unavailable"};
+  }
+
+  // NgDOFProc evaluates the same DataVar before every post-process pass. Its early exit leaves
+  // the scene's lens and blur state in place, so clearing the variable resumes the native pass.
+  constexpr uint32_t kDisableDofNameAddress = 0x82107AB0;
+  constexpr uint32_t kDofReadAddress = 0x827639AC;
+  constexpr char kDisableDofName[] = "disable_dof";
+  constexpr std::array<uint8_t, 12> kDofReadAndBranch = {
+      0x4B, 0xC9, 0x5C, 0x85, 0x2C, 0x03, 0x00, 0x00, 0x40, 0x82, 0x03, 0x7C};
+  const auto* name = rex::memory::GuestPtr<uint8_t*>(base, kDisableDofNameAddress);
+  const auto* consumer = rex::memory::GuestPtr<uint8_t*>(base, kDofReadAddress);
+  if (!platform::GuestRangeReadable(name, sizeof(kDisableDofName)) ||
+      std::memcmp(name, kDisableDofName, sizeof(kDisableDofName)) != 0 ||
+      !platform::GuestRangeReadable(consumer, kDofReadAndBranch.size()) ||
+      std::memcmp(consumer, kDofReadAndBranch.data(), kDofReadAndBranch.size()) != 0) {
+    return {id, HotApplyStatus::kRefused, "the native Depth of Field consumer is unavailable"};
+  }
+
+  PPCContext call = *ctx;
+  rex::ScopeGuard restore_fpscr([&] { ctx->fpscr = call.fpscr; });
+  rex::ppc::OpenCallFrame(call, base, 0x100);
+  const uint32_t slot = call.r1.u32 + 0x80;
+  rex::ppc::Call<void>(call, base, __imp__sub_8245C878, slot, kDisableDofNameAddress);
+  const uint32_t symbol = rex::memory::load_and_swap<uint32_t>(base + slot);
+  if (!symbol) return {id, HotApplyStatus::kRefused, "the Depth of Field symbol is unavailable"};
+  const uint32_t variable = rex::ppc::Call<uint32_t>(call, base, sub_823F9FE8, symbol);
+  const auto* node = rex::memory::GuestPtr<uint8_t*>(base, variable);
+  if (!variable || !platform::GuestRangeReadable(node, 2 * sizeof(uint32_t))) {
+    return {id, HotApplyStatus::kRefused, "the Depth of Field variable is unavailable"};
+  }
+
+  const uint32_t disabled = value.boolean ? 1u : 0u;
+  WriteResultCell(base, slot, disabled);
+  rex::ppc::Call<void>(call, base, sub_823F92E0, variable, slot);
+  if (rex::memory::load_and_swap<uint32_t>(node) != disabled ||
+      rex::memory::load_and_swap<uint32_t>(node + sizeof(uint32_t)) != 0u) {
+    return {id, HotApplyStatus::kFailed, "the guest rejected the Depth of Field value"};
+  }
+  return {id, HotApplyStatus::kApplied, {}};
+}
+
 void ApplyHotRows(PPCContext* ctx, uint8_t* base, bool force_restart,
                   std::optional<bool> active_user_offline) {
   const std::vector<std::string>& tokens = g_queries->last_commit_changes();
@@ -1066,6 +1114,7 @@ void ApplyHotRows(PPCContext* ctx, uint8_t* base, bool force_restart,
   }
   auto language = plan.live.extract(SettingId::kLanguage);
   auto unlock_all = plan.live.extract(SettingId::kUnlockAll);
+  auto depth_of_field = plan.live.extract(SettingId::kDisableDof);
   std::vector<::rb_blitz::settings::HotApplyOutcome> outcomes =
       ::rb_blitz::settings::ApplyHotPlan(plan, ::rb_blitz::settings::RuntimeHotApplier());
   if (language) {
@@ -1076,9 +1125,18 @@ void ApplyHotRows(PPCContext* ctx, uint8_t* base, bool force_restart,
     outcomes.push_back(ApplyGuestUnlockAll(unlock_all.mapped(), ctx, base, active_user_offline));
     plan.live.insert(std::move(unlock_all));
   }
+  if (depth_of_field) {
+    outcomes.push_back(ApplyGuestDepthOfField(depth_of_field.mapped(), ctx, base));
+    plan.live.insert(std::move(depth_of_field));
+  }
   std::vector<::rb_blitz::settings::HotApplyOutcome> completed;
   for (auto& outcome : outcomes) {
-    if (boot && ::rb_blitz::settings::IsResolutionProfile(outcome.id) &&
+    if (boot && outcome.id == SettingId::kAntiAliasing &&
+        outcome.status == HotApplyStatus::kApplied) {
+      boot->NoteAntiAliasingQueued(RuntimeAntiAliasingTicket(), generation, plan.live.at(outcome.id));
+      continue;
+    }
+    if (boot && (IsResolutionProfile(outcome.id) || IsDesktopDisplaySetting(outcome.id)) &&
         outcome.status == ::rb_blitz::settings::HotApplyStatus::kApplied) {
       boot->NoteResolutionProfileQueued(outcome.id, generation, plan.live.at(outcome.id));
       continue;
@@ -1167,6 +1225,13 @@ void RunHotApplyDiagnostic() {
 
 bool TakeExists(PPCContext& ctx, uint8_t* base) {
   const std::string path = ArgumentString(base, ctx, ctx.r4.u32, 0);
+  if (g_enabled && !g_forward_only && path == ui::screen::kForcedResolutionProfileQuery) {
+    const auto* boot = boot::SettingsBoot::Current();
+    const auto* service = boot ? boot->service() : nullptr;
+    const bool forced = service && service->UsesForcedResolutionAspect();
+    WriteResultCell(base, ctx.r3.u32, forced ? 1u : 0u);
+    return true;
+  }
   if (path == ultimate_runtime::kUnlockAllClear) {
     const bool applied = g_enabled && !g_forward_only && ultimate_runtime::UnlockAllRouteReady() &&
                          SetOfflineUserUnlockAll(base, false);

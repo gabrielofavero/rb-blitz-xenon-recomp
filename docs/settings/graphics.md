@@ -13,11 +13,10 @@ presentation path. See the [framerate record](../plans/finished/2026-10-25-frame
 
 The [native-aspect policy](../plans/finished/2026-11-18-native-aspect-resolution-policy.md)
 supersedes mixed-aspect resolution cycling. Desktop profiles offer only the
-display's proportions. Force 16:9 is the third Resolution row, defaults off,
-and uses the existing restart prompt. After restart, both lists use fitted
-16:9 equivalents. Resolution edits remain immediate within the boot's aspect
-and allocated backend capacity; larger capacity requires restart (2026-11-26).
-Changing Force 16:9 does not change current lists or loaded scenes until restart.
+display's proportions. Force 16:9 is the third Resolution row and defaults off.
+It switches both lists to fitted 16:9 equivalents and applies the new guest frame
+in the running process when both selected profiles fit the active backend capacity.
+The existing restart prompt handles changes that need a larger backend multiplier.
 Saved explicit tiers convert by height to the active aspect, preserving the
 original stored request. Native remains a stable display-following token.
 
@@ -291,9 +290,11 @@ The finished [hot-apply plan](../plans/finished/2026-10-24-settings-hot-apply-pl
 records a negative live Resolution gate (2026-11-06): the guest frame is allocated
 at construction, and both backends capture scale in caches that lack an owned
 in-loop reconstruction path. Window Mode previews change presentation only and are now
-classified immediate after measured transitions on both backends;
-Resolution, filtering and native MSAA remain restart-scoped pending their own
-resource-lifetime proofs.
+classified immediate after measured transitions on both backends. The current profile
+resize path covers edits within the active allocation. The GPU reads Texture Filtering
+when binding samplers. Anti-Aliasing applies None, FXAA and FXAA Extreme on a submitted
+frame. Entering or leaving Native 2x requires a restart because the backend latches its
+sample layout and compiles sample-dependent pipelines at initialization.
 
 ## Desktop control redesign (delivered 2026-11-15)
 
@@ -1588,7 +1589,8 @@ and old safe/desktop recovery values. Device switching remains a manual gate.
 ## Portrait gameplay experiment (2026-11-16)
 
 On desktop, Audio & Video > Video > Display > Orientation has independent
-Interface and Gameplay choices, applied after restarting. Both default to
+Interface and Gameplay choices. The guest publishes them at frame setup, and
+orientation-aware menus and the window presenter consume the resulting layout. Both default to
 Landscape. The fixed mobile preview defaults both to Portrait. A legacy
 `graphics.orientation` preference seeds each missing desktop choice; explicit
 `graphics.interface_orientation` and `graphics.gameplay_orientation` values take

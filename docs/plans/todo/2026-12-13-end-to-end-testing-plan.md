@@ -31,6 +31,8 @@ and qualification.
 - The [Windows settings coverage inventory](../../../scripts/acceptance/live_achievements_coverage.json)
   defines `GAME-01` through `GAME-08` for changing Gameplay settings and consuming the
   saved values through the next song or pause retry in the same process.
+- The same inventory defines `DISPLAY-01` through `DISPLAY-07` for renderer receipts,
+  the Native 2x restart boundary, display proportions, and independent desktop orientations.
 - The [Windows diagnostics](../../engine/diagnostics.md) provide UI observation,
   screenshots, and guest trace events. The [shader route](../../../scripts/shaders/shader_run_route.ps1)
   already pairs native navigation with song checkpoints and can inform the shared

@@ -6,6 +6,7 @@
 
 #include "settings/runtime_values.h"
 #include "hooks/hot_apply_runtime.h"
+#include "hooks/anti_aliasing_runtime.h"
 #include "hooks/offline_powerups.h"
 
 #include <atomic>
@@ -18,6 +19,7 @@
 
 #include "settings/schema.h"
 #include "settings/boot.h"
+#include "settings/cvars.h"
 #include "assets/texture_override.h"
 #include "loading/load_policy.h"
 #include "store/store_settings.h"
@@ -52,6 +54,7 @@ constexpr HotRow kHotRows[] = {
     {SettingId::kHiddenSongsInSearch, "interface.hidden_songs_in_search", "hidden_songs_in_search"},
     {SettingId::kAutoHideFailedSongs, "interface.auto_hide_failed_songs", "auto_hide_failed_songs"},
     {SettingId::kVsync, "graphics.vsync", "vsync"},
+    {SettingId::kFiltering, "graphics.filtering", "anisotropic_override"},
     {SettingId::kFpsLimit, "graphics.fps_limit", "fps_limit"},
     {SettingId::kFpsCounter, "graphics.fps_counter", "fps_counter"},
     // The caption overlay's switch (owner request, 2026-10-14). Its cvar is defined by the game
@@ -95,6 +98,12 @@ constexpr char kCvarError[] = "the applier has no cvar for this row";
 // The value as the cvar's own text form. `vsync` is a bool cvar; a value of the wrong kind is
 // refused rather than spelled, because a guessed spelling is how a write silently does nothing.
 bool CvarText(SettingId id, const Value& value, std::string* out) {
+  if (id == SettingId::kFiltering) {
+    int32_t filter = 0;
+    if (value.kind != ValueKind::kEnum || !FilteringToCvarValue(value.text, &filter)) return false;
+    *out = std::to_string(filter);
+    return true;
+  }
   if (id == SettingId::kFpsLimit || id == SettingId::kFpsCounter) {
     if (value.kind != ValueKind::kEnum) return false;
     *out = value.text;
@@ -200,10 +209,11 @@ class CvarHotApplier : public HotApplier {
 
   bool Knows(SettingId id) const override {
     if (id == SettingId::kShowCurrency) return true;
+    if (id == SettingId::kAntiAliasing) return true;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (id == SettingId::kMobileRenderScaleMode) return true;
 #endif
-    if (IsResolutionProfile(id)) return true;
+    if (IsResolutionProfile(id) || IsDesktopDisplaySetting(id)) return true;
     if (IsControllerLayoutSetting(id)) return true;
     if (FindStoreRow(id) != nullptr) {
       return true;
@@ -217,6 +227,7 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Apply(SettingId id, const Value& value, std::string* error) override {
+    if (id == SettingId::kAntiAliasing) return QueueAntiAliasing(value, error);
     if (id == SettingId::kShowCurrency) {
       if (value.kind != ValueKind::kBool) {
         *error = "currency visibility must be a boolean";
@@ -239,6 +250,25 @@ class CvarHotApplier : public HotApplier {
     }
 #endif
     if (IsResolutionProfile(id)) return QueueResolutionProfile(id, value, error);
+    if (IsDesktopDisplaySetting(id)) {
+      auto* boot = boot::SettingsBoot::Current();
+      auto* service = boot ? boot->service() : nullptr;
+      if (!service) {
+        *error = "desktop settings are unavailable";
+        return false;
+      }
+      if (id != SettingId::kForce16By9)
+        return QueueDesktopDisplaySetting(id, value, {}, {}, error);
+      const bool previous_aspect = service->UsesForcedResolutionAspect();
+      service->SetResolutionProfileAspect(value.boolean);
+      const std::map<SettingId, Value> profiles{
+          {SettingId::kInterfaceResolution, service->EffectiveValue(SettingId::kInterfaceResolution)},
+          {SettingId::kGameplayResolution, service->EffectiveValue(SettingId::kGameplayResolution)}};
+      const bool queued = QueueDesktopDisplaySetting(id, value, service->ResolutionProfileDisplay(),
+                                                     profiles, error);
+      if (!queued) service->SetResolutionProfileAspect(previous_aspect);
+      return queued;
+    }
     if (IsControllerLayoutSetting(id)) {
       const auto* boot = boot::SettingsBoot::Current();
       const auto* service = boot ? boot->service() : nullptr;

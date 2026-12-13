@@ -99,9 +99,8 @@ Value Enum(std::string token) {
 // deliberately NOT here: its live application is asserted below.
 constexpr SettingId kRowsThatMustStayRestart[] = {
     SettingId::kTarget,     SettingId::kLetterbox,   SettingId::kHideOfflinePrompts,
-    SettingId::kResolution, SettingId::kRenderer,   SettingId::kAntiAliasing,
-    SettingId::kFiltering,  SettingId::kShowMessages, SettingId::kShowRecommendations,
-    SettingId::kForce16By9,
+    SettingId::kResolution, SettingId::kRenderer,
+    SettingId::kShowMessages, SettingId::kShowRecommendations,
 };
 
 // The hot set, by name, so a promotion is a deliberate edit to this list and not a side effect.
@@ -123,6 +122,8 @@ constexpr SettingId kRowsThatMustBeHot[] = {
     SettingId::kHideHud, SettingId::kShowRunComparison, SettingId::kGoldProgress,
     SettingId::kProgressBar, SettingId::kShowTimer, SettingId::kShowPb,
     SettingId::kShowSteak, SettingId::kInputViewer,
+    SettingId::kAntiAliasing, SettingId::kFiltering, SettingId::kDisableDof,
+    SettingId::kForce16By9, SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation,
 };
 
 void ControllerCatalogUsesStableTokens() {
@@ -183,7 +184,7 @@ void StrategyTableIsComplete() {
              descriptor.strategy == ApplicationStrategy::kRestart);
   }
 
-  CHECK_EQ(hot, 43);
+  CHECK_EQ(hot, 49);
   const auto* shortcuts = rb_blitz::settings::schema::FindRow(SettingId::kScrollbarShortcuts);
   CHECK_TRUE(shortcuts && shortcuts->descriptor.compiled_default.boolean);
   for (const SettingId id : {SettingId::kLanguage, SettingId::kHiddenSongsInSearch,

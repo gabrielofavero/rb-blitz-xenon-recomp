@@ -37,6 +37,8 @@ uint32_t BootRenderWidth();
 uint32_t BootRenderHeight();
 // The visible portrait frame; zero outside portrait mode. Compact routes render it directly.
 void ConfigureOrientations(bool interface_portrait, bool gameplay_portrait);
+void SetDesktopOrientationRouteReady(bool ready);
+bool DesktopOrientationRouteReady();
 bool InterfacePortraitEnabled();
 bool AuthoredInterfacePortraitEnabled();
 bool GameplayPortraitEnabled();
@@ -74,5 +76,7 @@ bool ApplyMobileGraphicsMode(MobileRenderScaleMode mode, std::string* error);
 MobileRenderScaleMode CurrentMobileGraphicsMode();
 #endif
 bool QueueResolutionProfile(SettingId id, const Value& value, std::string* error);
+bool QueueDesktopDisplaySetting(SettingId id, const Value& value, DisplayMode basis,
+                                const std::map<SettingId, Value>& profiles, std::string* error);
 void UpdateResolutionProfile(PPCContext& ctx, uint8_t* base, uint32_t renderer);
 }

@@ -7,7 +7,7 @@
     "architecture": "x86-64",
     "backends": ["D3D12", "Vulkan"],
     "input": "Keyboard via the default mouse and keyboard controller emulation bindings",
-    "execution": "The achievement D3D12 keyboard paths were exercised on 2026-12-13. The GAME cases and Vulkan gameplay paths remain unverified."
+    "execution": "On 2026-12-13 Windows keyboard checks covered the D3D12 achievement paths, DISPLAY-01/03/04 on D3D12 and Vulkan, and DISPLAY-05/06 on Ultimate D3D12. DISPLAY-07 reached the Retail D3D12 HUD in both orientations. DISPLAY-02 was unavailable on the display fixture. The GAME cases remain unverified."
   },
   "setup": [
     "Use an English Windows OCR language pack, an English game UI, and the current Windows x86-64 build.",
@@ -16,6 +16,7 @@
     "Open the indicated Help & Options page in the specified surface. Highlight the named row before running a case. Do not change focus or send input during a run.",
     "Run with PowerShell 7 and pass -Case, -ProcessId, -ProfileRoot, -LogPath, -OutDir, -Backend, and -Edition. For in-song settings pass -Surface Pause. Supply a fresh evidence directory inside the workspace.",
     "For a GAME case, pass the expected saved token as -ExpectedValue, the keyboard actions that start a pinned song or retry as -AttemptActions, and a gameplay HUD OCR pattern as -AttemptScreen. Retain a separate run for each value and surface.",
+    "For a DISPLAY case, pass the expected saved token as -ExpectedValue. Use -AttemptScreen for the final OCR checkpoint and -AttemptActions for any navigation the fixture needs after applying the value.",
     "Each run retains screenshots, OCR text, a log delta, and a JSON receipt. The script does not start or stop the game."
   ],
   "commandExample": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/acceptance/acceptance_live_achievements.ps1 -Case RetailPowerups -ProcessId <game PID> -ProfileRoot <fixture profile directory> -LogPath <fixture log> -OutDir out/live-achievements/retail-powerups -Backend D3D12 -Edition Retail",
@@ -185,6 +186,55 @@
       "fixture": "Highlight Force Skybox under Scenery. Compare Default, No Skybox, and an installed custom skybox.",
       "expected": "The next song or retry acknowledges the requested installed skybox in the original PID.",
       "remaining": "Compare the rendered sky at fixed song checkpoints."
+    },
+    {
+      "id": "DISPLAY-01", "case": "AntiAliasing", "setting": "graphics.anti_aliasing", "label": "Anti-Aliasing", "symbol": "settings_aa", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Anti-Aliasing with a boot session using None, FXAA, or FXAA Extreme. Pick a transition within those three modes.",
+      "expected": "The swap path acknowledges the saved mode after a successful GPU submission on the original PID.",
+      "remaining": "Compare all three filtered images at the same gameplay checkpoint and qualify both directions."
+    },
+    {
+      "id": "DISPLAY-02", "case": "NativeMsaa", "setting": "graphics.anti_aliasing", "label": "Anti-Aliasing", "symbol": "settings_aa", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Choose a transition into or out of Native 2x where the backend offers it. Use a restart prompt OCR pattern as -AttemptScreen.",
+      "expected": "The value is saved and a sample layout restart is reported on the original PID.",
+      "remaining": "Verify the saved sample mode after relaunch and verify the previous mode remains active until relaunch."
+    },
+    {
+      "id": "DISPLAY-03", "case": "TextureFiltering", "setting": "graphics.filtering", "label": "Texture Filtering", "symbol": "settings_filtering", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Texture Filtering under Graphics. Exercise all offered modes and return to Native.",
+      "expected": "The live sampler setting acknowledges each chosen mode on the original PID.",
+      "remaining": "Compare distant texture detail at fixed camera positions on both backends."
+    },
+    {
+      "id": "DISPLAY-04", "case": "DepthOfField", "setting": "gameplay.disable_dof", "label": "Depth of Field", "symbol": "settings_dof", "boundary": "now",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Depth of Field under Graphics in a scene with visible depth of field. On saves false and Off saves true for disable_dof.",
+      "expected": "The native guest preference acknowledges both values on the original PID.",
+      "remaining": "Compare near and distant scenery at a fixed checkpoint with the effect on and off."
+    },
+    {
+      "id": "DISPLAY-05", "case": "Force16By9", "setting": "graphics.force_16_by_9", "label": "Force 16:9", "symbol": "settings_force_16_by_9", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a 3440x1440 desktop with both profiles at a tier within the active allocation. Highlight Force 16:9. Match the expected resolution label in -AttemptScreen.",
+      "expected": "Both aspect changes acknowledge a frame in the original PID and update the exact resolution labels.",
+      "remaining": "Check rendered proportions and input alignment in windowed and fullscreen modes. Qualify the capacity fallback on wider displays."
+    },
+    {
+      "id": "DISPLAY-06", "case": "InterfaceOrientation", "setting": "graphics.interface_orientation", "label": "Interface", "symbol": "settings_interface_orientation", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a resizable desktop window. Highlight Interface under Display > Orientation and repeat in both directions.",
+      "expected": "The desktop layout acknowledges both saved orientations on the original PID and the windowed client fits each orientation.",
+      "remaining": "Verify list selection and pointer alignment in both layouts, including fullscreen."
+    },
+    {
+      "id": "DISPLAY-07", "case": "GameplayOrientation", "setting": "graphics.gameplay_orientation", "label": "Gameplay", "symbol": "settings_gameplay_orientation", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a resizable desktop window. Highlight Gameplay under Display > Orientation. Use -AttemptActions to begin or resume a pinned song in the same process and match its HUD in -AttemptScreen.",
+      "expected": "The desktop layout acknowledges the saved orientation and gameplay resumes in the original PID. The windowed client fits the new gameplay orientation.",
+      "remaining": "Measure track and HUD placement and verify that menus retain their independently selected orientation."
     }
   ],
   "targetGaps": [

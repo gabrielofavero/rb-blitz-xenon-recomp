@@ -72,6 +72,7 @@
 
 #pragma once
 
+#include <array>
 #include <string>
 #include <map>
 #include <set>
@@ -91,6 +92,7 @@ namespace rb_blitz::ui::screen {
 // Frozen before generating the installed menu. Values come from the boot service and provider.
 struct MenuConfiguration {
   std::map<std::string, std::vector<std::pair<std::string, std::string>>> choices;
+  std::array<std::vector<std::pair<std::string, std::string>>, 2> desktop_resolution_choices;
   std::set<std::string> hidden;  // release-specific rows omitted from the guest-authored menu
   std::map<std::string, std::string> disabled;
   // Availability changes the caption, never removes the preference needed to restore a shortcut.
@@ -122,6 +124,8 @@ struct MenuConfiguration {
   bool mobile_video_modes = false;
   bool video_vsync = false;
   bool mobile_window_orientation = false;
+  bool desktop_window_orientation = false;
+  bool DynamicWindowLayout() const { return mobile_window_orientation || desktop_window_orientation; }
   bool native_results_screenshots = false;
   bool render_scales_in_display = false;
   bool controller_layout_enabled = false;
@@ -143,6 +147,8 @@ struct MenuConfiguration {
   // start; its settings row stays reachable with the dependency explained in its caption.
   bool has_dlc_library = true;
 };
+
+inline constexpr char kForcedResolutionProfileQuery[] = "rbbz-display-profile/force-16-by-9";
 void ConfigureMenu(MenuConfiguration configuration);
 
 // ------------------------------------------------------------------------------------------------
