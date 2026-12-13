@@ -192,8 +192,17 @@ constexpr uint32_t kReceiversEndOffset = 36;
 constexpr uint32_t kReceiverDrainBlocksOffset = 32804;
 constexpr double kSamplesPerSecond = 44100.0;  // diagnostic display for these mixdowns
 
-bool g_enabled = false;
-bool g_navigation_enabled = false;
+std::atomic<bool> g_enabled{false};
+std::atomic<bool> g_navigation_enabled{false};
+constexpr unsigned kLibraryMusic = 1;
+constexpr unsigned kMusicNavigation = 2;
+constexpr unsigned kMusicPlayer = 4;
+std::atomic<unsigned> g_music_settings{0};
+bool g_library_initialized = false;
+bool g_shell_source_loaded = false;
+int g_default_title_index = 0;
+uint8_t g_default_title_memory_mode = 0;
+void ApplyMusicSettingsOnGuest(uint8_t* base, PPCContext& ctx, bool loading_source);
 bool g_nav_pause_trace = false;
 uint32_t g_nav_paused_stream = 0;
 uint32_t g_nav_pause_position = 0;
@@ -216,7 +225,7 @@ size_t g_stream_song = rb_blitz::shell_music::kNoIndex;
 // setting and a usable pool - and the two differ when neither the base archive nor any DLC
 // package provides a readable song. The settings screen reads
 // both to say which of the two states a boot is in.
-bool g_menu_music_enabled = false;
+std::atomic<bool> g_menu_music_enabled{false};
 
 // Audible and loading indices are separate. PlaySelection snapshots a press and bridges the
 // short handoff without claiming a loading stream is audible. Never read outside g_mutex.
@@ -1332,12 +1341,27 @@ void ApplyNavigatorCommand(uint8_t* base, PPCContext& ctx, uint32_t music) {
 // music pool's - is left exactly as it is.
 bool SubstituteFilename(uint8_t* base, PPCContext& ctx) {
   const auto requested = ctx.r4.u32 ? rex::memory::GuestPtr<const char*>(base, ctx.r4.u32) : nullptr;
+  const bool shell_source = requested &&
+      std::strncmp(requested, kShellMusicPrefix, kShellMusicPrefixSize) == 0;
+  if (shell_source) {
+    if (g_music != ctx.r3.u32 || !g_menu_music_enabled)
+      g_default_title_memory_mode = *rex::memory::GuestPtr<uint8_t*>(base, ctx.r3.u32 + 60);
+    ApplyMusicSettingsOnGuest(base, ctx, true);
+    if (!g_menu_music_enabled)
+      *rex::memory::GuestPtr<uint8_t*>(base, ctx.r3.u32 + 60) = g_default_title_memory_mode;
+    for (int i = 0; i < 3; ++i) {
+      if (requested == std::string_view(kTitleTracks[i])) g_default_title_index = i;
+    }
+    g_music = ctx.r3.u32;
+    g_shell_source_loaded = true;
+    g_gain = ctx.f1.f64;
+    g_scale_pan = ctx.r6.u64;
+  }
   // Take a completed selected mount without waiting for it. A cold/slow DLC
   // package must never hold the splash screen behind disk I/O, and a ready
   // bundled source must never replace the song selected from the full catalog.
-  if (requested && std::strncmp(requested, kShellMusicPrefix, kShellMusicPrefixSize) == 0)
-    rb_blitz::shell_music::PublishQueuedPool(true);
-  if (g_navigation_enabled && requested && std::strncmp(requested, kShellMusicPrefix, kShellMusicPrefixSize) == 0) {
+  if (shell_source && g_menu_music_enabled) rb_blitz::shell_music::PublishQueuedPool(true);
+  if (g_navigation_enabled && shell_source) {
     FinishNavigator(nav::CompletionStatus::kCancelled, "native source changed");
     g_nav_paused_stream = 0;
     g_nav_epoch = rb_blitz::shell_music::NowPlaying().Reset();
@@ -1347,28 +1371,9 @@ bool SubstituteFilename(uint8_t* base, PPCContext& ctx) {
     g_nav_age.Reset();
     g_title_index = -1;
     for (int i = 0; i < 3; ++i) if (requested == std::string_view(kTitleTracks[i])) g_title_index = i;
-    if (!g_enabled && g_title_index >= 0 && !g_buffers.empty()) {
-      std::lock_guard lock(g_mutex);
-      {
-        g_session = rb_blitz::shell_music::MusicSession{};
-        std::vector<PoolEntry> songs;
-        for (auto path : kTitleTracks) songs.push_back({"", path, path});
-        g_session.Discover(0, std::move(songs));
-        g_session.AdoptFirst(size_t(g_title_index));
-        g_session.DiscoveryComplete();
-        g_session.PlanAhead(g_rng);
-      }
-      g_watch_title = true;
-      g_watch = g_waiting_for_pool = false;
-      g_current_index = g_pending_index = -1;
-      g_play_selection.Stop();
-      g_playback.Stop();
-      g_pos = 0;
-    }
   }
   if (!g_enabled || g_buffers.empty()) {
-    if (g_menu_music_enabled && requested &&
-        std::strncmp(requested, kShellMusicPrefix, kShellMusicPrefixSize) == 0) {
+    if (g_menu_music_enabled && shell_source) {
       g_music = ctx.r3.u32;
       g_watch = g_watch_title = false;
       g_waiting_for_pool = true;
@@ -1498,6 +1503,67 @@ ui::music::ArtRead ReadArtwork(const ui::music::ArtTag& tag, std::vector<uint8_t
   return read && *read == size ? ArtRead::kReady : ArtRead::kMissing;
 }
 
+static void EnableLibraryPool(bool from_boot) {
+  if (!g_file_system || !g_mount_diagnostics || g_buffers.empty()) return;
+  {
+    std::lock_guard lock(g_mutex);
+    if (!g_library_initialized) {
+      // Metadata is cheap to reuse, whereas opening every container competes with
+      // startup reads. A complete catalog also gives merged-pack songs equal odds.
+      auto saved_catalog = from_boot ? TryLoadBootCatalog(g_catalog_path, g_packages) : std::nullopt;
+      // No current packages means no saved DLC records can affect this boot's pool.
+      g_catalog_preload_pending = !saved_catalog && !g_packages.empty();
+      auto catalog = std::make_shared<MusicCatalog>();
+      if (saved_catalog) {
+        *catalog = std::move(*saved_catalog);
+      } else {
+        catalog->reserve(g_packages.size());
+        for (const auto& package : g_packages) catalog->push_back({package, {}, {}});
+        REXLOG_INFO("shell_music: saved catalog validation is still pending; "
+                    "the music worker will publish it without holding guest launch");
+      }
+      size_t cached = 0;
+      for (size_t i = 0; i < catalog->size(); ++i) {
+        if (!(*catalog)[i].identity) continue;
+        auto songs = (*catalog)[i].songs;
+        for (auto& song : songs) song.alias = std::format("menumusic{}", i);
+        DiscoverSessionSongs(i, std::move(songs));
+        ++cached;
+      }
+      g_session.RequireCompleteDiscovery();
+      if (cached == g_packages.size()) {
+        g_next_package = g_packages.size();
+        g_session.DiscoveryComplete();
+      } else {
+        g_catalog_pending = std::move(catalog);
+        g_opening_packages.resize(g_packages.size());
+        std::iota(g_opening_packages.begin(), g_opening_packages.end(), size_t{0});
+        std::shuffle(g_opening_packages.begin(), g_opening_packages.end(), g_rng);
+      }
+      REXLOG_INFO("shell_music: catalog reused {}/{} packages; {} need background metadata reads",
+                  cached, g_packages.size(), g_packages.size() - cached);
+      g_library_initialized = true;
+    }
+    g_enabled = true;
+  }
+  StartQueuedPool();
+}
+
+void QueueMusicSettings(bool library, bool navigation, bool player) {
+  g_music_settings.store((library ? kLibraryMusic : 0) | (navigation ? kMusicNavigation : 0) |
+                         (player ? kMusicPlayer : 0), std::memory_order_release);
+}
+
+bool NavigationEnabled() {
+  constexpr unsigned required = kLibraryMusic | kMusicNavigation;
+  return (g_music_settings.load(std::memory_order_acquire) & required) == required;
+}
+
+bool MusicPlayerEnabled() {
+  constexpr unsigned required = kLibraryMusic | kMusicPlayer;
+  return (g_music_settings.load(std::memory_order_acquire) & required) == required;
+}
+
 void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& game_data_root) {
   DrainQueuedPool();
   g_queue.Reset();
@@ -1516,6 +1582,7 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_buffers.clear();
   g_buffer_next = 0;
   g_music = 0;
+  g_shell_source_loaded = false;
   g_watch = g_watch_title = false;
   g_nav_request.reset();
   g_nav_target = rb_blitz::shell_music::kNoIndex;
@@ -1540,18 +1607,11 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   if (!legacy_note.empty()) {
     REXLOG_WARN("shell_music: {}", legacy_note);
   }
-  // The main menu's DLC pool is a **setting** again (owner request, 2026-10-14): "DLC Menu Songs"
-  // - `general.dlc_menu_songs`, drawn on the merged surface's Downloadable Content page - is its one
-  // control. The store row is written into `enhancements_menu_dlc_songs` by the boot at the config
-  // rank (SettingsBoot::ConfigurePaths), which has already run by the time this hook does, and this
-  // reads that cvar - so a command-line flag or an environment value still outranks the row, exactly
-  // like every other enhancement row. Both defaults are `true`, which is the behaviour R9 has had
-  // since 2026-10-13, so reviving the row changes no existing boot.
-  //
-  // The read happens once, on this host thread; no guest thread ever touches the cvar registry.
-  g_navigation_enabled = rb_blitz::settings::title::enhancements_menu_dlc_songs.Get() &&
-      (rb_blitz::settings::title::enhancements_background_music_nav.Get() || rb_blitz::settings::title::enhancements_music_player.Get());
-  g_music_fault_base.store(g_navigation_enabled && runtime && runtime->IsLoaded()
+  QueueMusicSettings(rb_blitz::settings::title::enhancements_menu_dlc_songs.Get(),
+                     rb_blitz::settings::title::enhancements_background_music_nav.Get(),
+                     rb_blitz::settings::title::enhancements_music_player.Get());
+  g_navigation_enabled = NavigationEnabled() || MusicPlayerEnabled();
+  g_music_fault_base.store(runtime && runtime->IsLoaded()
       ? reinterpret_cast<uintptr_t>(runtime->GetMembase().GetBase()) : 0,
       std::memory_order_relaxed);
 #if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
@@ -1565,7 +1625,7 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_nav_epoch = rb_blitz::shell_music::NowPlaying().Reset();
   g_nav_probe = rb_blitz::settings::title::background_music_nav_probe.Get();
   g_nav_probe_delay = rb_blitz::settings::title::background_music_nav_probe_delay.Get();
-  if ((g_navigation_enabled || rb_blitz::settings::title::enhancements_menu_dlc_songs.Get()) && runtime && runtime->IsLoaded()) {
+  if (runtime && runtime->IsLoaded()) {
     for (size_t i = g_buffers.size(); i < kBufferCount; ++i) {
       const auto address = runtime->GetGuestHeap().SystemHeapAlloc(static_cast<uint32_t>(kBufferBytes), 0x20);
       if (!address) break;
@@ -1586,89 +1646,18 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_opening_selected = false;
   g_probing_package.reset();
   g_play_selection.Stop();
-  g_enabled = g_menu_music_enabled;
-  REXLOG_INFO("shell_music: library background music is {} (enhancements_menu_dlc_songs = {}); {}",
-              g_menu_music_enabled ? "on" : "off",
-              rb_blitz::settings::title::enhancements_menu_dlc_songs.Get() ? "true" : "false",
-              g_menu_music_enabled ? "building the base-game and DLC pool" : "the menu keeps the title's tracks");
+  g_library_initialized = false;
+  g_enabled = false;
+  g_catalog_path = REX_PATHS().cache_root.Get() / "menu_music_catalog.cache";
+  g_default_title_index = 0;
+  g_default_title_memory_mode = 0;
   if (runtime && runtime->IsLoaded()) {
     g_file_system = &runtime->GetFileSystem();
-    DiscoverBaseSongs(g_menu_music_enabled && g_mount_diagnostics);
+    // Base metadata is also used by song management. Keep its in-memory streams ready for a live enable.
+    DiscoverBaseSongs(g_mount_diagnostics && !g_buffers.empty());
+    g_packages = rb_blitz::dlc::BootCandidatePackagePaths();
   }
-  if (!g_menu_music_enabled) {
-    // R9 mounts nothing. The independent navigator may still capture and move
-    // the native title sources; with both switches off the hooks remain inert.
-    g_file_system = nullptr;
-    return;
-  }
-  if (runtime == nullptr) {
-    REXLOG_WARN("shell_music: R9 is on but there is no runtime to mount DLC with");
-    g_enabled = false;
-    return;
-  }
-  if (!runtime->IsLoaded() || !g_mount_diagnostics) {
-    REXLOG_WARN("shell_music: the loaded title or mount accounting is unavailable");
-    g_enabled = false;
-    return;
-  }
-  // The DLC identity scan can still be reading cold headers here. Its early directory
-  // walk supplies stable path candidates immediately, while the content manager waits
-  // until discovery to publish the validated library. Keep these music indices fixed
-  // for the session: the catalog and mounted aliases both use them. A nonpackage
-  // candidate simply fails PreparePackage on the background worker.
-  const std::vector<std::filesystem::path> packages = rb_blitz::dlc::BootCandidatePackagePaths();
-  const auto pool_start = std::chrono::steady_clock::now();
-  g_packages = packages;
-  // Metadata is cheap to reuse, whereas opening every container competes with
-  // startup reads. A complete catalog also gives merged-pack songs equal odds.
-  g_catalog_path = REX_PATHS().cache_root.Get() / "menu_music_catalog.cache";
-  auto saved_catalog = TryLoadBootCatalog(g_catalog_path, g_packages);
-  // No current packages means no saved DLC records can affect this boot's pool.
-  g_catalog_preload_pending = !saved_catalog && !g_packages.empty();
-  auto catalog = std::make_shared<MusicCatalog>();
-  if (saved_catalog) {
-    *catalog = std::move(*saved_catalog);
-  } else {
-    catalog->reserve(g_packages.size());
-    for (const auto& package : g_packages) catalog->push_back({package, {}, {}});
-    REXLOG_INFO("shell_music: saved catalog validation is still pending; "
-                "the music worker will publish it without holding guest launch");
-  }
-  size_t cached = 0;
-  for (size_t i = 0; i < catalog->size(); ++i) {
-    if (!(*catalog)[i].identity) continue;
-    auto songs = (*catalog)[i].songs;
-    for (auto& song : songs) song.alias = std::format("menumusic{}", i);
-    DiscoverSessionSongs(i, std::move(songs));
-    ++cached;
-  }
-  g_session.RequireCompleteDiscovery();
-  if (cached == g_packages.size()) {
-    g_next_package = g_packages.size();
-    g_session.DiscoveryComplete();
-  } else {
-    g_catalog_pending = std::move(catalog);
-    g_opening_packages.resize(g_packages.size());
-    std::iota(g_opening_packages.begin(), g_opening_packages.end(), size_t{0});
-    std::shuffle(g_opening_packages.begin(), g_opening_packages.end(), g_rng);
-  }
-  REXLOG_INFO("shell_music: catalog reused {}/{} packages; {} need background metadata reads",
-              cached, g_packages.size(), g_packages.size() - cached);
-  if (g_buffers.empty()) {
-    REXLOG_WARN("shell_music: no guest memory for a stream path; Library mode stays silent");
-    g_enabled = false;
-    g_current_index = -1;
-    return;
-  }
-
-  g_watch = g_watch_title = false;
-  g_playing_name.clear();
-  REXLOG_INFO("shell_music: startup metadata ready in {} ms: {} catalog song(s), {} mounted package(s) "
-              "of {}; metadata order and mount readiness do not affect the random draw",
-              std::chrono::duration_cast<std::chrono::milliseconds>(
-                  std::chrono::steady_clock::now() - pool_start).count(),
-              g_session.Sources().size(), g_cache.Size(), packages.size());
-  StartQueuedPool();
+  if (g_menu_music_enabled) EnableLibraryPool(true);
 }
 
 void QueueNativeLibraryPaths(std::vector<std::filesystem::path> paths) {
@@ -1721,7 +1710,9 @@ void FinishPackageDeletion(const std::filesystem::path& path, bool changed) {
   }
 }
 
-bool MenuMusicEnabled() { return g_menu_music_enabled; }
+bool MenuMusicEnabled() {
+  return (g_music_settings.load(std::memory_order_acquire) & kLibraryMusic) != 0;
+}
 
 void StartQueuedPool() {
   std::lock_guard lock(g_mutex);
@@ -1799,7 +1790,7 @@ void PublishQueuedPool(bool during_loading) {
   // This also runs before the queue starts and on the final loading query.
   // Preparing caches is not evidence that the current music source failed.
   if (during_loading) g_playback.DeferWatchdog(PlaybackMilliseconds());
-  const bool active = during_loading || g_watch || g_watch_title || g_waiting_for_pool;
+  const bool active = g_enabled && (during_loading || g_watch || g_watch_title || g_waiting_for_pool);
   g_catalog_io_allowed = !g_closing && active;
   if (g_closing || !g_queue_started || g_setting_up_music) return;
   ApplyNativeLibraryPathsLocked();
@@ -1830,7 +1821,7 @@ void DrainQueuedPool() {
 
 std::string SelectedSongKey() {
   std::lock_guard lock(g_mutex);
-  if (rb_blitz::store::LibraryLaunchBlocked()) return {};
+  if (!MenuMusicEnabled() || rb_blitz::store::LibraryLaunchBlocked()) return {};
   UpdateSongVisibilityLocked();
   const int index = g_play_selection.Query(NowMs());
   return index >= 0 && g_session.Usable(static_cast<size_t>(index))
@@ -1840,7 +1831,8 @@ std::string SelectedSongKey() {
 bool HasPool() {
   std::lock_guard<std::mutex> lock(g_mutex);
   const bool has_base = !g_session.Sources().empty() && g_session.Package(0) == kBasePackage;
-  return g_enabled && (has_base || !g_packages.empty() || !g_native_packages.empty() ||
+  return MenuMusicEnabled() && g_file_system && g_mount_diagnostics && !g_buffers.empty() &&
+      (has_base || !g_packages.empty() || !g_native_packages.empty() ||
                        (g_pending_native_paths && !g_pending_native_paths->empty()));
 }
 
@@ -1866,7 +1858,7 @@ bool AnswerPlayQuery(const std::string_view path, bool* answer) {
   if (path == "rbbz-play/next" || path == "rbbz-play/previous" || path == "rbbz-play/pause") {
     const auto command = path == "rbbz-play/next" ? nav::Command::kNext :
                          path == "rbbz-play/previous" ? nav::Command::kPrevious : nav::Command::kPlayPause;
-    const bool allowed = g_navigation_enabled && !rb_blitz::input::capture::Armed() &&
+    const bool allowed = (NavigationEnabled() || MusicPlayerEnabled()) && !rb_blitz::input::capture::Armed() &&
                          !rb_blitz::input::SystemUIActive();
     const auto result = allowed ? nav::Post(command, nav::Producer::kControlsPage) : nav::PostResult{};
     if (answer) *answer = result.status == nav::PostStatus::kAccepted;
@@ -1875,7 +1867,8 @@ bool AnswerPlayQuery(const std::string_view path, bool* answer) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (path == "rbbz-play/begin") {
     UpdateSongVisibilityLocked();
-    int chosen = rb_blitz::store::LibraryLaunchBlocked() ? -1 : g_play_selection.Capture(NowMs());
+    int chosen = !MenuMusicEnabled() || rb_blitz::store::LibraryLaunchBlocked()
+        ? -1 : g_play_selection.Capture(NowMs());
     if (chosen >= 0 && !g_session.Usable(static_cast<size_t>(chosen))) {
       g_play_selection.Complete();
       chosen = -1;
@@ -1921,6 +1914,61 @@ extern "C" REX_FUNC(sub_82757F50) {
   __imp__sub_82757F50(ctx, base);
 }
 
+namespace {
+void ApplyMusicSettingsOnGuest(uint8_t* base, PPCContext& ctx, bool loading_source) {
+  using namespace rb_blitz::shell_music;
+  if (g_closing || g_setting_up_music) return;
+  const unsigned options = g_music_settings.load(std::memory_order_acquire);
+  const bool library = (options & kLibraryMusic) != 0;
+  const bool navigation = library && !g_buffers.empty() && (options & (kMusicNavigation | kMusicPlayer));
+  if (library == g_menu_music_enabled && navigation == g_navigation_enabled) return;
+  if (!loading_source && g_music && (ctx.r3.u32 != g_music || !g_shell_source_loaded)) return;
+
+  const bool source_changed = library != g_menu_music_enabled;
+  g_menu_music_enabled = library;
+  g_navigation_enabled = navigation;
+  FinishNavigator(nav::CompletionStatus::kCancelled, "menu music settings changed");
+  g_nav_epoch = NowPlaying().Reset();
+  if (!source_changed) {
+    if (!navigation && !loading_source && g_music && g_nav_paused_stream &&
+        g_nav_paused_stream == LoadBe32(base, g_music + kStreamOffset) &&
+        LoadBe32(base, g_nav_paused_stream + 20) == 5) {
+      PPCContext resume(ctx);
+      resume.r3.u32 = g_nav_paused_stream;
+      CallMusicGuest(__imp__sub_823E4808, resume, base, "resume after disabling navigation");
+      g_playback.DeferWatchdog(PlaybackMilliseconds());
+      g_nav_paused_stream = 0;
+    }
+    return;
+  }
+
+  if (library) EnableLibraryPool(false);
+  else g_enabled = false;
+  g_nav_paused_stream = 0;
+  if (!loading_source && g_shell_source_loaded && g_music && !g_buffers.empty()) {
+    WaitForLibrary(base, ctx, g_music);
+    if (!library) {
+      g_waiting_for_pool = false;
+      *rex::memory::GuestPtr<uint8_t*>(base, g_music + 60) = g_default_title_memory_mode;
+      const auto buffer = g_buffers[g_buffer_next];
+      g_buffer_next = (g_buffer_next + 1) % g_buffers.size();
+      LoadOnGuest(base, ctx, g_music, buffer, kTitleTracks[g_default_title_index], true);
+      g_playback.Stop();
+    }
+  }
+  if (!library) {
+    g_watch = g_watch_title = g_waiting_for_pool = false;
+    std::lock_guard lock(g_mutex);
+    g_queue.Pause(true);
+    g_catalog_io_allowed = false;
+    g_play_selection.Stop();
+    g_current_index = g_pending_index = -1;
+    g_stream_song = kNoIndex;
+  }
+  REXLOG_INFO("shell_music: live music source is {}", library ? "library" : "title soundtrack");
+}
+}  // namespace
+
 extern "C" REX_FUNC(sub_82757A88) {
   // A deferred Load leaves the native prebuffer flag set without a buffer to
   // finish. Let the panel enter silently so its normal Poll can start the
@@ -1944,6 +1992,7 @@ extern "C" REX_FUNC(sub_82757D40) {
 // another background song while the loading screen is taking over the audio system.
 void ForgetMenuMusic(uint32_t music) {
   if (music != g_music) return;
+  g_shell_source_loaded = false;
   std::string name;
   bool watched = false;
   {
@@ -1997,7 +2046,10 @@ extern "C" REX_FUNC(sub_82758490) {
   ForgetMenuMusic(ctx.r3.u32);
   __imp__sub_82758490(ctx, base);
   std::lock_guard lock(g_mutex);
-  if (music == g_music) g_stream_song = rb_blitz::shell_music::kNoIndex;
+  if (music == g_music) {
+    g_music = 0;
+    g_stream_song = rb_blitz::shell_music::kNoIndex;
+  }
 }
 
 // Start builds the track that was just loaded; its body calls StopStreams as cleanup
@@ -2006,7 +2058,10 @@ extern "C" REX_FUNC(sub_82758B98) {
   const auto music = ctx.r3.u32;
   if (g_menu_music_enabled && g_waiting_for_pool && music == g_music) return;
   const auto previous_stream = LoadBe32(base, music + kStreamOffset);
-  if (music == g_music) g_nav_paused_stream = 0;
+  if (music == g_music) {
+    g_shell_source_loaded = true;
+    g_nav_paused_stream = 0;
+  }
   const bool was_setting_up = g_setting_up_music;
   g_setting_up_music = true;
   __imp__sub_82758B98(ctx, base);
@@ -2091,6 +2146,7 @@ extern "C" REX_FUNC(sub_827586D8) {
     rb_blitz::dlc::PublishPendingRefresh();
   }
   const uint32_t music = ctx.r3.u32;
+  ApplyMusicSettingsOnGuest(base, ctx, false);
   if (g_watch && music && music == g_music) {
     bool hidden = false;
     {

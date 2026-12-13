@@ -1123,6 +1123,7 @@ void TestPlayCurrentSongRow() {
   }
   configuration.play_current_song = false;
   configuration.menu_refresh_trial = true;
+  configuration.menu_music_songs.clear();
   ConfigureMenu(configuration);
   CHECK_TRUE(AddPlayCurrentSongRow(&none, &reason));
   const auto trial_labels = Labels();

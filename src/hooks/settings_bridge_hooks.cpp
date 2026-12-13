@@ -695,8 +695,7 @@ void PublishMenuVisibility(const std::map<::rb_blitz::settings::SettingId, Model
   }
   visibility.exit_game = !service->EffectiveValue(SettingId::kHideExitGame).boolean;
   visibility.refresh_songs = service->EffectiveValue(SettingId::kRefreshMusicLibrary).boolean;
-  visibility.play_current_song = service->EffectiveValue(SettingId::kPlayCurrentSong).boolean &&
-                                 ::rb_blitz::shell_music::HasPool();
+  visibility.play_current_song = service->EffectiveValue(SettingId::kPlayCurrentSong).boolean;
   visibility.download_content = !service->EffectiveValue(SettingId::kHideDownloadContent).boolean;
   visibility.messages = service->EffectiveValue(SettingId::kShowMessages).boolean;
   visibility.recommendations = service->EffectiveValue(SettingId::kShowRecommendations).boolean;

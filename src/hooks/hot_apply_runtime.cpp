@@ -24,6 +24,7 @@
 #include "store/store_catalogue.h"
 #include "hooks/render_settings.h"
 #include "hooks/menu_filter.h"
+#include "hooks/shell_music.h"
 #include "settings/resolution_profiles.h"
 
 namespace rb_blitz::settings {
@@ -41,6 +42,9 @@ struct HotRow {
 };
 
 constexpr HotRow kHotRows[] = {
+    {SettingId::kDlcMenuSongs, "general.dlc_menu_songs", "enhancements_menu_dlc_songs"},
+    {SettingId::kBackgroundMusicNavigation, "interface.background_music_navigation", "enhancements_background_music_nav"},
+    {SettingId::kMusicPlayer, "interface.music_player", "enhancements_music_player"},
     {SettingId::kHideAchievements, "general.hide_achievements", "enhancements_hide_achievements"},
     {SettingId::kUnlockPowerups, "general.unlock_powerups", "enhancements_unlock_powerups"},
     {SettingId::kShowRunComparison, "interface.show_run_comparison", "show_run_comparison"},
@@ -288,6 +292,11 @@ class CvarHotApplier : public HotApplier {
     std::string thread_error;
     std::thread worker([&row, &text, &ok, &thread_error] {
       ok = WriteCvar(row->cvar, text, &thread_error);
+      if (ok && (row->id == SettingId::kDlcMenuSongs || row->id == SettingId::kBackgroundMusicNavigation ||
+                 row->id == SettingId::kMusicPlayer)) {
+        shell_music::QueueMusicSettings(title::enhancements_menu_dlc_songs.Get(),
+            title::enhancements_background_music_nav.Get(), title::enhancements_music_player.Get());
+      }
     });
     worker.join();
     if (!ok) {

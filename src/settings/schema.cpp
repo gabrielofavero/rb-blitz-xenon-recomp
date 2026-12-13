@@ -461,7 +461,7 @@ std::vector<SchemaRow> BuildTable() {
   rows.push_back(Row(Make(SettingId::kBackgroundMusicNavigation, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "background_music_navigation"}, "", "Menu Music Navigation",
-                     "Navigate library menu music with controller buttons or keyboard/media keys. Requires a restart."));
+                     "Navigate library menu music with controller buttons or keyboard/media keys."));
   rows.push_back(Row(Make(SettingId::kMusicPlayer, Category::kInterface, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "music_player"}, "main_menu_extra", "Music Player",
@@ -626,7 +626,8 @@ constexpr StrategyEntry kStrategies[] = {
      "Host atomic policy publication; the next attempt snapshots its deadline. See load_policy.h and song_load_monitor_tests.cpp."},
     // Read while the menu's music pool is built (src/hooks/shell_music.cpp, at
     // OnPostLoadXexImage), so a new process is what a change needs.
-    {SettingId::kDlcMenuSongs, ApplicationStrategy::kRestart, ""},
+    {SettingId::kDlcMenuSongs, ApplicationStrategy::kHot,
+     "ShellMusic applies the committed source on its native playback thread."},
     {SettingId::kPlayCurrentSong, ApplicationStrategy::kMenuReturn,
      "D3D12 hide and restore on first menu return: docs/plans/finished/2026-10-24-settings-hot-apply-plan.md C2 (2026-11-09)"},
     {SettingId::kRhythmVerse, ApplicationStrategy::kHot,
@@ -714,8 +715,10 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kHideOfflinePrompts, ApplicationStrategy::kRestart, ""},
     {SettingId::kScrollbarShortcuts, ApplicationStrategy::kHot,
      "Read from the runtime setting when processing scrollbar gestures."},
-    {SettingId::kBackgroundMusicNavigation, ApplicationStrategy::kRestart, ""},
-    {SettingId::kMusicPlayer, ApplicationStrategy::kRestart, ""},
+    {SettingId::kBackgroundMusicNavigation, ApplicationStrategy::kHot,
+     "The music command channel checks the committed navigation preference."},
+    {SettingId::kMusicPlayer, ApplicationStrategy::kHot,
+     "The existing player reads the committed visibility preference."},
     {SettingId::kHideMainMenu, ApplicationStrategy::kRestart, ""},
     {SettingId::kHiddenMainMenu, ApplicationStrategy::kRestart, ""},
     {SettingId::kHideHud, ApplicationStrategy::kHot,

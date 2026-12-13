@@ -1,7 +1,7 @@
 # Windows opt-in cases. Prepare a disposable profile and position its game window as
 # described in live_achievements_coverage.json. This script attaches to that PID.
 param(
-    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost')]
+    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation')]
     [string]$Case = 'List',
     [int]$ProcessId,
     [string]$ProfileRoot,
@@ -218,6 +218,9 @@ try {
             UltimateUnlockAll = @{ symbol = 'settings_unlock_all'; label = 'Unlock All'; values = @('On', 'Off') }
             RetailPowerups = @{ symbol = 'settings_unlock_powerups'; label = 'Unlock Powerups'; values = @('On', 'Off') }
             Currency = @{ symbol = 'settings_show_currency'; label = 'Coins & Blitz Cred'; values = @('Visible', 'Hidden') }
+            LibraryMusic = @{ symbol = 'settings_dlc_menu_songs'; label = 'Library Music'; values = @('On', 'Off') }
+            MusicPlayer = @{ symbol = 'settings_music_player'; label = 'Music Player'; values = @('Visible', 'Hidden') }
+            MusicNavigation = @{ symbol = 'settings_music_navigation'; label = 'Menu Music Navigation'; values = @('On', 'Off') }
         }
         $row = $rows[$Case]
         $label = [regex]::Escape($row.label)
@@ -238,6 +241,17 @@ try {
             }
             $receipt.checks += "$($row.label) applied $expected."
             if ($Case -eq 'Currency') { $receipt.currencyVisibility = $expected }
+            if ($Case -eq 'LibraryMusic') {
+                $source = if ($expected -eq 'On') { 'library' } else { 'title soundtrack' }
+                $deadline = (Get-Date).AddSeconds(15)
+                do {
+                    Assert-GameRunning
+                    $switched = (Read-LogDelta $offset) -match "shell_music: live music source is $source"
+                    if (-not $switched) { Start-Sleep -Milliseconds 200 }
+                } until ($switched -or (Get-Date) -ge $deadline)
+                if (-not $switched) { throw "The audio thread did not apply $source in the original process." }
+                $receipt.checks += "ShellMusic switched to $source."
+            }
         }
     }
     Assert-GameRunning

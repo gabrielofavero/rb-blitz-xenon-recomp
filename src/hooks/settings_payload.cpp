@@ -450,15 +450,6 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
         "demo", std::string(localization::Text("recomp.menu.demo")));
     if (provider.Active() && boot->service()->store().document().values.contains(SettingId::kUnlockAll))
       configuration.boot_booleans["unlockall"] = boot->service()->EffectiveValue(SettingId::kUnlockAll).boolean;
-    // Missing dependencies explain why a shortcut is absent this boot. Its visibility preference
-    // remains editable, so the player can restore it before enabling the dependency and restarting.
-    if (!menu_music_on) {
-      configuration.availability["general.play_current_song"] =
-          localization::Text("recomp.settings.availability.background_library");
-    } else if (!menu_music_pool) {
-      configuration.availability["general.play_current_song"] =
-          localization::Text("recomp.settings.availability.no_playable_library_songs");
-    }
     configuration.trial_mode = boot->service()->EffectiveValue(SettingId::kTarget).text == "demo";
     if (boot->sink()) {
       const auto& hidden = menu_filter::HiddenRows();
@@ -514,7 +505,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     visibility.hidden_rows = menu_filter::HiddenRows();
     visibility.exit_game = !boot->service()->EffectiveValue(SettingId::kHideExitGame).boolean;
     visibility.refresh_songs = refresh_row_on;
-    visibility.play_current_song = play_current_row;
+    visibility.play_current_song = play_current_setting;
     visibility.download_content = download_content_row;
     visibility.messages = configuration.show_messages;
     visibility.recommendations = configuration.show_recommendations;

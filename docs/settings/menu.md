@@ -371,11 +371,10 @@ and Gameplay Scale, with a four-stop slider for 720p, 1080p, 2K and 4K.
 
 ### Linked settings and Music Player (2026-10-26)
 
-`interface.music_player` (ID 54, default true, restart-scoped) controls the existing bottom-right
+`interface.music_player` (ID 54, default true) controls the existing bottom-right
 player independently of `interface.background_music_navigation`. The player can remain visible and
-clickable with controller/keyboard music navigation off. Both switches are applied by the boot;
-the music transport is prepared when either feature needs it, while pad/key consumption follows
-the navigation switch alone.
+clickable with controller/keyboard music navigation off. Both switches apply live, and pad/key
+consumption follows the navigation switch alone.
 
 Background Music **Default** means the original implementation; **Library** enables the enhanced
 rotation of bundled songs and installed DLC. The base archive supplies “Death on Two Legs,”
@@ -384,6 +383,8 @@ supports the player, music navigation, and Play Current Song through these bundl
 Audio streams from the native archive without extraction or DLC cache residency; metadata and
 artwork also come from that archive. Installed DLC joins the same session and song-key deduplication.
 The stored `general.dlc_menu_songs` key and its enabled default remain unchanged.
+Library Music changes the soundtrack on the guest audio thread without restarting. Cold DLC
+preparation still runs on the music worker. Play Current Song refreshes on return to the main menu.
 Selecting Default first asks before disabling any enabled linked music features.
 Selecting Library alone leaves those features disabled.
 

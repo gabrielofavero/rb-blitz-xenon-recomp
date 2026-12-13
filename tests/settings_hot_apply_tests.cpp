@@ -98,7 +98,6 @@ Value Enum(std::string token) {
 // session cannot quietly promote one of them without the evidence column changing too. `kVsync` is
 // deliberately NOT here: its live application is asserted below.
 constexpr SettingId kRowsThatMustStayRestart[] = {
-    SettingId::kBackgroundMusicNavigation,
     SettingId::kTarget,     SettingId::kLetterbox,   SettingId::kHideOfflinePrompts,
     SettingId::kResolution, SettingId::kRenderer,   SettingId::kAntiAliasing,
     SettingId::kFiltering,  SettingId::kShowMessages, SettingId::kShowRecommendations,
@@ -109,6 +108,7 @@ constexpr SettingId kRowsThatMustStayRestart[] = {
 constexpr SettingId kRowsThatMustBeHot[] = {
     SettingId::kLoadGuard,         SettingId::kDisplay,
     SettingId::kRhythmVerse, SettingId::kShowCurrency,
+    SettingId::kDlcMenuSongs, SettingId::kBackgroundMusicNavigation, SettingId::kMusicPlayer,
     SettingId::kVsync,             SettingId::kSettingsLabels,  SettingId::kRhythmVerseGuitar,
     SettingId::kRhythmVerseBass,   SettingId::kRhythmVerseDrums, SettingId::kRhythmVerseVocals,
     SettingId::kRhythmVerseKeys,   SettingId::kButtonScheme, SettingId::kSettingsLabelSize,
@@ -183,7 +183,7 @@ void StrategyTableIsComplete() {
              descriptor.strategy == ApplicationStrategy::kRestart);
   }
 
-  CHECK_EQ(hot, 40);
+  CHECK_EQ(hot, 43);
   const auto* shortcuts = rb_blitz::settings::schema::FindRow(SettingId::kScrollbarShortcuts);
   CHECK_TRUE(shortcuts && shortcuts->descriptor.compiled_default.boolean);
   for (const SettingId id : {SettingId::kLanguage, SettingId::kHiddenSongsInSearch,

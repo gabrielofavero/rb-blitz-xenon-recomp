@@ -45,6 +45,7 @@
 #endif
 
 #include "settings/runtime_settings.h"
+#include "hooks/shell_music.h"
 #include <rex/hid/input_system.h>
 #include "input/title_input.h"
 #include <rex/logging/log_category.h>
@@ -541,7 +542,7 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
           if (user_index == 0) {
             static thread_local menu_music_nav::BindingLatch music_latch;
             const auto snapshot = shell_music::NowPlaying().ReadSnapshot();
-            const bool active = rb_blitz::settings::title::enhancements_background_music_nav.Get() &&
+            const bool active = shell_music::NavigationEnabled() &&
                                 snapshot.available && MainMenuMusicInputAvailable() &&
                                 physical.window_focused && !capture_armed && !modal_blocked;
             if (auto press = music_latch.Update(config->music, physical.pad,

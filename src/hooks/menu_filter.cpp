@@ -27,6 +27,7 @@
 #include <rex/types.h>
 
 #include "hooks/content_progress.h"
+#include "hooks/shell_music.h"
 #include "platform/runtime_symbol.h"
 #include "platform/guest_memory.h"
 #include <rex/platform/thread.h>
@@ -87,7 +88,8 @@ bool Visible(const rb_blitz::menu_filter::RuntimeVisibility& state, std::string_
   if (row == "pause_exit_game") return state.pause_exit_game;
   if (row == "pause_quick_restart") return state.quick_restart;
   if (row == "splash_dlc" && !state.refresh_songs) return false;
-  if (row == "splash_play_current" && !state.play_current_song) return false;
+  if (row == "splash_play_current" &&
+      (!state.play_current_song || !rb_blitz::shell_music::HasPool())) return false;
   if (row == "splash_dlc_store" && !state.download_content) return false;
   if (row == "rbbz_rhythmverse" && !rb_blitz::store::Settings()->enabled) return false;
   return std::find(state.hidden_rows.begin(), state.hidden_rows.end(), row) ==

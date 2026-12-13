@@ -3944,7 +3944,7 @@ bool AddPlayCurrentSongRow(std::vector<dtb::Node>* nodes, std::string* reason,
   if (!g_configuration.play_current_song && !g_configuration.menu_refresh_trial) {
     return refuse("the Play Current Song setting is off");
   }
-  if (g_configuration.menu_music_songs.empty()) {
+  if (g_configuration.menu_music_songs.empty() && !g_configuration.menu_refresh_trial) {
     return refuse("the boot has no DLC menu-music song to play");
   }
   // The row first - a refusal there leaves the record untouched - and then the case that
@@ -4375,8 +4375,8 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
   // table above: the main menu draws the text of the symbol `kPlayCurrentRow`, which is a locale key
   // of its own. The menu-return route builds the row even when it starts hidden,
   // so its label must already be in the locale before the first live reveal.
-  if ((g_configuration.play_current_song || g_configuration.menu_refresh_trial) &&
-      !g_configuration.menu_music_songs.empty()) {
+  if (g_configuration.menu_refresh_trial ||
+      (g_configuration.play_current_song && !g_configuration.menu_music_songs.empty())) {
     add(kPlayCurrentRow, std::string(localization::Text(locale, "recomp.menu.play_current_song")));
   }
   // The restored Download Content entry (owner request, 2026-10-20) is the same kind of key: added

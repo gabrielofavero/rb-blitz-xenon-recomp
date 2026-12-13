@@ -132,22 +132,19 @@ rex::Setting<bool> rb_blitz::settings::title::enhancements_menu_dlc_songs{
 true,
     "R9 main-menu library songs: play bundled songs and installed DLC as background "
                     "music. The in-game Background Music row is the control; this is the cvar it "
-                    "is written to, so an explicit flag or environment value still outranks it.",
-    rex::kRestart};
+                    "is written to, so an explicit flag or environment value still outranks it."};
 
 rex::Setting<bool> rb_blitz::settings::title::enhancements_background_music_nav{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_background_music_nav",
 true,
     "Enable pad/key menu-music navigation. Music-player visibility is independent. "
-                    "Requires library background music.",
-    rex::kRestart};
+                    "Requires library background music."};
 
 rex::Setting<bool> rb_blitz::settings::title::enhancements_music_player{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_music_player",
 true,
     "Show the clickable music player on the main menu. "
-                    "Independent of pad/key navigation. Requires library background music.",
-    rex::kRestart};
+                    "Independent of pad/key navigation. Requires library background music."};
 
 rex::Setting<int32_t> rb_blitz::settings::title::enhancements_menu_dlc_song_count{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_menu_dlc_song_count",

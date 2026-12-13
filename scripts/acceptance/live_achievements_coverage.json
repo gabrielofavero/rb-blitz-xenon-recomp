@@ -98,6 +98,36 @@
       "fixture": "In the same process as a Currency run, navigate to the free power-up chooser with Point Doubler highlighted and its description displayed. Pass the Currency evidence directory with -PriorRun.",
       "expected": "The attached game shows Cost: 0 coins when Visible and omits it when Hidden. The Point Doubler description is still present.",
       "remaining": "Navigation into the chooser is a fixture step. Run both visibility choices. Touch controllers and alternate layouts require device input and capture adapters."
+    },
+    {
+      "id": "MUS-01",
+      "case": "LibraryMusic",
+      "setting": "general.dlc_menu_songs",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu"],
+      "fixture": "Boot with Library Music Off. Leave Music Player, Menu Music Navigation, and Play Current Song disabled. Open Help & Options > Audio / Video > Audio > Background Music and highlight Library Music while menu music is active.",
+      "expected": "On and Off both commit live. The guest audio thread consumes both source changes in the same process, including the first enable after booting Off.",
+      "remaining": "Verify audible playback for bundled songs and cold DLC, including rapid switches and an active pause. Check both Play Current Song visibility and launch on return to the main menu. In-song settings and non-Windows platforms need target-specific audio and input verification."
+    },
+    {
+      "id": "MUS-02",
+      "case": "MusicPlayer",
+      "setting": "interface.music_player",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Enable Library Music and leave Menu Music Navigation Off. Highlight Music Player on the Background Music page.",
+      "expected": "Visible and Hidden both apply live in the original process.",
+      "remaining": "Verify the player appears and disappears after returning to the main menu and that clicks still operate when pad/key music navigation is disabled."
+    },
+    {
+      "id": "MUS-03",
+      "case": "MusicNavigation",
+      "setting": "interface.background_music_navigation",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Enable Library Music and leave Music Player Hidden. Highlight Menu Music Navigation on the Background Music page.",
+      "expected": "On and Off both apply live in the original process.",
+      "remaining": "Verify real controller and media-key edges are consumed only while navigation is On, and that disabling the last transport control resumes a paused menu track."
     }
   ],
   "targetGaps": [

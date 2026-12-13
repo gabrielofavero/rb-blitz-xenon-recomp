@@ -5036,8 +5036,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         // what "no DLC song is playing" means. (No log here: this file is also compiled into the
         // SDK-free menu_payload test; settings_payload.cpp reports the configuration it passed in.)
         if (screen::CurrentMenuConfiguration().play_current_song ||
-            (screen::CurrentMenuConfiguration().menu_refresh_trial &&
-             !screen::CurrentMenuConfiguration().menu_music_songs.empty())) {
+            screen::CurrentMenuConfiguration().menu_refresh_trial) {
           std::string why;
           if (!screen::AddPlayCurrentSongRow(&roots, &why, merge_provider)) {
             note("the Play Current Song row was refused: " + why);

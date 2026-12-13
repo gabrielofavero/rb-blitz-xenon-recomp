@@ -50,7 +50,7 @@ void PublishTouchBounds(std::optional<MenuBounds> bounds, float width, float hei
 }
 
 bool Eligible(const NowPlayingSnapshot& snapshot) {
-  return settings::title::enhancements_music_player.Get() && snapshot.available &&
+  return shell_music::MusicPlayerEnabled() && snapshot.available &&
          snapshot.playback.track.source != shell_music::MusicSource::kNone &&
          input::MainMenuMusicInputAvailable() && input::HostInputFocused() &&
          !input::capture::Armed() && !input::SystemUIActive() &&
