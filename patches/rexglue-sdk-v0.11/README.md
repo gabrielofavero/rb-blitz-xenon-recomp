@@ -151,6 +151,12 @@ The complete patch stack replays cleanly, and arm64 macOS and iOS release
 builds pass. Device playback, other architectures, Windows, Linux and Android
 runtime validation remain open for these changes.
 
+[0142](0142-ios-vulkan-attachment-coverage-diagnostics.patch) adds draw coverage
+receipts to iOS Vulkan GPU timing captures. It reports conservative guest-pixel
+bounds, physical area and multisampled versus compact uses. 0138 owns sizing
+and 0116 owns timing setup. The new counters do not affect allocation or other
+platforms. Physical iOS playback and non-iOS build validation remain open.
+
 [0127](0127-moltenvk-ownership-transfer-pitch.patch) owns opt-in MoltenVK
 ownership transfer source address lowering on macOS and iOS. The static
 path binds the source tile pitch to the fragment shader key. The reciprocal

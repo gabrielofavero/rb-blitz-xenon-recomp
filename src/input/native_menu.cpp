@@ -3271,6 +3271,7 @@ void DrawMenuHintLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto screen = DrawScreenName();
   if ((screen == "song_select_screen" || screen == "inbox_screen" || screen == "recommendation_screen" ||
        screen == "powerup_select_screen" || ui::PortraitStoreScreen(screen) ||
+       ui::PortraitResultsScreen(screen) || ui::PortraitResultsTransition(screen) ||
        MobileSettingsScreen(screen)) &&
       !PortraitLayoutForScreen(screen)) {
     __imp__sub_824BC668(ctx, base);

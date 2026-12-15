@@ -384,14 +384,14 @@ void IOSWindowTiers() {
   constexpr DisplayMode landscape{2622, 1206};
   constexpr int capacity = 2;
   constexpr int startup_ceiling = 1206;
-  BeginCase("iOS can promote past the startup landscape ceiling on a compact portrait drawable");
+  BeginCase("iOS derives adaptive portrait tiers from the oriented allocation envelope");
   const auto tiers = IOSWindowAdaptiveTiers(portrait, capacity, startup_ceiling, startup_ceiling);
-  CHECK_EQ(tiers.back(), 1440);
+  CHECK_EQ(tiers.back(), 2622);
   for (int tier : tiers)
-    CHECK_TRUE(PlanMobileWindowFrame(portrait, tier, capacity).target.supported);
+    CHECK_TRUE(PlanMobileWindowFrame(portrait, tier, capacity, true).target.supported);
   MobileScaleController controller;
   controller.Reset(kPerformance, tiers, startup_ceiling);
-  CHECK_EQ(controller.ceiling(), 1440);
+  CHECK_EQ(controller.ceiling(), 2622);
   CHECK_FALSE(controller.Observe(90, false));
   CHECK_FALSE(controller.Observe(90, false));
   CHECK_EQ(controller.Observe(90, false).value_or(0), 1260);
@@ -409,6 +409,51 @@ void IOSWindowTiers() {
   CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
   CHECK_EQ(IOSWindowAdaptiveTiers(landscape, capacity, 1080, 900).back(), 1080);
   CHECK_EQ(IOSWindowAdaptiveTiers(portrait, 4, startup_ceiling, 900).back(), 2622);
+
+  BeginCase("iOS carries native density to an upright target at the same multiplier");
+  const int preferred = IOSRenderTierForDensity(startup_ceiling, landscape, portrait);
+  CHECK_EQ(preferred, 2622);
+  CHECK_EQ(IOSRenderTierForDensity(preferred, portrait, landscape), startup_ceiling);
+  const auto upright = PlanMobileWindowFrame(portrait, preferred, capacity, true).target;
+  CHECK_TRUE(upright.supported);
+  CHECK_EQ(upright.guest_size.width, 603);
+  CHECK_EQ(upright.guest_size.height, 1311);
+  CHECK_EQ(upright.draw_scale, capacity);
+  CHECK_TRUE(GuestColorDepthPairFitsEdram(603, 1311, false));
+  CHECK_FALSE(GuestColorDepthPairFitsEdram(603, 1311, true));
+  CHECK_TRUE(GuestColorDepthPairFitsEdram(ProfileTileExtent(603), 1311, true));
+  CHECK_TRUE(GuestColorDepthPairFitsEdram(603, ProfileTileExtent(1311), true));
+  CHECK_EQ(mobile_render_budget::AlignedPixelCount(portrait, capacity, true),
+           mobile_render_budget::AlignedPixelCount(landscape, capacity));
+  CHECK_FALSE(PlanMobileWindowFrame(portrait, 2622, capacity).target.supported);
+
+  BeginCase("iOS falls back to the adjacent trial when the density-matched resize cannot be admitted");
+  controller.Reset(kPerformance, tiers, startup_ceiling);
+  CHECK_FALSE(controller.Observe(90, false));
+  CHECK_FALSE(controller.Observe(90, false));
+  CHECK_EQ(controller.Observe(90, false).value_or(0), 1260);
+  CHECK_EQ(controller.PreferPendingPromotion(preferred), 2622);
+  CHECK_EQ(controller.RetryAdjacentPromotion().value_or(0), 1260);
+  controller.Acknowledge(1260, true);
+  CHECK_EQ(controller.tier(), 1260);
+
+  const int intermediate = IOSRenderTierForDensity(1080, landscape, portrait);
+  CHECK_EQ(intermediate, 2348);
+  const auto intermediate_tiers = IOSWindowAdaptiveTiers(portrait, capacity, 1080, 1080, intermediate);
+  CHECK_TRUE(std::binary_search(intermediate_tiers.begin(), intermediate_tiers.end(), intermediate));
+
+  BeginCase("Performance estimates a meaningful portrait tier after sustained cadence changes");
+  controller.Reset(kPerformance, tiers, 2622);
+  CHECK_FALSE(controller.Observe(49.4, false, 0, 0, true, true, true));
+  CHECK_EQ(controller.Observe(49.4, false, 0, 0, true, true, true).value_or(0), 2340);
+  controller.Acknowledge(2340, true, true);
+  for (int sample = 0; sample < 4; ++sample)
+    CHECK_FALSE(controller.Observe(80., false, 0, 0, true, true, true));
+  CHECK_EQ(controller.Observe(80., false, 0, 0, true, true, true).value_or(0), 2622);
+
+  BeginCase("iOS uses the existing emergency floor for reported memory pressure");
+  controller.Reset(kPerformance, tiers, 2622);
+  CHECK_EQ(controller.Observe(49.4, true, 0, 0, true, true, true).value_or(0), 720);
 }
 
 void IOSStartupTier() {

@@ -449,6 +449,35 @@ class PerformanceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid host paint metrics"):
                 perf.analyze_apple_display_window(path, window, anchor)
 
+    def test_compare_native_orientations_matches_rotated_extent_and_reports_draw_bounds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def capture(orientation, width, height, duration):
+                path = Path(folder) / f"{orientation}.log"
+                path.write_text("".join(
+                    f"2026-12-15 10:00:00.{frame}00 I gpu gpu_timing_frame: backend=vulkan "
+                    f"frame={frame} first_submission={frame} last_submission={frame} "
+                    f"width={width} height={height} scale_x=2 scale_y=2\n"
+                    f"gpu_timing: backend=vulkan frame={frame} submission={frame} scope=submission "
+                    f"begin_tick=0 end_tick=1 duration_ns={duration}\n"
+                    f"gpu_timing: backend=vulkan frame={frame} submission={frame} scope=draw "
+                    "begin_tick=0 end_tick=1 duration_ns=3000000\n"
+                    f"gpu_timing_bounds: backend=vulkan frame={frame} uses=10 multisampled_uses=10 "
+                    "compact_uses=0 physical_pixels=100 raster_bound_pixels=25\n"
+                    for frame in range(1, 6)))
+                return path, "2026-12-15T10:00:00.2", "2026-12-15T10:00:00.5"
+
+            portrait = capture("portrait", 603, 1311, 20000000)
+            landscape = capture("landscape", 1311, 603, 16000000)
+            result = perf.compare_native_orientation_gpu(dict(portrait=portrait, landscape=landscape))
+            self.assertEqual(result["status"], "complete")
+            self.assertEqual(result["portrait_minus_landscape_gpu_median_ms"], 4)
+            counts = result["orientations"]["portrait"]
+            self.assertEqual(counts["draw_attachment_bounds"]["raster_fraction"], .25)
+            self.assertEqual(counts["per_frame_scope_ms"]["draw"]["median"], 3)
+            mismatched = capture("landscape-smaller", 1200, 600, 15000000)
+            self.assertEqual(perf.compare_native_orientation_gpu(
+                dict(portrait=portrait, landscape=mismatched))["status"], "unmatched")
+
     def test_native_gpu_timing_uses_guest_clock_and_sums_fenced_submissions(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "game.log"

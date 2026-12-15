@@ -95,19 +95,30 @@ inline std::vector<int> MobileModeTiers(DisplayMode display, bool portrait, int 
   return tiers;
 }
 
-// The iOS drawable may arrive after the renderer's multiplier was selected.
-// A compact portrait target can use the remaining height of that capacity.
+// Keep density relative to the drawable when its axes change. The tier
+// remains a pixel height within each orientation.
+inline int IOSRenderTierForDensity(int tier, DisplayMode from, DisplayMode to) {
+  if (from.height <= 0 || to.height <= 0) return tier;
+  const int64_t scaled = (int64_t(tier) * to.height + from.height / 2) / from.height;
+  return int(std::clamp(scaled, int64_t(std::min(720, to.height)), int64_t(to.height)));
+}
+
+// Portrait can use the long edge of the same guest allocation envelope.
 inline std::vector<int> IOSWindowAdaptiveTiers(DisplayMode drawable, int capacity,
-                                              int landscape_ceiling, int running_tier) {
+                                              int landscape_ceiling, int running_tier,
+                                              int density_tier = 0) {
   const bool portrait = drawable.width < drawable.height;
   const int running = std::max(720, std::min(running_tier, drawable.height));
-  const int ceiling = portrait ? 720 * capacity : std::max(landscape_ceiling, running);
+  const int ceiling = portrait ? 1920 * capacity : std::max(landscape_ceiling, running);
   auto tiers = MobileModeTiers(drawable, portrait, ceiling);
-  while (tiers.size() > 1 && !PlanMobileWindowFrame(drawable, tiers.back(), capacity).target.supported)
+  while (tiers.size() > 1 &&
+         !PlanMobileWindowFrame(drawable, tiers.back(), capacity, true).target.supported)
     tiers.pop_back();
-  if (PlanMobileWindowFrame(drawable, running, capacity).target.supported) {
-    const auto position = std::lower_bound(tiers.begin(), tiers.end(), running);
-    if (position == tiers.end() || *position != running) tiers.insert(position, running);
+  for (const int tier : {running, density_tier}) {
+    if (tier < tiers.front() || tier > tiers.back() ||
+        !PlanMobileWindowFrame(drawable, tier, capacity, true).target.supported) continue;
+    const auto position = std::lower_bound(tiers.begin(), tiers.end(), tier);
+    if (position == tiers.end() || *position != tier) tiers.insert(position, tier);
   }
   return tiers;
 }
@@ -137,9 +148,12 @@ inline bool ValidDisplay(DisplayMode display, bool portrait) {
   return wide <= max_extent / 10 && (!portrait || (wide * wide + narrow / 2) / narrow <= max_extent);
 }
 
-inline uint64_t AlignedPixelCount(DisplayMode extent, int capacity) {
-  if (extent.width <= 0 || extent.height <= 0 ||
-      extent.width > 1920 * capacity || extent.height > 720 * capacity) return 0;
+inline uint64_t AlignedPixelCount(DisplayMode extent, int capacity, bool allow_tall_portrait = false) {
+  if (extent.width <= 0 || extent.height <= 0) return 0;
+  const bool fits_landscape_limits = extent.width <= 1920 * capacity && extent.height <= 720 * capacity;
+  const bool fits_portrait_limits = allow_tall_portrait &&
+      extent.width <= 720 * capacity && extent.height <= 1920 * capacity;
+  if (!fits_landscape_limits && !fits_portrait_limits) return 0;
   const uint64_t tile = 32 * capacity;
   return Align(extent.width, tile) * Align(extent.height, tile);
 }
@@ -201,14 +215,15 @@ inline MobileRenderExtents PlanMobileRenderExtents(DisplayMode display, bool int
 // Estimate allocation risk for a planned profile pair. Headroom is live and
 // may change before allocation. The traffic estimate is used to rank presets.
 inline MobileRenderRisk AssessMobileRenderRisk(DisplayMode interface_pixels, DisplayMode gameplay_pixels,
-    bool native_msaa, int capacity, MobileRenderBudget budget, DisplayMode existing_pixels = {}) {
+    bool native_msaa, int capacity, MobileRenderBudget budget, DisplayMode existing_pixels = {},
+    bool allow_tall_portrait = false) {
   using namespace mobile_render_budget;
   MobileRenderRisk risk;
   if (capacity < 1 || capacity > 7) return risk;
-  const uint64_t interface_area = AlignedPixelCount(interface_pixels, capacity);
-  const uint64_t gameplay_area = AlignedPixelCount(gameplay_pixels, capacity);
+  const uint64_t interface_area = AlignedPixelCount(interface_pixels, capacity, allow_tall_portrait);
+  const uint64_t gameplay_area = AlignedPixelCount(gameplay_pixels, capacity, allow_tall_portrait);
   if (!interface_area || !gameplay_area) return risk;
-  const uint64_t existing_area = AlignedPixelCount(existing_pixels, capacity);
+  const uint64_t existing_area = AlignedPixelCount(existing_pixels, capacity, allow_tall_portrait);
   if ((existing_pixels.width || existing_pixels.height) && !existing_area) return risk;
 
   const uint64_t largest_area = std::max(interface_area, gameplay_area);
@@ -243,11 +258,12 @@ inline MobileRenderRisk AssessMobileRenderRisk(DisplayMode interface_pixels, Dis
 }
 
 inline MobileRenderRisk AssessMeasuredMobileResize(DisplayMode current_pixels, DisplayMode next_pixels,
-    bool native_msaa, int capacity, MobileRenderBudget budget, const MobileResizeAllocations& live) {
+    bool native_msaa, int capacity, MobileRenderBudget budget, const MobileResizeAllocations& live,
+    bool allow_tall_portrait = false) {
   using namespace mobile_render_budget;
   if (capacity < 1 || capacity > 7) return {};
-  const uint64_t current_area = AlignedPixelCount(current_pixels, capacity);
-  const uint64_t next_area = AlignedPixelCount(next_pixels, capacity);
+  const uint64_t current_area = AlignedPixelCount(current_pixels, capacity, allow_tall_portrait);
+  const uint64_t next_area = AlignedPixelCount(next_pixels, capacity, allow_tall_portrait);
   if (!current_area || !next_area) return {};
 
   // Each Xenos color or depth owner spans at most one EDRAM addressing period
@@ -289,7 +305,7 @@ inline MobileRenderRisk AssessMeasuredMobileResize(DisplayMode current_pixels, D
 
 inline MobileRenderRisk AssessMobileDownshiftRisk(MobileRenderRisk profile_risk,
     DisplayMode current_pixels, DisplayMode next_pixels, bool native_msaa,
-    int capacity, MobileRenderBudget budget) {
+    int capacity, MobileRenderBudget budget, bool allow_tall_portrait = false) {
   if (profile_risk.reason != MobileRenderRiskReason::kAppHeadroom &&
       profile_risk.reason != MobileRenderRiskReason::kGpuHeadroom) return profile_risk;
   if (next_pixels.width <= 0 || next_pixels.height <= 0 ||
@@ -302,7 +318,7 @@ inline MobileRenderRisk AssessMobileDownshiftRisk(MobileRenderRisk profile_risk,
   // upgrades. Resident allocations already reduce the sampled headroom.
   // Keep overlap and the resolve limits in the active replacement estimate.
   return AssessMobileRenderRisk(current_pixels, next_pixels, native_msaa, capacity,
-                                budget, current_pixels);
+                                budget, current_pixels, allow_tall_portrait);
 }
 
 inline MobileRenderPresets SelectMobileRenderPresets(DisplayMode display, bool interface_portrait,
@@ -373,10 +389,11 @@ inline MobileRenderBudget IOSLiveResizeBudget(MobileRenderBudget live) {
 }
 
 inline int IOSInterfaceEntryCeiling(DisplayMode drawable, int scale, int interface_tier,
-                                    int gameplay_tier, DisplayMode current) {
+                                    int gameplay_tier, DisplayMode current,
+                                    bool allow_tall_portrait = false) {
   const int ceiling = std::max(720, std::min({interface_tier, gameplay_tier,
                                              current.height + scale / 2}));
-  const auto next = PlanMobileWindowFrame(drawable, ceiling, scale).target;
+  const auto next = PlanMobileWindowFrame(drawable, ceiling, scale, allow_tall_portrait).target;
   // A change of orientation or crop can widen the frame even at the same tier.
   return next.supported && next.guest_size.width * scale <= current.width ? ceiling : 720;
 }

@@ -84,6 +84,14 @@ exclusions and track missing rigs or adapters as blocked coverage.
 | Save and recovery | Verify Results and local score/save after relaunch, settings and bindings across restart, launcher recovery/reset, and supported load-failure recovery back to a usable menu. |
 | Settings and display | Run the settings inventory below. Include changes that affect gameplay, rendering, sound, input, or content visibility, and verify the relevant effect in the owning screen or subsystem. |
 
+Mobile Results layout coverage is pending the device adapter and a pinned
+song fixture for each title length. On iOS and Android with dynamic aspect
+ratio, finish songs whose portrait title and artist wrap to three lines and
+to more than three lines. Compare frames over the scroll interval to verify
+that three lines stay fully visible and stationary and that longer text
+scrolls. Rotate on Results and verify the native footer in landscape with
+touch and a controller. Exercise Continue and Save Screenshot where offered.
+
 ### D3. Put every setting under an executable case
 
 Build the inventory from the runtime [settings schema](../../../src/settings/schema.cpp),

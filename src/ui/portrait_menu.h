@@ -638,7 +638,8 @@ inline constexpr std::array kResultsInstruments{
 struct PortraitResultsLayout {
   float width, canvas_width;
   static constexpr float top = 226, bottom = -226;
-  static constexpr float title_z = 180, title_height = 46, score_z = 123, stars_z = 77;
+  static constexpr float title_text_size = 18;
+  static constexpr float title_z = 180, title_height = 56, score_z = 123, stars_z = 77;
   static constexpr float rail_top = 43, rail_bottom = -178;
   static constexpr float powerup_icon_z = -94, powerup_name_z = -132, powerup_score_z = -153;
   static constexpr float footer_z = -206, footer_height = 36, footer_gap = 6;

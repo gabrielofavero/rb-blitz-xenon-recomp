@@ -118,6 +118,14 @@ count and format admission, growth and fence retirement. A headless MoltenVK
 comparison matched color, depth and stencil for 368,640 pixels and used
 3.42 MiB of dedicated backing in place of 72.75 MiB for the test pair.
 
+[0142](rexglue-sdk-v0.11/0142-ios-vulkan-attachment-coverage-diagnostics.patch)
+adds iOS Vulkan draw-attachment coverage to the existing GPU timing capture.
+It measures conservative raster bounds and physical allocation per draw,
+including multisampled targets that are outside 0138's compaction path.
+Patch 0138 continues to own attachment sizing. The probe is compiled on iOS
+only and runs during GPU timing captures. Physical-device measurements and
+non-iOS builds for this diagnostic change are unverified.
+
 [0139](rexglue-sdk-v0.11/0139-moltenvk-blitz-unsigned-filter.patch)
 adds an opt-in MoltenVK translation for the Blitz 15-tap fragment when the
 bound texture uses native swizzle and unsigned components. Signed and mixed

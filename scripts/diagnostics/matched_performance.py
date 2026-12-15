@@ -27,7 +27,7 @@ PRESENTMON_SHA256 = "364e5d98d4d134bd54dd25c22ed2ca2f4883f8bc3ed6502bee0c151e343
 PRESENTMON_SOURCE = "https://github.com/GameTechDev/PresentMon/releases/tag/v2.3.1"
 LOG_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+")
 GPU_TIMING_RECORD = re.compile(
-    r"\b(gpu_timing(?:_frame|_dropped|_config|_unavailable|_pm4|_attachment)?|shared_memory_snapshots):\s+")
+    r"\b(gpu_timing(?:_frame|_dropped|_config|_unavailable|_pm4|_attachment|_bounds)?|shared_memory_snapshots):\s+")
 GPU_TIMING_MARKERS = ("gpu_timing_frame", "gpu_timing_config", "gpu_timing_unavailable", "gpu_timing_pm4",
                       "shared_memory_snapshots")
 GPU_TIMING_SCOPES = ("submission", "resolve", "attachment", "present", "draw")
@@ -35,6 +35,8 @@ SNAPSHOT_PAGE_COUNTERS = ("reused_pages", "uploaded_pages")
 ATTACHMENT_OWNER_FIELDS = ("base_tiles", "pitch_tiles", "format", "guest_samples", "depth")
 ATTACHMENT_WORK_FIELDS = ("transfer_bytes", "clear_bytes", "depth_snapshot_bytes", "prefix_copy_bytes",
                           "transfer_draws", "stencil_draws", "pass_starts", "pass_pixels")
+DRAW_ATTACHMENT_BOUNDS_FIELDS = ("uses", "multisampled_uses", "compact_uses",
+                                 "physical_pixels", "raster_bound_pixels")
 DRAW_PASS_COUNTERS = ("draw_pass_starts", "draw_entry_barrier_breaks")
 DRAW_PASS_EXIT_COUNTERS = ("draw_pass_end_shared_upload", "draw_pass_end_draw_barrier",
                            "draw_pass_end_draw_target", "draw_pass_end_attachment",
@@ -1244,6 +1246,14 @@ def analyze_gpu_timing_window(log, window, guest=None):
             receipt = frames.get(backend, {}).get(frame)
             if receipt is None:
                 continue
+            if tag == "gpu_timing_bounds":
+                bounds = {field: gpu_timing_uint(fields, field) for field in DRAW_ATTACHMENT_BOUNDS_FIELDS}
+                if ("draw_attachment_bounds" in receipt or
+                    bounds["raster_bound_pixels"] > bounds["physical_pixels"] or
+                    max(bounds["compact_uses"], bounds["multisampled_uses"]) > bounds["uses"]):
+                    raise ValueError("invalid or duplicate draw attachment bounds")
+                receipt["draw_attachment_bounds"] = bounds
+                continue
             submission = gpu_timing_uint(fields, "submission")
             if not receipt["first_submission"] <= submission <= receipt["last_submission"]:
                 raise ValueError("GPU submission is outside the frame")
@@ -1327,6 +1337,71 @@ def analyze_gpu_timing_window(log, window, guest=None):
                 measurement_scope=("Native graphics queue timestamps. Frame GPU time sums complete submission "
                                    "spans. Pass scopes are inclusive and may overlap. Presentation spans cover "
                                    "guest output preparation. Host display observation is separate."))
+
+
+def compare_native_orientation_gpu(log_windows):
+    """Compare portrait and landscape windows selected from the same stable scene."""
+    orientations = {}
+    for orientation, (log, begin, end) in log_windows.items():
+        start, stop = (datetime.fromisoformat(value).timestamp() for value in (begin, end))
+        if stop <= start:
+            raise ValueError(f"{orientation} window must have positive duration")
+        timing = analyze_gpu_timing_window(log, dict(utc_begin=start, utc_end=stop))
+        backend = timing["backends"].get("vulkan")
+        result = dict(log=str(log), window=(begin, end), status=timing["status"],
+                      reason=timing["unavailable"].get("vulkan"))
+        orientations[orientation] = result
+        if not backend:
+            continue
+
+        # Every receipt must identify the same target and scale. Never average
+        # across an adaptive resize or compare two different pixel workloads.
+        extents = {tuple(row.get(key) for key in ("width", "height", "scale_x", "scale_y"))
+                   for row in backend["frame_receipts"]}
+        if len(extents) != 1 or not all(next(iter(extents))):
+            result.update(status="invalid", reason="target or draw scale changed or is missing")
+            continue
+        width, height, scale_x, scale_y = next(iter(extents))
+        actual = (width * scale_x, height * scale_y)
+        if actual[0] == actual[1] or (actual[0] < actual[1]) != (orientation == "portrait"):
+            result.update(status="invalid", reason="guest target has the wrong orientation")
+            continue
+        rows = backend["frame_receipts"]
+        bounds = [row["draw_attachment_bounds"] for row in rows if "draw_attachment_bounds" in row]
+        if bounds:
+            totals = {field: sum(row[field] for row in bounds) for field in DRAW_ATTACHMENT_BOUNDS_FIELDS}
+            result["draw_attachment_bounds"] = dict(
+                frames=len(bounds), **totals,
+                raster_fraction=(totals["raster_bound_pixels"] / totals["physical_pixels"]
+                                 if totals["physical_pixels"] else None),
+                scope="Guest-pixel bounds summed per draw and bound attachment. "
+                      "Repeated coverage counts again. This is not a fragment or memory-traffic count.")
+        result.update(guest_size=(width, height), render_size=actual, draw_scale=(scale_x, scale_y),
+                      frames=backend["frames"], complete_frames=backend["complete_frames"],
+                      frame_gpu_ms=backend["frame_gpu_ms"], frame_budget_counts=backend["frame_budget_counts"],
+                      per_frame_scope_ms={
+                          scope: summarize_values([row["scope_sum_ms"].get(scope, 0.)
+                                                   for row in rows if row["gpu_ms"] is not None and
+                                                   not row["dropped_spans"].get(scope)])
+                          for scope in ("draw", "resolve", "attachment", "present")
+                          if any(scope in row["scope_sum_ms"] for row in rows)
+                      },
+                      attachment_work=backend["attachment_work"],
+                      dropped_spans=backend["dropped_spans"])
+
+    portrait, landscape = orientations["portrait"], orientations["landscape"]
+    matched = (portrait.get("render_size") and landscape.get("render_size") and
+               portrait["render_size"] == landscape["render_size"][::-1] and
+               portrait["draw_scale"] == landscape["draw_scale"])
+    valid = matched and all(row.get("complete_frames") for row in orientations.values())
+    return dict(status=("complete" if all(row["status"] == "complete" for row in orientations.values())
+                        else "partial") if valid else "unmatched",
+                orientations=orientations,
+                portrait_minus_landscape_gpu_median_ms=(
+                    portrait["frame_gpu_ms"]["median"] - landscape["frame_gpu_ms"]["median"]
+                    if valid else None),
+                measurement_scope=("Operator selects the same scene in both windows. GPU scopes can overlap. "
+                                   "Presentation measures guest output preparation; host display is separate."))
 
 
 def full_song_route_window(checkpoints, clock_anchor):
@@ -1549,6 +1624,11 @@ def main():
     guest_song.add_argument("--gpu-timing", action="store_true", help="report native GPU timestamp receipts")
     guest_song.add_argument("--apple-display", type=Path, help="Apple native display timing CSV")
     guest_song.add_argument("--output", type=Path, required=True)
+    orientation = commands.add_parser("orientation-gpu", help="compare two stable Vulkan frame windows")
+    for name in ("portrait", "landscape"):
+        orientation.add_argument(f"--{name}", nargs=3, required=True, metavar=("LOG", "BEGIN", "END"),
+                                 help="game log and two ISO date-times in the log time zone")
+    orientation.add_argument("--output", type=Path, required=True)
     plan = commands.add_parser("schedule", help="write inert ordered run inventory")
     plan.add_argument("--pairs", type=int, default=5)
     plan.add_argument("--backend", action="append", choices=("d3d12", "vulkan"))
@@ -1586,6 +1666,9 @@ def main():
         write_json(args.output, analyze_guest_song(args.log, args.guest_frames, *args.window,
                                                     gpu_timing=args.gpu_timing,
                                                     apple_display=args.apple_display))
+    elif args.command == "orientation-gpu":
+        write_json(args.output, compare_native_orientation_gpu(
+            dict(portrait=args.portrait, landscape=args.landscape)))
     elif args.command == "mark":
         clock = WindowsSampler()
         try:

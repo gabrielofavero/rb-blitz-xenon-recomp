@@ -42,7 +42,8 @@ struct MobileWindowFrame {
 // The existing tier keeps its vertical pixel density. Apply the drawable
 // aspect before checking the target's limits, since the portrait projection's
 // virtual full-width image never needs backing storage.
-inline MobileWindowFrame PlanMobileWindowFrame(DisplayMode drawable, int tier, int scale) {
+inline MobileWindowFrame PlanMobileWindowFrame(DisplayMode drawable, int tier, int scale,
+                                                bool allow_tall_portrait = false) {
   if (drawable.width <= 0 || drawable.height <= 0 || scale < 1 || scale > 7) return {};
   const bool portrait = drawable.width < drawable.height;
   const auto pixels = DeviceRenderScalePixels(drawable, portrait, tier);
@@ -50,8 +51,16 @@ inline MobileWindowFrame PlanMobileWindowFrame(DisplayMode drawable, int tier, i
   const int source_width = (pixels.width + scale / 2) / scale;
   const int width = std::max(1, int((int64_t(height) * drawable.width +
                                    drawable.height / 2) / drawable.height));
-  if (width > 1920 || height <= 0 || height > 720) return {};
+  const bool fits_landscape_limits = width <= 1920 && height <= 720;
+  const bool fits_portrait_limits = allow_tall_portrait && portrait && width <= 720 && height <= 1920;
+  if (height <= 0 || (!fits_landscape_limits && !fits_portrait_limits)) return {};
   return {pixels, {true, {width, height}, scale}, uint32_t(source_width)};
+}
+
+// The guest places its 32-bit color and depth surfaces in the same 2048-tile
+// EDRAM address space. The title's 2x MSAA layout doubles the sample height.
+constexpr bool GuestColorDepthPairFitsEdram(int width, int height, bool msaa) {
+  return 2 * ((width + 79) / 80) * ((height * (msaa ? 2 : 1) + 15) / 16) <= 2048;
 }
 
 inline float PortraitTargetProjectionScale(uint32_t source_width, uint32_t target_width) {

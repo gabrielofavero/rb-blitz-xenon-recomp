@@ -4121,7 +4121,7 @@ bool AddMobileStartupLayout(std::vector<Node>* roots, std::string_view panel, st
   Layout layout;
   if (panel == "results_shared_panel") {
     const auto results = ui::PortraitResults(ui::screen::CurrentMenuConfiguration().portrait_aspect);
-    layout.Text("song_title.lbl", f(results.width - 16), f(18), 0x22, 0);
+    layout.Text("song_title.lbl", f(results.width - 16), f(results.title_text_size), 0x22, 0);
   } else if (panel == "autosave_warning_panel") {
     layout.Text("autosave.lbl", read("warning_width"), read("warning_text"), 0x12, 180);
     layout.apply.push_back(c({s("autosave.lbl"), s("set_height_from_text")}));

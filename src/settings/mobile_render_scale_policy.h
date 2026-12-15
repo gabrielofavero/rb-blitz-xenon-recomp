@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <string_view>
@@ -124,8 +125,25 @@ class MobileScaleController {
     return {};
   }
 
+  // An orientation change can retain an already admitted pixel density.
+  // Try that tier once, after the ordinary cadence checks have passed.
+  int PreferPendingPromotion(int tier) {
+    if (!pending_ || *pending_ <= applied_ || tier <= tiers_[*pending_])
+      return pending_ ? tiers_[*pending_] : this->tier();
+    const auto found = std::lower_bound(tiers_.begin(), tiers_.end(), tier);
+    if (found == tiers_.end() || *found != tier || refused_[found - tiers_.begin()])
+      return tiers_[*pending_];
+    return Propose(found - tiers_.begin());
+  }
+
+  std::optional<int> RetryAdjacentPromotion() {
+    if (!pending_ || *pending_ <= applied_ + 1 || refused_[applied_ + 1]) return {};
+    return Propose(applied_ + 1);
+  }
+
   std::optional<int> Observe(double fps, bool pressure, double fps_per_frame = 0,
-                             int frame_limit = 0, bool can_raise = true, bool delivery_steady = true) {
+                             int frame_limit = 0, bool can_raise = true, bool delivery_steady = true,
+                             bool estimate_density = false) {
     if (!IsAdaptiveMobileMode(mode_) || tiers_.empty() || pending_) return {};
     const int target = MobileModeFrameTarget(mode_, frame_limit);
     const auto cadence = ClassifyMobileScaleCadence(fps, target, fps_per_frame);
@@ -134,7 +152,16 @@ class MobileScaleController {
       steady_windows_ = 0;
       if (slow_windows_ < 2) ++slow_windows_;
       if (!pressure && slow_windows_ < 2) return {};
-      return LowerTier(pressure || fps < target * .8);
+      if (!pressure && estimate_density && std::isfinite(fps) && fps > 0.) {
+        // Pixel work varies with area. Use the estimate to select a trial,
+        // then measure again because fixed work does not scale with pixels.
+        const double height = tier() * std::sqrt(fps / target);
+        for (std::size_t i = applied_; i > 0; --i) {
+          if (!refused_[i - 1] && tiers_[i - 1] <= height) return Propose(i - 1);
+        }
+        return LowerTier(height < tiers_.front());
+      }
+      return LowerTier(pressure || (!estimate_density && fps < target * .8));
     }
 
     slow_windows_ = 0;
@@ -162,7 +189,15 @@ class MobileScaleController {
     }
     hold_ = MobileScaleHold::kSampling;
     if (steady_windows_ < 3) ++steady_windows_;
-    if (steady_windows_ >= 3) return Propose(applied_ + 1);
+    if (steady_windows_ >= 3) {
+      std::size_t candidate = applied_ + 1;
+      if (estimate_density) {
+        const double height = tier() * std::sqrt(fps / target);
+        while (candidate + 1 < tiers_.size() && tiers_[candidate + 1] <= height &&
+               !refused_[candidate + 1]) ++candidate;
+      }
+      return Propose(candidate);
+    }
     return {};
   }
 
@@ -170,10 +205,10 @@ class MobileScaleController {
   int tier() const { return tiers_.empty() ? 720 : tiers_[applied_]; }
   int ceiling() const { return tiers_.empty() ? 720 : tiers_.back(); }
 
-  void Acknowledge(int tier, bool applied) {
+  void Acknowledge(int tier, bool applied, bool estimate_density = false) {
     if (!pending_ || tiers_[*pending_] != tier) return;
     refused_[*pending_] = !applied;
-    if (!applied || *pending_ < applied_) cooldown_ = 8;
+    if (!applied || *pending_ < applied_) cooldown_ = applied && estimate_density ? 2 : 8;
     if (applied) applied_ = *pending_;
     pending_.reset();
     ClearCadence();

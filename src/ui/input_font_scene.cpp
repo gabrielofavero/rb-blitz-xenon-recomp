@@ -1046,7 +1046,7 @@ bool PreparePortraitResultsShared(const std::vector<uint8_t>& source,
   auto* title = edited.Find("song_title.lbl");
   if (!title) return Fail(error, "results title label changed");
   // The mobile panel switches the live label style when the window rotates.
-  if (!mobile_window_orientation) PortraitText(*title, 18, layout.width - 16, 0x22, 0);
+  if (!mobile_window_orientation) PortraitText(*title, layout.title_text_size, layout.width - 16, 0x22, 0);
   // Each rail is a native 1024 x 32 quad. Trim its X bounds and its U
   // coordinates together to retain the bulb size, spacing and animated material.
   constexpr float native_scale = .8421055f;

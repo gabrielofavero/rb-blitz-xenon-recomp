@@ -133,6 +133,9 @@ int main() {
   for (const float aspect : {.3f, 201.f / 437, 9.f / 16, .75f, .9f}) {
     const auto layout = PortraitResults(aspect);
     CHECK_TRUE(layout.width < PortraitSplash(aspect).width);
+    CHECK_TRUE(layout.title_height >= 3 * layout.title_text_size);
+    CHECK_TRUE(layout.title_z + layout.title_height / 2 < layout.top);
+    CHECK_TRUE(layout.title_z - layout.title_height / 2 > layout.score_z + 17);
     CHECK_TRUE(layout.score_z - 17 > layout.stars_z + 22 * layout.StarsScale());
     CHECK_TRUE(layout.stars_z - 22 * layout.StarsScale() > layout.rail_top);
     CHECK_TRUE(layout.RowZ(0) + 8 < layout.rail_top);

@@ -224,6 +224,35 @@ for the whole set and collect a short timing trace around the affected passage
 in a separate run. Compare capture enabled and disabled before interpreting
 cadence or energy differences.
 
+On iOS, adaptive portrait uses the long edge of the guest allocation envelope.
+After rotation, the first promotion can try the previous orientation's render
+density once cadence and memory allow it. The resize checks the guest's EDRAM
+tile layout and can fall back to adjacent tiers. In the game log, compare the
+`mobile resize` size with the `ios_present` image and swapchain sizes.
+In portrait Performance mode, sustained cadence samples estimate a new tier
+from pixel area and the frame-rate target. The controller measures again after
+the resize, preserving the native ceiling and the existing memory admission.
+
+For a matched iOS GPU capture, launch with `--gpu.xenos.gpu_timing=true` and
+`--gpu.vulkan.apple_time_draw_passes=true`. Use Quality if Performance cannot
+hold native. Select short windows on the same screen after each orientation has
+settled at native, with comparable thermal state and the same graphics settings.
+Use log-local ISO date-times for the bounds and run the analyzer in the device's
+time zone, for example:
+
+```sh
+python3 scripts/diagnostics/matched_performance.py orientation-gpu \
+  --portrait portrait.log 2026-12-15T10:00:10 2026-12-15T10:00:15 \
+  --landscape landscape.log 2026-12-15T10:02:10 2026-12-15T10:02:15 \
+  --output orientation-gpu.json
+```
+
+The report compares complete submission times and inclusive per-frame draw,
+resolve, attachment and guest-output scopes. The usually larger allocation
+area and the conservative raster bound are counted per draw attachment.
+The raster bound is an upper estimate. Transfer and clear receipts describe
+logical memory work separately.
+
 On iOS, the `ios_power`, `ios_guest_cadence`, `ios_audio`, and `ios_vulkan_memory`
 records share `host_us`. The audio record includes a cumulative underrun counter,
 the number of open streams, current queue depth and recent queue latency. An
