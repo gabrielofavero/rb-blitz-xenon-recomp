@@ -388,6 +388,14 @@ inline MobileRenderBudget IOSLiveResizeBudget(MobileRenderBudget live) {
   return live;
 }
 
+inline MobileRenderBudget IOSDrawableResizeBudget(MobileRenderBudget live) {
+  // The measured replacement already charges the old/new drawable overlap,
+  // attachment and resolve backing, plus staging. Keep a minimum OS reserve
+  // alongside the percentage limit while a required drawable resize catches up.
+  live.app_headroom_reserve_bytes = 128ull << 20;
+  return live;
+}
+
 inline int IOSInterfaceEntryCeiling(DisplayMode drawable, int scale, int interface_tier,
                                     int gameplay_tier, DisplayMode current,
                                     bool allow_tall_portrait = false) {

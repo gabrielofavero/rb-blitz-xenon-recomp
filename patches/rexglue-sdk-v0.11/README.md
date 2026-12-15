@@ -657,7 +657,7 @@ selects Vulkan SDK dependency version `1.4.357.0` and these exact source identit
 | Vulkan-Loader | `5f157b62e333c63260d05d81bf66faa216ab0fb8` |
 | VulkanMemoryAllocator | `1d8f600fd424278486eade7ed3e877c99f0846b1` |
 | MoltenVK | `db445ff2042d9ce348c439ad8451112f354b8d2a` |
-| Retained drawable patch SHA-256 | `4fd6991b2545341525feb3f26b5742d9ddf83579829bcde1626c278f03ca9b35` |
+| Retained drawable patch SHA-256 | `e869ffbf2c1cab4addfcc44516735eae68295a3f340f696af757bd0cd8da7` |
 
 The SDK-bundled `cmake/patches/moltenvk/0001-retain-presentation-drawable.patch`
 must match the canonical repository patch; mismatch fails preparation. Windows

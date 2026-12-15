@@ -217,9 +217,13 @@ bool DeferIOSFrameResize(const IOSResizeKey& key, int tier, const GuestScreenPla
   const auto now = MobileClock::now();
   if (retry && now < deferred->retry_after) return true;
 
-  const auto budget = BudgetWithDrawableOverlap(IOSLiveResizeBudget(CurrentMobileRenderBudget()), drawable);
+  const auto budget = IOSLiveResizeBudget(BudgetWithDrawableOverlap(CurrentMobileRenderBudget(), drawable));
+  const uint64_t current_drawable = g_mobile_layout_extent.load();
+  const bool drawable_changed = geometry_change && current_drawable &&
+      current_drawable != ((uint64_t(drawable.width) << 32) | uint32_t(drawable.height));
   const auto memory = ReadIOSResizeMemory();
-  const auto measured = MeasureIOSResize(memory, current, plan, budget);
+  const auto measured = MeasureIOSResize(memory, current, plan,
+      drawable_changed ? IOSDrawableResizeBudget(budget) : budget);
   const auto risk = measured ? *measured :
       AssessMobileRenderRisk(current, next, g_mobile_native_msaa, plan.draw_scale, budget, current, true);
   if (risk.high || (geometry_change && (!budget.app_headroom_bytes || !budget.gpu_headroom_bytes))) {

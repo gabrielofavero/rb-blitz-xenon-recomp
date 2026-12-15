@@ -69,6 +69,15 @@ MoltenVK overlay resources with the same fence as the paint that uses them.
 It removes the empty overlay fence submission. Patch 0130 retains ownership of
 mailbox image lifetime and 0126 retains presentation timing.
 
+The [MoltenVK drawable lifetime patch](rexglue-sdk-v0.11/thirdparty/moltenvk/0001-retain-presentation-drawable.patch)
+keeps the iOS layer's native extent through a size-changing swapchain replacement.
+The existing completion workaround runs before assigning the final extent and
+only when the old swapchain and layer already use that extent. A Metal texture
+that arrives with different dimensions is skipped at presentation and its
+handlers are retired on command completion. [0064](rexglue-sdk-v0.11/0064-pinned-vulkan-source-stack.patch)
+ships the same patch and fingerprint. [0077](rexglue-sdk-v0.11/0077-moltenvk-replacement-drawable-size.patch)
+continues to select the native extent. These corrections are iOS MoltenVK only.
+
 [0128](rexglue-sdk-v0.11/0128-vulkan-resize-target-retirement.patch) adds a Vulkan
 resize opt-in that retires unused attachments through submission fences and
 keeps the live texture and upload caches. The iOS title enables attachment

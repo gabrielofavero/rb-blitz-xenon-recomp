@@ -766,6 +766,23 @@ void IOSMeasuredResizeBudget() {
       landscape_song.app_peak_bytes - 1;
   CHECK_EQ(AssessMeasuredMobileResize({538, 1170}, {2544, 1170}, false, 2, rotation_budget, rotation).reason,
            MobileRenderRiskReason::kAppHeadroom);
+
+  BeginCase("iOS admits the interrupted session's landscape resize at its running tier");
+  constexpr MobileResizeAllocations resumed{.scaled_resolves = 145 * kMiB,
+      .largest_scaled_resolve = 84 * kMiB, .scaled_resolve_limit = 512 * kMiB,
+      .mailbox = 3 * kMiB};
+  const MobileRenderBudget observed{681 * kMiB, 2790 * kMiB, 0, true, 7644 * kMiB};
+  const auto assess = [&](MobileRenderBudget budget, const MobileResizeAllocations& allocations) {
+    return AssessMeasuredMobileResize({332, 720}, {1566, 720}, false, 2, budget, allocations);
+  };
+  CHECK_EQ(assess(IOSLiveResizeBudget(observed), resumed).reason, MobileRenderRiskReason::kAppHeadroom);
+  auto drawable_budget = IOSDrawableResizeBudget(observed);
+  CHECK_FALSE(assess(drawable_budget, resumed).high);
+  auto resolves_full = resumed;
+  resolves_full.retiring_scaled_resolves = 300 * kMiB;
+  CHECK_EQ(assess(drawable_budget, resolves_full).reason, MobileRenderRiskReason::kScaledResolveLimit);
+  drawable_budget.app_headroom_bytes = 512 * kMiB;
+  CHECK_EQ(assess(drawable_budget, resumed).reason, MobileRenderRiskReason::kAppHeadroom);
 }
 
 void BudgetPresetChoices() {

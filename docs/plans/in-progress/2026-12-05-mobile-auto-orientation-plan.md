@@ -323,6 +323,26 @@ importer IPA in `out/ios/packages/` matches its audit and the UUIDs of
 the compiled executable, ReXGlue Vulkan runtime and MoltenVK. The
 replacement has not yet run on a physical device.
 
+### 2026-12-15 — Interruption and rotation follow-up
+
+The iPhone 16 Pro log after an interruption records a 2622 × 1206 landscape
+drawable while the guest remained at 332 × 720. At 681 MiB of app headroom
+after drawable overlap, the existing adaptive-upgrade reserve refused the
+1566 × 720 replacement. The required drawable change now uses measured
+replacement cost, the percentage limit and a 128 MiB OS reserve. Adaptive
+quality changes and the estimate used when allocation telemetry is missing
+retain the full live-resize reserve. Foreground notifications queue a UIKit
+geometry sample after SDL restores the window, even if no frame is painted.
+
+The log also records the Metal layer briefly being reset to 1 × 1 during
+swapchain replacement. The iOS MoltenVK correction applies that workaround
+only to same-size replacements before assigning the final extent. It skips
+presentation of a Metal texture whose dimensions differ from the Vulkan
+framebuffer. The offline checker flagged 12 magenta frames in 1,154 frames of
+the original recording. The iOS importer and the macOS MoltenVK library built,
+and the host resize, geometry, lifecycle and drawable lifetime fixtures passed.
+The signed-device reruns for both iOS display cases are pending.
+
 ### 2026-12-05 — Pause and open native screens
 
 The gameplay Pause panel and the native Quit Song and Restart confirmation

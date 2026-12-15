@@ -288,7 +288,7 @@ class GameplayPresentation final : public rex::ui::DialogBase {
 }
 void ObserveMobileWindowGeometry(rex::ui::IUISystem& context) {
 #if !defined(RB_BLITZ_XBOX_UWP)
-  ObserveWindow(GetSDLWindow(context));
+  ObserveWindow(GetSDLWindow(context), &context);
 #else
   (void)context;
 #endif

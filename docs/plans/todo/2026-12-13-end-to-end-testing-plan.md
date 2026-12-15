@@ -92,6 +92,11 @@ that three lines stay fully visible and stationary and that longer text
 scrolls. Rotate on Results and verify the native footer in landscape with
 touch and a controller. Exercise Continue and Save Screenshot where offered.
 
+| Case | Route and expected evidence | Targets and status |
+| --- | --- | --- |
+| IOS-DISPLAY-01 | On a warmed game in an adaptive graphics mode, interrupt the app with a call or switch to another app. Resume, rotate through portrait and both landscape directions, then pause and resume the same song. The log must show matching guest/drawable ratios followed by presentation for both orientations. Inspect the rotating frames and check the active touch or controller targets when the new layout appears. | Physical ARM64 iPhone and iPad through MoltenVK. Use `swift scripts/acceptance/check_ios_rotation.swift GAME_LOG RECORDING --after-interruption` to validate captured evidence. Device input and capture automation are pending. |
+| IOS-DISPLAY-02 | Rotate between portrait and both landscape directions during continuous use, with time for each result to settle. Capture at the device recording rate and check every encoded frame for solid magenta bands. Repeat in menus and in Pause with an adaptive mode and a user-selected fixed mode. | Physical ARM64 iPhone and iPad through MoltenVK. Use the same checker without `--after-interruption`. Keep each menu or Pause fixture in a separate log and recording. The checker is opt-in and consumes captures from a signed build. |
+
 The [song scrollbar cases](../../../scripts/acceptance/song_rail_coverage.json)
 exercise narrow groups, native star and difficulty glyphs, and the Scrollbar
 Shortcuts toggle with the Windows mouse driver. Capture the preview while held

@@ -919,8 +919,12 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
         app.SetMobileActive(true);
 #if defined(RB_BLITZ_IOS)
         app.ios_backgrounded_ = false;
+        // SDL restores the window after emitting this notification. Sample on
+        // the UI loop even if there is no resize event or paint on resume.
+        app.GetUI().PostTask([context = &app.GetUI()] {
+          rb_blitz::ui::ObserveMobileWindowGeometry(*context);
+        });
         break;
-      // SDL emits foreground before it restores the native window.
       case SDL_EVENT_WINDOW_RESTORED:
 #else
         [[fallthrough]];
