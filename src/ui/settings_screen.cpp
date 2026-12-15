@@ -67,6 +67,7 @@ constexpr char kRenderScaleReturnRow[] = "rbbz_scale_return_row";
 constexpr char kRenderScaleRecommended[] = "settings_scale_recommended";
 constexpr char kRenderScaleAdaptiveQuery[] = "rbbz-settings/snapshot/render_scale.adaptive_available/b:1";
 constexpr char kUnhideSongsAction[] = "interface.unhide_all_songs";
+constexpr char kControllerLayoutMode[] = "controller.layout_mode";
 constexpr char kHiddenSongsScreen[] = "settings_hidden_songs_screen";
 constexpr char kUnhideSongsConfirmScreen[] = "settings_unhide_songs_confirm_screen";
 constexpr char kUnhideSongsMessage[] = "settings_unhide_songs_message";
@@ -394,6 +395,9 @@ struct Row {
   bool mark_selected = false;
   std::vector<Choice> choices;
   std::string display_state;
+  std::optional<bool> forced_resolution_aspect;
+  std::string original_symbol;
+  const std::string& LocaleSymbol() const { return original_symbol.empty() ? symbol : original_symbol; }
 };
 
 struct PanelSpec {
@@ -419,6 +423,14 @@ struct PanelSpec {
   std::string title_key;
   std::string message_query = "commit.failed";
 };
+
+constexpr char kResolutionBasisProperty[] = "rbbz_resolution_basis";
+
+bool HasResolutionBasisChoices(const PanelSpec& panel) {
+  return std::ranges::any_of(panel.rows, [](const Row& row) {
+    return row.forced_resolution_aspect.has_value();
+  });
+}
 
 Row BoolRow(const char* symbol, const char* setting, const char* label, const char* description,
             bool provider_only = false) {
@@ -772,6 +784,9 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       layout_rows[LayoutGroupFor(token)].push_back(LayoutChoiceRow(token, label));
   }
   std::vector<Row> group_rows;
+  group_rows.push_back(SelectRow("settings_layout_mode", kControllerLayoutMode, "Mode",
+                                 "Match your controller automatically or choose a layout in Manual mode",
+                                 Choices({"auto", "Auto", "manual", "Manual"})));
   for (size_t i = 0; i < layout_groups.size(); ++i) {
     const LayoutGroup& group = layout_groups[i];
     const std::string symbol = std::string("settings_layout_") + group.key;
@@ -1105,7 +1120,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       ActionRow("settings_unlock_online", "general.unlock_online_achievements", "Unlock Online Achievements", "Unlock online-only achievements that can no longer be earned", true),
       VisibilityRow("settings_hide_achievements", "general.hide_achievements", "Achievement Alerts", "Show a notification when you earn an achievement"),
       BoolRow("settings_unlock_powerups", "general.unlock_powerups", "Unlock Powerups",
-              "All powerups free offline after restart"),
+              "All powerups free offline"),
       SelectRow("settings_achievement_size", "general.achievement_size", "Achievement Size",
                 "Big uses Normal if space is tight",
                 Choices({"small", "Small", "normal", "Normal", "big", "Big"}))
@@ -1168,10 +1183,10 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
     out.push_back(PanelSpec{"settings_orientation_panel", "settings_orientation_screen",
         "settings_display_screen", MenuPanels(), {
         SelectRow("settings_interface_orientation", "graphics.interface_orientation", "Interface",
-                  "Set menu orientation (restart required)",
+                  "Set menu orientation",
                   Choices({"landscape", "Landscape", "portrait", "Portrait"})),
         SelectRow("settings_gameplay_orientation", "graphics.gameplay_orientation", "Gameplay",
-                  "Rotate gameplay and HUD (restart required)",
+                  "Rotate gameplay and HUD",
                   Choices({"landscape", "Landscape", "portrait", "Portrait"})),
     }});
   }
@@ -1184,7 +1199,20 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
         SelectRow("settings_gameplay_resolution", "graphics.gameplay_resolution", "Gameplay",
                   "Set gameplay detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
         BoolRow("settings_force_16_by_9", "graphics.force_16_by_9", "Force 16:9",
-                "Use 16:9 resolutions (restart required)")}});
+                "Use 16:9 rendering proportions")}});
+    if (!g_configuration.desktop_resolution_choices[0].empty()) {
+      auto& rows = out.back().rows;
+      std::vector<Row> forced;
+      for (size_t i = 0; i < 2; ++i) {
+        rows[i].forced_resolution_aspect = false;
+        Row alternate = rows[i];
+        alternate.original_symbol = alternate.symbol;
+        alternate.symbol += "_16_by_9";
+        alternate.forced_resolution_aspect = true;
+        forced.push_back(std::move(alternate));
+      }
+      rows.insert(rows.begin() + 2, forced.begin(), forced.end());
+    }
     PanelSpec scale_panel{"settings_scale_panel", "settings_scale_screen",
         "settings_display_screen", MenuPanels(), {
         SelectRow(kScaleModeRow, kRenderScaleMode, "Mode", "Choose a render scale policy",
@@ -1220,7 +1248,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                           "settings_video_screen", MenuPanels(),
                           {
                               SelectRow("settings_aa", "graphics.anti_aliasing", "Anti-Aliasing",
-                                        "Changes to edge smoothing take effect after a restart",
+                                        "Switching into or out of Native (2x) requires a restart",
                                         Choices({"none", "None", "native", "Native (2x)",
                                                  "fxaa", "FXAA", "fxaa_extreme", "FXAA Extreme"})),
                               SelectRow("settings_filtering", "graphics.filtering",
@@ -1297,18 +1325,17 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   PanelSpec note_precision{"settings_note_precision_panel", "settings_note_precision_screen",
                            "settings_tracks_screen", MenuPanels(), {
       ChooseRow("settings_note_precision_loose", "gameplay.note_precision", "loose",
-                "Loose", "Allow earlier or later hits (restart to apply)"),
+                "Loose", "Allow earlier or later hits"),
       ChooseRow("settings_note_precision_default", "gameplay.note_precision", "default",
-                "Default", "Use standard note timing (restart to apply)"),
+                "Default", "Use standard note timing"),
       ChooseRow("settings_note_precision_precise", "gameplay.note_precision", "precise",
-                "Precise", "Require tighter timing (restart to apply)"),
+                "Precise", "Require tighter timing"),
   }};
   for (Row& row : note_precision.rows) row.mark_selected = true;
   out.push_back(std::move(note_precision));
 
   // 4b. Plots & Skyboxes. Force Plot and Force Skybox are the payload's *boolean-with-submenu*
-  // pair: its own row toggles, a panel behind it chooses, and the provider's file keeps the chosen
-  // **position** (0 = off/default). This build draws the whole choice set as one select over the
+  // pair: each row toggles and opens a panel of choices. This build draws one select over the
   // payload's own tokens (plan §3.4), so the tokens below are placeholders that the boot replaces
   // with the inventory of the installed payload (`settings_payload.cpp`), while the token ⇄ position
   // translation lives with the adapter (`ultimate_adapter.h`'s `RowBinding::position_value`).
@@ -1558,7 +1585,12 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
         row.screen = "settings_achievements_confirm_screen";
       }
       const auto choices = g_configuration.choices.find(row.setting);
-      if (choices != g_configuration.choices.end()) {
+      if (row.forced_resolution_aspect.has_value()) {
+        row.choices.clear();
+        for (const auto& [token, label] :
+             g_configuration.desktop_resolution_choices[*row.forced_resolution_aspect])
+          row.choices.push_back({token, label});
+      } else if (choices != g_configuration.choices.end()) {
         if (row.kind == Kind::kSelect) {
           row.choices.clear();
           for (const auto& [token, label] : choices->second) row.choices.push_back({token, label});
@@ -1831,17 +1863,34 @@ Node UltimateTrialMember(const PanelSpec& panel) {
                    Cmd(std::move(cases))})});
 }
 
-Node UltimateTrialSuccess(const Row& row) {
+Node UltimateTrialSuccess(const Row& row, bool suppress_help) {
   const auto keep_selection = Cmd({Sym("set"), Var("rbbz_settings_index"),
                                    Cmd({Sym(kList), Sym("selected_pos")})});
+  const auto help = HelpWrite(suppress_help ? std::string_view{} : row.symbol);
   const auto* binding = settings::ultimate_adapter::BindingForToken(row.setting);
+  namespace ultimate = settings::ultimate_runtime;
+  if (binding && ultimate::IsHudBinding(*binding)) {
+    const auto receipt = Cmd({Sym("file_exists"), Str(ultimate::HudAppliedPath(binding->token))});
+    const auto refresh = g_emitting_pause
+        ? Cmd({Sym("if"), Cmd({Sym("game_screen"), Sym(ultimate::kHudRefreshMethod)}), receipt})
+        : receipt;
+    auto assignment = ultimate::GuestAssignmentFor(*binding);
+    Node old = std::move(assignment.kids[2]);
+    assignment.kids[2] = Cmd({Sym("do"), std::move(old), refresh});
+    const auto fallback = (!g_emitting_pause || ultimate::CanTrialDuringSong(*binding))
+        ? Cmd({Var("this"), Sym("apply_ultimate_value")}) : Node::Int(0);
+    return Cmd({Sym("do"),
+                Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(ultimate::kHudRouteQuery)}),
+                     std::move(assignment), fallback}),
+                keep_selection, Cmd({Var("this"), Sym("populate_menu")}), help});
+  }
   if (binding == nullptr ||
       (g_emitting_pause && !settings::ultimate_runtime::CanTrialDuringSong(*binding))) {
     return Cmd({Sym("do"), keep_selection, Cmd({Var("this"), Sym("populate_menu")}),
-                HelpWrite(row.symbol)});
+                help});
   }
   return Cmd({Sym("do"), Cmd({Var("this"), Sym("apply_ultimate_value")}),
-              keep_selection, Cmd({Var("this"), Sym("populate_menu")}), HelpWrite(row.symbol)});
+              keep_selection, Cmd({Var("this"), Sym("populate_menu")}), help});
 }
 
 // `populate_menu`: build the row array, drop what does not apply, then fill the list.
@@ -1862,6 +1911,16 @@ bool LiveBindingRows(const PanelSpec& panel) {
   });
 }
 
+bool HasLanguageSelector(const PanelSpec& panel) {
+  return std::ranges::any_of(panel.rows, [](const Row& row) {
+    return row.setting == "general.language";
+  });
+}
+
+Node SetPageTitle(const PanelSpec& panel) {
+  return Cmd({Sym("header.lbl"), Sym("set"), Sym("text_token"), Sym(panel.title_key)});
+}
+
 Node FilterBooleanRow(const Row& row) {
   const auto query = row.inverted ? Path("snapshot", row.setting, "b:0") : QueryPath(row);
   const auto enabled = row.setting == "guest.overscan"
@@ -1872,6 +1931,7 @@ Node FilterBooleanRow(const Row& row) {
 
 Node PopulateMenu(const PanelSpec& panel) {
   std::vector<Node> body;
+  if (HasLanguageSelector(panel)) body.push_back(SetPageTitle(panel));
 
   if (LiveBindingRows(panel)) {
     body.push_back(
@@ -1894,9 +1954,23 @@ Node PopulateMenu(const PanelSpec& panel) {
   // byte for byte, and then crashes the guest on entry with `read of guest 0x00000008` - measured.
   // `TestDoTakesStatementsDirectly` pins the shape.
   body.push_back(Arr({Var("rows"), Cmd({Sym("array"), Arr(std::move(literal))})}));
+  if (HasResolutionBasisChoices(panel)) {
+    // The guest's `do` binds local declarations before its runnable statements.
+    const auto forced = Var("resolution_basis");
+    body.push_back(Arr({forced, Cmd({Sym("file_exists"), Str(kForcedResolutionProfileQuery)})}));
+    body.push_back(Cmd({Var("this"), Sym("set"), Sym(kResolutionBasisProperty), forced}));
+    for (const Row& row : panel.rows) {
+      if (!row.forced_resolution_aspect.has_value()) continue;
+      const auto hide = *row.forced_resolution_aspect ? Cmd({Sym("!"), forced}) : forced;
+      body.push_back(Cmd({Sym("if"), hide, DropAll(RowSymbols(row))}));
+    }
+  }
 
   std::vector<std::string> hidden;
+  std::vector<std::string> manual_layout_rows;
   for (const Row& row : panel.rows) {
+    if (panel.name.starts_with("settings_controller_layout_") && row.kind == Kind::kSubmenu)
+      manual_layout_rows.push_back(row.symbol);
     if (!row.provider_only) {
       continue;
     }
@@ -1907,6 +1981,11 @@ Node PopulateMenu(const PanelSpec& panel) {
   if (!hidden.empty()) {
     body.push_back(Cmd({Sym("if"), Cmd({Sym("!"), Cmd({Sym("file_exists"), Str(kProviderQuery)})}),
                         DropAll(hidden)}));
+  }
+  if (!manual_layout_rows.empty()) {
+    body.push_back(Cmd({Sym("if"), Cmd({Sym("!"), Cmd({Sym("file_exists"),
+                        Str(Path("snapshot", kControllerLayoutMode, "t:manual"))})}),
+                        DropAll(manual_layout_rows)}));
   }
 
   for (const Row& row : panel.rows) {
@@ -1946,7 +2025,6 @@ Node PopulateMenu(const PanelSpec& panel) {
                           Drop(row.symbol), Drop(row.symbol + "_selected")}));
     }
   }
-
   for (Node& statement : FillStatements()) {
     body.push_back(std::move(statement));
   }
@@ -1991,8 +2069,12 @@ Node PreviewDisplayChoice(const Choice& choice, const bool pause) {
 Node ChangeSetting(const std::string_view setting, const std::string_view value,
                    const bool pause, Node success) {
   const bool linked = settings::dependencies::Contains(setting);
-  const Node commit = Cmd({Sym("do"), Write(Path("commit", "-", "-")),
-                           CommitResult(pause, std::move(success))});
+  const auto commit_request = setting == "general.unlock_all"
+      ? Cmd({Sym("if_else"), Cmd({Sym("is_online")}),
+             Write(settings::ultimate_runtime::kUnlockAllCommitOnline),
+             Write(settings::ultimate_runtime::kUnlockAllCommitOffline)})
+      : Write(Path("commit", "-", "-"));
+  const Node commit = Cmd({Sym("do"), commit_request, CommitResult(pause, std::move(success))});
   return Cmd({Sym("do"), Write(Path("set", linked ? "linked." + std::string(setting) : std::string(setting), value)),
       linked ? Cmd({Sym("if_else"),
                     Cmd({Sym("file_exists"), Str(Path("snapshot", "linked.pending", "b:1"))}),
@@ -2043,7 +2125,7 @@ size_t ChoiceIndexForSymbol(const Row& row, const std::string_view symbol) {
   return 0;
 }
 
-Node RowCase(const Row& row, const std::string_view symbol) {
+Node RowCase(const Row& row, const std::string_view symbol, bool suppress_help) {
   switch (row.kind) {
     case Kind::kBool: {
       if (row.setting == "guest.overscan") {
@@ -2057,7 +2139,7 @@ Node RowCase(const Row& row, const std::string_view symbol) {
       // shows `On` while its setting is *false*, so it writes the opposite of that.
       const bool write_on_value = is_on != row.inverted;
       return Arr({Sym(symbol), ChangeSetting(row.setting, write_on_value ? "b:0" : "b:1",
-                  g_emitting_pause, UltimateTrialSuccess(row))});
+                  g_emitting_pause, UltimateTrialSuccess(row, suppress_help))});
     }
     case Kind::kSelect: {
       // Confirm advances to the **next** choice and wraps at the last one: a horizontal selector
@@ -2068,7 +2150,7 @@ Node RowCase(const Row& row, const std::string_view symbol) {
         return Arr({Sym(symbol), PreviewDisplayChoice(row.choices[next], g_emitting_pause)});
       return Arr({Sym(symbol), Write(ChoiceSet(row, row.choices[next])),
                   Write(Path("commit", "-", "-")),
-                  CommitResult(g_emitting_pause, UltimateTrialSuccess(row))});
+                  CommitResult(g_emitting_pause, UltimateTrialSuccess(row, suppress_help))});
     }
     case Kind::kSubmenu:
       return Arr({Sym(symbol), EnterScreen(row.screen)});
@@ -2152,23 +2234,26 @@ Node RowCase(const Row& row, const std::string_view symbol) {
           Cmd({Sym("options_screen"), Sym("set"), Sym("back_screen"), Sym("splash_screen")}),
           Cmd({Sym("ui"), Sym("goto_screen"), Sym("pause_confirm_quit_song_screen")})});
     case Kind::kAchievements:
-      // The installed provider's four named grants, executed by its own guest API. No host-built
-      // DataNodes or untraced allocator ABI. The session latch makes a repeated confirm harmless.
-      return Arr({Sym(symbol), Cmd({Sym("if"), Cmd({Sym("!"), Var("rbbz_achievements_granted")}),
-          Cmd({Sym("do"), Cmd({Sym("set"), Var("rbbz_achievements_granted"), Node::Int(1)}),
-            Cmd({Sym("foreach"), Var("acc"), Arr({Sym("acc_high_cred"), Sym("acc_higher_cred"),
-              Sym("acc_total_coins_spent"), Sym("acc_create_challenge")}),
-              Cmd({Sym("acc_mgr"), Sym("earn_accomplishment"), Var("acc")})})})}), Leave()});
+      // Let the provider and achievement manager handle repeat grants after each confirmation.
+      return Arr({Sym(symbol),
+                  Cmd({Sym("foreach"), Var("acc"),
+                       Arr({Sym("acc_high_cred"), Sym("acc_higher_cred"),
+                            Sym("acc_total_coins_spent"), Sym("acc_create_challenge")}),
+                       Cmd({Sym("acc_mgr"), Sym("earn_accomplishment"), Var("acc")})}),
+                  Leave()});
   }
   return Arr({Sym(symbol)});
 }
 
 // Every case the row table needs, in row order.
+bool SuppressesHelp(const PanelSpec& panel);
+
 std::vector<Node> RowCases(const PanelSpec& panel) {
   std::vector<Node> cases;
+  const bool suppress_help = SuppressesHelp(panel);
   if (LiveBindingRows(panel)) {
     for (size_t i = 0; i < panel.rows.size(); ++i) {
-      Node item = RowCase(panel.rows[i], panel.rows[i].symbol);
+      Node item = RowCase(panel.rows[i], panel.rows[i].symbol, suppress_help);
       item.kids[0] = Node::Int(static_cast<int>(i));
       cases.push_back(std::move(item));
     }
@@ -2176,7 +2261,7 @@ std::vector<Node> RowCases(const PanelSpec& panel) {
   }
   for (const Row& row : panel.rows) {
     for (const std::string& symbol : RowSymbols(row)) {
-      cases.push_back(RowCase(row, symbol));
+      cases.push_back(RowCase(row, symbol, suppress_help));
     }
   }
   return cases;
@@ -2231,6 +2316,7 @@ std::vector<Node> ScrollHelpCases(const PanelSpec& panel) {
 // durable as A is.
 std::vector<Node> DirectionCases(const PanelSpec& panel, const bool forward) {
   std::vector<Node> cases;
+  const bool suppress_help = SuppressesHelp(panel);
   for (const Row& row : panel.rows) {
     if (row.kind != Kind::kSelect) {
       continue;
@@ -2244,7 +2330,8 @@ std::vector<Node> DirectionCases(const PanelSpec& panel, const bool forward) {
                                ? PreviewDisplayChoice(row.choices[target], g_emitting_pause)
                                : Cmd({Sym("do"), Write(ChoiceSet(row, row.choices[target])),
                                       Write(Path("commit", "-", "-")),
-                                      CommitResult(g_emitting_pause, UltimateTrialSuccess(row))})}));
+                                      CommitResult(g_emitting_pause,
+                                                   UltimateTrialSuccess(row, suppress_help))})}));
     }
   }
   return cases;
@@ -2275,12 +2362,15 @@ struct Cell {
   size_t index = 0;
 };
 
-std::vector<Cell> Cells(const PanelSpec& panel, const bool provider_active) {
+std::vector<Cell> Cells(const PanelSpec& panel, const bool provider_active,
+                        std::optional<bool> forced_aspect = {}) {
   std::vector<Cell> cells;
   for (const Row& row : panel.rows) {
     if (row.provider_only && !provider_active) {
       continue;
     }
+    if (forced_aspect && row.forced_resolution_aspect && forced_aspect != row.forced_resolution_aspect)
+      continue;
     Cell cell;
     cell.row = &row;
     cell.symbols = RowSymbols(row);
@@ -2386,7 +2476,12 @@ Node MoveMember(const PanelSpec& panel, const char* name, const bool forward) {
     return false;
   }();
   Node body = DirectionTable(Cells(panel, false), forward, suppress_help, LiveBindingRows(panel));
-  if (has_provider_row) {
+  if (HasResolutionBasisChoices(panel)) {
+    const auto rendered_basis = Cmd({Var("this"), Sym("get"), Sym(kResolutionBasisProperty)});
+    body = Cmd({Sym("if_else"), rendered_basis,
+                DirectionTable(Cells(panel, false, true), forward, suppress_help, false),
+                DirectionTable(Cells(panel, false, false), forward, suppress_help, false)});
+  } else if (has_provider_row) {
     body = Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(kProviderQuery)}),
                 DirectionTable(Cells(panel, true), forward, suppress_help, LiveBindingRows(panel)),
                 std::move(body)});
@@ -2485,7 +2580,7 @@ Node ScalePanelDefinition(const PanelSpec& panel) {
       for (const auto& symbol : RowSymbols(row)) {
         literal.push_back(Sym(symbol));
         preview.push_back(Arr({Sym(symbol), Cmd({Sym("do"), hide_wheel, HelpWrite(row.symbol)})}));
-        select.push_back(RowCase(row, symbol));
+        select.push_back(RowCase(row, symbol, SuppressesHelp(panel)));
       }
       if (row.kind == Kind::kBool) fill.push_back(FilterBooleanRow(row));
       continue;
@@ -2598,10 +2693,8 @@ Node PanelDefinition(const PanelSpec& panel) {
   // The page's own title. The scene's `header.lbl` is a UILabel, so it is editable text (and a
   // locale token), not a baked-in texture: every page of ours renames it as it is entered. Retail's
   // own pages keep their own title, and the confirmation scene has no header label of ours.
-  if (!panel.title_key.empty()) {
-    enter.kids.push_back(Cmd({Sym("header.lbl"), Sym("set"), Sym("text_token"),
-                              Sym(panel.title_key)}));
-  }
+  if (!panel.title_key.empty() && !HasLanguageSelector(panel))
+    enter.kids.push_back(SetPageTitle(panel));
   // The open-time caption (owner request, 2026-10-13): entering a page places the highlight on its
   // first visible row, so the overlay is told which row that is. Emitted here rather than inside
   // populate_menu because a commit re-runs populate and must not drag the caption back to row 0.
@@ -2669,6 +2762,13 @@ Node PanelDefinition(const PanelSpec& panel) {
       std::move(exit_member),
       Arr({Sym("on_select_msg"), Cmd({Sym("shell_sfx"), Sym("play_select")})}),
   };
+  if (HasResolutionBasisChoices(panel)) {
+    members.emplace_back(Arr({Sym(kResolutionBasisProperty), Node::Int(0)}));
+    members.emplace_back(Arr({Sym("poll"), Cmd({Sym("if"),
+        Cmd({Sym("!="), Cmd({Var("this"), Sym("get"), Sym(kResolutionBasisProperty)}),
+                        Cmd({Sym("file_exists"), Str(kForcedResolutionProfileQuery)})}),
+        Cmd({Var("this"), Sym("populate_menu")})})}));
+  }
   if (panel.name == "settings_display_confirm_panel" ||
       panel.name == "settings_display_confirm_pause_panel") {
     // The host timer can revert without a button press. Leave the guest's
@@ -2951,11 +3051,9 @@ std::string HelpTextFor(std::string_view symbol) {
   for (const PanelSpec& panel : AllPanels()) {
     for (const Row& row : panel.rows) {
       if (row.symbol != symbol) continue;
-      if (next_song) {
-        const auto* binding = settings::ultimate_adapter::BindingForToken(row.setting);
-        if (!binding || !settings::ultimate_runtime::IsSongEntryBinding(*binding)) return {};
-      }
-      auto key = "recomp.settings.caption." + row.symbol;
+      if (next_song && settings::ultimate_runtime::NextSongHelpSetting(symbol) ==
+                           settings::SettingId::kUnknown) return {};
+      auto key = "recomp.settings.caption." + row.LocaleSymbol();
       if (row.setting == "general.language" && g_configuration.disabled.contains(row.setting)) {
         key = "recomp.settings.caption.language_override";
       } else if (row.symbol == "settings_fps_limit" && g_configuration.mobile_video_modes) {
@@ -2969,7 +3067,8 @@ std::string HelpTextFor(std::string_view symbol) {
       const std::string_view description = translated.empty() ? std::string_view(row.description)
                                                                : translated;
       if (timing.empty()) return std::string(description);
-      if (description.empty()) return std::string(timing);
+      if (description.empty() || description.size() + timing.size() + 3 > 96)
+        return std::string(timing);
       return std::string(description) + " - " + std::string(timing);
     }
   }
@@ -3897,7 +3996,7 @@ bool AddPlayCurrentSongRow(std::vector<dtb::Node>* nodes, std::string* reason,
   if (!g_configuration.play_current_song && !g_configuration.menu_refresh_trial) {
     return refuse("the Play Current Song setting is off");
   }
-  if (g_configuration.menu_music_songs.empty()) {
+  if (g_configuration.menu_music_songs.empty() && !g_configuration.menu_refresh_trial) {
     return refuse("the boot has no DLC menu-music song to play");
   }
   // The row first - a refusal there leaves the record untouched - and then the case that
@@ -3963,7 +4062,7 @@ bool AddRhythmVerseRow(std::vector<dtb::Node>* nodes, std::string* reason) {
     return refuse("nothing to edit");
   }
   if (!g_configuration.rhythmverse_row) {
-    return refuse("the RhythmVerse setting is off");
+    return refuse("the RhythmVerse store records are unavailable");
   }
   // The retail array lists `splash_dlc` last, after `splash_exit`; the store entry is appended in
   // that same place, and it is the only position measured to be *selectable*: inserted before
@@ -4001,11 +4100,11 @@ bool AddRhythmVerseRow(std::vector<dtb::Node>* nodes, std::string* reason) {
   const Node failure_popup = Cmd({Sym("error_popup_panel"), Sym("show_popup"),
                                   Sym(kStoreUnreachableKey), Sym("splash_panel")});
   const Node unreachable = Cmd({Sym("do"), retry_write, failure_popup});
-  const Node store_entry = Cmd({Sym("if"), Cmd({Sym("file_exists"), Str(kStoreEnabledQuery)}),
-                                Cmd({Sym("ui"), Sym("goto_screen"), Sym("store_menu_screen")})});
+  const Node store_entry = Cmd({Sym("ui"), Sym("goto_screen"), Sym("store_menu_screen")});
   const std::vector<Node> body{
-      Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(store::kCatalogueFailedQuery)}),
-           unreachable, store_entry})};
+      Cmd({Sym("if"), Cmd({Sym("file_exists"), Str(store::kStoreEnabledQuery)}),
+           Cmd({Sym("if_else"), Cmd({Sym("file_exists"), Str(store::kCatalogueFailedQuery)}),
+                unreachable, store_entry})})};
   return AddMainMenuSwitchCase(nodes, kRhythmVerseRow, body, reason);
 }
 
@@ -4276,7 +4375,7 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
       const bool scale_on_display = g_configuration.render_scales_in_display &&
                                     (row.symbol == kInterfaceScale || row.symbol == kGameplayScale);
       const std::string label = translate("label", scale_on_display ? row.symbol + "_inline"
-                                                                    : row.symbol, row.label);
+                                                                    : row.LocaleSymbol(), row.label);
       if (row.kind == Kind::kBool) {
         const bool visibility = row.visibility != Row::Visibility::kToggle;
         const bool shows_when_on = row.visibility == Row::Visibility::kShowWhenOn;
@@ -4328,8 +4427,8 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
   // table above: the main menu draws the text of the symbol `kPlayCurrentRow`, which is a locale key
   // of its own. The menu-return route builds the row even when it starts hidden,
   // so its label must already be in the locale before the first live reveal.
-  if ((g_configuration.play_current_song || g_configuration.menu_refresh_trial) &&
-      !g_configuration.menu_music_songs.empty()) {
+  if (g_configuration.menu_refresh_trial ||
+      (g_configuration.play_current_song && !g_configuration.menu_music_songs.empty())) {
     add(kPlayCurrentRow, std::string(localization::Text(locale, "recomp.menu.play_current_song")));
   }
   // The restored Download Content entry (owner request, 2026-10-20) is the same kind of key: added
@@ -4337,8 +4436,7 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
   if (g_configuration.download_content_row || g_configuration.menu_refresh_trial) {
     add(kDownloadContentRow, kDownloadContentLabel);
   }
-  // The RhythmVerse entry (plan P1) is the same kind of key: only the boot that builds the
-  // row carries its string.
+  // Supply the label for the canonical shortcut even if it starts hidden.
   if (g_configuration.rhythmverse_row) {
     add(kRhythmVerseRow, kRhythmVerseLabel);
   }

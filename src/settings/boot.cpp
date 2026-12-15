@@ -5,6 +5,9 @@
 // items this pass states instead of guessing.
 
 #include "settings/boot.h"
+#include "fs/path_policy.h"
+#include "platform/desktop_portable_paths.h"
+#include "hooks/anti_aliasing_runtime.h"
 #include "settings/ios_defaults.h"
 #if defined(RB_BLITZ_ANDROID)
 #include "platform/android_paths.h"
@@ -482,12 +485,14 @@ class InstalledProviderSink final : public ProviderSink {
         result.error = "value absent from installed provider choices: " + variable;
         return result;
       }
-      // The payload's boolean-with-submenu pair is persisted as the **position** of the choice its
-      // own screen wrote (`{set $which_skybox {$component selected_pos}}`), so the token goes into
-      // the file as an index. Every other provider variable keeps the spelling its writer uses.
+      // Skyboxes store their selected position. Plots store their symbol or FALSE for Off.
       const ultimate_adapter::RowBinding* binding = ultimate_adapter::BindingForVariable(variable);
       if (binding != nullptr && binding->position_value) {
-        encoded = std::to_string(found - choices->second.begin());
+        if (binding->id == SettingId::kForcePlot) {
+          if (found == choices->second.begin()) encoded = "FALSE";
+        } else {
+          encoded = std::to_string(found - choices->second.begin());
+        }
       }
     }
     result.durable = ::rb_blitz::ultimate::SaveProvider(updates, &result.error);
@@ -1153,8 +1158,11 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   // profile's path fields (ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§9.1) and are written at the config rank so the game's own rb_blitz.toml
   // still outranks them. An explicit environment/CLI value outranks both and is left alone.
   PathRoots roots;
-  if (!path_file_.paths.dlc_root.empty()) {
-    roots.dlc_root = PathText(ResolvePathValue(path_file_.paths.dlc_root, paths_.paths_file, {}));
+  const auto portable_data = platform::DesktopPortableData(rex::platform::GetExecutableFolder());
+  const auto configured_dlc = ResolvePathValue(path_file_.paths.dlc_root, paths_.paths_file, {});
+  if (!configured_dlc.empty() &&
+      (portable_data.empty() || !fs::IsSameOrInside(configured_dlc, portable_data / "game"))) {
+    roots.dlc_root = portable_data.empty() ? PathText(configured_dlc) : configured_dlc.string();
     if (ExplicitlyOwned("dlc_root", SettingId::kUnknown)) {
       diagnostics_.push_back(
           "dlc_root is set by an explicit source; the path file's value was not applied");
@@ -1163,8 +1171,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     }
   }
   if (!path_file_.paths.user_data_root.empty()) {
-    roots.user_data_root =
-        PathText(ResolvePathValue(path_file_.paths.user_data_root, paths_.paths_file, {}));
+    const auto configured = ResolvePathValue(path_file_.paths.user_data_root, paths_.paths_file, {});
+    roots.user_data_root = portable_data.empty() ? PathText(configured) : configured.string();
     if (ExplicitlyOwned("user_data_root", SettingId::kUnknown)) {
       diagnostics_.push_back(
           "user_data_root is set by an explicit source; the path file's value was not applied");
@@ -1175,7 +1183,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   }
 #if !defined(_WIN32)
   else if (const auto native_data = NativeUserRootsFromEnvironment().data;
-           !native_data.empty() && !ExplicitlyOwned("user_data_root", SettingId::kUnknown)) {
+           portable_data.empty() && !native_data.empty() &&
+           !ExplicitlyOwned("user_data_root", SettingId::kUnknown)) {
     // Native packages are read-only. Keep saves under the user's data root when
     // paths.toml does not explicitly select another location.
     roots.user_data_root = PathText(native_data);
@@ -2252,8 +2261,7 @@ bool MenuRefreshOwns(SettingId id, MenuRefreshSurface surface) {
 bool NextSongRefreshOwns(SettingId id) {
   return id == SettingId::kHideHud || id == SettingId::kProgressBar ||
          id == SettingId::kShowTimer || id == SettingId::kShowSteak ||
-         id == SettingId::kInputViewer || id == SettingId::kCameraAngle ||
-         id == SettingId::kGems;
+         id == SettingId::kInputViewer;
 }
 }  // namespace
 
@@ -2334,21 +2342,29 @@ void SettingsBoot::AcknowledgeNextSongRefresh(uint64_t revision) {
   if (!service_) return;
   for (const auto& descriptor : service_->descriptors()) {
     const SettingId id = descriptor.id;
-    if (!NextSongRefreshOwns(id)) continue;
-    const ApplicationRecord* record = application_ledger_.Find(id);
-    if (!record || record->boundary != ApplyBoundary::kNextSong ||
-        record->phase != ApplyPhase::kDeferred || record->revision > revision ||
-        !ValueEquals(record->saved, service_->EffectiveValue(id))) continue;
-    const Value applied = record->saved;
-    const uint64_t generation = record->generation;
-    if (application_diagnostics_logged_ < 96) {
-      REXLOG_INFO("settings_apply: consumer {} rev={} gen={} surface=song value='{}'",
-                  SettingIdToken(id), revision, generation,
-                  ValueToString(applied).substr(0, 96));
-      ++application_diagnostics_logged_;
-    }
-    NoteAppliedRows({{id, applied}}, {{id, HotApplyStatus::kApplied, {}}}, generation);
+    if (NextSongRefreshOwns(id) && schema::StrategyOf(id) != ApplicationStrategy::kNextSong)
+      AcknowledgeNextSongSetting(id, revision);
   }
+}
+
+bool SettingsBoot::NextSongSettingPending(SettingId id, uint64_t revision) const {
+  const ApplicationRecord* record = application_ledger_.Find(id);
+  return service_ && record && record->boundary == ApplyBoundary::kNextSong &&
+         record->phase == ApplyPhase::kDeferred && record->revision <= revision &&
+         ValueEquals(record->saved, service_->EffectiveValue(id));
+}
+
+void SettingsBoot::AcknowledgeNextSongSetting(SettingId id, uint64_t revision) {
+  if (!NextSongSettingPending(id, revision)) return;
+  const ApplicationRecord* record = application_ledger_.Find(id);
+  const Value applied = record->saved;
+  const uint64_t generation = record->generation;
+  if (application_diagnostics_logged_ < 96) {
+    REXLOG_INFO("settings_apply: consumer {} rev={} gen={} surface=song value='{}'",
+                SettingIdToken(id), revision, generation, ValueToString(applied).substr(0, 96));
+    ++application_diagnostics_logged_;
+  }
+  NoteAppliedRows({{id, applied}}, {{id, HotApplyStatus::kApplied, {}}}, generation);
 }
 
 void SettingsBoot::NoteSongSelectionRows(const std::map<SettingId, Value>& changed,
@@ -2388,41 +2404,41 @@ void SettingsBoot::AcknowledgeSongSelectionRefresh(uint64_t revision) {
                   {{SettingId::kShowPb, HotApplyStatus::kApplied, {}}}, generation);
 }
 
-void SettingsBoot::NoteControllerLayoutQueued(uint64_t ticket, uint64_t generation,
+void SettingsBoot::NoteControllerLayoutQueued(SettingId id, uint64_t ticket, uint64_t generation,
                                               const Value& value) {
   if (!service_ || ticket == 0 || value.kind != ValueKind::kEnum) return;
-  const auto* record = application_ledger_.Find(SettingId::kButtonScheme);
+  const auto* record = application_ledger_.Find(id);
   if (!record || record->generation != generation || record->phase != ApplyPhase::kQueued ||
       !ValueEquals(record->saved, value)) return;
-  controller_layout_ticket_ = ticket;
-  controller_layout_generation_ = generation;
-  controller_layout_value_ = value;
+  controller_layout_queue_.insert_or_assign(id, QueuedControllerLayout{ticket, generation, value});
   if (application_diagnostics_logged_ < 96) {
     REXLOG_INFO("settings_apply: defer {} rev={} gen={} boundary=next_gpu_frame ticket={}",
-                SettingIdToken(SettingId::kButtonScheme), record->revision, generation, ticket);
+                SettingIdToken(id), record->revision, generation, ticket);
     ++application_diagnostics_logged_;
   }
 }
 
 void SettingsBoot::AcknowledgeControllerLayout(uint64_t ticket, const std::string& scheme) {
-  if (!service_ || ticket == 0 || ticket != controller_layout_ticket_ ||
-      controller_layout_value_.text != scheme ||
-      !ValueEquals(service_->EffectiveValue(SettingId::kButtonScheme),
-                   controller_layout_value_)) return;
-  const auto* record = application_ledger_.Find(SettingId::kButtonScheme);
-  if (!record || record->generation != controller_layout_generation_ ||
-      record->phase != ApplyPhase::kQueued) return;
-  const Value applied = controller_layout_value_;
-  const uint64_t generation = controller_layout_generation_;
-  controller_layout_ticket_ = 0;
-  if (application_diagnostics_logged_ < 96) {
-    REXLOG_INFO("settings_apply: consumer {} rev={} gen={} surface=gpu_frame ticket={} value='{}'",
-                SettingIdToken(SettingId::kButtonScheme), record->revision, generation,
-                ticket, scheme.substr(0, 96));
-    ++application_diagnostics_logged_;
+  if (!service_ || ticket == 0) return;
+  for (auto it = controller_layout_queue_.begin(); it != controller_layout_queue_.end();) {
+    const auto& [id, queued] = *it;
+    // A pad change can supersede this texture request while leaving both preferences intact.
+    if (ticket < queued.ticket) {
+      ++it;
+      continue;
+    }
+    const auto* record = application_ledger_.Find(id);
+    if (record && record->generation == queued.generation && record->phase == ApplyPhase::kQueued &&
+        ValueEquals(service_->EffectiveValue(id), queued.value)) {
+      if (application_diagnostics_logged_ < 96) {
+        REXLOG_INFO("settings_apply: consumer {} rev={} gen={} surface=gpu_frame ticket={} layout='{}'",
+                    SettingIdToken(id), record->revision, queued.generation, ticket, scheme);
+        ++application_diagnostics_logged_;
+      }
+      NoteAppliedRows({{id, queued.value}}, {{id, HotApplyStatus::kApplied, {}}}, queued.generation);
+    }
+    it = controller_layout_queue_.erase(it);
   }
-  NoteAppliedRows({{SettingId::kButtonScheme, applied}},
-                  {{SettingId::kButtonScheme, HotApplyStatus::kApplied, {}}}, generation);
 }
 
 bool SettingsBoot::ObserveResolutionAllocationFailure() {
@@ -2514,12 +2530,33 @@ void SettingsBoot::NoteResolutionProfileQueued(SettingId id, uint64_t generation
   resolution_profiles_queued_[id] = {generation, value};
 }
 
+void SettingsBoot::NoteAntiAliasingQueued(uint64_t ticket, uint64_t generation, const Value& value) {
+  anti_aliasing_ticket_ = ticket;
+  NoteResolutionProfileQueued(SettingId::kAntiAliasing, generation, value);
+}
+
+void SettingsBoot::ObserveAntiAliasingReceipt() {
+  if (!anti_aliasing_ticket_) return;
+  const auto receipt = PollAntiAliasingReceipt();
+  if (!receipt || receipt->ticket != anti_aliasing_ticket_) return;
+  anti_aliasing_ticket_ = 0;
+  const auto queued = resolution_profiles_queued_.find(SettingId::kAntiAliasing);
+  if (queued == resolution_profiles_queued_.end()) return;
+  const Value value = queued->second.second;
+  AcknowledgeResolutionProfile(SettingId::kAntiAliasing, value, receipt->applied,
+                               receipt->applied ? "" : "the GPU did not apply the swap filter");
+}
+
 void SettingsBoot::AcknowledgeResolutionProfile(SettingId id, const Value& value, bool applied,
                                                 const std::string& error) {
   const auto queued = resolution_profiles_queued_.find(id);
   if (queued == resolution_profiles_queued_.end() || !ValueEquals(queued->second.second, value)) return;
   const auto generation = queued->second.first;
   resolution_profiles_queued_.erase(queued);
+  if (!applied && id == SettingId::kForce16By9 && service_) {
+    const auto running = running_values_.find(id);
+    if (running != running_values_.end()) service_->SetResolutionProfileAspect(running->second.boolean);
+  }
   NoteAppliedRows({{id, value}}, {{id, applied ? HotApplyStatus::kApplied : HotApplyStatus::kFailed, error}},
                   generation);
   if (!applied) NoteRestartRows({id});
@@ -2577,10 +2614,13 @@ bool SettingsBoot::RestartPending() const {
   for (SettingId id : PendingRestartRows(running_values_, current, service_->descriptors(),
                                          restart_rows_noted_)) {
     const ApplicationRecord* record = application_ledger_.Find(id);
-    if (record && IsResolutionProfile(id) && resolution_profiles_queued_.contains(id) &&
+    if (record && resolution_profiles_queued_.contains(id) &&
         record->phase == ApplyPhase::kQueued) continue;
-    if (record && id == SettingId::kButtonScheme &&
-        record->phase == ApplyPhase::kQueued && controller_layout_ticket_ != 0) continue;
+    if (record && record->phase == ApplyPhase::kQueued) {
+      const auto queued_layout = controller_layout_queue_.find(id);
+      if (queued_layout != controller_layout_queue_.end() &&
+          queued_layout->second.generation == record->generation) continue;
+    }
     if (record && (record->boundary == ApplyBoundary::kMenuReturn ||
                    record->boundary == ApplyBoundary::kNextSong) &&
         record->phase == ApplyPhase::kDeferred) continue;

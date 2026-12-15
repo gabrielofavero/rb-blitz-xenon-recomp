@@ -7,12 +7,11 @@
 rex::Setting<bool> rb_blitz::settings::title::enhancements_hide_achievements{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_hide_achievements",
 false,
-    "Hide achievement unlock notifications. Achievements are still earned and saved.",
-    rex::kRestart};
+    "Hide achievement unlock notifications. Achievements are still earned and saved."};
 
 rex::Setting<bool> rb_blitz::settings::title::enhancements_unlock_powerups{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_unlock_powerups",
-    true, "Unlock all normal powerups and make them free in offline retail play.", rex::kRestart};
+    true, "Unlock all normal powerups and make them free in offline retail play."};
 
 rex::Setting<std::string> rb_blitz::settings::title::achievement_size{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "achievement_size",
@@ -82,8 +81,7 @@ rex::Setting<bool> rb_blitz::settings::title::show_run_comparison{
 #else
     true,
 #endif
-    "Show the native right-side run comparison and its Personal Best extension.",
-    rex::kRestart};
+    "Show the native right-side run comparison and its Personal Best extension."};
 
 rex::Setting<std::string> rb_blitz::settings::title::enhancements_hidden_menu_options{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_hidden_menu_options",
@@ -134,22 +132,19 @@ rex::Setting<bool> rb_blitz::settings::title::enhancements_menu_dlc_songs{
 true,
     "R9 main-menu library songs: play bundled songs and installed DLC as background "
                     "music. The in-game Background Music row is the control; this is the cvar it "
-                    "is written to, so an explicit flag or environment value still outranks it.",
-    rex::kRestart};
+                    "is written to, so an explicit flag or environment value still outranks it."};
 
 rex::Setting<bool> rb_blitz::settings::title::enhancements_background_music_nav{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_background_music_nav",
 true,
     "Enable pad/key menu-music navigation. Music-player visibility is independent. "
-                    "Requires library background music.",
-    rex::kRestart};
+                    "Requires library background music."};
 
 rex::Setting<bool> rb_blitz::settings::title::enhancements_music_player{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_music_player",
 true,
     "Show the clickable music player on the main menu. "
-                    "Independent of pad/key navigation. Requires library background music.",
-    rex::kRestart};
+                    "Independent of pad/key navigation. Requires library background music."};
 
 rex::Setting<int32_t> rb_blitz::settings::title::enhancements_menu_dlc_song_count{
     &rb_blitz::settings::TitleSettingOwner("blitz.enhancements"), "enhancements_menu_dlc_song_count",

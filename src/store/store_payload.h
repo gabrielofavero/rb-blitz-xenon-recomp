@@ -79,8 +79,8 @@ bool PointUiNetcacheAtLocalServer(std::vector<ui::dtb::Node>* ui_roots,
 // an offline boot never gets (measured 2026-10-20: no `store-probe: request` line is ever printed,
 // and the screen sits on its loading visual state). The callback's own body is harmless to run
 // (`{this request_index_if_needed}` then a `has_menus` check that sets the visual state), so this
-// rewrite appends `{store_panel on_init_commerce_success}` to `store_menu_screen`'s `enter`
-// method and lets the retail DTA do the rest.
+// rewrite appends a guarded `{store_panel on_init_commerce_success}` to the screen's `enter`
+// method. The guard only bypasses the commerce session while RhythmVerse is enabled.
 //
 // Returns false and fills `why` when the record carries no `store_menu_screen` with an `enter`
 // method — before any edit.

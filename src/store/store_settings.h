@@ -8,11 +8,8 @@
 //
 //   * **Workers never read the settings store or a cvar registry** (project rule). They read an
 //     immutable snapshot handed to them, so a commit can only ever affect the *next* request.
-//   * **A filter commit is live.** `ApplyCommittedRow` replaces the snapshot in-process, which is
-//     why the five instrument leaves are `hot` in the schema: the effect is the next request, not
-//     the next boot. The **master** is `restart` (owner pass, plan §9/P9-2, 2026-10-22): the row it
-//     also owns - the main-menu entry - and the store's heading are baked when the boot builds its
-//     payload, so its value reaches this snapshot through `SeedStoreSettings` on the next start.
+//   * **Commits are live.** `ApplyCommittedRows` replaces the snapshot in-process. Workers and
+//     guest visibility queries use the new master value, while the next request uses the new filter.
 //   * **Master off means no requests.** The workers ask `enabled` before they touch the network; the
 //     filter's five leaves stay meaningful (and editable) while the master is off.
 //
@@ -45,8 +42,8 @@ struct StoreSettings {
 using SettingsSnapshot = std::shared_ptr<const StoreSettings>;
 
 // The current snapshot and its generation. A snapshot is always available (the compiled defaults
-// are generation 1), so a worker never has to branch on "nothing published yet".
-SettingsSnapshot Settings();
+// are generation 1). The optional generation belongs to the returned snapshot.
+SettingsSnapshot Settings(std::uint64_t* generation = nullptr);
 std::uint64_t SettingsGeneration();
 
 // Replaces the snapshot and returns the generation that now holds. Publishing settings equal to the
@@ -74,6 +71,7 @@ bool ApplyCommittedRows(const std::map<settings::SettingId, settings::Value>& va
 //   rbbz-store/instrument/<token>   one filter leaf (`guitar`, `bass`, `drums`, `vocals`, `keys`)
 //
 // Returns false (and leaves `answer` alone) for any other path, so the caller can forward the call.
+inline constexpr char kStoreEnabledQuery[] = "rbbz-store/enabled";
 bool AnswerStoreQuery(std::string_view path, bool* answer);
 
 // P9-10's press gate, the two paths the RhythmVerse main-menu row's case uses when the catalogue

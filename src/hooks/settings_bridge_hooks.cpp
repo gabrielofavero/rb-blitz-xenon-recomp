@@ -37,8 +37,10 @@
 // cached flags.
 
 #include "settings/runtime_values.h"
+#include "platform/guest_memory.h"
 #include "settings/resolution_profiles.h"
 #include "hooks/settings_bridge.h"
+#include "hooks/settings_bridge_hooks.h"
 #include "hooks/dlc_refresh.h"
 #include "library/song_management_guest.h"
 #include "ui/notifications.h"
@@ -69,9 +71,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "settings/runtime_settings.h"
@@ -85,8 +89,10 @@
 #include "hooks/offline_powerups.h"
 #include "assets/texture_override.h"
 #include "hooks/action_hint_probe.h"
+#include "hooks/anti_aliasing_runtime.h"
 #include "hooks/shell_music.h"
 #include "hooks/menu_music_guest.h"
+#include "hooks/note_precision.h"
 #include "hooks/menu_filter.h"
 #include "hooks/hot_apply_runtime.h"
 #include "hooks/render_settings.h"
@@ -109,6 +115,7 @@
 #include "settings/schema.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
+#include "settings/ultimate_scenery.h"
 #include "store/store_catalogue.h"
 #include "store/album_art.h"
 #include "store/store_download_service.h"
@@ -128,6 +135,11 @@ REX_EXTERN(__imp__sub_8241DD48);  // read_file(path), registered at 0x82421A60
 REX_EXTERN(__imp__sub_82457F50);  // size-class allocator (size, class)
 REX_EXTERN(__imp__sub_823FB260);  // DataArray(this, node_count), initial refcount 1
 REX_EXTERN(__imp__sub_8245C878);  // Symbol(out_slot, chars)
+REX_EXTERN(sub_823F9FE8);  // Data variable lookup by symbol.
+REX_EXTERN(sub_823F92E0);  // DataNode assignment.
+REX_EXTERN(sub_82362520);          // SystemSetLanguage(Symbol, cheat)
+REX_EXTERN(sub_824192D0);          // Clear the DataReadFile cache
+REX_EXTERN(sub_82462FA0);          // Localize(Symbol, found, Locale*)
 
 
 
@@ -150,8 +162,53 @@ std::atomic<bool> g_mobile_mode_requested{false};
 bool g_enabled = true;
 bool g_forward_only = false;
 bool g_ultimate_refresh_trial = false;
+uint32_t g_system_language = 0;
+std::array<bool, localization::kLocales.size()> g_installed_locales{};
 ultimate_runtime::SongEntryReceipt g_song_entry_receipt;
 ultimate_runtime::SelectionReceipt g_selection_receipt;
+std::optional<uint64_t> g_loading_gameplay_revision;
+std::optional<uint64_t> g_scenery_revision;
+bool g_legacy_plot_applied = false;
+constexpr std::array kSceneryRows{SettingId::kDisablePlots, SettingId::kForcePlot,
+                                 SettingId::kForceSkybox};
+struct PendingHudApply {
+  Value value;
+  uint64_t generation;
+};
+std::map<SettingId, PendingHudApply> g_pending_hud;
+
+bool HudRouteEnabled() {
+  return ultimate_runtime::CanRunSongEntry(::rb_blitz::ultimate::Provider(),
+      ultimate_runtime::HudRouteReady(), false, g_enabled, g_forward_only);
+}
+
+bool GameplayRouteEnabled(SettingId id) {
+  bool ready = ultimate_runtime::SongEntryRouteReady();
+  switch (id) {
+    case SettingId::kCameraAngle:
+      break;
+    case SettingId::kGems:
+      ready = ready && ultimate_runtime::LoadingGameplayRouteReady() &&
+              ultimate_runtime::GemsLoaderRouteReady();
+      break;
+    case SettingId::kGameSpeed:
+      ready = ready && ultimate_runtime::LoadingGameplayRouteReady() &&
+              ultimate_runtime::GameSpeedRouteReady();
+      break;
+    case SettingId::kDisableRandomWiggles:
+      ready = ultimate_runtime::TrackWigglesRouteReady();
+      break;
+    case SettingId::kDisablePlots:
+    case SettingId::kForcePlot:
+    case SettingId::kForceSkybox:
+      ready = ultimate_runtime::SceneryRouteReady();
+      break;
+    default:
+      return false;
+  }
+  return ultimate_runtime::CanRunSongEntry(::rb_blitz::ultimate::Provider(), ready,
+                                           false, g_enabled, g_forward_only);
+}
 
 // The guest mapping list keeps its row identities while left/right pages through long image rows.
 // These offsets are display state only: binding changes do not write the settings profile.
@@ -350,9 +407,11 @@ bool ParseAnyRequest(const std::string_view path, Request* out, std::string* err
 void PersistProviderRows();
 
 // P9's live half, defined below with the rest of the application-strategy seam.
-void ApplyHotRows(bool force_restart = false);
+void ApplyHotRows(PPCContext* ctx = nullptr, uint8_t* base = nullptr, bool force_restart = false,
+                  std::optional<bool> active_user_offline = std::nullopt);
 
-void HandleRequest(const std::string_view path) {
+void HandleRequest(const std::string_view path, PPCContext& ctx, uint8_t* base,
+                   std::optional<bool> active_user_offline = std::nullopt) {
   Request request;
   std::string error;
   if (!ParseAnyRequest(path, &request, &error)) {
@@ -400,7 +459,8 @@ void HandleRequest(const std::string_view path) {
     // P9: and every row the commit changed whose strategy is `hot` is applied to the running
     // process now; the rest keep their restart, which is what the menu's prompt covers.
     const auto* service_sink = dynamic_cast<ServiceSink*>(g_sink);
-    ApplyHotRows(service_sink && service_sink->last_commit_restored_defaults());
+    ApplyHotRows(&ctx, base, service_sink && service_sink->last_commit_restored_defaults(),
+                 active_user_offline);
   }
 }
 
@@ -512,10 +572,29 @@ bool UltimateRuntimeValue(std::string_view path,
   if (binding == nullptr || sink == nullptr || boot == nullptr || boot->service() == nullptr ||
       !::rb_blitz::ultimate::Provider().Active())
     return false;
+  if ((ultimate_runtime::IsProductionSongEntryBinding(*binding) ||
+       ultimate_runtime::IsSceneryBinding(*binding) ||
+       binding->id == SettingId::kDisableRandomWiggles ||
+       binding->id == SettingId::kGameSpeed) && !GameplayRouteEnabled(binding->id))
+    return false;
+  const auto& provider = ::rb_blitz::ultimate::Provider();
   const ModelValue* value = boot->service()->CommittedProviderValue(binding->id);
+  // A fresh Ultimate profile leaves the scenery globals unset. The cache refresh needs all
+  // three values together, including the defaults for siblings that have never been edited.
+  ModelValue default_scenery;
+  if (value == nullptr && ultimate_runtime::IsSceneryBinding(*binding)) {
+    if (binding->position_value) {
+      const auto* choices = provider.ChoicesFor(binding->variable);
+      if (choices == nullptr || choices->empty()) return false;
+      default_scenery.kind = ModelValueKind::kEnum;
+      default_scenery.text = choices->front();
+    } else {
+      default_scenery.kind = ModelValueKind::kBool;
+    }
+    value = &default_scenery;
+  }
   if (value == nullptr) return false;
-  return ultimate_runtime::EncodeRuntimeValue(::rb_blitz::ultimate::Provider(), *binding,
-                                              *value, out);
+  return ultimate_runtime::EncodeRuntimeValue(provider, *binding, *value, out);
 }
 
 // The provider's readiness and its current values, put into the store before the guest can ask.
@@ -672,8 +751,7 @@ void PublishMenuVisibility(const std::map<::rb_blitz::settings::SettingId, Model
   }
   visibility.exit_game = !service->EffectiveValue(SettingId::kHideExitGame).boolean;
   visibility.refresh_songs = service->EffectiveValue(SettingId::kRefreshMusicLibrary).boolean;
-  visibility.play_current_song = service->EffectiveValue(SettingId::kPlayCurrentSong).boolean &&
-                                 ::rb_blitz::shell_music::HasPool();
+  visibility.play_current_song = service->EffectiveValue(SettingId::kPlayCurrentSong).boolean;
   visibility.download_content = !service->EffectiveValue(SettingId::kHideDownloadContent).boolean;
   visibility.messages = service->EffectiveValue(SettingId::kShowMessages).boolean;
   visibility.recommendations = service->EffectiveValue(SettingId::kShowRecommendations).boolean;
@@ -697,7 +775,169 @@ void PublishMenuVisibility(const std::map<::rb_blitz::settings::SettingId, Model
   REXLOG_INFO("settings_bridge: published menu visibility after durable commit");
 }
 
-void ApplyHotRows(bool force_restart) {
+HotApplyOutcome ApplyGuestLanguage(const Value& value, PPCContext* ctx, uint8_t* base) {
+  constexpr auto id = SettingId::kLanguage;
+  constexpr uint32_t locale_instance = 0x8298D810;
+  const auto locale = value.text == "auto" ? localization::LocaleForLanguageId(g_system_language)
+                                           : std::string_view(value.text);
+  const auto target = std::ranges::find(localization::kLocales, locale);
+  if (!ctx || value.kind != ModelValueKind::kEnum || target == localization::kLocales.end() ||
+      !g_installed_locales[target - localization::kLocales.begin()]) {
+    return {id, HotApplyStatus::kRefused, "the requested guest locale is unavailable"};
+  }
+
+  // This runs on the guest UI thread inside the settings commit, after the profile
+  // is durable and before the script repopulates the page.
+  PPCContext call = *ctx;
+  rex::ScopeGuard restore_fpscr([&] { ctx->fpscr = call.fpscr; });
+  rex::ppc::OpenCallFrame(call, base, 0x100);
+  const uint32_t slot = call.r1.u32 + 0x80;
+  const uint32_t chars = slot + 4;
+  const auto symbol = [&](std::string_view text) {
+    std::memcpy(base + chars, text.data(), text.size());
+    base[chars + text.size()] = 0;
+    rex::ppc::Call<void>(call, base, __imp__sub_8245C878, slot, chars);
+    return rex::memory::load_and_swap<uint32_t>(base + slot);
+  };
+  const uint32_t marker = symbol(localization::kGuestLocaleToken);
+  const auto read_locale = [&]() -> std::string_view {
+    const uint32_t translated =
+        rex::ppc::Call<uint32_t>(call, base, sub_82462FA0, marker, 0u, locale_instance);
+    if (!translated) return {};
+    const auto* text = reinterpret_cast<const char*>(base + translated);
+    const auto known = std::ranges::find(localization::kLocales, std::string_view(text));
+    return known == localization::kLocales.end() ? std::string_view{} : *known;
+  };
+  const auto previous = read_locale();
+  if (previous.empty())
+    return {id, HotApplyStatus::kRefused, "the active guest locale could not be identified"};
+
+  const auto reload = [&](std::string_view language) {
+    const uint32_t token = symbol(language);
+    // The reader caches the original English path before FileOpen substitutes
+    // the current language. Finish the read session on both sides of the reload.
+    rex::ppc::Call<void>(call, base, sub_824192D0);
+    rex::ppc::Call<void>(call, base, sub_82362520, token, 0u);
+    rex::ppc::Call<void>(call, base, sub_824192D0);
+    return read_locale();
+  };
+  if (locale != previous && reload(locale) != locale) {
+    if (reload(previous) != previous)
+      REXLOG_ERROR("settings_bridge: could not restore guest locale '{}'", previous);
+    return {id, HotApplyStatus::kFailed, "the guest did not load the requested locale"};
+  }
+  localization::SetActiveLocale(locale);
+  return {id, HotApplyStatus::kApplied, {}};
+}
+
+// This is the same byte AppUser::Handle's set_unlock_all arm writes at 0x821D5C70.
+bool SetOfflineUserUnlockAll(uint8_t* base, bool enabled) {
+  constexpr uint32_t kUserMgrSlot = 0x8284987C;
+  constexpr uint32_t kAppUserMgrVtable = 0x8201409C;
+  constexpr uint32_t kParticipatingUserOffset = 80;
+  constexpr uint32_t kOnlineOffset = 12;
+  constexpr uint32_t kUnlockAllOffset = 14;
+  const auto guest_ptr = [&](uint32_t address) {
+    return rex::memory::GuestPtr<uint8_t*>(base, address);
+  };
+  const auto* slot = guest_ptr(kUserMgrSlot);
+  if (!platform::GuestRangeReadable(slot, sizeof(uint32_t))) return false;
+  const auto manager = rex::memory::load_and_swap<uint32_t>(slot);
+  if (!manager) return true;
+  const auto* fields = guest_ptr(manager);
+  if (manager % alignof(uint32_t) ||
+      !platform::GuestRangeReadable(fields, kParticipatingUserOffset + sizeof(uint32_t)) ||
+      rex::memory::load_and_swap<uint32_t>(fields) != kAppUserMgrVtable) return false;
+  const auto user = rex::memory::load_and_swap<uint32_t>(fields + kParticipatingUserOffset);
+  if (!user) return true;
+  auto* user_fields = guest_ptr(user);
+  if (user % alignof(uint32_t) ||
+      !platform::GuestRangeReadable(user_fields, kUnlockAllOffset + 1) ||
+      user_fields[kOnlineOffset]) return false;
+  auto* flag = user_fields + kUnlockAllOffset;
+  size_t available = 0;
+  auto access = rex::memory::PageAccess::kNoAccess;
+  if (!rex::memory::QueryProtect(flag, available, access) || available < 1 ||
+      access != rex::memory::PageAccess::kReadWrite) return false;
+  *flag = enabled;
+  return true;
+}
+
+HotApplyOutcome ApplyGuestUnlockAll(const Value& value, PPCContext* ctx, uint8_t* base,
+                                    std::optional<bool> active_user_offline) {
+  constexpr auto id = SettingId::kUnlockAll;
+  if (!ctx || !base || !active_user_offline || value.kind != ModelValueKind::kBool ||
+      !ultimate_runtime::UnlockAllRouteReady()) {
+    return {id, HotApplyStatus::kRefused, "the Ultimate Unlock All guest route is unavailable"};
+  }
+
+  PPCContext call = *ctx;
+  rex::ScopeGuard restore_fpscr([&] { ctx->fpscr = call.fpscr; });
+  rex::ppc::OpenCallFrame(call, base, 0x100);
+  const uint32_t slot = call.r1.u32 + 0x80;
+  const uint32_t chars = slot + 8;
+  constexpr char name[] = "unlockall";
+  std::memcpy(base + chars, name, sizeof(name));
+  rex::ppc::Call<void>(call, base, __imp__sub_8245C878, slot, chars);
+  const auto symbol = rex::memory::load_and_swap<uint32_t>(base + slot);
+  const auto variable = rex::ppc::Call<uint32_t>(call, base, sub_823F9FE8, symbol);
+  if (!variable || (*active_user_offline && !SetOfflineUserUnlockAll(base, value.boolean))) {
+    return {id, HotApplyStatus::kRefused, "the Ultimate player unlock state is unavailable"};
+  }
+  WriteResultCell(base, slot, value.boolean ? 1u : 0u);
+  rex::ppc::Call<void>(call, base, sub_823F92E0, variable, slot);
+  return {id, HotApplyStatus::kApplied, {}};
+}
+
+HotApplyOutcome ApplyGuestDepthOfField(const Value& value, PPCContext* ctx, uint8_t* base) {
+  constexpr auto id = SettingId::kDisableDof;
+  const auto& provider = ::rb_blitz::ultimate::Provider();
+  if (!ctx || !base || value.kind != ModelValueKind::kBool ||
+      !provider.Active() || !provider.shape.ok) {
+    return {id, HotApplyStatus::kRefused, "the Ultimate Depth of Field guest route is unavailable"};
+  }
+
+  // NgDOFProc evaluates the same DataVar before every post-process pass. Its early exit leaves
+  // the scene's lens and blur state in place, so clearing the variable resumes the native pass.
+  constexpr uint32_t kDisableDofNameAddress = 0x82107AB0;
+  constexpr uint32_t kDofReadAddress = 0x827639AC;
+  constexpr char kDisableDofName[] = "disable_dof";
+  constexpr std::array<uint8_t, 12> kDofReadAndBranch = {
+      0x4B, 0xC9, 0x5C, 0x85, 0x2C, 0x03, 0x00, 0x00, 0x40, 0x82, 0x03, 0x7C};
+  const auto* name = rex::memory::GuestPtr<uint8_t*>(base, kDisableDofNameAddress);
+  const auto* consumer = rex::memory::GuestPtr<uint8_t*>(base, kDofReadAddress);
+  if (!platform::GuestRangeReadable(name, sizeof(kDisableDofName)) ||
+      std::memcmp(name, kDisableDofName, sizeof(kDisableDofName)) != 0 ||
+      !platform::GuestRangeReadable(consumer, kDofReadAndBranch.size()) ||
+      std::memcmp(consumer, kDofReadAndBranch.data(), kDofReadAndBranch.size()) != 0) {
+    return {id, HotApplyStatus::kRefused, "the native Depth of Field consumer is unavailable"};
+  }
+
+  PPCContext call = *ctx;
+  rex::ScopeGuard restore_fpscr([&] { ctx->fpscr = call.fpscr; });
+  rex::ppc::OpenCallFrame(call, base, 0x100);
+  const uint32_t slot = call.r1.u32 + 0x80;
+  rex::ppc::Call<void>(call, base, __imp__sub_8245C878, slot, kDisableDofNameAddress);
+  const uint32_t symbol = rex::memory::load_and_swap<uint32_t>(base + slot);
+  if (!symbol) return {id, HotApplyStatus::kRefused, "the Depth of Field symbol is unavailable"};
+  const uint32_t variable = rex::ppc::Call<uint32_t>(call, base, sub_823F9FE8, symbol);
+  const auto* node = rex::memory::GuestPtr<uint8_t*>(base, variable);
+  if (!variable || !platform::GuestRangeReadable(node, 2 * sizeof(uint32_t))) {
+    return {id, HotApplyStatus::kRefused, "the Depth of Field variable is unavailable"};
+  }
+
+  const uint32_t disabled = value.boolean ? 1u : 0u;
+  WriteResultCell(base, slot, disabled);
+  rex::ppc::Call<void>(call, base, sub_823F92E0, variable, slot);
+  if (rex::memory::load_and_swap<uint32_t>(node) != disabled ||
+      rex::memory::load_and_swap<uint32_t>(node + sizeof(uint32_t)) != 0u) {
+    return {id, HotApplyStatus::kFailed, "the guest rejected the Depth of Field value"};
+  }
+  return {id, HotApplyStatus::kApplied, {}};
+}
+
+void ApplyHotRows(PPCContext* ctx, uint8_t* base, bool force_restart,
+                  std::optional<bool> active_user_offline) {
   const std::vector<std::string>& tokens = g_queries->last_commit_changes();
   if (tokens.empty()) {
     return;
@@ -779,9 +1019,45 @@ void ApplyHotRows(bool force_restart) {
   const bool selection_ready = ultimate_runtime::CanRunSongEntry(
       ::rb_blitz::ultimate::Provider(), ultimate_runtime::SelectionRouteReady(),
       g_ultimate_refresh_trial, g_enabled, g_forward_only);
+  const bool live_hud = HudRouteEnabled();
+  if (!live_hud) {
+    for (auto it = plan.live.begin(); it != plan.live.end();) {
+      const auto* binding = ultimate_adapter::BindingForToken(tokens_by_id.at(it->first));
+      if (!binding || !ultimate_runtime::IsHudBinding(*binding)) {
+        ++it;
+        continue;
+      }
+      const bool next_song = binding->id == SettingId::kShowPb ? selection_ready :
+          song_entry_ready && ultimate_runtime::IsSongEntryBinding(*binding) &&
+              (binding->id == SettingId::kShowTimer || g_ultimate_refresh_trial);
+      if (next_song)
+        plan.deferred_song.emplace(it->first, it->second);
+      else
+        plan.pending_restart.push_back(it->first);
+      it = plan.live.erase(it);
+    }
+  }
   for (auto it = plan.deferred_song.begin(); it != plan.deferred_song.end();) {
-    const bool ready = it->first == ::rb_blitz::settings::SettingId::kShowPb
-                           ? selection_ready : song_entry_ready;
+    bool ready = song_entry_ready;
+    switch (it->first) {
+      case SettingId::kShowPb:
+        ready = selection_ready;
+        break;
+      case SettingId::kNotePrecision:
+        ready = note_precision::Ready();
+        break;
+      case SettingId::kCameraAngle:
+      case SettingId::kGems:
+      case SettingId::kGameSpeed:
+      case SettingId::kDisableRandomWiggles:
+      case SettingId::kDisablePlots:
+      case SettingId::kForcePlot:
+      case SettingId::kForceSkybox:
+        ready = GameplayRouteEnabled(it->first);
+        break;
+      default:
+        break;
+    }
     if (ready) {
       ++it;
     } else {
@@ -798,6 +1074,12 @@ void ApplyHotRows(bool force_restart) {
   }
   const uint64_t generation = boot ? boot->NoteCommittedRows(
       changed, plan, boot->service() ? boot->service()->revision() : 0) : 0;
+  if (boot && !plan.pending_restart.empty()) boot->NoteRestartRows(plan.pending_restart);
+  if (service) {
+    const auto precision = plan.deferred_song.find(SettingId::kNotePrecision);
+    if (precision != plan.deferred_song.end())
+      note_precision::Queue(precision->second.text, service->revision());
+  }
   if (!force_restart && boot && boot->service() && ::rb_blitz::menu_filter::RuntimeMenuRefreshReady())
     boot->NoteMenuReturnRows(changed, boot->service()->revision());
   if (!force_restart && boot && boot->service() && ultimate_runtime::CanRunSongEntry(
@@ -811,7 +1093,7 @@ void ApplyHotRows(bool force_restart) {
           ::rb_blitz::ultimate::Provider(), ultimate_runtime::SelectionRouteReady(),
           g_ultimate_refresh_trial, g_enabled, g_forward_only)) {
     boot->NoteSongSelectionRows(changed, boot->service()->revision());
-    g_selection_receipt.Queue(changed, boot->service()->revision());
+    g_selection_receipt.Queue(plan.deferred_song, boot->service()->revision());
   }
   if (plan.live.empty()) {
     REXLOG_DEBUG("settings_bridge: the commit changed {} row(s) with no immediate live apply",
@@ -819,20 +1101,51 @@ void ApplyHotRows(bool force_restart) {
     return;
   }
 
+  for (auto it = plan.live.begin(); it != plan.live.end();) {
+    const auto* binding = ultimate_adapter::BindingForToken(tokens_by_id.at(it->first));
+    if (binding && ultimate_runtime::IsHudBinding(*binding)) {
+      g_pending_hud.insert_or_assign(it->first, PendingHudApply{it->second, generation});
+      // A missed guest refresh must still leave the saved value eligible for restart.
+      if (boot) boot->NoteRestartRows({it->first});
+      it = plan.live.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  auto language = plan.live.extract(SettingId::kLanguage);
+  auto unlock_all = plan.live.extract(SettingId::kUnlockAll);
+  auto depth_of_field = plan.live.extract(SettingId::kDisableDof);
   std::vector<::rb_blitz::settings::HotApplyOutcome> outcomes =
       ::rb_blitz::settings::ApplyHotPlan(plan, ::rb_blitz::settings::RuntimeHotApplier());
+  if (language) {
+    outcomes.push_back(ApplyGuestLanguage(language.mapped(), ctx, base));
+    plan.live.insert(std::move(language));
+  }
+  if (unlock_all) {
+    outcomes.push_back(ApplyGuestUnlockAll(unlock_all.mapped(), ctx, base, active_user_offline));
+    plan.live.insert(std::move(unlock_all));
+  }
+  if (depth_of_field) {
+    outcomes.push_back(ApplyGuestDepthOfField(depth_of_field.mapped(), ctx, base));
+    plan.live.insert(std::move(depth_of_field));
+  }
   std::vector<::rb_blitz::settings::HotApplyOutcome> completed;
   for (auto& outcome : outcomes) {
-    if (boot && ::rb_blitz::settings::IsResolutionProfile(outcome.id) &&
+    if (boot && outcome.id == SettingId::kAntiAliasing &&
+        outcome.status == HotApplyStatus::kApplied) {
+      boot->NoteAntiAliasingQueued(RuntimeAntiAliasingTicket(), generation, plan.live.at(outcome.id));
+      continue;
+    }
+    if (boot && (IsResolutionProfile(outcome.id) || IsDesktopDisplaySetting(outcome.id)) &&
         outcome.status == ::rb_blitz::settings::HotApplyStatus::kApplied) {
       boot->NoteResolutionProfileQueued(outcome.id, generation, plan.live.at(outcome.id));
       continue;
     }
-    if (outcome.id == ::rb_blitz::settings::SettingId::kButtonScheme &&
+    if (::rb_blitz::settings::IsControllerLayoutSetting(outcome.id) &&
         outcome.status == ::rb_blitz::settings::HotApplyStatus::kApplied) {
       const uint64_t ticket = ::rb_blitz::settings::RuntimeControllerSchemeTicket();
       if (boot && ticket != 0) {
-        boot->NoteControllerLayoutQueued(ticket, generation, plan.live.at(outcome.id));
+        boot->NoteControllerLayoutQueued(outcome.id, ticket, generation, plan.live.at(outcome.id));
         continue;
       }
       outcome.status = ::rb_blitz::settings::HotApplyStatus::kFailed;
@@ -857,7 +1170,7 @@ void ApplyHotRows(bool force_restart) {
     const auto found = tokens_by_id.find(outcome.id);
     const std::string token =
         found == tokens_by_id.end() ? std::string(SettingIdToken(outcome.id)) : found->second;
-    if (outcome.id == ::rb_blitz::settings::SettingId::kButtonScheme &&
+    if (::rb_blitz::settings::IsControllerLayoutSetting(outcome.id) &&
         outcome.status == ::rb_blitz::settings::HotApplyStatus::kApplied) {
       REXLOG_INFO("settings_bridge: queued '{}' for provider refresh at the GPU poll boundary",
                   token);
@@ -912,6 +1225,19 @@ void RunHotApplyDiagnostic() {
 
 bool TakeExists(PPCContext& ctx, uint8_t* base) {
   const std::string path = ArgumentString(base, ctx, ctx.r4.u32, 0);
+  if (g_enabled && !g_forward_only && path == ui::screen::kForcedResolutionProfileQuery) {
+    const auto* boot = boot::SettingsBoot::Current();
+    const auto* service = boot ? boot->service() : nullptr;
+    const bool forced = service && service->UsesForcedResolutionAspect();
+    WriteResultCell(base, ctx.r3.u32, forced ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kUnlockAllClear) {
+    const bool applied = g_enabled && !g_forward_only && ultimate_runtime::UnlockAllRouteReady() &&
+                         SetOfflineUserUnlockAll(base, false);
+    WriteResultCell(base, ctx.r3.u32, applied ? 1u : 0u);
+    return true;
+  }
   if (path == ::rb_blitz::offline_powerups::kActiveQuery) {
     WriteResultCell(base, ctx.r3.u32, ::rb_blitz::offline_powerups::Active(base) ? 1u : 0u);
     return true;
@@ -969,6 +1295,67 @@ bool TakeExists(PPCContext& ctx, uint8_t* base) {
     WriteResultCell(base, ctx.r3.u32, enabled ? 1u : 0u);
     return true;
   }
+  if (path == ultimate_runtime::kLoadingGameplayBeginQuery) {
+    auto* boot = boot::SettingsBoot::Current();
+    g_loading_gameplay_revision.reset();
+    if (boot && boot->service() && (GameplayRouteEnabled(SettingId::kGems) ||
+                                     GameplayRouteEnabled(SettingId::kGameSpeed)))
+      g_loading_gameplay_revision = boot->service()->revision();
+    WriteResultCell(base, ctx.r3.u32, g_loading_gameplay_revision ? 1u : 0u);
+    return true;
+  }
+  if (const auto* binding = ultimate_runtime::ProductionSongEntryBindingForPath(path)) {
+    auto* boot = boot::SettingsBoot::Current();
+    const auto revision = binding->id == SettingId::kGems ? g_loading_gameplay_revision :
+        (boot && boot->service() ? std::optional{boot->service()->revision()} : std::nullopt);
+    const bool enabled = boot && revision && GameplayRouteEnabled(binding->id);
+    if (enabled)
+      boot->AcknowledgeNextSongSetting(binding->id, *revision);
+    WriteResultCell(base, ctx.r3.u32, enabled ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kGameSpeedAppliedQuery) {
+    auto* boot = boot::SettingsBoot::Current();
+    const bool enabled = boot && g_loading_gameplay_revision &&
+                         GameplayRouteEnabled(SettingId::kGameSpeed);
+    if (enabled)
+      boot->AcknowledgeNextSongSetting(SettingId::kGameSpeed, *g_loading_gameplay_revision);
+    WriteResultCell(base, ctx.r3.u32, enabled ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kTrackWigglesAppliedQuery) {
+    // The loading screen's transition-complete handler builds track geometry on the UI thread.
+    constexpr auto id = SettingId::kDisableRandomWiggles;
+    auto* boot = boot::SettingsBoot::Current();
+    const bool enabled = boot && boot->service() && GameplayRouteEnabled(id);
+    if (enabled) boot->AcknowledgeNextSongSetting(id, boot->service()->revision());
+    WriteResultCell(base, ctx.r3.u32, enabled ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kSceneryPendingQuery) {
+    auto* boot = boot::SettingsBoot::Current();
+    g_scenery_revision.reset();
+    if (boot && boot->service() && GameplayRouteEnabled(SettingId::kForcePlot)) {
+      const uint64_t revision = boot->service()->revision();
+      const bool legacy_plot = !g_legacy_plot_applied &&
+          ::rb_blitz::ultimate::Provider().legacy_numeric_force_plot;
+      if (legacy_plot || std::ranges::any_of(kSceneryRows, [&](SettingId id) {
+            return boot->NextSongSettingPending(id, revision);
+          })) g_scenery_revision = revision;
+    }
+    WriteResultCell(base, ctx.r3.u32, g_scenery_revision ? 1u : 0u);
+    return true;
+  }
+  if (path == ultimate_runtime::kSceneryAppliedQuery) {
+    auto* boot = boot::SettingsBoot::Current();
+    const auto revision = std::exchange(g_scenery_revision, std::nullopt);
+    if (boot && revision) {
+      g_legacy_plot_applied = true;
+      for (const SettingId id : kSceneryRows) boot->AcknowledgeNextSongSetting(id, *revision);
+    }
+    WriteResultCell(base, ctx.r3.u32, boot && revision ? 1u : 0u);
+    return true;
+  }
   if (::rb_blitz::settings::ultimate_runtime::CanRunSongEntry(
           ::rb_blitz::ultimate::Provider(),
           ::rb_blitz::settings::ultimate_runtime::SongEntryRouteReady(),
@@ -1000,19 +1387,27 @@ bool TakeExists(PPCContext& ctx, uint8_t* base) {
                 dispatched ? "sent to the pending-row ledger" : "not eligible");
     return true;
   }
-  if (path.starts_with(::rb_blitz::settings::ultimate_runtime::kConstructionSetPrefix)) {
-    const std::string_view token = std::string_view(path).substr(
-        ::rb_blitz::settings::ultimate_runtime::kConstructionSetPrefix.size());
-    const auto* binding = ::rb_blitz::settings::ultimate_adapter::BindingForToken(token);
-    const bool accepted = binding &&
-        ::rb_blitz::settings::ultimate_runtime::IsConstructionBinding(*binding) &&
-        ::rb_blitz::settings::ultimate_runtime::CanRunTrial(
-            ::rb_blitz::ultimate::Provider(), true, g_ultimate_refresh_trial,
-            g_enabled, g_forward_only);
-    WriteResultCell(base, ctx.r3.u32, accepted ? 1u : 0u);
-    if (accepted)
-      REXLOG_INFO("settings_bridge: Ultimate construction assignment '{}' ran on guest thread",
-                  token);
+  if (path == ultimate_runtime::kHudRouteQuery) {
+    WriteResultCell(base, ctx.r3.u32, HudRouteEnabled() ? 1u : 0u);
+    return true;
+  }
+  if (path.starts_with(ultimate_runtime::kHudAppliedPrefix)) {
+    bool applied = false;
+    const auto* binding = ultimate_adapter::BindingForToken(
+        std::string_view(path).substr(ultimate_runtime::kHudAppliedPrefix.size()));
+    auto* boot = boot::SettingsBoot::Current();
+    if (binding && boot && boot->service() && HudRouteEnabled()) {
+      const auto pending = g_pending_hud.find(binding->id);
+      const auto* value = boot->service()->CommittedProviderValue(binding->id);
+      if (pending != g_pending_hud.end() && value && ValueEquals(*value, pending->second.value)) {
+        boot->NoteAppliedRows({{binding->id, *value}},
+                              {{binding->id, HotApplyStatus::kApplied, {}}},
+                              pending->second.generation);
+        g_pending_hud.erase(pending);
+        applied = true;
+      }
+    }
+    WriteResultCell(base, ctx.r3.u32, applied ? 1u : 0u);
     return true;
   }
   bool menu_answer = false;
@@ -1533,6 +1928,11 @@ bool TakeWrite(PPCContext& ctx, uint8_t* base) {
   if (!g_enabled || g_forward_only) {
     return false;
   }
+  if (path == ultimate_runtime::kUnlockAllCommitOffline || path == ultimate_runtime::kUnlockAllCommitOnline) {
+    HandleRequest("rbbz-settings/commit/-/-", ctx, base, path == ultimate_runtime::kUnlockAllCommitOffline);
+    WriteResultCell(base, ctx.r3.u32, 0);
+    return true;
+  }
   if (!IsNamespacedPath(path)) {
     return false;
   }
@@ -1540,17 +1940,26 @@ bool TakeWrite(PPCContext& ctx, uint8_t* base) {
     WriteResultCell(base, ctx.r3.u32, 0);
     return true;
   }
-  HandleRequest(path);
+  HandleRequest(path, ctx, base);
   WriteResultCell(base, ctx.r3.u32, 0);
   return true;
 }
 
-void Configure() {
+void SetInstalledLocales(std::array<bool, localization::kLocales.size()> installed) {
+  g_installed_locales = installed;
+}
+
+void Configure(uint32_t system_language) {
+  g_system_language = system_language;
   g_enabled = rb_blitz::settings::title::settings_bridge.Get();
   g_forward_only = rb_blitz::settings::title::settings_bridge_forward_only.Get();
   g_ultimate_refresh_trial = rb_blitz::settings::title::settings_ultimate_refresh_trial.Get();
   g_song_entry_receipt.Complete();
   g_selection_receipt.Complete();
+  g_loading_gameplay_revision.reset();
+  g_scenery_revision.reset();
+  g_legacy_plot_applied = false;
+  g_pending_hud.clear();
 
   // P7: one writer for the controller profile. The two device gates are read from the cvars here
   // - the boot applied the profile at config rank before this point, so an explicit command-line

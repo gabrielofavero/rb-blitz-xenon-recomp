@@ -166,6 +166,10 @@ IPA build; the original bundled-assets route remains available.
 
 | Document | Status |
 | --- | --- |
+| [Live Achievements & Unlocks](plans/finished/2026-12-13-live-achievements-and-unlocks.md) | Delivered. Same-session settings in Retail and Ultimate, Windows release and 19 focused host suites. Game acceptance remains open. |
+| [Gameplay settings without a game restart](plans/finished/2026-12-13-gameplay-settings-live-apply.md) | Delivered. Timing, camera, track and scenery settings apply on the next song or retry. Windows Release and focused suites passed. |
+| [Graphics and display settings without a game restart](plans/in-progress/2026-12-13-graphics-display-live-apply.md) | Active. Renderer options, Force 16:9 and desktop orientation. |
+| [End-to-end testing](plans/todo/2026-12-13-end-to-end-testing-plan.md) | Planning. Automated full-song, settings, and input coverage for every target, with opt-in execution. |
 | [Portable desktop packages](plans/todo/2026-12-05-portable-desktop-plan.md) | Planning. Windows ZIP, Linux tarball, macOS DMG, portable data, first-launch import, and Advanced recovery. |
 | [Windows x64 performance](plans/finished/2026-12-02-windows-performance-plan.md) | Delivered. Automatic upload cache and stencil settings, matched D3D12 and Vulkan measurements, rollback, and Retail validation. |
 | [Core game performance](plans/in-progress/2026-11-29-cross-platform-performance-plan.md) | Shared Vulkan/D3D12 refactors, renderer experiments, and remaining platform qualification. |
@@ -174,6 +178,7 @@ IPA build; the original bundled-assets route remains available.
 | [Mobile performance modes](plans/finished/2026-12-04-mobile-performance-modes-plan.md) | Live iOS and Android rendering targets, performance overlay, and launcher recovery. Device acceptance is pending. |
 | [iOS adaptive resize admission](plans/finished/2026-12-04-ios-adaptive-resize-admission-plan.md) | Vulkan memory accounting, promotion cadence and thermal settling. Signed-device acceptance is pending. |
 | [Android release](plans/finished/2026-11-29-android-release-plan.md) | Native runtime, first-launch asset import, emulator testing, and signed ARM64 APK qualification. |
+| [Android runtime optimization](plans/finished/2026-12-12-android-runtime-optimization-plan.md) | On-demand Vulkan resolve storage, cached startup work, fewer GPU copies, and Android audio and scheduling. The ARM64 importer APK is available for device testing. |
 | [Ultimate and recomp translations](plans/in-progress/2026-11-29-translation-plan.md) | Six catalogs, automatic system language, the Startup selector, and the remaining coverage and acceptance checks. |
 | [`plans/finished/2026-11-28-shader-run-plan.md`](plans/finished/2026-11-28-shader-run-plan.md) | Windows shader discovery pilot, deterministic Point Doubler, and verified Vulkan startup replay. |
 | [`plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md`](plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md) | iOS Render Scale modes, Manual confirmation, frame capture and device rollout gates. |

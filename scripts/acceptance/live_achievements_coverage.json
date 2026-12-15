@@ -1,0 +1,245 @@
+{
+  "version": 1,
+  "runner": "acceptance_live_achievements.ps1",
+  "scope": "Opt-in gameplay UI. The runner attaches to an existing game and validates each step against the same PID.",
+  "target": {
+    "platform": "Windows desktop",
+    "architecture": "x86-64",
+    "backends": ["D3D12", "Vulkan"],
+    "input": "Keyboard via the default mouse and keyboard controller emulation bindings",
+    "execution": "On 2026-12-13 Windows keyboard checks covered the D3D12 achievement paths, DISPLAY-01/03/04 on D3D12 and Vulkan, and DISPLAY-05/06 on Ultimate D3D12. DISPLAY-07 reached the Retail D3D12 HUD in both orientations. DISPLAY-02 was unavailable on the display fixture. The GAME cases remain unverified."
+  },
+  "setup": [
+    "Use an English Windows OCR language pack, an English game UI, and the current Windows x86-64 build.",
+    "Use a new disposable directory under out for the profile and separate new directories for logs and evidence. Keep the game ready for keyboard input.",
+    "Launch rb_blitz with explicit absolute --user_data_root and --log_file paths, --mnk_mode=1, --log_level=debug, --log_flush_interval=1, and --gpu_backend=d3d12 or --gpu_backend=vulkan. Use the offline Retail launch route or the installed Ultimate payload as indicated.",
+    "Open the indicated Help & Options page in the specified surface. Highlight the named row before running a case. Do not change focus or send input during a run.",
+    "Run with PowerShell 7 and pass -Case, -ProcessId, -ProfileRoot, -LogPath, -OutDir, -Backend, and -Edition. For in-song settings pass -Surface Pause. Supply a fresh evidence directory inside the workspace.",
+    "For a GAME case, pass the expected saved token as -ExpectedValue, the keyboard actions that start a pinned song or retry as -AttemptActions, and a gameplay HUD OCR pattern as -AttemptScreen. Retain a separate run for each value and surface.",
+    "For a DISPLAY case, pass the expected saved token as -ExpectedValue. Use -AttemptScreen for the final OCR checkpoint and -AttemptActions for any navigation the fixture needs after applying the value.",
+    "Each run retains screenshots, OCR text, a log delta, and a JSON receipt. The script does not start or stop the game."
+  ],
+  "commandExample": "pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/acceptance/acceptance_live_achievements.ps1 -Case RetailPowerups -ProcessId <game PID> -ProfileRoot <fixture profile directory> -LogPath <fixture log> -OutDir out/live-achievements/retail-powerups -Backend D3D12 -Edition Retail",
+  "cases": [
+    {
+      "id": "ACH-01",
+      "case": "Alerts",
+      "setting": "general.hide_achievements",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Achievement Alerts.",
+      "expected": "Confirm toggles between Visible and Hidden and applies both values on the original game PID.",
+      "remaining": "Earn fresh achievements with alerts visible and hidden. Verify the toast presence or absence and that both unlocks persist. Repeat while a toast is already on screen. Toast generation and pixel assertions need a dedicated achievement fixture."
+    },
+    {
+      "id": "ACH-02",
+      "case": "Size",
+      "setting": "general.achievement_size",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Achievement Size.",
+      "expected": "Confirm cycles Small, Normal, and Big with live-apply receipts on the original PID.",
+      "remaining": "Measure fresh toast sizes on the running game, including Big falling back to Normal in limited space. Pixel assertions need a repeatable toast fixture and a controlled viewport."
+    },
+    {
+      "id": "ACH-03",
+      "case": "UltimateUnlockAll",
+      "setting": "general.unlock_all",
+      "editions": ["Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a fresh offline Ultimate profile with at least one power-up that normal progression would lock. Highlight Unlock All.",
+      "expected": "Confirm applies On and Off on the original PID.",
+      "remaining": "Verify the next genuine song choice and pause Restart use each value for the power-up chooser. Run each direction separately with -SingleChange, retaining the same PID. Choose a real song or restart from pause. Capture normally locked power-ups and costs on Off and unlocked availability on On. The chooser navigation and consumer OCR assertions are pending."
+    },
+    {
+      "id": "ACH-04",
+      "case": "RetailPowerups",
+      "setting": "general.unlock_powerups",
+      "editions": ["Retail"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a licensed full Retail game with a participating local player and the game's online service disconnected. Highlight Unlock Powerups.",
+      "expected": "Confirm applies On and Off on the original PID.",
+      "remaining": "Verify the next real song selection and pause Restart take the matching native route. Run each direction separately with -SingleChange and keep the same PID. Choose a real song or restart the current song. Capture the free unlocked selector on On and the direct song loading on Off. Finish the song and check the named results. Selector navigation and results assertions are pending."
+    },
+    {
+      "id": "ACH-05",
+      "case": "OnlineGrant",
+      "setting": "general.unlock_online_achievements",
+      "editions": ["Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a fresh local Ultimate achievement profile. Highlight Unlock Online Achievements. This case permanently grants achievements in the disposable profile.",
+      "expected": "Back cancels without a grant or save change. Confirmation persists the same four new IDs recorded in the game log. A second intentional confirmation returns without duplicate awards or a save rewrite.",
+      "remaining": "The fixture starts with an empty achievement save. Provider failures and recovery after an interrupted grant need a corresponding fault fixture."
+    },
+    {
+      "id": "ACH-06",
+      "case": "OnlineReload",
+      "setting": "general.unlock_online_achievements",
+      "editions": ["Ultimate"],
+      "surfaces": ["Menu"],
+      "fixture": "After passing OnlineGrant, quit normally and relaunch with the same profile, a new debug log, and a new PID. Open Achievements & Unlocks. Pass the prior evidence directory as -PriorRun.",
+      "expected": "The new session loads four preserved unlocks and their saved timestamps are unchanged.",
+      "remaining": "The runner attaches to the relaunched game. Launch and quit are fixture steps."
+    },
+    {
+      "id": "CUR-01",
+      "case": "Currency",
+      "setting": "interface.show_currency",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Coins & Blitz Cred under Game > Menus & Prompts > Music Library & Store. Pass -SingleChange to leave the new visibility selected before checking the power-up screen with CurrencyCost.",
+      "expected": "Both visibility choices apply in the original process and emit a live-apply receipt.",
+      "remaining": "Run both directions. Live song results still need a controlled reward and screenshot assertions for the two currency groups."
+    },
+    {
+      "id": "CUR-02",
+      "case": "CurrencyCost",
+      "setting": "interface.show_currency",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "In the same process as a Currency run, navigate to the free power-up chooser with Point Doubler highlighted and its description displayed. Pass the Currency evidence directory with -PriorRun.",
+      "expected": "The attached game shows Cost: 0 coins when Visible and omits it when Hidden. The Point Doubler description is still present.",
+      "remaining": "Navigation into the chooser is a fixture step. Run both visibility choices. Touch controllers and alternate layouts require device input and capture adapters."
+    },
+    {
+      "id": "MUS-01",
+      "case": "LibraryMusic",
+      "setting": "general.dlc_menu_songs",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu"],
+      "fixture": "Boot with Library Music Off. Leave Music Player, Menu Music Navigation, and Play Current Song disabled. Open Help & Options > Audio / Video > Audio > Background Music and highlight Library Music while menu music is active.",
+      "expected": "On and Off both commit live. The guest audio thread consumes both source changes in the same process, including the first enable after booting Off.",
+      "remaining": "Verify audible playback for bundled songs and cold DLC, including rapid switches and an active pause. Check both Play Current Song visibility and launch on return to the main menu. In-song settings and non-Windows platforms need target-specific audio and input verification."
+    },
+    {
+      "id": "MUS-02",
+      "case": "MusicPlayer",
+      "setting": "interface.music_player",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Enable Library Music and leave Menu Music Navigation Off. Highlight Music Player on the Background Music page.",
+      "expected": "Visible and Hidden both apply live in the original process.",
+      "remaining": "Verify the player appears and disappears after returning to the main menu and that clicks still operate when pad/key music navigation is disabled."
+    },
+    {
+      "id": "MUS-03",
+      "case": "MusicNavigation",
+      "setting": "interface.background_music_navigation",
+      "editions": ["Retail", "Ultimate"],
+      "surfaces": ["Menu", "Pause"],
+      "fixture": "Enable Library Music and leave Music Player Hidden. Highlight Menu Music Navigation on the Background Music page.",
+      "expected": "On and Off both apply live in the original process.",
+      "remaining": "Verify real controller and media-key edges are consumed only while navigation is On, and that disabling the last transport control resumes a paused menu track."
+    },
+    {
+      "id": "GAME-01", "case": "NotePrecision", "setting": "gameplay.note_precision", "label": "Note Precision", "boundary": "next_song",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight a different Loose, Default, or Precise choice in Tracks & Gems > Note Precision.",
+      "expected": "The next song or retry acknowledges the chosen timing window in the original PID.",
+      "remaining": "Use repeatable timed inputs just inside and outside each actual hit window."
+    },
+    {
+      "id": "GAME-02", "case": "CameraAngle", "setting": "gameplay.camera_angle", "label": "Camera Angle", "symbol": "settings_camera", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Camera Angle under Gameplay. Choose a different angle.",
+      "expected": "The next song or retry acknowledges the angle in the original PID.",
+      "remaining": "Compare track perspective in screenshots at fixed song checkpoints."
+    },
+    {
+      "id": "GAME-03", "case": "GameSpeed", "setting": "gameplay.game_speed", "label": "Game Speed", "symbol": "settings_speed", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Game Speed under Gameplay and use the same pinned song for each speed.",
+      "expected": "The next song or retry acknowledges the speed in the original PID.",
+      "remaining": "Measure audio and chart timing from the countdown through gameplay at 100% and faster speeds."
+    },
+    {
+      "id": "GAME-04", "case": "TrackWiggles", "setting": "gameplay.disable_random_wiggles", "label": "Stop Track Wiggles", "symbol": "settings_wiggles", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Stop Track Wiggles in Tracks & Gems. Repeat with each state.",
+      "expected": "The next song or retry acknowledges the state in the original PID.",
+      "remaining": "Measure track and note movement over a fixed song section."
+    },
+    {
+      "id": "GAME-05", "case": "Gems", "setting": "gameplay.gems", "label": "Gems", "symbol": "settings_gems", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Gems in Tracks & Gems. Cycle between Default and a distinct installed style.",
+      "expected": "The next song or retry acknowledges the installed style in the original PID.",
+      "remaining": "Compare note shapes and colors at fixed song checkpoints."
+    },
+    {
+      "id": "GAME-06", "case": "DisablePlots", "setting": "gameplay.disable_plots", "label": "Disable Plots", "symbol": "settings_disable_plots", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Disable Plots under Scenery. Use a song with visible scenery and repeat with each state.",
+      "expected": "The next song or retry acknowledges the state in the original PID.",
+      "remaining": "Compare rendered scenery at fixed song checkpoints."
+    },
+    {
+      "id": "GAME-07", "case": "ForcePlot", "setting": "gameplay.forceplot", "label": "Force Plot", "symbol": "settings_force_plot", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Force Plot under Scenery. Compare Off with named installed plots while Disable Plots is off.",
+      "expected": "The next song or retry acknowledges the requested installed plot in the original PID.",
+      "remaining": "Compare rendered plots and verify precedence when Disable Plots is on."
+    },
+    {
+      "id": "GAME-08", "case": "ForceSkybox", "setting": "gameplay.which_skybox", "label": "Force Skybox", "symbol": "settings_force_skybox", "boundary": "next_song",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Force Skybox under Scenery. Compare Default, No Skybox, and an installed custom skybox.",
+      "expected": "The next song or retry acknowledges the requested installed skybox in the original PID.",
+      "remaining": "Compare the rendered sky at fixed song checkpoints."
+    },
+    {
+      "id": "DISPLAY-01", "case": "AntiAliasing", "setting": "graphics.anti_aliasing", "label": "Anti-Aliasing", "symbol": "settings_aa", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Anti-Aliasing with a boot session using None, FXAA, or FXAA Extreme. Pick a transition within those three modes.",
+      "expected": "The swap path acknowledges the saved mode after a successful GPU submission on the original PID.",
+      "remaining": "Compare all three filtered images at the same gameplay checkpoint and qualify both directions."
+    },
+    {
+      "id": "DISPLAY-02", "case": "NativeMsaa", "setting": "graphics.anti_aliasing", "label": "Anti-Aliasing", "symbol": "settings_aa", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Choose a transition into or out of Native 2x where the backend offers it. Use a restart prompt OCR pattern as -AttemptScreen.",
+      "expected": "The value is saved and a sample layout restart is reported on the original PID.",
+      "remaining": "Verify the saved sample mode after relaunch and verify the previous mode remains active until relaunch."
+    },
+    {
+      "id": "DISPLAY-03", "case": "TextureFiltering", "setting": "graphics.filtering", "label": "Texture Filtering", "symbol": "settings_filtering", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Texture Filtering under Graphics. Exercise all offered modes and return to Native.",
+      "expected": "The live sampler setting acknowledges each chosen mode on the original PID.",
+      "remaining": "Compare distant texture detail at fixed camera positions on both backends."
+    },
+    {
+      "id": "DISPLAY-04", "case": "DepthOfField", "setting": "gameplay.disable_dof", "label": "Depth of Field", "symbol": "settings_dof", "boundary": "now",
+      "editions": ["Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Depth of Field under Graphics in a scene with visible depth of field. On saves false and Off saves true for disable_dof.",
+      "expected": "The native guest preference acknowledges both values on the original PID.",
+      "remaining": "Compare near and distant scenery at a fixed checkpoint with the effect on and off."
+    },
+    {
+      "id": "DISPLAY-05", "case": "Force16By9", "setting": "graphics.force_16_by_9", "label": "Force 16:9", "symbol": "settings_force_16_by_9", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a 3440x1440 desktop with both profiles at a tier within the active allocation. Highlight Force 16:9. Match the expected resolution label in -AttemptScreen.",
+      "expected": "Both aspect changes acknowledge a frame in the original PID and update the exact resolution labels.",
+      "remaining": "Check rendered proportions and input alignment in windowed and fullscreen modes. Qualify the capacity fallback on wider displays."
+    },
+    {
+      "id": "DISPLAY-06", "case": "InterfaceOrientation", "setting": "graphics.interface_orientation", "label": "Interface", "symbol": "settings_interface_orientation", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a resizable desktop window. Highlight Interface under Display > Orientation and repeat in both directions.",
+      "expected": "The desktop layout acknowledges both saved orientations on the original PID and the windowed client fits each orientation.",
+      "remaining": "Verify list selection and pointer alignment in both layouts, including fullscreen."
+    },
+    {
+      "id": "DISPLAY-07", "case": "GameplayOrientation", "setting": "graphics.gameplay_orientation", "label": "Gameplay", "symbol": "settings_gameplay_orientation", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a resizable desktop window. Highlight Gameplay under Display > Orientation. Use -AttemptActions to begin or resume a pinned song in the same process and match its HUD in -AttemptScreen.",
+      "expected": "The desktop layout acknowledges the saved orientation and gameplay resumes in the original PID. The windowed client fits the new gameplay orientation.",
+      "remaining": "Measure track and HUD placement and verify that menus retain their independently selected orientation."
+    }
+  ],
+  "targetGaps": [
+    "Windows ARM64, packaged Windows, real controller paths, and mouse navigation need target and input qualification.",
+    "Linux x86-64/ARM64 and macOS Apple Silicon/Intel need window, input, and capture adapters.",
+    "iOS and iPadOS, Android, and Xbox Dev Mode need device input, capture, and safe fixture management."
+  ]
+}

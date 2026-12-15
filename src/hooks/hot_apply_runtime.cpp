@@ -6,6 +6,8 @@
 
 #include "settings/runtime_values.h"
 #include "hooks/hot_apply_runtime.h"
+#include "hooks/anti_aliasing_runtime.h"
+#include "hooks/offline_powerups.h"
 
 #include <atomic>
 #include <string>
@@ -16,10 +18,15 @@
 #include <rex/logging/log_category.h>
 
 #include "settings/schema.h"
+#include "settings/boot.h"
+#include "settings/cvars.h"
 #include "assets/texture_override.h"
 #include "loading/load_policy.h"
 #include "store/store_settings.h"
+#include "store/store_catalogue.h"
 #include "hooks/render_settings.h"
+#include "hooks/menu_filter.h"
+#include "hooks/shell_music.h"
 #include "settings/resolution_profiles.h"
 
 namespace rb_blitz::settings {
@@ -37,10 +44,17 @@ struct HotRow {
 };
 
 constexpr HotRow kHotRows[] = {
+    {SettingId::kDlcMenuSongs, "general.dlc_menu_songs", "enhancements_menu_dlc_songs"},
+    {SettingId::kBackgroundMusicNavigation, "interface.background_music_navigation", "enhancements_background_music_nav"},
+    {SettingId::kMusicPlayer, "interface.music_player", "enhancements_music_player"},
+    {SettingId::kHideAchievements, "general.hide_achievements", "enhancements_hide_achievements"},
+    {SettingId::kUnlockPowerups, "general.unlock_powerups", "enhancements_unlock_powerups"},
+    {SettingId::kShowRunComparison, "interface.show_run_comparison", "show_run_comparison"},
     {SettingId::kLoadGuard, "general.load_guard", "song_load_guard"},
     {SettingId::kHiddenSongsInSearch, "interface.hidden_songs_in_search", "hidden_songs_in_search"},
     {SettingId::kAutoHideFailedSongs, "interface.auto_hide_failed_songs", "auto_hide_failed_songs"},
     {SettingId::kVsync, "graphics.vsync", "vsync"},
+    {SettingId::kFiltering, "graphics.filtering", "anisotropic_override"},
     {SettingId::kFpsLimit, "graphics.fps_limit", "fps_limit"},
     {SettingId::kFpsCounter, "graphics.fps_counter", "fps_counter"},
     // The caption overlay's switch (owner request, 2026-10-14). Its cvar is defined by the game
@@ -55,20 +69,14 @@ constexpr HotRow kHotRows[] = {
     {SettingId::kTouchMotionDeploy, "controller.touch_motion_deploy", "touch_motion_deploy"},
 };
 
-// The RhythmVerse store's filter rows (plan P6). They write no cvar: their consumer is the store's
-// own snapshot (src/store/store_settings.h), which the workers read before every request. The
-// write is therefore a host-side swap of an immutable value - no guest state, no cvar registry -
-// and the next catalogue request sees it.
-//
-// **The master is deliberately absent** (`restart` since 2026-10-22, plan Â§9/P9-2). The switch also
-// owns what the boot *drew* - the main-menu row and the store's heading - so the seam never applies
-// it; listing it here would be a second, quieter claim that it can.
+// Store workers and guest visibility queries read the same immutable settings snapshot.
 struct StoreRow {
   SettingId id;
   const char* token;
 };
 
 constexpr StoreRow kStoreRows[] = {
+    {SettingId::kRhythmVerse, "general.rhythmverse"},
     {SettingId::kRhythmVerseGuitar, "general.rhythmverse_guitar"},
     {SettingId::kRhythmVerseBass, "general.rhythmverse_bass"},
     {SettingId::kRhythmVerseDrums, "general.rhythmverse_drums"},
@@ -90,6 +98,12 @@ constexpr char kCvarError[] = "the applier has no cvar for this row";
 // The value as the cvar's own text form. `vsync` is a bool cvar; a value of the wrong kind is
 // refused rather than spelled, because a guessed spelling is how a write silently does nothing.
 bool CvarText(SettingId id, const Value& value, std::string* out) {
+  if (id == SettingId::kFiltering) {
+    int32_t filter = 0;
+    if (value.kind != ValueKind::kEnum || !FilteringToCvarValue(value.text, &filter)) return false;
+    *out = std::to_string(filter);
+    return true;
+  }
   if (id == SettingId::kFpsLimit || id == SettingId::kFpsCounter) {
     if (value.kind != ValueKind::kEnum) return false;
     *out = value.text;
@@ -177,7 +191,9 @@ class CvarHotApplier : public HotApplier {
                      applied ? std::string{} : error};
       }
       if (applied)
-        REXLOG_INFO("hot_apply: published {} RhythmVerse filters in one store snapshot",
+        if (store_rows.contains(SettingId::kRhythmVerse) && store::Settings()->enabled)
+          store::RequestCatalogueRefreshNow("RhythmVerse was enabled");
+        REXLOG_INFO("hot_apply: published {} RhythmVerse settings in one store snapshot",
                     store_rows.size());
     }
     for (HotApplyOutcome& outcome : HotApplier::ApplyBatch(other_rows))
@@ -192,11 +208,13 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Knows(SettingId id) const override {
+    if (id == SettingId::kShowCurrency) return true;
+    if (id == SettingId::kAntiAliasing) return true;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (id == SettingId::kMobileRenderScaleMode) return true;
 #endif
-    if (IsResolutionProfile(id)) return true;
-    if (id == SettingId::kButtonScheme) return true;
+    if (IsResolutionProfile(id) || IsDesktopDisplaySetting(id)) return true;
+    if (IsControllerLayoutSetting(id)) return true;
     if (FindStoreRow(id) != nullptr) {
       return true;
     }
@@ -209,6 +227,19 @@ class CvarHotApplier : public HotApplier {
   }
 
   bool Apply(SettingId id, const Value& value, std::string* error) override {
+    if (id == SettingId::kAntiAliasing) return QueueAntiAliasing(value, error);
+    if (id == SettingId::kShowCurrency) {
+      if (value.kind != ValueKind::kBool) {
+        *error = "currency visibility must be a boolean";
+        return false;
+      }
+      menu_filter::SetRuntimeCurrencyVisibility(value.boolean);
+      return true;
+    }
+    if (id == SettingId::kUnlockPowerups && !offline_powerups::RoutesReady()) {
+      *error = "the offline powerup route is unavailable";
+      return false;
+    }
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (id == SettingId::kMobileRenderScaleMode) {
       if (value.kind != ValueKind::kEnum) {
@@ -219,12 +250,37 @@ class CvarHotApplier : public HotApplier {
     }
 #endif
     if (IsResolutionProfile(id)) return QueueResolutionProfile(id, value, error);
-    if (id == SettingId::kButtonScheme) {
+    if (IsDesktopDisplaySetting(id)) {
+      auto* boot = boot::SettingsBoot::Current();
+      auto* service = boot ? boot->service() : nullptr;
+      if (!service) {
+        *error = "desktop settings are unavailable";
+        return false;
+      }
+      if (id != SettingId::kForce16By9)
+        return QueueDesktopDisplaySetting(id, value, {}, {}, error);
+      const bool previous_aspect = service->UsesForcedResolutionAspect();
+      service->SetResolutionProfileAspect(value.boolean);
+      const std::map<SettingId, Value> profiles{
+          {SettingId::kInterfaceResolution, service->EffectiveValue(SettingId::kInterfaceResolution)},
+          {SettingId::kGameplayResolution, service->EffectiveValue(SettingId::kGameplayResolution)}};
+      const bool queued = QueueDesktopDisplaySetting(id, value, service->ResolutionProfileDisplay(),
+                                                     profiles, error);
+      if (!queued) service->SetResolutionProfileAspect(previous_aspect);
+      return queued;
+    }
+    if (IsControllerLayoutSetting(id)) {
+      const auto* boot = boot::SettingsBoot::Current();
+      const auto* service = boot ? boot->service() : nullptr;
+      const Value mode = id == SettingId::kButtonLayoutMode ? value :
+          service ? service->EffectiveValue(SettingId::kButtonLayoutMode) : Value{};
+      const Value scheme = id == SettingId::kButtonScheme ? value :
+          service ? service->EffectiveValue(SettingId::kButtonScheme) : Value{};
       uint64_t ticket = 0;
-      if (value.kind != ValueKind::kEnum ||
-          !assets::SelectControllerScheme(value.text, &ticket)) {
+      if (mode.kind != ValueKind::kEnum || scheme.kind != ValueKind::kEnum ||
+          !assets::ConfigureControllerLayout(mode.text == "auto", scheme.text, &ticket)) {
         g_controller_scheme_ticket.store(0, std::memory_order_release);
-        *error = "controller layout is not in this boot's catalog";
+        *error = "controller layouts are unavailable";
         return false;
       }
       g_controller_scheme_ticket.store(ticket, std::memory_order_release);
@@ -238,6 +294,8 @@ class CvarHotApplier : public HotApplier {
       if (!store::ApplyCommittedRow(id, value, error)) {
         return false;
       }
+      if (id == SettingId::kRhythmVerse && value.boolean)
+        store::RequestCatalogueRefreshNow("RhythmVerse was enabled");
       REXLOG_INFO("hot_apply: {} = {}, applied to the store's settings snapshot", store_row->token,
                   value.boolean ? "true" : "false");
       return true;
@@ -264,12 +322,22 @@ class CvarHotApplier : public HotApplier {
     std::string thread_error;
     std::thread worker([&row, &text, &ok, &thread_error] {
       ok = WriteCvar(row->cvar, text, &thread_error);
+      if (ok && (row->id == SettingId::kDlcMenuSongs || row->id == SettingId::kBackgroundMusicNavigation ||
+                 row->id == SettingId::kMusicPlayer)) {
+        shell_music::QueueMusicSettings(title::enhancements_menu_dlc_songs.Get(),
+            title::enhancements_background_music_nav.Get(), title::enhancements_music_player.Get());
+      }
     });
     worker.join();
     if (!ok) {
       *error = thread_error;
+      return false;
     }
-    return ok;
+    if (id == SettingId::kUnlockPowerups && !offline_powerups::SetEnabled(value.boolean)) {
+      *error = "the offline powerup route is no longer available";
+      return false;
+    }
+    return true;
   }
 };
 
@@ -294,7 +362,9 @@ SettingId IdForToken(std::string_view token) {
 }
 
 std::string_view HotRowToken(SettingId id) {
+  if (id == SettingId::kShowCurrency) return "interface.show_currency";
   if (id == SettingId::kButtonScheme) return "controller.scheme";
+  if (id == SettingId::kButtonLayoutMode) return "controller.layout_mode";
   for (const StoreRow& row : kStoreRows) {
     if (row.id == id) {
       return row.token;
@@ -309,7 +379,7 @@ std::string_view HotRowToken(SettingId id) {
 }
 
 std::string HotApplierSummary() {
-  std::string out = "controller.scheme -> GPU texture override";
+  std::string out = "controller.scheme -> GPU texture override, interface.show_currency -> menu visibility";
   for (const HotRow& row : kHotRows) {
     if (!out.empty()) {
       out += ", ";

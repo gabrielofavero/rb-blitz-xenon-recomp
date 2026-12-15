@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 
 namespace rb_blitz::installer {
@@ -33,6 +34,8 @@ struct DownloadRequest {
   // Sent as the Accept header when set. The GitHub release API uses it to pick
   // which shape of answer to send; everything else here takes the default.
   std::string accept;
+  std::function<bool()> cancelled;
+  std::function<void(int)> progress;
 };
 
 struct DownloadResult {

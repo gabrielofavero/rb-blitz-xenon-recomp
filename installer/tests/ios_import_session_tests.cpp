@@ -7,6 +7,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 
 namespace fs = std::filesystem;
@@ -153,6 +154,70 @@ void CheckCachedXboxSetup(const fs::path& scratch, i::ImportSessionConfig config
   Check(cached.OpenCached() && cached.Ready() && Read(marker) == complete,
         "runtime files and deleted source inputs do not rerun or rewrite setup");
 }
+
+void CheckVerifiedAndroidSetup(const fs::path& scratch, i::ImportSessionConfig config) {
+  config.marker_name = ".android-import-v1";
+  config.marker_magic = "rb-blitz-android-import";
+  std::map<fs::path, std::int64_t> change_times;
+  config.verified_file_identity = [&](const fs::path& path)
+      -> std::optional<i::VerifiedFileIdentity> {
+    std::error_code code;
+    if (!fs::is_regular_file(fs::symlink_status(path, code)) || code) return std::nullopt;
+    const auto size = fs::file_size(path, code);
+    if (code) return std::nullopt;
+    const auto modified = fs::last_write_time(path, code);
+    if (code) return std::nullopt;
+    return i::VerifiedFileIdentity{0, 0, size, modified.time_since_epoch().count(), 0,
+                                   change_times[path], 0};
+  };
+  const auto source = scratch / "source";
+  const auto game = scratch / "game";
+  const auto mod = scratch / "mod";
+  const auto verified = game / (config.marker_name + ".verified");
+  const auto retail_archive = game / "gen/main_xbox_0.ark";
+  MakeGame(source);
+  MakeUltimate(mod);
+
+  i::ImportSession session(game, config);
+  std::string error, warning;
+  Check(session.ImportSource(source, {}, &error), error);
+  Check(session.Finish(i::UltimateChoice::kSkip, {}, {}, &warning, &error), error);
+  Check(fs::exists(verified), "completed import records the verified file identities");
+  fs::last_write_time(verified, fs::file_time_type::clock::now() - std::chrono::hours(24));
+  const auto record_time = fs::last_write_time(verified);
+  i::ImportSession reopened(game, config);
+  Check(reopened.OpenVerified(&error) && reopened.Choice() == i::UltimateChoice::kSkip, error);
+  Check(fs::last_write_time(verified) == record_time, "warm open does not rewrite the verification record");
+
+  const auto modified = fs::last_write_time(retail_archive);
+  Write(retail_archive, "badxxx archive");
+  fs::last_write_time(retail_archive, modified);
+  ++change_times[retail_archive];
+  Check(!reopened.OpenVerified(&error) && !reopened.BaseReady() &&
+            error.find("HASH MISMATCH") != std::string::npos,
+        "same-size edit with unchanged mtime is hashed after its change time differs");
+  Write(retail_archive, "retail archive");
+  ++change_times[retail_archive];
+  Check(reopened.OpenVerified(&error) && fs::exists(verified), "valid legacy setup repopulates verification");
+  Write(verified, "invalid cached evidence");
+  Check(reopened.OpenVerified(&error) && Read(verified).starts_with("rb-blitz-android-import-verified 1\n"),
+        "invalid evidence triggers verification and is replaced");
+
+  fs::last_write_time(verified, record_time);
+  Write(scratch / "game.import-stage/junk", "abandoned staging");
+  Check(reopened.OpenVerified(&error) && !fs::exists(scratch / "game.import-stage") &&
+            fs::last_write_time(verified) != record_time,
+        "warm launch performs recovery when a retail transaction was interrupted");
+  Check(reopened.Finish(i::UltimateChoice::kLocal, mod, {}, &warning, &error), error);
+  fs::last_write_time(verified, record_time);
+  Check(reopened.OpenVerified(&error) && reopened.Choice() == i::UltimateChoice::kLocal &&
+            fs::last_write_time(verified) == record_time,
+        "unchanged Ultimate tree opens through its verification record");
+  Write(game / "ultimate/default.xex", "unexpected executable");
+  Check(!reopened.OpenVerified(&error) && reopened.BaseReady() && !reopened.Ready() &&
+            error.find("file set changed") != std::string::npos,
+        "extra Ultimate files invalidate warm verification");
+}
 }  // namespace
 
 int main() {
@@ -277,6 +342,7 @@ int main() {
     Check(!bad_transport.Open(&error) && !bad_transport.BaseReady(), "corrupt base requires retail repair");
     Check(Read(scratch / "saves/profile") == "persistent save", "setup never touches saves");
     CheckCachedXboxSetup(scratch / "xbox", config);
+    CheckVerifiedAndroidSetup(scratch / "android", config);
     std::cout << checks << " iOS import session checks passed\n";
     return 0;
   } catch (const std::exception& error) {

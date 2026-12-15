@@ -33,7 +33,7 @@ REX_HOOK_RAW(sub_824C8E88) {
   const auto draw = [](PPCContext& ctx, uint8_t* base) {
     rb_blitz::input::DrawDownloadQueuePanel(ctx, base, __imp__sub_824C8E88);
   };
-  if (!drawing && rb_blitz::ui::MobileViewportActive() &&
+  if (!drawing && rb_blitz::ui::DynamicViewportLayoutActive() &&
       rb_blitz::input::DrawMobileDialogPanel(ctx, base, directory, draw)) return;
   const auto panel_fit = drawing ? std::optional<rb_blitz::ui::PortraitFit>{} :
       rb_blitz::input::PortraitPanelDrawFit(ctx, base, drawable);

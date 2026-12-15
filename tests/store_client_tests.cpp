@@ -929,8 +929,10 @@ void TestStoreSettings() {
   CHECK_FALSE(defaults.instruments.keys);
 
   const std::uint64_t base = PublishSettings(defaults);  // normalise before the assertions
-  CHECK_TRUE(Settings() != nullptr);
-  CHECK_TRUE(Settings()->enabled);
+  std::uint64_t captured_generation = 0;
+  const auto captured = Settings(&captured_generation);
+  CHECK_TRUE(captured && captured->enabled);
+  CHECK_EQ(captured_generation, base);
 
   settings::Value on;
   on.kind = settings::ValueKind::kBool;
@@ -939,15 +941,12 @@ void TestStoreSettings() {
   off.kind = settings::ValueKind::kBool;
   off.boolean = false;
   std::string error;
-  // The snapshot is the workers' view of the six rows: the five filter leaves reach it through a
-  // live commit (`hot`), and the master reaches it at boot (`SettingsBoot::SeedStoreSettings`)
-  // because P9-2 made it restart-scoped - the mapping itself is the same either way. This case is
-  // the mapping's own contract, which is why it exercises the master directly: Off in the snapshot
-  // is what the control leg's silence rests on (no catalogue, art, download or search request).
+  // A request holding the On snapshot can identify its answer as stale after the Off commit.
   CHECK_TRUE(ApplyCommittedRow(settings::SettingId::kRhythmVerse, off, &error));
   CHECK_TRUE(error.empty());
   CHECK_FALSE(Settings()->enabled);
-  CHECK_TRUE(SettingsGeneration() > base);
+  CHECK_TRUE(captured && captured->enabled);
+  CHECK_TRUE(SettingsGeneration() > captured_generation);
 
   // An equal commit changes nothing and keeps the generation, so a repeated commit cannot
   // invalidate a worker's cache.

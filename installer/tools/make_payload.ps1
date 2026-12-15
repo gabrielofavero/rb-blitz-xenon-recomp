@@ -63,6 +63,8 @@ param(
     [string] $Commit,
     [string] $ZipPath,
     [string] $VulkanLoaderDir,
+    [ValidateSet('amd64', 'arm64')]
+    [string] $Architecture = 'amd64',
     [switch] $Zip,
     [switch] $Clean,
     [switch] $SkipDependencyCheck,
@@ -99,13 +101,14 @@ function Get-PinsVersion {
 }
 
 function Get-DefaultCrtDir {
+    $crtArch = if ($Architecture -eq 'arm64') { 'arm64' } else { 'x64' }
     if ($env:VCToolsRedistDir) {
-        $candidate = Join-Path $env:VCToolsRedistDir 'x64\Microsoft.VC143.CRT'
+        $candidate = Join-Path $env:VCToolsRedistDir "$crtArch\Microsoft.VC143.CRT"
         if (Test-Path -LiteralPath (Join-Path $candidate 'vcruntime140.dll')) { return $candidate }
     }
     $patterns = @(
-        'C:\Program Files (x86)\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT',
-        'C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT'
+        "C:\Program Files (x86)\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\$crtArch\Microsoft.VC143.CRT",
+        "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\$crtArch\Microsoft.VC143.CRT"
     )
     $found = @()
     foreach ($pattern in $patterns) {
@@ -141,11 +144,14 @@ function Get-VulkanLoaderDir {
         if (Test-Path -LiteralPath (Join-Path $Explicit 'vulkan-1.dll')) { return $Explicit }
         throw "-VulkanLoaderDir was given but $Explicit\vulkan-1.dll does not exist."
     }
-    if ($env:VULKAN_SDK) {
+    # Prefer the native system loader on ARM64 when no staged loader is available.
+    if ($Architecture -eq 'amd64' -and $env:VULKAN_SDK) {
         $candidate = Join-Path $env:VULKAN_SDK 'Bin'
         if (Test-Path -LiteralPath (Join-Path $candidate 'vulkan-1.dll')) { return $candidate }
     }
-    $sdkDirs = Get-ChildItem -Path 'C:\VulkanSDK\*\Bin' -Directory -ErrorAction SilentlyContinue
+    $sdkDirs = if ($Architecture -eq 'amd64') {
+        Get-ChildItem -Path 'C:\VulkanSDK\*\Bin' -Directory -ErrorAction SilentlyContinue
+    }
     foreach ($dir in ($sdkDirs | Sort-Object -Property FullName -Descending)) {
         if (Test-Path -LiteralPath (Join-Path $dir.FullName 'vulkan-1.dll')) { return $dir.FullName }
     }
@@ -181,7 +187,7 @@ if (-not $CrtDir -or -not (Test-Path -LiteralPath $CrtDir)) {
 # name -> directory it comes from. The runtime DLLs are the ones the binaries
 # import (checked below); the rest of Machine.VC143.CRT is for other languages
 # and for WinRT/ConcRT, which nothing here uses.
-$payloadBackends = Get-PayloadBackends -BuildDir $SourceDir
+$payloadBackends = @(Get-PayloadBackends -BuildDir $SourceDir)
 $preparation = Get-PreparationPayload -Directory $SourceDir
 $wanted = [ordered]@{
     'rb_blitz.exe'             = $SourceDir
@@ -331,7 +337,7 @@ $manifest.Add('# config/game_fingerprints.toml, which is what the runtime checks
 $manifest.Add('schema_version = 1')
 $manifest.Add('')
 $manifest.Add('[game]')
-$manifest.Add("name = `"rb_blitz $Version (win-amd64)`"")
+$manifest.Add("name = `"rb_blitz $Version (win-$Architecture)`"")
 # The snapshot's provenance: what this copy is a copy *of*. build.ps1 refuses to reuse a
 # snapshot whose provenance does not match the tree it is about to embed, so a stale payload
 # cannot be shipped silently (see tools/payload_provenance.ps1). The keys are read back by

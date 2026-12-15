@@ -53,6 +53,8 @@ bool VerifyTree(const std::filesystem::path& root,
                 const fingerprint::GameFingerprint& expected,
                 const std::vector<std::string>& required_roles,
                 std::string* evidence, std::string* error);
+// An unreadable transaction path also requires the recovery path.
+bool ImportNeedsRecovery(const std::filesystem::path& destination);
 // Restores a backup left by an interrupted commit. Safe to call before each launch.
 bool RecoverImport(const std::filesystem::path& destination,
                    const fingerprint::GameFingerprint& expected,

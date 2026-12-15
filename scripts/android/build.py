@@ -76,11 +76,20 @@ def stage_assets(stage, validator, build, ndk):
         "config/graphics_preparation.json": "graphics-preparation.json",
         "LICENSE": "LICENSE",
     }
+    scheme_index = ["RBBLITZ_CONTROLLER_INDEX_1"]
     for entry in controller_entries(ROOT, validator, "assets/controller"):
         files[entry["from"]] = entry["to"]
+        if re.fullmatch(r"assets/controller/schemes/[a-z0-9-]+/scheme\.toml", entry["to"]):
+            manifest = tomllib.loads((ROOT / entry["from"]).read_text(encoding="utf-8"))
+            if any(character in manifest["name"] for character in "\r\n\t"):
+                raise ValueError(f"Invalid name for controller index: {entry['from']}")
+            scheme_index.append(f"{manifest['id']}\t{manifest['name']}")
     licenses = json.loads((ROOT / "installer/config/runtime-licenses.json").read_text(encoding="utf-8"))
     for source, destination in files.items():
         copy_to(ROOT / source, runtime / destination)
+    index_path = runtime / "assets/controller/schemes/index.txt"
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    index_path.write_text("\n".join(scheme_index) + "\n", encoding="utf-8", newline="\n")
     for entry in licenses:
         if "android" not in entry["platforms"]:
             continue

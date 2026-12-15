@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "platform/android_lifecycle.h"
 
+#include <android/performance_hint.h>
 #include <android/thermal.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <limits>
@@ -26,8 +31,66 @@ std::mutex pause_mutex;
 IOSAutoPause pause_state;
 std::atomic<bool> app_active{true};
 std::atomic<unsigned> activation_generation{0};
+bool song_active = false;
+// Odd generations admit samples. Keep a draw that spans suspension from
+// reporting into the session opened after foregrounding.
+std::atomic_uint32_t hint_generation{0};
 std::mutex geometry_mutex;
 MobileWindowSample surface_geometry;
+
+struct PerformanceHintApi {
+  using GetManager = APerformanceHintManager* (*)();
+  using CreateSession = APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*,
+                                                     size_t, int64_t);
+  using ReportDuration = int (*)(APerformanceHintSession*, int64_t);
+  using CloseSession = void (*)(APerformanceHintSession*);
+
+  // Android 12 installations lack these NDK symbols. Keep the loader reference
+  // for the lifetime of the app so all published function pointers stay valid.
+  void* library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+  GetManager get_manager = Load<GetManager>("APerformanceHint_getManager");
+  CreateSession create = Load<CreateSession>("APerformanceHint_createSession");
+  ReportDuration report = Load<ReportDuration>("APerformanceHint_reportActualWorkDuration");
+  CloseSession close = Load<CloseSession>("APerformanceHint_closeSession");
+
+  template <typename Proc>
+  Proc Load(const char* name) const {
+    return library ? reinterpret_cast<Proc>(dlsym(library, name)) : nullptr;
+  }
+
+  bool Available() const { return get_manager && create && report && close; }
+};
+
+const PerformanceHintApi& HintApi() {
+  static const PerformanceHintApi api;
+  return api;
+}
+
+APerformanceHintSession* hint_session = nullptr;
+int32_t hint_thread = 0;
+int hint_fps = 0;
+
+void CloseHintSession() {
+  if (hint_session) HintApi().close(hint_session);
+  hint_session = nullptr;
+}
+
+void UpdateHintActivity() {
+  const bool enabled = app_active.load(std::memory_order_relaxed) && song_active;
+  if (enabled == bool(hint_generation.load(std::memory_order_relaxed) & 1)) return;
+  hint_generation.fetch_add(1, std::memory_order_relaxed);
+  if (!enabled) {
+    CloseHintSession();
+    hint_thread = 0;
+    hint_fps = 0;
+  }
+}
+
+int64_t ThreadCpuNanoseconds() {
+  timespec cpu{};
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu) != 0) return 0;
+  return int64_t{cpu.tv_sec} * 1'000'000'000 + cpu.tv_nsec;
+}
 
 MobileOrientation AndroidOrientation(int quarter_turns) {
   switch (quarter_turns) {
@@ -46,11 +109,44 @@ void SetAndroidActive(bool active) {
   pause_state.SetActive(active);
   if (app_active.exchange(active, std::memory_order_relaxed) != active)
     activation_generation.fetch_add(1, std::memory_order_relaxed);
+  UpdateHintActivity();
 }
 
 void SetAndroidInSong(bool in_song) {
   std::lock_guard lock(pause_mutex);
   pause_state.SetInSong(in_song);
+  song_active = in_song;
+  UpdateHintActivity();
+}
+
+AndroidFrameWorkSample BeginAndroidFrameWork() {
+  const auto generation = hint_generation.load(std::memory_order_relaxed);
+  if (!(generation & 1) || !HintApi().Available()) return {};
+  return {ThreadCpuNanoseconds(), generation};
+}
+
+void CompleteAndroidFrameWork(AndroidFrameWorkSample sample, int fps) {
+  if (!sample.cpu_start_ns) return;
+  const auto cpu_ns = ThreadCpuNanoseconds() - sample.cpu_start_ns;
+  if (cpu_ns <= 0) return;
+
+  std::lock_guard lock(pause_mutex);
+  if (sample.generation != hint_generation.load(std::memory_order_relaxed)) return;
+
+  const int32_t thread = gettid();
+  const auto& api = HintApi();
+  if (thread != hint_thread || fps != hint_fps) {
+    CloseHintSession();
+    hint_thread = thread;
+    hint_fps = fps;
+    // An uncapped loop has no frame deadline to report to Android.
+    if (fps > 0) {
+      if (auto* manager = api.get_manager()) {
+        hint_session = api.create(manager, &thread, 1, 1'000'000'000LL / fps);
+      }
+    }
+  }
+  if (hint_session && api.report(hint_session, cpu_ns) != 0) CloseHintSession();
 }
 
 bool ConsumeAndroidAutoPause() {

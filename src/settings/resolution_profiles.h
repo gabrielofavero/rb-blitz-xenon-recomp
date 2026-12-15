@@ -242,6 +242,11 @@ inline bool IsResolutionProfile(SettingId id) {
          IsMobileResolutionProfile(id);
 }
 
+inline bool IsDesktopDisplaySetting(SettingId id) {
+  return id == SettingId::kForce16By9 || id == SettingId::kInterfaceOrientation ||
+         id == SettingId::kGameplayOrientation;
+}
+
 // Recovery changes the effective profiles, preserving editable saved requests.
 // Both contexts start conservatively so their first draw cannot undo recovery.
 inline void AddSafeResolutionProfiles(std::map<SettingId, Value>& values, DisplayMode native) {

@@ -737,7 +737,12 @@ an installed copy, 2026-10-14; records: part 5 §3/§6.2 and the plan's P7).
 **Provider seam (§5.7/§6.2).** `ProviderSink` is P6's; with no sink a commit touching a provider row is
 `kPartial` with `settings.provider_unavailable` — P3 never reports an Ultimate save as durable on its own
 word. `kUnlockAll` is the one provider row persisted in `settings.toml` (`[ultimate_overrides] unlock_all`),
-per §6.2.
+per §6.2. A successful live commit updates Ultimate's `$unlockall` and
+synchronizes the participating offline player's unlock flag. The splash's
+existing offline check also synchronizes that flag when a player enters the
+main menu. Retail Unlock Powerups has separate, mounted routes that consult
+the live retail preference at selection and restart. The loading record
+preserves the launch route for Results.
 
 **Reconciliation seam.** `Reconciler` is P4's. The default enforces only the row's kind and choice set; P4
 supplies the graphics policy. Tested: a stored `dlc_scan_threads = 16` on a machine now exposing 4 logical
@@ -1116,19 +1121,17 @@ payload inventory), `interface.letterbox`←`letterbox`, `interface.hide_hud`←
 `interface.show_timer`←`show_timer`, `interface.show_pb`←`show_pb`, `interface.show_steak`←`show_steak`,
 `interface.input_viewer`←`input_viewer` (all boolean).
 
-As of C3 on 2026-11-10, Timer and Personal Best are `next_song`. A compatible Ultimate run with the trial flag off
-acknowledged `show_timer` on song entry, hid and restored the elapsed-time HUD, retained the value
-after a later provider save, and read it back after process restart. Personal Best was hidden
-and restored after a recorded score, with selection receipts and matching in-song **Your Best**
-marker states. The other 15 Ultimate rows remain `restart`; see the
-[C3 final strategy pass](../plans/finished/2026-10-24-settings-hot-apply-plan.md#c3-final-strategy-pass--2026-11-10).
+The seven Ultimate slots under **Gameplay → HUD** apply after saving. A pause-menu
+edit assigns the durable value to the guest variable and refreshes the current
+song’s HUD before the settings bridge acknowledges the change. The master
+toggle restores the guest drawables’ previous visibility. Gold Star Progress
+restores the underlying star-frame textures while the score is still below gold.
+Personal Best retains the offline score target so the same widgets can be shown
+or hidden during a song.
 
-`TestsBindings` fails if a row claims a non-restart strategy with an empty evidence string, so
-"make this row live" is a measurement, not an edit. The provider's file write alone does not change
-the running game. Timer's guest song-entry assignment reaches its consumer in the same process;
-the other provider rows still need a proven boundary. `Hide HUD`'s P1 live effect was the *stub*
-store's, not the provider's. Personal Best is acknowledged at song selection, while Timer is
-acknowledged at song entry.
+The live route is enabled after the four matching guest records are installed.
+If that route is unavailable, compatible song-entry records still apply Timer
+on the next song and Personal Best on the next song pick.
 
 Where the choices come from (plan §3.4, "the provider's inventory is authoritative"):
 
@@ -1136,18 +1139,19 @@ Where the choices come from (plan §3.4, "the provider's inventory is authoritat
 | --- | --- | --- | --- |
 | `gems` | the row's inline `(array …)` in `mod_visual_settings_panel` | `default, freq, amp2003, amp2016, monkey, ulti, x, bolt` (8) | the token itself |
 | `which_skybox` | `mod_force_skybox_panel`'s flat `(data …)`, the screen's own `SELECT_MSG` storing a *position* | `default_skybox, no_skybox, nfs_mw2012` (3) | the **position** (`0` = `default_skybox`) |
-| `forceplot` | `mod_force_plot_panel`'s flat `(data …)` | `off` + 16 plots (17) | the **position** (`0` = `off`) |
+| `forceplot` | `mod_force_plot_panel`'s flat `(data …)`, the screen's own `SELECT_MSG` storing a symbol | `off` + 16 plots (17) | the selected plot symbol or `FALSE` for Off |
 
-**The last column is the 2026-10-15 fix.** `forceplot` and `which_skybox` are the payload's
-*boolean-with-submenu* pair: the row in `mod_visual_settings_panel` is a `uOnOFF` toggle (`os_force_plot`),
-its choices live in a panel of its own, and that panel's `SELECT_MSG` stores the selected **position**
-(`{set $which_skybox {$component selected_pos}}`). This build exposes the whole choice set as one select
-over the payload's own tokens - the token is what the screen, the store and a request carry - so the row's
-*codec* kind is `kSelect` while the payload's own row kind stays a boolean, and `RowBinding::position_value`
-says that the provider's **file** holds the position. Both directions are one place each: `ConfigureProvider`
-turns a file/default position into a token on the way in (dropping, with a note, a value that names no
-position) and the provider sink's `Save` turns the token back into a position on the way out - against the
-payload's inventory both times.
+`forceplot` and `which_skybox` are the payload's boolean-with-submenu rows. The settings service
+exposes the installed panel tokens for both. When saving, the provider sink maps the skybox token
+to its panel index and writes the selected plot's symbol. `ConfigureProvider` accepts old numeric
+Force Plot values by resolving them against the installed panel order. For profiles that selected
+a plot by index, the guest refreshes the scenery cache with the resolved symbol on the first song
+load. A later Force Plot save writes the provider's canonical representation.
+
+Disable Plots, Force Plot, and Force Skybox share the guest's `PlotsCache`. The loading screen
+applies the saved settings before it builds the next track, including when retrying through that
+screen. `assign_palettes` re-evaluates the provider's selectors and `begin_loading` and `finish_load`
+populate the cache with the selected plot and skybox assets.
 
 The half-finished version this replaced spelled the pair as booleans (`RowKind::kBool` in `AllBindings()`,
 with the screen supplying the payload's tokens and the file writer mapping `which_skybox` alone). A player
@@ -1298,7 +1302,11 @@ payload's identity is its contents, not a version).
 
 ### 6. Open items
 
-#### 6.1 The achievements action is not wired
+#### 6.1 Historical bridge Invoke placeholder
+
+The current merged menu dispatches the native guest grant after the player
+confirms. The older bridge Invoke path below is a historical transport
+record.
 
 `general.unlock_online_achievements` is a one-shot **guest** action: the provider's own body is `{foreach
 $acc (acc_high_cred …) {acc_mgr earn_accomplishment $acc}}`, a call on the guest thread through objects the
@@ -1318,7 +1326,7 @@ provider's objects live. The row must not be presented as working until then.
 | Item | Why open | Who owns it |
 | --- | --- | --- |
 | **The combined payload's shadowed records.** P5b's generator edits the *base* `ui/gen/ui.dtb` and `ui/splash/gen/splash.dtb`; the payload also carries its own copies of both, which the player's build has mounted, so a patch record built from the base ark would wipe the mod's edits to those two records. | The generator must read the record from the **mounted** payload when it has one, then apply our edits on top — plan §11's "generate the patch record that carries project definitions by extending an installed retail record". Measured: both records are in the payload's 62 (verified with `scripts/assets/hmx_ark.py list --hdr game/ultimate/gen/patch_xbox.hdr -v`). | P11 |
-| **`forceplot` and `which_skybox`: fixed 2026-10-15, and this entry is the corrected one.** It used to say the screen's placeholder tokens (`plot_a`, `plot_b` / `none`, `custom`) were not the payload's. They were replaced by the payload's inventory at boot (`src/hooks/settings_payload.cpp`) - that half was already wired - and the *value* side was wrong in a way the token half hid: the two rows are the payload's boolean-with-submenu pair, so the provider's file holds the chosen **position**, and a codec that spelled them as booleans refused the very token the menu had just written. On an installed copy that refusal was written into the commit journal, which recovery could then never finish, so **every** later edit answered `io error` and the menu blamed the settings folder (measured 2026-10-14, `out/_swap/settings-save/` + the plan's P7). Fixed by `RowBinding::position_value` (part 5 §3), by parking an uncompletable journal instead of refusing every save (part 3 §4), and by a reason token so the save-error page says which failure it was. | The tokens were never the whole contract. | done |
+| **`forceplot` and `which_skybox`: fixed 2026-10-15.** The menu had already adopted the installed panel tokens at boot, but its boolean codec refused those tokens when saving. On an installed copy, that refusal left the commit journal unrecoverable and later edits reported `io error` (measured 2026-10-14, `out/_swap/settings-save/`). The 2026-10-15 fix accepted and saved choice positions, parked unrecoverable journals, and reported the specific save error. Force Plot now saves the provider's selected symbol and still reads those earlier positions (part 5 §3). | Installed choice tokens and their file representation are both handled by the adapter. | done |
 | **A merged install** (the mod's documented install method: files copied over the game root) has no payload directory to inspect and no overlay to redirect through, so the adapter reports it absent. | The separate-payload arrangement is the one this project mounts (`game/ultimate` + `--ultimate_payload_root`); a merged install would need the records read out of the game's own ark and a different redirect route. | P6 follow-up / P11 |
 | **`unlockall`'s write path.** Its *default* is read from the payload (`ulti_init` sets it true) and the adapter exposes it, but its *value* belongs under native `[ultimate_overrides]` (plan §6.2) — i.e. in P3's store, which the bridge does not own yet. | The bridge writes only the provider's file. `EncodeProviderValues` skips the row by design and the file's `vars` list does not carry it, so nothing is silently lost — it is simply not persisted yet. | P3/P11 wiring |
 | **Provider rows with no value.** `ulti_init` sets 16 variables; 10 are rows this build draws, and the other 7 (e.g. `hide_hud`, `freq_ms`) have no provider default and no file pair, so the adapter reports them **absent** and the runtime says which: `no provider value for … ; those rows keep their own default`. | Inventing a value would overrule the payload (`os_hide_hud` reads an unset `$hide_hud`, i.e. false) and would hide a payload that later ships one; the screen's own state query already degrades to "off" for an absent value. | by design; P11 decides whether the compiled default is seeded through the service |

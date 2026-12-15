@@ -17,12 +17,14 @@
 #include "windows_test_crash.h"
 
 #include "settings/menu_payload.h"
+#include "hooks/android_menu_record_cache.h"
 #include "loading/hidden_tips.h"
 #include "loading/loading_text.h"
 #include "localization/catalog.h"
 #include "hooks/offline_powerups.h"
 #include "settings/ultimate_adapter.h"
 #include "settings/ultimate_runtime.h"
+#include "settings/ultimate_hud_payload.h"
 #include "store/store_payload.h"
 #include "ui/download_queue_view.h"
 #include "ui/menu_options.h"
@@ -716,7 +718,8 @@ void TestHeaderRuntimeRefresh() {
     CHECK_TRUE(Has(*enter, "rbbz_refresh_headers"));
     CHECK_TRUE(Has(*poll, "rbbz_refresh_headers"));
     CHECK_TRUE(Has(*poll, "rbbz_header_mask") && Has(*poll, "!="));
-    CHECK_FALSE(Has(*mode, "rbbz_refresh_headers"));
+    CHECK_TRUE(Has(*mode, "rbbz_refresh_headers"));
+    CHECK_FALSE(Has(*refresh, "set_offline_mode_headers"));
     CHECK_TRUE(Has(*inbox, "rbbz-menu/messages"));
     CHECK_TRUE(Has(*inbox, "rbbz_header_new_msgs") &&
                Has(refresh->kids[refresh->kids.size() - 2], "update_inbox_header"));
@@ -842,33 +845,44 @@ void TestMessagesUpdateInbox() {
 }
 void TestCurrencyVisibility() {
   using namespace header_test;
-  BeginCase("currency chrome is hidden after retail setup without changing purchase or reward data");
+  BeginCase("currency visibility gates native labels without changing purchase or reward data");
   auto powerups = std::vector<Node>{C({S("new"), S("PowerupSelectPanel"), S("powerup_select_panel"),
       A({S("enter"), C({S("your_monies_text.lbl"), S("set_token_fmt"), S("current_monies")}),
+                      C({S("your_monies_text.lbl"), S("set"), S("showing"), S("not_trial")}),
                       C({S("your_cred.lbl"), S("set_token_fmt"), S("current_cred")}),
-                      C({S("your_cred.lbl"), S("set"), S("showing"), S("TRUE")})})})};
+                      C({S("your_cred.lbl"), S("set"), S("showing"), S("not_trial")})}),
+      A({S("update_powerup_cost_display"), C({S("do"),
+          C({S("cost_text.lbl"), S("set_showing"), S("TRUE")}),
+          C({S("cost_text.lbl"), S("set_token_fmt"), S("cost")}),
+          C({S("update_ability_to_afford")})}),
+          C({S("cost_text.lbl"), S("set_showing"), S("FALSE")})}),
+      A({S("update_powerup_desc"), C({S("cost_text.lbl"), S("set_token_fmt"), S("powerup_upgrade")})})})};
   auto results = std::vector<Node>{C({S("new"), S("UIPanel"), S("song_results_panel"),
       A({S("enter"), C({S("retail_enter")})}), A({S("poll"), C({S("retail_poll")})})})};
   std::string why;
-  CHECK_TRUE(settings::HidePowerupCurrency(&powerups, &why));
-  CHECK_TRUE(settings::HideResultsCurrency(&results, &why));
+  CHECK_TRUE(settings::ConfigurePowerupCurrency(&powerups, &why));
+  CHECK_TRUE(settings::ConfigureResultsCurrency(&results, &why));
   const auto* enter = Method(powerups, "powerup_select_panel", "enter");
-  CHECK_TRUE(enter && enter->kids.size() == 6 && enter->kids[3].kids[0].text == "your_cred.lbl" &&
-             enter->kids[4].kids[0].text == "your_monies_text.lbl" &&
-             enter->kids[5].kids[0].text == "your_cred.lbl" &&
-             enter->kids[4].kids[2].text == "FALSE" && enter->kids[5].kids[2].text == "FALSE");
-  for (const char* method : {"enter", "poll"}) {
-    const auto* body = Method(results, "song_results_panel", method);
-    CHECK_TRUE(body && body->kids.size() == 4 && body->kids[1].kids[0].text ==
-               std::string(method == std::string("enter") ? "retail_enter" : "retail_poll") &&
-               body->kids[2].kids[0].text == "Coins.grp" &&
-               body->kids[3].kids[0].text == "cred.grp" &&
-               body->kids[2].kids[2].text == "FALSE" && body->kids[3].kids[2].text == "FALSE");
-  }
+  CHECK_TRUE(enter && enter->kids.size() == 5 && Has(enter->kids[2], "rbbz-menu/currency") &&
+             Has(enter->kids[4], "rbbz-menu/currency") && Has(enter->kids[2], "not_trial"));
+  const auto* cost = Method(powerups, "powerup_select_panel", "update_powerup_cost_display");
+  CHECK_TRUE(cost && cost->kids.size() == 3 && cost->kids[1].kids.size() == 4 &&
+             Has(cost->kids[1].kids[1], "rbbz-menu/currency") && Has(*cost, "set_token_fmt") &&
+             Has(*cost, "update_ability_to_afford") && Has(cost->kids[2], "FALSE"));
+  const auto* desc = Method(powerups, "powerup_select_panel", "update_powerup_desc");
+  CHECK_TRUE(desc && Has(*desc, "powerup_upgrade") && !Has(*desc, "rbbz-menu/currency"));
+  const auto* results_enter = Method(results, "song_results_panel", "enter");
+  const auto* results_poll = Method(results, "song_results_panel", "poll");
+  CHECK_TRUE(results_enter && results_enter->kids.size() == 4 && Has(*results_enter, "retail_enter") &&
+             Has(results_enter->kids[2], "Coins.grp") && Has(results_enter->kids[2], "rbbz-menu/currency") &&
+             Has(results_enter->kids[3], "cred.grp") && Has(results_enter->kids[3], "rbbz-menu/currency"));
+  CHECK_TRUE(results_poll && results_poll->kids.size() == 3 && Has(*results_poll, "retail_poll") &&
+             Has(results_poll->kids.back(), "unless") && Has(results_poll->kids.back(), "rbbz-menu/currency") &&
+             Has(results_poll->kids.back(), "Coins.grp") && Has(results_poll->kids.back(), "cred.grp"));
   auto invalid = powerups;
-  invalid[0].kids[3].kids.erase(invalid[0].kids[3].kids.begin() + 1);
+  invalid[0].kids[3].kids.erase(invalid[0].kids[3].kids.begin() + 2);
   const auto before = dtb::Compile(invalid);
-  CHECK_FALSE(settings::HidePowerupCurrency(&invalid, &why));
+  CHECK_FALSE(settings::ConfigurePowerupCurrency(&invalid, &why));
   CHECK_TRUE(dtb::Compile(invalid) == before);
 }
 void TestHeaderNavigation() {
@@ -1024,7 +1038,10 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
   constexpr char kSong[] = "ui/song_select/gen/song_select.dtb";
   constexpr char kPause[] = "ui/pause/gen/pause.dtb";
   constexpr char kSelector[] = "ui/powerup_select/gen/powerup_select.dtb";
+  constexpr char kLoading[] = "ui/loading/gen/loading.dtb";
   constexpr char kResults[] = "ui/results_hub/gen/results_shared.dtb";
+  constexpr char kLaunchStarted[] = "rbbz_offline_launch_started";
+  constexpr char kRunUsedSelector[] = "rbbz_run_used_offline_selector";
   std::string why;
   std::vector<uint8_t> header;
   ArkIndex index;
@@ -1071,7 +1088,8 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
     CHECK_TRUE(records == installed);
 
     for (const auto& [path, bytes] : records) {
-      if (path != kSong && path != kPause && path != kSelector && path != kResults) {
+      if (path != kSong && path != kPause && path != kSelector &&
+          path != kLoading && path != kResults) {
         CHECK_TRUE(baseline.contains(path) && baseline.at(path) == bytes);
       }
     }
@@ -1086,14 +1104,23 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
     const auto song = parse(records.at(kSong));
     const auto* chosen_song = Method(song, "song_select_screen", "song_chosen");
     CHECK_TRUE(chosen_song && Has(*chosen_song, query) && Has(*chosen_song, "is_fake_song") &&
-               Has(*chosen_song, "fake_powerups") && Has(*chosen_song, "is_participating_user_online"));
+               Has(*chosen_song, "fake_powerups") && Has(*chosen_song, "is_participating_user_online") &&
+               Has(*chosen_song, "rbbz-store/library/play-blocked"));
     const auto pause = parse(records.at(kPause));
     const auto* restart = Method(pause, "pause_panel", "restart_song");
-    CHECK_TRUE(restart && Has(*restart, query) && Has(*restart, "is_tutorial") && Has(*restart, "quick_start_song"));
+    CHECK_TRUE(restart && Has(*restart, query) && Has(*restart, "is_tutorial") &&
+               Has(*restart, "quick_start_song") && Has(*restart, "rbbz-store/library/play-blocked"));
+    const auto loading = parse(records.at(kLoading));
+    const auto* begin_load = Method(loading, "loading_screen", "enter");
+    CHECK_TRUE(begin_load && begin_load->kids.size() >= 4 &&
+               Has(begin_load->kids[1], "is_load_done") &&
+               Has(begin_load->kids[2], kRunUsedSelector) &&
+               Has(begin_load->kids[2], kLaunchStarted) &&
+               Has(begin_load->kids[3], kLaunchStarted) && Has(begin_load->kids[3], "FALSE"));
     const auto results = parse(records.at(kResults));
     const auto* destination = Method(results, "results_shared_panel", "get_return_screen");
-    CHECK_TRUE(destination && Has(*destination, query) && Has(*destination, "prev_screen") &&
-               Has(*destination, "tutorials_screen"));
+    CHECK_TRUE(destination && Has(*destination, kRunUsedSelector) && !Has(*destination, query) &&
+               Has(*destination, "prev_screen") && Has(*destination, "tutorials_screen"));
 
     const auto baseline_selector = parse(baseline.at(kSelector));
     const auto selector = parse(records.at(kSelector));
@@ -1103,11 +1130,15 @@ int CheckInstalledOfflinePowerups(const std::filesystem::path& game) {
         chosen->kids[1].kids[2].kids.size() == 4) {
       const auto& guard = chosen->kids[1];
       const auto& branch = guard.kids[2];
-      CHECK_TRUE(guard.kids[0].text == "unless" && Has(guard.kids[1], "rbbz_offline_launch_started"));
+      CHECK_TRUE(guard.kids[0].text == "unless" && Has(guard.kids[1], kLaunchStarted));
       CHECK_TRUE(Has(branch.kids[1], query) && Has(branch.kids[1], "is_fake_song"));
       CHECK_TRUE(Has(branch.kids[2], "loading_screen") && Has(branch.kids[2], "goto_screen") &&
                  Has(branch.kids[2], "powerups_transaction_ticket") && !Has(branch.kids[2], "purchase_powerups") &&
                  !Has(branch.kids[2], "purchase_complete") && !Has(branch.kids[2], "get_money"));
+      const auto& launch = branch.kids[2];
+      CHECK_TRUE(launch.kids.size() == 3 && launch.kids[0].text == "unless" &&
+                 Has(launch.kids[1], "rbbz-store/library/play-blocked") &&
+                 Has(launch.kids[2], kLaunchStarted));
       const auto* stock = Method(baseline_selector, kPanel, "powerups_chosen");
       CHECK_TRUE(stock && dtb::SerializeNodes({branch.kids[3]}) == dtb::SerializeNodes({stock->kids[1]}));
     } else {
@@ -1369,6 +1400,32 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     CHECK_EQ(portrait_records.contains(shared_locale_path), provider);
     CHECK_EQ(portrait_records.contains(shared_sources_path), provider);
     if (provider) {
+      BeginCase("Ultimate splash preserves the offline unlock gate and can clear the player flag");
+      auto unlock_records = portrait_records;
+      auto& splash = unlock_records.at("ui/splash/gen/splash.dtb");
+      CHECK_TRUE(settings::ultimate_runtime::PatchUnlockAllRecord(splash, &splash, &why));
+      if (!why.empty()) std::printf("Ultimate unlock route: %s\n", why.c_str());
+      const auto unlock_splash = parse(unlock_records, "ui/splash/gen/splash.dtb");
+      const auto* check_trial = Method(unlock_splash, "splash_panel", "check_trial");
+      CHECK_TRUE(check_trial && Has(*check_trial, "unlockall") && Has(*check_trial, "is_online") &&
+                 Has(*check_trial, "set_unlock_all") &&
+                 Has(*check_trial, settings::ultimate_runtime::kUnlockAllClear.data()));
+
+      BeginCase("Ultimate HUD refresh composes with the installed song and selection records");
+      auto live_records = portrait_records;
+      std::vector<uint8_t> original_entry;
+      CHECK_TRUE(read("ulti/gen/ulti_game_enter.dtb", &original_entry, &why));
+      CHECK_TRUE(settings::ultimate_runtime::PatchSongEntryRecord(
+          original_entry, &live_records["ulti/gen/ulti_game_enter.dtb"], &why));
+      auto& selection = live_records.at("ui/song_select/gen/song_select.dtb");
+      CHECK_TRUE(settings::ultimate_runtime::PatchSongSelectionRecord(selection, &selection, &why));
+      CHECK_TRUE(settings::ultimate_runtime::InstallLiveHud(read, live_records, &why));
+      if (!why.empty()) std::printf("Ultimate live HUD: %s\n", why.c_str());
+      CHECK_TRUE(live_records.contains("ulti/gen/ulti_game_enter.dtb"));
+      CHECK_TRUE(live_records.contains("ulti/gen/beatmatcher_callbacks.dtb"));
+      const auto gameplay = parse(live_records, "ui/gen/game.dtb");
+      const auto* refresh = Method(gameplay, "game_screen", settings::ultimate_runtime::kHudRefreshMethod);
+      CHECK_TRUE(refresh && Has(*refresh, "set_showing") && Has(*refresh, "diffuse_tex"));
       const auto shared_locale = parse(portrait_records, shared_locale_path);
       const auto shared_sources = parse(portrait_records, shared_sources_path);
       CHECK_TRUE(!shared_locale.empty() && shared_locale.front().text == "locale_sources.dta");
@@ -1383,6 +1440,7 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       const auto locale = rb_blitz::localization::kLocales[i];
       const auto text = [&](const char* key) { return rb_blitz::localization::Text(locale, key); };
       const auto localized = parse(portrait_records, locale_paths[i].c_str());
+      CHECK_EQ(count(localized, rb_blitz::localization::kGuestLocaleToken, locale), 1);
       CHECK_EQ(count(localized, "pause_quick_restart", text("recomp.menu.quick_restart")), 1);
       CHECK_EQ(count(localized, "splash_dlc", text("recomp.library.refresh_songs")), 1);
       CHECK_EQ(count(localized, "rbbz_download_progress",
@@ -1668,6 +1726,7 @@ int CheckInstalledRuntimeHeaderRecords(const char* asset_root, bool offline_only
   screen::MenuConfiguration config;
   config.menu_refresh_trial = true;
   config.rhythmverse_row = true;
+  config.rhythmverse_hidden_at_boot = true;
   config.show_messages = true;
   config.show_recommendations = true;
   config.controller_layout_enabled = true;
@@ -1715,6 +1774,8 @@ int CheckInstalledRuntimeHeaderRecords(const char* asset_root, bool offline_only
     if (skip_offline) CHECK_TRUE(copy == found->second);
   }
   if (offline_only) return Finish();
+  BeginCase("the Off boot keeps a RhythmVerse entry in the live menu inventory and prepares its store");
+  CHECK_TRUE(records.contains("ui/store/gen/store_info.dtb"));
   const auto splash = records.find("ui/splash/gen/splash.dtb");
   CHECK_TRUE(splash != records.end());
   if (splash != records.end()) {
@@ -1722,11 +1783,14 @@ int CheckInstalledRuntimeHeaderRecords(const char* asset_root, bool offline_only
     dtb::RootHeader header;
     CHECK_TRUE(dtb::Parse(splash->second.data(), splash->second.size(), &roots, &header, &why));
     const Node* refresh = Method(roots, "splash_panel", "rbbz_refresh_menu");
+    const Node* initial = Method(roots, "splash_panel", "check_trial");
+    CHECK_TRUE(initial && !Has(*initial, screen::kRhythmVerseRow));
     CHECK_TRUE(refresh != nullptr);
     if (refresh) {
       const Node* inventory = CompleteSplashArray(*refresh);
       CHECK_TRUE(inventory != nullptr);
       if (inventory) {
+        CHECK_TRUE(Has(*inventory, screen::kRhythmVerseRow));
         CHECK_TRUE(std::any_of(inventory->kids.begin(), inventory->kids.end(),
             [](const Node& row) { return row.tag == dtb::kSymbol &&
                 row.text == "splash_leaderboard"; }));
@@ -1815,7 +1879,6 @@ int CheckInstalledHeaderRecords(const char* asset_root, const char* output_root,
     config.rhythmverse_row = state.store;
     config.show_messages = state.messages;
     config.show_recommendations = state.recommendations;
-    config.show_currency = (boot_case & 1) != 0;
     config.controller_layout_enabled = single;
     screen::ConfigureMenu(config);
     settings::MenuRecords records;
@@ -1851,19 +1914,19 @@ int CheckInstalledHeaderRecords(const char* asset_root, const char* output_root,
              {"ui/results_hub/gen/song_results.dtb", "song_results_panel",
               {"Coins.grp", "cred.grp"}}}}) {
       const auto found = records.find(path);
-      CHECK_TRUE((found != records.end()) == !config.show_currency);
+      CHECK_TRUE(found != records.end());
       if (found == records.end()) continue;
       std::vector<dtb::Node> roots;
       dtb::RootHeader header;
       CHECK_TRUE(dtb::Parse(found->second.data(), found->second.size(), &roots, &header, &why));
       const auto* enter = Method(roots, panel, "enter");
-      CHECK_TRUE(enter && enter->kids.size() >= 3);
-      if (!enter || enter->kids.size() < 3) continue;
-      for (size_t i = 0; i < 2; ++i) {
-        const auto& hide = enter->kids[enter->kids.size() - 2 + i];
-        CHECK_TRUE(hide.tag == dtb::kCommand && hide.kids.size() == 3 &&
-                   hide.kids[0].text == names[i] && hide.kids[1].text == "set_showing" &&
-                   hide.kids[2].text == "FALSE");
+      CHECK_TRUE(enter && Has(*enter, "rbbz-menu/currency"));
+      if (!enter) continue;
+      for (auto name : names) CHECK_TRUE(Has(*enter, name));
+      if (std::string_view(panel) == "powerup_select_panel") {
+        const auto* cost = Method(roots, panel, "update_powerup_cost_display");
+        CHECK_TRUE(cost && Has(*cost, "cost_text.lbl") && Has(*cost, "rbbz-menu/currency") &&
+                   Has(*cost, "update_ability_to_afford"));
       }
     }
     if (boot_case == 0) {
@@ -3174,18 +3237,23 @@ void TestPortraitCanvas() {
 
 void TestNotePrecisionScoring() {
   using namespace rb_blitz::ui::dtb;
+  using rb_blitz::settings::NotePrecisionWindows;
   using rb_blitz::settings::PatchNotePrecision;
+  using rb_blitz::settings::ReadNotePrecisionWindows;
   BeginCase("Note Precision changes only the native hit window in each difficulty");
-  const auto make_scoring = [](const Node& window) {
+  const auto make_difficulty_scoring = [](const std::array<Node, 4>& windows) {
     std::vector<Node> difficulties{Node::Symbol("per_difficulty")};
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t i = 0; i < windows.size(); ++i) {
       difficulties.push_back(Node::Array({
           Node::Array({Node::Symbol("beatmatch"),
-                       Node::Array({Node::Symbol("slop_window_ms"), window})}),
+                       Node::Array({Node::Symbol("slop_window_ms"), windows[i]})}),
           Node::Array({Node::Symbol("score"), Node::Int(i + 10)})}));
     }
     return Compile({Node::Array({Node::Symbol("test_scoring"), Node::Int(25)}),
                     Node::Array(std::move(difficulties))}, RootHeader{1234, 1, 0});
+  };
+  const auto make_scoring = [&](const Node& window) {
+    return make_difficulty_scoring({window, window, window, window});
   };
   const auto float_window = [](float ms) {
     Node node;
@@ -3214,6 +3282,78 @@ void TestNotePrecisionScoring() {
   CHECK_FALSE(PatchNotePrecision(unsupported, "loose", &patched, &why));
   CHECK_FALSE(why.empty());
   CHECK_TRUE(patched == retail);
+
+  BeginCase("Note Precision preserves each difficulty's installed windows at runtime");
+  NotePrecisionWindows windows;
+  CHECK_TRUE(ReadNotePrecisionWindows(
+      make_difficulty_scoring({float_window(115.5f), Node::Int(116), Node::Int(117),
+                               float_window(118.25f)}), &windows, &why));
+  CHECK_TRUE((windows.default_ms == std::array{115.5f, 116.f, 117.f, 118.25f}));
+  CHECK_TRUE((windows.precise_ms == std::array{70.f, 70.f, 70.f, 70.f}));
+  const auto provider_window = [](const Node& precise, const Node& default_window) {
+    return Node::Command({Node::Symbol("if_else"), Node::Var("freq_ms"), precise, default_window});
+  };
+  CHECK_TRUE(ReadNotePrecisionWindows(
+      make_difficulty_scoring({provider_window(Node::Int(72), float_window(116.25f)),
+                               provider_window(float_window(73.5f), Node::Int(117)),
+                               provider_window(Node::Int(74), float_window(118.5f)),
+                               provider_window(float_window(75.25f), Node::Int(119))}),
+      &windows, &why));
+  CHECK_TRUE((windows.default_ms == std::array{116.25f, 117.f, 118.5f, 119.f}));
+  CHECK_TRUE((windows.precise_ms == std::array{72.f, 73.5f, 74.f, 75.25f}));
+  CHECK_FALSE(ReadNotePrecisionWindows(unsupported, &windows, &why));
+  CHECK_FALSE(why.empty());
+  CHECK_TRUE((windows.precise_ms == std::array{72.f, 73.5f, 74.f, 75.25f}));
+}
+
+void TestAndroidMenuRecordCache() {
+  namespace cache = rb_blitz::settings::android_menu_cache;
+  using rb_blitz::settings::MenuRefreshRoutes;
+  BeginCase("Android menu records retain routes and validate their source dependencies");
+  const auto file = std::filesystem::temp_directory_path() / "rb-blitz-menu-record-cache-test";
+  const auto source = std::vector<uint8_t>{1, 2, 3};
+  const cache::Dependencies dependencies{{"original.dtb", cache::Digest(source)}, {"optional.dtb", {}}};
+  const MenuRecords records{{"rebuilt.dtb", {4, 5, 6}}};
+  const std::vector<std::string> notes{"native fallback retained"};
+  std::string error;
+  CHECK_TRUE(cache::Save(file, "current boot", dependencies, records, {true, true}, notes, &error));
+
+  auto original = source;
+  bool optional_installed = false;
+  const rb_blitz::settings::RecordReader read = [&](const std::string& name,
+                                                    std::vector<uint8_t>* out, std::string*) {
+    if (name == "original.dtb" || (name == "optional.dtb" && optional_installed)) {
+      *out = original;
+      return true;
+    }
+    return false;
+  };
+  MenuRecords loaded;
+  MenuRefreshRoutes routes;
+  std::vector<std::string> loaded_notes;
+  auto load = [&](std::string_view key) {
+    return cache::Load(file, key, read, &loaded, &routes, &loaded_notes);
+  };
+  CHECK_TRUE(load("current boot"));
+  CHECK_TRUE(loaded == records && routes.ready() && loaded_notes == notes);
+  CHECK_FALSE(load("different settings"));
+  original.front() = 9;
+  CHECK_FALSE(load("current boot"));
+  original = source;
+  optional_installed = true;
+  CHECK_FALSE(load("current boot"));
+  optional_installed = false;
+  {
+    std::fstream corrupt(file, std::ios::in | std::ios::out | std::ios::binary);
+    corrupt.seekg(-1, std::ios::end);
+    const auto last = corrupt.get();
+    CHECK_TRUE(last != std::char_traits<char>::eof());
+    corrupt.seekp(-1, std::ios::end);
+    corrupt.put(static_cast<char>(last ^ 1));
+  }
+  CHECK_FALSE(load("current boot"));
+  std::error_code ec;
+  std::filesystem::remove(file, ec);
 }
 
 int main(int argc, char** argv) {
@@ -3224,6 +3364,7 @@ int main(int argc, char** argv) {
   if (argc == 3 && std::string_view(argv[1]) == "check-song-management")
     return CheckInstalledSongManagement(argv[2]);
   TestNotePrecisionScoring();
+  TestAndroidMenuRecordCache();
   if (argc == 3 && std::string(argv[1]) == "check-render-scale-source") {
     namespace font = rb_blitz::ui::input_font;
     const auto u32 = [](const uint8_t* p) {
@@ -4238,7 +4379,9 @@ int main(int argc, char** argv) {
     }
     return Finish();
   }
-  if (argc == 3 && std::string_view(argv[1]) == "check-mobile-splash-records") {
+  if (argc == 3 && (std::string_view(argv[1]) == "check-mobile-splash-records" ||
+                   std::string_view(argv[1]) == "check-desktop-orientation-records")) {
+    const bool desktop = std::string_view(argv[1]) == "check-desktop-orientation-records";
     namespace settings = rb_blitz::settings;
     namespace dtb = rb_blitz::ui::dtb;
     namespace screen = rb_blitz::ui::screen;
@@ -4293,7 +4436,8 @@ int main(int argc, char** argv) {
       }
     }
     BeginCase("mobile title ships both list styles and keeps one native panel in either starting orientation");
-    mobile_config.mobile_window_orientation = true;
+    mobile_config.mobile_window_orientation = !desktop;
+    mobile_config.desktop_window_orientation = desktop;
     mobile_config.menu_refresh_trial = true;
     screen::ConfigureMenu(mobile_config);
     std::vector<uint8_t> retail_list;
@@ -4548,6 +4692,12 @@ int main(int argc, char** argv) {
                                "retained_powerup_select.lst", "retained_active_powerups.lst",
                                "portrait_powerup_info.grp", "portrait_powerup_choices_surface.grp"})
         CHECK_TRUE(powerup_scene.contains(name));
+      CHECK_TRUE(mobile.contains(font::kPortraitActionsRecord));
+      const auto& portrait_footer = powerup_scene.at("portrait_powerup_help.ihp");
+      constexpr std::string_view portrait_actions_path = "../resource/inline_help/portrait_actions.milo";
+      CHECK_TRUE(std::search(portrait_footer.begin(), portrait_footer.end(),
+                             portrait_actions_path.begin(), portrait_actions_path.end()) !=
+                 portrait_footer.end());
       CHECK_TRUE(mobile.contains(font::kPortraitPowerupCategoriesRecord));
       CHECK_TRUE(mobile.contains(font::kPortraitPowerupChoicesRecord));
       const auto categories = stored_objects(mobile.at(font::kPortraitPowerupCategoriesRecord));

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -95,8 +96,10 @@ class Service {
   // The settings owner installs valid drawable sizes supplied by the window publisher.
   void SetMobileDrawableSize(DisplayMode size);
   bool MobileWindowPortrait() const;
-  // Desktop resolution proportions and Force 16:9 remain fixed until restart.
-  DisplayMode ResolutionProfileDisplay() const;
+  // Desktop resolution choices use the aspect selected for the active render profiles.
+  DisplayMode ResolutionProfileDisplay(std::optional<bool> force_16_by_9 = {}) const;
+  bool UsesForcedResolutionAspect() const { return force_16_by_9_; }
+  void SetResolutionProfileAspect(bool force_16_by_9);
   DisplayMode RenderScalePixels(SettingId id, int value) const;
   void SetReconciler(const Reconciler* reconciler);
   void SetProviderSink(ProviderSink* sink);
@@ -200,7 +203,7 @@ class Service {
   std::function<size_t()> hidden_song_count_;
   std::function<ActionResult()> unhide_songs_;
   bool capabilities_set_ = false;
-  bool force_16_by_9_at_boot_ = false;
+  bool force_16_by_9_ = false;
   bool mobile_hud_defaults_applied_ = false;
   uint64_t revision_ = 0;
   uint64_t capability_revision_ = 1;

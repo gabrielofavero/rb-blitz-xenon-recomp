@@ -42,7 +42,12 @@
 #include "generated/toolchain_build.h"
 #include "diag/probe.h"
 #include "enhancements.h"
+#include "fs/atomic_file.h"
 #include "fs/path_policy.h"
+#include "platform/desktop_portable_paths.h"
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+#include "platform/desktop_portable_setup.h"
+#endif
 #include "hooks/gpu_ring_wait.h"
 #include "hooks/render_settings.h"
 #include "hooks/menu_filter.h"
@@ -161,6 +166,23 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   int RunEntry(const rex::CLIArgList& args) {
     InitializeEarlyLocale();
     startup_args_ = rb_blitz::platform::NormalizeBootstrapArguments(args);
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+    rb_blitz::fs::FileLock portable_run;
+    portable_data_ = rb_blitz::platform::DesktopPortableData(rex::platform::GetExecutableFolder());
+    if (!portable_data_.empty()) {
+      std::string error;
+      // Hold the package lock through gameplay, including any setup transactions.
+      if (!portable_run.Acquire(portable_data_ / ".runtime", &error, false)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Rock Band Blitz", error.c_str(), nullptr);
+        return 1;
+      }
+      const auto command = rb_blitz::platform::CommandLineArguments();
+      const auto setup = rb_blitz::platform::RunDesktopPortableSetup(
+          portable_data_, std::ranges::find(command, rb_blitz::platform::kDesktopPortableSetupSwitch) != command.end());
+      if (!setup) return 0;
+      portable_ultimate_ = *setup;
+    }
+#endif
 #if defined(RB_BLITZ_IOS)
     if (!rb_blitz::platform::RunIOSStartupAdvancedMenu()) return 1;
 #endif
@@ -213,6 +235,20 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     // when every external input driver has been disabled or fails.
     needs.input = false;
     return needs;
+  }
+
+  void OnRun() override {
+    using Clock = std::chrono::steady_clock;
+    if (rex::app::IsShutdownRequested()) return;
+    auto* input = REX_INTERFACE(rex::hid::IInputSystem);
+    auto next_layout_check = Clock::now();
+    while (RunFrame()) {
+      const auto now = Clock::now();
+      if (now >= next_layout_check) {
+        rb_blitz::assets::RefreshAutomaticControllerLayout(input);
+        next_layout_check = now + std::chrono::milliseconds(250);
+      }
+    }
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& registry) override {
@@ -290,6 +326,18 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(SetTitleDefault(log_root, (native.user / "Diagnostics").string()));
 #else
     REX_TRY_VOID(SetTitleDefault(root, rex::platform::GetExecutableFolder().string()));
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+    if (!portable_data_.empty()) {
+      REX_TRY_VOID(SetTitleDefault(title_paths.game_root, (portable_data_ / "game").string()));
+      REX_TRY_VOID(SetTitleDefault(title_paths.update_root, (portable_data_ / "updates").string()));
+      REX_TRY_VOID(SetTitleDefault(title::dlc_root, (portable_data_ / "DLCs").string()));
+      REX_TRY_VOID(SetTitleDefault(REX_PATHS().user_root, (portable_data_ / "saves").string()));
+      REX_TRY_VOID(SetTitleDefault(REX_PATHS().cache_root, (portable_data_ / "cache").string()));
+      REX_TRY_VOID(SetTitleDefault(REX_PATHS().config_file, (portable_data_ / "config/rb_blitz.toml").string()));
+      REX_TRY_VOID(SetTitleDefault(log_root, "{app.user_root}/Diagnostics"));
+    } else
+#endif
+    {
     REX_TRY_VOID(SetTitleDefault(title_paths.game_root, (rex::platform::GetExecutableFolder() / "game").string()));
 #if defined(_WIN32)
     REX_TRY_VOID(SetTitleDefault(REX_PATHS().user_root, (rex::platform::GetUserFolder() / "Rock Band Blitz").string()));
@@ -312,6 +360,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(SetTitleDefault(title::dlc_root, (ios_documents_root_ / "DLCs").string()));
 #endif
 #endif
+    }
 #endif
     schema::SetMobilePreviewEnabled(title::mobile_preview.Get(),
 #if defined(__APPLE__) && !defined(RB_BLITZ_IOS)
@@ -322,6 +371,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     );
 #if defined(RB_BLITZ_IOS)
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
+#elif defined(RB_BLITZ_ANDROID)
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "Game");
 #endif
     profile_apply_ = rb_blitz::profile::ApplyProfileSettings();
     settings_boot_ = std::make_unique<boot::SettingsBoot>();
@@ -333,6 +384,13 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     settings_boot_->ConfigurePaths(config_root, std::move(release));
 #elif defined(RB_BLITZ_ANDROID)
     settings_boot_->ConfigurePaths(rb_blitz::platform::AndroidAppPaths().user);
+#elif defined(RBBLITZ_DESKTOP_PORTABLE)
+    auto release = schema::CurrentReleaseSettings();
+    if (!portable_data_.empty()) {
+      release.rules[SettingId::kTarget].default_value =
+          Value{.kind = ValueKind::kEnum, .text = portable_ultimate_ ? "ultimate" : "common"};
+    }
+    settings_boot_->ConfigurePaths(rex::platform::GetExecutableFolder(), std::move(release));
 #else
     settings_boot_->ConfigurePaths(rex::platform::GetExecutableFolder());
 #endif
@@ -415,6 +473,12 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     // Detailed timings take locks on the guest and GPU threads. Enable them
     // explicitly for a profiling run and keep ordinary logs buffered.
     REX_TRY_VOID(SetTitleDefault(registry, "diagnostics.shader_compile_trace", "false"));
+#elif defined(RB_BLITZ_ANDROID)
+    if (!title::settings_safe_graphics.Get()) {
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.direct_rgba8_texture_load", "true"));
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.resolve_direct_to_texture", "true"));
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.defer_scaled_rgba8_resolves", "true"));
+    }
 #endif
     std::string art_error;
     boot_icon_art_loaded_ = rb_blitz::ui::boot_loading_art::LoadBootLoadingFrames(
@@ -579,25 +643,14 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
           rb_blitz::platform::BundleResources(rex::platform::GetExecutableFolder()) / "assets" / "controller" / "schemes",
           UserRoot() / "controller_schemes",
           [this] { PumpStartupWindow(); });
-      std::string selected = "retail";
-      if (settings_boot_ && settings_boot_->service()) {
-        auto* service = settings_boot_->service();
+      if (auto* service = settings_boot_->service()) {
+        using rb_blitz::settings::SettingId;
         service->RefreshControllerSchemes();
-        const std::string requested =
-            service->RequestedValue(rb_blitz::settings::SettingId::kButtonScheme).text;
-        if (rb_blitz::assets::SelectControllerScheme(requested)) {
-          selected = requested;
-        } else {
-          REXLOG_WARN("button_schemes: saved scheme {} is missing, using retail", requested);
-          rb_blitz::settings::Value fallback;
-          fallback.kind = rb_blitz::settings::ValueKind::kEnum;
-          fallback.text = "retail";
-          service->store().MarkChanged(rb_blitz::settings::SettingId::kButtonScheme,
-                                       fallback, rb_blitz::settings::Origin::kAutomatic);
-          service->store().Save();
-        }
+        rb_blitz::assets::ConfigureControllerLayout(
+            service->EffectiveValue(SettingId::kButtonLayoutMode).text == "auto",
+            service->EffectiveValue(SettingId::kButtonScheme).text);
+        rb_blitz::assets::RefreshAutomaticControllerLayout(REX_INTERFACE(rex::hid::IInputSystem));
       }
-      rb_blitz::assets::SelectControllerScheme(selected);
       if (const char* probe = std::getenv("RB_BLITZ_SCHEME")) {
         if (!rb_blitz::assets::SelectControllerScheme(probe))
           REXLOG_WARN("button_schemes: probe scheme '{}' is unavailable", probe);
@@ -634,7 +687,8 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
             &title, menu_archive_cache_, settings_restart_boot_, [this] { PumpStartupWindow(); });
     if (!graphics_loading_payload_ready_)
       return rex::Err(rex::ErrorCategory::kValidation, "the required startup menu payload could not be installed");
-    rb_blitz::settings::bridge::Configure();
+    rb_blitz::settings::bridge::Configure(
+        static_cast<rex::u32>(rex::xam::GetLanguageForLocales(GetUI().GetPreferredLocales())));
     log_stage("menu_services_and_payload");
     CreateRegularDialogs();
 
@@ -680,6 +734,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnTitleStopping(rex::kernel::TitleRuntime&) override {
+#if defined(RB_BLITZ_ANDROID)
+    rb_blitz::platform::SetAndroidInSong(false);
+#endif
     rb_blitz::diag::framerate_probe::StopFrameCapture();
     rb_blitz::content_progress::Close();
     rb_blitz::store::ClosePathProbe();
@@ -707,6 +764,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnShutdown() override {
+#if defined(RB_BLITZ_ANDROID)
+    rb_blitz::platform::SetAndroidActive(false);
+#endif
     rb_blitz::diag::framerate_probe::StopFrameCapture();
     rb_blitz::loading::CloseCrashRecovery();
     CloseDisplayTrial();
@@ -998,10 +1058,17 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     const auto safe_updates = xbox_storage_.local_state / "Updates";
 #else
     const auto native = rb_blitz::settings::NativeUserRootsFromEnvironment();
-    const auto safe_user = native.data.empty()
+    auto safe_user = native.data.empty()
         ? rex::platform::GetUserFolder() / "Rock Band Blitz" : native.data;
-    const auto safe_cache = native.cache.empty() ? safe_user / "cache" : native.cache;
-    const auto safe_updates = safe_user / "updates";
+    auto safe_cache = native.cache.empty() ? safe_user / "cache" : native.cache;
+    auto safe_updates = safe_user / "updates";
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+    if (!portable_data_.empty()) {
+      safe_user = portable_data_ / "saves";
+      safe_cache = portable_data_ / "cache";
+      safe_updates = portable_data_ / "updates";
+    }
+#endif
 #endif
     auto redirect = [&](auto& setting, const std::filesystem::path& fallback) -> rex::Result<void> {
       if (!setting.Get().empty() && rb_blitz::fs::IsSameOrInside(setting.Get(), game)) {
@@ -1017,6 +1084,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(redirect(GetTitleRuntime().GetTitlePaths().update_root, safe_updates));
     return rex::Ok();
   }
+#if defined(RBBLITZ_DESKTOP_PORTABLE)
+  std::filesystem::path portable_data_;
+  bool portable_ultimate_ = false;
+#endif
 #if !defined(RB_BLITZ_XBOX_UWP)
   static bool VulkanLoaderIsUsable() {
     rex::platform::DynamicLibrary loader;
@@ -1258,6 +1329,7 @@ inline void RbBlitzApp::ConfigureDisplayAndRestart() {
     context.target = target;
     context.developer_arguments = rb_blitz::platform::CommandLineArguments();
     if (!context.developer_arguments.empty()) context.developer_arguments.erase(context.developer_arguments.begin());
+    std::erase(context.developer_arguments, rb_blitz::platform::kDesktopPortableSetupSwitch);
     rb_blitz::dlc::DrainRefreshForRestart();
     bool ready = false;
     if (!GetUI().RunSynchronous([&] {

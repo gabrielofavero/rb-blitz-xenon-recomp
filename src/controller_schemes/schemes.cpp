@@ -6,6 +6,7 @@
 #include <cctype>
 #include <chrono>
 #include <fstream>
+#include <mutex>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -699,8 +700,28 @@ invalid:
   return false;
 }
 
+struct IndexedScheme {
+  std::once_flag loaded;
+  std::unique_ptr<Scheme> scheme;
+  DecodePng decoder = nullptr;
+};
+
 const Scheme* Registry::Find(const std::string& id) const {
-  auto it = schemes.find(id); return it == schemes.end() ? nullptr : &it->second;
+  const auto entry = schemes.find(id);
+  if (entry == schemes.end()) return nullptr;
+  const auto deferred = indexed.find(id);
+  if (deferred == indexed.end()) return &entry->second;
+
+  auto& state = *deferred->second;
+  std::call_once(state.loaded, [&] {
+    auto loaded = std::make_unique<Scheme>();
+    std::string why;
+    if (LoadScheme(entry->second.folder, true, state.decoder, loaded.get(), &why) &&
+        loaded->id == entry->second.id && loaded->name == entry->second.name) {
+      state.scheme = std::move(loaded);
+    }
+  });
+  return state.scheme.get();
 }
 std::string Registry::Summary() const {
   std::ostringstream out;
@@ -711,12 +732,54 @@ std::string Registry::Summary() const {
   for (const auto& [id, scheme] : schemes) cached += scheme.from_cache ? 1 : 0;
   out << "; internal_keyboard=" << (has_keyboard_mouse ? keyboard_mouse.inputs.size() : 0);
   out << "; internal_touch=" << (has_touch ? touch.inputs.size() : 0);
-  out << "; cached=" << cached << "; rejected=" << rejected.size()
+  out << "; cached=" << cached << "; indexed=" << indexed.size() << "; rejected=" << rejected.size()
       << "; shadowed=" << shadowed.size();
   return out.str();
 }
+namespace {
+
+bool ReadInstalledIndex(const fs::path& root, std::map<std::string, Scheme>* schemes) {
+  const auto path = root / "index.txt";
+  std::error_code ec;
+  if (fs::symlink_status(path, ec).type() != fs::file_type::regular || ec ||
+      fs::file_size(path, ec) > 65536 || ec) return false;
+  std::ifstream file(path, std::ios::binary);
+  std::string line;
+  if (!std::getline(file, line) || line != "RBBLITZ_CONTROLLER_INDEX_1") return false;
+
+  const std::regex id_pattern("[a-z0-9][a-z0-9-]{0,31}");
+  std::map<std::string, Scheme> entries;
+  while (std::getline(file, line)) {
+    const auto separator = line.find('\t');
+    if (separator == std::string::npos || entries.size() >= 128) return false;
+    Scheme entry;
+    entry.id = line.substr(0, separator);
+    entry.name = line.substr(separator + 1);
+    if (!std::regex_match(entry.id, id_pattern) || !ValidName(entry.name) ||
+        entry.name.find_first_of("\r\t") != std::string::npos || entry.id == "retail" ||
+        entry.id == "keyboard" || entry.id == "keyboard-mouse" || entry.id == "touch") return false;
+    entry.folder = root / entry.id;
+    if (!entries.emplace(entry.id, std::move(entry)).second) return false;
+  }
+  if (!file.eof() || entries.empty()) return false;
+
+  size_t found = 0;
+  for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+    const auto type = it->symlink_status(ec).type();
+    if (ec || type == fs::file_type::symlink) return false;
+    if (type != fs::file_type::directory) continue;
+    if (!entries.contains(it->path().filename().string())) return false;
+    ++found;
+  }
+  if (ec || found != entries.size()) return false;
+  *schemes = std::move(entries);
+  return true;
+}
+
+}  // namespace
+
 Registry Discover(const fs::path& install_root, const fs::path& user_root, DecodePng decoder,
-                  DiscoveryObserver observer) {
+                  DiscoveryObserver observer, bool use_installed_index) {
   Registry registry;
   auto load = [&](const fs::path& folder, bool internal, bool trusted,
                   Scheme* scheme, std::string* why) {
@@ -769,11 +832,21 @@ Registry Discover(const fs::path& install_root, const fs::path& user_root, Decod
       if (it != registry.schemes.end()) {
         if (Reserved(scheme.id)) { registry.rejected.push_back({folder, "reserved id duplicate"}); continue; }
         registry.shadowed.push_back(scheme.id + ": user package shadows install package");
+        registry.indexed.erase(scheme.id);
       }
       registry.schemes[scheme.id] = std::move(scheme);
     }
   };
-  scan(install_root, false); scan(user_root, true);
+  if (use_installed_index && ReadInstalledIndex(install_root, &registry.schemes)) {
+    for (const auto& [id, entry] : registry.schemes) {
+      auto state = std::make_shared<IndexedScheme>();
+      state->decoder = decoder;
+      registry.indexed.emplace(id, std::move(state));
+    }
+  } else {
+    scan(install_root, false);
+  }
+  scan(user_root, true);
   return registry;
 }
 

@@ -72,6 +72,7 @@
 
 #pragma once
 
+#include <array>
 #include <string>
 #include <map>
 #include <set>
@@ -91,6 +92,7 @@ namespace rb_blitz::ui::screen {
 // Frozen before generating the installed menu. Values come from the boot service and provider.
 struct MenuConfiguration {
   std::map<std::string, std::vector<std::pair<std::string, std::string>>> choices;
+  std::array<std::vector<std::pair<std::string, std::string>>, 2> desktop_resolution_choices;
   std::set<std::string> hidden;  // release-specific rows omitted from the guest-authored menu
   std::map<std::string, std::string> disabled;
   // Availability changes the caption, never removes the preference needed to restore a shortcut.
@@ -122,19 +124,19 @@ struct MenuConfiguration {
   bool mobile_video_modes = false;
   bool video_vsync = false;
   bool mobile_window_orientation = false;
+  bool desktop_window_orientation = false;
+  bool DynamicWindowLayout() const { return mobile_window_orientation || desktop_window_orientation; }
   bool native_results_screenshots = false;
   bool render_scales_in_display = false;
   bool controller_layout_enabled = false;
   // The refresh shortcut's visibility. Its control stays reachable under Main Menu / Extra Items.
   bool refresh_row_on = false;
-  // The RhythmVerse entry (RhythmVerse plan P1): true when the boot builds the row, i.e.
-  // when the store's master switch was on. Its case re-checks the live gate, so switching the
-  // store off stops the press without a restart.
+  // Build the store records and the canonical shortcut before the first toggle.
   bool rhythmverse_row = false;
+  bool rhythmverse_hidden_at_boot = false;
   // P9-4: shared MESSAGES / RECOMMENDED header labels; frozen for this boot.
   bool show_messages = true;
   bool show_recommendations = false;
-  bool show_currency = false;
   // The P2 data-layer spike (RhythmVerse plan §5/P2): when non-empty, the boot rewrites
   // `config/gen/store.dtb` so the retail store's netcache fetches from a local (host-file) server
   // rooted here (src/store/store_payload.h). Empty - every ordinary boot - leaves the record as
@@ -145,6 +147,8 @@ struct MenuConfiguration {
   // start; its settings row stays reachable with the dependency explained in its caption.
   bool has_dlc_library = true;
 };
+
+inline constexpr char kForcedResolutionProfileQuery[] = "rbbz-display-profile/force-16-by-9";
 void ConfigureMenu(MenuConfiguration configuration);
 
 // ------------------------------------------------------------------------------------------------
@@ -214,9 +218,6 @@ inline constexpr char kDownloadContentLabel[] = "Download content";
 // labelled `RhythmVerse Customs` until the owner shortened it to `RhythmVerse` (2026-10-22).
 inline constexpr char kRhythmVerseRow[] = "rbbz_rhythmverse";
 inline constexpr char kRhythmVerseLabel[] = "RhythmVerse";
-// Answered by the host from the store's settings snapshot (src/store/store_settings.h); true means
-// the master switch is on. `rbbz-store/instrument/<token>` answers the five filter leaves.
-inline constexpr char kStoreEnabledQuery[] = "rbbz-store/enabled";
 // P9-10's press gate: while the catalogue holds no offers and its last walk failed
 // (`store_settings.h`'s path, answered by the catalogue worker), the row's press draws the popup
 // below and asks for a fresh walk instead of opening a store with nothing to list.
@@ -387,7 +388,7 @@ bool AddDownloadContentRow(std::vector<dtb::Node>* nodes, std::string* reason);
 
 // Adds the RhythmVerse entry (RhythmVerse plan P1): `kRhythmVerseRow` right after the
 // restored Download Content row when the boot built it, otherwise after the shipped `splash_dlc`,
-// plus a case whose body enters `store_menu_screen` only while `kStoreEnabledQuery` answers true -
+// plus a case whose body enters `store_menu_screen` only while `rbbz-store/enabled` answers true -
 // no Xbox LIVE check and no Marketplace call anywhere in it. The anchor is the retail store row's
 // own position, which is the only one measured *selectable*: inserted before `splash_exit` the row
 // drew its label and the list's navigation skipped it (2026-10-20). Where the row *ends up* on the

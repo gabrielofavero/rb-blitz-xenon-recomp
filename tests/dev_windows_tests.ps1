@@ -78,7 +78,22 @@ assert '# retain this comment' in file.with_name('settings.toml').read_text()
     if (@($script:launchArgs | Where-Object { $_ -like '*mouse_as_touch*' }).Count) {
         throw 'Ordinary launches enabled touch emulation.'
     }
-    Write-Output 'PASS: DLC precedence, portrait source preservation, argument forwarding, touch launch tag and override.'
+
+    function Build-Blitz { $script:builtPortable = $true }
+    function python {
+        if (-not $script:builtPortable) { throw 'Packaging ran before the game build.' }
+        $script:portableArgs = @($args)
+        $global:LASTEXITCODE = 0
+    }
+    $dist = Join-Path $scratch 'portable archives'
+    build-portable --output $dist
+    if ($script:portableArgs[0] -ne (Join-Path $scratch 'installer/tools/portable_zip.py') -or
+        $script:portableArgs[2] -ne $build -or
+        $script:portableArgs[4] -ne $Global:RbBlitzPreset.Split('-')[1] -or
+        $script:portableArgs[6] -ne $dist) {
+        throw 'Portable packaging lost the build, architecture, or output path.'
+    }
+    Write-Output 'PASS: DLC precedence, preview arguments, touch overrides, and portable packaging dispatch.'
 } finally {
     $Global:RbBlitzRoot = $repository
     $env:LOCALAPPDATA = $originalLocal

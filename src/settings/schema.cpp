@@ -131,7 +131,7 @@ std::vector<SchemaRow> BuildTable() {
                          {"deu", "Deutsch"}, {"ita", "Italiano"}, {"esl", "Español"},
                          {"ptb", "Português"}});
     rows.push_back(Row(std::move(d), {"general", "language"}, "launch", "Language",
-                       "Choose a language or follow the system. Applies after restart."));
+                       "Choose a language or follow the system."));
   }
   // The main menu's refresh entry (owner request, 2026-10-15): the row `splash_dlc` carries
   // TapNativeDiscovery, so it is a feature toggle of its own - a player who does not
@@ -220,7 +220,7 @@ std::vector<SchemaRow> BuildTable() {
   rows.push_back(Row(Make(SettingId::kUnlockPowerups, Category::kGeneral, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"general", "unlock_powerups"}, "achievements", "Unlock Powerups",
-                     "All powerups free offline after restart"));
+                     "All powerups free offline"));
   rows.push_back(ProviderRow(Make(SettingId::kUnlockAll, Category::kGeneral, Provider::kUltimate,
                                   WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                              "achievements", "Unlock All",
@@ -244,7 +244,7 @@ std::vector<SchemaRow> BuildTable() {
   rows.push_back(Row(Make(SettingId::kForce16By9, Category::kGraphics, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"graphics", "force_16_by_9"}, "resolution_profiles", "Force 16:9",
-                     "Use 16:9 resolution options after restarting."));
+                     "Use 16:9 rendering proportions."));
   {
     auto d = Make(SettingId::kMobileRenderScaleMode, Category::kGraphics, Provider::kNative,
                   WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("manual"));
@@ -412,6 +412,13 @@ std::vector<SchemaRow> BuildTable() {
     rows.push_back(Row(std::move(d), {"interface", "settings_label_size"}, "settings_labels",
                        "Size", "Choose the settings description size. Applies immediately."));
   }
+  {
+    Descriptor d = Make(SettingId::kButtonLayoutMode, Category::kController, Provider::kNative,
+                        WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("auto"));
+    d.choices = Choices({{"auto", "Auto"}, {"manual", "Manual"}});
+    rows.push_back(Row(std::move(d), {"controller", "layout_mode"}, "", "Mode",
+                       "Match your controller automatically or choose a layout in Manual mode."));
+  }
   rows.push_back(Row(Make(SettingId::kButtonScheme, Category::kController, Provider::kNative,
                           WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("retail"),
                           "controller_schemes"),
@@ -454,7 +461,7 @@ std::vector<SchemaRow> BuildTable() {
   rows.push_back(Row(Make(SettingId::kBackgroundMusicNavigation, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "background_music_navigation"}, "", "Menu Music Navigation",
-                     "Navigate library menu music with controller buttons or keyboard/media keys. Requires a restart."));
+                     "Navigate library menu music with controller buttons or keyboard/media keys."));
   rows.push_back(Row(Make(SettingId::kMusicPlayer, Category::kInterface, Provider::kNative,
                           WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "music_player"}, "main_menu_extra", "Music Player",
@@ -471,7 +478,7 @@ std::vector<SchemaRow> BuildTable() {
   rows.push_back(Row(Make(SettingId::kShowCurrency, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
                      {"interface", "show_currency"}, "music_library_store", "Coins & Blitz Cred",
-                     "Show coin and Blitz Cred balances on power-up selection and song results. Requires a restart."));
+                     "Show power-up costs and coin and Blitz Cred balances."));
   rows.push_back(Row(Make(SettingId::kHiddenSongsInSearch, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "hidden_songs_in_search"}, "hidden_songs",
@@ -611,25 +618,20 @@ constexpr StrategyEntry kStrategies[] = {
     // General
     {SettingId::kTarget, ApplicationStrategy::kRestart, ""},
     {SettingId::kStartup, ApplicationStrategy::kRestart, ""},
-    {SettingId::kLanguage, ApplicationStrategy::kRestart, ""},
+    {SettingId::kLanguage, ApplicationStrategy::kHot,
+     "The guest settings commit reloads the native locale and repopulates the current page."},
     {SettingId::kRefreshMusicLibrary, ApplicationStrategy::kRestart, ""},
     {SettingId::kDlcScanThreads, ApplicationStrategy::kRestart, ""},
     {SettingId::kLoadGuard, ApplicationStrategy::kHot,
      "Host atomic policy publication; the next attempt snapshots its deadline. See load_policy.h and song_load_monitor_tests.cpp."},
     // Read while the menu's music pool is built (src/hooks/shell_music.cpp, at
     // OnPostLoadXexImage), so a new process is what a change needs.
-    {SettingId::kDlcMenuSongs, ApplicationStrategy::kRestart, ""},
+    {SettingId::kDlcMenuSongs, ApplicationStrategy::kHot,
+     "ShellMusic applies the committed source on its native playback thread."},
     {SettingId::kPlayCurrentSong, ApplicationStrategy::kMenuReturn,
      "D3D12 hide and restore on first menu return: docs/plans/finished/2026-10-24-settings-hot-apply-plan.md C2 (2026-11-09)"},
-    // RhythmVerse store (plan P6; the master made restart-scoped by the owner pass, plan §9/P9-2,
-    // 2026-10-22). The **master** owns what is drawn, not only what a worker reads: the main-menu
-    // row is baked into the record the boot generates (plan §5/P1) and the store's heading is a
-    // locale entry `SetStoreHeading` replaces in that same payload, so a value committed mid-boot
-    // would leave one of the two surfaces lying until the next start. A restart is therefore the
-    // honest answer, and the prompt asked when Help & Options is left is what carries it. A hot
-    // master would also owe P9-9's RhythmVerse tab and P9-10's hidden flow in the same boot, which
-    // is the second reason it is not hot today.
-    {SettingId::kRhythmVerse, ApplicationStrategy::kRestart, ""},
+    {SettingId::kRhythmVerse, ApplicationStrategy::kHot,
+     "Store workers, main-menu visibility and library headers read the committed store snapshot."},
     // The **filter leaves** are `hot`: nothing in the guest reads them. The store's own workers read
     // the snapshot the applier replaces in-process, so a commit is effective for the next request
     // with no restart. The behaviour is measured by the `store_client` suite (a committed leaf bumps
@@ -649,12 +651,16 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kRhythmVerseKeys, ApplicationStrategy::kHot,
      "the applier replaces the store's in-process snapshot; `store_client` observes the filter "
      "change after a commit"},
-    {SettingId::kUnlockAll, ApplicationStrategy::kRestart, ""},
-    {SettingId::kUnlockOnlineAchievements, ApplicationStrategy::kRestart, ""},
-    {SettingId::kHideAchievements, ApplicationStrategy::kRestart, ""},
+    {SettingId::kUnlockAll, ApplicationStrategy::kHot,
+     "Updates the Ultimate script and offline player from the same settings commit."},
+    {SettingId::kUnlockOnlineAchievements, ApplicationStrategy::kHot,
+     "The confirmed button submits the four grants to the guest accomplishment manager."},
+    {SettingId::kHideAchievements, ApplicationStrategy::kHot,
+     "The running notification service subscribes to the active alert preference."},
     {SettingId::kAchievementSize, ApplicationStrategy::kHot,
      "the themed achievement alert reads the active size each time it draws"},
-    {SettingId::kUnlockPowerups, ApplicationStrategy::kRestart, ""},
+    {SettingId::kUnlockPowerups, ApplicationStrategy::kHot,
+     "The mounted retail selectors and load routes read the active offline powerup policy."},
     // Graphics
     {SettingId::kInterfaceResolution, ApplicationStrategy::kHot,
      "guest frame boundary rebuilds render targets and resolve textures; visual acceptance pending"},
@@ -665,11 +671,14 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kGameplayRenderScale, ApplicationStrategy::kHot,
      "guest frame boundary rebuilds render targets and resolve textures; visual acceptance pending"},
     {SettingId::kMobileRenderScaleMode, ApplicationStrategy::kRestart, ""},
-    {SettingId::kForce16By9, ApplicationStrategy::kRestart, ""},
+    {SettingId::kForce16By9, ApplicationStrategy::kHot,
+     "The desktop render frame applies the new aspect and preserves the selected resolution tiers."},
     {SettingId::kResolution, ApplicationStrategy::kRestart, ""},
     {SettingId::kOrientation, ApplicationStrategy::kRestart, ""},
-    {SettingId::kInterfaceOrientation, ApplicationStrategy::kRestart, ""},
-    {SettingId::kGameplayOrientation, ApplicationStrategy::kRestart, ""},
+    {SettingId::kInterfaceOrientation, ApplicationStrategy::kHot,
+     "Desktop presentation reads the interface orientation published at frame setup."},
+    {SettingId::kGameplayOrientation, ApplicationStrategy::kHot,
+     "Desktop presentation reads the gameplay orientation published at frame setup."},
     {SettingId::kAspectRatio, ApplicationStrategy::kRestart, ""},
     {SettingId::kRenderScale, ApplicationStrategy::kRestart, ""},
     // The first row promoted to `hot`, and its evidence is a measurement rather than a guess about
@@ -692,15 +701,18 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kDisplay, ApplicationStrategy::kHot,
      "all six Windowed/Borderless/Full Screen transitions and rollback were observed on D3D12 "
      "and Vulkan; Keep requires a post-switch UI presentation"},
-    {SettingId::kAntiAliasing, ApplicationStrategy::kRestart, ""},
-    {SettingId::kFiltering, ApplicationStrategy::kRestart, ""},
+    {SettingId::kAntiAliasing, ApplicationStrategy::kHot,
+     "The compositor applies post-processing changes on the GPU and acknowledges the submitted frame."},
+    {SettingId::kFiltering, ApplicationStrategy::kHot,
+     "Both backends read the live anisotropy override when binding sampler state."},
     // Interface
     {SettingId::kLetterbox, ApplicationStrategy::kRestart, ""},
     {SettingId::kHideDownloadContent, ApplicationStrategy::kMenuReturn,
      "D3D12 show and hide on first menu return: docs/plans/finished/2026-10-24-settings-hot-apply-plan.md C2 (2026-11-09)"},
     {SettingId::kShowMessages, ApplicationStrategy::kRestart, ""},
     {SettingId::kShowRecommendations, ApplicationStrategy::kRestart, ""},
-    {SettingId::kShowCurrency, ApplicationStrategy::kRestart, ""},
+    {SettingId::kShowCurrency, ApplicationStrategy::kHot,
+     "The power-up chooser and song results read the committed currency visibility predicate."},
     {SettingId::kHiddenSongsInSearch, ApplicationStrategy::kHot,
      "SongManagementSearchIncludesHidden reads the applied value when building library results"},
     {SettingId::kAutoHideFailedSongs, ApplicationStrategy::kHot,
@@ -708,23 +720,28 @@ constexpr StrategyEntry kStrategies[] = {
     {SettingId::kHideOfflinePrompts, ApplicationStrategy::kRestart, ""},
     {SettingId::kScrollbarShortcuts, ApplicationStrategy::kHot,
      "Read from the runtime setting when processing scrollbar gestures."},
-    {SettingId::kBackgroundMusicNavigation, ApplicationStrategy::kRestart, ""},
-    {SettingId::kMusicPlayer, ApplicationStrategy::kRestart, ""},
+    {SettingId::kBackgroundMusicNavigation, ApplicationStrategy::kHot,
+     "The music command channel checks the committed navigation preference."},
+    {SettingId::kMusicPlayer, ApplicationStrategy::kHot,
+     "The existing player reads the committed visibility preference."},
     {SettingId::kHideMainMenu, ApplicationStrategy::kRestart, ""},
     {SettingId::kHiddenMainMenu, ApplicationStrategy::kRestart, ""},
-    {SettingId::kHideHud, ApplicationStrategy::kRestart, ""},
-    {SettingId::kShowRunComparison, ApplicationStrategy::kRestart, ""},
-    {SettingId::kGoldProgress, ApplicationStrategy::kRestart, ""},
-    {SettingId::kProgressBar, ApplicationStrategy::kRestart, ""},
-    {SettingId::kShowTimer, ApplicationStrategy::kNextSong,
-     "C3 2026-11-09: Hidden at next song and Visible after in-song reversal; guest song-entry "
-     "receipts and restart readback in docs/plans/finished/2026-10-24-settings-hot-apply-plan.md"},
-    {SettingId::kShowPb, ApplicationStrategy::kNextSong,
-     "C3 2026-11-10: with a recorded 9,770-point score, next-selection Hidden removed the "
-     "in-song Your Best marker and Visible restored it; guest receipts in "
-     "docs/plans/finished/2026-10-24-settings-hot-apply-plan.md"},
-    {SettingId::kShowSteak, ApplicationStrategy::kRestart, ""},
-    {SettingId::kInputViewer, ApplicationStrategy::kRestart, ""},
+    {SettingId::kHideHud, ApplicationStrategy::kHot,
+     "The guest refresh hides and restores the existing HUD drawables."},
+    {SettingId::kShowRunComparison, ApplicationStrategy::kHot,
+     "The comparison draw hook reads the current visibility setting."},
+    {SettingId::kGoldProgress, ApplicationStrategy::kHot,
+     "The guest refresh updates or restores the star frame materials."},
+    {SettingId::kProgressBar, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the progress slider."},
+    {SettingId::kShowTimer, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the timer label."},
+    {SettingId::kShowPb, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the offline Personal Best widgets."},
+    {SettingId::kShowSteak, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the streak label."},
+    {SettingId::kInputViewer, ApplicationStrategy::kHot,
+     "The guest refresh sets visibility on the input label."},
     // The second hot row, and the same shape as `kVsync`: the caption overlay re-reads its cvar in
     // `HelpOverlayDialog::OnDraw` (src/ui/help_overlay.cpp) on every frame, so a write to it takes
     // effect on the next draw without a new process. Measured in a boot: the row is flipped in
@@ -736,10 +753,10 @@ constexpr StrategyEntry kStrategies[] = {
      "hid the caption on the next frame (docs/settings/status.md, Settings Labels)"},
     {SettingId::kSettingsLabelSize, ApplicationStrategy::kHot,
      "the caption renderer reads settings_help_size on every draw; no guest rebuild is needed"},
+    {SettingId::kButtonLayoutMode, ApplicationStrategy::kHot,
+     "The texture provider switches between the detected controller and the saved layout."},
     {SettingId::kButtonScheme, ApplicationStrategy::kHot,
-     "P3 owner screenshots show One Glyph changing A, Test Markers changing A/B, and Xbox 360 "
-     "restoring retail art in the Controls footer. The live log records GPU texture invalidation "
-     "and button-sheet replacement (docs/settings/status.md, Layout selector)."},
+     "The texture provider refreshes button art when the active layout changes."},
     {SettingId::kHideExitGame, ApplicationStrategy::kRestart, ""},
     {SettingId::kHidePauseAchievements, ApplicationStrategy::kMenuReturn,
      "The pause panel rebuilds its native list and acknowledges the saved visibility at entry."},
@@ -755,15 +772,24 @@ constexpr StrategyEntry kStrategies[] = {
      "The accelerometer event handler reads touch_motion_deploy for every sample."},
     // Gameplay (Ultimate provider)
     {SettingId::kPrecisionMode, ApplicationStrategy::kRestart, ""},
-    {SettingId::kNotePrecision, ApplicationStrategy::kRestart, ""},
-    {SettingId::kDisableRandomWiggles, ApplicationStrategy::kRestart, ""},
-    {SettingId::kCameraAngle, ApplicationStrategy::kRestart, ""},
-    {SettingId::kGameSpeed, ApplicationStrategy::kRestart, ""},
-    {SettingId::kDisableDof, ApplicationStrategy::kRestart, ""},
-    {SettingId::kDisablePlots, ApplicationStrategy::kRestart, ""},
-    {SettingId::kForcePlot, ApplicationStrategy::kRestart, ""},
-    {SettingId::kForceSkybox, ApplicationStrategy::kRestart, ""},
-    {SettingId::kGems, ApplicationStrategy::kRestart, ""},
+    {SettingId::kNotePrecision, ApplicationStrategy::kNextSong,
+     "The beatmatcher initializes its note judgement window for each new attempt."},
+    {SettingId::kDisableRandomWiggles, ApplicationStrategy::kNextSong,
+     "Ultimate reads the setting while constructing the attempt's track geometry."},
+    {SettingId::kCameraAngle, ApplicationStrategy::kNextSong,
+     "Ultimate's game entry reads the saved camera angle before setting up the track."},
+    {SettingId::kGameSpeed, ApplicationStrategy::kNextSong,
+     "Ultimate latches the saved speed for the next attempt before the audio callback consumes it."},
+    {SettingId::kDisableDof, ApplicationStrategy::kHot,
+     "The native depth-of-field render pass reads the committed guest variable on every draw."},
+    {SettingId::kDisablePlots, ApplicationStrategy::kNextSong,
+     "The loading screen rebuilds the plot cache before constructing the next track."},
+    {SettingId::kForcePlot, ApplicationStrategy::kNextSong,
+     "The loading screen selects the installed plot before constructing the next track."},
+    {SettingId::kForceSkybox, ApplicationStrategy::kNextSong,
+     "The loading screen selects and loads the skybox before constructing the next track."},
+    {SettingId::kGems, ApplicationStrategy::kNextSong,
+     "Ultimate's game entry reads the saved gem style before setting up note visuals."},
 };
 
 // Materializes the table into the rows. A row with no entry keeps the model's default

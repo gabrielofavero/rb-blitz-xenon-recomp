@@ -261,18 +261,19 @@ index 23f520d..1b7baa5 100644
  namespace {
  
  constexpr TBuiltInResource kGlslangDefaultTBuiltInResource = {
-@@ -840,7 +846,9 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -840,7 +846,10 @@ bool VulkanCommandProcessor::SetupContext() {
    }
    const u32 requested_scale_x = draw_resolution_scale_x;
    const u32 requested_scale_y = draw_resolution_scale_y;
 -  if (ClampResolveScaleToAllocationLimit(
 +  const bool segmented_resolves = UseSegmentedResolveBacking(
-+      device_properties.driverID == VK_DRIVER_ID_MOLTENVK, device_properties.sparseResidencyBuffer);
++      device_properties.driverID == VK_DRIVER_ID_MOLTENVK, REX_PLATFORM_ANDROID,
++      device_properties.sparseResidencyBuffer);
 +  if (!segmented_resolves && ClampResolveScaleToAllocationLimit(
            SharedMemory::kBufferSize, device_properties.maxMemoryAllocationSize,
            device_properties.sparseResidencyBuffer,
            draw_resolution_scale_x, draw_resolution_scale_y)) {
-@@ -857,7 +865,7 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -857,7 +866,7 @@ bool VulkanCommandProcessor::SetupContext() {
          requested_scale_x, requested_scale_y, device_properties.maxMemoryAllocationSize >> 20,
          draw_resolution_scale_x, draw_resolution_scale_y);
    }
@@ -281,7 +282,7 @@ index 23f520d..1b7baa5 100644
        (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1)) {
      const auto& ifn = vulkan_device->GetVulkanInstance()->GetFunctions();
      VkPhysicalDeviceMemoryProperties memory_properties = {};
-@@ -4425,8 +4433,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4425,8 +4434,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
        return true;
      }
  
@@ -292,7 +293,7 @@ index 23f520d..1b7baa5 100644
        return true;
      }
  
-@@ -4470,9 +4478,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4470,9 +4479,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
      }
  
      VkDescriptorBufferInfo buffer_infos[2] = {};
@@ -303,7 +304,7 @@ index 23f520d..1b7baa5 100644
      buffer_infos[1].buffer = resolve_downscale_buffer_;
      buffer_infos[1].offset = 0;
      buffer_infos[1].range = written_length;
-@@ -4511,7 +4517,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4511,7 +4518,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
      constants.scale_y = texture_cache_->GetDrawResolutionScaleY();
      constants.pixel_size_log2 = pixel_size_log2;
      constants.tile_count = tile_count;
@@ -365,9 +366,9 @@ index ed866b5..e8ca14f 100644
    return changed;
  }
  
-+// MoltenVK has no sparse buffers. Compact range backing replaces dense address-space storage.
-+inline bool UseSegmentedResolveBacking(bool moltenvk, bool sparse_residency) {
-+  return moltenvk && !sparse_residency;
++// Compact backing avoids a full guest-address-space allocation on non-sparse mobile Vulkan.
++inline bool UseSegmentedResolveBacking(bool moltenvk, bool android, bool sparse_residency) {
++  return (moltenvk || android) && !sparse_residency;
 +}
 +
  // Admission reserves room for shared memory, render targets and transient work.
@@ -415,27 +416,43 @@ index d6c74f6..eec4c77 100644
      } else {
        source_mips_start = source_mips_start_unscaled;
        source_mips_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestMipsSize()),
-@@ -2146,6 +2152,28 @@ bool VulkanTextureCache::InitializeScaledResolveBuffer() {
+@@ -2146,6 +2152,44 @@ bool VulkanTextureCache::InitializeScaledResolveBuffer() {
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
  
 +  const auto& properties = vulkan_device->GetProperties();
 +  segmented_scaled_resolves_ = UseSegmentedResolveBacking(
-+      properties.driverID == VK_DRIVER_ID_MOLTENVK, properties.sparseResidencyBuffer);
++      properties.driverID == VK_DRIVER_ID_MOLTENVK, REX_PLATFORM_ANDROID,
++      properties.sparseResidencyBuffer);
 +  if (segmented_scaled_resolves_) {
 +    scaled_resolve_segments_.Configure(scaled_resolve_buffer_size_);
++    const auto& ifn = vulkan_device->GetVulkanInstance()->GetFunctions();
++    const VkPhysicalDevice physical_device = vulkan_device->GetPhysicalDevice();
 +    VkPhysicalDeviceMemoryProperties heaps = {};
-+    vulkan_device->GetVulkanInstance()->GetFunctions().vkGetPhysicalDeviceMemoryProperties(
-+        vulkan_device->GetPhysicalDevice(), &heaps);
++    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {};
++    if (REX_PLATFORM_ANDROID && vulkan_device->GetExtensions().ext_EXT_memory_budget &&
++        ifn.vkGetPhysicalDeviceMemoryProperties2) {
++      budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
++      VkPhysicalDeviceMemoryProperties2 properties2 = {};
++      properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
++      properties2.pNext = &budget;
++      ifn.vkGetPhysicalDeviceMemoryProperties2(physical_device, &properties2);
++      heaps = properties2.memoryProperties;
++    } else {
++      ifn.vkGetPhysicalDeviceMemoryProperties(physical_device, &heaps);
++    }
 +    for (u32 heap = 0; heap < heaps.memoryHeapCount; ++heap) {
 +      if (!(heaps.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
 +      scaled_resolve_segment_budget_ = std::max<u64>(scaled_resolve_segment_budget_,
-+          ConservativeDenseResolveBudget(heaps.memoryHeaps[heap].size, 0, 0));
++          ConservativeDenseResolveBudget(heaps.memoryHeaps[heap].size, budget.heapBudget[heap],
++                                         budget.heapUsage[heap]));
 +    }
 +    // Resolve storage shares the process budget with guest memory, attachments,
 +    // textures and uploads. Count old in-flight buffers during migrations too.
-+    scaled_resolve_segment_budget_ = std::min<u64>(scaled_resolve_segment_budget_,
-+        u64(REX_PLATFORM_IOS ? 512 : 1024) << 20);
++    if (!REX_PLATFORM_ANDROID) {
++      scaled_resolve_segment_budget_ = std::min<u64>(scaled_resolve_segment_budget_,
++          u64(REX_PLATFORM_IOS ? 512 : 1024) << 20);
++    }
 +    REXGPU_INFO("VulkanTextureCache: range-backed scaled resolves, {} MiB logical, {} MiB peak budget",
 +                scaled_resolve_buffer_size_ >> 20, scaled_resolve_segment_budget_ >> 20);
 +    return scaled_resolve_segment_budget_ != 0;
@@ -444,7 +461,7 @@ index d6c74f6..eec4c77 100644
    const VkBufferCreateFlags sparse_flags =
        VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
  
-@@ -2240,6 +2268,9 @@ bool VulkanTextureCache::InitializeScaledResolveBuffer() {
+@@ -2240,6 +2284,9 @@ bool VulkanTextureCache::InitializeScaledResolveBuffer() {
  }
  
  void VulkanTextureCache::ShutdownScaledResolveBuffer() {
@@ -454,7 +471,7 @@ index d6c74f6..eec4c77 100644
    const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
    const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
    const VkDevice device = vulkan_device->GetDevice();
-@@ -2259,6 +2290,109 @@ void VulkanTextureCache::ShutdownScaledResolveBuffer() {
+@@ -2259,6 +2306,110 @@ void VulkanTextureCache::ShutdownScaledResolveBuffer() {
    scaled_resolve_last_written_range_ = std::make_pair(static_cast<u64>(0), static_cast<u64>(0));
  }
  
@@ -483,8 +500,9 @@ index d6c74f6..eec4c77 100644
 +  const auto& properties = device->GetProperties();
 +  const auto& dfn = device->GetFunctions();
 +  ReclaimScaledResolveSegments();
++  // Android binds checked descriptor subranges of the merged buffer.
 +  if ((properties.maxMemoryAllocationSize && size > properties.maxMemoryAllocationSize) ||
-+      size > properties.maxStorageBufferRange ||
++      (!REX_PLATFORM_ANDROID && size > properties.maxStorageBufferRange) ||
 +      scaled_resolve_segment_bytes_ > scaled_resolve_segment_budget_ ||
 +      size > scaled_resolve_segment_budget_ - scaled_resolve_segment_bytes_) {
 +    REXGPU_ERROR("VulkanTextureCache: scaled resolve block refused: {} KiB, {} MiB in flight, {} MiB budget",
@@ -564,7 +582,7 @@ index d6c74f6..eec4c77 100644
  bool VulkanTextureCache::GetScaledResolveRange(u32 start_unscaled, u32 length_unscaled,
                                                 u32 length_scaled_alignment_log2,
                                                 u64& start_scaled_out,
-@@ -2294,6 +2428,43 @@ bool VulkanTextureCache::GetScaledResolveRange(u32 start_unscaled, u32 length_un
+@@ -2294,6 +2445,43 @@ bool VulkanTextureCache::GetScaledResolveRange(u32 start_unscaled, u32 length_un
  }
  
  bool VulkanTextureCache::AllocateScaledResolveBuffer(u64 start_scaled, u64 length_scaled) {
@@ -608,7 +626,7 @@ index d6c74f6..eec4c77 100644
    if (!length_scaled || !scaled_resolve_buffer_sparse_) {
      return true;
    }
-@@ -2356,6 +2527,7 @@ void VulkanTextureCache::GetScaledResolveUsageMasks(VkPipelineStageFlags& stage_
+@@ -2356,6 +2544,7 @@ void VulkanTextureCache::GetScaledResolveUsageMasks(VkPipelineStageFlags& stage_
  }
  
  void VulkanTextureCache::UseScaledResolveBufferForRead() {
@@ -616,7 +634,7 @@ index d6c74f6..eec4c77 100644
    if (!scaled_resolve_buffer_) {
      return;
    }
-@@ -2385,6 +2557,7 @@ void VulkanTextureCache::UseScaledResolveBufferForRead() {
+@@ -2385,6 +2574,7 @@ void VulkanTextureCache::UseScaledResolveBufferForRead() {
  
  void VulkanTextureCache::UseScaledResolveBufferForWrite(u64 written_start_scaled,
                                                          u64 written_length_scaled) {

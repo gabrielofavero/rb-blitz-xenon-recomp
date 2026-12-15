@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "runner": "acceptance_store.ps1",
+  "cases": [
+    {
+      "id": "STORE-01",
+      "case": "HotToggle",
+      "setting": "general.rhythmverse",
+      "editions": ["Retail", "Ultimate"],
+      "platform": "Windows desktop x86-64",
+      "backends": ["D3D12", "Vulkan"],
+      "input": ["Mouse", "Keyboard"],
+      "fixture": "Use a fresh label and a running loopback store_stub_api.py serving a successful listing. Pass its HTTP origin as -HotToggleApiBase. Select the edition with -UltimateMode and the renderer with -HotToggleBackend.",
+      "expected": "Boot Off without fetching or showing the shortcut. Enable and open the store from the shortcut. Disable and confirm the linked shortcut edit. Verify the library hides the tab and skips it on right trigger. Re-enable and enter through the restored tab while the shortcut stays hidden. Check the saved values, live-apply log, unchanged process, absence of a restart prompt, and screenshots.",
+      "remaining": "The automated case covers the main-menu settings entry. Pause settings, real controllers, touch, Windows ARM64, Linux, macOS, iOS, Android and Xbox Dev Mode still need game-driving verification with their input and capture adapters."
+    }
+  ]
+}

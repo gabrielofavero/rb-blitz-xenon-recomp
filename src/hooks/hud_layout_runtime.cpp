@@ -199,7 +199,7 @@ const Anchor* AnchorFor(const uint8_t* base, uint32_t transformable,
     if (anchor.vtable && (vtable != anchor.vtable ||
         int64_t(header) + anchor.transform_offset != transformable)) continue;
     if (!NameIs(base, name, anchor.name)) continue;
-    if (anchor.portrait_only && !PortraitHud() && !rb_blitz::ui::MobileViewportActive()) continue;
+    if (anchor.portrait_only && !PortraitHud() && !rb_blitz::ui::DynamicViewportLayoutActive()) continue;
     if (anchor.star_part) {
       const auto owner = ObjectBase(base, U32(base, header + 36));
       if (!owner) continue;
@@ -610,7 +610,7 @@ bool HideRunComparisonDraw(const uint8_t* base, uint32_t drawable) {
 // can belong to the comparison dir and inherit that dir's transform even when
 // draw.grp itself has no transform parent. Prepare named owning dirs as well.
 void PrepareHudDraw(PPCContext& ctx, uint8_t* base) {
-  if (ActiveDelta() == 0.0 && !TouchHudEnabled() && !rb_blitz::ui::MobileViewportActive()) return;
+  if (ActiveDelta() == 0.0 && !TouchHudEnabled() && !rb_blitz::ui::DynamicViewportLayoutActive()) return;
   const uint32_t header = ObjectBase(base, ctx.r3.u32);
   if (!header) return;
   // These hooks also see the entire 3D venue. Only the named HUD entry points
@@ -646,7 +646,7 @@ void PrepareHudDraw(PPCContext& ctx, uint8_t* base) {
 }  // namespace
 
 void rb_blitz::hooks::PrepareHudLabel(PPCContext& ctx, uint8_t* base, uint32_t label) {
-  if (!PortraitHud() && !ui::MobileViewportActive()) return;
+  if (!PortraitHud() && !ui::DynamicViewportLayoutActive()) return;
   const uint32_t header = ObjectBase(base, label);
   if (!header) return;
   const uint32_t transformable = TransformForHeader(base, header);
@@ -664,7 +664,7 @@ bool rb_blitz::hooks::HidePortraitHudLabel(const uint8_t* base, uint32_t label) 
 }
 
 void rb_blitz::hooks::PrepareHudSlider(PPCContext& ctx, uint8_t* base, uint32_t slider) {
-  if (!PortraitHud() && !ui::MobileViewportActive()) return;
+  if (!PortraitHud() && !ui::DynamicViewportLayoutActive()) return;
   const uint32_t header = ObjectBase(base, slider);
   if (!header || !NameIs(base, U32(base, header + 32), "progress_bar.sld")) return;
   // UISlider::Update uses this virtual base conversion before reading the
@@ -678,7 +678,7 @@ void rb_blitz::hooks::PrepareHudSlider(PPCContext& ctx, uint8_t* base, uint32_t 
 
 bool rb_blitz::hooks::HudReanchorWorld(PPCContext& ctx, uint8_t* base, uint32_t transformable) {
   const double delta = ActiveDelta();
-  if (delta == 0.0 && !TouchHudEnabled() && !ui::MobileViewportActive()) return false;
+  if (delta == 0.0 && !TouchHudEnabled() && !ui::DynamicViewportLayoutActive()) return false;
   uint32_t hud_directory = 0;
   const Anchor* anchor = AnchorFor(base, transformable, &hud_directory);
   if (!anchor) return false;
@@ -686,7 +686,7 @@ bool rb_blitz::hooks::HudReanchorWorld(PPCContext& ctx, uint8_t* base, uint32_t 
   // was resolved in portrait earlier in the song.
   if (anchor->star_part)
     return !PortraitHud() || PlacePortraitStar(base, transformable, *anchor);
-  const auto viewport = ui::MobileViewportActive() ? ui::CurrentPortraitViewport() : ui::PortraitViewport{};
+  const auto viewport = ui::DynamicViewportLayoutActive() ? ui::CurrentPortraitViewport() : ui::PortraitViewport{};
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_TOUCH_HUD)
   if (TouchAnchor(*anchor) && rb_blitz::input::touch::TouchInputActive() &&
       rb_blitz::input::touch::ButtonsEnabled()) {
@@ -751,7 +751,7 @@ bool rb_blitz::hooks::HudReanchorWorld(PPCContext& ctx, uint8_t* base, uint32_t 
 
 extern "C" REX_FUNC(sub_821F13D0) {
   const uint32_t transformable = ctx.r3.u32;
-  const bool active = ActiveDelta() != 0.0 || TouchHudEnabled() || rb_blitz::ui::MobileViewportActive();
+  const bool active = ActiveDelta() != 0.0 || TouchHudEnabled() || rb_blitz::ui::DynamicViewportLayoutActive();
   std::array<uint8_t, 64> previous{};
   if (active) std::memcpy(previous.data(), base + transformable + 72, previous.size());
   __imp__sub_821F13D0(ctx, base);

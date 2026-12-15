@@ -26,8 +26,9 @@ bool SameSettings(const StoreSettings& lhs, const StoreSettings& rhs) {
 
 }  // namespace
 
-SettingsSnapshot Settings() {
+SettingsSnapshot Settings(std::uint64_t* generation) {
   const std::lock_guard<std::mutex> lock(g_mutex);
+  if (generation) *generation = g_generation;
   return g_settings;
 }
 
@@ -119,7 +120,7 @@ bool AnswerStoreQuery(std::string_view path, bool* answer) {
   }
   const std::string_view rest = path.substr(kPrefix.size());
   const SettingsSnapshot snapshot = Settings();
-  if (rest == "enabled") {
+  if (path == kStoreEnabledQuery) {
     *answer = snapshot->enabled;
     return true;
   }

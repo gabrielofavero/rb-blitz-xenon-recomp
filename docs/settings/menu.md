@@ -32,6 +32,11 @@ their penalties. Mouse and controller bindings remain independent.
 
 ## Current organization (2026-11-17)
 
+Changes to Note Precision, Camera Angle, Game Speed, Stop Track Wiggles, Gems, and
+Scenery take effect when starting a song or retrying from pause. The active attempt
+keeps its settings when you resume. Ultimate uses the applicable loading or gameplay
+route from its installed records.
+
 [tree] The six root entries are Game, Calibration, Controls, Audio / Video,
 How to Play, and Credits. Every fixed page has at most six entries; installed
 layout catalogs retain More... pagination. `src/ui/settings_screen.cpp` owns the
@@ -49,7 +54,7 @@ same tree in main-menu and in-song contexts.
 | Song Progress | Song Progress Bar; Timer |
 | Player Feedback | Note Streak; Input Viewer |
 | Tracks & Gems | Note Precision; Stop Track Wiggles and Gems (Ultimate) |
-| Note Precision | Loose (150 ms); Default (115 ms); Precise (70 ms). Changes apply after restart. |
+| Note Precision | Loose (150 ms), Default (title timing), or Precise (70 ms in Retail and the installed precision timing in Ultimate). |
 | Scenery | Disable Plots; Force Plot; Force Skybox |
 | Menus & Prompts | Main Menu; Pause Menu; Music Library & Store; Settings Labels; Skip Offline Prompts |
 | Main Menu | Refresh Songs; Download Content; Leaderboards; Achievements; Exit Game; Unlock Full Game |
@@ -79,7 +84,7 @@ same tree in main-menu and in-song contexts.
 | Display (desktop) | Resolution; Window Mode; Orientation and other controls where supported |
 | Display (iOS and Android) | FPS Limit; Overlay; other controls where supported |
 | Graphics | Anti-Aliasing; Texture Filtering; Depth of Field (Ultimate); Renderer (Windows with multiple backends) |
-| Anti-Aliasing | Cycle None, Native (2x), FXAA and FXAA Extreme on the Graphics row, subject to backend capabilities. Changes apply after restarting. |
+| Anti-Aliasing | Cycle None, Native (2x), FXAA and FXAA Extreme on the Graphics row, subject to backend capabilities. Switching into or out of Native (2x) requires a restart. |
 | How to Play | Basic Tutorial; Advanced Tutorial |
 | Credits | Native credits page |
 
@@ -275,6 +280,14 @@ the visible effect and reversal are unverified.
 
 Shortcut, library, and HUD visibility controls use Visible/Hidden. Library Music and RhythmVerse use On/Off.
 The RhythmVerse shortcut can be hidden while the store is on.
+Changing **Game → Library & Store → RhythmVerse** applies in the running game.
+The library tab follows the switch, and the main-menu shortcut refreshes on return.
+Turning RhythmVerse off with a visible shortcut offers to hide it. Turning the
+store back on restores the tab. To bring back the shortcut, set **Main Menu Shortcut** to Visible.
+
+**Coins & Blitz Cred** applies live. Hidden removes the balances from the power-up chooser and song
+results, and hides the chooser's currency cost label. Power-up affordability and song rewards use
+their usual rules.
 Controls, gameplay, graphics quality, and their deeper pages retain their previous organization.
 
 **Pause Menu** controls Achievements and Exit Game independently of the main menu.
@@ -363,11 +376,10 @@ and Gameplay Scale, with a four-stop slider for 720p, 1080p, 2K and 4K.
 
 ### Linked settings and Music Player (2026-10-26)
 
-`interface.music_player` (ID 54, default true, restart-scoped) controls the existing bottom-right
+`interface.music_player` (ID 54, default true) controls the existing bottom-right
 player independently of `interface.background_music_navigation`. The player can remain visible and
-clickable with controller/keyboard music navigation off. Both switches are applied by the boot;
-the music transport is prepared when either feature needs it, while pad/key consumption follows
-the navigation switch alone.
+clickable with controller/keyboard music navigation off. Both switches apply live, and pad/key
+consumption follows the navigation switch alone.
 
 Background Music **Default** means the original implementation; **Library** enables the enhanced
 rotation of bundled songs and installed DLC. The base archive supplies “Death on Two Legs,”
@@ -376,6 +388,8 @@ supports the player, music navigation, and Play Current Song through these bundl
 Audio streams from the native archive without extraction or DLC cache residency; metadata and
 artwork also come from that archive. Installed DLC joins the same session and song-key deduplication.
 The stored `general.dlc_menu_songs` key and its enabled default remain unchanged.
+Library Music changes the soundtrack on the guest audio thread without restarting. Cold DLC
+preparation still runs on the music worker. Play Current Song refreshes on return to the main menu.
 Selecting Default first asks before disabling any enabled linked music features.
 Selecting Library alone leaves those features disabled.
 

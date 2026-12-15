@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -64,6 +65,7 @@ bool LoadInternalKeyboard(const std::filesystem::path& folder, DecodePng decoder
                           Scheme* result, std::string* why);
 bool LoadInternalTouch(const std::filesystem::path& folder, DecodePng decoder,
                        Scheme* result, std::string* why);
+struct IndexedScheme;
 struct Registry {
   std::map<std::string, Scheme> schemes;
   Scheme keyboard_mouse;
@@ -72,12 +74,13 @@ struct Registry {
   bool has_touch = false;
   std::vector<Rejection> rejected;
   std::vector<std::string> shadowed;
+  std::map<std::string, std::shared_ptr<IndexedScheme>> indexed;
   const Scheme* Find(const std::string& id) const;
   std::string Summary() const;
 };
 Registry Discover(const std::filesystem::path& install_root,
                   const std::filesystem::path& user_root, DecodePng decoder,
-                  DiscoveryObserver observer = nullptr);
+                  DiscoveryObserver observer = nullptr, bool use_installed_index = false);
 bool DecodePngWic(const std::filesystem::path& path, Image* image, std::string* why);
 bool DecodePngWicBytes(const uint8_t* bytes, size_t size, Image* image, std::string* why);
 // Build-time cache of validated, bundled schemes. Runtime never writes these

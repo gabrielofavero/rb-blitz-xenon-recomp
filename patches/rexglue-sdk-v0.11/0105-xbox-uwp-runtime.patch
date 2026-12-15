@@ -855,11 +855,34 @@ index 7d0e7581..935c816d 100644
    if (handle == INVALID_HANDLE_VALUE) {
      const DWORD error = GetLastError();
      FileSystemError code = FileSystemError::kIO;
+diff --git a/src/base/memory_win.cpp b/src/base/memory_win.cpp
+--- a/src/base/memory_win.cpp
++++ b/src/base/memory_win.cpp
+@@ -114,8 +114,18 @@
+ #ifdef REX_BASE_MEMORY_WIN_USE_DESKTOP_FUNCTIONS
+   return VirtualAlloc(base_address, length, alloc_type, protect);
+ #else
+-  return VirtualAllocFromApp(base_address, length, static_cast<ULONG>(alloc_type),
+-                             static_cast<ULONG>(protect));
++  void* address = VirtualAllocFromApp(base_address, length, static_cast<ULONG>(alloc_type),
++                                      static_cast<ULONG>(protect));
++#if REX_PLATFORM_XBOX_UWP
++  if (!address) {
++    const DWORD error = GetLastError();
++    REXSYS_ERROR(
++        "VirtualAllocFromApp failed: address={:p} bytes={} type=0x{:X} protect=0x{:X} Win32={}",
++        base_address, length, alloc_type, protect, error);
++    SetLastError(error);
++  }
++#endif
++  return address;
+ #endif
+ }
+ 
 diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
-index 43ea6c4e..fbd39ba1 100644
 --- a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
 +++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
-@@ -176,7 +176,9 @@ D3D12Presenter::~D3D12Presenter() {
+@@ -176,7 +176,9 @@
  
  gpu::Surface::TypeFlags D3D12Presenter::GetSupportedSurfaceTypes() const {
    gpu::Surface::TypeFlags types = 0;
@@ -870,7 +893,7 @@ index 43ea6c4e..fbd39ba1 100644
    types |= gpu::Surface::kTypeFlagWin32HWND;
  #endif
    return types;
-@@ -255,7 +257,23 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
+@@ -255,7 +257,23 @@
      ID3D12CommandQueue* direct_queue = provider_.GetDirectQueue();
      Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain_1;
      switch (surface_type) {
@@ -895,7 +918,75 @@ index 43ea6c4e..fbd39ba1 100644
        case gpu::Surface::kTypeIndexWin32HWND: {
          HWND surface_hwnd =
              static_cast<HWND>(static_cast<const gpu::NativeSurface&>(new_surface).GetHWND());
-@@ -665,10 +683,12 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
+@@ -384,19 +402,42 @@
+ }
+ 
+ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_drawers) {
++#if REX_PLATFORM_XBOX_UWP
++  constexpr bool check_paint_errors = true;
++#else
++  constexpr bool check_paint_errors = false;
++#endif
++  ID3D12Device* device = provider_.GetDevice();
++  const auto fail_paint = [](const char* operation, HRESULT result, HRESULT removal_reason) {
++    REXUI_ERROR("D3D12Presenter: {} failed: HRESULT=0x{:08X}, device removal reason=0x{:08X}",
++                operation, static_cast<u32>(result), static_cast<u32>(removal_reason));
++    return removal_reason == DXGI_ERROR_DEVICE_REMOVED ||
++                   (SUCCEEDED(removal_reason) && result == DXGI_ERROR_DEVICE_REMOVED)
++               ? PaintResult::kGPULostExternally
++               : PaintResult::kGPULostResponsible;
++  };
++
+   UINT64 current_paint_submission = paint_context_.paint_submission_tracker.GetCurrentSubmission();
+   UINT64 command_allocator_count = static_cast<UINT64>(paint_context_.command_allocators.size());
+   if (current_paint_submission >= command_allocator_count) {
+-    paint_context_.paint_submission_tracker.AwaitSubmissionCompletion(current_paint_submission -
+-                                                                      command_allocator_count);
++    const bool allocator_ready = paint_context_.paint_submission_tracker.AwaitSubmissionCompletion(
++        current_paint_submission - command_allocator_count);
++    if (check_paint_errors && !allocator_ready) {
++      return fail_paint("waiting for the paint allocator fence", E_FAIL,
++                        device->GetDeviceRemovedReason());
++    }
+   }
+   ID3D12CommandAllocator* command_allocator =
+       paint_context_.command_allocators[current_paint_submission % command_allocator_count].Get();
+-  command_allocator->Reset();
++  if (const HRESULT result = command_allocator->Reset(); check_paint_errors && FAILED(result)) {
++    return fail_paint("resetting the paint command allocator", result,
++                      device->GetDeviceRemovedReason());
++  }
+   ID3D12GraphicsCommandList* command_list = paint_context_.command_list.Get();
+-  command_list->Reset(command_allocator, nullptr);
+-
+-  ID3D12Device* device = provider_.GetDevice();
++  if (const HRESULT result = command_list->Reset(command_allocator, nullptr);
++      check_paint_errors && FAILED(result)) {
++    return fail_paint("resetting the paint command list", result, device->GetDeviceRemovedReason());
++  }
+ 
+   D3D12_CPU_DESCRIPTOR_HANDLE rtv_heap_start =
+       paint_context_.rtv_heap->GetCPUDescriptorHandleForHeapStart();
+@@ -655,20 +696,26 @@
+   barrier_rtv_to_present.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+   command_list->ResourceBarrier(1, &barrier_rtv_to_present);
+ 
+-  command_list->Close();
++  if (const HRESULT result = command_list->Close(); check_paint_errors && FAILED(result)) {
++    return fail_paint("closing the paint command list", result, device->GetDeviceRemovedReason());
++  }
+   ID3D12CommandList* execute_command_list = command_list;
+   provider_.GetDirectQueue()->ExecuteCommandLists(1, &execute_command_list);
+-  if (execute_ui_drawers) {
+-    ui_submission_tracker_.NextSubmission();
+-  }
+-  paint_context_.paint_submission_tracker.NextSubmission();
++  if (execute_ui_drawers && !ui_submission_tracker_.NextSubmission() && check_paint_errors) {
++    return fail_paint("signaling the UI submission fence", E_FAIL, device->GetDeviceRemovedReason());
++  }
++  if (!paint_context_.paint_submission_tracker.NextSubmission() && check_paint_errors) {
++    return fail_paint("signaling the paint fence", E_FAIL, device->GetDeviceRemovedReason());
++  }
    const PresentSync present_sync =
        ChoosePresentSync(GetPaintConnectionVsync(), paint_context_.swap_chain_allows_tearing);
    UINT present_flags = 0;
@@ -908,7 +999,26 @@ index 43ea6c4e..fbd39ba1 100644
    HRESULT present_result;
    {
      rex::diagnostics::compile_trace::Scope trace_present(
-@@ -685,6 +705,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
+@@ -678,13 +725,25 @@
+     trace_present.Success(SUCCEEDED(present_result));
+   }
+   // Present may enqueue work internally even when it fails.
+-  paint_context_.present_submission_tracker.NextSubmission();
++  const bool present_fence_signaled = paint_context_.present_submission_tracker.NextSubmission();
++  if (check_paint_errors && (!present_fence_signaled || FAILED(present_result))) {
++    const HRESULT removal_reason = device->GetDeviceRemovedReason();
++    if (FAILED(present_result) &&
++        (FAILED(removal_reason) || present_result == DXGI_ERROR_DEVICE_REMOVED ||
++         present_result == DXGI_ERROR_DEVICE_RESET)) {
++      return fail_paint("presenting the swap chain", present_result, removal_reason);
++    }
++    if (!present_fence_signaled) {
++      return fail_paint("signaling the present fence", E_FAIL, removal_reason);
++    }
++  }
+   if (present_result == DXGI_STATUS_MODE_CHANGED)
+     REXUI_INFO("D3D12Presenter: Display mode changed; refreshing swap chain");
+   return detail::ClassifyPresentResult<PaintResult>(present_result);
  }
  
  bool D3D12Presenter::InitializeSurfaceIndependent() {
@@ -916,7 +1026,7 @@ index 43ea6c4e..fbd39ba1 100644
    {
      Microsoft::WRL::ComPtr<IDXGIFactory5> dxgi_factory_5;
      if (SUCCEEDED(provider_.GetDXGIFactory()->QueryInterface(IID_PPV_ARGS(&dxgi_factory_5)))) {
-@@ -695,6 +716,7 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
+@@ -695,6 +754,7 @@
                                 tearing_feature_data;
      }
    }

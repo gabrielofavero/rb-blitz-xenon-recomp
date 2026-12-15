@@ -41,7 +41,11 @@ constexpr bool Selectable(std::string_view name) {
 }
 
 inline constexpr char kActiveQuery[] = "rbbz-powerups/offline";
-void SetRoutesReady(bool ready);
+// Publish the mounted route and its boot preference together.
+void ConfigureRoutes(bool ready, bool enabled);
+bool RoutesReady();
+// Settings can switch the policy only while a validated route is mounted.
+bool SetEnabled(bool enabled);
 bool Active(const uint8_t* base);
 
 }  // namespace rb_blitz::offline_powerups

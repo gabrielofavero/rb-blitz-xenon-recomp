@@ -2,10 +2,11 @@
 
 `kernel.user_language` (Blitz default **0**, applied at launch) follows the
 system at 0 or selects an XLanguage ID. Help & Options → Game → Startup stores
-Auto or a locale token in the profile. File, environment, and command-line
-settings have precedence. The SDK and the title resolve the effective language
-before localized guest records and host text are used. See the
-[translation plan](../plans/in-progress/2026-11-29-translation-plan.md).
+Auto or a locale token in the profile. Changing it there reloads the game's
+locale immediately and refreshes the settings page. Auto uses the system
+language detected at launch. File, environment, and command-line settings
+have precedence. See the
+[translation plan](../plans/finished/2026-11-29-translation-plan.md).
 
 | Setting | Behavior | Default and scope | Implementation |
 | --- | --- | --- | --- |
@@ -52,6 +53,13 @@ affected rectangles. Patch 0113 owns the pass bounds and pass reuse checks.
 keeps eligible 2× RGBA8 resolves in their cached image until an overlapping
 guest-layout access needs the deferred pixels. It requires `resolve_direct_to_texture`.
 Patch 0114 owns the native backing lifetime and materialization.
+
+On Android, Blitz supplies title defaults for direct RGBA8 loads, write-through
+resolves and deferred resolves during regular startup. Vulkan format support,
+the storage image layout and texture eligibility determine which operations use
+these paths. The existing graphics recovery preset uses the SDK defaults.
+Physical-device qualification is tracked in the
+[Android runtime optimization plan](../plans/finished/2026-12-12-android-runtime-optimization-plan.md).
 
 `gpu.xenos.gpu_timing` (SDK default **false**, startup-only) enables native
 graphics queue timestamps on D3D12 and Vulkan, shared Xenos packet counters
@@ -345,8 +353,8 @@ The value and the **source** are both stated (`default`, `config`, `environment`
 
 | Toggle (cvar = `enhancements_` + key) | Feature | Faithful (off) behaviour | Implemented by |
 | --- | --- | --- | --- |
-| `hide_achievements` | Hide achievement unlock notifications. Help & Options → General → Achievements & Unlocks → Hide Achievements (`general.hide_achievements`, default Off). Available for all editions; changes use the restart prompt because the SDK creates the notification dialog once per launch. | Display the SDK's achievement unlock toast. Earning and saving achievements works in either state. | [src/rb_blitz_app.h](../../src/rb_blitz_app.h), [src/ui/settings_screen.cpp](../../src/ui/settings_screen.cpp) |
-| `enhancements_unlock_powerups` | Enable free offline selection of all 16 normal powerups on supported full retail boots. Help & Options → General → Achievements & Unlocks → Unlock Powerups (`general.unlock_powerups`, default On, restart). | Use the retail offline route and retail restrictions after restart. | [offline_powerups.cpp](../../src/hooks/offline_powerups.cpp), [menu_payload.cpp](../../src/settings/menu_payload.cpp) |
+| `enhancements_hide_achievements` | Hide achievement unlock notifications immediately. Help & Options → Game → Achievements & Unlocks → Achievement Alerts (`general.hide_achievements`, default Visible). | Display the SDK's achievement unlock toast. Earning and saving achievements works in either state. | [src/rb_blitz_app.h](../../src/rb_blitz_app.h), [src/ui/settings_screen.cpp](../../src/ui/settings_screen.cpp) |
+| `enhancements_unlock_powerups` | Enable free offline selection of all 16 normal powerups on supported full retail boots. Help & Options → Game → Achievements & Unlocks → Unlock Powerups (`general.unlock_powerups`, default On). Changes apply at the next selection or pause restart. | Use the retail offline route and retail restrictions. | [offline_powerups.cpp](../../src/hooks/offline_powerups.cpp), [menu_payload.cpp](../../src/settings/menu_payload.cpp) |
 | `expand_resolution` | R1 custom resolutions: expand the guest's own layout (menu background, HUD, 3D, song selection, power-up menu) for a non-16:9 video mode | the guest's 16:9 layout is drawn as authored; the presenter's letterbox/safe-area path handles the window | R2, R3 (research R1) |
 | `ui_scale` | R2 UI accessibility: scale guest text and the main-menu logo through the game's own font/layout metrics | the design's text and logo sizes | U2 |
 | `skip_offline_dialog` | R3 skip the offline prompts: answer both of the title's failed-connect questions - "Cannot connect to Rock Central" and "Proceed in Offline Mode?" - as they arrive, so a start goes straight to the menu in offline mode | both questions are asked and the player answers them | [main-menu-flow.md](main-menu.md) § "the offline prompts" |

@@ -2142,19 +2142,25 @@ bool BuildUltimateRatingScene(const RecordReader& read, std::vector<uint8_t>* ou
   return true;
 }
 
-bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view mode,
-                        std::vector<uint8_t>* patched, std::string* why) {
-  constexpr uint32_t kLooseWindowMs = 150;
-  constexpr uint32_t kRetailPreciseWindowMs = 70;
+namespace {
+constexpr uint32_t kRetailPreciseWindowMs = 70;
+
+struct NotePrecisionWindowNodes {
+  Node* value;
+  const Node* default_value;
+  const Node* ultimate_precise_value;
+};
+
+using NotePrecisionTable = std::array<NotePrecisionWindowNodes, 4>;
+
+bool ParseNotePrecision(const std::vector<uint8_t>& original, std::vector<Node>* roots,
+                        ui::dtb::RootHeader* header, NotePrecisionTable* table,
+                        std::string* why) {
   const auto refuse = [why](const char* reason) {
     if (why) *why = reason;
     return false;
   };
-  if (!patched || (mode != "loose" && mode != "default" && mode != "precise"))
-    return refuse("invalid note precision mode or output");
-  std::vector<Node> roots;
-  ui::dtb::RootHeader header;
-  if (!ui::dtb::Parse(original.data(), original.size(), &roots, &header, why)) return false;
+  if (!ui::dtb::Parse(original.data(), original.size(), roots, header, why)) return false;
   const auto find_array = [](std::vector<Node>& nodes, std::string_view name) -> Node* {
     const auto it = std::find_if(nodes.begin(), nodes.end(), [name](const Node& node) {
       return node.tag == ui::dtb::kArray && !node.kids.empty() &&
@@ -2162,8 +2168,8 @@ bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view m
     });
     return it == nodes.end() ? nullptr : &*it;
   };
-  Node* difficulties = find_array(roots, "per_difficulty");
-  if (!difficulties || difficulties->kids.size() != 5)
+  Node* difficulties = find_array(*roots, "per_difficulty");
+  if (!difficulties || difficulties->kids.size() != table->size() + 1)
     return refuse("unsupported scoring difficulty table");
   const auto is_number = [](const Node& node) {
     return node.tag == ui::dtb::kInt || node.tag == ui::dtb::kFloat;
@@ -2176,28 +2182,71 @@ bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view m
     if (!window || window->kids.size() != 2) return refuse("missing beatmatcher hit window");
 
     Node& value = window->kids[1];
-    const bool ultimate = value.tag == ui::dtb::kCommand;
-    if (ultimate) {
-      // Resolve the installed Ultimate setting's own branches at boot.
-      // Its old boolean remains a profile fallback in the settings service.
+    if (value.tag == ui::dtb::kCommand) {
       if (value.kids.size() != 4 ||
           value.kids[0].tag != ui::dtb::kSymbol || value.kids[0].text != "if_else" ||
           value.kids[1].tag != ui::dtb::kVar || value.kids[1].text != "freq_ms" ||
           !is_number(value.kids[2]) || !is_number(value.kids[3]))
         return refuse("unsupported beatmatcher hit window");
-      Node chosen = value.kids[mode == "precise" ? 2 : 3];
-      value = std::move(chosen);
-    } else if (!is_number(value)) {
-      return refuse("unsupported beatmatcher hit window");
+      (*table)[i - 1] = {&value, &value.kids[3], &value.kids[2]};
+    } else {
+      if (!is_number(value)) return refuse("unsupported beatmatcher hit window");
+      (*table)[i - 1] = {&value, &value, nullptr};
+    }
+  }
+  if (why) why->clear();
+  return true;
+}
+
+float ReadWindowMs(const Node& value) {
+  return value.tag == ui::dtb::kFloat ? std::bit_cast<float>(value.scalar)
+                                     : static_cast<float>(std::bit_cast<int32_t>(value.scalar));
+}
+}  // namespace
+
+bool ReadNotePrecisionWindows(const std::vector<uint8_t>& original,
+                              NotePrecisionWindows* windows, std::string* why) {
+  if (!windows) {
+    if (why) *why = "missing note precision output";
+    return false;
+  }
+  NotePrecisionTable table;
+  std::vector<Node> roots;
+  ui::dtb::RootHeader header;
+  if (!ParseNotePrecision(original, &roots, &header, &table, why)) return false;
+  for (size_t i = 0; i < table.size(); ++i) {
+    windows->default_ms[i] = ReadWindowMs(*table[i].default_value);
+    windows->precise_ms[i] = table[i].ultimate_precise_value
+                                 ? ReadWindowMs(*table[i].ultimate_precise_value)
+                                 : kRetailPreciseWindowMs;
+  }
+  return true;
+}
+
+bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view mode,
+                        std::vector<uint8_t>* patched, std::string* why) {
+  if (!patched || (mode != "loose" && mode != "default" && mode != "precise")) {
+    if (why) *why = "invalid note precision mode or output";
+    return false;
+  }
+  NotePrecisionTable table;
+  std::vector<Node> roots;
+  ui::dtb::RootHeader header;
+  if (!ParseNotePrecision(original, &roots, &header, &table, why)) return false;
+  for (auto& entry : table) {
+    const bool ultimate = entry.ultimate_precise_value != nullptr;
+    if (ultimate) {
+      Node chosen = mode == "precise" ? *entry.ultimate_precise_value : *entry.default_value;
+      *entry.value = std::move(chosen);
     }
     if (mode == "loose" || (mode == "precise" && !ultimate)) {
-      const uint32_t milliseconds = mode == "loose" ? kLooseWindowMs : kRetailPreciseWindowMs;
-      value.scalar = value.tag == ui::dtb::kFloat
-          ? std::bit_cast<uint32_t>(static_cast<float>(milliseconds)) : milliseconds;
+      const float milliseconds =
+          mode == "loose" ? NotePrecisionWindows::kLooseMs : kRetailPreciseWindowMs;
+      entry.value->scalar = entry.value->tag == ui::dtb::kFloat
+          ? std::bit_cast<uint32_t>(milliseconds) : static_cast<uint32_t>(milliseconds);
     }
   }
   *patched = ui::dtb::Compile(roots, header);
-  if (why) why->clear();
   return true;
 }
 
@@ -2247,37 +2296,65 @@ bool SetFirstBootScreen(std::vector<Node>* roots, bool fast, std::string* why) {
   return true;
 }
 
-bool HidePowerupCurrency(std::vector<Node>* roots, std::string* why) {
-  Node* enter = PanelMethod(roots, "powerup_select_panel", "enter");
-  if (!enter) { if (why) *why = "power-up selection has no enter method"; return false; }
+namespace {
+Node CurrencyVisible() {
+  return Node::Command({Node::Symbol("file_exists"), Node::String("rbbz-menu/currency")});
+}
+}  // namespace
+
+bool ConfigurePowerupCurrency(std::vector<Node>* roots, std::string* why) {
+  if (!roots) { if (why) *why = "no power-up selection record"; return false; }
+  auto staged = *roots;
+  Node* enter = PanelMethod(&staged, "powerup_select_panel", "enter");
+  Node* cost = PanelMethod(&staged, "powerup_select_panel", "update_powerup_cost_display");
+  if (!enter || !cost) { if (why) *why = "power-up selection lacks enter or cost update"; return false; }
   constexpr std::array<const char*, 2> labels = {"your_monies_text.lbl", "your_cred.lbl"};
   for (const char* label : labels) {
-    const bool present = std::any_of(enter->kids.begin(), enter->kids.end(), [label](const Node& child) {
-      return child.tag == ui::dtb::kCommand && child.kids.size() >= 2 &&
-             child.kids[0].tag == ui::dtb::kSymbol && child.kids[0].text == label &&
-             child.kids[1].text == "set_token_fmt";
+    const auto showing = std::find_if(enter->kids.begin(), enter->kids.end(), [label](const Node& node) {
+      return node.tag == ui::dtb::kCommand && node.kids.size() == 4 && node.kids[0].text == label &&
+             node.kids[1].text == "set" && node.kids[2].text == "showing";
     });
-    if (!present) { if (why) *why = std::string("power-up selection lacks ") + label; return false; }
+    if (showing == enter->kids.end()) {
+      if (why) *why = std::string("power-up selection lacks visibility for ") + label;
+      return false;
+    }
+    showing->kids[3] = Node::Command({Node::Symbol("&&"), std::move(showing->kids[3]), CurrencyVisible()});
   }
-  for (const char* label : labels) {
-    enter->kids.push_back(Node::Command({Node::Symbol(label), Node::Symbol("set_showing"),
-                                         Node::Symbol("FALSE")}));
+
+  // Guard the currency branches of this label. The separate description callback still shows
+  // the trial upgrade message, and the cost callback still updates affordability and focus.
+  const auto guard_cost = [&](auto&& visit, Node& node) -> bool {
+    if (node.tag == ui::dtb::kCommand && node.kids.size() == 3 &&
+        node.kids[0].text == "cost_text.lbl" && node.kids[1].text == "set_showing" &&
+        node.kids[2].text == "TRUE") {
+      node.kids[2] = CurrencyVisible();
+      return true;
+    }
+    bool found = false;
+    for (auto& child : node.kids) found |= visit(visit, child);
+    return found;
+  };
+  if (!guard_cost(guard_cost, *cost)) {
+    if (why) *why = "power-up cost label visibility changed";
+    return false;
   }
+  *roots = std::move(staged);
   return true;
 }
 
-bool HideResultsCurrency(std::vector<Node>* roots, std::string* why) {
+bool ConfigureResultsCurrency(std::vector<Node>* roots, std::string* why) {
   Node* enter = PanelMethod(roots, "song_results_panel", "enter");
   Node* poll = PanelMethod(roots, "song_results_panel", "poll");
   if (!enter || !poll) { if (why) *why = "song results lacks enter or poll"; return false; }
-  // The scene owns these two groups. Its poll animates earnings, so enforce the
-  // visibility after both lifecycle methods have done their normal work.
-  for (Node* method : {enter, poll}) {
-    for (const char* group : {"Coins.grp", "cred.grp"}) {
-      method->kids.push_back(Node::Command({Node::Symbol(group), Node::Symbol("set_showing"),
-                                            Node::Symbol("FALSE")}));
-    }
+  std::vector<Node> hide{Node::Symbol("unless"), CurrencyVisible()};
+  for (const char* group : {"Coins.grp", "cred.grp"}) {
+    enter->kids.push_back(Node::Command({Node::Symbol(group), Node::Symbol("set_showing"),
+                                         CurrencyVisible()}));
+    hide.push_back(Node::Command({Node::Symbol(group), Node::Symbol("set_showing"),
+                                  Node::Symbol("FALSE")}));
   }
+  // Preserve the native earnings animation and suppress anything it re-shows when Hidden.
+  poll->kids.push_back(Node::Command(std::move(hide)));
   return true;
 }
 
@@ -4460,6 +4537,8 @@ bool AddPortraitLoadingLayout(std::vector<Node>* roots, bool song_loading,
 namespace {
 
 Node PowerupCommand(std::initializer_list<Node> nodes) { return Node::Command(nodes); }
+constexpr char kOfflineLaunchStarted[] = "rbbz_offline_launch_started";
+constexpr char kRunUsedOfflineSelector[] = "rbbz_run_used_offline_selector";
 
 bool SamePowerupShape(const Node& a, const Node& b) {
   return a.tag == b.tag && a.text == b.text && a.scalar == b.scalar &&
@@ -4485,6 +4564,17 @@ Node RetailUserOnline() {
   return PowerupCommand({Node::Symbol("user_mgr"), Node::Symbol("is_participating_user_online")});
 }
 
+Node GuardedSongLaunch(Node launch) {
+  const auto s = Node::Symbol;
+  return PowerupCommand({s("unless"), PowerupCommand({s("file_exists"),
+      Node::String("rbbz-store/library/play-blocked")}), std::move(launch)});
+}
+
+bool SameSongLaunchShape(const Node& command, const Node& launch) {
+  return SamePowerupShape(command, launch) ||
+      SamePowerupShape(command, GuardedSongLaunch(launch));
+}
+
 bool ExtendRetailPowerupGate(Node& condition, Node offline) {
   const auto s = Node::Symbol;
   const auto original = PowerupCommand({s("||"),
@@ -4501,7 +4591,7 @@ bool EditOfflineSongChoice(std::vector<Node>& roots) {
   auto* chosen = PanelMethod(&roots, "song_select_screen", "song_chosen");
   auto* branch = chosen ? FindNode(*chosen, ui::dtb::kCommand, "if_else") : nullptr;
   return branch && branch->kids.size() == 4 &&
-      SamePowerupShape(branch->kids[2], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
+      SameSongLaunchShape(branch->kids[2], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
       FindNode(branch->kids[3], ui::dtb::kCommand, "loading_screen", "set_equipped_powerups") &&
       ExtendRetailPowerupGate(branch->kids[1],
           PowerupCommand({s("&&"), OfflinePowerupQuery(), IsNormalPowerupSong()}));
@@ -4518,7 +4608,7 @@ bool EditOfflineRestart(std::vector<Node>& roots) {
   return can_select && can_select->kids.size() == 2 && can_select->kids[0].tag == ui::dtb::kVar &&
       branch && branch->kids.size() == 4 && SamePowerupShape(branch->kids[1], bypass) &&
       FindNode(branch->kids[2], ui::dtb::kCommand, "pause_to_new_game_screen", "quick_start_song") &&
-      SamePowerupShape(branch->kids[3], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
+      SameSongLaunchShape(branch->kids[3], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
       ExtendRetailPowerupGate(can_select->kids[1], OfflinePowerupQuery());
 }
 
@@ -4529,8 +4619,36 @@ bool EditOfflineResultsReturn(std::vector<Node>& roots) {
   return branch && branch->kids.size() == 4 &&
       FindNode(branch->kids[2], ui::dtb::kCommand, "powerup_select_screen", "get") &&
       FindNode(branch->kids[3], ui::dtb::kCommand, "if_else", "is_tutorial") &&
-      ExtendRetailPowerupGate(branch->kids[1], PowerupCommand({s("&&"), OfflinePowerupQuery(),
+      ExtendRetailPowerupGate(branch->kids[1], PowerupCommand({s("&&"),
+          PowerupCommand({s("loading_screen"), s("get"), s(kRunUsedOfflineSelector)}),
           PowerupCommand({s("!"), Node::Var("is_tutorial")})}));
+}
+
+bool EditOfflineLoading(std::vector<Node>& roots) {
+  const auto s = Node::Symbol;
+  auto loading = std::ranges::find_if(roots, [](const Node& node) {
+    return node.tag == ui::dtb::kCommand && node.kids.size() >= 3 &&
+        node.kids[0].text == "new" && node.kids[1].text == "LoadingScreen" &&
+        node.kids[2].text == "loading_screen";
+  });
+  if (loading == roots.end()) return false;
+  auto* enter = PanelMethod(&roots, "loading_screen", "enter");
+  const auto original = PowerupCommand({Node::Var("this"), s("set"), s("is_load_done"), s("FALSE")});
+  if (!enter || enter->kids.size() < 2 || !SamePowerupShape(enter->kids[1], original)) return false;
+
+  // Results must follow the actual launch when settings change during the song.
+  const auto field = Node::Array({s(kRunUsedOfflineSelector), s("FALSE")});
+  const auto remember = PowerupCommand({Node::Var("this"), s("set"), s(kRunUsedOfflineSelector),
+      PowerupCommand({s("powerup_select_panel"), s("get"), s(kOfflineLaunchStarted)})});
+  const auto reset = PowerupCommand({s("powerup_select_panel"), s("set"),
+      s(kOfflineLaunchStarted), s("FALSE")});
+  if (const auto* installed = FindNode(*loading, ui::dtb::kArray, kRunUsedOfflineSelector)) {
+    return SamePowerupShape(*installed, field) && enter->kids.size() >= 4 &&
+        SamePowerupShape(enter->kids[2], remember) && SamePowerupShape(enter->kids[3], reset);
+  }
+  enter->kids.insert(enter->kids.begin() + 2, {remember, reset});
+  loading->kids.push_back(field);
+  return true;
 }
 
 bool EditOfflineConfirmation(std::vector<Node>& roots) {
@@ -4539,6 +4657,7 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
   auto* chosen = PanelMethod(&roots, "powerup_select_panel", "powerups_chosen");
   auto* enter = PanelMethod(&roots, "powerup_select_panel", "enter");
   auto* exit = PanelMethod(&roots, "powerup_select_panel", "exit");
+  const auto* purchase_complete = PanelMethod(&roots, "powerup_select_panel", "purchase_complete");
   auto* afford = PanelMethod(&roots, "powerup_select_panel", "update_ability_to_afford");
   auto* selection = PanelMethod(&roots, "powerup_select_panel", "SELECT_MSG");
   auto* buttons = PanelMethod(&roots, "powerup_select_panel", "BUTTON_DOWN_MSG");
@@ -4553,20 +4672,27 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
   const auto purchase = PowerupCommand({v("this"), s("purchase_powerups")});
   // The selector's exit performs the normal equip handoff. Only the local launch
   // setup runs here. The result panel's native ticket starts as an empty string.
-  const auto flag = Node::Property({s("rbbz_offline_launch_started")});
+  const auto flag = Node::Property({s(kOfflineLaunchStarted)});
   const auto reset = PowerupCommand({s("set"), flag, s("FALSE")});
   const auto can_afford = Node::Property({s("can_afford")});
   const auto free_afford = PowerupCommand({s("set"), can_afford, s("TRUE")});
   const auto afford_check = PowerupCommand({s("||"), local, can_afford});
+  const auto loading = PowerupCommand({s("ui"), s("goto_screen"), s("loading_screen")});
+  if (!purchase_complete || !ContainsPowerupShape(*purchase_complete, loading)) return false;
+  auto local_launch = PowerupCommand({s("do"),
+      PowerupCommand({s("set"), flag, s("TRUE")}),
+      PowerupCommand({PowerupCommand({s("user_mgr"), s("get_participating_user")}),
+                      s("set_difficulty"), s("kDifficultyExpert")}),
+      PowerupCommand({s("shell_sfx"), s("play_splash")}),
+      PowerupCommand({s("loading_screen"), s("set"), s("wait_for_button_press"), s("TRUE")}),
+      PowerupCommand({s("submit_results_panel"), s("set"), s("powerups_transaction_ticket"), Node::String("")}),
+      loading});
+  // Mirror the installed package-removal guard before changing the launch state.
+  if (ContainsPowerupShape(*purchase_complete, GuardedSongLaunch(loading))) {
+    local_launch = GuardedSongLaunch(std::move(local_launch));
+  }
   auto continuation = PowerupCommand({s("unless"), flag,
-      PowerupCommand({s("if_else"), local, PowerupCommand({s("do"),
-          PowerupCommand({s("set"), flag, s("TRUE")}),
-          PowerupCommand({PowerupCommand({s("user_mgr"), s("get_participating_user")}),
-                          s("set_difficulty"), s("kDifficultyExpert")}),
-          PowerupCommand({s("shell_sfx"), s("play_splash")}),
-          PowerupCommand({s("loading_screen"), s("set"), s("wait_for_button_press"), s("TRUE")}),
-          PowerupCommand({s("submit_results_panel"), s("set"), s("powerups_transaction_ticket"), Node::String("")}),
-          PowerupCommand({s("ui"), s("goto_screen"), s("loading_screen")})}), purchase})});
+      PowerupCommand({s("if_else"), local, std::move(local_launch), purchase})});
   if (SamePowerupShape(chosen->kids[1], continuation)) {
     return enter->kids.size() > 1 && SamePowerupShape(enter->kids[1], reset) &&
            ContainsPowerupShape(afford->kids[2], free_afford) &&
@@ -4581,7 +4707,7 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
     return root.tag == ui::dtb::kCommand && root.kids.size() >= 3 && root.kids[0].text == "new" &&
            root.kids[1].text == "PowerupSelectPanel" && root.kids[2].text == "powerup_select_panel";
   });
-  if (panel == roots.end() || FindNode(*panel, ui::dtb::kArray, "rbbz_offline_launch_started")) return false;
+  if (panel == roots.end() || FindNode(*panel, ui::dtb::kArray, kOfflineLaunchStarted)) return false;
   continuation.kids[2].kids[3] = std::move(chosen->kids[1]);
   chosen->kids[1] = std::move(continuation);
   enter->kids.insert(enter->kids.begin() + 1, reset);
@@ -4591,7 +4717,7 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
   // the same policy at the input gate before it can reject an otherwise free choice.
   *selection_afford = afford_check;
   *button_afford = afford_check;
-  panel->kids.push_back(Node::Array({s("rbbz_offline_launch_started"), s("FALSE")}));
+  panel->kids.push_back(Node::Array({s(kOfflineLaunchStarted), s("FALSE")}));
   return true;
 }
 
@@ -4642,6 +4768,7 @@ bool InstallOfflinePowerupRoutes(const RecordReader& read, bool requested, MenuR
       {"ui/song_select/gen/song_select.dtb", EditOfflineSongChoice, true},
       {"ui/pause/gen/pause.dtb", EditOfflineRestart, true},
       {"ui/powerup_select/gen/powerup_select.dtb", EditOfflineConfirmation, true},
+      {"ui/loading/gen/loading.dtb", EditOfflineLoading, true},
       {"ui/results_hub/gen/results_shared.dtb", EditOfflineResultsReturn, true},
   };
   MenuRecords staged;
@@ -4683,9 +4810,7 @@ static bool GuardSongLaunches(Node& node) {
       (named(0, "pause_to_new_game_screen") && named(1, "quick_start_song")) ||
       (named(0, "loading_screen") && named(1, "set_song"));
   if (!launch) return changed;
-  const auto blocked = Node::Command({Node::Symbol("file_exists"),
-      Node::String("rbbz-store/library/play-blocked")});
-  node = Node::Command({Node::Symbol("unless"), blocked, std::move(node)});
+  node = GuardedSongLaunch(std::move(node));
   return true;
 }
 
@@ -4704,7 +4829,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   const bool portrait_hud = portrait_gameplay.value_or(portrait_interface);
   namespace screen = ui::screen;
   namespace font = ui::input_font;
-  const bool mobile_splash = screen::CurrentMenuConfiguration().mobile_window_orientation;
+  const bool mobile_splash = screen::CurrentMenuConfiguration().DynamicWindowLayout();
   const bool portrait_results = portrait_interface || mobile_splash;
   const bool download_prompt = screen::CurrentMenuConfiguration().rhythmverse_row ||
                                screen::CurrentMenuConfiguration().menu_refresh_trial;
@@ -4863,16 +4988,12 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           !font::PreparePortraitPowerupList(source, categories, &built[path], error)) return false;
     }
   }
-  if (!screen::CurrentMenuConfiguration().show_currency || portrait_interface || mobile_splash) {
-    if (!edit("ui/powerup_select/gen/powerup_select.dtb", [&](auto& roots) {
-          if (!screen::CurrentMenuConfiguration().show_currency && !HidePowerupCurrency(&roots, error))
-            return false;
-          const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
-          return mobile_splash ? AddMobilePowerupsLayout(&roots, aspect, mobile_powerup_groups, error)
-                               : !portrait_interface || AddPortraitPowerupsLayout(&roots, aspect, error);
-        })) return false;
-  }
-  const bool show_results_currency = screen::CurrentMenuConfiguration().show_currency;
+  if (!edit("ui/powerup_select/gen/powerup_select.dtb", [&](auto& roots) {
+        if (!ConfigurePowerupCurrency(&roots, error)) return false;
+        const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;
+        return mobile_splash ? AddMobilePowerupsLayout(&roots, aspect, mobile_powerup_groups, error)
+                             : !portrait_interface || AddPortraitPowerupsLayout(&roots, aspect, error);
+      })) return false;
   const bool native_screenshots = screen::CurrentMenuConfiguration().native_results_screenshots;
   const auto edit_results = [&](std::string_view screen_name, auto transform) {
     const std::string name(screen_name);
@@ -4882,11 +5003,11 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       return true;
     });
   };
-  if (!show_results_currency || portrait_results || native_screenshots) {
+  {
     const auto leaderboard = Node::Command(
         {Node::Symbol("transition_to"), Node::Symbol("leaderboard_results_screen")});
     if (!edit_results("song_results", [&](auto& roots) {
-          return (show_results_currency || HideResultsCurrency(&roots, error)) &&
+          return ConfigureResultsCurrency(&roots, error) &&
               (!portrait_results || ReplacePortraitResultsTransition(&roots, "song_results_panel",
                   "career_results_screen", leaderboard, mobile_splash, error));
         })) return false;
@@ -4964,16 +5085,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         // what "no DLC song is playing" means. (No log here: this file is also compiled into the
         // SDK-free menu_payload test; settings_payload.cpp reports the configuration it passed in.)
         if (screen::CurrentMenuConfiguration().play_current_song ||
-            (screen::CurrentMenuConfiguration().menu_refresh_trial &&
-             !screen::CurrentMenuConfiguration().menu_music_songs.empty())) {
+            screen::CurrentMenuConfiguration().menu_refresh_trial) {
           std::string why;
           if (!screen::AddPlayCurrentSongRow(&roots, &why, merge_provider)) {
             note("the Play Current Song row was refused: " + why);
           }
         }
-        // The RhythmVerse entry (plan P1): built only when the store's master switch was on
-        // for this boot, so a store the player turned off never draws a row that would refuse the
-        // press. A refusal here is not fatal - the row simply is not there.
+        // The canonical list keeps the shortcut so menu entry can reveal it after a live toggle.
         if (screen::CurrentMenuConfiguration().rhythmverse_row) {
           std::string why;
           if (!screen::AddRhythmVerseRow(&roots, &why)) {
@@ -5005,6 +5123,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           if (!screen::CurrentMenuConfiguration().play_current_song)
             boot_hidden.push_back(screen::kPlayCurrentRow);
         }
+        if (screen::CurrentMenuConfiguration().rhythmverse_hidden_at_boot)
+          boot_hidden.push_back(screen::kRhythmVerseRow);
         if (!boot_hidden.empty()) {
           std::string why;
           if (!screen::HideMenuRows(&roots, boot_hidden, &why)) {
@@ -5034,7 +5154,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
             !screen::RerouteRow(&roots, screen::kPauseMenuRow,
             {Node::Command({Node::Symbol("ui"), Node::Symbol("goto_screen"),
                              Node::Symbol(screen::kRootPauseScreen)})}, error)) return false;
-        if (screen::CurrentMenuConfiguration().mobile_window_orientation &&
+        if (screen::CurrentMenuConfiguration().DynamicWindowLayout() &&
             !AddMobilePauseLayout(&roots, screen::CurrentMenuConfiguration().portrait_aspect,
                                   false, error)) return false;
         // P7: the in-song list's Controls row is retail's own `pause_controls` case, which opened
@@ -5047,7 +5167,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       }) || !edit("ui/av_options/gen/av_options.dtb", [&](auto& roots) {
         return screen::ReorganizeAudioPage(&roots, error) && RetargetAudioBassBoost(&roots, error);
       })) return false;
-  if (screen::CurrentMenuConfiguration().mobile_window_orientation &&
+  if (screen::CurrentMenuConfiguration().DynamicWindowLayout() &&
       !edit("ui/pause/gen/exit_game_confirmation.dtb", [&](auto& roots) {
         return AddMobilePauseLayout(&roots, screen::CurrentMenuConfiguration().portrait_aspect,
                                     true, error);
@@ -5424,6 +5544,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           }
         }
       }
+      if (!screen::AddLocaleEntry(&roots, localization::kGuestLocaleToken, locale_id, error))
+        return false;
       for (const auto& [key, text] : screen::Labels(locale_id)) {
         std::string why;
         if (!screen::AddLocaleEntry(&roots, key, text, &why) &&
@@ -5511,7 +5633,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   // Independently enabled tabs share one cyclic route and one header appearance.
   const auto& menu_config = screen::CurrentMenuConfiguration();
-  const bool mobile_songs = menu_config.mobile_window_orientation;
+  const bool mobile_songs = menu_config.DynamicWindowLayout();
   ui::input_font::MobileSongSceneGroups mobile_song_groups;
   if (mobile_songs) {
     namespace font = ui::input_font;
@@ -5558,7 +5680,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     }
   }
   const bool four_by_three = menu_config.four_by_three;
-  const LibraryHeaderOptions headers{menu_config.rhythmverse_row, menu_config.show_messages,
+  const LibraryHeaderOptions headers{menu_config.rhythmverse_row && !menu_config.rhythmverse_hidden_at_boot,
+                                     menu_config.show_messages,
                                      menu_config.show_recommendations};
   if (!edit("ui/background/gen/background.dtb", [&](auto& roots) {
         if (!(menu_config.menu_refresh_trial
@@ -5613,8 +5736,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         })) return false;
   }
   installed_routes.headers = menu_config.menu_refresh_trial;
-  // P3's data lane (RhythmVerse plan §5/P3). With the store's master switch on, the retail store's
-  // own DTA records are edited so the retail screens can show our catalogue:
+  // Prepare the native store records for the first live enable, including on an Off boot:
   //
   //   * `store.dtb` - the commerce bypass (the panel starts its first request only from its own
   //     `on_init_commerce_success`, which offline never fires), the price footer retail shows on the
@@ -6240,10 +6362,6 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
           !ui::input_font::PreparePortraitSongList(source, buttons, grouped, &scene, error)) return false;
       built[grouped ? ui::input_font::kPortraitSongListRecord : ui::input_font::kPortraitSongSearchRecord] = std::move(scene);
     }
-    if (!read(ui::input_font::kInlineHelpRecord, &source, error) ||
-        !ui::input_font::PreparePortraitActions(source,
-            screen::CurrentMenuConfiguration().portrait_aspect, &scene, error)) return false;
-    built[ui::input_font::kPortraitActionsRecord] = std::move(scene);
     if (!mobile_splash) {
       if (!read(ui::input_font::kLoadingRecord, &source, error) ||
           !ui::input_font::PreparePortraitSongLoading(source, songs_aspect, &scene, error)) return false;
@@ -6284,6 +6402,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       built[ui::input_font::kSplashRecord] = std::move(themed);
     }
   }
+  if (portrait_interface || mobile_splash) {
+    // Dual-layout scenes load their hidden portrait footers in landscape too.
+    std::vector<uint8_t> source, scene;
+    if (!read(font::kInlineHelpRecord, &source, error) ||
+        !font::PreparePortraitActions(source, menu_config.portrait_aspect, &scene, error)) return false;
+    built[font::kPortraitActionsRecord] = std::move(scene);
+  }
   if (mobile_splash) {
     namespace font = ui::input_font;
     std::vector<uint8_t> source, buttons, scene;
@@ -6316,7 +6441,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   if (!read("ui/pause/gen/confirmation_message.milo_xbox",
             &built["ui/pause/gen/settings_confirmation.milo_xbox"], error)) return false;
-  if (screen::CurrentMenuConfiguration().mobile_window_orientation) {
+  if (screen::CurrentMenuConfiguration().DynamicWindowLayout()) {
     namespace font = ui::input_font;
     std::vector<uint8_t> pause, buttons;
     const auto aspect = screen::CurrentMenuConfiguration().portrait_aspect;

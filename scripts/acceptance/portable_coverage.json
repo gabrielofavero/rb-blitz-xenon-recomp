@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {
+      "id": "PORTABLE-01",
+      "scenario": "Extract the ZIP, import a retail STFS file through the first-launch picker, skip Ultimate, then launch the relocated copy from a different working directory.",
+      "targets": ["windows-amd64", "windows-arm64", "linux-amd64", "linux-arm64", "macos-arm64", "macos-amd64"],
+      "automation": {
+        "windows": "acceptance_portable.ps1",
+        "linux": null,
+        "macos": null
+      },
+      "pending": "Linux and macOS native desktop input adapters are pending. The Windows case uses the English picker and setup controls."
+    },
+    {
+      "id": "PORTABLE-02",
+      "scenario": "Import an extracted source, retry after cancellation, install Ultimate by local ZIP or download, and verify custom save and DLC paths including a disconnected DLC library.",
+      "targets": ["windows-amd64", "windows-arm64", "linux-amd64", "linux-arm64", "macos-arm64", "macos-amd64"],
+      "automation": {},
+      "pending": "Needs native picker and DLC fixtures, including a read-only or removable volume, and a qualified title-screen driver."
+    }
+  ]
+}

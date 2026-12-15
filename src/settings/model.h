@@ -81,7 +81,7 @@ enum class SettingId : uint16_t {
   kInputViewer = 50,  // provider rows, original spelling
   kSettingsLabels = 51,  // the help caption's own on/off (owner request, 2026-10-14)
   kHideDownloadContent = 52,  // the restored Download Content row (owner request, 2026-10-20)
-  kBackgroundMusicNavigation = 53,  // menu-music navigator; restart-built surface
+  kBackgroundMusicNavigation = 53,  // controller and keyboard menu-music controls
   kMusicPlayer = 54,  // independent main-menu music-player visibility
   // Gameplay (Ultimate provider)
   kPrecisionMode = 60,  // legacy Ultimate preference
@@ -127,7 +127,12 @@ enum class SettingId : uint16_t {
   kFpsLimit = 106,
   kAchievementSize = 107,
   kScrollbarShortcuts = 108,
+  kButtonLayoutMode = 109,
 };
+
+constexpr bool IsControllerLayoutSetting(SettingId id) {
+  return id == SettingId::kButtonScheme || id == SettingId::kButtonLayoutMode;
+}
 
 constexpr bool IsPauseMenuSetting(SettingId id) {
   return id == SettingId::kHidePauseAchievements || id == SettingId::kHidePauseExitGame ||

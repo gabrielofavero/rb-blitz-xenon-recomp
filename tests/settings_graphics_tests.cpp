@@ -1584,6 +1584,8 @@ int main() {
   CHECK_EQ(ProfileTileExtent(1720), 864);
   CHECK_EQ(ProfileTileExtent(1311), 672);
   CHECK_FALSE(ProfileGuestFrame({7680,4320},1).supported);
+  CHECK_TRUE(ProfileGuestFrame(ProfileDisplayBasis({5120,1440}, true), 2).supported);
+  CHECK_FALSE(ProfileGuestFrame(ProfileDisplayBasis({5120,1440}, false), 2).supported);
   for (auto platform : {schema::HostPlatform::kWindows, schema::HostPlatform::kLinux,
                         schema::HostPlatform::kMacOS, schema::HostPlatform::kIOS,
                         schema::HostPlatform::kAndroid}) {
@@ -1595,7 +1597,7 @@ int main() {
       if (row.id == SettingId::kOrientation) CHECK_TRUE(row.availability == Availability::kHidden);
       if (row.id == SettingId::kInterfaceOrientation || row.id == SettingId::kGameplayOrientation) {
         CHECK_EQ(row.availability == Availability::kHidden, schema::IsMobile(platform));
-        CHECK_TRUE(row.strategy == ApplicationStrategy::kRestart);
+        CHECK_TRUE(row.strategy == ApplicationStrategy::kHot);
       }
       if (row.id == SettingId::kSettingsLabelSize) CHECK_TRUE(row.compiled_default.text == "big");
       if (row.id == SettingId::kInterfaceResolution || row.id == SettingId::kGameplayResolution) {

@@ -40,6 +40,11 @@ void PrepareBootCatalog(const std::filesystem::path& cache_path);
 // it leaves the title's tracks in control; the independent navigator can still move them.
 void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& game_data_root);
 
+// Publish committed preferences. Only the guest audio thread changes the active source.
+void QueueMusicSettings(bool library, bool navigation, bool player);
+bool NavigationEnabled();
+bool MusicPlayerEnabled();
+
 // Post the complete set of published native package paths. Each path identifies
 // immutable prepared assets. The next guest poll reconciles this set with the
 // session, keeping active file leases and the existing Xbox package indices.
@@ -72,14 +77,13 @@ std::string SelectedSongKey();
 // below at two moments: the payload builder checks that the startup pool exists,
 // and the live channel captures a selection and returns its metadata key on press.
 //
-// `MenuMusicEnabled` is the setting's own value (the revived `general.dlc_menu_songs` row, read
-// from the settings store in Configure()), and `HasPool` is whether that setting found
+// `MenuMusicEnabled` is the committed `general.dlc_menu_songs` value. `HasPool` also checks for
 // bundled songs or DLC candidates for asynchronous preparation.
 // They differ when the setting is on but the archive has no bundled songs and there are
 // no DLC candidates - the unavailable state, and the reason
 // the Play Current Song row is absent from a menu whose background music is the title's own.
 
-// Whether Background Music asked for the library pool this boot.
+// Whether the player selected the library soundtrack.
 bool MenuMusicEnabled();
 
 // True with the setting on and bundled songs or DLC candidates. An asynchronous

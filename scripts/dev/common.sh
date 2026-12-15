@@ -47,4 +47,5 @@ run-game-no-dlc() { run-game --no-dlc "$@"; }
 run-game-mobile() { run-game --mobile "$@"; }
 run-game-quick() { run-game --quick "$@"; }
 build-installer() { _rbblitz_dev build-installer "$@"; }
+build-portable() { _rbblitz_dev build-portable "$@"; }
 dev-help() { _rbblitz_dev help; }

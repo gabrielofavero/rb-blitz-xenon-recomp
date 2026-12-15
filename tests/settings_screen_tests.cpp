@@ -1123,6 +1123,7 @@ void TestPlayCurrentSongRow() {
   }
   configuration.play_current_song = false;
   configuration.menu_refresh_trial = true;
+  configuration.menu_music_songs.clear();
   ConfigureMenu(configuration);
   CHECK_TRUE(AddPlayCurrentSongRow(&none, &reason));
   const auto trial_labels = Labels();
@@ -3606,7 +3607,7 @@ void TestUnlockPowerupsSurface() {
   const auto caption = HelpTextFor("settings_unlock_powerups");
   CHECK_TRUE(caption.find("free") != std::string::npos);
   CHECK_TRUE(caption.find("offline") != std::string::npos);
-  CHECK_TRUE(caption.find("restart") != std::string::npos);
+  CHECK_TRUE(caption.find("restart") == std::string::npos);
   CHECK_TRUE(caption.size() <= kMaxHelpTextChars);
   CHECK_TRUE(std::all_of(caption.begin(), caption.end(), [](unsigned char c) {
     return c >= 0x20 && c < 0x7F;
@@ -3913,6 +3914,51 @@ void TestAchievementActionWording() {
   }
 }
 
+void TestAchievementGrantAfterConfirmation() {
+  BeginCase("the main and pause confirmations can each repeat the four native grants immediately");
+  constexpr char kConfirmPanel[] = "settings_achievements_confirm_panel";
+  const std::string pause_confirm_panel = PausePanel(kConfirmPanel);
+  const std::vector<std::string> confirmation_rows = {"settings_close", "settings_earn_achievements"};
+  CHECK_TRUE(PanelRowSymbols(kConfirmPanel) == confirmation_rows);
+  CHECK_TRUE(PanelRowSymbols(pause_confirm_panel) == confirmation_rows);
+
+  int confirm_panels = 0;
+  for (const auto& root : DefinitionRoots()) {
+    std::vector<const dtb::Node*> grants;
+    FindCalls(root, "earn_accomplishment", &grants);
+    if (root.kids.size() < 3 ||
+        (root.kids[2].text != kConfirmPanel && root.kids[2].text != pause_confirm_panel)) {
+      CHECK_TRUE(grants.empty());
+      continue;
+    }
+    ++confirm_panels;
+    CHECK_EQ(grants.size(), 1u);
+    std::vector<const dtb::Node*> actions;
+    CollectMembers(root, "settings_earn_achievements", &actions);
+    std::erase_if(actions, [](const dtb::Node* member) {
+      return !HasText(*member, "earn_accomplishment");
+    });
+    CHECK_EQ(actions.size(), 1u);
+    if (actions.size() != 1 || grants.size() != 1) continue;
+    const auto& action = *actions.front();
+    CHECK_EQ(action.kids.size(), 3u);
+    if (action.kids.size() != 3) continue;
+    const auto& loop = action.kids[1];
+    CHECK_TRUE(loop.tag == dtb::kCommand && loop.kids.size() == 4);
+    if (loop.kids.size() != 4) continue;
+    CHECK_TRUE(loop.kids[0].text == "foreach");
+    CHECK_TRUE(loop.kids[1].tag == dtb::kVar && loop.kids[1].text == "acc");
+    CHECK_TRUE(loop.kids[2].tag == dtb::kArray && Words(loop.kids[2]) ==
+        std::vector<std::string>({"acc_high_cred", "acc_higher_cred", "acc_total_coins_spent",
+                                  "acc_create_challenge"}));
+    CHECK_TRUE(&loop.kids[3] == grants.front());
+    CHECK_TRUE(loop.kids[3].kids.size() == 3 && loop.kids[3].kids[0].text == "acc_mgr" &&
+               loop.kids[3].kids[2].tag == dtb::kVar && loop.kids[3].kids[2].text == "acc");
+    CHECK_TRUE(HasText(action.kids[2], "back_screen"));
+  }
+  CHECK_EQ(confirm_panels, 2);
+}
+
 void TestMobileVideoModeRows() {
   BeginCase("mobile Video and its pause twin offer FPS Limit and Overlay in Display");
   MenuConfiguration mobile;
@@ -4010,7 +4056,7 @@ void TestResolutionProfileRows() {
     const auto caption = HelpTextFor(std::string("settings_") + scope + "_orientation");
     CHECK_TRUE(!caption.empty() && caption.size() <= 96);
   }
-  BeginCase("Force 16:9 is an optional desktop resolution preference requiring restart");
+  BeginCase("Force 16:9 is an optional desktop resolution preference with a live path");
   CHECK_EQ(static_cast<uint16_t>(settings::SettingId::kForce16By9), 33);
   CHECK_TRUE(settings::SettingIdToken(settings::SettingId::kForce16By9) == "force_16_by_9");
   const auto* force = settings::schema::FindRow(settings::SettingId::kForce16By9);
@@ -4018,7 +4064,7 @@ void TestResolutionProfileRows() {
   if (force) {
     CHECK_TRUE(force->descriptor.value_kind == settings::ValueKind::kBool);
     CHECK_FALSE(force->descriptor.compiled_default.boolean);
-    CHECK_TRUE(force->descriptor.strategy == settings::ApplicationStrategy::kRestart);
+    CHECK_TRUE(force->descriptor.strategy == settings::ApplicationStrategy::kHot);
     CHECK_TRUE(force->group == "resolution_profiles");
   }
   for (const auto platform : {settings::schema::HostPlatform::kWindows,
@@ -4041,7 +4087,13 @@ void TestResolutionProfileRows() {
   for (const bool mobile : {false, true}) {
     MenuConfiguration configuration;
     if (mobile) configuration.hidden.insert("graphics.force_16_by_9");
-    else configuration.hidden.insert("graphics.mobile_render_scale_mode");
+    else {
+      configuration.hidden.insert("graphics.mobile_render_scale_mode");
+      configuration.desktop_resolution_choices[0] =
+          {{"native", "2560x1080"}, {"2133x900", "2133x900"}, {"1707x720", "1707x720"}};
+      configuration.desktop_resolution_choices[1] =
+          {{"native", "1920x1080"}, {"1600x900", "1600x900"}, {"1280x720", "1280x720"}};
+    }
     for (const auto* scope : {"interface", "gameplay"}) {
       configuration.hidden.insert(std::string("graphics.") + scope +
                                   (mobile ? "_resolution" : "_render_scale"));
@@ -4061,6 +4113,7 @@ void TestResolutionProfileRows() {
     CHECK_TRUE(PanelRowSymbols("settings_resolution_panel") == (mobile
         ? std::vector<std::string>{}
         : std::vector<std::string>{"settings_interface_resolution", "settings_gameplay_resolution",
+                                   "settings_interface_resolution_16_by_9", "settings_gameplay_resolution_16_by_9",
                                    "settings_force_16_by_9"}));
     const auto paths = RequestPaths();
     for (const auto* value : {"0", "1"}) {
@@ -4071,6 +4124,41 @@ void TestResolutionProfileRows() {
       const auto setting = std::string("graphics.") + scope + (mobile ? "_render_scale/i:" : "_resolution/t:");
       const auto path = std::string("rbbz-settings/set/") + setting + (mobile ? "720" : "1707x720");
       CHECK_TRUE(std::find(paths.begin(), paths.end(), path) != paths.end());
+      if (!mobile) CHECK_TRUE(std::find(paths.begin(), paths.end(),
+          std::string("rbbz-settings/set/") + setting + "1280x720") != paths.end());
+    }
+    if (!mobile) {
+      for (const auto& root : DefinitionRoots()) {
+        if (root.kids.size() < 3 || (root.kids[2].text != "settings_resolution_panel" &&
+                                    root.kids[2].text != "settings_resolution_pause_panel")) continue;
+        std::vector<const Node*> populations, moves;
+        CollectMembers(root, "populate_menu", &populations);
+        CHECK_EQ(populations.size(), 1u);
+        if (populations.size() == 1 && populations.front()->kids.size() == 2) {
+          const auto& statements = populations.front()->kids[1].kids;
+          CHECK_TRUE(statements.size() > 3);
+          if (statements.size() > 3) {
+            CHECK_EQ(statements[2].tag, dtb::kArray);
+            CHECK_TRUE(HasVariable(statements[2], "resolution_basis"));
+            CHECK_TRUE(HasText(statements[2], kForcedResolutionProfileQuery));
+          }
+        }
+        CollectMembers(root, "move_down", &moves);
+        CHECK_EQ(moves.size(), 1u);
+        if (moves.size() == 1) {
+          std::vector<const Node*> tables;
+          CollectRowTables(*moves.front(), &tables);
+          CHECK_EQ(tables.size(), 2u);
+          if (tables.size() == 2) {
+            for (size_t i = 0; i < tables.size(); ++i) {
+              const bool forced = i == 0;
+              CHECK_EQ(HasSymbol(*tables[i], "settings_interface_resolution_16_by_9_1280x720"), forced);
+              CHECK_EQ(HasSymbol(*tables[i], "settings_interface_resolution_1707x720"), !forced);
+              CHECK_TRUE(HasText(*tables[i], "rbbz-settings/help/settings_force_16_by_9/-"));
+            }
+          }
+        }
+      }
     }
     if (mobile) {
       CHECK_TRUE(PanelRowSymbols("settings_scale_panel") ==
@@ -4312,7 +4400,7 @@ void TestResolutionProfileRows() {
   }));
   ConfigureMenu({});
   CHECK_TRUE(HelpTextFor("settings_force_16_by_9") ==
-             "Use 16:9 resolutions (restart required)");
+             "Use 16:9 resolutions");
 }
 
 // A backend row lists what this build and this machine can run: the payload fills
@@ -5030,7 +5118,7 @@ void TestRhythmVerseRow() {
   bool asks_gate = false;
   bool enters_store = false;
   const auto visit = [&](auto&& self, const Node& node) -> void {
-    if (node.text == kStoreEnabledQuery) asks_gate = true;
+    if (node.text == rb_blitz::store::kStoreEnabledQuery) asks_gate = true;
     if (node.tag == dtb::kSymbol && node.text == "store_menu_screen") enters_store = true;
     if (node.tag == dtb::kArray && node.kids.size() >= 3) {
       bool has_start = false;
@@ -5057,15 +5145,7 @@ void TestRhythmVerseRow() {
   CHECK_TRUE(asks_gate);
   CHECK_TRUE(enters_store);
 
-  // P9-10: the case's failed-catalogue branch, in the shape the payload builds:
-  //
-  //   {if_else {file_exists "rbbz-store/catalogue/failed"}
-  //      {do {write_file "rbbz-store/catalogue/retry" 0}
-  //          {error_popup_panel show_popup rbbz_store_unreachable splash_panel}}
-  //      {if {file_exists "rbbz-store/enabled"} {ui goto_screen <destination>}}}
-  //
-  // The retry write is first and the popup last (nothing re-focuses after the panel takes the
-  // focus), and the enabled gate is still the branch that enters the store.
+  // A stale shortcut must stop before both entry and catalogue retry when the store is Off.
   const auto find_case_body = [](const Node& node, const auto& self) -> const Node* {
     if (node.tag == dtb::kArray && node.kids.size() >= 2 && node.kids[0].tag == dtb::kSymbol &&
         node.kids[0].text == kRhythmVerseRow) {
@@ -5083,9 +5163,17 @@ void TestRhythmVerseRow() {
   }
   CHECK_TRUE(case_body != nullptr);
   if (case_body != nullptr) {
-    CHECK_TRUE(case_body->tag == dtb::kCommand && case_body->kids.size() >= 4 &&
+    CHECK_TRUE(case_body->tag == dtb::kCommand && case_body->kids.size() == 3 &&
+               case_body->kids[0].text == "if");
+    if (case_body->kids.size() == 3) {
+      const Node& gate = case_body->kids[1];
+      CHECK_TRUE(gate.kids.size() == 2 && gate.kids[0].text == "file_exists" &&
+                 gate.kids[1].text == rb_blitz::store::kStoreEnabledQuery);
+      case_body = &case_body->kids[2];
+    }
+    CHECK_TRUE(case_body->tag == dtb::kCommand && case_body->kids.size() == 4 &&
                case_body->kids[0].text == "if_else");
-    if (case_body->kids.size() >= 4) {
+    if (case_body->kids.size() == 4) {
       const Node& test = case_body->kids[1];
       CHECK_TRUE(test.kids.size() >= 2 && test.kids[0].text == "file_exists" &&
                  test.kids[1].text == rb_blitz::store::kCatalogueFailedQuery);
@@ -5103,10 +5191,8 @@ void TestRhythmVerseRow() {
                    popup.kids[3].text == "splash_panel");
       }
       const Node& otherwise = case_body->kids[3];
-      CHECK_TRUE(otherwise.kids.size() >= 3 && otherwise.kids[0].text == "if" &&
-                 otherwise.kids[1].kids.size() >= 2 &&
-                 otherwise.kids[1].kids[0].text == "file_exists" &&
-                 otherwise.kids[1].kids[1].text == kStoreEnabledQuery);
+      CHECK_TRUE(otherwise.kids.size() == 3 && otherwise.kids[0].text == "ui" &&
+                 otherwise.kids[1].text == "goto_screen" && otherwise.kids[2].text == "store_menu_screen");
     }
   }
 
@@ -5311,6 +5397,7 @@ void TestControllerLayoutCatalogPage() {
   CHECK_TRUE(PageRows("settings_controls_pause_panel") ==
              PageRows("settings_controls_panel"));
   const std::vector<std::string> groups = {
+      "settings_layout_mode_auto", "settings_layout_mode_manual",
       "settings_layout_xbox", "settings_layout_playstation",
       "settings_layout_nintendo", "settings_layout_others"};
   CHECK_TRUE(PageRows("settings_controller_layout_panel") == groups);
@@ -5336,10 +5423,33 @@ void TestControllerLayoutCatalogPage() {
   CHECK_TRUE(active_label);
   const auto requests = RequestPaths();
   CHECK_TRUE(std::find(requests.begin(), requests.end(),
+                       "rbbz-settings/snapshot/controller.layout_mode/t:manual") != requests.end());
+  CHECK_TRUE(std::find(requests.begin(), requests.end(),
+                       "rbbz-settings/set/controller.layout_mode/t:auto") != requests.end());
+  CHECK_TRUE(std::find(requests.begin(), requests.end(),
+                       "rbbz-settings/set/controller.layout_mode/t:manual") != requests.end());
+  CHECK_TRUE(std::find(requests.begin(), requests.end(),
                        "rbbz-settings/set/controller.scheme/t:test-markers") != requests.end());
   CHECK_TRUE(std::find(requests.begin(), requests.end(),
                        "rbbz-settings/snapshot/controller.scheme/t:retail") != requests.end());
   const auto authored = DefinitionRoots();
+  for (const auto* panel : {"settings_controller_layout_panel", "settings_controller_layout_pause_panel"}) {
+    bool gates_manual_groups = false;
+    for (const auto& root : authored) {
+      if (root.kids.size() < 3 || root.kids[2].text != panel) continue;
+      std::vector<const dtb::Node*> members;
+      CollectMembers(root, "populate_menu", &members);
+      for (const auto* member : members) {
+        for (const auto* statement : DoStatements(*member)) {
+          gates_manual_groups |= HasWord(*statement, "rbbz-settings/snapshot/controller.layout_mode/t:manual") &&
+                                 HasWord(*statement, "remove_elem") &&
+                                 HasWord(*statement, "settings_layout_xbox") &&
+                                 HasWord(*statement, "settings_layout_others");
+        }
+      }
+    }
+    CHECK_TRUE(gates_manual_groups);
+  }
   const auto browse = CaseWords(authored, "settings_layout_xbox");
   CHECK_TRUE(std::find(browse.begin(), browse.end(), "rbbz-settings/set/controller.scheme/t:retail") ==
              browse.end());
@@ -5436,6 +5546,10 @@ void TestUltimateTrialDispatchIsCommitGuarded() {
   }
   CHECK_TRUE(pause_hud != nullptr);
   if (pause_hud) {
+    CHECK_TRUE(HasText(*pause_hud, "rbbz-ultimate/hud-live"));
+    CHECK_TRUE(HasSymbol(*pause_hud, "rbbz_refresh_ultimate_hud"));
+    CHECK_TRUE(HasText(*pause_hud, "rbbz-ultimate/hud-applied/interface.goldprogress"));
+    CHECK_TRUE(HasText(*pause_hud, "rbbz-ultimate/hud-applied/interface.show_pb"));
     methods.clear();
     CollectMembers(*pause_hud, "apply_ultimate_value", &methods);
     CHECK_EQ(methods.size(), 1u);
@@ -5571,6 +5685,7 @@ int main(int argc, char** argv) {
   TestLaunchSurface();
   TestLoadGuardSurface();
   TestAchievementActionWording();
+  TestAchievementGrantAfterConfirmation();
   TestControllerLayoutCatalogPage();
   TestUltimateTrialDispatchIsCommitGuarded();
   return Finish();

@@ -14,9 +14,9 @@ checkout.
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **108 registered production SDK patches** for exact release commit
+contains the **109 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0136**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0141**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
@@ -28,6 +28,13 @@ updates that arrive after the window resize or only change drawable pixels.
 [0077](rexglue-sdk-v0.11/0077-moltenvk-replacement-drawable-size.patch) owns
 the native swapchain extent and [0080](rexglue-sdk-v0.11/0080-ios-resume-swapchain-retention.patch)
 owns retaining the swapchain when its size matches.
+
+[0141](rexglue-sdk-v0.11/0141-runtime-swap-anti-aliasing.patch) exposes a live
+None, FXAA and FXAA Extreme selection. D3D12 and Vulkan acknowledge the ticket
+when they submit a frame using the requested swap effect. Native 2x changes
+still require title attachment to establish a consistent EDRAM sample layout,
+transfer pipeline cache, and shader translation. The patch uses the existing
+swap effects on Windows, Linux, macOS, iOS, Android and Xbox where supported.
 
 [0136](rexglue-sdk-v0.11/0136-xenos-register-write-dispatch.patch) reduces CPU
 work decoding Xenos register writes. A compact table answers whether a
@@ -282,8 +289,13 @@ Windows.Gaming.Input and XAudio2 providers, and Store-compatible file, thread,
 exception and module-loading routes. The nested [FFmpeg terminal log patch](rexglue-sdk-v0.11/thirdparty/FFmpeg/0001-uwp-log-without-terminal.patch)
 removes FFmpeg's `isatty` import in that target. The Xbox CoreWindow provider
 honors title-configured 1440p and 4K backing sizes while maintaining the
-window's logical coordinate scale. This presentation change is scoped to
-Xbox UWP x64 and its D3D12 provider.
+window's logical coordinate scale. The Xbox D3D12 presenter checks paint fences
+and command list recording before submitting or presenting work. A failed step
+logs its operation and the device removal reason. Xbox fixed-address allocation
+failures include the Win32 error, address, size, and allocation flags. These
+checks are scoped to Xbox UWP x64. All 107 production SDK patches replayed.
+The changed sources passed x64 WindowsStore and desktop Windows syntax checks.
+Series S startup remains unverified on hardware.
 
 [0123 Xbox committed scaled resolves](rexglue-sdk-v0.11/0123-xbox-committed-scaled-resolves.patch)
 owns scaled GPU memory on the Xbox D3D12 provider. It reuses 0102's
@@ -322,18 +334,22 @@ supported architectures. Live testing is scoped to Windows AMD64 Vulkan FBO. Lin
 other architectures and Vulkan FSI have no live draw-trace validation. D3D12 has no watch path.
 
 The separate [0102 range-backed resolve patch](rexglue-sdk-v0.11/0102-vulkan-range-backed-scaled-resolves.patch)
-owns compact scaled-address mapping on non-sparse MoltenVK. It allocates accessed
-ranges, migrates overlapping aliases by GPU copy and preserves superseded buffers
-until submission completion, including descriptor-relative CPU readback. It
-reuses 0098's host imports and adds optional allocation-size ceilings; existing
+owns compact scaled-address mapping on MoltenVK and on Android ARM64 and x86-64
+Vulkan devices without sparse buffer residency. It allocates accessed ranges,
+migrates overlapping aliases by GPU copy and preserves superseded buffers until
+submission completion, including descriptor-relative CPU readback. Android
+uses the driver-reported heap budget when available to size the allocation pool.
+Each Android descriptor is range-checked independently of the merged buffer size.
+The patch reuses 0098's host imports and adds optional allocation-size ceilings. Existing
 helper callers retain their defaults. 0097 continues to own dense/sparse admission:
 0102 skips its monolithic-size gate only for the compact policy and enforces
 actual per-block and peak limits instead. No existing sparse/dense path is removed.
 Presentation interface version 2 exposes latched allocation failure through detach
 so title recovery can reject incomplete output after GPU drain. Other Vulkan
 drivers and D3D12 retain their storage policies. The shared presentation ABI is
-rebuilt on all hosts; native validation here is macOS/iOS arm64, with Windows,
-Linux, Intel macOS and other architectures untested. See the
+rebuilt on all hosts. Previous native validation covered macOS/iOS arm64. The
+Android selection is covered by the resolve-policy test, with device rendering
+unverified. See the
 [delivery record](../docs/plans/finished/2026-11-26-interface-render-memory.md).
 
 The separate [0101 unchanged-upload patch](rexglue-sdk-v0.11/0101-vulkan-unchanged-upload-snapshots.patch)

@@ -4,6 +4,9 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [graphics and display settings plan](2026-12-13-graphics-display-live-apply.md) tracks
+settings changes at the renderer and desktop window boundaries.
+
 The [mobile auto-orientation plan](2026-12-05-mobile-auto-orientation-plan.md)
 tracks OS window geometry, rotation through the guest and Vulkan presenter,
 guest panel layout, and macOS and device qualification.

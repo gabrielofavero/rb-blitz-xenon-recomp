@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include <array>
 #include <functional>
 #include <map>
 #include <optional>
@@ -46,7 +47,15 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
 // Inactive or refused requests leave the already-built records intact.
 bool InstallOfflinePowerupRoutes(const RecordReader& read, bool requested, MenuRecords* records,
                                 std::string* why);
-// Set the boot-time beatmatcher window for all difficulties in retail or Ultimate.
+struct NotePrecisionWindows {
+  std::array<float, 4> default_ms{};
+  std::array<float, 4> precise_ms{};
+  static constexpr float kLooseMs = 150.f;
+};
+// Read the installed beatmatcher windows in native difficulty order.
+bool ReadNotePrecisionWindows(const std::vector<uint8_t>& original,
+                              NotePrecisionWindows* windows, std::string* why);
+// Set the beatmatcher window at boot if the live route is unavailable.
 bool PatchNotePrecision(const std::vector<uint8_t>& original, std::string_view mode,
                         std::vector<uint8_t>* patched, std::string* why);
 // Empty the native startup playlist and release its wait, before the guest boots.
@@ -62,8 +71,8 @@ bool BuildUltimateRatingScene(const RecordReader& read, std::vector<uint8_t>* ou
 // screen directly on fast boots, for either retail or Ultimate UI records.
 bool SetFirstBootScreen(std::vector<ui::dtb::Node>* roots, bool fast, std::string* why);
 // Remove the retail balance chrome from the two screens that draw it.
-bool HidePowerupCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
-bool HideResultsCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
+bool ConfigurePowerupCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
+bool ConfigureResultsCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Start the native button fade when calibration's countdown releases input sampling.
 bool FadeCalibrationButtonAfterCountdown(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Separate the result toast from portrait calibration art, restoring art on retry.

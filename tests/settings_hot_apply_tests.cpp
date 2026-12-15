@@ -96,27 +96,18 @@ Value Enum(std::string token) {
 
 // The rows the parent plan's §3 names as the ones people will ask about by name, so a future
 // session cannot quietly promote one of them without the evidence column changing too. `kVsync` is
-// deliberately NOT here: it is the one row with measured live evidence (R7's frame pacing,
-// docs/tech-guides/dlc.md), and its promotion is asserted below. `kRhythmVerse` (the store's master)
-// joined on 2026-10-22: the owner pass's P9-2 made it `restart` because the surfaces the switch
-// owns are drawn at boot, so re-promoting it needs a measurement of both of them changing live.
+// deliberately NOT here: its live application is asserted below.
 constexpr SettingId kRowsThatMustStayRestart[] = {
-    SettingId::kBackgroundMusicNavigation,
-    SettingId::kTarget,     SettingId::kHideHud,     SettingId::kHideOfflinePrompts,
-    SettingId::kResolution, SettingId::kRenderer,   SettingId::kAntiAliasing,
-    SettingId::kFiltering,  SettingId::kRhythmVerse, SettingId::kShowMessages, SettingId::kShowRecommendations,
-    SettingId::kShowCurrency, SettingId::kForce16By9,
+    SettingId::kTarget,     SettingId::kLetterbox,   SettingId::kHideOfflinePrompts,
+    SettingId::kResolution, SettingId::kRenderer,
+    SettingId::kShowMessages, SettingId::kShowRecommendations,
 };
 
 // The hot set, by name, so a promotion is a deliberate edit to this list and not a side effect.
-// The five RhythmVerse **filter** leaves joined it on 2026-10-20 (RhythmVerse plan P6): the store's
-// applier replaces the in-process settings snapshot its workers read before every request, which
-// is a live effect with its own evidence in `src/settings/schema.cpp`. The master is NOT here
-// since the owner pass of 2026-10-22 (plan §9/P9-2): it became `restart` because the switch also
-// owns what the boot drew - the main-menu row and the store's heading - which a live value would
-// leave lying until the next start.
 constexpr SettingId kRowsThatMustBeHot[] = {
     SettingId::kLoadGuard,         SettingId::kDisplay,
+    SettingId::kRhythmVerse, SettingId::kShowCurrency,
+    SettingId::kDlcMenuSongs, SettingId::kBackgroundMusicNavigation, SettingId::kMusicPlayer,
     SettingId::kVsync,             SettingId::kSettingsLabels,  SettingId::kRhythmVerseGuitar,
     SettingId::kRhythmVerseBass,   SettingId::kRhythmVerseDrums, SettingId::kRhythmVerseVocals,
     SettingId::kRhythmVerseKeys,   SettingId::kButtonScheme, SettingId::kSettingsLabelSize,
@@ -125,8 +116,14 @@ constexpr SettingId kRowsThatMustBeHot[] = {
     SettingId::kTouchMotionDeploy,
     SettingId::kFpsLimit,
     SettingId::kFpsCounter,
-    SettingId::kAchievementSize,
+    SettingId::kAchievementSize, SettingId::kHideAchievements, SettingId::kUnlockAll,
+    SettingId::kUnlockPowerups, SettingId::kUnlockOnlineAchievements,
     SettingId::kScrollbarShortcuts,
+    SettingId::kHideHud, SettingId::kShowRunComparison, SettingId::kGoldProgress,
+    SettingId::kProgressBar, SettingId::kShowTimer, SettingId::kShowPb,
+    SettingId::kShowSteak, SettingId::kInputViewer,
+    SettingId::kAntiAliasing, SettingId::kFiltering, SettingId::kDisableDof,
+    SettingId::kForce16By9, SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation,
 };
 
 void ControllerCatalogUsesStableTokens() {
@@ -187,17 +184,20 @@ void StrategyTableIsComplete() {
              descriptor.strategy == ApplicationStrategy::kRestart);
   }
 
-  CHECK_EQ(hot, 24);
+  CHECK_EQ(hot, 49);
   const auto* shortcuts = rb_blitz::settings::schema::FindRow(SettingId::kScrollbarShortcuts);
   CHECK_TRUE(shortcuts && shortcuts->descriptor.compiled_default.boolean);
-  for (const SettingId id : {SettingId::kHiddenSongsInSearch, SettingId::kAutoHideFailedSongs})
+  for (const SettingId id : {SettingId::kLanguage, SettingId::kHiddenSongsInSearch,
+                             SettingId::kAutoHideFailedSongs})
     CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(id) == ApplicationStrategy::kHot);
   CHECK_EQ(menu_return, 5);
-  CHECK_EQ(next_song, 2);
-  CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(SettingId::kShowTimer) ==
-             ApplicationStrategy::kNextSong);
-  CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(SettingId::kShowPb) ==
-             ApplicationStrategy::kNextSong);
+  CHECK_EQ(next_song, 8);
+  for (const SettingId id : {SettingId::kNotePrecision, SettingId::kCameraAngle,
+                             SettingId::kGameSpeed, SettingId::kDisableRandomWiggles,
+                             SettingId::kGems, SettingId::kDisablePlots, SettingId::kForcePlot,
+                             SettingId::kForceSkybox}) {
+    CHECK_TRUE(rb_blitz::settings::schema::StrategyOf(id) == ApplicationStrategy::kNextSong);
+  }
   for (const SettingId id : {SettingId::kPlayCurrentSong, SettingId::kHideDownloadContent}) {
     const auto* row = rb_blitz::settings::schema::FindRow(id);
     CHECK_TRUE(row != nullptr && row->descriptor.strategy == ApplicationStrategy::kMenuReturn);
@@ -269,7 +269,7 @@ void PlanSplitsByStrategy() {
 
   // A commit of restart rows applies nothing now and prompts once.
   std::map<SettingId, Value> changed;
-  changed[SettingId::kHideHud] = Bool(true);
+  changed[SettingId::kLetterbox] = Bool(true);
   changed[SettingId::kResolution] = Bool(true);
   HotApplyPlan plan = rb_blitz::settings::PlanHotApply(changed, descriptors);
   CHECK_EQ(plan.size(), 2);
@@ -292,10 +292,10 @@ void PlanSplitsByStrategy() {
   CHECK_TRUE(menu.live.empty());
   CHECK_FALSE(menu.restart_needed());
   CHECK_EQ(menu.size(), 1);
-  const auto song = rb_blitz::settings::PlanHotApply(
+  const auto hud = rb_blitz::settings::PlanHotApply(
       {{SettingId::kShowTimer, Bool(false)}}, descriptors);
-  CHECK_EQ(song.deferred_song.size(), 1);
-  CHECK_FALSE(song.restart_needed());
+  CHECK_EQ(hud.live.size(), 1);
+  CHECK_FALSE(hud.restart_needed());
 
   // A row this build does not describe is never applied live.
   std::map<SettingId, Value> unknown;
@@ -382,7 +382,7 @@ void PendingRestartIsValueBased() {
 
   // What the boot is running, and what the store says now.
   std::map<SettingId, Value> boot;
-  boot[SettingId::kHideHud] = Bool(false);
+  boot[SettingId::kLetterbox] = Bool(false);
   boot[SettingId::kVsync] = Bool(true);
   boot[SettingId::kTarget] = Enum("common");
   std::map<SettingId, Value> now = boot;
@@ -391,15 +391,15 @@ void PendingRestartIsValueBased() {
   CHECK_EQ(rb_blitz::settings::PendingRestartRows(boot, now, descriptors).size(), 0u);
 
   // A restart row changed: one restart owed.
-  now[SettingId::kHideHud] = Bool(true);
+  now[SettingId::kLetterbox] = Bool(true);
   std::vector<SettingId> pending =
       rb_blitz::settings::PendingRestartRows(boot, now, descriptors);
   CHECK_EQ(pending.size(), 1u);
-  if (pending.size() == 1) CHECK_TRUE(pending[0] == SettingId::kHideHud);
+  if (pending.size() == 1) CHECK_TRUE(pending[0] == SettingId::kLetterbox);
 
   // The same value put back the way the boot had it: nothing is owed any more. This is the case the
   // sticky "a restart-scoped change happened" bit could not tell apart from the one above.
-  now[SettingId::kHideHud] = Bool(false);
+  now[SettingId::kLetterbox] = Bool(false);
   CHECK_EQ(rb_blitz::settings::PendingRestartRows(boot, now, descriptors).size(), 0u);
 
   // A hot row (V-Sync) never asks for a restart, however often it moves.
@@ -606,7 +606,7 @@ void PlanByStrategyMatchesTheDescriptorPlan() {
   const std::vector<Descriptor> descriptors = rb_blitz::settings::schema::BuildDescriptors(caps);
   std::map<SettingId, Value> changed;
   changed[SettingId::kVsync] = Bool(false);       // hot
-  changed[SettingId::kHideHud] = Bool(true);      // restart
+  changed[SettingId::kLetterbox] = Bool(true);   // restart
   changed[SettingId::kResolution] = Bool(true);   // restart
 
   const HotApplyPlan by_schema = rb_blitz::settings::PlanHotApplyByStrategy(changed);

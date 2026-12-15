@@ -37,6 +37,9 @@
 #include "input/title_input.h"
 #include "hooks/help_observer.h"
 #include "hooks/menu_filter.h"
+#include "hooks/note_precision.h"
+#include "settings/boot.h"
+#include "store/store_settings.h"
 #include "hooks/action_hint_probe.h"
 #include "ui/dtb_author.h"
 #include "ui/input_font_scene.h"
@@ -193,7 +196,7 @@ bool PortraitLayoutForScreen(std::string_view screen) {
        ui::PortraitStoreScreen(screen) || ui::PortraitLibraryTransition(screen) ||
        ui::PortraitResultsScreen(screen) || ui::PortraitResultsTransition(screen) ||
        screen == "powerup_select_screen" || MobileSettingsScreen(screen)) &&
-      ui::screen::CurrentMenuConfiguration().mobile_window_orientation)
+      ui::screen::CurrentMenuConfiguration().DynamicWindowLayout())
     return settings::InterfacePortraitEnabled();
   return settings::AuthoredInterfacePortraitEnabled();
 }
@@ -501,7 +504,7 @@ std::vector<MenuRailSection> ReadSongRailSections(PPCContext& ctx, uint8_t* base
 
 void RefreshMobileSongLoading(PPCContext& ctx, uint8_t* base, uint32_t panel) {
   if (!panel || !PanelDirectoryFromPanel(panel, [base](uint32_t at) { return U32(base, at); }) ||
-      !ui::MobileViewportActive()) return;
+      !ui::DynamicViewportLayoutActive()) return;
   const auto version = ui::CurrentPortraitViewport().geometry_version;
   const bool portrait = settings::InterfacePortraitEnabled();
   static thread_local uint64_t last_version = 0;
@@ -750,7 +753,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
   // The store modal focuses the panel without a UIComponent. Its action
   // labels live in the loaded PanelDir, independent of the focus directory.
   const bool store_dialog = panel_name == kDownloadQueuePanel ||
-      ((settings::AuthoredInterfacePortraitEnabled() || ui::screen::CurrentMenuConfiguration().mobile_window_orientation) &&
+      ((settings::AuthoredInterfacePortraitEnabled() || ui::screen::CurrentMenuConfiguration().DynamicWindowLayout()) &&
       (panel_name == "rbbz_search_loading_panel" || panel_name == "rbbz_download_panel" ||
        panel_name == "rbbz_library_panel"));
   dialog_target_state.Context({screen, focus, panel, store_dialog ? loaded_panel_dir : current_dialog_dir, input_scope,
@@ -933,7 +936,7 @@ bool AnswerMenuHeaderQuery(std::string_view path, bool* answer) {
       suffix.back() < '0' || suffix.back() > '3') return true;
   const int target = suffix.back() - '0';
   const auto visibility = rb_blitz::menu_filter::SnapshotRuntimeVisibility();
-  if ((target == 1 && !visibility.rhythmverse) ||
+  if ((target == 1 && !store::Settings()->enabled) ||
       (target == 2 && !visibility.messages) ||
       (target == 3 && !visibility.recommendations)) return true;
   std::lock_guard lock(mutex);
@@ -1302,7 +1305,7 @@ bool PortraitSettingsActive() {
 bool PortraitConnectionActive() {
   std::lock_guard lock(mutex);
   if (current_panel_name != "server_connect_panel") return false;
-  return ui::MobileViewportActive() ? settings::InterfacePortraitEnabled()
+  return ui::DynamicViewportLayoutActive() ? settings::InterfacePortraitEnabled()
                                     : settings::AuthoredInterfacePortraitEnabled();
 }
 bool PortraitCalibrationActive() {
@@ -2101,7 +2104,7 @@ uint32_t DownloadQueueDrawable(PPCContext& ctx, uint8_t* base, uint32_t director
   const auto find = [&](const char* object) {
     return mesh ? SceneMesh(ctx, base, directory, object) : SceneObject(ctx, base, directory, object);
   };
-  if (ui::screen::CurrentMenuConfiguration().mobile_window_orientation &&
+  if (ui::screen::CurrentMenuConfiguration().DynamicWindowLayout() &&
       PortraitLayoutForScreen(DrawScreenName())) {
     std::memcpy(key.data(), prefix.data(), prefix.size());
     if (const auto compact = find(key.data())) return compact;
@@ -2158,7 +2161,7 @@ std::vector<InlineHelpEntry> VisibleMenuHintEntries(PPCContext& ctx, uint8_t* ba
   const auto screen = DrawScreenName();
   const auto header = ObjectBase(base, owner);
   const auto hint = ObjectName(base, header);
-  if (!current_input_scope && ui::screen::CurrentMenuConfiguration().mobile_window_orientation &&
+  if (!current_input_scope && ui::screen::CurrentMenuConfiguration().DynamicWindowLayout() &&
       last_device::Current().using_touch &&
       TouchFooterHasDirectRows(screen, hint, ObjectName(base, ObjectBase(base, current_focus)))) {
     std::erase_if(entries, [base, screen](const auto& entry) {
@@ -2177,7 +2180,7 @@ std::vector<InlineHelpEntry> VisibleMenuHintEntries(PPCContext& ctx, uint8_t* ba
   }
   if (RecommendationFooter(ctx, base, dir)) return RecommendationFooterEntries(entries);
   if (screen == "inbox_screen" && hint == "InlineHelp.ihp" &&
-      ui::screen::CurrentMenuConfiguration().mobile_window_orientation) {
+      ui::screen::CurrentMenuConfiguration().DynamicWindowLayout()) {
     std::vector<InlineHelpEntry> visible;
     for (const auto action : {2u, 4u, 1u, 3u, 14u})
       for (const auto& entry : entries)
@@ -4151,7 +4154,7 @@ void CaptureMenuHint(PPCContext& ctx, uint8_t* base, uint32_t label, uint32_t ac
   const uint16_t button = MenuHintButton(action);
   if (!button) return;
   if (PortraitManageHintDisabled(base, label)) return;
-  const bool mobile = ui::MobileViewportActive();
+  const bool mobile = ui::DynamicViewportLayoutActive();
   const bool mobile_connection = mobile && current_panel_name == "server_connect_panel";
   auto bounds = graphics_preparing && !mobile_connection ? std::nullopt : ProjectLabel(ctx, base, label);
   // The portrait settings footer is a full native button. Its mesh supplies
@@ -4796,14 +4799,14 @@ std::optional<ui::PortraitFit> PortraitPanelDrawFit(PPCContext& ctx, uint8_t* ba
   if (!panel.active || !PortraitLayoutForScreen(panel.screen)) return {};
   const auto object = ObjectBase(base, drawable);
   const auto name = ObjectName(base, object);
-  if (ui::screen::CurrentMenuConfiguration().mobile_window_orientation &&
+  if (ui::screen::CurrentMenuConfiguration().DynamicWindowLayout() &&
       (name == "splash" || name == "server_connect" || name == "loading" ||
        panel.screen == "autosave_warning_screen")) return {};
   const float aspect = ui::screen::CurrentMenuConfiguration().portrait_aspect;
   const auto viewport = ui::CurrentPortraitViewport();
   const float canvas_aspect = ui::PortraitSplash(aspect).width / 480;
   if (name == "error_general" && ui::PortraitStoreScreen(panel.screen) &&
-      ui::screen::CurrentMenuConfiguration().mobile_window_orientation) {
+      ui::screen::CurrentMenuConfiguration().DynamicWindowLayout()) {
     const auto directory = PanelDirectoryFromDrawable(drawable,
         [base](uint32_t address) { return U32(base, address); });
     if (directory && SceneObject(ctx, base, directory, "portrait_queue_frame_panel.mesh")) {
@@ -5016,7 +5019,7 @@ void DrawPortraitPanel(PPCContext& ctx, uint8_t* base, uint32_t drawable,
     }
   }
   if ((settings::AuthoredInterfacePortraitEnabled() ||
-       ui::screen::CurrentMenuConfiguration().mobile_window_orientation) &&
+       ui::screen::CurrentMenuConfiguration().DynamicWindowLayout()) &&
       (ui::PortraitLibraryTransition(panel.screen) || panel.screen == "messages_update_screen")) {
     const auto dir = PanelDirectoryFromDrawable(drawable,
         [base](uint32_t address) { return U32(base, address); });
@@ -5188,6 +5191,8 @@ REX_HOOK_RAW(sub_824B2958) {
   rb_blitz::content_progress::Tick(ctx, base);
   rb_blitz::loading::ObserveLoadFrame(base, manager);
   rb_blitz::input::Context(ctx, base, manager);
+  if (auto* boot = rb_blitz::settings::boot::SettingsBoot::Current()) boot->ObserveAntiAliasingReceipt();
+  if (rb_blitz::input::GameScreenActive()) rb_blitz::note_precision::AcknowledgeFromGameplayPoll();
   // The help captions' observer (owner request, 2026-10-13): the frame's input has been
   // dispatched by now, so a selection that moved this frame is already visible and the observer
   // can publish its row's description - or retire a caption when the surface was left.

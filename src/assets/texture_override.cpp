@@ -25,6 +25,12 @@
 #include "assets/texture_codec.h"
 #include "assets/input_font_atlas.h"
 #include "controller_schemes/schemes.h"
+
+#include <rex/hid/input_system.h>
+
+#if defined(RB_BLITZ_ANDROID)
+#include <sys/system_properties.h>
+#endif
 #include "input/last_device.h"
 #include "settings/schema.h"
 #include "ui/input_font_scene.h"
@@ -156,6 +162,53 @@ struct FontResult {
   CalibrationLevels touch_calibration;
 };
 
+std::string_view QuestLayout() {
+#if defined(RB_BLITZ_ANDROID)
+  static const std::string_view layout = []() -> std::string_view {
+    char model[PROP_VALUE_MAX]{};
+    __system_property_get("ro.product.model", model);
+    const std::string_view name(model);
+    if (name == "Quest 2" || name == "Oculus Quest 2" || name == "Meta Quest 2")
+      return "meta-quest-2";
+    if (name == "Quest 3" || name == "Meta Quest 3" || name == "Quest 3S" ||
+        name == "Meta Quest 3S")
+      return "meta-quest-3";
+    return "retail";
+  }();
+  return layout;
+#else
+  return "retail";
+#endif
+}
+
+std::string_view DetectedControllerLayout(rex::hid::IInputSystem* input) {
+  if (!input) return QuestLayout();
+  const auto pad = input->GetPadInfo(0);
+  if (!pad) return QuestLayout();
+
+  if (pad->vendor == 0x28de && pad->product == 0x1205) return "steam-deck";
+  if (pad->vendor == 0x057e) {
+    switch (pad->product) {
+      case 0x2066:
+      case 0x2067:
+      case 0x2068: return "nintendo-switch-2-joycon";
+      case 0x2069: return "nintendo-switch-2-pro-controller";
+    }
+  }
+  if (pad->vendor == 0x2833) return QuestLayout();
+
+  using rex::hid::PadType;
+  switch (pad->type) {
+    case PadType::kXOne: return "xbox-series";
+    case PadType::kPS3: return "playstation-3";
+    case PadType::kPS4: return "playstation-4";
+    case PadType::kPS5: return "playstation-5";
+    case PadType::kSwitchPro: return "nintendo-switch-pro-controller";
+    case PadType::kSwitchJoyCon: return "nintendo-switch-joycon";
+    default: return "retail";
+  }
+}
+
 class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
  public:
   explicit SchemeOverride(controller_schemes::Registry registry)
@@ -168,12 +221,29 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
   }
   const controller_schemes::Registry* Registry() const { return &registry_; }
   bool Select(const std::string& id, uint64_t* ticket) {
-    if (id != "retail" && !registry_.Find(id)) return false;
+    const auto available = AvailableLayout(id);
+    if (available != id) return false;
     std::lock_guard lock(pending_mutex_);
-    pending_ = id;
-    pending_ticket_ = completion_.Request();
-    if (ticket) *ticket = pending_ticket_;
+    automatic_layout_ = false;
+    QueueLayout(available, ticket);
     return true;
+  }
+  void ConfigureLayout(bool automatic, const std::string& manual_scheme, uint64_t* ticket) {
+    const auto manual_layout = automatic ? std::string_view{} : AvailableLayout(manual_scheme);
+    std::lock_guard lock(pending_mutex_);
+    automatic_layout_ = automatic;
+    QueueLayout(automatic ? std::string_view(detected_layout_) : manual_layout, ticket);
+  }
+  bool AutomaticLayout() {
+    std::lock_guard lock(pending_mutex_);
+    return automatic_layout_;
+  }
+  void UpdateDetectedLayout(const std::string& id) {
+    const auto layout = AvailableLayout(id);
+    std::lock_guard lock(pending_mutex_);
+    if (!automatic_layout_) return;
+    detected_layout_ = layout;
+    if (layout != requested_layout_) QueueLayout(layout, nullptr);
   }
   std::optional<ControllerSchemeProgress> LatestApplied() {
     std::lock_guard lock(pending_mutex_);
@@ -582,6 +652,21 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
     return false;
   }
  private:
+  std::string_view AvailableLayout(const std::string& id) const {
+    return registry_.Find(id) ? std::string_view(id) : "retail";
+  }
+
+  void QueueLayout(std::string_view layout, uint64_t* ticket) {
+    pending_ = layout;
+    pending_ticket_ = completion_.Request();
+    if (ticket) *ticket = pending_ticket_;
+    if (pending_ != requested_layout_) {
+      requested_layout_ = pending_;
+      input::last_device::SelectScheme(requested_layout_);
+      REXLOG_INFO("button_schemes: active {}", requested_layout_);
+    }
+  }
+
   controller_schemes::Registry registry_;
   std::string selected_;
   std::vector<std::vector<uint8_t>> buttons_;
@@ -620,6 +705,9 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
   std::unordered_set<uint64_t> logged_;
   std::mutex pending_mutex_;
   std::string pending_;
+  std::string requested_layout_ = "retail";
+  std::string detected_layout_ = "retail";
+  bool automatic_layout_ = false;
   uint64_t pending_ticket_ = 0;
   ControllerSchemeCompletion completion_;
   std::mutex worker_mutex_;
@@ -779,8 +867,13 @@ void InstallControllerSchemes(const std::filesystem::path& install_root,
     LogSchemeDiscovery(folder, begin, accepted, elapsed_ms);
     if (pump_startup_window) pump_startup_window();
   };
-  auto registry = controller_schemes::Discover(install_root, user_root,
-                                                DecodeSchemePngTimed, observer);
+#if defined(RB_BLITZ_ANDROID)
+  constexpr bool use_installed_index = true;
+#else
+  constexpr bool use_installed_index = false;
+#endif
+  auto registry = controller_schemes::Discover(install_root, user_root, DecodeSchemePngTimed,
+                                               observer, use_installed_index);
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - started).count();
   REXLOG_INFO("controller_schemes: discovery end elapsed_ms={}", elapsed);
@@ -799,21 +892,27 @@ void InstallControllerSchemes(const std::filesystem::path& install_root,
   settings::schema::SetControllerSchemes(std::move(choices));
   auto provider = std::make_shared<SchemeOverride>(std::move(registry));
   if (!RegisterProvider(provider)) return;
+  input::last_device::SelectScheme("retail");
   std::atomic_store(&g_scheme_provider, std::move(provider));
   REXLOG_INFO("button_schemes: active retail (device controller)");
 }
 
 bool SelectControllerScheme(const std::string& id, uint64_t* ticket) {
   const auto provider = std::atomic_load(&g_scheme_provider);
-  if (!provider || !provider->Select(id, ticket)) return false;
-  const auto before = input::last_device::Current();
-  input::last_device::SelectScheme(id);
-  if (before.scheme != id) {
-    REXLOG_INFO("button_schemes: active {} (device {})", id,
-                before.family == input::last_device::Family::kController ? "controller" :
-                before.family == input::last_device::Family::kMouse ? "mouse" : "keyboard");
-  }
+  return provider && provider->Select(id, ticket);
+}
+
+bool ConfigureControllerLayout(bool automatic, const std::string& manual_scheme, uint64_t* ticket) {
+  const auto provider = std::atomic_load(&g_scheme_provider);
+  if (!provider) return false;
+  provider->ConfigureLayout(automatic, manual_scheme, ticket);
   return true;
+}
+
+void RefreshAutomaticControllerLayout(rex::hid::IInputSystem* input) {
+  const auto provider = std::atomic_load(&g_scheme_provider);
+  if (provider && provider->AutomaticLayout())
+    provider->UpdateDetectedLayout(std::string(DetectedControllerLayout(input)));
 }
 
 std::optional<ControllerSchemeProgress> LatestAppliedControllerScheme() {

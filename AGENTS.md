@@ -59,6 +59,22 @@
   captions instead of covering options or Start/Back hints. Preserve the six-entry
   maximum on every settings page. See `src/ui/help_layout.h`.
 
+# End-to-end testing
+
+- For every feature or bugfix, review the affected player journeys, settings,
+  input paths, and target-specific behavior against the
+  [E2E plan](docs/plans/todo/2026-12-13-end-to-end-testing-plan.md) and the coverage
+  inventory as it becomes available. Add or update an automated E2E case and its
+  coverage entry when the change introduces a player-visible behavior or fixes
+  a regression that the existing cases would miss.
+- Record the affected cases and targets in the change summary. If no E2E change
+  is needed, give the reason. If a needed case cannot be added yet, record the
+  uncovered behavior, targets, and blocker. Report which cases ran and which
+  remain unverified.
+- Keep game-driving E2E suites opt-in. Run relevant cases on demand or for
+  release qualification, outside routine builds and default CTest runs. Follow
+  the UI testing authorization and evidence rules above when running them.
+
 # ReXGlue SDK patch changes
 
 Before creating or extending a patch under `patches/rexglue-sdk/`:

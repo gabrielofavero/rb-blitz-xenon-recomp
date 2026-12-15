@@ -37,8 +37,10 @@
 // their defaults are stated where they are defined (src/enhancements.cpp).
 
 #pragma once
+#include <array>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -56,6 +58,12 @@ namespace rb_blitz::menu_filter {
 void Configure(bool settings_restart_boot = false);
 void RetargetRecord(uint8_t* guest_base, const uint8_t before[20], const uint8_t after[20],
                     const std::function<void()>& pump_startup_window = {});
+struct ChecksumRetarget {
+  std::array<uint8_t, 20> before;
+  std::array<uint8_t, 20> after;
+};
+void RetargetRecords(uint8_t* guest_base, std::span<const ChecksumRetarget> changes,
+                     const std::function<void()>& pump_startup_window = {});
 
 // The rows the R5 decision hides on this boot, as `Configure()` resolved them. Read after
 // `Configure()` (the boot calls it before the payload is built) and only on the host thread: the
@@ -76,7 +84,6 @@ struct RuntimeVisibility {
   bool refresh_songs = false;
   bool play_current_song = false;
   bool download_content = false;
-  bool rhythmverse = false;
   bool messages = true;
   bool recommendations = false;
   bool pause_achievements = true;
@@ -89,6 +96,7 @@ RuntimeVisibility SnapshotRuntimeVisibility();
 void SetRuntimeMenuRefreshReady(bool ready, bool pause_ready);
 bool RuntimeMenuRefreshReady();
 bool RuntimePauseMenuRefreshReady();
+void SetRuntimeCurrencyVisibility(bool visible);
 bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer);
 
 }  // namespace rb_blitz::menu_filter

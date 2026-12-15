@@ -27,11 +27,13 @@
 #include <rex/types.h>
 
 #include "hooks/content_progress.h"
+#include "hooks/shell_music.h"
 #include "platform/runtime_symbol.h"
 #include "platform/guest_memory.h"
 #include <rex/platform/thread.h>
 #include "settings/menu_compat.h"
 #include "settings/boot.h"
+#include "store/store_settings.h"
 #include "ui/menu_options.h"
 
 #if defined(_WIN32)
@@ -75,6 +77,7 @@ std::shared_mutex g_runtime_visibility_mutex;
 rb_blitz::menu_filter::RuntimeVisibility g_runtime_visibility;
 std::atomic<bool> g_runtime_menu_refresh_ready{false};
 std::atomic<bool> g_runtime_pause_menu_refresh_ready{false};
+std::atomic<bool> g_runtime_currency_visible{false};
 std::atomic<unsigned> g_runtime_menu_query_logs{0};
 
 bool Visible(const rb_blitz::menu_filter::RuntimeVisibility& state, std::string_view row) {
@@ -85,9 +88,10 @@ bool Visible(const rb_blitz::menu_filter::RuntimeVisibility& state, std::string_
   if (row == "pause_exit_game") return state.pause_exit_game;
   if (row == "pause_quick_restart") return state.quick_restart;
   if (row == "splash_dlc" && !state.refresh_songs) return false;
-  if (row == "splash_play_current" && !state.play_current_song) return false;
+  if (row == "splash_play_current" &&
+      (!state.play_current_song || !rb_blitz::shell_music::HasPool())) return false;
   if (row == "splash_dlc_store" && !state.download_content) return false;
-  if (row == "rbbz_rhythmverse" && !state.rhythmverse) return false;
+  if (row == "rbbz_rhythmverse" && !rb_blitz::store::Settings()->enabled) return false;
   return std::find(state.hidden_rows.begin(), state.hidden_rows.end(), row) ==
          state.hidden_rows.end();
 }
@@ -211,16 +215,8 @@ std::string Joined(const std::vector<std::string>& names) {
   return text;
 }
 
-// Point the database row that holds `before` at `after`, and say how many rows
-// were rewritten. Zero means the file is not in the database at all, which is
-// the payload's case: the mod's files are read through the update/content
-// device the database does not describe.
-uint32_t RetargetChecksumRow(uint8_t* base, const uint8_t before[20], const uint8_t after[20],
-                             const std::function<void()>& pump_startup_window = {}) {
-  if (std::memcmp(before, after, 20) == 0) {
-    return 0;
-  }
-  uint32_t rewritten = 0;
+template <typename Visit>
+void VisitReadableChecksumRegions(uint8_t* base, Visit visit) {
   uint8_t* const first = base + kImageBase;
   uint8_t* const limit = first + kImageSize;
   for (uint8_t* at = first; at + 20 <= limit;) {
@@ -243,27 +239,35 @@ uint32_t RetargetChecksumRow(uint8_t* base, const uint8_t before[20], const uint
     if (region_end > limit) {
       region_end = limit;
     }
-    if (ReadableHost(at)) {
-      for (uint8_t* p = at; p + 20 <= region_end; ++p) {
-        // Before the guest starts, checksum scans share the UI thread with the
-        // boot animation. Give it a repaint checkpoint within a large region.
-        if (pump_startup_window &&
-            ((p - first) & (256 * 1024 - 1)) == 0) pump_startup_window();
-        if (std::memcmp(p, before, 20) != 0) {
-          continue;
-        }
-        std::memcpy(p, after, 20);
-        ++rewritten;
-        REXLOG_INFO("menu_filter:   content checksum row at guest {:#010X} now holds the "
-                    "patched digest",
-                    static_cast<uint32_t>(p - base));
-      }
-    }
     if (region_end <= at) {
       break;
     }
+    if (region_end - at >= 20 && ReadableHost(at)) {
+      visit(at, region_end - 20);
+    }
     at = region_end;
   }
+}
+
+void WriteChecksum(uint8_t* base, uint8_t* at, const uint8_t after[20]) {
+  std::memcpy(at, after, 20);
+  REXLOG_INFO("menu_filter:   content checksum row at guest {:#010X} now holds the patched digest",
+              static_cast<uint32_t>(at - base));
+}
+
+// Zero means the file is not in the database, which is common for provider files.
+uint32_t RetargetChecksumRow(uint8_t* base, const uint8_t before[20], const uint8_t after[20],
+                             const std::function<void()>& pump_startup_window = {}) {
+  if (std::memcmp(before, after, 20) == 0) return 0;
+  uint32_t rewritten = 0;
+  VisitReadableChecksumRegions(base, [&](uint8_t* start, uint8_t* last) {
+    for (uint8_t* at = start; at <= last; ++at) {
+      if (pump_startup_window && ((at - base) & (256 * 1024 - 1)) == 0) pump_startup_window();
+      if (std::memcmp(at, before, 20) != 0) continue;
+      WriteChecksum(base, at, after);
+      ++rewritten;
+    }
+  });
   return rewritten;
 }
 
@@ -561,6 +565,52 @@ void RetargetRecord(uint8_t* base, const uint8_t before[20], const uint8_t after
   RetargetChecksumRow(base, before, after, pump_startup_window);
 }
 
+void RetargetRecords(uint8_t* base, std::span<const ChecksumRetarget> changes,
+                     const std::function<void()>& pump_startup_window) {
+  auto sequential = [&] {
+    for (const auto& change : changes) {
+      RetargetChecksumRow(base, change.before.data(), change.after.data(), pump_startup_window);
+    }
+  };
+  std::array<std::vector<const ChecksumRetarget*>, 256> candidates;
+  for (const auto& change : changes) {
+    if (change.before == change.after) continue;
+    auto& bucket = candidates[change.before.front()];
+    if (std::ranges::any_of(bucket, [&](const auto* entry) { return entry->before == change.before; }))
+      continue;  // The first replacement already consumes this original digest.
+    for (const auto& other : changes) {
+      if (change.after == other.before && other.before != other.after) {
+        // Leave rewrite chains in the caller's original order.
+        sequential();
+        return;
+      }
+    }
+    bucket.push_back(&change);
+  }
+  if (std::ranges::all_of(candidates, [](const auto& bucket) { return bucket.empty(); })) return;
+
+  std::vector<std::pair<uint8_t*, const ChecksumRetarget*>> matches;
+  bool overlap = false;
+  VisitReadableChecksumRegions(base, [&](uint8_t* start, uint8_t* last) {
+    for (uint8_t* at = start; at <= last && !overlap; ++at) {
+      if (pump_startup_window && ((at - base) & (256 * 1024 - 1)) == 0) pump_startup_window();
+      for (const auto* change : candidates[*at]) {
+        if (std::memcmp(at, change->before.data(), change->before.size()) != 0) continue;
+        if (!matches.empty() && at - matches.back().first < 20) {
+          overlap = true;
+          return;
+        }
+        matches.emplace_back(at, change);
+      }
+    }
+  });
+  if (overlap) {
+    sequential();
+    return;
+  }
+  for (const auto& [at, change] : matches) WriteChecksum(base, at, change->after.data());
+}
+
 void Configure(bool settings_restart_boot) {
   g_boot_read_timing_start = ReadClock::now();
   g_settings.hide_rows = rb_blitz::settings::title::enhancements_hide_menu_options.Get();
@@ -663,12 +713,20 @@ bool RuntimePauseMenuRefreshReady() {
   return g_runtime_pause_menu_refresh_ready.load(std::memory_order_acquire);
 }
 
+void SetRuntimeCurrencyVisibility(bool visible) {
+  g_runtime_currency_visible.store(visible, std::memory_order_release);
+}
+
 bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer) {
   constexpr std::string_view prefix = "rbbz-menu/";
   if (!path.starts_with(prefix)) return false;
   if (!answer) return true;
   *answer = false;
   const auto suffix = path.substr(prefix.size());
+  if (suffix == "currency") {
+    *answer = g_runtime_currency_visible.load(std::memory_order_acquire);
+    return true;
+  }
   if (suffix == "rows-applied" || suffix == "headers-applied" || suffix == "pause-applied") {
     using rb_blitz::settings::boot::MenuRefreshSurface;
     const auto surface = suffix == "pause-applied" ? MenuRefreshSurface::kPause :
@@ -700,7 +758,7 @@ bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer) {
   } else if (suffix == "recommendations") {
     *answer = g_runtime_visibility.recommendations;
   } else if (suffix == "rhythmverse") {
-    *answer = g_runtime_visibility.rhythmverse;
+    *answer = rb_blitz::store::Settings()->enabled;
   }
   if (suffix == "hidden/splash_leaderboard" &&
       g_runtime_menu_query_logs.fetch_add(1, std::memory_order_relaxed) < 64)

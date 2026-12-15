@@ -83,13 +83,13 @@ inline std::array<float, 16> FitPortraitTransform(std::array<float, 16> matrix,
 // The UI thread publishes window facts; the guest draw thread consumes a copy.
 inline std::mutex portrait_viewport_mutex;
 inline PortraitViewport portrait_viewport;
-inline std::atomic<bool> mobile_viewport_active{false};
+inline std::atomic<bool> dynamic_viewport_layout_active{false};
 inline void PublishPortraitViewport(PortraitViewport viewport) {
   std::lock_guard lock(portrait_viewport_mutex);
   portrait_viewport = viewport;
-  mobile_viewport_active.store(viewport.geometry_version != 0, std::memory_order_relaxed);
+  dynamic_viewport_layout_active.store(viewport.geometry_version != 0, std::memory_order_relaxed);
 }
-inline bool MobileViewportActive() { return mobile_viewport_active.load(std::memory_order_relaxed); }
+inline bool DynamicViewportLayoutActive() { return dynamic_viewport_layout_active.load(std::memory_order_relaxed); }
 inline PortraitViewport CurrentPortraitViewport() {
   std::lock_guard lock(portrait_viewport_mutex);
   return portrait_viewport;

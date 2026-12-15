@@ -52,6 +52,8 @@ std::string_view SettingIdToken(SettingId id) {
   switch (id) {
     case SettingId::kButtonScheme:
       return "scheme";
+    case SettingId::kButtonLayoutMode:
+      return "layout_mode";
     case SettingId::kTouchLaneSwipe:
       return "touch_lane_swipe";
     case SettingId::kHideExitGame:

@@ -7,9 +7,12 @@ import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 import android.view.Display;
 import android.view.SurfaceHolder;
@@ -30,6 +33,20 @@ public final class BlitzActivity extends SDLActivity {
     private static long nextSurfaceGeneration;
     private GeometrySurface geometrySurface;
     private boolean resumed;
+
+    private static boolean isQuest() {
+        return "oculus".equalsIgnoreCase(Build.BRAND);
+    }
+
+    static int windowOrientation(int displayOrientation, boolean windowed, int width, int height) {
+        boolean landscape = width > height;
+        if (width == height || landscape == ((displayOrientation & 1) != 0)) {
+            return displayOrientation;
+        }
+        // Full-screen rotation callbacks can arrive before the surface has caught up.
+        if (!windowed) return -1;
+        return landscape ? 1 : 0;
+    }
 
     private static native void publishWindowGeometry(long generation, boolean active, int quarterTurns,
             int width, int height, int left, int top, int right, int bottom);
@@ -175,11 +192,9 @@ public final class BlitzActivity extends SDLActivity {
                     Display.Mode mode = display.getMode();
                     boolean naturalLandscape = mode.getPhysicalWidth() > mode.getPhysicalHeight();
                     int orientation = (rotation + (naturalLandscape ? 1 : 0)) % 4;
-                    boolean landscape = (orientation & 1) != 0;
-                    // Resize and insets callbacks may arrive on either side of a rotation.
-                    // A multi-window surface can intentionally have a different aspect from its display.
-                    if (isInMultiWindowMode() || surfaceWidth == surfaceHeight ||
-                            landscape == (surfaceWidth > surfaceHeight)) quarterTurns = orientation;
+                    // Quest panels can change shape while the headset display stays landscape.
+                    quarterTurns = windowOrientation(orientation, isInMultiWindowMode() || isQuest(),
+                            surfaceWidth, surfaceHeight);
                 }
             }
             publishWindowGeometry(generation, active, quarterTurns, surfaceWidth, surfaceHeight,
@@ -231,6 +246,20 @@ public final class BlitzActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
         return new String[]{"SDL3", "rb_blitz"};
+    }
+
+    @Override
+    public void loadLibraries() {
+        if (isQuest()) {
+            // Set the backend preference before SDL reads the startup environment.
+            // Horizon OS's AAudio mixer can crash when rendering a panel's audio.
+            try {
+                Os.setenv("SDL_AUDIO_DRIVER", "openslES,aaudio", false);
+            } catch (ErrnoException error) {
+                Log.w("BlitzActivity", "Could not set the Quest audio backend preference", error);
+            }
+        }
+        super.loadLibraries();
     }
 
     @Override

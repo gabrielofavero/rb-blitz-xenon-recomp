@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "installer/config/platform-packaging.json"
 sys.path.insert(0, str(ROOT / "installer/tools"))
 from runtime_inventory import target_filename, manifest_entries, vulkan_source
+from native_assets import controller_entries
+from portable_zip import DESKTOP, MARKER, README, portable_path, write_zip
 
 
 def fail(message: str) -> None:
@@ -41,7 +43,7 @@ def target_path(build: Path, name: str) -> Path:
     return build / target_filename(name, "linux")
 
 
-def stage(build: Path, destination: Path, config: dict) -> None:
+def stage(build: Path, destination: Path, config: dict, portable_arch: str | None = None) -> None:
     config["stageManifest"] = manifest_entries(config, build)
     destination.mkdir(parents=True, exist_ok=True)
     for entry in config["stageManifest"]:
@@ -69,8 +71,14 @@ def stage(build: Path, destination: Path, config: dict) -> None:
     binary_paths = {entry["to"] for entry in config["stageManifest"] if "fromTarget" in entry or entry.get("runtime")}
     for name in binary_paths:
         binary = destination / name
-        if binary.open("rb").read(4) != b"\x7fELF":
+        with binary.open("rb") as stream:
+            header = stream.read(20)
+        if header[:4] != b"\x7fELF":
             fail(f"not an ELF binary: {binary}")
+        if portable_arch:
+            machine = {"amd64": 62, "arm64": 183}[portable_arch]
+            if header[4:6] != b"\x02\x01" or int.from_bytes(header[18:20], "little") != machine:
+                fail(f"{name} does not match {portable_arch}")
     staged_names = {Path(name).name for name in binary_paths}
     for name in binary_paths:
         binary = destination / name
@@ -79,6 +87,10 @@ def stage(build: Path, destination: Path, config: dict) -> None:
         for dependency in re.findall(r"\(NEEDED\).*?\[([^]]+)\]", output):
             if dependency.startswith(("librex", "libSDL3", "libTracyClient")) and dependency not in staged_names:
                 fail(f"{binary.name} requires unstaged SDK dependency: {dependency}")
+        if portable_arch:
+            for runpath in re.findall(r"\((?:RUNPATH|RPATH)\).*?\[([^]]+)\]", output):
+                if any(not entry.startswith(("$ORIGIN", "${ORIGIN}")) for entry in runpath.split(":")):
+                    fail(f"{binary.name} has a non-relocatable loader path: {runpath}")
     forbidden = (b"CON ", b"LIVE", b"PIRS", b"XEX2", b"MZ")
     for path in destination.rglob("*"):
         if path.is_file() and path.suffix.lower() in {".xex", ".ark", ".hdr", ".pdb", ".map"}:
@@ -107,6 +119,19 @@ def nfpm_from_archive(archive: Path, expected: str, temporary: Path) -> Path:
 
 def yaml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+def portable_config(config: dict, build: Path) -> dict:
+    prefix = config["installPrefix"].lstrip("/") + "/"
+    entries = [
+        dict(entry, to=entry["to"].removeprefix(prefix).removeprefix("bin/"))
+        for entry in config["stageManifest"]
+        if entry["to"].startswith(prefix) and entry.get("fromTarget") != "rb_blitz_linux_launcher"
+    ]
+    entries += controller_entries(ROOT, build / "rb_blitz_controller_schemes", "assets/controller")
+    entries += [{"from": (DESKTOP / name).relative_to(ROOT).as_posix(), "to": name}
+                for name in (MARKER, README)]
+    return dict(config, stageManifest=entries)
 
 
 def package(stage_root: Path, out: Path, nfpm: Path, version: str, config: dict) -> None:
@@ -147,12 +172,24 @@ def main() -> None:
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--nfpm-archive", type=Path)
     parser.add_argument("--stage-only", action="store_true")
+    parser.add_argument("--portable", choices=("amd64", "arm64"), metavar="ARCH")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if sys.platform != "linux":
         fail("stage and package generation require a native Linux host")
     data = json.loads(CONFIG.read_text(encoding="utf-8"))
     config = data["linux"]
     subprocess.run([sys.executable, str(ROOT / "installer/tools/check_platform_packaging.py")], check=True)
+    if args.portable:
+        if args.nfpm_archive or args.stage_only:
+            parser.error("--portable packages a ZIP directly")
+        build = args.build_dir.resolve()
+        output = args.output or ROOT / "out/portable"
+        with tempfile.TemporaryDirectory(prefix="rb-blitz-portable-") as working:
+            stage_root = Path(working)
+            stage(build, stage_root, portable_config(config, build), args.portable)
+            write_zip(stage_root, portable_path("linux", args.portable, output.resolve()))
+        return
     if not args.stage_only and (config["nativeDependencyInventoryPending"] or
                                 config["releaseAuditPending"]):
         fail("native dependency inventory and full release audit must be completed")
@@ -173,7 +210,7 @@ def main() -> None:
         fail("pass the pinned nFPM archive with --nfpm-archive")
     with tempfile.TemporaryDirectory(prefix="rb-blitz-nfpm-") as temp_name:
         binary = nfpm_from_archive(args.nfpm_archive, config["nfpmArchiveSha256"], Path(temp_name))
-        package(stage_root, ROOT / "out/linux-package/dist", binary, version, config)
+        package(stage_root, args.output or ROOT / "out/linux-package/dist", binary, version, config)
 
 
 if __name__ == "__main__":

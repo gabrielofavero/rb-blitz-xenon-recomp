@@ -179,11 +179,16 @@ class SettingsBoot {
   // acknowledged only after the authored song-entry commands return.
   void NoteNextSongRows(const std::map<SettingId, Value>& changed, uint64_t revision);
   void AcknowledgeNextSongRefresh(uint64_t revision);
+  bool NextSongSettingPending(SettingId id, uint64_t revision) const;
+  void AcknowledgeNextSongSetting(SettingId id, uint64_t revision);
   void NoteSongSelectionRows(const std::map<SettingId, Value>& changed, uint64_t revision);
   void AcknowledgeSongSelectionRefresh(uint64_t revision);
-  void NoteControllerLayoutQueued(uint64_t ticket, uint64_t generation, const Value& value);
+  void NoteControllerLayoutQueued(SettingId id, uint64_t ticket, uint64_t generation,
+                                  const Value& value);
   void AcknowledgeControllerLayout(uint64_t ticket, const std::string& scheme);
   void NoteResolutionProfileQueued(SettingId id, uint64_t generation, const Value& value);
+  void NoteAntiAliasingQueued(uint64_t ticket, uint64_t generation, const Value& value);
+  void ObserveAntiAliasingReceipt();
   void AcknowledgeResolutionProfile(SettingId id, const Value& value, bool applied,
                                     const std::string& error = {});
   // A successful live write advances the running baseline. A failed write leaves it unchanged,
@@ -267,10 +272,14 @@ class SettingsBoot {
   // after an applier reports success.
   std::map<SettingId, Value> running_values_;
   ApplicationLedger application_ledger_;
-  uint64_t controller_layout_ticket_ = 0;
-  uint64_t controller_layout_generation_ = 0;
-  Value controller_layout_value_;
+  struct QueuedControllerLayout {
+    uint64_t ticket;
+    uint64_t generation;
+    Value value;
+  };
+  std::map<SettingId, QueuedControllerLayout> controller_layout_queue_;
   std::map<SettingId, std::pair<uint64_t, Value>> resolution_profiles_queued_;
+  uint64_t anti_aliasing_ticket_ = 0;
   unsigned application_diagnostics_logged_ = 0;
   // Rows a live apply pass could not apply this session (see `NoteRestartRows`).
   std::vector<SettingId> restart_rows_noted_;

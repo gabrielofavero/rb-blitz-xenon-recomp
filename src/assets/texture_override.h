@@ -14,6 +14,7 @@
 #include "input/input_icons.h"
 
 namespace rex::gpu { class ITextureOverrides; }
+namespace rex::hid { class IInputSystem; }
 
 namespace rb_blitz::assets {
 
@@ -70,6 +71,9 @@ void InstallControllerSchemes(const std::filesystem::path& install_root,
                               const std::function<void()>& pump_startup_window = {});
 // Queue a selected, validated token for the GPU thread. Returns false for an unavailable token.
 bool SelectControllerScheme(const std::string& id, uint64_t* ticket = nullptr);
+bool ConfigureControllerLayout(bool automatic, const std::string& manual_scheme,
+                               uint64_t* ticket = nullptr);
+void RefreshAutomaticControllerLayout(rex::hid::IInputSystem* input);
 std::optional<ControllerSchemeProgress> LatestAppliedControllerScheme();
 // Publish the image glyphs used by the currently entered mapping page. The guest list text
 // receives matching character codes; the GPU thread consumes this immutable batch in Poll().

@@ -460,12 +460,18 @@ const Node* FindEnterMethod(const Node& node) {
 }
 
 bool DrivesCommerceCallback(const Node& node) {
-  return node.tag == rb_blitz::ui::dtb::kCommand && node.kids.size() == 2 &&
-         node.kids[0].text == "store_panel" && node.kids[1].text == "on_init_commerce_success";
+  if (node.tag != rb_blitz::ui::dtb::kCommand || node.kids.size() != 3 ||
+      node.kids[0].text != "if") return false;
+  const Node& gate = node.kids[1];
+  const Node& callback = node.kids[2];
+  return gate.tag == rb_blitz::ui::dtb::kCommand && gate.kids.size() == 2 &&
+         gate.kids[0].text == "file_exists" && gate.kids[1].text == "rbbz-store/enabled" &&
+         callback.tag == rb_blitz::ui::dtb::kCommand && callback.kids.size() == 2 &&
+         callback.kids[0].text == "store_panel" && callback.kids[1].text == "on_init_commerce_success";
 }
 
 void TestStoreEntryBypass() {
-  BeginCase("the store screen drives the commerce callback on enter");
+  BeginCase("entering the store bypasses commerce only while RhythmVerse is enabled");
 
   std::vector<Node> record = StoreUiRecord();
   std::string why;

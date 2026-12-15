@@ -24,7 +24,9 @@
 #include "localization/catalog.h"
 #include "loading/hidden_tips.h"
 #include "hooks/menu_filter.h"
+#include "hooks/settings_bridge_hooks.h"
 #include "hooks/offline_powerups.h"
+#include "hooks/note_precision.h"
 #include "hooks/render_settings.h"
 #include "hooks/dlc.h"
 #include "hooks/shell_music.h"
@@ -35,12 +37,19 @@
 #include "settings/menu_payload.h"
 #include "settings/store.h"
 #include "settings/schema.h"
+#include "settings/resolution_profiles.h"
+#include "settings/window_policy.h"
 #include "settings/ultimate_runtime.h"
+#include "settings/ultimate_hud_payload.h"
+#include "settings/ultimate_scenery.h"
 #include "store/store_probe.h"
 #include "ui/settings_screen.h"
 #include "platform/game_restart.h"
 #include "platform/mobile_window_geometry.h"
 #include "ui/menu_options.h"
+#if defined(RB_BLITZ_ANDROID)
+#include "hooks/android_menu_record_cache.h"
+#endif
 
 
 namespace rb_blitz::settings {
@@ -200,9 +209,16 @@ void CollectLocale(const ui::dtb::Node& node, std::map<std::string, std::string>
 
 bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache& cache,
                         bool settings_restart_boot, const std::function<void()>& pump_startup_window) {
-  offline_powerups::SetRoutesReady(false);
+  offline_powerups::ConfigureRoutes(false, false);
+  SetDesktopOrientationRouteReady(false);
   ultimate_runtime::SetSongEntryRouteReady(false);
+  ultimate_runtime::SetLoadingGameplayRouteReady(false);
+  ultimate_runtime::SetGemsLoaderRouteReady(false);
+  ultimate_runtime::SetGameSpeedRouteReady(false);
+  ultimate_runtime::SetTrackWigglesRouteReady(false);
+  ultimate_runtime::SetSceneryRouteReady(false);
   ultimate_runtime::SetSelectionRouteReady(false);
+  ultimate_runtime::SetUnlockAllRouteReady(false);
   const auto started = std::chrono::steady_clock::now();
   // The boot icon shares this UI thread. Repaint between record reads and
   // checksum updates so a large generated menu cannot freeze its animation.
@@ -229,13 +245,16 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
         !ultimate_adapter::ReadArkIndex(bytes.data(), bytes.size(), &patch, &error)) return fail();
   }
   MenuRecords originals;
-  RecordReader read = [&](const std::string& path, Bytes* out, std::string* why) {
-    auto found = originals.find(path);
-    if (found != originals.end()) { *out = found->second; maybe_pump(); return true; }
+  auto read_into = [&](MenuRecords& source, const std::string& path, Bytes* out, std::string* why) {
+    auto found = source.find(path);
+    if (found != source.end()) { *out = found->second; maybe_pump(); return true; }
     if (!ReadRecord(vfs, patch.Find(path) ? patch : main, path, out, why)) return false;
-    originals[path] = *out;
+    source[path] = *out;
     maybe_pump();
     return true;
+  };
+  const RecordReader read = [&](const std::string& path, Bytes* out, std::string* why) {
+    return read_into(originals, path, out, why);
   };
   std::set<std::string> locale_set;
   for (const auto* index : {&main, &patch}) {
@@ -298,18 +317,6 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
         boot->service()->EffectiveValue(SettingId::kPlayCurrentSong).boolean;
   }
   const bool play_current_row = play_current_setting && menu_music_pool;
-  // The RhythmVerse entry (RhythmVerse plan P1): the store's master switch, read from the
-  // service that loaded `settings.toml`. Its own hot applier keeps the store's snapshot current, but
-  // the menu record is built once per boot, so the row's *presence* follows the boot value: switching
-  // it off stops a press immediately (the case re-checks the live gate) and removes the row on the
-  // next start, which the settings status records as P1's honest limitation.
-  bool rhythmverse_setting = false;
-  if (auto* boot = boot::SettingsBoot::Current(); boot && boot->service()) {
-    rhythmverse_setting = boot->service()->EffectiveValue(SettingId::kRhythmVerse).boolean;
-  }
-  REXLOG_INFO("settings_menu: the RhythmVerse entry is {}",
-              rhythmverse_setting ? "requested (its setting is on; a refusal is logged below)"
-                                  : "off (its setting is off)");
   REXLOG_INFO("settings_menu: \"DLC Menu Songs\" is {}; {} menu-music song(s); the Play Current "
               "Song entry is {}",
               menu_music_on ? "on" : "off", menu_music_songs.size(),
@@ -351,10 +358,13 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     const std::string precision = boot->service()->EffectiveValue(SettingId::kNotePrecision).text;
     Bytes original_scoring;
     std::string scoring_reason;
-    if (read(kScoring, &original_scoring, &scoring_reason) &&
-        PatchNotePrecision(original_scoring, precision, &scoring, &scoring_reason)) {
+    const bool has_scoring = read(kScoring, &original_scoring, &scoring_reason);
+    if (has_scoring && note_precision::Configure(original_scoring, precision, &scoring_reason)) {
+      REXLOG_INFO("settings_menu: note precision applies at song construction");
+    } else if (has_scoring &&
+               PatchNotePrecision(original_scoring, precision, &scoring, &scoring_reason)) {
       if (scoring == original_scoring) scoring.clear();
-      REXLOG_INFO("settings_menu: note precision {}", precision);
+      REXLOG_INFO("settings_menu: note precision at boot {}", precision);
     } else {
       configuration.hidden.insert("gameplay.note_precision");
       REXLOG_WARN("settings_menu: note precision unavailable: {}", scoring_reason);
@@ -371,6 +381,18 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     configuration.native_results_screenshots = true;
 #endif
     configuration.mobile_window_orientation = schema::CurrentReleaseUsesMobileWindowOrientation();
+    const auto release = schema::CurrentReleaseSettings();
+    configuration.desktop_window_orientation = !configuration.mobile_window_orientation &&
+        !schema::IsMobile(release.platform) && release.platform != schema::HostPlatform::kXbox;
+    const auto native_basis = boot->service()->ResolutionProfileDisplay(false);
+    const auto forced_basis = boot->service()->ResolutionProfileDisplay(true);
+    if (!schema::UsesDeviceRenderScale(release) &&
+        (native_basis.width != forced_basis.width || native_basis.height != forced_basis.height)) {
+      for (const bool force : {false, true}) {
+        for (const auto& choice : ProfileResolutionChoices(boot->service()->ResolutionProfileDisplay(force)))
+          configuration.desktop_resolution_choices[force].emplace_back(choice.token, choice.label);
+      }
+    }
     configuration.controller_layout_enabled =
         rb_blitz::settings::InspectRuntimeSetting("enhancements_icon_schemes").active_value == "true";
     const auto& provider = ultimate::Provider();
@@ -453,18 +475,6 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
         "demo", std::string(localization::Text("recomp.menu.demo")));
     if (provider.Active() && boot->service()->store().document().values.contains(SettingId::kUnlockAll))
       configuration.boot_booleans["unlockall"] = boot->service()->EffectiveValue(SettingId::kUnlockAll).boolean;
-    // Missing dependencies explain why a shortcut is absent this boot. Its visibility preference
-    // remains editable, so the player can restore it before enabling the dependency and restarting.
-    if (!menu_music_on) {
-      configuration.availability["general.play_current_song"] =
-          localization::Text("recomp.settings.availability.background_library");
-    } else if (!menu_music_pool) {
-      configuration.availability["general.play_current_song"] =
-          localization::Text("recomp.settings.availability.no_playable_library_songs");
-    }
-    if (!rhythmverse_setting)
-      configuration.availability["interface.hidden_main_menu.rbbz_rhythmverse"] =
-          localization::Text("recomp.settings.availability.rhythmverse_disabled");
     configuration.trial_mode = boot->service()->EffectiveValue(SettingId::kTarget).text == "demo";
     if (boot->sink()) {
       const auto& hidden = menu_filter::HiddenRows();
@@ -478,13 +488,15 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
                 "(P2 action bindings; Next/Previous and native pause/resume connected)",
                 configuration.background_music_navigation ? "on" : "off");
     configuration.play_current_song = play_current_row;
-    configuration.rhythmverse_row = rhythmverse_setting;
+    configuration.rhythmverse_row = true;
+    configuration.rhythmverse_hidden_at_boot =
+        !boot->service()->EffectiveValue(SettingId::kRhythmVerse).boolean;
     configuration.show_messages =
         boot->service()->EffectiveValue(SettingId::kShowMessages).boolean;
     configuration.show_recommendations =
         boot->service()->EffectiveValue(SettingId::kShowRecommendations).boolean;
-    configuration.show_currency =
-        boot->service()->EffectiveValue(SettingId::kShowCurrency).boolean;
+    menu_filter::SetRuntimeCurrencyVisibility(
+        boot->service()->EffectiveValue(SettingId::kShowCurrency).boolean);
     // P2's data-layer spike (RhythmVerse plan Â§5/P2): empty is the ordinary boot.
     configuration.store_local_server_root = std::string(store::LocalServerRoot());
     if (!configuration.store_local_server_root.empty()) {
@@ -502,6 +514,9 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     if (configuration.mobile_window_orientation && geometry.active) {
       const auto [short_side, long_side] = std::minmax(geometry.drawable_width, geometry.drawable_height);
       configuration.portrait_aspect = float(short_side) / long_side;
+    } else if (configuration.desktop_window_orientation) {
+      const auto portrait = PortraitCropSize(boot->service()->ResolutionProfileDisplay());
+      if (portrait.height > 0) configuration.portrait_aspect = float(portrait.width) / portrait.height;
     } else if (InterfacePortraitEnabled() && BootPortraitHeight())
       configuration.portrait_aspect = float(BootPortraitWidth()) / BootPortraitHeight();
     else if (GameplayPortraitEnabled() && GameplayPortraitHeight())
@@ -518,9 +533,8 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     visibility.hidden_rows = menu_filter::HiddenRows();
     visibility.exit_game = !boot->service()->EffectiveValue(SettingId::kHideExitGame).boolean;
     visibility.refresh_songs = refresh_row_on;
-    visibility.play_current_song = play_current_row;
+    visibility.play_current_song = play_current_setting;
     visibility.download_content = download_content_row;
-    visibility.rhythmverse = rhythmverse_setting;
     visibility.messages = configuration.show_messages;
     visibility.recommendations = configuration.show_recommendations;
     menu_filter::ReadPauseMenuVisibility(visibility, *boot->service());
@@ -535,12 +549,70 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   // skips offline prompts; use the same reason for the logo and first screen.
   const bool skip_startup_logos = settings_restart_boot ||
       rb_blitz::settings::InspectRuntimeSetting("startup_mode").active_value == "fast";
-  if (!BuildMenuRecords(read, {locale_set.begin(), locale_set.end()}, &records, &error,
-                        ultimate::Provider().Active(), refresh_row_on, &build_notes, menu_filter::HiddenRows(),
-                        skip_startup_logos, &refresh_routes, maybe_pump,
-                        InterfacePortraitEnabled(), menu_filter::SkipOfflinePromptsEnabled(),
-                        GameplayPortraitEnabled(), title::enhancements_rename_mod_settings.Get()))
-    return fail();
+  const std::vector<std::string> locales(locale_set.begin(), locale_set.end());
+  const bool merge_provider = ultimate::Provider().Active();
+  const bool portrait_interface = InterfacePortraitEnabled();
+  const bool skip_offline_prompts = menu_filter::SkipOfflinePromptsEnabled();
+  const bool portrait_gameplay = GameplayPortraitEnabled();
+  const bool rename_ultimate_settings = title::enhancements_rename_mod_settings.Get();
+  auto build_records = [&](const RecordReader& source) {
+    const bool desktop_layout = ui::screen::CurrentMenuConfiguration().desktop_window_orientation;
+    return BuildMenuRecords(source, locales, &records, &error, merge_provider, refresh_row_on,
+                            &build_notes, menu_filter::HiddenRows(), skip_startup_logos,
+                            &refresh_routes, maybe_pump, portrait_interface && !desktop_layout,
+                            skip_offline_prompts, portrait_gameplay && !desktop_layout,
+                            rename_ultimate_settings);
+  };
+#if defined(RB_BLITZ_ANDROID)
+  const auto menu_cache_root = REX_PATHS().cache_root.Get();
+  const auto menu_cache_path = menu_cache_root / "settings-menu" / "android-records.bin";
+  const auto menu_cache_key = android_menu_cache::Key(
+      locales, merge_provider, refresh_row_on, menu_filter::HiddenRows(), skip_startup_logos,
+      portrait_interface, skip_offline_prompts, portrait_gameplay, rename_ultimate_settings);
+  auto load_cache = [&] {
+    MenuRecords verified_sources;
+    const RecordReader verify = [&](const std::string& path, Bytes* out, std::string* why) {
+      return read_into(originals.contains(path) ? originals : verified_sources, path, out, why);
+    };
+    if (!android_menu_cache::Load(menu_cache_path, menu_cache_key, verify, &records,
+                                  &refresh_routes, &build_notes)) return false;
+    // The checksum database must only see originals used by the current recipe.
+    originals.merge(verified_sources);
+    return true;
+  };
+  if (menu_cache_key.empty() || menu_cache_root.empty()) {
+    if (!build_records(read)) return fail();
+  } else if (load_cache()) {
+    REXLOG_INFO("settings_menu: reused {} generated Android records", records.size());
+  } else {
+    android_menu_cache::Dependencies dependencies;
+    const RecordReader track_inputs = [&](const std::string& path, Bytes* out, std::string* why) {
+      const bool found = read(path, out, why);
+      if (!dependencies.contains(path)) {
+        dependencies.emplace(path, found ? android_menu_cache::Digest(*out) : std::string{});
+      }
+      return found;
+    };
+    if (!build_records(track_inputs)) return fail();
+    std::string cache_error;
+    if (!android_menu_cache::Save(menu_cache_path, menu_cache_key, dependencies, records,
+                                  refresh_routes, build_notes, &cache_error) && !cache_error.empty()) {
+      REXLOG_WARN("settings_menu: could not cache generated records: {}", cache_error);
+    }
+  }
+#else
+  if (!build_records(read)) {
+    auto configuration = ui::screen::CurrentMenuConfiguration();
+    if (!configuration.desktop_window_orientation) return fail();
+    REXLOG_WARN("settings_menu: could not install live desktop orientation: {}", error);
+    configuration.desktop_window_orientation = false;
+    ui::screen::ConfigureMenu(std::move(configuration));
+    records.clear();
+    build_notes.clear();
+    error.clear();
+    if (!build_records(read)) return fail();
+  }
+#endif
   ApplyLoadingTipProbe(read, records);
   if (ui::screen::CurrentMenuConfiguration().controller_layout_enabled && assets::InputIconsAvailable()) {
     // The native lane scene references this texture and embeds the same mip data.
@@ -556,18 +628,35 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   const bool offline_powerups_requested = offline_powerups_eligible && title::enhancements_unlock_powerups.Get();
   std::string offline_powerup_reason;
   const bool offline_powerup_routes = InstallOfflinePowerupRoutes(
-      read, offline_powerups_requested, &records, &offline_powerup_reason);
-  if (offline_powerups_requested && !offline_powerup_routes)
+      read, offline_powerups_eligible, &records, &offline_powerup_reason);
+  if (offline_powerups_eligible && !offline_powerup_routes)
     REXLOG_WARN("offline_powerups: retail routes declined: {}", offline_powerup_reason);
   if (offline_powerups_eligible && !offline_powerups_requested)
     REXLOG_INFO("offline_powerups: disabled by boot preference");
   PumpStartupWindow(pump_startup_window);
   bool song_entry_patched = false;
+  bool loading_gameplay_patched = false;
+  bool gems_loader_patched = false;
+  bool game_speed_patched = false;
+  bool track_wiggles_patched = false;
+  bool scenery_patched = false;
   bool song_selection_patched = false;
+  bool live_hud_patched = false;
+  bool unlock_all_patched = false;
   if (ultimate::Provider().Active()) {
+    constexpr char kSplash[] = "ui/splash/gen/splash.dtb";
     constexpr char kSongEntry[] = "ulti/gen/ulti_game_enter.dtb";
     Bytes original;
     std::string reason;
+    if (auto splash = records.find(kSplash); splash != records.end()) {
+      Bytes patched;
+      if (ultimate_runtime::PatchUnlockAllRecord(splash->second, &patched, &reason)) {
+        splash->second = std::move(patched);
+        unlock_all_patched = true;
+      }
+    }
+    if (!unlock_all_patched)
+      REXLOG_WARN("settings_menu: Ultimate Unlock All live route unavailable: {}", reason);
     if (read(kSongEntry, &original, &reason)) {
       Bytes patched;
       if (ultimate_runtime::PatchSongEntryRecord(original, &patched, &reason)) {
@@ -577,24 +666,37 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     }
     if (!song_entry_patched)
       REXLOG_WARN("settings_menu: Ultimate song-entry refresh unavailable: {}", reason);
-    // Track and scenery retain their guarded construction trials.
-    for (const auto& [path, tokens] : std::array{
-             std::pair{"config/gen/track.dtb",
-                       std::span<const std::string_view>(ultimate_runtime::kTrackTokens)},
-             std::pair{"config/gen/plot_info.dtb",
-                       std::span<const std::string_view>(ultimate_runtime::kPlotTokens)}}) {
-      Bytes original;
-      std::string trial_reason;
-      if (read(path, &original, &trial_reason)) {
-        Bytes patched;
-        if (ultimate_runtime::PatchConstructionRecord(original, tokens, &patched, &trial_reason)) {
-          records[path] = std::move(patched);
-          REXLOG_INFO("settings_menu: Ultimate construction trial installed at '{}'", path);
-          continue;
-        }
+    const auto patch_gameplay_record = [&](const char* path, auto patch) {
+      Bytes source, patched;
+      std::string why;
+      const auto staged = records.find(path);
+      if ((staged != records.end() || read(path, &source, &why)) &&
+          patch(staged != records.end() ? staged->second : source, &patched, &why)) {
+        records.insert_or_assign(path, std::move(patched));
+        return true;
       }
-      REXLOG_WARN("settings_menu: Ultimate construction trial unavailable at '{}': {}",
-                  path, trial_reason);
+      REXLOG_WARN("settings_menu: Ultimate gameplay refresh unavailable at '{}': {}", path, why);
+      return false;
+    };
+    if (song_entry_patched) {
+      loading_gameplay_patched = patch_gameplay_record(
+          "ui/loading/gen/loading.dtb", ultimate_runtime::PatchLoadingGameplayRecord);
+      if (loading_gameplay_patched) {
+        gems_loader_patched = patch_gameplay_record(
+            "ulti/gen/ulti_funcs.dtb", ultimate_runtime::PatchGemsLoaderRecord);
+        game_speed_patched = patch_gameplay_record(
+            "ulti/gen/beatmatcher_callbacks.dtb", ultimate_runtime::PatchBeatmatcherRecord);
+      }
+    }
+    track_wiggles_patched = patch_gameplay_record(
+        "config/gen/track.dtb", ultimate_runtime::PatchTrackWigglesRecord);
+    Bytes plot_info;
+    if (read("config/gen/plot_info.dtb", &plot_info, &reason) &&
+        ultimate_runtime::HasScenerySelectors(plot_info, &reason)) {
+      scenery_patched = patch_gameplay_record(
+          "ui/loading/gen/loading.dtb", ultimate_runtime::PatchLoadingSceneryRecord);
+    } else {
+      REXLOG_WARN("settings_menu: Ultimate scenery selectors unavailable: {}", reason);
     }
     constexpr char kSongSelection[] = "ui/song_select/gen/song_select.dtb";
     if (const auto found = records.find(kSongSelection); found != records.end()) {
@@ -606,6 +708,11 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     }
     if (!song_selection_patched)
       REXLOG_WARN("settings_menu: Ultimate Personal Best selection refresh unavailable: {}", reason);
+    if (song_entry_patched && song_selection_patched) {
+      live_hud_patched = ultimate_runtime::InstallLiveHud(read, records, &reason);
+      if (!live_hud_patched)
+        REXLOG_WARN("settings_menu: Ultimate live HUD refresh unavailable: {}", reason);
+    }
   }
   if (skip_startup_logos) REXLOG_INFO("startup: native logo playlist skipped for this boot ({})",
                                       settings_restart_boot ? "settings restart" : "fast preference");
@@ -662,15 +769,29 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   PumpStartupWindow(pump_startup_window);
   constexpr std::string_view mount = "\\Device\\BlitzSettingsMenu";
   if(!fs::MountPayloadOverlay(*vfs,mount,root,"game:",{}, {}, {}, &error))return fail();
+  std::array<bool, localization::kLocales.size()> installed_locales{};
+  for (size_t i = 0; i < installed_locales.size(); ++i) {
+    installed_locales[i] = records.contains(
+        "ui/locale/" + std::string(localization::kLocales[i]) + "/gen/locale_keep.dtb");
+  }
+  bridge::SetInstalledLocales(installed_locales);
   // In the generated Ultimate playlist the logo with the replacement artwork
   // is the final entry. Publish that contract only after mounting the records.
   hooks::startup_splasher::ultimate_logo_playlist_installed =
       records.contains("ui/startup/gen/esrb.milo_xbox");
   ultimate::EnableSettingsArchive(runtime);
-  offline_powerups::SetRoutesReady(offline_powerup_routes);
+  SetDesktopOrientationRouteReady(ui::screen::CurrentMenuConfiguration().desktop_window_orientation);
+  offline_powerups::ConfigureRoutes(offline_powerup_routes, offline_powerups_requested);
   if (offline_powerup_routes) REXLOG_INFO("offline_powerups: retail routes ready for offline play");
   ultimate_runtime::SetSongEntryRouteReady(song_entry_patched);
+  ultimate_runtime::SetLoadingGameplayRouteReady(loading_gameplay_patched);
+  ultimate_runtime::SetGemsLoaderRouteReady(gems_loader_patched);
+  ultimate_runtime::SetGameSpeedRouteReady(game_speed_patched);
+  ultimate_runtime::SetTrackWigglesRouteReady(track_wiggles_patched);
+  ultimate_runtime::SetSceneryRouteReady(scenery_patched);
   ultimate_runtime::SetSelectionRouteReady(song_selection_patched);
+  ultimate_runtime::SetHudRouteReady(live_hud_patched);
+  ultimate_runtime::SetUnlockAllRouteReady(unlock_all_patched);
   if (song_entry_patched)
     REXLOG_INFO("settings_menu: Ultimate song-entry refresh installed in the mounted archive");
   menu_filter::SetRuntimeMenuRefreshReady(refresh_routes.ready(), true);
@@ -678,16 +799,28 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
     REXLOG_WARN("settings_menu: menu-return refresh unavailable (rows={}, headers={}); "
                 "affected settings retain their restart requirement",
                 refresh_routes.rows, refresh_routes.headers);
+#if defined(RB_BLITZ_ANDROID)
+  std::vector<menu_filter::ChecksumRetarget> checksums;
+  checksums.reserve(records.size());
+#endif
   for (const auto& [path, replacement] : records) {
     const auto original = originals.find(path);
     if (original == originals.end()) continue;
+#if defined(RB_BLITZ_ANDROID)
+    auto& change = checksums.emplace_back();
+    menu_options::Sha1Digest(original->second.data(), original->second.size(), change.before.data());
+    menu_options::Sha1Digest(replacement.data(), replacement.size(), change.after.data());
+#else
     uint8_t before[20], after[20];
     menu_options::Sha1Digest(original->second.data(), original->second.size(), before);
     menu_options::Sha1Digest(replacement.data(), replacement.size(), after);
-    menu_filter::RetargetRecord(runtime->GetMembase().GetBase(), before, after,
-                                maybe_pump);
+    menu_filter::RetargetRecord(runtime->GetMembase().GetBase(), before, after, maybe_pump);
+#endif
     maybe_pump();
   }
+#if defined(RB_BLITZ_ANDROID)
+  menu_filter::RetargetRecords(runtime->GetMembase().GetBase(), checksums, maybe_pump);
+#endif
   REXLOG_INFO("settings_menu: mounted {} generated records over {} provider records in {} ms "
               "(build={} ms, assemble={} ms, write={} ms)",
               records.size(), patch.entries.size(),
