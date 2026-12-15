@@ -404,6 +404,17 @@ bool PrepareHintScene(const std::vector<uint8_t>& icon_scene, std::vector<uint8_
       PutFloat(glyph + 10, float(kPrivateIconSize) / kPrivateFontCellWidth);
       PutFloat(glyph + 14, float(kPrivateIconSize) / kPrivateFontCellWidth);
     }
+    for (size_t i = 0; i < loading::kOverdriveIcons.size(); ++i) {
+      const auto code = loading::kOverdriveIcons[i].glyph;
+      const auto index = kLoadingOverdriveFirstTile + static_cast<uint32_t>(i);
+      uint8_t* glyph = bytes.data() + table + code * 18;
+      if (glyph[0] != 0 || glyph[1] != code)
+        return Fail(error, "loading Overdrive glyph changed");
+      PutFloat(glyph + 2, float(PrivateIconX(index)) / kAtlasSize);
+      PutFloat(glyph + 6, float(PrivateIconY(index) - kPrivateInset) / kAtlasSize);
+      PutFloat(glyph + 10, float(kLoadingOverdriveWidth) / kPrivateFontCellWidth);
+      PutFloat(glyph + 14, float(kLoadingOverdriveWidth) / kPrivateFontCellWidth);
+    }
   }
   // Both scenes use the same texture identity and pixels; their glyph tables differ.
   return PackStored(bytes, scene, error);

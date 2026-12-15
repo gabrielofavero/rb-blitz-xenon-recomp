@@ -459,7 +459,7 @@ int main() {
 
   // The private texture uses all 1024 pixels and must keep its first and last
   // slots inside separate 68-pixel cells, including transparent padding.
-  std::vector<rb_blitz::input::icons::Icon> private_page(font::kIconCount, key_icon);
+  std::vector<rb_blitz::input::icons::Icon> private_page(font::kAtlasIconCount, key_icon);
   Check(rb_blitz::assets::input_font_atlas::ComposePrivate(
       blocks, nullptr, private_page, &font_levels), "private font composition failed");
   Check(font_levels.size() == font::kMipCount &&
@@ -472,6 +472,17 @@ int main() {
           "private icon missing from its cell");
     Check(decoded_font[(size_t(y + 32) * 1024 + x - 1) * 4 + 3] == 0,
           "private icon crossed cell padding");
+  }
+  for (uint32_t index = font::kLoadingOverdriveFirstTile; index < font::kAtlasIconCount; ++index) {
+    const uint32_t x = font::PrivateIconX(index), y = font::PrivateIconY(index);
+    const auto alpha = [&](uint32_t dx, uint32_t dy) {
+      return decoded_font[(size_t(y + dy) * font::kAtlasSize + x + dx) * 4 + 3];
+    };
+    Check(alpha(font::kLoadingOverdriveWidth / 2,
+                font::kLoadingOverdriveArtTop + font::kLoadingOverdriveArtSize / 2) > 200,
+          "loading Power-up artwork missing from its inline glyph");
+    Check(alpha(font::kLoadingOverdriveWidth + 2, 16) == 0 && alpha(16, 60) == 0,
+          "loading Power-up artwork exceeds its inline bounds");
   }
 
   rb_blitz::input::icons::Icon source_image;

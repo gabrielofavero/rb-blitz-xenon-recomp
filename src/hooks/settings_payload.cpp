@@ -23,6 +23,7 @@
 #include "assets/texture_override.h"
 #include "localization/catalog.h"
 #include "loading/hidden_tips.h"
+#include "loading/overdrive_icon.h"
 #include "hooks/menu_filter.h"
 #include "hooks/settings_bridge_hooks.h"
 #include "hooks/offline_powerups.h"
@@ -615,12 +616,14 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
 #endif
   ApplyLoadingTipProbe(read, records);
   if (ui::screen::CurrentMenuConfiguration().controller_layout_enabled && assets::InputIconsAvailable()) {
-    // The native lane scene references this texture and embeds the same mip data.
-    constexpr char overdrive_texture[] = "ui/powerup_select/img/gen/overdrive_keep.bmp_xbox";
-    Bytes icon;
-    std::string why;
-    if (!read(overdrive_texture, &icon, &why) || !assets::PublishLoadingOverdriveIcon(icon))
-      REXLOG_WARN("loading tips: Overdrive artwork unavailable in {}", overdrive_texture);
+    for (size_t i = 0; i < loading::kOverdriveIcons.size(); ++i) {
+      const auto path = "ui/powerup_select/img/gen/" +
+          std::string(loading::kOverdriveIcons[i].powerup) + "_keep.bmp_xbox";
+      Bytes icon;
+      std::string why;
+      if (!read(path, &icon, &why) || !assets::PublishLoadingOverdriveIcon(i, icon))
+        REXLOG_WARN("loading tips: Overdrive artwork unavailable in {}", path);
+    }
   }
   if (!scoring.empty()) records[kScoring] = std::move(scoring);
   const auto* active_boot = boot::SettingsBoot::Current();

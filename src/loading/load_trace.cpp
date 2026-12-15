@@ -3,9 +3,11 @@
 // never attempt to continue a faulted guest or manufacture native completion.
 #include "loading/load_trace.h"
 #include "loading/crash_recovery.h"
+#include "loading/overdrive_icon.h"
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 
 #include "settings/runtime_settings.h"
 #include <rex/ppc/hook.h>
@@ -24,6 +26,7 @@ namespace rb_blitz::loading {
 namespace {
 bool enabled = false; // configured once before guest launch
 std::atomic<uint64_t> song_load_generation{0};
+std::atomic<size_t> song_load_overdrive{kOverdriveIcons.size()};
 // Hooks run on their calling guest thread. Keeping each observation thread-local
 // avoids turning a trace into a cross-thread screen/object owner.
 struct Trace {
@@ -58,6 +61,11 @@ void ConfigureLoadTrace() {
 
 uint64_t SongLoadGeneration() { return song_load_generation.load(std::memory_order_relaxed); }
 
+std::optional<size_t> SongLoadOverdriveIcon() {
+  const auto index = song_load_overdrive.load(std::memory_order_relaxed);
+  return index < kOverdriveIcons.size() ? std::optional{index} : std::nullopt;
+}
+
 void ObserveLoadFrame(uint8_t* base, uint32_t manager) {
   if (!enabled || !manager || !trace.active) return;
   const auto screen = U32(base, manager + 44);
@@ -78,6 +86,14 @@ void ObserveLoadFrame(uint8_t* base, uint32_t manager) {
 // These helpers observe the live object only inside its own method invocation.
 // No saved pointer is dereferenced after unload, and no host timer calls guests.
 void TraceBegin(uint8_t* base, uint32_t screen, uint32_t caller) {
+  // LoadingScreen's equipped symbol vector supplies the three native loading
+  // widgets in order. The first symbol is the active (Overdrive) slot.
+  const auto equipment = U32(base, screen + 80);
+  const auto end = U32(base, screen + 84);
+  const auto symbol = equipment && end > equipment ? U32(base, equipment) : 0;
+  const auto* name = symbol ? reinterpret_cast<const char*>(base + symbol) : "";
+  song_load_overdrive.store(OverdriveIconIndex({name, strnlen(name, 32)})
+                               .value_or(kOverdriveIcons.size()), std::memory_order_relaxed);
   song_load_generation.fetch_add(1, std::memory_order_relaxed);
   if (!enabled) return;
   ++trace.generation;

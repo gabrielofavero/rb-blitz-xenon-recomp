@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "loading/overdrive_icon.h"
+
 namespace rb_blitz::ui::input_font {
 
 inline constexpr char kResultsSharedRecord[] = "ui/results_hub/gen/results_shared.milo_xbox";
@@ -335,8 +337,6 @@ inline constexpr uint32_t kHintFirst = 101;
 // sheet, and the splash's 0x80 glyph samples the dedicated Start tile.
 inline constexpr uint32_t kCalibrationTapIcon = kHintFirst;
 inline constexpr uint32_t kCalibrationTapGlyphCode = 0x90;
-// Next-tab uses slot 13 only in the separate buttons sheet.
-inline constexpr uint32_t kLoadingOverdriveHint = 13;
 inline constexpr uint32_t kSplashStartHint = 15;
 inline constexpr uint32_t kSplashGlyphCode = 0x80;
 inline constexpr uint32_t kInterfaceStartHint = 4;
@@ -369,6 +369,11 @@ inline constexpr uint32_t kPrivateIconSize = 64;
 inline constexpr uint32_t kPrivateCellSize = 68;
 inline constexpr uint32_t kPrivateColumns = 15;
 inline constexpr uint32_t kPrivateInset = 2;
+inline constexpr uint32_t kLoadingOverdriveFirstTile = kIconCount;
+inline constexpr uint32_t kAtlasIconCount = kLoadingOverdriveFirstTile + loading::kOverdriveIcons.size();
+inline constexpr uint32_t kLoadingOverdriveArtSize = 32;
+inline constexpr uint32_t kLoadingOverdriveWidth = 38;
+inline constexpr uint32_t kLoadingOverdriveArtTop = 7;
 inline constexpr float kPrivateFontCellWidth = 68.0f;
 inline constexpr float kPrivateFontCellHeight = 68.0f;
 inline constexpr uint32_t PrivateIconX(uint32_t index) {
@@ -378,7 +383,7 @@ inline constexpr uint32_t PrivateIconY(uint32_t index) {
   return (index / kPrivateColumns) * kPrivateCellSize + kPrivateInset;
 }
 static_assert(kPrivateColumns * kPrivateCellSize <= kAtlasSize);
-static_assert(((kIconCount + kPrivateColumns - 1) / kPrivateColumns) * kPrivateCellSize <=
+static_assert(((kAtlasIconCount + kPrivateColumns - 1) / kPrivateColumns) * kPrivateCellSize <=
               kAtlasSize);
 inline constexpr uint32_t IconSize(uint32_t) { return kIconSize; }
 inline constexpr uint32_t IconX(uint32_t index) {

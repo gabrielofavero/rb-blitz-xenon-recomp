@@ -92,6 +92,12 @@ that three lines stay fully visible and stationary and that longer text
 scrolls. Rotate on Results and verify the native footer in landscape with
 touch and a controller. Exercise Continue and Save Screenshot where offered.
 
+The mobile adapter also needs an Overdrive loading-tip case. Force
+`loading_tip_03`, launch with Bandmate and then with 2X, and compare the
+inline artwork with the equipped icon on the same screen. Check that the
+artwork fits within its line in portrait and landscape on iOS and Android.
+Repeat with physical input to verify the tip switches to the bound action.
+
 ### D3. Put every setting under an executable case
 
 Build the inventory from the runtime [settings schema](../../../src/settings/schema.cpp),

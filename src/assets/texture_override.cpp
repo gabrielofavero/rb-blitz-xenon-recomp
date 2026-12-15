@@ -144,6 +144,8 @@ struct FontVariant {
   Levels private_font;
   CalibrationLevels calibration;
 };
+using OverdriveIcons = std::array<std::shared_ptr<const input::icons::Icon>,
+                                 loading::kOverdriveIcons.size()>;
 struct FontJob {
   uint64_t revision = 0;
   std::string scheme;
@@ -152,12 +154,12 @@ struct FontJob {
   std::array<input::icons::Icon, 3> calibration;
   std::shared_ptr<const std::vector<uint8_t>> original_font;
   std::shared_ptr<const std::vector<uint8_t>> original_buttons;
-  std::shared_ptr<const input::icons::Icon> loading_overdrive;
+  OverdriveIcons loading_overdrive;
 };
 struct FontResult {
   uint64_t revision = 0;
   bool valid = true;
-  bool has_loading_overdrive = false;
+  uint32_t loading_overdrive_mask = 0;
   std::array<FontVariant, 3> variants;
   CalibrationLevels touch_calibration;
 };
@@ -256,11 +258,14 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
     pending_icons_ = std::move(icons);
     has_pending_icons_ = true;
   }
-  void PublishLoadingOverdrive(std::shared_ptr<const input::icons::Icon> icon) {
+  void PublishLoadingOverdrive(size_t index, std::shared_ptr<const input::icons::Icon> icon) {
     std::lock_guard lock(pending_mutex_);
-    pending_loading_overdrive_ = std::move(icon);
+    pending_loading_overdrive_[index] = std::move(icon);
   }
-  bool LoadingOverdriveReady() const { return loading_overdrive_ready_.load(); }
+  bool LoadingOverdriveReady(size_t index) const {
+    return index < loading::kOverdriveIcons.size() &&
+        (loading_overdrive_ready_.load() & (1u << index));
+  }
   void PublishHints(std::string signature,
                     std::array<std::vector<input::icons::Icon>, 3> variants,
                     std::array<input::icons::Icon, 3> calibration,
@@ -290,7 +295,6 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
       }
       FontResult result;
       result.revision = job.revision;
-      result.has_loading_overdrive = bool(job.loading_overdrive);
       const auto* tap = registry_.has_touch ? registry_.touch.InputFor("touch:tap") : nullptr;
       if (tap) result.touch_calibration = ComposeCalibrationPair(registry_.touch, tap);
       const auto* scheme = registry_.Find(job.scheme);
@@ -304,9 +308,6 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
           icons[ui::input_font::RowGlyphIndex(static_cast<uint32_t>(i))] = job.rows[i];
         for (size_t i = 0; i < job.hints[family].size() && i < ui::input_font::kHintCount; ++i)
           icons[ui::input_font::kHintFirst + i] = job.hints[family][i];
-        if (job.loading_overdrive)
-          icons[ui::input_font::kHintFirst + ui::input_font::kLoadingOverdriveHint] =
-              *job.loading_overdrive;
         if (tap) {
           auto& icon = icons[ui::input_font::kCalibrationTapIcon];
           icon = {};
@@ -317,9 +318,16 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
         }
         auto& variant = result.variants[family];
         Levels composed;
-        if (!input_font_atlas::Compose(*job.original_font, *job.original_buttons,
-                                       scheme, icons, &composed) ||
-            !input_font_atlas::ComposeRetail(*job.original_font, composed, &variant.retail) ||
+        const bool retail_ready = input_font_atlas::Compose(*job.original_font, *job.original_buttons,
+                                                            scheme, icons, &composed) &&
+            input_font_atlas::ComposeRetail(*job.original_font, composed, &variant.retail);
+        icons.resize(ui::input_font::kAtlasIconCount, blank);
+        for (size_t i = 0; i < job.loading_overdrive.size(); ++i) {
+          if (!job.loading_overdrive[i]) continue;
+          icons[ui::input_font::kLoadingOverdriveFirstTile + i] = *job.loading_overdrive[i];
+          result.loading_overdrive_mask |= 1u << i;
+        }
+        if (!retail_ready ||
             !input_font_atlas::ComposePrivate(*job.original_buttons, scheme, icons,
                                                &variant.private_font)) {
           result.valid = false;
@@ -354,8 +362,9 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
       next = std::move(pending_);
       pending_.clear();
       next_ticket = std::exchange(pending_ticket_, 0);
-      if (pending_loading_overdrive_) {
-        loading_overdrive_ = std::move(pending_loading_overdrive_);
+      for (size_t i = 0; i < pending_loading_overdrive_.size(); ++i) {
+        if (!pending_loading_overdrive_[i]) continue;
+        loading_overdrive_[i] = std::move(pending_loading_overdrive_[i]);
         overdrive_changed = true;
       }
       if (has_pending_icons_) {
@@ -447,7 +456,7 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
         if (completed_job_->valid) installed_font_revision_ = font_revision_;
         font_variants_ = std::move(completed_job_->variants);
         touch_calibration_ = std::move(completed_job_->touch_calibration);
-        loading_overdrive_ready_.store(completed_job_->valid && completed_job_->has_loading_overdrive);
+        loading_overdrive_ready_.store(completed_job_->valid ? completed_job_->loading_overdrive_mask : 0);
         completed_job_.reset();
         fonts_ready = true;
       } else if (completed_job_) completed_job_.reset();
@@ -679,9 +688,9 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
   CalibrationLevels touch_calibration_;
   bool using_touch_ = false;
   std::vector<input::icons::Icon> pending_icons_;
-  std::shared_ptr<const input::icons::Icon> pending_loading_overdrive_;
-  std::shared_ptr<const input::icons::Icon> loading_overdrive_;
-  std::atomic<bool> loading_overdrive_ready_{false};
+  OverdriveIcons pending_loading_overdrive_;
+  OverdriveIcons loading_overdrive_;
+  std::atomic<uint32_t> loading_overdrive_ready_{0};
   std::array<std::vector<input::icons::Icon>, 3> pending_hints_;
   std::array<input::icons::Icon, 3> pending_calibration_;
   std::unordered_map<uint64_t, int> calibration_hashes_;
@@ -924,9 +933,9 @@ void PublishInputIcons(std::string signature, std::vector<input::icons::Icon> ic
   if (const auto provider = std::atomic_load(&g_scheme_provider))
     provider->PublishIcons(std::move(signature), std::move(icons));
 }
-bool PublishLoadingOverdriveIcon(const std::vector<uint8_t>& texture) {
+bool PublishLoadingOverdriveIcon(size_t index, const std::vector<uint8_t>& texture) {
   const auto provider = std::atomic_load(&g_scheme_provider);
-  if (!provider) return false;
+  if (!provider || index >= loading::kOverdriveIcons.size()) return false;
   TextureEnvelope envelope;
   if (!ParseTextureEnvelope(texture.data(), texture.size(), &envelope, nullptr) ||
       envelope.width > 512 || envelope.height > 512) return false;
@@ -936,13 +945,13 @@ bool PublishLoadingOverdriveIcon(const std::vector<uint8_t>& texture) {
   icon->art = input::icons::Art::kPackageImage;
   icon->width = envelope.width;
   icon->height = envelope.height;
-  provider->PublishLoadingOverdrive(std::move(icon));
+  provider->PublishLoadingOverdrive(index, std::move(icon));
   return true;
 }
 
-bool LoadingOverdriveIconReady() {
+bool LoadingOverdriveIconReady(size_t index) {
   const auto provider = std::atomic_load(&g_scheme_provider);
-  return provider && provider->LoadingOverdriveReady();
+  return provider && provider->LoadingOverdriveReady(index);
 }
 
 void PublishHintIcons(std::string signature,

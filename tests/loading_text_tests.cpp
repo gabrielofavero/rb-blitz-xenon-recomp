@@ -5,6 +5,7 @@
 
 #include "input/tutorial_text.h"
 #include "loading/loading_text.h"
+#include "loading/overdrive_icon.h"
 #include "localization/catalog.h"
 
 namespace {
@@ -37,6 +38,14 @@ std::string FieldValue(Field field) {
 }  // namespace
 
 int main() {
+  using rb_blitz::loading::OverdriveIconIndex;
+  using rb_blitz::loading::kOverdriveIcons;
+  const auto bandmate = OverdriveIconIndex("autoplay");
+  const auto multiplier = OverdriveIconIndex("overdrive");
+  Check(bandmate && multiplier && kOverdriveIcons[*bandmate].glyph != kOverdriveIcons[*multiplier].glyph,
+        "Bandmate and 2X use their own Overdrive glyphs");
+  Check(!OverdriveIconIndex("none") && !OverdriveIconIndex("mine") && !OverdriveIconIndex(""),
+        "Empty and passive Power-ups have no Overdrive glyph");
   constexpr std::string_view original = "Native message";
   constexpr std::string_view catalog = "recomp.loading.tip_03";
   for (const auto& entry : kTokenOverrides) {

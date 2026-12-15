@@ -4356,7 +4356,7 @@ bool UpdateLoadingTip(PPCContext& ctx, uint8_t* base, uint32_t label) {
     uint64_t bindings = 0, device = 0;
     Mode mode = Mode::kDefault;
     bool atlas_available = false;
-    bool overdrive_icon = false;
+    char overdrive_glyph = 0;
     std::string original;
     std::string text;
   };
@@ -4405,11 +4405,15 @@ bool UpdateLoadingTip(PPCContext& ctx, uint8_t* base, uint32_t label) {
   const auto view = icons::Capture(device.scheme, family, assets::ControllerSchemeRegistry());
   const bool private_font = ui::screen::CurrentMenuConfiguration().controller_layout_enabled;
   const bool atlas_available = !device.using_touch && private_font && assets::InputIconsAvailable();
-  const bool overdrive_icon = device.using_touch && override->token == loading::text::kPowerupTipToken &&
-                              private_font && assets::LoadingOverdriveIconReady();
+  char overdrive_glyph = 0;
+  if (device.using_touch && override->token == loading::text::kPowerupTipToken && private_font) {
+    const auto index = loading::SongLoadOverdriveIcon();
+    if (index && assets::LoadingOverdriveIconReady(*index))
+      overdrive_glyph = loading::kOverdriveIcons[*index].glyph;
+  }
   if (previously_rendered && last.locale == locale && last.mode == mode &&
       last.bindings == view.revision && last.device == device.revision &&
-      last.atlas_available == atlas_available && last.overdrive_icon == overdrive_icon) return true;
+      last.atlas_available == atlas_available && last.overdrive_glyph == overdrive_glyph) return true;
 
   const bool hint_slots = atlas_available && device.family == device.loading_family;
   std::shared_ptr<const ui::input_icon_rows::Catalog> source_slots;
@@ -4426,8 +4430,7 @@ bool UpdateLoadingTip(PPCContext& ctx, uint8_t* base, uint32_t label) {
   auto desired = loading::text::Resolve(locale, override->catalog, mode, original,
       [&](loading::text::Field field) {
         if (device.using_touch && field == loading::text::Field::kTouchOverdrive) {
-          if (overdrive_icon)
-            return LoadingGlyph(ui::input_font::GlyphCode(ui::input_font::kLoadingOverdriveHint));
+          if (overdrive_glyph) return LoadingGlyph(overdrive_glyph);
           return std::string(localization::Text(locale, "recomp.loading.overdrive_icon"));
         }
         return device.using_touch ? std::string{} :
@@ -4442,7 +4445,7 @@ bool UpdateLoadingTip(PPCContext& ctx, uint8_t* base, uint32_t label) {
     __imp__sub_824BC7D0(call.ctx, base);
   }
   last = {load, directory, label, token, locale, view.revision, device.revision,
-          mode, atlas_available, overdrive_icon, original, std::move(desired)};
+          mode, atlas_available, overdrive_glyph, original, std::move(desired)};
   return true;
 }
 

@@ -961,19 +961,22 @@ void CheckPrivateFontGeometry(const std::vector<uint8_t>& scene, bool hint) {
     const size_t table = at - 576;
     CHECK_EQ(be32(table - 12), std::bit_cast<uint32_t>(cell / font::kAtlasSize));
     CHECK_EQ(be32(table - 8), std::bit_cast<uint32_t>(cell / font::kAtlasSize));
-    const auto check_glyph = [&](uint32_t code, uint32_t index) {
+    const auto check_glyph = [&](uint32_t code, uint32_t index, float width) {
       const size_t glyph = table + code * 18;
       const float x = float(font::PrivateIconX(index)) / font::kAtlasSize;
       const float y = float(font::PrivateIconY(index) - font::kPrivateInset) / font::kAtlasSize;
       CHECK_EQ(be32(glyph + 2), std::bit_cast<uint32_t>(x));
       CHECK_EQ(be32(glyph + 6), std::bit_cast<uint32_t>(y));
-      CHECK_EQ(be32(glyph + 10), std::bit_cast<uint32_t>(glyph_width));
-      CHECK_EQ(be32(glyph + 14), std::bit_cast<uint32_t>(glyph_width));
+      CHECK_EQ(be32(glyph + 10), std::bit_cast<uint32_t>(width));
+      CHECK_EQ(be32(glyph + 14), std::bit_cast<uint32_t>(width));
     };
     if (hint) {
-      check_glyph(font::kSplashGlyphCode, font::kHintFirst + font::kSplashStartHint);
-      check_glyph(font::kCalibrationTapGlyphCode, font::kCalibrationTapIcon);
-    } else check_glyph(font::GlyphCode(0), 0);
+      check_glyph(font::kSplashGlyphCode, font::kHintFirst + font::kSplashStartHint, glyph_width);
+      check_glyph(font::kCalibrationTapGlyphCode, font::kCalibrationTapIcon, glyph_width);
+      for (uint32_t i = 0; i < rb_blitz::loading::kOverdriveIcons.size(); ++i)
+        check_glyph(rb_blitz::loading::kOverdriveIcons[i].glyph, font::kLoadingOverdriveFirstTile + i,
+                    float(font::kLoadingOverdriveWidth) / cell);
+    } else check_glyph(font::GlyphCode(0), 0, glyph_width);
   }
   CHECK_EQ(tables, size_t{4});
 }

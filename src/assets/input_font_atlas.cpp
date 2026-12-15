@@ -177,7 +177,7 @@ bool ComposePrivate(const std::vector<uint8_t>& original_buttons,
                     const std::vector<input::icons::Icon>& icons,
                     std::vector<std::vector<uint8_t>>* levels) {
   namespace font = ui::input_font;
-  if (!levels || icons.empty() || icons.size() > font::kIconCount ||
+  if (!levels || icons.empty() || icons.size() > font::kAtlasIconCount ||
       original_buttons.size() != 512u * 512u) return false;
   std::vector<uint8_t> retail_rgba(512u * 512u * 4);
   assets::DecodeDxt5(original_buttons.data(), 512, 512, retail_rgba.data());
@@ -187,12 +187,16 @@ bool ComposePrivate(const std::vector<uint8_t>& original_buttons,
     Image source = ImageFor(icon, retail_rgba, scheme);
     if (!source.width || !source.height ||
         source.rgba.size() != size_t(source.width) * source.height * 4) return false;
-    Image fitted = FitIcon(source, font::kPrivateIconSize);
-    const uint32_t x = font::PrivateIconX(static_cast<uint32_t>(index));
-    const uint32_t y = font::PrivateIconY(static_cast<uint32_t>(index));
-    for (uint32_t row = 0; row < font::kPrivateIconSize; ++row)
-      std::copy_n(fitted.rgba.data() + size_t(row) * font::kPrivateIconSize * 4,
-                  size_t(font::kPrivateIconSize) * 4,
+    const bool inline_overdrive = index >= font::kLoadingOverdriveFirstTile;
+    const auto size = inline_overdrive ? font::kLoadingOverdriveArtSize : font::kPrivateIconSize;
+    const auto fitted = FitIcon(source, size);
+    // The tip samples a narrower glyph, with the artwork aligned to its text line.
+    const uint32_t x = font::PrivateIconX(static_cast<uint32_t>(index)) +
+        (inline_overdrive ? (font::kLoadingOverdriveWidth - size) / 2 : 0);
+    const uint32_t y = font::PrivateIconY(static_cast<uint32_t>(index)) +
+        (inline_overdrive ? font::kLoadingOverdriveArtTop : 0);
+    for (uint32_t row = 0; row < size; ++row)
+      std::copy_n(fitted.rgba.data() + size_t(row) * size * 4, size_t(size) * 4,
                   atlas.data() + (size_t(y + row) * font::kAtlasSize + x) * 4);
   }
   levels->clear();
