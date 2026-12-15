@@ -1063,7 +1063,91 @@ void TestRenderScaleRiskQuery() {
   CHECK_FALSE(fs::exists(h.paths.settings_file));
 }
 
+void TestControllerFaceOrderChoice() {
+  BeginCase("manual controller artwork and face order commit together or keep their own values");
+  schema::SetControllerSchemes({{"retail", "Xbox 360"}, {"nintendo-switch-2-pro-controller", "Switch 2 Pro"},
+                                {"nintendo-switch-pro-controller", "Switch Pro"}, {"xbox-series", "Xbox Series"}});
+  Harness h;
+  constexpr auto mode = SettingId::kButtonLayoutMode;
+  constexpr auto scheme = SettingId::kButtonScheme;
+  constexpr auto invert = SettingId::kInvertFaceButtons;
+  const auto pending = [&] {
+    return h.Holds("controller.face_order_pending", WireValue::Bool(true));
+  };
+  const auto choose = [&](std::string_view layout) {
+    return h.Send("rbbz-settings/set/controller.layout_choice/t:" + std::string(layout)).status;
+  };
+  const auto resolve = [&](bool swap) {
+    return h.Send(swap ? "rbbz-settings/invoke/controller.face_order_resolve/b:1"
+                       : "rbbz-settings/invoke/controller.face_order_resolve/b:0").status;
+  };
+  const auto commit = [&] { return h.Send("rbbz-settings/commit/-/-").status; };
+  CHECK_TRUE(choose("nintendo-switch-2-pro-controller") == Status::kInvalid);
+  CHECK_FALSE(pending());
+  CHECK_TRUE(commit() == Status::kInvalid);
+  CHECK_TRUE(h.Send("rbbz-settings/set/controller.layout_mode/t:manual").status == Status::kOk);
+  CHECK_TRUE(commit() == Status::kOk);
+  CHECK_TRUE(h.service.EffectiveValue(mode).text == "manual");
+  CHECK_TRUE(choose("nintendo-switch-2-pro-controller") == Status::kOk);
+  CHECK_TRUE(pending());
+  CHECK_TRUE(h.Holds("controller.face_order_prompt", WireValue::Text("switch")));
+  CHECK_TRUE(commit() == Status::kInvalid);
+  CHECK_TRUE(h.service.EffectiveValue(scheme).text == "retail");
+  CHECK_TRUE(h.Send("rbbz-settings/invoke/controller.face_order_cancel/-").status == Status::kOk);
+  CHECK_FALSE(pending());
+
+  CHECK_TRUE(choose("nintendo-switch-2-pro-controller") == Status::kOk);
+  CHECK_TRUE(resolve(false) == Status::kOk);
+  CHECK_TRUE(commit() == Status::kOk);
+  CHECK_TRUE(h.service.EffectiveValue(scheme).text == "nintendo-switch-2-pro-controller");
+  CHECK_FALSE(h.service.EffectiveValue(invert).boolean);
+  for (auto layout : {"nintendo-switch-2-pro-controller", "nintendo-switch-pro-controller"}) {
+    CHECK_TRUE(choose(layout) == Status::kOk);
+    CHECK_TRUE(pending());
+    CHECK_TRUE(h.Holds("controller.face_order_prompt", WireValue::Text("switch")));
+    CHECK_TRUE(resolve(false) == Status::kOk);
+    CHECK_TRUE(commit() == Status::kOk);
+    CHECK_TRUE(h.service.EffectiveValue(scheme).text == layout);
+    CHECK_FALSE(h.service.EffectiveValue(invert).boolean);
+  }
+
+  CHECK_TRUE(choose("nintendo-switch-pro-controller") == Status::kOk);
+  CHECK_TRUE(pending());
+  CHECK_TRUE(resolve(true) == Status::kOk);
+  CHECK_TRUE(commit() == Status::kOk);
+  CHECK_TRUE(h.service.EffectiveValue(invert).boolean);
+  CHECK_TRUE(choose("nintendo-switch-2-pro-controller") == Status::kOk);
+  CHECK_FALSE(pending());
+  CHECK_TRUE(commit() == Status::kOk);
+  Service reloaded(h.paths);
+  reloaded.Boot(nullptr, PathEntry{}, nullptr);
+  CHECK_TRUE(reloaded.EffectiveValue(invert).boolean);
+  CHECK_TRUE(reloaded.EffectiveValue(scheme).text == "nintendo-switch-2-pro-controller");
+
+  for (auto layout : {"retail", "xbox-series", "xbox-series"}) {
+    CHECK_TRUE(choose(layout) == Status::kOk);
+    CHECK_TRUE(pending());
+    CHECK_TRUE(h.Holds("controller.face_order_prompt", WireValue::Text("standard")));
+    CHECK_TRUE(resolve(false) == Status::kOk);
+    CHECK_TRUE(commit() == Status::kOk);
+    CHECK_TRUE(h.service.EffectiveValue(scheme).text == layout);
+    CHECK_TRUE(h.service.EffectiveValue(invert).boolean);
+  }
+  CHECK_TRUE(choose("xbox-series") == Status::kOk);
+  CHECK_TRUE(h.Holds("controller.face_order_prompt", WireValue::Text("standard")));
+  CHECK_TRUE(resolve(true) == Status::kOk);
+  CHECK_TRUE(commit() == Status::kOk);
+  CHECK_FALSE(h.service.EffectiveValue(invert).boolean);
+  CHECK_TRUE(h.service.EffectiveValue(scheme).text == "xbox-series");
+  CHECK_TRUE(choose("retail") == Status::kOk);
+  CHECK_FALSE(pending());
+  CHECK_TRUE(commit() == Status::kOk);
+  CHECK_TRUE(h.service.EffectiveValue(scheme).text == "retail");
+  schema::SetControllerSchemes({{"retail", "Xbox 360"}});
+}
+
 int main() {
+  TestControllerFaceOrderChoice();
   TestSongManagementSettings();
   TestMobileVideoModeCommit();
   TestRenderScaleRiskQuery();

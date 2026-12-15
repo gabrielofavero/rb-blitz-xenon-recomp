@@ -68,6 +68,8 @@ constexpr char kRenderScaleRecommended[] = "settings_scale_recommended";
 constexpr char kRenderScaleAdaptiveQuery[] = "rbbz-settings/snapshot/render_scale.adaptive_available/b:1";
 constexpr char kUnhideSongsAction[] = "interface.unhide_all_songs";
 constexpr char kControllerLayoutMode[] = "controller.layout_mode";
+constexpr char kInvertFaceButtons[] = "controller.invert_face_buttons";
+constexpr char kFaceOrderScreen[] = "settings_face_order_screen";
 constexpr char kHiddenSongsScreen[] = "settings_hidden_songs_screen";
 constexpr char kUnhideSongsConfirmScreen[] = "settings_unhide_songs_confirm_screen";
 constexpr char kUnhideSongsMessage[] = "settings_unhide_songs_message";
@@ -354,6 +356,7 @@ enum class Kind {
   kDisplayKeep,
   kDisplayRevert,
   kControllerCaptureConfirm,
+  kFaceOrderChoice,
   kControllerCaptureCancel,
   kRestoreDefaultsApply,
   kRenderScaleConfirm,
@@ -747,6 +750,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   // ----------------------------------------------------------------------------------------------
   out.push_back(PanelSpec{"settings_controls_panel", "settings_controls_screen", kRootScreen, MenuPanels(), {
       SubmenuRow("settings_controls_layout", "settings_controller_layout_screen", "Layout", "Choose the visuals that represent your input type"),
+      BoolRow("settings_invert_face_buttons", kInvertFaceButtons, "Invert Face Buttons",
+              "Swap A/B and X/Y in the default menu bindings"),
       RouteRow("settings_controller_presets", "controller_config_screen", "back_screen", "Controller Presets", "Predefined configurations for controller inputs"),
       SubmenuRow("settings_controls_interface", "settings_interface_mapping_screen", "Menu Bindings", "Customize the inputs to navigate the interface"),
       SubmenuRow("settings_controls_gameplay", "settings_gameplay_mapping_screen", "Gameplay Bindings", "Customize gameplay inputs, which disables controller presets by default"),
@@ -802,6 +807,18 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
   }
   out.push_back(PanelSpec{"settings_controller_layout_panel", "settings_controller_layout_screen",
                           "settings_controls_screen", MenuPanels(), std::move(group_rows)});
+  Row keep_buttons = InfoRow("settings_face_order_keep", "Keep Buttons", "");
+  keep_buttons.kind = Kind::kFaceOrderChoice;
+  keep_buttons.path = Path("invoke", "controller.face_order_resolve", "b:0");
+  Row swap_buttons = InfoRow("settings_face_order_swap", "Swap Buttons", "");
+  swap_buttons.kind = Kind::kFaceOrderChoice;
+  swap_buttons.path = Path("invoke", "controller.face_order_resolve", "b:1");
+  PanelSpec face_order{"settings_face_order_panel", kFaceOrderScreen, "settings_controller_layout_screen",
+                       MenuPanels(), {keep_buttons, swap_buttons},
+                       "../pause/settings_confirmation.milo", "settings_face_order_standard"};
+  face_order.message_query = "controller.face_order_prompt";
+  face_order.message_by_reason.emplace_back("switch", "settings_face_order_switch");
+  out.push_back(std::move(face_order));
 
   // Menu binding rows keep the original remap targets, including X for Manage
   // Songs. The shoulder and stick-click targets are available through Reset All.
@@ -1810,7 +1827,8 @@ std::string ChoiceQuery(const Row& row, const Choice& choice) {
 }
 
 std::string ChoiceSet(const Row& row, const Choice& choice) {
-  return Path("set", row.setting, WireValue(row, choice.token));
+  return Path("set", row.setting == "controller.scheme" ? "controller.layout_choice" : row.setting,
+              WireValue(row, choice.token));
 }
 
 // `is this setting currently true?` - the read half of a boolean row.
@@ -1971,6 +1989,10 @@ Node PopulateMenu(const PanelSpec& panel) {
   for (const Row& row : panel.rows) {
     if (panel.name.starts_with("settings_controller_layout_") && row.kind == Kind::kSubmenu)
       manual_layout_rows.push_back(row.symbol);
+    if (row.setting == kInvertFaceButtons) {
+      const auto symbols = RowSymbols(row);
+      manual_layout_rows.insert(manual_layout_rows.end(), symbols.begin(), symbols.end());
+    }
     if (!row.provider_only) {
       continue;
     }
@@ -2178,6 +2200,13 @@ Node RowCase(const Row& row, const std::string_view symbol, bool suppress_help) 
     case Kind::kCapture:
       return Arr({Sym(symbol), Write(row.path), EnterScreen(row.screen)});
     case Kind::kChoose:
+      if (row.setting == "controller.scheme")
+        return Arr({Sym(symbol), Write(ChoiceSet(row, row.choices.front())),
+                    Cmd({Sym("if_else"),
+                         Cmd({Sym("file_exists"), Str(Path("snapshot", "controller.face_order_pending", "b:1"))}),
+                         EnterScreen(g_emitting_pause ? PauseScreen(kFaceOrderScreen) : kFaceOrderScreen),
+                         Cmd({Sym("do"), Write(Path("commit", "-", "-")),
+                              CommitResult(g_emitting_pause, Leave())})})});
       if (row.mark_selected && symbol == row.symbol + "_selected")
         return Arr({Sym(symbol), Leave()});
       return Arr({Sym(symbol), Write(ChoiceSet(row, row.choices.front())),
@@ -2214,6 +2243,9 @@ Node RowCase(const Row& row, const std::string_view symbol, bool suppress_help) 
                   Write(Path("commit", "-", "-")), CommitResult(g_emitting_pause, Leave())});
     case Kind::kControllerCaptureConfirm:
       return Arr({Sym(symbol), Write(Path("invoke", "controller.capture_confirm", "-")),
+                  CommitResult(g_emitting_pause, Leave())});
+    case Kind::kFaceOrderChoice:
+      return Arr({Sym(symbol), Write(row.path), Write(Path("commit", "-", "-")),
                   CommitResult(g_emitting_pause, Leave())});
     case Kind::kControllerCaptureCancel:
       return Arr({Sym(symbol), Write(Path("invoke", "controller.capture_cancel", "-")), Leave()});
@@ -2711,6 +2743,8 @@ Node PanelDefinition(const PanelSpec& panel) {
       Arr({Sym("exit"), Cmd({Sym("shell_sfx"), Sym("clear_interceptor")})});
   if (panel.message_query == "linked.prompt")
     exit_member.kids.push_back(Write(Path("invoke", "linked.cancel", "-")));
+  if (panel.message_query == "controller.face_order_prompt")
+    exit_member.kids.push_back(Write(Path("invoke", "controller.face_order_cancel", "-")));
   if (panel.name == "settings_display_confirm_panel" ||
       panel.name == "settings_display_confirm_pause_panel")
     exit_member.kids.push_back(Write(Path("invoke", "display.revert", "-")));
@@ -2916,6 +2950,8 @@ std::vector<std::string> RequestPaths() {
     add(Path("snapshot", "restart.ok", "b:1"));
   }
   add(Path("snapshot", "linked.pending", "b:1"));
+  add(Path("snapshot", "controller.face_order_pending", "b:1"));
+  add(Path("invoke", "controller.face_order_cancel", "-"));
   add(Path("invoke", "linked.confirm", "-"));
   add(Path("invoke", "settings.restore_recommended", "-"));
   add(Path("invoke", "settings.restore_vanilla", "-"));
@@ -2976,6 +3012,7 @@ std::vector<std::string> RequestPaths() {
       if (row.setting == "guest.overscan" ||
           (row.setting.empty() && row.kind != Kind::kCapture && row.kind != Kind::kPathAction &&
            row.kind != Kind::kControllerCaptureConfirm &&
+           row.kind != Kind::kFaceOrderChoice &&
            row.kind != Kind::kControllerCaptureCancel)) {
         continue;
       }
@@ -2993,6 +3030,7 @@ std::vector<std::string> RequestPaths() {
           break;
         case Kind::kCapture:
         case Kind::kPathAction:
+        case Kind::kFaceOrderChoice:
           add(row.path);
           if (!row.secondary_path.empty()) add(row.secondary_path);
           break;
@@ -3474,7 +3512,8 @@ std::vector<std::string> PanelBindingText(const std::string_view name,
         sources = snapshot.music.Effective(token.name);
         break;
       case profile::InputRowKind::kGeneralBinding:
-        sources = snapshot.general.Effective(*profile::remap::ParseTarget(token.name));
+        sources = snapshot.general.Effective(*profile::remap::ParseTarget(token.name),
+                                             snapshot.invert_face_buttons);
         break;
       case profile::InputRowKind::kControllerBinding:
         sources = snapshot.controller.Effective(*profile::gameplay_remap::ParseAction(token.name));
@@ -4328,6 +4367,8 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
 
   out.emplace_back("settings_menu_music", "Background Music");
   out.emplace_back("settings_linked_message", "This change also changes linked settings. Continue?");
+  out.emplace_back("settings_face_order_switch", "Swap menu A/B and X/Y to match Switch?");
+  out.emplace_back("settings_face_order_standard", "Restore standard A/B and X/Y in menus?");
   out.emplace_back("settings_controller_capture_warning_message",
                    "Custom controller binds turn off presets. Set each controller action yourself. Continue?");
   for (const auto& prompt : settings::dependencies::Prompts())

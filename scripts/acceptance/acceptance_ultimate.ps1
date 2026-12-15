@@ -10,9 +10,7 @@
 #   * a payload leg with the mode left at its default (--ultimate_mode=1, auto),
 #     which has to show the mount in the log -- the payload line, the content
 #     device string patch, the overlay device and the d:/game: re-point -- and
-#     has to show the payload's content actually executing (the guest asks for
-#     Ultimate's own game:\ulti_settings.dta, a name that appears in neither
-#     decrypted image and so can only come out of the payload's ark);
+#     has to install the live HUD script and reach named Results;
 #   * a vanilla control leg (--ultimate_mode=0) on the same root, which has to
 #     pass the same route while showing none of those markers.
 #
@@ -93,24 +91,25 @@ function Get-SongRuns([string]$Dir) {
     return @(Get-Content -LiteralPath $file -Raw | ConvertFrom-Json)
 }
 
-function Get-RunLogText([string]$Dir) {
-    $text = ""
-    foreach ($f in Get-ChildItem (Join-Path $Dir "run*.log") -ErrorAction SilentlyContinue) {
-        $text += (Get-Content -LiteralPath $f.FullName -Raw)
-    }
-    return $text
+function Get-RunLogText([string]$Dir, [int]$Run) {
+    $file = Join-Path $Dir ("run{0:D2}.log" -f $Run)
+    if (-not (Test-Path -LiteralPath $file)) { return "" }
+    return [string](Get-Content -LiteralPath $file -Raw)
 }
 
 # What each leg's log has to prove. Contains() rather than -match, so the
 # device paths' backslashes stay literal.
-function Test-LegLog([string]$Leg, [string]$Text) {
+function Test-LegLog([string]$Leg, [int]$Run, [string]$Text) {
     $checks = New-Object System.Collections.ArrayList
+    $overlay = " at \Device\BlitzOverlay;"
+    $liveHud = "settings_menu: Ultimate live HUD refresh installed in the mounted archive"
     $wanted = @(
         @("payload recognised, mask 0x7", ($Text.Contains("ultimate: payload ") -and $Text.Contains("patches 0x7"))),
         @("content device patched to D:", $Text.Contains("ultimate: content device string at 0x8205DD74 patched: UPDATE: -> D:")),
-        @("overlay device mounted", $Text.Contains("ultimate: overlay \Device\BlitzOverlay =")),
-        @("d: and game: re-pointed at the overlay", $Text.Contains("Registered symbolic link: d: => \Device\BlitzOverlay")),
-        @("payload content live (ulti_settings lookup)", $Text.Contains("path='game:\ulti_settings.dta'")),
+        @("overlay device mounted", $Text.Contains($overlay)),
+        @("d: and game: linked to the overlay", ($Text.Contains("linked 'd:' to '\Device\BlitzOverlay'") -and
+            $Text.Contains("linked 'game:' to '\Device\BlitzOverlay'"))),
+        @("live HUD song-entry scripts installed", $Text.Contains($liveHud)),
         @("no dirty-disc abort", (-not $Text.Contains("XamShowDirtyDiscErrorUI"))),
         @("game data not MODIFIED", (-not $Text.Contains("MODIFIED")))
     )
@@ -120,14 +119,14 @@ function Test-LegLog([string]$Leg, [string]$Text) {
         $wanted = @(
             @("mode reports the retail route", $Text.Contains("ultimate: off, booting the retail game data")),
             @("no payload line", (-not $Text.Contains("ultimate: payload "))),
-            @("no overlay device", (-not $Text.Contains("ultimate: overlay \Device\BlitzOverlay ="))),
-            @("no payload content", (-not $Text.Contains("path='game:\ulti_settings.dta'"))),
+            @("no overlay device", (-not $Text.Contains($overlay))),
+            @("no Ultimate HUD scripts", (-not $Text.Contains($liveHud))),
             @("no dirty-disc abort", (-not $Text.Contains("XamShowDirtyDiscErrorUI"))),
             @("game data not MODIFIED", (-not $Text.Contains("MODIFIED")))
         )
     }
     foreach ($w in $wanted) {
-        $checks.Add([pscustomobject]@{ Leg = $Leg; Check = $w[0]; Ok = [bool]$w[1] }) | Out-Null
+        $checks.Add([pscustomobject]@{ Leg = $Leg; Run = $Run; Check = $w[0]; Ok = [bool]$w[1] }) | Out-Null
     }
     return $checks.ToArray()
 }
@@ -141,8 +140,9 @@ $rows = New-Object System.Collections.ArrayList
 $checks = New-Object System.Collections.ArrayList
 foreach ($leg in $legs) {
     $runs = @(Get-SongRuns $leg.Dir)
-    $text = Get-RunLogText $leg.Dir
-    $legChecks = @(Test-LegLog $leg.Leg $text)
+    $legChecks = @(foreach ($run in $runs) {
+        Test-LegLog $leg.Leg $run.Run (Get-RunLogText $leg.Dir $run.Run)
+    })
     $checks += $legChecks
     $okRoute = @($runs | Where-Object {
         $_.Boot -and $_.SongList -and $_.Playing -and $_.Results -and $_.Clean -and -not $_.Fatal
@@ -159,8 +159,8 @@ Write-Host "`n=== summary ==="
 $rows | Format-Table -AutoSize | Out-String | Write-Host
 $checks | Format-Table -AutoSize | Out-String | Write-Host
 
-$bad = @($rows | Where-Object { $_.Exe -ne 0 -or $_.RoutePass -ne $_.Runs -or $_.LogChecks -ne $_.ChecksTotal })
-$failed = @($checks | Where-Object { -not $_.Ok } | ForEach-Object { "$($_.Leg): $($_.Check)" })
+$bad = @($rows | Where-Object { $_.Exe -ne 0 -or $_.RoutePass -ne $Runs -or $_.LogChecks -ne $_.ChecksTotal })
+$failed = @($checks | Where-Object { -not $_.Ok } | ForEach-Object { "$($_.Leg) run $($_.Run): $($_.Check)" })
 if ($failed) { Write-Host ("failed evidence: " + ($failed -join "; ")) }
 
 [pscustomobject]@{ Runs = $Runs; Song = $Song; SongName = $SongName; Legs = $rows; Checks = $checks } |

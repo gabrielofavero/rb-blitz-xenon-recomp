@@ -4,6 +4,7 @@
 // Implementation of the remap vocabulary (src/profile/remap.h).
 
 #include "profile/remap.h"
+#include "profile/face_buttons.h"
 
 #include "localization/catalog.h"
 
@@ -328,7 +329,7 @@ bool TargetIsTrigger(Target target) {
   return target == Target::kLeftTrigger || target == Target::kRightTrigger;
 }
 
-const std::vector<Source>* DefaultSources(Target target) {
+const std::vector<Source>* DefaultSources(Target target, bool invert_face_buttons) {
   // One entry per target, indexed by the enum's own value, so adding a target without a default is
   // a compile-time-visible hole rather than a silent one. A control listed here answers to its own
   // pad control *and* the keyboard keys the interface uses; the pad source reads the state before
@@ -378,7 +379,15 @@ const std::vector<Source>* DefaultSources(Target target) {
     set(Target::kRightTrigger, {"PageDown"});
     return all;
   }();
-  const auto& slot = kDefaults[static_cast<std::size_t>(target)];
+  static const auto inverted = [] {
+    auto defaults = kDefaults;
+    for (const auto face : {Target::kA, Target::kB, Target::kX, Target::kY}) {
+      auto& pad = defaults[static_cast<std::size_t>(face)]->front();
+      pad.name = InvertedFaceSource(pad.name);
+    }
+    return defaults;
+  }();
+  const auto& slot = (invert_face_buttons ? inverted : kDefaults)[static_cast<std::size_t>(target)];
   return slot.has_value() ? &*slot : nullptr;
 }
 
@@ -465,11 +474,11 @@ const std::vector<Source>* Table::Bindings(Target target) const {
   return nullptr;
 }
 
-const std::vector<Source>* Table::Effective(Target target) const {
+const std::vector<Source>* Table::Effective(Target target, bool invert_face_buttons) const {
   if (const std::vector<Source>* bound = Bindings(target)) {
     return bound;
   }
-  return DefaultSources(target);
+  return DefaultSources(target, invert_face_buttons);
 }
 
 bool Table::IsDisabled(Target target) const {
@@ -505,13 +514,21 @@ bool Table::AnySourceSet() const {
   });
 }
 
-void Apply(const Table& table, const PadState& state, DownFn down, void* context, PadState* out) {
+uint16_t InvertedFaceButtons(uint16_t buttons) {
+  constexpr uint16_t south_and_west = 0x5000;
+  constexpr uint16_t east_and_north = 0xA000;
+  return uint16_t((buttons & ~(south_and_west | east_and_north)) |
+                  ((buttons & south_and_west) << 1) | ((buttons & east_and_north) >> 1));
+}
+
+void Apply(const Table& table, const PadState& state, DownFn down, void* context, PadState* out,
+           bool invert_face_buttons) {
   // Every binding reads `state` and not `out`, so a pair of bindings that swap two controls
   // both see the pad as it was and neither can feed the other. The refused bits are taken out of
   // the copy rather than out of the end, so no later write can put one back.
   *out = WithoutProhibitedButtons(state);
   for (const Target target : Targets()) {
-    const std::vector<Source>* sources = table.Effective(target);
+    const std::vector<Source>* sources = table.Effective(target, invert_face_buttons);
     if (sources == nullptr) {
       continue;
     }

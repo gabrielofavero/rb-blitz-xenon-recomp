@@ -49,6 +49,7 @@ struct EffectiveInput {
   // profile keeps the SDK's own reporting, exactly as it did before P7: the game does not invent
   // General Mapping defaults for a file nobody has.
   bool profile_present = false;
+  bool invert_face_buttons = false;
 };
 
 // The snapshot the current poll must use. Never null: before the boot publishes, an empty
@@ -59,6 +60,7 @@ std::shared_ptr<const EffectiveInput> CurrentInput();
 // Replaces the published snapshot. Called on the guest thread by a commit (the write hook's own
 // thread) and once at boot; the filter only copies the pointer, so no lock is held across a poll.
 void PublishInput(std::shared_ptr<EffectiveInput> input);
+void SetFaceButtonInversion(bool invert);
 
 // A copy of the current snapshot, for a caller that wants to edit it before publishing.
 std::shared_ptr<EffectiveInput> CopyCurrentInput();

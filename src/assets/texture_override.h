@@ -72,7 +72,8 @@ void InstallControllerSchemes(const std::filesystem::path& install_root,
 // Queue a selected, validated token for the GPU thread. Returns false for an unavailable token.
 bool SelectControllerScheme(const std::string& id, uint64_t* ticket = nullptr);
 bool ConfigureControllerLayout(bool automatic, const std::string& manual_scheme,
-                               uint64_t* ticket = nullptr);
+                               bool invert_manual, uint64_t* ticket = nullptr);
+void SetManualFaceButtonInversion(bool invert);
 void RefreshAutomaticControllerLayout(rex::hid::IInputSystem* input);
 std::optional<ControllerSchemeProgress> LatestAppliedControllerScheme();
 // Publish the image glyphs used by the currently entered mapping page. The guest list text

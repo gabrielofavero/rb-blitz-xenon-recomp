@@ -50,8 +50,9 @@
 #include "input/title_input.h"
 #include <rex/logging/log_category.h>
 
-#include "profile/profile.h"
+#include "profile/face_buttons.h"
 #include "profile/gameplay_remap.h"
+#include "profile/profile.h"
 #include "profile/profile_apply.h"
 #include "profile/remap.h"
 
@@ -568,6 +569,23 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
               [](const Source& source) { return source.kind == SourceKind::kKey; });
           remap::PadState pad = GeneralPadInput(
               has_table, direct_routing, gates.keyboard, music_key_owned, physical.pad, merged);
+          const bool invert_face_buttons = user_index == 0 &&
+              profile::InvertInterfaceFaceButtons(config->invert_face_buttons, gameplay);
+          if (user_index == 0) {
+            // A held Confirm must not become Back when the player accepts the prompt.
+            static thread_local bool previous_inversion = invert_face_buttons;
+            static thread_local uint16_t held_through_change = 0;
+            constexpr uint16_t face_buttons = 0xF000;
+            if (gameplay) {
+              held_through_change = 0;
+            } else {
+              held_through_change &= physical.pad.buttons;
+              if (previous_inversion != invert_face_buttons)
+                held_through_change |= physical.pad.buttons & face_buttons;
+              pad.buttons &= ~held_through_change;
+            }
+            previous_inversion = invert_face_buttons;
+          }
           for (const auto& source : music_consumed) if (source.kind == SourceKind::kPad) {
             if (auto target = remap::ParseTarget(source.name)) {
               pad.buttons &= ~remap::TargetBit(*target);
@@ -582,12 +600,16 @@ rex::ScopeGuard InstallPadRemap(rex::hid::ITitleInput& input) {
             view.gates = gates;
             view.gameplay = gameplay;
             view.consumed = &consumed;
-            remap::Apply(config->general, pad, &SourceDownThunk, &view, &out);
+            remap::Apply(config->general, pad, &SourceDownThunk, &view, &out, invert_face_buttons);
           } else {
-            // No profile to read: the pad is left exactly as the SDK reports it, and the one
-            // thing that still happens is the prohibition. Guide therefore cannot reach the guest
-            // on this path either, rather than only on the paths that go through a profile.
+            // Without a profile, keep the SDK's keyboard mapping and apply menu order to the
+            // physical pad alone. Guide is prohibited on either route.
             out = remap::WithoutProhibitedButtons(pad);
+            if (invert_face_buttons) {
+              const auto physical_buttons = uint16_t(pad.buttons & physical.pad.buttons & 0xF000);
+              out.buttons = uint16_t((out.buttons & ~physical_buttons) |
+                                     remap::InvertedFaceButtons(physical_buttons));
+            }
           }
           state.buttons = out.buttons;
           // An unbound trigger keeps its analog travel: Apply copies the state it was handed

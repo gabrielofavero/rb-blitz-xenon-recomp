@@ -235,6 +235,13 @@
       "fixture": "Use a resizable desktop window. Highlight Gameplay under Display > Orientation. Use -AttemptActions to begin or resume a pinned song in the same process and match its HUD in -AttemptScreen.",
       "expected": "The desktop layout acknowledges the saved orientation and gameplay resumes in the original PID. The windowed client fits the new gameplay orientation.",
       "remaining": "Measure track and HUD placement and verify that menus retain their independently selected orientation."
+    },
+    {
+      "id": "INPUT-01", "case": "ControllerFaceOrder", "setting": "controller.invert_face_buttons",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Use Manual layout. Highlight Switch 2 Pro with Controls > Invert Face Buttons off, or Xbox 360 with it on. Pass -ExpectedValue Switch or Standard respectively. Use fresh evidence for each run and exercise both responses with -KeepButtons for the Keep leg. Repeat with the target layout already active and pass -ReselectLayout. Also try selecting a different layout of the same family while inversion still differs.",
+      "expected": "The prompt appears immediately on Confirm, including when reselecting the active layout. A different layout applies only after the dialog closes. Reselecting the active layout has no artwork application. Only Swap Buttons changes the menu button order.",
+      "remaining": "Qualify native controller input separately. On physical iOS and Android use a Switch pad in Auto and a positional controller in Manual, verify Confirm, Back, X/Y and unchanged gameplay actions. Exercise held inputs, reconnect and return from pause in landscape and portrait."
     }
   ],
   "targetGaps": [

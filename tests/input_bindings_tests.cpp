@@ -19,6 +19,7 @@
 #include "input/input_store.h"
 #include "input/input_icons.h"
 #include "input/last_device.h"
+#include "profile/face_buttons.h"
 #include "profile/input_rows.h"
 #include "profile/profile.h"
 #include "profile/remap.h"
@@ -30,6 +31,47 @@ namespace {
 
 using rb_blitz::profile::InputRowKind;
 using rb_blitz::profile::InputRowToken;
+
+void TestFaceButtonDefaults() {
+  rb_blitz::test::BeginCase("face order swaps default menu buttons and preserves gameplay sources");
+  namespace input = rb_blitz::input;
+  namespace remap = rb_blitz::profile::remap;
+  namespace gameplay = rb_blitz::profile::gameplay_remap;
+  using remap::Target;
+  CHECK_TRUE(rb_blitz::profile::SwitchFaceOrder("nintendo-switch-2-pro-controller"));
+  CHECK_TRUE(rb_blitz::profile::SwitchFaceOrder("nintendo-switch-joycon"));
+  CHECK_FALSE(rb_blitz::profile::SwitchFaceOrder("playstation-4"));
+  auto settings = std::make_shared<input::EffectiveInput>();
+  settings->general.Set(Target::kY, {*remap::ParseSource("pad:left_shoulder")});
+  input::PublishInput(settings);
+  input::SetFaceButtonInversion(true);
+  const auto snapshot = input::CurrentInput();
+  const auto* confirm = snapshot->general.Effective(Target::kA, true);
+  CHECK_TRUE(confirm && remap::FormatSourceList(*confirm) == "pad:b, key:Return, key:A");
+  CHECK_TRUE(snapshot->general.Effective(Target::kY, true)->front().name == "left_shoulder");
+  CHECK_TRUE(snapshot->controller.Effective(gameplay::Action::kPowerup)->front().name == "x");
+  CHECK_TRUE(snapshot->controller.Effective(gameplay::Action::kSecondNote)->front().name == "a");
+  const auto view = input::icons::Capture("retail", input::icons::Family::kController, nullptr);
+  CHECK_TRUE(input::icons::Hint(view, {InputRowKind::kGeneralBinding, "a"}).source.name == "b");
+  CHECK_TRUE(input::icons::First(view, gameplay::Action::kPowerup).source.name == "x");
+  for (const auto& [from, to] : {std::pair{Target::kB, Target::kA}, std::pair{Target::kA, Target::kB},
+                                std::pair{Target::kY, Target::kX}}) {
+    remap::PadState raw{.buttons = remap::TargetBit(from)};
+    remap::PadState rewritten;
+    remap::Apply(snapshot->general, raw, nullptr, nullptr, &rewritten, true);
+    CHECK_EQ(rewritten.buttons, remap::TargetBit(to));
+  }
+  CHECK_EQ(remap::InvertedFaceButtons(0x5040), 0xA040);
+  remap::PadState native{.buttons = remap::TargetBit(Target::kA)};
+  remap::PadState gameplay_pad;
+  const bool invert_during_gameplay =
+      rb_blitz::profile::InvertInterfaceFaceButtons(snapshot->invert_face_buttons, true);
+  remap::Apply(snapshot->general, native, nullptr, nullptr, &gameplay_pad, invert_during_gameplay);
+  CHECK_EQ(gameplay_pad.buttons, remap::TargetBit(Target::kA));
+  input::PublishInput(std::make_shared<input::EffectiveInput>());
+  CHECK_TRUE(input::CurrentInput()->invert_face_buttons);
+  input::SetFaceButtonInversion(false);
+}
 
 namespace capture = rb_blitz::input::capture;
 
@@ -1188,6 +1230,7 @@ void TestImageRows() {
 }  // namespace
 
 int main() {
+  TestFaceButtonDefaults();
   TestImageRows();
   TestEffectiveIcons();
   TestHintFallbacks();

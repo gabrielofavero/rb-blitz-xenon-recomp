@@ -73,7 +73,7 @@ using namespace rb_blitz::test;
 
 using dtb::Node;
 
-constexpr size_t kExpectedPagesPerContext = 78;
+constexpr size_t kExpectedPagesPerContext = 79;
 constexpr size_t kExpectedPages = 2 * kExpectedPagesPerContext;
 constexpr size_t kExpectedListPages = kExpectedPages - 2;  // one native Audio-style scale page per context
 
@@ -86,6 +86,7 @@ bool SuppressesSettingsCaption(const std::string_view name) {
          name.starts_with("settings_save_error") ||
          name.starts_with("settings_unhide_songs_") ||
          name.starts_with("settings_achievements_confirm") ||
+         name.starts_with("settings_face_order_") ||
          name.starts_with("settings_linked") ||
          name.starts_with("settings_controller_capture_warning") ||
          name.starts_with("settings_controls_") ||
@@ -733,7 +734,9 @@ void TestRequestPathsParse() {
                  request.setting.starts_with("display.preview.") ||
                  request.setting == "interface.unhide_all_songs" ||
                  request.setting == "controller.capture_confirm" ||
-                 request.setting == "controller.capture_cancel");
+                 request.setting == "controller.capture_cancel" ||
+                 request.setting == "controller.face_order_resolve" ||
+                 request.setting == "controller.face_order_cancel");
   }
   std::vector<std::string> declared;
   for (const auto& root : DefinitionRoots()) {
@@ -4609,7 +4612,7 @@ void TestGameplayMappingTreeAfterP4() {
   CHECK_TRUE(std::find(controls.begin(), controls.end(), "settings_controller_presets") != controls.end());
   CHECK_TRUE(std::find(controls.begin(), controls.end(), "settings_controls_layout") != controls.end());
   CHECK_TRUE(controls[0] == "settings_controls_layout");
-  CHECK_TRUE(controls[1] == "settings_controller_presets");
+  CHECK_TRUE(controls[2] == "settings_controller_presets");
   CHECK_TRUE(PageRows("settings_gameplay_mapping_panel") ==
       std::vector<std::string>({"settings_keyboard_mouse_notes",
                                 "settings_keyboard_mouse_move_lane",
@@ -5385,10 +5388,8 @@ void TestControllerLayoutCatalogPage() {
 
   const auto panels = PanelNames();
   CHECK_TRUE(std::find(panels.begin(), panels.end(), "settings_controller_layout_panel") != panels.end());
-  const std::vector<std::string> expected = {"settings_controls_layout", "settings_controller_presets", "settings_controls_interface", "settings_controls_gameplay", "settings_controls_touch"};
-  CHECK_TRUE(PanelRowSymbols("settings_controls_panel") == expected);
   const std::vector<std::string> devices = {
-      "settings_controls_layout", "settings_controller_presets",
+      "settings_controls_layout", "settings_invert_face_buttons", "settings_controller_presets",
       "settings_controls_interface", "settings_controls_gameplay", "settings_controls_touch"};
   CHECK_TRUE(PanelRowSymbols("settings_controls_panel") == devices);
   CHECK_TRUE(PanelRowSymbols("settings_controls_pause_panel") == devices);
@@ -5429,45 +5430,64 @@ void TestControllerLayoutCatalogPage() {
   CHECK_TRUE(std::find(requests.begin(), requests.end(),
                        "rbbz-settings/set/controller.layout_mode/t:manual") != requests.end());
   CHECK_TRUE(std::find(requests.begin(), requests.end(),
-                       "rbbz-settings/set/controller.scheme/t:test-markers") != requests.end());
+                       "rbbz-settings/set/controller.layout_choice/t:test-markers") != requests.end());
   CHECK_TRUE(std::find(requests.begin(), requests.end(),
                        "rbbz-settings/snapshot/controller.scheme/t:retail") != requests.end());
   const auto authored = DefinitionRoots();
-  for (const auto* panel : {"settings_controller_layout_panel", "settings_controller_layout_pause_panel"}) {
-    bool gates_manual_groups = false;
+  for (const auto* panel : {"settings_controller_layout_panel", "settings_controller_layout_pause_panel",
+                            "settings_controls_panel", "settings_controls_pause_panel"}) {
+    const bool is_layout = std::string_view(panel).starts_with("settings_controller_layout_");
+    const auto* first = is_layout ? "settings_layout_xbox" : "settings_invert_face_buttons_on";
+    const auto* last = is_layout ? "settings_layout_others" : "settings_invert_face_buttons_off";
+    bool gates_manual_rows = false;
     for (const auto& root : authored) {
       if (root.kids.size() < 3 || root.kids[2].text != panel) continue;
       std::vector<const dtb::Node*> members;
       CollectMembers(root, "populate_menu", &members);
       for (const auto* member : members) {
         for (const auto* statement : DoStatements(*member)) {
-          gates_manual_groups |= HasWord(*statement, "rbbz-settings/snapshot/controller.layout_mode/t:manual") &&
-                                 HasWord(*statement, "remove_elem") &&
-                                 HasWord(*statement, "settings_layout_xbox") &&
-                                 HasWord(*statement, "settings_layout_others");
+          gates_manual_rows |= HasWord(*statement, "rbbz-settings/snapshot/controller.layout_mode/t:manual") &&
+                               HasWord(*statement, "remove_elem") &&
+                               HasWord(*statement, first) && HasWord(*statement, last);
         }
       }
     }
-    CHECK_TRUE(gates_manual_groups);
+    CHECK_TRUE(gates_manual_rows);
   }
   const auto browse = CaseWords(authored, "settings_layout_xbox");
-  CHECK_TRUE(std::find(browse.begin(), browse.end(), "rbbz-settings/set/controller.scheme/t:retail") ==
+  CHECK_TRUE(std::find(browse.begin(), browse.end(), "rbbz-settings/set/controller.layout_choice/t:retail") ==
              browse.end());
   const auto select = CaseWords(authored, "settings_layout_choice_xbox-series");
   CHECK_TRUE(std::find(select.begin(), select.end(),
-                       "rbbz-settings/set/controller.scheme/t:xbox-series") != select.end());
-  const auto current = CaseWords(authored, "settings_layout_choice_retail_selected");
-  CHECK_TRUE(std::find(current.begin(), current.end(),
-                       "rbbz-settings/set/controller.scheme/t:retail") == current.end());
+                       "rbbz-settings/set/controller.layout_choice/t:xbox-series") != select.end());
+  CHECK_TRUE(std::find(select.begin(), select.end(), "settings_face_order_screen") != select.end());
+  CHECK_TRUE(std::find(select.begin(), select.end(), "settings_face_order_pause_screen") != select.end());
+  for (const auto* row : {"settings_layout_choice_retail", "settings_layout_choice_retail_selected"}) {
+    const auto words = CaseWords(authored, row);
+    CHECK_TRUE(std::ranges::find(words, "rbbz-settings/set/controller.layout_choice/t:retail") != words.end());
+    CHECK_TRUE(std::ranges::find(words, "rbbz-settings/snapshot/controller.face_order_pending/b:1") != words.end());
+    CHECK_TRUE(std::ranges::find(words, "settings_face_order_screen") != words.end());
+    CHECK_TRUE(std::ranges::find(words, "settings_face_order_pause_screen") != words.end());
+  }
+  const std::vector<std::string> actions{"settings_face_order_keep", "settings_face_order_swap"};
+  CHECK_TRUE(PanelRowSymbols("settings_face_order_panel") == actions);
+  CHECK_TRUE(PanelRowSymbols("settings_face_order_pause_panel") == actions);
+  for (const auto& [action, value] : {std::pair{actions[0], "b:0"}, std::pair{actions[1], "b:1"}}) {
+    const auto words = CaseWords(authored, action);
+    CHECK_TRUE(std::ranges::find(words, "rbbz-settings/invoke/controller.face_order_resolve/" +
+                                      std::string(value)) != words.end());
+  }
 
   ConfigureMenu(MenuConfiguration{});
-  CHECK_EQ(PanelRowSymbols("settings_controls_panel").size(), 5u);
+  CHECK_EQ(PanelRowSymbols("settings_controls_panel").size(), 6u);
   configuration.hidden.insert("controller.touch_lane_swipe");
   configuration.hidden.insert("controller.touch_buttons");
   configuration.hidden.insert("controller.touch_motion_deploy");
   ConfigureMenu(configuration);
   CHECK_TRUE(PageRows("settings_controls_panel") ==
-             std::vector<std::string>({"settings_controls_layout", "settings_controller_presets", "settings_controls_interface", "settings_controls_gameplay"}));
+             std::vector<std::string>({"settings_controls_layout", "settings_invert_face_buttons",
+                                       "settings_controller_presets", "settings_controls_interface",
+                                       "settings_controls_gameplay"}));
   CHECK_TRUE(PageRows("settings_touch_panel").empty());
   ConfigureMenu(MenuConfiguration{});
   CHECK_TRUE(PanelRowSymbols("settings_layout_xbox_panel") ==

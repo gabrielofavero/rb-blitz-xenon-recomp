@@ -1424,7 +1424,22 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       CHECK_TRUE(settings::ultimate_runtime::PatchSongSelectionRecord(selection, &selection, &why));
       CHECK_TRUE(settings::ultimate_runtime::InstallLiveHud(read, live_records, &why));
       if (!why.empty()) std::printf("Ultimate live HUD: %s\n", why.c_str());
-      CHECK_TRUE(live_records.contains("ulti/gen/ulti_game_enter.dtb"));
+      const auto song_entry = parse(live_records, "ulti/gen/ulti_game_enter.dtb");
+      const auto hud_scope = std::ranges::find_if(song_entry, [](const Node& root) {
+        return root.tag == dtb::kCommand && root.kids.size() > 2 &&
+               root.kids[0].text == "with" && Has(root.kids[1], "get_hud");
+      });
+      CHECK_TRUE(hud_scope != song_entry.end());
+      if (hud_scope != song_entry.end()) {
+        // The guest executes every non-final statement in `with` as a command.
+        CHECK_TRUE(std::all_of(hud_scope->kids.begin() + 2, hud_scope->kids.end() - 1,
+                              [](const Node& statement) { return statement.tag == dtb::kCommand; }));
+        CHECK_EQ(std::ranges::count_if(hud_scope->kids, [](const Node& statement) {
+          return statement.tag == dtb::kCommand && statement.kids.size() == 6 &&
+                 statement.kids[0].text == "if" && statement.kids[1].tag == dtb::kInt &&
+                 statement.kids[1].scalar == 0 && Has(statement.kids[2], "blitz_points.lbl");
+        }), 1);
+      }
       CHECK_TRUE(live_records.contains("ulti/gen/beatmatcher_callbacks.dtb"));
       const auto gameplay = parse(live_records, "ui/gen/game.dtb");
       const auto* refresh = Method(gameplay, "game_screen", settings::ultimate_runtime::kHudRefreshMethod);

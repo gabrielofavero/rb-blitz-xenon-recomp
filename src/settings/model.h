@@ -128,6 +128,7 @@ enum class SettingId : uint16_t {
   kAchievementSize = 107,
   kScrollbarShortcuts = 108,
   kButtonLayoutMode = 109,
+  kInvertFaceButtons = 110,
 };
 
 constexpr bool IsControllerLayoutSetting(SettingId id) {

@@ -259,7 +259,7 @@ struct Binding {
 // the arrow keys. The shoulders and stick clicks are pad-only; the analog triggers are empty -
 // nullptr - and left to the pad. The sources read `state` before any rewriting, so a default is
 // the identity for a pad user.
-const std::vector<Source>* DefaultSources(Target target);
+const std::vector<Source>* DefaultSources(Target target, bool invert_face_buttons = false);
 
 // The `[remap]` table of the profile.
 class Table {
@@ -280,7 +280,7 @@ class Table {
   // the profile says nothing. nullptr only for a control with no default and no row - the analog
   // triggers - which keeps the pad's own reporting. This is the one the game applies and the panel
   // shows, so a keyboard works without the profile having to be edited.
-  const std::vector<Source>* Effective(Target target) const;
+  const std::vector<Source>* Effective(Target target, bool invert_face_buttons = false) const;
 
   bool IsBound(Target target) const { return Bindings(target) != nullptr; }
   // True when the target is bound to nothing.
@@ -314,6 +314,8 @@ using DownFn = bool (*)(void* context, const Source& source);
 // axes are copied through untouched: no binding writes them, and the guest reads its own axes.
 //
 // The result never carries a refused bit (`kGuideButtonBit`), whatever `state` held.
-void Apply(const Table& table, const PadState& state, DownFn down, void* context, PadState* out);
+void Apply(const Table& table, const PadState& state, DownFn down, void* context, PadState* out,
+           bool invert_face_buttons = false);
+uint16_t InvertedFaceButtons(uint16_t buttons);
 
 }  // namespace rb_blitz::profile::remap

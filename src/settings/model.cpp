@@ -54,6 +54,8 @@ std::string_view SettingIdToken(SettingId id) {
       return "scheme";
     case SettingId::kButtonLayoutMode:
       return "layout_mode";
+    case SettingId::kInvertFaceButtons:
+      return "invert_face_buttons";
     case SettingId::kTouchLaneSwipe:
       return "touch_lane_swipe";
     case SettingId::kHideExitGame:

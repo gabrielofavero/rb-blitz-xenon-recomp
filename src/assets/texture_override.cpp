@@ -21,6 +21,7 @@
 
 #include <rex/gpu/texture_override.h>
 #include <rex/logging/log_category.h>
+#include <rex/module.h>
 
 #include "assets/texture_codec.h"
 #include "assets/input_font_atlas.h"
@@ -31,7 +32,9 @@
 #if defined(RB_BLITZ_ANDROID)
 #include <sys/system_properties.h>
 #endif
+#include "input/effective_input.h"
 #include "input/last_device.h"
+#include "profile/face_buttons.h"
 #include "settings/schema.h"
 #include "ui/input_font_scene.h"
 
@@ -226,26 +229,13 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
     const auto available = AvailableLayout(id);
     if (available != id) return false;
     std::lock_guard lock(pending_mutex_);
-    automatic_layout_ = false;
     QueueLayout(available, ticket);
     return true;
   }
-  void ConfigureLayout(bool automatic, const std::string& manual_scheme, uint64_t* ticket) {
-    const auto manual_layout = automatic ? std::string_view{} : AvailableLayout(manual_scheme);
+  void ConfigureLayout(const std::string& layout, uint64_t* ticket) {
+    const auto available = AvailableLayout(layout);
     std::lock_guard lock(pending_mutex_);
-    automatic_layout_ = automatic;
-    QueueLayout(automatic ? std::string_view(detected_layout_) : manual_layout, ticket);
-  }
-  bool AutomaticLayout() {
-    std::lock_guard lock(pending_mutex_);
-    return automatic_layout_;
-  }
-  void UpdateDetectedLayout(const std::string& id) {
-    const auto layout = AvailableLayout(id);
-    std::lock_guard lock(pending_mutex_);
-    if (!automatic_layout_) return;
-    detected_layout_ = layout;
-    if (layout != requested_layout_) QueueLayout(layout, nullptr);
+    if (ticket || available != requested_layout_) QueueLayout(available, ticket);
   }
   std::optional<ControllerSchemeProgress> LatestApplied() {
     std::lock_guard lock(pending_mutex_);
@@ -715,8 +705,6 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
   std::mutex pending_mutex_;
   std::string pending_;
   std::string requested_layout_ = "retail";
-  std::string detected_layout_ = "retail";
-  bool automatic_layout_ = false;
   uint64_t pending_ticket_ = 0;
   ControllerSchemeCompletion completion_;
   std::mutex worker_mutex_;
@@ -727,6 +715,10 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
 };
 
 std::shared_ptr<SchemeOverride> g_scheme_provider;
+std::mutex g_layout_mutex;
+bool g_automatic_layout = true;
+bool g_manual_face_inversion = false;
+std::string g_detected_layout = "retail";
 rex::gpu::ITextureOverrides* g_override_service = nullptr;
 rex::ScopeGuard g_override_registration;
 
@@ -907,21 +899,46 @@ void InstallControllerSchemes(const std::filesystem::path& install_root,
 }
 
 bool SelectControllerScheme(const std::string& id, uint64_t* ticket) {
+  std::lock_guard lock(g_layout_mutex);
   const auto provider = std::atomic_load(&g_scheme_provider);
-  return provider && provider->Select(id, ticket);
-}
-
-bool ConfigureControllerLayout(bool automatic, const std::string& manual_scheme, uint64_t* ticket) {
-  const auto provider = std::atomic_load(&g_scheme_provider);
-  if (!provider) return false;
-  provider->ConfigureLayout(automatic, manual_scheme, ticket);
+  if (!provider || !provider->Select(id, ticket)) return false;
+  g_automatic_layout = false;
+  input::SetFaceButtonInversion(g_manual_face_inversion);
   return true;
 }
 
-void RefreshAutomaticControllerLayout(rex::hid::IInputSystem* input) {
+bool ConfigureControllerLayout(bool automatic, const std::string& manual_scheme, bool invert_manual,
+                               uint64_t* ticket) {
+  const auto detected = automatic ? DetectedControllerLayout(REX_INTERFACE(rex::hid::IInputSystem))
+                                  : std::string_view{};
+  std::lock_guard lock(g_layout_mutex);
+  g_automatic_layout = automatic;
+  g_manual_face_inversion = invert_manual;
+  if (automatic) g_detected_layout = detected;
   const auto provider = std::atomic_load(&g_scheme_provider);
-  if (provider && provider->AutomaticLayout())
-    provider->UpdateDetectedLayout(std::string(DetectedControllerLayout(input)));
+  if (provider) provider->ConfigureLayout(automatic ? g_detected_layout : manual_scheme, ticket);
+  input::SetFaceButtonInversion(automatic ? profile::SwitchFaceOrder(g_detected_layout) : invert_manual);
+  return provider != nullptr;
+}
+
+void SetManualFaceButtonInversion(bool invert) {
+  std::lock_guard lock(g_layout_mutex);
+  g_manual_face_inversion = invert;
+  if (!g_automatic_layout) input::SetFaceButtonInversion(invert);
+}
+
+void RefreshAutomaticControllerLayout(rex::hid::IInputSystem* input) {
+  {
+    std::lock_guard lock(g_layout_mutex);
+    if (!g_automatic_layout) return;
+  }
+  const auto detected = DetectedControllerLayout(input);
+  std::lock_guard lock(g_layout_mutex);
+  if (!g_automatic_layout || g_detected_layout == detected) return;
+  g_detected_layout = detected;
+  if (const auto provider = std::atomic_load(&g_scheme_provider))
+    provider->ConfigureLayout(g_detected_layout, nullptr);
+  input::SetFaceButtonInversion(profile::SwitchFaceOrder(detected));
 }
 
 std::optional<ControllerSchemeProgress> LatestAppliedControllerScheme() {

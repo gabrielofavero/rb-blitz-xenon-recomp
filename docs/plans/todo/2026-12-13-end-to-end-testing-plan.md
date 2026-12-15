@@ -104,7 +104,13 @@ inline artwork with the equipped icon on the same screen. Check that the
 artwork fits within its line in portrait and landscape on iOS and Android.
 Repeat with physical input to verify the tip switches to the bound action.
 
+| Case | Route and expected evidence | Targets and status |
+| --- | --- | --- |
+| ULT-SONG-01 | With compatible Ultimate data installed, load a named song through the power-up selector, reach gameplay and named Results, and exit cleanly. Require the live HUD script installation receipt for each run. On mobile, include Eat Sleep Wake from local DLC and verify Hide HUD in both states. | The [Windows Ultimate acceptance route](../../../scripts/acceptance/acceptance_ultimate.ps1) checks the script receipt and named Results. Pending live validation on Windows x86-64. The shared guest script also runs on the other desktop targets, Xbox Dev Mode, iOS, and Android. The iOS landscape leg with a physical Bluetooth controller and adaptive resolution needs a device adapter with native controller input and a pinned DLC fixture. |
+
 ### D3. Put every setting under an executable case
+
+The Windows INPUT-01 case drives both responses to the Manual layout prompt from the menus and pause settings. Cover selection across layout families, within the same family, and reselecting the active layout when its button order differs from the setting. On physical iOS and Android, qualify Auto detection of a Switch controller, reconnect, the Confirm and Back prompts, and a pinned song with identical controller gameplay bindings in both menu button orders. Native controller and gamepad capture support are pending device adapter qualification. [Settings coverage inventory](../../../scripts/acceptance/live_achievements_coverage.json).
 
 Build the inventory from the runtime [settings schema](../../../src/settings/schema.cpp),
 the [guest settings payload](../../../src/hooks/settings_payload.cpp), the

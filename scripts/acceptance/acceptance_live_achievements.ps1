@@ -1,7 +1,7 @@
 # Windows opt-in cases. Prepare a disposable profile and position its game window as
 # described in live_achievements_coverage.json. This script attaches to that PID.
 param(
-    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox', 'AntiAliasing', 'NativeMsaa', 'TextureFiltering', 'DepthOfField', 'Force16By9', 'InterfaceOrientation', 'GameplayOrientation')]
+    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox', 'AntiAliasing', 'NativeMsaa', 'TextureFiltering', 'DepthOfField', 'Force16By9', 'InterfaceOrientation', 'GameplayOrientation', 'ControllerFaceOrder')]
     [string]$Case = 'List',
     [int]$ProcessId,
     [string]$ProfileRoot,
@@ -12,6 +12,8 @@ param(
     [ValidateSet('Menu', 'Pause')][string]$Surface = 'Menu',
     [string]$PriorRun,
     [switch]$SingleChange,
+    [switch]$KeepButtons,
+    [switch]$ReselectLayout,
     [string]$ExpectedValue,
     [string[]]$AttemptActions,
     [string]$AttemptScreen
@@ -46,6 +48,9 @@ if ($Case -in @('Force16By9', 'NativeMsaa', 'GameplayOrientation') -and !$Attemp
 }
 if ($Case -eq 'GameplayOrientation' -and !$AttemptActions) {
     throw 'Supply the inputs that enter or resume the song after changing Gameplay orientation.'
+}
+if ($Case -eq 'ControllerFaceOrder' -and $ExpectedValue -notin @('Switch', 'Standard')) {
+    throw 'Specify Switch or Standard as the destination button order.'
 }
 
 $profile = (Resolve-Path -LiteralPath $ProfileRoot).Path
@@ -204,6 +209,32 @@ try {
         }
         $receipt.checks += if ($Case -eq 'NativeMsaa') { 'Native 2x reported the restart boundary on the original PID.' } else {
             "$($caseEntry.label) applied $ExpectedValue at $($caseEntry.boundary) on the original PID."
+        }
+    } elseif ($Case -eq 'ControllerFaceOrder') {
+        Send-Input @('key:key_enter')
+        $prompt = if ($ExpectedValue -eq 'Switch') { 'match Switch' } else { 'Restore standard' }
+        $modal = Save-Screen '01-face-order' $prompt
+        if ($modal -notmatch 'Keep Buttons' -or $modal -notmatch 'Swap Buttons') {
+            throw 'Both layout choices must be visible.'
+        }
+        if ((Read-LogDelta $initialLogOffset) -match "settings_bridge: queued 'controller\.scheme'") {
+            throw 'The layout applied before the confirmation.'
+        }
+        $choice = if ($KeepButtons) { @('key:key_enter') } else { @('key:lstick_down', 'key:key_enter') }
+        Send-Input $choice
+        $after = Save-Screen '02-layout-applied' 'Xbox|PlayStation|Switch|Others'
+        if ($after -match 'Keep Buttons|Swap Buttons') { throw 'The layout prompt did not close.' }
+        $delta = Read-LogDelta $initialLogOffset
+        $artworkApplied = $delta -match "settings_apply: consumer scheme .*layout="
+        if ($artworkApplied -eq [bool]$ReselectLayout) {
+            throw 'Artwork application did not match whether the selected layout was already active.'
+        }
+        $swapped = $delta -match "settings_bridge: applied 'controller\.invert_face_buttons'"
+        if ($swapped -eq [bool]$KeepButtons) { throw 'The menu button order did not match the selected action.' }
+        $receipt.checks += if ($ReselectLayout) {
+            'Reselecting the active Manual layout opened the prompt without applying the artwork again.'
+        } else {
+            'The selected Manual layout applied after the guest dialog resolved the menu button order.'
         }
     } elseif ($Case -eq 'CurrencyCost') {
         if (!$PriorRun) { throw 'Provide the Currency evidence directory with -PriorRun.' }

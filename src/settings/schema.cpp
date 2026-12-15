@@ -424,6 +424,10 @@ std::vector<SchemaRow> BuildTable() {
                           "controller_schemes"),
                      {"controller", "scheme"}, "", "Controller Layout",
                      "Choose controller icons and preset art. Each selection applies immediately."));
+  rows.push_back(Row(Make(SettingId::kInvertFaceButtons, Category::kController, Provider::kNative,
+                          WidgetKind::kBoolean, ValueKind::kBool, BoolValue(false)),
+                     {"controller", "invert_face_buttons"}, "", "Invert Face Buttons",
+                     "Swap A/B and X/Y in the default menu bindings when Layout is Manual."));
   {
     Descriptor d = Make(SettingId::kTouchLaneSwipe, Category::kController, Provider::kNative,
                         WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("inverted"));
@@ -757,6 +761,8 @@ constexpr StrategyEntry kStrategies[] = {
      "The texture provider switches between the detected controller and the saved layout."},
     {SettingId::kButtonScheme, ApplicationStrategy::kHot,
      "The texture provider refreshes button art when the active layout changes."},
+    {SettingId::kInvertFaceButtons, ApplicationStrategy::kHot,
+     "The input filter and controller hints use the new defaults on the next poll."},
     {SettingId::kHideExitGame, ApplicationStrategy::kRestart, ""},
     {SettingId::kHidePauseAchievements, ApplicationStrategy::kMenuReturn,
      "The pause panel rebuilds its native list and acknowledges the saved visibility at entry."},

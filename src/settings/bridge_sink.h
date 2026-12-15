@@ -202,6 +202,7 @@ class ServiceSink final : public bridge::RequestSink, public bridge::SinkQueries
   std::map<SettingId, Value> staged_;
   std::map<SettingId, Value> menu_baseline_;
   std::optional<dependencies::Plan> linked_plan_;
+  std::optional<bool> pending_face_inversion_;
   uint64_t linked_revision_ = 0, linked_capability_revision_ = 0;
   // What each staged row held before this session touched it: the commit uses it to tell a real
   // change from a value written back unchanged (P9's no-op rule).

@@ -179,11 +179,12 @@ bool InputStore::SetSwitch(const InputRowKind kind, const bool value, std::strin
 }
 
 const std::vector<Source>* InputStore::EffectiveSources(const InputRowToken& token) const {
+  const bool invert = CurrentInput()->invert_face_buttons;
   switch (token.kind) {
     case InputRowKind::kMusicBinding: return music_.Effective(token.name);
     case InputRowKind::kGeneralBinding:
       if (const auto target = profile::remap::ParseTarget(token.name); target.has_value()) {
-        return general_.Effective(*target);
+        return general_.Effective(*target, invert);
       }
       return nullptr;
     case InputRowKind::kControllerBinding:

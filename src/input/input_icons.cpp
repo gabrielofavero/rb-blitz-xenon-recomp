@@ -165,7 +165,8 @@ const std::vector<Source>* Sources(const EffectiveInput& input,
                                    const profile::InputRowToken& row) {
   switch (row.kind) {
     case profile::InputRowKind::kGeneralBinding:
-      if (auto target = profile::remap::ParseTarget(row.name)) return input.general.Effective(*target);
+      if (auto target = profile::remap::ParseTarget(row.name))
+        return input.general.Effective(*target, input.invert_face_buttons);
       break;
     case profile::InputRowKind::kControllerBinding:
       if (auto action = profile::gameplay_remap::ParseAction(row.name)) return input.controller.Effective(*action);

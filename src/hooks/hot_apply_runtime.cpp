@@ -214,7 +214,7 @@ class CvarHotApplier : public HotApplier {
     if (id == SettingId::kMobileRenderScaleMode) return true;
 #endif
     if (IsResolutionProfile(id) || IsDesktopDisplaySetting(id)) return true;
-    if (IsControllerLayoutSetting(id)) return true;
+    if (IsControllerLayoutSetting(id) || id == SettingId::kInvertFaceButtons) return true;
     if (FindStoreRow(id) != nullptr) {
       return true;
     }
@@ -269,6 +269,10 @@ class CvarHotApplier : public HotApplier {
       if (!queued) service->SetResolutionProfileAspect(previous_aspect);
       return queued;
     }
+    if (id == SettingId::kInvertFaceButtons) {
+      assets::SetManualFaceButtonInversion(value.boolean);
+      return true;
+    }
     if (IsControllerLayoutSetting(id)) {
       const auto* boot = boot::SettingsBoot::Current();
       const auto* service = boot ? boot->service() : nullptr;
@@ -278,7 +282,8 @@ class CvarHotApplier : public HotApplier {
           service ? service->EffectiveValue(SettingId::kButtonScheme) : Value{};
       uint64_t ticket = 0;
       if (mode.kind != ValueKind::kEnum || scheme.kind != ValueKind::kEnum ||
-          !assets::ConfigureControllerLayout(mode.text == "auto", scheme.text, &ticket)) {
+          !assets::ConfigureControllerLayout(mode.text == "auto", scheme.text,
+              service && service->EffectiveValue(SettingId::kInvertFaceButtons).boolean, &ticket)) {
         g_controller_scheme_ticket.store(0, std::memory_order_release);
         *error = "controller layouts are unavailable";
         return false;
@@ -365,6 +370,7 @@ std::string_view HotRowToken(SettingId id) {
   if (id == SettingId::kShowCurrency) return "interface.show_currency";
   if (id == SettingId::kButtonScheme) return "controller.scheme";
   if (id == SettingId::kButtonLayoutMode) return "controller.layout_mode";
+  if (id == SettingId::kInvertFaceButtons) return "controller.invert_face_buttons";
   for (const StoreRow& row : kStoreRows) {
     if (row.id == id) {
       return row.token;

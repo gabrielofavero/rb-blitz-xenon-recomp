@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "profile/input_rows.h"
+#include "profile/face_buttons.h"
 #include "settings/schema.h"
 
 namespace rb_blitz::settings {
@@ -203,6 +204,11 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
       break;
     }
     case bridge::Op::kBeginEdit: {
+      if (pending_face_inversion_) {
+        status = Status::kInvalid;
+        response.message = "resolve the controller layout choice before opening another edit";
+        break;
+      }
       edit_failed_ = false;
       if (service_ == nullptr) {
         status = Status::kUnsupported;
@@ -228,6 +234,35 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
       break;
     }
     case bridge::Op::kSet: {
+      if (pending_face_inversion_) {
+        status = Status::kInvalid;
+        response.message = "resolve the controller layout choice first";
+        break;
+      }
+      if (request.setting == "controller.layout_choice") {
+        if (!commit_ok_ && (txn_ != 0 || edit_failed_)) {
+          bridge::Request cancel;
+          cancel.op = bridge::Op::kCancelEdit;
+          Handle(cancel);
+        }
+        if (!service_ || txn_ != 0 || linked_plan_ || !staged_local_.empty() || input_staged_ ||
+            CurrentValue(SettingId::kButtonLayoutMode).text != "manual" ||
+            request.value.kind != bridge::ValueKind::kText) {
+          status = Status::kInvalid;
+          response.message = "select a controller layout in Manual mode";
+          break;
+        }
+        const bool is_switch = profile::SwitchFaceOrder(request.value.text);
+        auto set = request;
+        set.request_id = 0;
+        set.setting = "controller.scheme";
+        const auto result = Handle(set);
+        status = result.status;
+        response.message = result.message;
+        if (status == Status::kOk && CurrentValue(SettingId::kInvertFaceButtons).boolean != is_switch)
+          pending_face_inversion_ = is_switch;
+        break;
+      }
       constexpr std::string_view linked_prefix = "linked.";
       if (request.setting.starts_with(linked_prefix)) {
         linked_plan_.reset();
@@ -452,6 +487,7 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
       restore_defaults_staged_ = false;
       last_commit_restored_defaults_ = false;
       linked_plan_.reset();
+      pending_face_inversion_.reset();
       edit_failed_ = false;
       staged_.clear();
       staged_local_.clear();
@@ -465,10 +501,10 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
       break;
     }
     case bridge::Op::kCommit: {
-      if (linked_plan_) {
+      if (linked_plan_ || pending_face_inversion_) {
         status = Status::kInvalid;
         commit_ok_ = false;
-        response.message = "linked changes have not been confirmed";
+        response.message = "the pending choice needs confirmation";
         break;
       }
       last_commit_changes_.clear();
@@ -866,6 +902,34 @@ bridge::Response ServiceSink::Handle(const bridge::Request& request) {
         }
         break;
       }
+      if (request.setting == "controller.face_order_cancel") {
+        if (pending_face_inversion_) {
+          bridge::Request cancel;
+          cancel.op = bridge::Op::kCancelEdit;
+          Handle(cancel);
+        }
+        response.message = "controller layout choice dismissed";
+        break;
+      }
+      if (request.setting == "controller.face_order_resolve") {
+        const auto invert = std::exchange(pending_face_inversion_, std::nullopt);
+        if (!invert || txn_ == 0 || request.value.kind != bridge::ValueKind::kBool) {
+          status = Status::kInvalid;
+          edit_failed_ = true;
+          response.message = "no controller layout choice to apply";
+          break;
+        }
+        if (request.value.boolean) {
+          bridge::Request set;
+          set.op = bridge::Op::kSet;
+          set.setting = "controller.invert_face_buttons";
+          set.value = WireValue::Bool(*invert);
+          const auto result = Handle(set);
+          status = result.status;
+          response.message = result.message;
+        }
+        break;
+      }
       if (request.setting == "linked.cancel") {
         linked_plan_.reset();
         response.message = "linked change cancelled; nothing saved";
@@ -1056,6 +1120,11 @@ bool ServiceSink::Matches(const bridge::Request& request) const {
     return WireValuesEqual(WireValue::Bool(input_store_ &&
                                             input_store_->HasPendingControllerCapture()),
                                request.value);
+  if (request.setting == "controller.face_order_pending")
+    return WireValuesEqual(WireValue::Bool(pending_face_inversion_.has_value()), request.value);
+  if (request.setting == "controller.face_order_prompt")
+    return pending_face_inversion_ && WireValuesEqual(
+        WireValue::Text(*pending_face_inversion_ ? "switch" : "standard"), request.value);
   if (request.setting == "linked.pending")
     return WireValuesEqual(WireValue::Bool(linked_plan_.has_value()), request.value);
   if (request.setting == "linked.prompt")
@@ -1197,6 +1266,7 @@ bool ServiceSink::GetSavedLocal(const std::string_view token, WireValue* out) co
 
 void ServiceSink::Reset() {
   linked_plan_.reset();
+  pending_face_inversion_.reset();
   if (service_ && txn_) service_->Cancel(txn_);
   edit_failed_ = false;
   commit_ok_ = true;

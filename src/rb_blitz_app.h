@@ -643,18 +643,18 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
           rb_blitz::platform::BundleResources(rex::platform::GetExecutableFolder()) / "assets" / "controller" / "schemes",
           UserRoot() / "controller_schemes",
           [this] { PumpStartupWindow(); });
-      if (auto* service = settings_boot_->service()) {
-        using rb_blitz::settings::SettingId;
-        service->RefreshControllerSchemes();
-        rb_blitz::assets::ConfigureControllerLayout(
-            service->EffectiveValue(SettingId::kButtonLayoutMode).text == "auto",
-            service->EffectiveValue(SettingId::kButtonScheme).text);
-        rb_blitz::assets::RefreshAutomaticControllerLayout(REX_INTERFACE(rex::hid::IInputSystem));
-      }
-      if (const char* probe = std::getenv("RB_BLITZ_SCHEME")) {
-        if (!rb_blitz::assets::SelectControllerScheme(probe))
-          REXLOG_WARN("button_schemes: probe scheme '{}' is unavailable", probe);
-      }
+    }
+    if (auto* service = settings_boot_->service()) {
+      using rb_blitz::settings::SettingId;
+      service->RefreshControllerSchemes();
+      rb_blitz::assets::ConfigureControllerLayout(
+          service->EffectiveValue(SettingId::kButtonLayoutMode).text == "auto",
+          service->EffectiveValue(SettingId::kButtonScheme).text,
+          service->EffectiveValue(SettingId::kInvertFaceButtons).boolean);
+    }
+    if (const char* probe = std::getenv("RB_BLITZ_SCHEME")) {
+      if (!rb_blitz::assets::SelectControllerScheme(probe))
+        REXLOG_WARN("button_schemes: probe scheme '{}' is unavailable", probe);
     }
     log_stage("controller_schemes_and_selection");
     settings_boot_->FinishInit();

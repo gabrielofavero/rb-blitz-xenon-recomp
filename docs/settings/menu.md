@@ -66,8 +66,8 @@ same tree in main-menu and in-song contexts.
 | Settings Labels | Captions (Visible / Hidden); Size (Small / Normal / Big), default Normal |
 | Restore Settings | Recommended Settings; Vanilla Settings |
 | Calibration | Native calibration wizard and manual audio/video offset flow |
-| Controls | Layout; Controller Presets; Menu Bindings; Gameplay Bindings; Touch (mobile) |
-| Layout | Xbox; PlayStation; Nintendo Switch; Others, each with installed choices |
+| Controls | Layout; Invert Face Buttons (Manual); Controller Presets; Menu Bindings; Gameplay Bindings; Touch (mobile) |
+| Layout | Mode; Xbox, PlayStation, Nintendo Switch, and Others layout groups in Manual mode |
 | Menu Bindings | Navigation; Confirm; Go Back; Music Library Options; Background Music Play; Reset All |
 | Navigation | Up; Down; Left; Right |
 | Music Library Options | Search; Shortcuts; Manage Songs; Sort; Previous Header; Next Header |

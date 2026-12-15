@@ -186,7 +186,9 @@ inline bool InstallLiveHud(const RecordReader& read, MenuRecords& records, std::
 
   // All four records are published together. The master switches visibility on the existing
   // objects, so restoring the HUD never recreates labels, animations, or score callbacks.
-  *hide = Node::Int(0);
+  // The guest executes this statement inside `with` as a command. Disable its condition
+  // so the live visibility handler can keep the widgets available for restoration.
+  hide->kids[1] = Node::Int(0);
   entry.roots.push_back(c({s("set"), hidden, s("FALSE")}));
   entry.roots.push_back(c({s("set"), frames, s("FALSE")}));
   entry.roots.push_back(c({s("game_screen"), s(kHudRefreshMethod)}));

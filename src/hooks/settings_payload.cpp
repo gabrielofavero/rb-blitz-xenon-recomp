@@ -797,6 +797,8 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
   ultimate_runtime::SetUnlockAllRouteReady(unlock_all_patched);
   if (song_entry_patched)
     REXLOG_INFO("settings_menu: Ultimate song-entry refresh installed in the mounted archive");
+  if (live_hud_patched)
+    REXLOG_INFO("settings_menu: Ultimate live HUD refresh installed in the mounted archive");
   menu_filter::SetRuntimeMenuRefreshReady(refresh_routes.ready(), true);
   if (!refresh_routes.ready())
     REXLOG_WARN("settings_menu: menu-return refresh unavailable (rows={}, headers={}); "
