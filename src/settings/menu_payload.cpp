@@ -6530,13 +6530,13 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
   }
   {
     namespace font = ui::input_font;
-    std::vector<uint8_t> stock, buttons, scene;
+    std::vector<uint8_t> stock, buttons, rows, scene;
     const auto existing = built.find(font::kSongSelectRecord);
     std::string why;
     if ((existing != built.end() || read(font::kSongSelectRecord, &stock, &why)) &&
-        read(font::kListRecord, &buttons, &why) &&
+        read(font::kListRecord, &buttons, &why) && read(font::kSongListRecord, &rows, &why) &&
         font::PrepareSongRailPreview(existing == built.end() ? stock : existing->second,
-                                     buttons, &scene, &why)) {
+                                     buttons, rows, &scene, &why)) {
       built.insert_or_assign(font::kSongSelectRecord, std::move(scene));
     } else {
       note("the song scrollbar preview scene could not be prepared: " + why);

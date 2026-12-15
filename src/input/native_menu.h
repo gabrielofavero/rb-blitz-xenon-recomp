@@ -580,22 +580,28 @@ struct MenuRailSection {
   bool operator==(const MenuRailSection&) const = default;
 };
 
-// Use the native group boundaries, leaving narrow groups as ordinary scroll
-// positions. The last page already exposes groups beyond the thumb's range.
 inline const MenuRailSection* RailSectionAt(const std::vector<MenuRailSection>& sections,
-                                            int first, int max_first, float per_first,
-                                            float min_band) {
+                                            int first) {
   const auto next = std::ranges::upper_bound(sections, first, {}, &MenuRailSection::first);
-  if (next == sections.begin()) return nullptr;
-  const auto& section = *std::prev(next);
-  const int end = next == sections.end() ? max_first : std::min(next->first, max_first);
-  return section.label.find_first_not_of(" \t\r\n") != std::string::npos &&
-      (end - section.first) * per_first >= min_band ? &section : nullptr;
+  return next == sections.begin() ? nullptr : &*std::prev(next);
 }
 
-inline int RailSectionRelease(const MenuRailSection* section, const MenuRailSection* origin,
-                              int target) {
-  return section && origin != section ? section->first : target;
+// Random Song precedes the first group. Preview that group at the top of the rail.
+inline const MenuRailSection* RailSectionPreview(const std::vector<MenuRailSection>& sections,
+                                                 int first) {
+  if (first == 0 && !sections.empty() && sections.front().first == 1) return &sections.front();
+  return RailSectionAt(sections, first);
+}
+
+// A small section can be previewed at any drag position. Only snap on release
+// when its band is wide enough to target deliberately.
+inline int RailSectionRelease(const std::vector<MenuRailSection>& sections, int origin, int target,
+                              int max_first, float per_first, float min_band) {
+  const auto* section = RailSectionAt(sections, target);
+  if (!section || target >= max_first || RailSectionPreview(sections, origin) == section) return target;
+  const auto* next = section + 1;
+  const int end = next == sections.data() + sections.size() ? max_first : std::min(next->first, max_first);
+  return (end - section->first) * per_first >= min_band ? section->first : target;
 }
 
 // Guest-frame pulses, independent of how many times XInput is polled per frame.

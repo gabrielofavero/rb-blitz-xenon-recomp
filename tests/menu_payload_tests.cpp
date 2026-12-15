@@ -4771,7 +4771,10 @@ int main(int argc, char** argv) {
       CHECK_EQ(u32(song_rows.at("portrait_row.mat").data() + 0x25), std::bit_cast<uint32_t>(.67f));
       CHECK_EQ(u32(song_rows.at("portrait_header.mat").data() + 0x25), std::bit_cast<uint32_t>(.86f));
       CHECK_TRUE(mobile.contains(font::kPortraitSongSearchRecord));
-      CHECK_TRUE(song_scene.contains("song_rail_preview.lbl"));
+      const auto& rail_preview = song_scene.at("song_rail_preview.lbl");
+      constexpr std::string_view icon_font = "../resource/fonts/blitz_icons.milo";
+      CHECK_TRUE(std::search(rail_preview.begin(), rail_preview.end(), icon_font.begin(), icon_font.end()) !=
+                 rail_preview.end());
       const auto& song_script = mobile.at("ui/song_select/gen/song_select.dtb");
       roots.clear();
       CHECK_TRUE(dtb::Parse(song_script.data(), song_script.size(), &roots, &header, &why));

@@ -1348,21 +1348,25 @@ int main() {
   CHECK_EQ(RailFirstFromY(NAN, .2f, .01f, 100), 0);
   CHECK_EQ(RailFirstFromY(1e30f, .2f, .01f, 100), 100);
 
-  BeginCase("scrollbar shortcuts skip narrow groups and preserve movement inside a large group");
-  const std::vector<MenuRailSection> sections{{1, "Five Stars"}, {40, "Four Stars"},
-                                               {42, "Zero Stars"}, {104, "Other"}};
-  const auto section = [&](int first) { return RailSectionAt(sections, first, 100, .006f, .035f); };
-  CHECK_TRUE(section(0) == nullptr);
-  CHECK_TRUE(section(41) == nullptr);
-  CHECK_TRUE(section(42) == &sections[2]);
-  CHECK_EQ(RailSectionRelease(section(87), section(10), 87), 42);
-  CHECK_EQ(RailSectionRelease(section(87), section(55), 87), 87);
-  CHECK_EQ(RailSectionRelease(section(65), section(100), 65), 65);
-  CHECK_EQ(RailSectionRelease(section(19), section(87), 19), 1);
-  CHECK_EQ(RailSectionRelease(section(41), section(87), 41), 41);
-  CHECK_TRUE(RailSectionAt(sections, 7, 10, .002f, .035f) == nullptr);
-  const std::vector<MenuRailSection> unnamed{{1, "Title"}, {40, " \t"}, {65, "Artist"}};
-  CHECK_TRUE(RailSectionAt(unnamed, 50, 100, .006f, .035f) == nullptr);
+  BeginCase("scrollbar previews short artist groups and keeps snapping for wide bands");
+  const std::vector<MenuRailSection> sections{{1, "Ariana Grande"}, {40, "Katy Perry"},
+                                               {42, "Linkin Park"}, {104, "Tame Impala"}};
+  const auto preview = [&](int first) { return RailSectionPreview(sections, first); };
+  CHECK_TRUE(preview(0) == &sections[0]);
+  CHECK_TRUE(preview(41) == &sections[1]);
+  CHECK_TRUE(preview(42) == &sections[2]);
+  CHECK_TRUE(preview(100) == &sections[2]);
+  CHECK_TRUE(RailSectionPreview({}, 0) == nullptr);
+  const auto release = [&](int origin, int target) {
+    return RailSectionRelease(sections, origin, target, 100, .006f, .035f);
+  };
+  CHECK_EQ(release(10, 87), 42);
+  CHECK_EQ(release(55, 87), 87);
+  CHECK_EQ(release(100, 65), 65);
+  CHECK_EQ(release(87, 19), 1);
+  CHECK_EQ(release(87, 41), 41);
+  CHECK_EQ(release(0, 19), 19);
+  CHECK_EQ(release(10, 100), 100);
 
   BeginCase("final pad packets expose mouse edges beside an idle controller");
   PadPacket packets;

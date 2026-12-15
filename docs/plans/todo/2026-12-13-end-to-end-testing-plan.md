@@ -92,6 +92,12 @@ that three lines stay fully visible and stationary and that longer text
 scrolls. Rotate on Results and verify the native footer in landscape with
 touch and a controller. Exercise Continue and Save Screenshot where offered.
 
+The [song scrollbar cases](../../../scripts/acceptance/song_rail_coverage.json)
+exercise narrow groups, native star and difficulty glyphs, and the Scrollbar
+Shortcuts toggle with the Windows mouse driver. Capture the preview while held
+and the list after release. Repeat with touch in portrait and landscape through
+the iOS and Android device adapters when available.
+
 The mobile adapter also needs an Overdrive loading-tip case. Force
 `loading_tip_03`, launch with Bandmate and then with 2X, and compare the
 inline artwork with the equipped icon on the same screen. Check that the

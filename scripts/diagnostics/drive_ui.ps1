@@ -19,7 +19,7 @@
 #                       accepts keys while it believes it has focus)
 #   mouse:<x>:<y>      move to normalized game-client coordinates (0..1)
 #   click:left|right   click at the current pointer position
-#   drag:x1:y1:x2:y2   press at (x1,y1), move in steps, release at (x2,y2)
+#   drag:x1:y1:x2:y2[:file.png]  drag and optionally capture the client area before release
 #   wheel:<detents>    scroll (positive up, negative down)
 #   cursor:visible|hidden  assert the native cursor visibility
 param(
@@ -284,8 +284,9 @@ foreach ($action in $Actions) {
             $h = Focus-GameWindow
             $rect = New-Object RbDriveWin32+Rect
             [RbDriveWin32]::GetClientRect($h, [ref]$rect) | Out-Null
-            $xy = @([double]$parts[1]) + @($parts[2].Split(":") | ForEach-Object { [double]$_ })
-            if ($xy.Count -ne 4) { throw "drag needs x1:y1:x2:y2" }
+            $rest = $parts[2].Split(":", 4)
+            if ($rest.Count -lt 3) { throw "drag needs x1:y1:x2:y2" }
+            $xy = @($parts[1]) + $rest[0..2] | ForEach-Object { [double]$_ }
             function Move-Client([double]$nx, [double]$ny) {
                 $p = New-Object RbDriveWin32+Point
                 $p.x = [int]($nx * $rect.right); $p.y = [int]($ny * $rect.bottom)
@@ -295,12 +296,21 @@ foreach ($action in $Actions) {
             Move-Client $xy[0] $xy[1]
             Start-Sleep -Milliseconds 60
             [RbDriveWin32]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
-            $steps = 12
-            for ($i = 1; $i -le $steps; $i++) {
-                Move-Client ($xy[0] + ($xy[2] - $xy[0]) * $i / $steps) ($xy[1] + ($xy[3] - $xy[1]) * $i / $steps)
-                Start-Sleep -Milliseconds 24
+            try {
+                $steps = 12
+                for ($i = 1; $i -le $steps; $i++) {
+                    Move-Client ($xy[0] + ($xy[2] - $xy[0]) * $i / $steps) ($xy[1] + ($xy[3] - $xy[1]) * $i / $steps)
+                    Start-Sleep -Milliseconds 24
+                }
+                if ($rest.Count -eq 4) {
+                    Start-Sleep -Milliseconds 250
+                    $file = Join-Path $capDir $rest[3]
+                    & (Join-Path $PSScriptRoot "capture_window.ps1") -OutFile $file -ProcessId $ProcessId -ClientArea | Out-Null
+                    if (!(Test-Path -LiteralPath $file)) { throw "Drag capture failed: $file" }
+                }
+            } finally {
+                [RbDriveWin32]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
             }
-            [RbDriveWin32]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
             Write-Host "drag $($xy -join ',') sent"
         }
         "wheel" {

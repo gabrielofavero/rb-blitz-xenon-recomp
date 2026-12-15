@@ -294,7 +294,9 @@ inline constexpr char kLoadingRecord[] = "ui/loading/gen/loading.milo_xbox";
 inline constexpr char kConnectionRecord[] = "ui/net/gen/server_connect.milo_xbox";
 inline constexpr char kSplashRecord[] = "ui/splash/gen/splash.milo_xbox";
 inline constexpr char kSongSelectRecord[] = "ui/song_select/gen/song_select.milo_xbox";
+inline constexpr char kSongListRecord[] = "ui/resource/lists/gen/list_mysongs.milo_xbox";
 bool PrepareSongRailPreview(const std::vector<uint8_t>& source, const std::vector<uint8_t>& buttons,
+                            const std::vector<uint8_t>& song_list,
                             std::vector<uint8_t>* scene, std::string* error);
 bool PrepareSongManagement(const std::vector<uint8_t>& source,
                            const std::vector<uint8_t>& button_source,

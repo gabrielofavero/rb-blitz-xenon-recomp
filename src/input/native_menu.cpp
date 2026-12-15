@@ -105,8 +105,6 @@ REX_EXTERN(sub_8245C878);       // Symbol(out_slot, chars)
 REX_EXTERN(sub_82457F50);       // size-class allocator
 REX_EXTERN(sub_823FB260);       // DataArray constructor
 REX_EXTERN(sub_82190510);       // DataArray::Release
-REX_EXTERN(sub_823F9538);       // DataNode::Str
-REX_EXTERN(sub_822DAF38);       // SongsProvider::ShortcutToPos
 REX_EXTERN(sub_82462FA0);       // Localize(Symbol, found, Locale*)
 REX_EXTERN(sub_824DC0B0);       // UISlider::SetCurrent
 REX_EXTERN(__imp__sub_824DC1E8); // UISlider::DrawShowing
@@ -430,11 +428,7 @@ struct SongRailGesture {
   int target = 0;
   float pointer_y = 0;
   float min_band = 0;
-
-  const MenuRailSection* Section(int first, const MenuRail& rail) const {
-    const float per_first = RailPerFirst(rail.bottom - rail.top, rail.thumb_height, max_first);
-    return RailSectionAt(sections, first, max_first, per_first, min_band);
-  }
+  int last_drawn_section = -1;
 };
 thread_local SongRailGesture song_rail_gesture;
 
@@ -460,45 +454,34 @@ struct GuestCall {
 };
 
 std::vector<MenuRailSection> ReadSongRailSections(PPCContext& ctx, uint8_t* base, uint32_t list) {
-  // UIListState holds the provider actually used by songs.lst. SongsProvider's
-  // shortcut array has both symbols and literal strings, depending on the sort.
+  // Read the list's native group headers. The shortcut dialog uses a separate
+  // key on each row and can combine several displayed headers into one shortcut.
   constexpr uint32_t kSongsProviderVtable = 0x820445BC;
   const auto provider = U32(base, list + 176 + 32);
   if (!provider || U32(base, provider) != kSongsProviderVtable) return {};
-  const auto array = U32(base, provider + 48);
-  if (!array) return {};
-  const auto count = rex::memory::load_and_swap<uint16_t>(base + array + 8);
-  const auto data = U32(base, array);
-  if (!data || !count) return {};
+  const auto begin = U32(base, provider + 52);
+  const auto end = U32(base, provider + 56);
+  if (!begin || end <= begin || (end - begin) % 4) return {};
 
   GuestCall call(ctx, base);
   std::vector<MenuRailSection> sections;
-  for (uint32_t index = 0; index < count; ++index) {
-    const auto node = data + index * 8;
-    const auto type = U32(base, node + 4);
-    if (type != ui::dtb::kSymbol && type != ui::dtb::kString) continue;
-    auto text = rex::ppc::Call<uint32_t>(call.ctx, base, sub_823F9538, node);
-    if (!text || !base[text]) continue;
-    uint32_t key = text;
-    if (type == ui::dtb::kString) {
-      rex::ppc::Call<void>(call.ctx, base, sub_8245C878, call.scratch, text);
-      key = U32(base, call.scratch);
-    }
-    const int first = rex::ppc::Call<int>(call.ctx, base, sub_822DAF38, provider, key);
-    // Unknown shortcut keys and Random Song both resolve to position zero.
-    if (first <= 0) continue;
-    if (type == ui::dtb::kSymbol) {
+  for (auto entry = begin; entry < end; entry += 4) {
+    const auto row = U32(base, entry);
+    // Song rows have a positive ID, and Random Song has no header.
+    if (!row || U32(base, row) != 0) continue;
+    const auto name = U32(base, row + 4);
+    if (!name || !base[name]) continue;
+    auto text = name;
+    if (base[row + 12]) {
       constexpr uint32_t kLocale = 0x8298D810;
-      const auto translated = rex::ppc::Call<uint32_t>(call.ctx, base, sub_82462FA0, key, uint32_t(0), kLocale);
+      const auto translated = rex::ppc::Call<uint32_t>(call.ctx, base, sub_82462FA0, name, uint32_t(0), kLocale);
       if (translated && base[translated]) text = translated;
     }
     const auto* chars = reinterpret_cast<const char*>(base + text);
     const auto size = strnlen(chars, 256);
-    if (size < 256) sections.push_back({first, std::string(chars, size)});
+    if (size < 256 && std::string_view(chars, size).find_first_not_of(" \t\r\n") != std::string_view::npos)
+      sections.push_back({int((entry - begin) / 4), std::string(chars, size)});
   }
-  std::ranges::stable_sort(sections, {}, &MenuRailSection::first);
-  sections.erase(std::unique(sections.begin(), sections.end(),
-      [](const auto& a, const auto& b) { return a.first == b.first; }), sections.end());
   return sections;
 }
 
@@ -1754,10 +1737,8 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
           const float height = ui::CurrentPortraitViewport().height;
           constexpr float kMinBandFraction = .025f;
           const float min_band = height > 0 ? std::max(kMinBandFraction, 16.f / height) : kMinBandFraction;
-          if (rail.bottom - rail.top - rail.thumb_height >= min_band) {
-            song_rail_gesture = {ReadSongRailSections(ctx, base, current_focus), origin,
-                                 rail_map.max_first, target, event->point.y, min_band};
-          }
+          song_rail_gesture = {ReadSongRailSections(ctx, base, current_focus), origin,
+                               rail_map.max_first, target, event->point.y, min_band};
         }
         if (rail_drag.active) ScrollListTo(ctx, base, current_focus, target,
             download_queue ? std::nullopt : std::optional(event->point));
@@ -1772,9 +1753,10 @@ void PollMouse(PPCContext& ctx, uint8_t* base, uint32_t manager) {
         if (shortcuts && song_rail_gesture.max_first == rail_map.max_first) {
           song_rail_gesture.target = target;
           song_rail_gesture.pointer_y = event->point.y;
-          if (event->action == MouseAction::kScrollbarUp && target < rail_map.max_first) {
-            const int section_start = RailSectionRelease(song_rail_gesture.Section(target, rail),
-                song_rail_gesture.Section(song_rail_gesture.origin, rail), target);
+          if (event->action == MouseAction::kScrollbarUp) {
+            const float per_first = RailPerFirst(rail.bottom - rail.top, rail.thumb_height, rail_map.max_first);
+            const int section_start = RailSectionRelease(song_rail_gesture.sections, song_rail_gesture.origin,
+                target, rail_map.max_first, per_first, song_rail_gesture.min_band);
             // A sort or library refresh can reuse the list and leave its row count intact.
             if (section_start != target &&
                 ReadSongRailSections(ctx, base, current_focus) == song_rail_gesture.sections)
@@ -3142,7 +3124,7 @@ void DrawSongRailPreview(PPCContext& ctx, uint8_t* base, uint32_t label) {
       !settings::title::scrollbar_shortcuts.Get() || song_rail_gesture.sections.empty()) return;
   const auto rail = RailSnapshot();
   if (!rail.valid) return;
-  const auto* section = song_rail_gesture.Section(song_rail_gesture.target, rail);
+  const auto* section = RailSectionPreview(song_rail_gesture.sections, song_rail_gesture.target);
   if (!section) return;
 
   const auto directory = U32(base, ObjectBase(base, label) + 36);
@@ -3219,6 +3201,10 @@ void DrawSongRailPreview(PPCContext& ctx, uint8_t* base, uint32_t label) {
   if (auto* draw = rex::ppc::ResolveFunction(U32(base, U32(base, mesh) + 24)))
     rex::ppc::Call<void>(call.ctx, base, *draw, mesh);
   __imp__sub_824BC668(ctx, base);
+  if (settings::title::mouse_native_trace.Get() && song_rail_gesture.last_drawn_section != section->first) {
+    song_rail_gesture.last_drawn_section = section->first;
+    REXLOG_INFO("native_mouse: song rail preview row={} section='{}'", section->first, section->label);
+  }
 }
 
 void CapturePowerupCategoryCaption(PPCContext& ctx, uint8_t* base, uint32_t label) {

@@ -3106,20 +3106,27 @@ void AddPortraitPackageTitle(PortraitScene& scene, float aspect) {
 }  // namespace
 
 bool PrepareSongRailPreview(const std::vector<uint8_t>& source, const std::vector<uint8_t>& button_source,
+                            const std::vector<uint8_t>& song_list,
                             std::vector<uint8_t>* scene, std::string* error) {
-  std::vector<uint8_t> bytes, buttons;
-  if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error)) return false;
-  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01)
+  std::vector<uint8_t> bytes, buttons, rows;
+  if (!DecodeStream(source, &bytes, error) || !DecodeStream(button_source, &buttons, error) ||
+      !DecodeStream(song_list, &rows, error)) return false;
+  if (buttons.size() != 91806 || Crc32(buttons.data(), buttons.size()) != 0x6AD2DE01 ||
+      rows.size() != 357193 || Crc32(rows.data(), rows.size()) != 0xBB51126C)
     return Fail(error, "song scrollbar art template revision changed");
-  PortraitScene edited(bytes), templates(buttons);
-  const auto* artist = edited.Find("artist.lbl");
-  if (!artist || artist->type != "UILabel" || !edited.InsertDrawMembers("songs.lst", {"song_rail_preview.lbl"}, true))
-    return Fail(error, "song scrollbar preview has no native list or label");
-  auto label = *artist;
+  PortraitScene edited(bytes), templates(buttons), list_template(rows);
+  if (!edited.InsertDrawMembers("songs.lst", {"song_rail_preview.lbl"}, true))
+    return Fail(error, "song scrollbar preview has no native list");
+  // The filter header's alt1 style maps the localized star and difficulty
+  // strings to Blitz's icon atlas, including empty pips and gold stars.
+  auto label = *list_template.Find("filter.lbl");
   label.name = "song_rail_preview.lbl";
   PortraitPose(label, 1, 0, 0);
   PortraitText(label, 17.f, 0);
-  RenameSceneString(label.data, "leaderboard_song_artistname", "");
+  for (const auto* font : {"pentatonic_bold", "blitz_icons", "pentatonic_boldsmall"}) {
+    RenameSceneString(label.data, std::string("../fonts/") + font + ".milo",
+                      std::string("../resource/fonts/") + font + ".milo");
+  }
   label.data[PortraitMatrix(label) + 113] = 1;
   edited.objects.push_back(std::move(label));
 

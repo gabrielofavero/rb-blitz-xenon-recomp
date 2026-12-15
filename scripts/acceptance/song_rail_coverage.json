@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "runner": "acceptance_song_rail.ps1",
+  "scope": "Opt-in native mouse drag in the Windows x86-64 song library, on D3D12 and Vulkan with Retail and Ultimate.",
+  "setup": [
+    "Use a disposable profile and an English song library with a pinned song and score fixture. Select the named sort and leave the song list focused with a scrollable catalog.",
+    "Enable native mouse input, mouse_native_trace and immediate log flushing. Enable Scrollbar Shortcuts for all cases except Disabled.",
+    "With PowerShell 7, pass the game PID, current log path, a fresh evidence directory inside out, the case name, and -Drag x1:y1:x2:y2 using normalized client coordinates. Begin each run at a known viewport position. Pick a destination that puts the named section at the top of the list.",
+    "Supply -ExpectedSection with the exact native section string, including its alt1 tags for Stars and Difficulty. The runner asserts the held preview receipt and saves frames from the hold and release for visual comparison."
+  ],
+  "cases": [
+    {"id": "LIB-RAIL-01", "case": "Artist", "fixture": "Drag across adjacent artists with one or two songs each.", "expected": "The bubble shows the native artist name in the narrow section."},
+    {"id": "LIB-RAIL-02", "case": "Title", "fixture": "Drag into a letter with only one song.", "expected": "The native letter appears in the bubble."},
+    {"id": "LIB-RAIL-03", "case": "Genre", "fixture": "Drag into a genre with only one song.", "expected": "The localized genre appears in the bubble."},
+    {"id": "LIB-RAIL-04", "case": "Source", "fixture": "Drag into a source with only one song, alongside a source with many songs.", "expected": "The localized source appears in the bubble."},
+    {"id": "LIB-RAIL-05", "case": "Stars", "fixture": "Run with unplayed, partial, five-star, and gold-star scores.", "expected": "The native star glyphs match the section header, including empty and gold stars."},
+    {"id": "LIB-RAIL-06", "case": "Difficulty", "fixture": "Run with low, partial, and maximum difficulty sections.", "expected": "The native difficulty glyphs match the section header."},
+    {"id": "LIB-RAIL-07", "case": "Disabled", "fixture": "Turn Scrollbar Shortcuts off and repeat the native drag.", "expected": "The list scrolls while the preview stays hidden."}
+  ],
+  "remaining": "Visual glyph and release checks use the captured frames. A pinned catalog and score fixture with calibrated rail positions is required. Touch and native pointer automation on iOS, Android, macOS, Linux, and Xbox where supported awaits the respective platform adapters."
+}
