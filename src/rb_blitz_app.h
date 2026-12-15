@@ -28,6 +28,9 @@
 #include "diag/shader_trace.h"
 #include "diag/boot_heartbeat.h"
 #include "diag/framerate_probe.h"
+#if defined(RB_BLITZ_MOBILE_GUEST_PROFILE)
+#include "diag/mobile_guest_profile.h"
+#endif
 #include "diag/session_logs.h"
 #include "graphics/preparation_loading.h"
 #include "graphics/shader_coverage.h"
@@ -462,6 +465,13 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     input_filter_ = rb_blitz::input::InstallPadRemap(*title_input);
     ui_listener_ = GetUI().AddEventListener(*this);
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
+#if defined(RB_BLITZ_MOBILE_GUEST_PROFILE)
+#if defined(RB_BLITZ_IOS)
+    rb_blitz::diag::StartMobileGuestProfile(ios_documents_root_);
+#else
+    rb_blitz::diag::StartMobileGuestProfile(UserRoot());
+#endif
+#endif
     if (!SDL_AddEventWatch(&WatchMobileActivation, this))
       return rex::Err(rex::ErrorCategory::kModule, "mobile activation event watch is unavailable");
     mobile_event_watch_ = true;
@@ -704,6 +714,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     if (mobile_event_watch_) {
       SDL_RemoveEventWatch(&WatchMobileActivation, this);
       mobile_event_watch_ = false;
+#if defined(RB_BLITZ_MOBILE_GUEST_PROFILE)
+      rb_blitz::diag::CheckpointMobileGuestProfile();
+#endif
     }
 #endif
     rb_blitz::content_progress::Close();
@@ -831,6 +844,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
         break;
       case SDL_EVENT_DID_ENTER_BACKGROUND:
         app.SetMobileActive(false);
+#if defined(RB_BLITZ_MOBILE_GUEST_PROFILE)
+        rb_blitz::diag::CheckpointMobileGuestProfile();
+#endif
 #if defined(RB_BLITZ_IOS)
         if (!std::exchange(app.ios_backgrounded_, true)) {
           rb_blitz::diag::framerate_probe::CheckpointFrameCapture();

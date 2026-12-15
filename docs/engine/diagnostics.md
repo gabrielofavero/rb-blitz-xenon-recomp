@@ -189,7 +189,7 @@ The trace distinguishes shader translation/creation/waits from these CPU spans:
 
 | Event | Observation | Attribution limit |
 | --- | --- | --- |
-| `guest_work` | Guest main-loop draw or UI polling took >= 50 ms | Includes nested calls, synchronization and time descheduled; does not locate an inner guest function. |
+| `guest_work` | Guest draw, UI polling, an audio stream poll or an ARK audio read request took >= 50 ms | Includes nested calls, synchronization, and time descheduled. `audio.ark_read_request` measures queuing the request and records its byte count as `variant`. The underlying reads have their own `file_read` spans. |
 | `file_read` | A guest read or scatter read took >= 50 ms; site is the guest VFS path, key is requested byte offset, variant is requested byte count | Includes waiting for the file lock, memory callbacks and completion work; not a disk-only timer. All-ones offset means the caller selected current file position. |
 | `gpu_idle` | GPU command processor waited >= 50 ms with an empty ring | Includes yielding and any preparation serviced there; not a measurement of GPU hardware idleness. |
 | `gpu_operation` | Selected D3D12 resource allocation, upload, submission or fence work took >= 50 ms | Coverage is selected call sites; CPU durations are not GPU execution time. |
@@ -212,6 +212,55 @@ collector invalidates the old snapshot, and the new snapshot matches the build.
 All 62 SDK patches replay with no unexpected edits. Evidence is retained under
 `out/stutter-diagnostics/`. Gameplay was not driven. The documentation checker
 still reports seven pre-existing broken links outside the edited study.
+
+### Matched mobile gameplay captures
+
+Use the same signed Release build, device, song sequence, orientation, graphics
+mode, FPS limit, brightness, and charging state. Keep mirroring off and retain
+the same pipeline caches. Record the starting thermal state. Play the same
+section once after the device returns to nominal and again after warming it
+with the preceding songs. Repeat each starting condition. Keep normal play logs
+for the whole set and collect a short timing trace around the affected passage
+in a separate run. Compare capture enabled and disabled before interpreting
+cadence or energy differences.
+
+On iOS, the `ios_power`, `ios_guest_cadence`, `ios_audio`, and `ios_vulkan_memory`
+records share `host_us`. The audio record includes a cumulative underrun counter,
+the number of open streams, current queue depth and recent queue latency. An
+underrun means an open stream had no submitted PCM to mix. Compare counter
+deltas over matched active sections, with startup and pause boundaries separate.
+
+Enable `probe_frame_timing` under `[blitz.diagnostics]` and
+`apple_display_timing_capture = "Diagnostics/apple-display.csv"` under
+`[gpu.vulkan]`. Enter the background after the measured passage to save both
+CSVs. For an attribution run, enable `shader_compile_trace` under `[diagnostics]`
+on the next launch. Use consecutive active-song swap receipts to locate a gap
+and compare the guest draw, audio `guest_work`, and `file_read` spans covering it.
+The frame CSV includes a steady-clock and Unix-clock anchor for aligning a
+timed Instruments recording. Use Game Performance to inspect thread scheduling
+and Metal execution. Check guest draw, Audio Worker, SDL audio, and Vulkan
+submission threads for the same gap. Draw and submission durations are CPU wall
+time. With both probes enabled, each active song's `audio_producer` records give
+per-thread, roughly one-second samples for PCM production, stereo effects work,
+and the callback that waits for and submits PCM. `thread_cpu_ms` covers all work
+on that thread in the window. The stage totals are inclusive wall time and may
+overlap, so compare their intervals without summing them. The corresponding
+`guest_work` spans pinpoint calls lasting at least 50 ms. Use the Metal timeline
+for GPU work and the scheduler for ready delays and blocked threads. A reported
+audio underrun establishes an empty queue during the sample.
+See [capture settings](toggles.md) and [Apple Game Performance](https://developer.apple.com/documentation/xcode/analyzing-the-performance-of-your-metal-app).
+
+On Android, capture an equivalent passage with Perfetto scheduling, CPU frequency,
+and graphics/display data. `probe_frame_timing` also records `android_power`
+with guest and UI present rates, cumulative CPU and audio counters, peak RSS,
+internal size, and Android thermal status and headroom. Headroom is sampled
+at least ten seconds apart and can be unavailable (`nan`). Frame-rate windows
+that cross lifecycle or FPS-limit changes are marked discontinuous. Use
+`host_us` to join these rows with the frame capture clock.
+Enable device-supported GPU counters if the scheduler capture leaves a gap
+unattributed. Validate on Adreno and Mali before treating either driver's
+behavior as portable. [Android system tracing](https://developer.android.com/topic/performance/tracing)
+· [Android Thermal API](https://developer.android.com/games/optimize/adpf/thermal)
 
 Since shader-cache P1 (2026-10-24) a storage preload also logs its own result whether
 or not the trace switch is on. Since P4 the line names the terminal phase and carries

@@ -19,15 +19,18 @@ inline bool ValidRing(uint32_t blocks, uint32_t writer, uint32_t cursor) {
 // Retail checks only distance == half the ring. If a long frame skips that
 // block, the copy must still happen while the cursor is beyond that threshold.
 inline bool MissedRefill(uint32_t blocks, uint32_t writer, uint32_t cursor) {
-  return ValidRing(blocks, writer, cursor) &&
-         (cursor / kBlockBytes + blocks - writer) % blocks > blocks / 2;
+  if (!ValidRing(blocks, writer, cursor)) return false;
+  const uint32_t reader = cursor / kBlockBytes;
+  const uint32_t distance = (reader < writer ? reader + blocks : reader) - writer;
+  return distance > blocks / 2;
 }
 
 inline bool NeedsDecodedAudio(uint32_t blocks, uint32_t written, uint32_t cursor,
                               uint32_t sample_rate) {
-  if (!sample_rate || !ValidRing(blocks, written % std::max(blocks, 1u), cursor)) return false;
+  if (!sample_rate || !ValidRing(blocks, 0, cursor)) return false;
   const uint32_t capacity = blocks * kBlockBytes;
-  const uint32_t ahead = (written % blocks * kBlockBytes + capacity - cursor) % capacity;
+  const uint32_t writer = written % blocks * kBlockBytes;
+  const uint32_t ahead = (writer < cursor ? writer + capacity : writer) - cursor;
   // Half a second of mono int16 PCM, bounded by half the physical ring.
   return ahead < std::min(capacity / 2, sample_rate);
 }

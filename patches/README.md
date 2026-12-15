@@ -91,6 +91,38 @@ attachment compaction to supported single-sample depth/stencil images. Compact
 images on iOS grow in row classes and copy both depth and stencil before the
 old image and its framebuffers retire. Patch 0115 owns shared RGBA8 compaction.
 
+[0137](rexglue-sdk-v0.11/0137-vulkan-transfer-rectangle-reuse.patch) computes the
+ordered EDRAM transfer rectangles once per destination transfer. Vulkan reuses
+them for the optional render-area bounds, stencil clears and the merged transfer
+draws, keeping the same rectangles and command ordering. Batches of up to
+four transfers use stack storage, and larger batches reuse cache storage.
+0113 still owns render-area admission, 0119 owns
+the known-zero stencil fallback, and 0128/0131 own attachment allocation and
+retirement. Rectangle reuse is shared across Vulkan platforms and
+architectures, including MoltenVK.
+
+[0138](rexglue-sdk-v0.11/0138-vulkan-clipped-viewport-attachment-bounds.patch)
+uses the submitted Vulkan viewport to bound compact host attachment heights
+on clipped, filled triangle draws. The bound intersects the scissor and
+preserves every EDRAM owner row, including rows outside the viewport needed
+for ownership transfers. Unclipped, wireframe and unsupported paths retain
+their existing sizing. Patches 0115 and 0131 still own capability, sample
+count and format admission, growth and fence retirement. A headless MoltenVK
+comparison matched color, depth and stencil for 368,640 pixels and used
+3.42 MiB of dedicated backing in place of 72.75 MiB for the test pair.
+
+[0139](rexglue-sdk-v0.11/0139-moltenvk-blitz-unsigned-filter.patch)
+adds an opt-in MoltenVK translation for the Blitz 15-tap fragment when the
+bound texture uses native swizzle and unsigned components. Signed and mixed
+draws use the generic pipeline. A separate modification key distinguishes
+the variant, and pending or failed asynchronous creation uses the generic
+pipeline. The variant is excluded from portable pipeline storage.
+
+[0140](rexglue-sdk-v0.11/0140-audio-mix-finite-check.patch) reduces unlocked
+peak-scan work in the shared audio mixer when peak limiting is disabled.
+The mixer still checks for invalid samples and retains limiting calculations
+for positive thresholds.
+
 [0132](rexglue-sdk-v0.11/0132-ios-vulkan-resize-memory.patch) publishes iOS Vulkan
 allocation and submission counters through an optional module interface. It
 observes the ownership and retirement paths from 0128, 0130 and 0131 and the

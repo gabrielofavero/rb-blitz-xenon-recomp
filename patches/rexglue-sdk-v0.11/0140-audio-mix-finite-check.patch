@@ -1,0 +1,30 @@
+diff --git a/src/apu/mix.cpp b/src/apu/mix.cpp
+index ddc3e336..1737521e 100644
+--- a/src/apu/mix.cpp
++++ b/src/apu/mix.cpp
+@@ -56,12 +56,20 @@ void RampGain(f32* planar, size_t count, f32 from, f32 to) {
+ void StreamGuard::Apply(std::span<f32, rex::apu::kAudioFrameSamples> frame, f64 peak_limit) {
+   f32 peak = 0.0f;
+   bool finite = true;
+-  for (f32 sample : frame) {
+-    if (!std::isfinite(sample)) {
+-      finite = false;
+-      break;
++  if (peak_limit > 0.0) {
++    for (f32 sample : frame) {
++      if (!std::isfinite(sample)) {
++        finite = false;
++        break;
++      }
++      peak = std::max(peak, std::fabs(sample));
++    }
++  } else {
++    // Keep rejecting nonfinite PCM with peak limiting disabled. The reduction
++    // checks independent samples and can be evaluated a vector at a time.
++    for (f32 sample : frame) {
++      finite &= std::isfinite(sample);
+     }
+-    peak = std::max(peak, std::fabs(sample));
+   }
+   if (!finite) {
+     std::ranges::fill(frame, 0.0f);

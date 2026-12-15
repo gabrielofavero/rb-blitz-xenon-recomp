@@ -1,0 +1,304 @@
+# Specialized unsigned sampling for the Blitz 15-tap filter on MoltenVK.
+
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -49,6 +49,8 @@
+   REX_SETTING(bool, dynamic_rendering, true,
+               "Use VK_KHR_dynamic_rendering when the device supports it, render passes otherwise");
+ #if REX_PLATFORM_MAC
++  REX_SETTING(bool, apple_blitz_unsigned_filter, false,
++              "Use a reduced 15-tap Blitz fragment for unsigned textures on MoltenVK", kRestart);
+   REX_SETTING(bool, apple_name_fragment_shaders, false,
+               "Name MoltenVK guest fragment shaders by microcode and translation key", kRestart);
+   REX_SETTING(bool, apple_warm_resize_transfer_pipelines, false,
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -78,6 +78,8 @@
+       /** Set for point primitives and clear for others when param_gen_enable is set. */
+       u32 param_gen_point : 1;
+       DepthStencilMode depth_stencil_mode : 3;
++      /** Transient pipeline variant for the Blitz filter's unsigned texture slot zero. */
++      u32 blitz_unsigned_filter : 1;
+     } pixel;
+     u64 value = 0;
+ 
+@@ -357,6 +359,11 @@
+     bool name_fragment_shaders = false;
+   };
+ 
++  static constexpr u64 kBlitzTapFilterShader = UINT64_C(0x6AECEF3352000A1D);
++  static constexpr bool IsBlitzUnsignedFilterBinding(u64 microcode_hash, u8 swizzled_signs) {
++    return microcode_hash == kBlitzTapFilterShader && swizzled_signs == 0;
++  }
++
+   std::string FragmentEntryPointName(u64 microcode_hash, u64 modification) const;
+ 
+   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
+@@ -842,6 +849,9 @@
+                      spv::Id& result_signed_out, spv::Id lerp_factor = spv::NoResult,
+                      spv::Id lerp_first_unsigned = spv::NoResult,
+                      spv::Id lerp_first_signed = spv::NoResult);
++  spv::Id SampleTextureImage(spv::Builder::TextureParameters& texture_parameters,
++                             spv::ImageOperandsMask image_operands_mask, spv::Id image,
++                             spv::Id sampler);
+   /**
+    * Returns the LOD queried with texture_parameters set up except for the sampler. The result is a
+    * SPIR-V ID.
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -506,6 +506,12 @@
+ 
+     u32 fetch_constant_index = instr.operands[1].storage_index;
+     u32 fetch_constant_word_0_index = 6 * fetch_constant_index;
++    const bool blitz_unsigned_filter = IsPixelShader() &&
++        GetSPIRVShaderModification().pixel.blitz_unsigned_filter &&
++        features_.image_view_format_swizzle && features_.moltenvk_no_contraction_fma &&
++        GetCurrentShader().GetUcodeDataHash() == kBlitzTapFilterShader &&
++        instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
++        instr.dimension == xenos::FetchOpDimension::k2D && fetch_constant_index == 0;
+ 
+     spv::Id sampler = spv::NoResult;
+     spv::Id image_2d_array_or_cube_unsigned = spv::NoResult;
+@@ -1086,16 +1092,19 @@
+         }
+       }
+ 
+-      id_vector_temp_.clear();
+-      id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureSwizzledSigns));
+-      id_vector_temp_.push_back(
+-          builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 4)));
+-      id_vector_temp_.push_back(
+-          builder_->makeIntConstant(static_cast<int>((fetch_constant_index >> 2) & 3)));
+-      spv::Id swizzled_signs_word = builder_->createLoad(
+-          builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+-                                      id_vector_temp_),
+-          spv::NoPrecision);
++      spv::Id swizzled_signs_word = spv::NoResult;
++      if (!blitz_unsigned_filter) {
++        id_vector_temp_.clear();
++        id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureSwizzledSigns));
++        id_vector_temp_.push_back(
++            builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 4)));
++        id_vector_temp_.push_back(
++            builder_->makeIntConstant(static_cast<int>((fetch_constant_index >> 2) & 3)));
++        swizzled_signs_word = builder_->createLoad(
++            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
++                                        id_vector_temp_),
++            spv::NoPrecision);
++      }
+       u32 swizzled_signs_word_offset = 8 * (fetch_constant_index & 3);
+ 
+       spv::Builder::TextureParameters texture_parameters = {};
+@@ -1163,7 +1172,7 @@
+         spv::Id const_uint_2 = builder_->makeUintConstant(2);
+         spv::Id const_uint_sign_signed =
+             builder_->makeUintConstant(std::to_underlying(xenos::TextureSign::kSigned));
+-        {
++        if (!blitz_unsigned_filter) {
+           u32 result_remaining_components = used_result_nonzero_components;
+           u32 result_component_index;
+           while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
+@@ -1190,8 +1199,8 @@
+             }
+           }
+         }
+-        spv::Id is_any_unsigned =
+-            builder_->createUnaryOp(spv::OpLogicalNot, type_bool, is_all_signed);
++        spv::Id is_any_unsigned = blitz_unsigned_filter
++            ? spv::NoResult : builder_->createUnaryOp(spv::OpLogicalNot, type_bool, is_all_signed);
+ 
+         id_vector_temp_.clear();
+         id_vector_temp_.push_back(const_int_0_);
+@@ -1576,9 +1585,16 @@
+           }
+           texture_parameters.coords =
+               builder_->createCompositeConstruct(type_float3, id_vector_temp_);
+-          SampleTexture(texture_parameters, image_operands_mask, image_2d_array_or_cube_unsigned,
+-                        image_2d_array_or_cube_signed, sampler, is_any_unsigned, is_any_signed,
+-                        sample_result_unsigned, sample_result_signed);
++          if (blitz_unsigned_filter) {
++            // Register both texture bindings in their usual order so the generic layout also
++            // serves this variant. Only the active unsigned image is sampled.
++            sample_result_unsigned = SampleTextureImage(texture_parameters, image_operands_mask,
++                                                        image_2d_array_or_cube_unsigned, sampler);
++          } else {
++            SampleTexture(texture_parameters, image_operands_mask, image_2d_array_or_cube_unsigned,
++                          image_2d_array_or_cube_signed, sampler, is_any_unsigned, is_any_signed,
++                          sample_result_unsigned, sample_result_signed);
++          }
+         }
+ 
+         if (!features_.image_view_format_swizzle) {
+@@ -1659,6 +1675,10 @@
+                     ? builder_->createCompositeExtract(sample_result_unsigned, type_float,
+                                                        result_component_index)
+                     : result[result_component_index];
++            if (blitz_unsigned_filter) {
++              result[result_component_index] = sample_result_component_unsigned;
++              continue;
++            }
+             spv::Block& block_sign_head = *builder_->getBuildPoint();
+             spv::Block* block_sign_signed =
+                 features_.image_view_format_swizzle ? &builder_->makeNewBlock() : nullptr;
+@@ -1866,6 +1886,17 @@
+   return new_sampler_binding_index;
+ }
+ 
++spv::Id SPIRVShaderTranslator::SampleTextureImage(
++    spv::Builder::TextureParameters& texture_parameters,
++    spv::ImageOperandsMask image_operands_mask, spv::Id image, spv::Id sampler) {
++  // OpSampledImage must be in the same block as its use.
++  texture_parameters.sampler = builder_->createBinOp(
++      spv::OpSampledImage, builder_->makeSampledImageType(builder_->getTypeId(image)), image,
++      sampler);
++  return builder_->createTextureCall(spv::NoPrecision, type_float4, false, false, false, false,
++                                     false, texture_parameters, image_operands_mask);
++}
++
+ void SPIRVShaderTranslator::SampleTexture(spv::Builder::TextureParameters& texture_parameters,
+                                           spv::ImageOperandsMask image_operands_mask,
+                                           spv::Id image_unsigned, spv::Id image_signed,
+@@ -1878,14 +1909,8 @@
+                                     spv::SelectionControlDontFlattenMask, *builder_);
+     spv::Id sign_result;
+     {
+-      spv::Id image = i ? image_signed : image_unsigned;
+-      // OpSampledImage must be in the same block as its use.
+-      texture_parameters.sampler = builder_->createBinOp(
+-          spv::OpSampledImage, builder_->makeSampledImageType(builder_->getTypeId(image)), image,
+-          sampler);
+-      sign_result =
+-          builder_->createTextureCall(spv::NoPrecision, type_float4, false, false, false, false,
+-                                      false, texture_parameters, image_operands_mask);
++      sign_result = SampleTextureImage(texture_parameters, image_operands_mask,
++                                      i ? image_signed : image_unsigned, sampler);
+       if (lerp_factor != spv::NoResult) {
+         spv::Id lerp_first = i ? lerp_first_signed : lerp_first_unsigned;
+         if (lerp_first != spv::NoResult) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4303,19 +4303,41 @@
+   }
+ 
+   // The pipeline needs the render target cache render pass and translates the shaders.
+-  VkPipeline pipeline;
++  VkPipeline pipeline = VK_NULL_HANDLE;
+   void* pipeline_handle = nullptr;
+-  if (!pipeline_cache_->ConfigurePipeline(vertex_shader_translation, pixel_shader_translation,
+-                                          primitive_processing_result, normalized_depth_control,
+-                                          normalized_color_mask,
+-                                          render_target_cache_->GetLastUpdateRenderPassKey(),
+-                                          pipeline, pipeline_layout_provider, &pipeline_handle)) {
++  bool pipeline_is_placeholder = false;
++  const auto render_pass_key = render_target_cache_->GetLastUpdateRenderPassKey();
++  const auto configure = [&](VulkanShader::VulkanTranslation* translation) {
++    if (!pipeline_cache_->ConfigurePipeline(vertex_shader_translation, translation,
++                                            primitive_processing_result, normalized_depth_control,
++                                            normalized_color_mask, render_pass_key, pipeline,
++                                            pipeline_layout_provider, &pipeline_handle)) {
++      return false;
++    }
++    // Reload async hot swaps completed since configuration.
++    pipeline_cache_->GetPipelineAndLayoutByHandle(
++        pipeline_handle, pipeline, pipeline_layout_provider, &pipeline_is_placeholder);
++    return true;
++  };
++  bool specialized = false;
++#if REX_PLATFORM_MAC
++  if (pixel_shader && device_properties.driverID == VK_DRIVER_ID_MOLTENVK &&
++      device_properties.imageViewFormatSwizzle && (used_texture_mask & 1u) &&
++      GetVulkanSettings().apple_blitz_unsigned_filter.Get() &&
++      SPIRVShaderTranslator::IsBlitzUnsignedFilterBinding(
++          pixel_shader->GetUcodeDataHash(), texture_cache_->GetActiveTextureSwizzledSigns(0))) {
++    auto variant = pixel_shader_modification;
++    variant.pixel.blitz_unsigned_filter = 1;
++    auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
++        pixel_shader->GetOrCreateTranslation(variant.value));
++    // The generic pipeline still draws while the optional variant is pending or unavailable.
++    specialized = configure(translation) && !pipeline_is_placeholder &&
++                  pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
++  }
++#endif
++  if (!specialized && !configure(pixel_shader_translation)) {
+     return draw_fail("configure_pipeline");
+   }
+-  bool pipeline_is_placeholder = false;
+-  // Reload the handle state to see async hot swaps completed since configuration.
+-  pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
+-                                                &pipeline_is_placeholder);
+   if (detail::ShouldSkipPendingPipeline(pipeline_is_placeholder,
+           GetXenosSettings().async_shader_compilation.Get(), pipeline == VK_NULL_HANDLE)) {
+     frame_used_async_placeholder_pipeline_ = true;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -462,7 +462,10 @@
+           pipeline_storage_read_count = i;
+           break;
+         }
+-        if (!IsPipelineSupported(pipeline_stored_description.description)) {
++        const SPIRVShaderTranslator::Modification description_pixel_modification(
++            pipeline_stored_description.description.pixel_shader_modification);
++        if (description_pixel_modification.pixel.blitz_unsigned_filter ||
++            !IsPipelineSupported(pipeline_stored_description.description)) {
+           ++pipeline_storage_skipped_unsupported_count;
+           continue;
+         }
+@@ -1264,6 +1267,17 @@
+   REX_PROFILE_SCOPE("gpu");
+ #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
+ 
++  const bool optional_filter = pixel_shader &&
++      SPIRVShaderTranslator::Modification(pixel_shader->GetModification()).pixel.blitz_unsigned_filter;
++  // MoltenVK demand compilation queues the real pipeline without creating a placeholder PSO.
++  const bool use_null_placeholder =
++      command_processor_.GetVulkanDevice()->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK;
++  const bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
++                         !creation_threads_.empty() && pixel_shader &&
++                         (use_null_placeholder || placeholder_pixel_shader_ != VK_NULL_HANDLE);
++  if (optional_filter && (!use_async || !use_null_placeholder)) {
++    return false;
++  }
+   if (!TranslateShaders(vertex_shader, pixel_shader)) {
+     return false;
+   }
+@@ -1319,14 +1333,8 @@
+     }
+   }
+ 
+-  // MoltenVK demand compilation queues the real pipeline without creating a placeholder PSO.
+-  const bool use_null_placeholder =
+-      command_processor_.GetVulkanDevice()->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK;
+-  bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
+-                   !creation_threads_.empty() && pixel_shader &&
+-                   (use_null_placeholder || placeholder_pixel_shader_ != VK_NULL_HANDLE);
+   u8 async_priority = pipeline_priority::kPriorityLowest;
+-  if (use_async) {
++  if (use_async && !optional_filter) {
+     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
+     u32 shader_writes_color_targets =
+         pixel_shader ? pixel_shader->GetShader().GetWritesColorTargets() : 0;
+@@ -1338,6 +1346,9 @@
+ 
+   auto it = pipelines_.find(description);
+   if (it != pipelines_.end()) {
++    if (optional_filter && it->second.real_pipeline_failed.load(std::memory_order_acquire)) {
++      return false;
++    }
+     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+     const auto missing_action = detail::GetMissingPipelineAction(
+         it->second.is_placeholder.load(std::memory_order_acquire), use_async,
+@@ -1421,7 +1432,8 @@
+     pipeline.second.is_placeholder.store(false, std::memory_order_release);
+   }
+ 
+-  if (storage_.pipeline_file.is_open()) {
++  // The binding-dependent variant is prepared on demand and stays out of portable storage.
++  if (storage_.pipeline_file.is_open() && !optional_filter) {
+     REX_ASSERT(storage_.write_thread != nullptr || preparation_running_.load());
+     storage_.pipeline_file_flush_needed = true;
+     {

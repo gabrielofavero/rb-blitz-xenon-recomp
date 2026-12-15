@@ -296,4 +296,19 @@ from the same LLVM installation. Reconfigure with
 Measure the resulting binary against the ordinary build using held-out songs
 and matched renderer settings. Clearing both options restores the ordinary
 compilation. Re-train after changes to generated guest code or the compiler.
-[Core game performance plan](../plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
+
+On iOS and Android, instrumented builds use atomic profile counter updates
+and checkpoint under `Diagnostics/GuestProfiles` in the app's user data
+when the app enters the background or shuts down. Each process replaces its
+own cumulative checkpoint. Use one checkpoint per process. On iOS, retrieve
+it from the Rock Band Blitz folder in Files or from the app data container.
+On Android, use the app data container of a debuggable training package.
+For an already configured iOS importer build, run `cmake -S . -B
+out/build/ios-arm64-importer-release -DRBBLITZ_GUEST_PROFILE_GENERATE=ON
+-DRBBLITZ_GUEST_PROFILE_USE=` before the normal importer build and package
+command. The Android build script accepts these definitions as
+`--cmake-arg=-D...`. Reconfigure with both options cleared for a standard
+Release control. Use the target compiler's `llvm-profdata` for training and
+a separate set of songs for timing the optimized build.
+
+[Core game performance plan](../plans/finished/2026-11-29-cross-platform-performance-plan.md)

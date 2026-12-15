@@ -99,6 +99,19 @@ fence. Blitz enables this on iOS outside safe graphics. Set it to false
 for a matched comparison with the separate UI fence.
 [SDK patch 0133](../../patches/rexglue-sdk-v0.11/0133-ios-vulkan-overlay-paint-fence.patch)
 
+`gpu.vulkan.apple_blitz_unsigned_filter` (Apple MoltenVK, default **false**,
+restart-scoped) removes component conversion branches from the Blitz 15-tap
+fragment when its current texture view supplies four unsigned components.
+The variant uses the same sample coordinates, gradients, sampler and view
+swizzle. It is available with asynchronous Vulkan pipeline creation. The
+generic pipeline handles signed, biased and gamma bindings and serves draws
+while the variant compiles or if creation fails. Set
+`apple_blitz_unsigned_filter = true` under `[gpu.vulkan]` in `rb_blitz.toml`
+for a matched capture. The opt-in variant stays out of portable pipeline
+storage. The M1 fixture measures the eligible fragment in isolation. Whole-song
+performance and iPhone thermal behavior still need device measurements.
+[SDK patch 0139](../../patches/rexglue-sdk-v0.11/0139-moltenvk-blitz-unsigned-filter.patch)
+
 `gpu.vulkan.apple_display_timing_capture` (Apple Vulkan, default empty,
 restart-scoped) accepts a CSV output path. It records the drawable and
 mailbox extents and host paint timing for fence wait, image acquisition,

@@ -20,6 +20,8 @@
 #include "settings/runtime_settings.h"
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_runtime.h"
+#elif defined(RB_BLITZ_ANDROID)
+#include "platform/android_lifecycle.h"
 #endif
 #include <rex/diagnostics/compile_trace.h>
 #include <rex/platform/thread.h>
@@ -403,6 +405,9 @@ void PaceGuestFrame() {
   const int fps = rb_blitz::settings::FrameRateLimit(rb_blitz::settings::title::fps_limit.Get());
 #if defined(RB_BLITZ_IOS)
   rb_blitz::platform::SampleIOSPerformance(fps);
+#elif defined(RB_BLITZ_ANDROID)
+  if (rb_blitz::diag::framerate_probe::FrameCaptureActive())
+    rb_blitz::platform::SampleAndroidPerformance(fps);
 #endif
   const auto now = Clock::now();
   if (!fps

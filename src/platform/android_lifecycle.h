@@ -9,5 +9,6 @@ void SetAndroidActive(bool active);
 void SetAndroidInSong(bool in_song);
 bool ConsumeAndroidAutoPause();
 void CompleteAndroidWindowSample(MobileWindowSample& sample);
+void SampleAndroidPerformance(int requested_fps);
 
 }  // namespace rb_blitz::platform

@@ -24,6 +24,7 @@
 #include "fs/ios_documents.h"
 #include "hooks/render_settings.h"
 #include "platform/ios_render_budget.h"
+#include <rex/apu/audio_system.h>
 #include <rex/diagnostics/compile_trace.h>
 #include <rex/gpu/graphics_presentation.h>
 #include <rex/gpu/graphics_resize_memory.h>
@@ -398,6 +399,12 @@ void SampleIOSPerformance(int requested_fps) {
     } else {
       REXLOG_INFO("ios_guest_cadence: host_us={} continuous={} samples={}",
                   host_us, cadence.continuous, cadence.sample_count);
+    }
+    if (const auto* audio = REX_INTERFACE(rex::apu::IAudioSystem)) {
+      const auto stats = audio->GetStats();
+      REXLOG_INFO("ios_audio: host_us={} open_streams={} queued_frames={} underruns_total={} "
+                  "queue_latency_us={}", host_us, stats.open_streams, stats.queued_frames,
+                  stats.underruns, stats.latency_us);
     }
     LogIOSGraphicsSample(host_us);
   } else {

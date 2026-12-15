@@ -115,6 +115,24 @@ int main() {
   CHECK_FALSE(NeedsDecodedAudio(0, 0, 0, 44100));
   CHECK_FALSE(NeedsDecodedAudio(8, 0, 0, 0));
 
+  BeginCase("wrapped streaming cursors preserve the original refill thresholds");
+  for (const uint32_t blocks : {4u, 6u, 8u, 30u, 1024u}) {
+    const uint32_t capacity = blocks * kBlockBytes;
+    for (const uint32_t writer : {0u, 1u, blocks / 2, blocks - 1}) {
+      for (const uint32_t cursor : {0u, 1u, writer * kBlockBytes, capacity / 2, capacity - 1}) {
+        CHECK_EQ(MissedRefill(blocks, writer, cursor),
+                 (cursor / kBlockBytes + blocks - writer) % blocks > blocks / 2);
+        for (const uint32_t written : {writer, writer + blocks, UINT32_MAX}) {
+          const uint32_t ahead = (written % blocks * kBlockBytes + capacity - cursor) % capacity;
+          for (const uint32_t rate : {1u, 44100u, 48000u, UINT32_MAX}) {
+            CHECK_EQ(NeedsDecodedAudio(blocks, written, cursor, rate),
+                     ahead < std::min(capacity / 2, rate));
+          }
+        }
+      }
+    }
+  }
+
   BeginCase("audio read expansion requires the paired allocation and exact call site");
   PendingRead pending;
   CHECK_EQ(pending.Consume(kReadFileCaller, 0x40010000, kBlockBytes), kBlockBytes);
@@ -176,6 +194,28 @@ int main() {
   fill_audio(output, 6);
   for (auto sample : output) CHECK_TRUE(sample == 0.0f);
   CHECK_EQ(callbacks.load(), 12u);
+
+  BeginCase("disabled peak limiting preserves valid PCM and still guards nonfinite samples");
+  stream_result = audio.OpenStream({});
+  CHECK_TRUE(stream_result.has_value());
+  stream = *stream_result;
+  for (float invalid : {std::numeric_limits<float>::quiet_NaN(),
+                        std::numeric_limits<float>::infinity()}) {
+    auto damaged = MakeFrame(50);
+    damaged.back() = invalid;
+    CHECK_TRUE(audio.Submit(stream, damaged).has_value());
+    fill_audio(output, 6);
+    for (float sample : output) CHECK_TRUE(sample == 0.0f);
+    CHECK_TRUE(audio.Submit(stream, MakeFrame(50)).has_value());
+    fill_audio(output, 6);
+    CHECK_EQ(output.front(), 0.0f);
+    CHECK_EQ(output[6], Sample(50, 0, 1) / 256.0f);
+    CHECK_TRUE(audio.Submit(stream, MakeFrame(51)).has_value());
+    fill_audio(output, 6);
+    CHECK_TRUE(Matches(output, 51));
+  }
+  audio.CloseStream(stream);
+
   stream_result = audio.OpenStream([&] { ++callbacks; });
   CHECK_TRUE(stream_result.has_value());
   stream = *stream_result;

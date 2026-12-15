@@ -171,15 +171,19 @@ REX_HOOK_RAW(sub_821FF728) {
     scale_axis(fit.z, 292, 344, 576, 2);
     rex::ppc::Call<void>(ctx, base, sub_821FF8E8, camera);
   }
-  ProjectionFit previous;
+  bool changed;
   {
     std::lock_guard lock(camera_mutex);
-    if (const auto it = camera_fits.find(camera); it != camera_fits.end()) previous = it->second;
-    if (fit == ProjectionFit{}) camera_fits.erase(camera);
-    else camera_fits[camera] = fit;
+    if (fit == ProjectionFit{}) {
+      changed = camera_fits.erase(camera) != 0;
+    } else {
+      const auto [it, inserted] = camera_fits.try_emplace(camera, fit);
+      changed = inserted || it->second != fit;
+      if (!inserted && changed) it->second = fit;
+    }
   }
-  if (previous != fit && (venue_zoom_progress == 0.f || venue_zoom_progress == 1.f))
-    REXLOG_INFO("portrait: camera {:08X} projection scale X={}, Z={}", camera, fit.x, fit.z);
+  if (changed && (venue_zoom_progress == 0.f || venue_zoom_progress == 1.f))
+    REXLOG_DEBUG("portrait: camera {:08X} projection scale X={}, Z={}", camera, fit.x, fit.z);
 }
 
 REX_HOOK_RAW(sub_821FFBC8) {

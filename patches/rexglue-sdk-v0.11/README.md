@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack. **108 SDK patches** target exact
+Status: registered production stack. **112 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 The fresh Windows AMD64 production source-SDK release build passes.
@@ -23,7 +23,7 @@ is retained for rollback. The
 owns current delivery gates and validation.
 
 The ledger covers all **71 original SDK patch IDs**, the retained nested
-MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0136**. Sixty original IDs have candidate
+MoltenVK patch, the nested FFmpeg patch, and responsibilities **0089–0140**. Sixty original IDs have candidate
 files; eleven use an upstream/title replacement or fold into an owning candidate.
 Original IDs retain their responsibility even when filenames or implementation
 layers change. Corrections are folded into the owning candidate; 0089 is separate
@@ -45,6 +45,27 @@ MoltenVK), independent of host architecture. Windows AMD64 compilation and
 full-stack replay are checked locally; native Linux/macOS/iOS/Android and
 Vulkan/MoltenVK runtime transitions remain unverified.
 No removed SDK API shim or second runtime is introduced.
+
+[0137](0137-vulkan-transfer-rectangle-reuse.patch) reuses ownership-transfer
+rectangles across Vulkan pass bounds, stencil clears and draw geometry while
+preserving the guest tile mapping and command order. The renderer uses the
+scratch storage only within a destination's transfer batch. The optimization
+also applies with 0113's render-area option disabled.
+
+[0138](0138-vulkan-clipped-viewport-attachment-bounds.patch) bounds compact
+Vulkan draw attachments by the actual clipped triangle raster extent and
+the existing EDRAM ownership coverage. 0115 and 0131 retain their existing
+color/depth format and sample admission. The iOS Vulkan path already enables
+attachment compaction. Other Vulkan paths can opt in through the same setting.
+
+[0139](0139-moltenvk-blitz-unsigned-filter.patch) adds an opt-in MoltenVK
+variant for an identified Blitz 15-tap fragment with unsigned sampling
+and native swizzle. Shader and pipeline keys separate the variant.
+Generic draws cover ineligible bindings and asynchronous creation.
+
+[0140](0140-audio-mix-finite-check.patch) uses a finite-sample scan without a
+peak reduction in the shared mixer when the peak limiter is disabled. Positive
+thresholds retain the existing peak filter.
 
 [0136](0136-xenos-register-write-dispatch.patch) owns the shared PM4
 register dispatch optimization. In-range writes use a register membership

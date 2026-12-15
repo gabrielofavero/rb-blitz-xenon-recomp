@@ -1,0 +1,200 @@
+# Compute the EDRAM ownership rectangles once per transfer for Vulkan draws and clears.
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+index c56949f..007b5d2 100644
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -20,6 +20,7 @@
+ #include <iterator>
+ #include <memory>
+ #include <optional>
++#include <span>
+ #include <tuple>
+ #include <utility>
+ #include <vector>
+@@ -4836,6 +4837,25 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+ 
+     const u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
+     const bool dest_is_64bpp = dest_rt_key.Is64bpp();
++    std::array<TransferRectangles, 4> inline_rectangles;
++    std::span<TransferRectangles> prepared_transfers;
++    if (current_transfers.size() <= inline_rectangles.size()) {
++      prepared_transfers = std::span(inline_rectangles).first(current_transfers.size());
++    } else {
++      if (transfer_rectangles_.size() < current_transfers.size()) {
++        transfer_rectangles_.resize(current_transfers.size());
++      }
++      prepared_transfers = std::span(transfer_rectangles_).first(current_transfers.size());
++    }
++    u32 rectangle_count = 0;
++    for (size_t index = 0; index < current_transfers.size(); ++index) {
++      auto& prepared = prepared_transfers[index];
++      prepared.count = current_transfers[index].GetRectangles(
++          dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
++          prepared.rectangles.data(), resolve_clear_rectangle);
++      rectangle_count += prepared.count;
++    }
++
+     VkRect2D render_area{{0, 0}, transfer_framebuffer->host_extent};
+     if (bound_transfer_render_area) {
+       TransferRenderArea bounds(transfer_framebuffer->host_extent);
+@@ -4843,13 +4863,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+         bounds.Include(resolve_clear_rect.rect);
+       }
+       // All transfers and the following resolve clear may share this pass.
+-      for (const Transfer& transfer : current_transfers) {
+-        Transfer::Rectangle rectangles[Transfer::kMaxRectanglesWithCutout];
+-        const u32 count = transfer.GetRectangles(
+-            dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+-            rectangles, resolve_clear_rectangle);
+-        for (u32 rectangle = 0; rectangle < count; ++rectangle) {
+-          bounds.Include(scale_rectangle(rectangles[rectangle]));
++      for (const auto& prepared : prepared_transfers) {
++        for (const Transfer::Rectangle& rectangle : prepared.Get()) {
++          bounds.Include(scale_rectangle(rectangle));
+         }
+       }
+       render_area = bounds.Get(transfer_framebuffer->render_area_granularity);
+@@ -4875,7 +4891,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+       TransferShaderKey new_transfer_shader_key;
+       new_transfer_shader_key.dest_msaa_samples = dest_rt_key.msaa_samples;
+       new_transfer_shader_key.dest_resource_format = dest_rt_key.resource_format;
+-      u32 stencil_clear_rectangle_count = 0;
++      const u32 stencil_clear_rectangle_count =
++          need_stencil_bit_draws ? rectangle_count : 0;
+       for (u32 j = 0; j <= static_cast<u32>(need_stencil_bit_draws); ++j) {
+         // j is 0 for color or depth and 1 for stencil bits (own pipeline layout, no host depth).
+         for (const Transfer& transfer : current_transfers) {
+@@ -4888,7 +4905,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+           auto& source_vulkan_rt = *static_cast<VulkanRenderTarget*>(transfer.source);
+           source_vulkan_rt.SetTemporarySortIndex(UINT32_MAX);
+         }
+-        for (const Transfer& transfer : current_transfers) {
++        for (size_t transfer_index = 0; transfer_index < current_transfers.size();
++             ++transfer_index) {
++          const Transfer& transfer = current_transfers[transfer_index];
+           REX_ASSERT(transfer.source != nullptr);
+           auto& source_vulkan_rt = *static_cast<VulkanRenderTarget*>(transfer.source);
+           VulkanRenderTarget* host_depth_source_vulkan_rt =
+@@ -4913,9 +4932,6 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+                   : xenos::MSAASamples::k1X;
+           if (j) {
+             // The fallback always clears destination stencil before setting nonzero bits.
+-            stencil_clear_rectangle_count += transfer.GetRectangles(
+-                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+-                nullptr, resolve_clear_rectangle);
+             if (transfer.stencil_known_zero) {
+               continue;
+             }
+@@ -4943,7 +4959,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+                                                                     : TransferMode::kColorToColor;
+             }
+           }
+-          current_transfer_invocations_.emplace_back(transfer, new_transfer_shader_key);
++          current_transfer_invocations_.emplace_back(transfer, new_transfer_shader_key,
++                                                     transfer_index);
+           if (j) {
+             current_transfer_invocations_.back().transfer.host_depth_source = nullptr;
+           }
+@@ -4998,14 +5015,11 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+         stencil_clear_attachment->colorAttachment = 0;
+         stencil_clear_attachment->clearValue.depthStencil.depth = 0.0f;
+         stencil_clear_attachment->clearValue.depthStencil.stencil = 0;
+-        for (const Transfer& transfer : current_transfers) {
+-          Transfer::Rectangle transfer_stencil_clear_rectangles[Transfer::kMaxRectanglesWithCutout];
+-          u32 transfer_stencil_clear_rectangle_count = transfer.GetRectangles(
+-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+-              transfer_stencil_clear_rectangles, resolve_clear_rectangle);
+-          for (u32 j = 0; j < transfer_stencil_clear_rectangle_count; ++j) {
+-            const Transfer::Rectangle& stencil_clear_rectangle =
+-                transfer_stencil_clear_rectangles[j];
++        for (size_t transfer_index = 0; transfer_index < current_transfers.size();
++             ++transfer_index) {
++          const Transfer& transfer = current_transfers[transfer_index];
++          for (const Transfer::Rectangle& stencil_clear_rectangle :
++               prepared_transfers[transfer_index].Get()) {
+             stencil_clear_rect_write_ptr->rect = scale_rectangle(stencil_clear_rectangle);
+             stencil_clear_rect_write_ptr->baseArrayLayer = 0;
+             stencil_clear_rect_write_ptr->layerCount = 1;
+@@ -5045,17 +5059,14 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+            it != current_transfer_invocations_.cend(); ++it) {
+         const TransferInvocation& transfer_invocation_first = *it;
+         auto it_merged_first = it, it_merged_last = it;
+-        u32 transfer_rectangle_count = transfer_invocation_first.transfer.GetRectangles(
+-            dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+-            nullptr, resolve_clear_rectangle);
++        u32 transfer_rectangle_count =
++            prepared_transfers[transfer_invocation_first.transfer_index].count;
+         for (auto it_merge = std::next(it_merged_first);
+              it_merge != current_transfer_invocations_.cend(); ++it_merge) {
+           if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
+             break;
+           }
+-          transfer_rectangle_count += it_merge->transfer.GetRectangles(
+-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+-              nullptr, resolve_clear_rectangle);
++          transfer_rectangle_count += prepared_transfers[it_merge->transfer_index].count;
+           it_merged_last = it_merge;
+         }
+         REX_ASSERT(transfer_rectangle_count != 0);
+@@ -5091,13 +5102,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+         }
+         u64 transfer_bytes = 0;
+         for (auto it_merged = it_merged_first; it_merged <= it_merged_last; ++it_merged) {
+-          Transfer::Rectangle transfer_invocation_rectangles[Transfer::kMaxRectanglesWithCutout];
+-          u32 transfer_invocation_rectangle_count = it_merged->transfer.GetRectangles(
+-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
+-              transfer_invocation_rectangles, resolve_clear_rectangle);
+-          REX_ASSERT(transfer_invocation_rectangle_count != 0);
+-          for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
+-            const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];
++          const auto rectangles = prepared_transfers[it_merged->transfer_index].Get();
++          REX_ASSERT(!rectangles.empty());
++          for (const Transfer::Rectangle& transfer_rectangle : rectangles) {
+             if (owner && !transfer_is_stencil_bit) {
+               transfer_bytes += GetAttachmentLogicalBytes(dest_rt_key, transfer_rectangle.width_pixels,
+                                                           transfer_rectangle.height_pixels);
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+index fb0753f..1cd6219 100644
+--- a/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -22,6 +22,7 @@
+ #include <deque>
+ #include <functional>
+ #include <memory>
++#include <span>
+ #include <type_traits>
+ #include <unordered_map>
+ 
+@@ -613,11 +614,22 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+     }
+   };
+ 
++  struct TransferRectangles {
++    std::array<Transfer::Rectangle, Transfer::kMaxRectanglesWithCutout> rectangles;
++    u32 count;
++
++    std::span<const Transfer::Rectangle> Get() const {
++      return std::span(rectangles).first(count);
++    }
++  };
++
+   struct TransferInvocation {
+     Transfer transfer;
+     TransferShaderKey shader_key;
+-    TransferInvocation(const Transfer& transfer, const TransferShaderKey& shader_key)
+-        : transfer(transfer), shader_key(shader_key) {}
++    size_t transfer_index;
++    TransferInvocation(const Transfer& transfer, const TransferShaderKey& shader_key,
++                       size_t transfer_index)
++        : transfer(transfer), shader_key(shader_key), transfer_index(transfer_index) {}
+     bool operator<(const TransferInvocation& other_invocation) const {
+       if (shader_key != other_invocation.shader_key) {
+         return shader_key < other_invocation.shader_key;
+@@ -886,6 +898,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
+ 
+   /** Temporary storage for PerformTransfersAndResolveClears. */
+   std::vector<TransferInvocation> current_transfer_invocations_;
++  std::vector<TransferRectangles> transfer_rectangles_;
+ 
+   /** Temporary storage for DumpRenderTargets. */
+   std::vector<ResolveCopyDumpRectangle> dump_rectangles_;
