@@ -63,6 +63,14 @@ constexpr bool GuestColorDepthPairFitsEdram(int width, int height, bool msaa) {
   return 2 * ((width + 79) / 80) * ((height * (msaa ? 2 : 1) + 15) / 16) <= 2048;
 }
 
+inline bool IOSWindowFrameFitsEdram(DisplayMode size, bool tiled, bool vertical) {
+  if (size.height <= 720) return true;
+  const int tile_width = tiled && !vertical ? ProfileTileExtent(size.width) : size.width;
+  const int tile_height = tiled && vertical ? ProfileTileExtent(size.height) : size.height;
+  return GuestColorDepthPairFitsEdram(size.width, size.height, !tiled) &&
+         GuestColorDepthPairFitsEdram(tile_width, tile_height, true);
+}
+
 inline float PortraitTargetProjectionScale(uint32_t source_width, uint32_t target_width) {
   return source_width && target_width && source_width > target_width
       ? float(source_width) / target_width : 1.f;

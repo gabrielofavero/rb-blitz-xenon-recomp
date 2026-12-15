@@ -13,6 +13,9 @@
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 #include "hooks/render_settings.h"
 #endif
+#if defined(RB_BLITZ_IOS)
+#include "platform/mobile_window_geometry.h"
+#endif
 #include "settings/runtime_settings.h"
 #include "ui/portrait_viewport.h"
 
@@ -41,9 +44,10 @@ class FpsOverlay final : public rex::ui::DialogBase {
 #if defined(RB_BLITZ_IOS)
     std::snprintf(resolution, sizeof(resolution), "T: %dx%d", internal.width, internal.height);
     char drawable[32]{};
-    if (viewport.drawable_width > 0 && viewport.drawable_height > 0)
-      std::snprintf(drawable, sizeof(drawable), "D: %dx%d", viewport.drawable_width,
-                    viewport.drawable_height);
+    const auto geometry = platform::CurrentMobileWindowGeometry();
+    if (geometry.version)
+      std::snprintf(drawable, sizeof(drawable), "D: %dx%d", geometry.drawable_width,
+                    geometry.drawable_height);
 #else
     std::snprintf(resolution, sizeof(resolution), "%d x %d", internal.width, internal.height);
 #endif

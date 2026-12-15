@@ -283,24 +283,32 @@ void InitializeMobileMode(MobileRenderScaleMode mode) {
 }
 
 #if defined(RB_BLITZ_IOS)
-void UpdateIOSWindowTiers(DisplayMode drawable) {
+// Until the guest commits its first window frame, both tiers are expressed
+// against the landscape display basis used by startup admission.
+DisplayMode IOSProfileDrawable() {
+  return g_ios_adaptive_drawable.height ? g_ios_adaptive_drawable : DeviceProfileSource(g_native, false);
+}
+
+void UpdateIOSWindowTiers(DisplayMode drawable, SettingId active, int active_tier) {
   std::lock_guard lock(g_profiles_mutex);
   if (title::settings_safe_graphics.Get() ||
       (drawable.width == g_ios_adaptive_drawable.width && drawable.height == g_ios_adaptive_drawable.height)) return;
-  const auto previous = g_ios_adaptive_drawable.height ? g_ios_adaptive_drawable
-      : DeviceProfileSource(g_native, false);
+  const auto previous = IOSProfileDrawable();
+  const auto mode = g_mobile_mode.load();
   const auto rebase = [&](MobileFrameWindow& window, SettingId id, int landscape_ceiling) {
-    const int selected = g_profiles.at(id).integer;
+    auto& selected = g_profiles.at(id).integer;
+    const int next = id == active ? active_tier : IOSWindowRotationTier(
+        mode, previous, drawable, selected, g_profile_scale);
     const int preferred = drawable.width < drawable.height
-        ? IOSRenderTierForDensity(window.controller.tier(), previous, drawable) : 0;
-    auto tiers = IOSWindowAdaptiveTiers(drawable, g_profile_scale, landscape_ceiling, selected,
-                                       preferred);
-    // The new drawable may display a lower tier. Keep the profile's last
-    // selection so rotating back can restore it through normal admission.
-    const int tier = std::clamp(selected, tiers.front(), tiers.back());
+        ? IOSRenderTierForDensity(selected, previous, drawable) : 0;
+    // Keep the landscape tiers available before converting the running height.
+    auto tiers = IOSWindowAdaptiveTiers(drawable, g_profile_scale, std::max(landscape_ceiling, int(selected)),
+                                       next, preferred);
+    const int tier = std::clamp(next, tiers.front(), tiers.back());
     window = {};
     window.preferred_promotion = std::min(preferred, tiers.back());
-    window.controller.Reset(g_mobile_mode.load(), std::move(tiers), tier);
+    window.controller.Reset(mode, std::move(tiers), tier);
+    if (IsAdaptiveMobileMode(mode)) selected = tier;
   };
   rebase(g_mobile_windows[0], SettingId::kInterfaceRenderScale, g_mobile_ceiling.interface_tier);
   rebase(g_mobile_windows[1], SettingId::kGameplayRenderScale, g_mobile_ceiling.gameplay_tier);
@@ -643,6 +651,7 @@ void rb_blitz::settings::ConfigureResolutionProfiles(DisplayMode native, int dra
 #endif
   g_portrait_target_widths = 0;
   g_internal_render_size = 0;
+  g_mobile_layout_extent = 0;
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   g_mobile_native_msaa = native_msaa;
   g_mobile_ceiling = ceiling;
@@ -976,6 +985,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   std::lock_guard resize_lock(g_ios_resize_mutex);
 #endif
   const auto read = [&](uint32_t offset) { return LoadGuestBe32(base + renderer + offset); };
+  const uint32_t flags = read(796);
+  const bool tiled = !(flags & 1), vertical = (flags & 2) != 0;
   DisplayMode pixels;
   GuestScreenPlan source_plan, plan;
   int scale;
@@ -1032,11 +1043,22 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #endif
     if (!geometry_change) return;
     g_render_geometry_version = geometry.version;
-    g_mobile_layout_extent = (uint64_t(geometry.drawable_width) << 32) |
-                             uint32_t(geometry.drawable_height);
+    [[maybe_unused]] const auto previous_drawable = g_mobile_layout_extent.exchange(
+        (uint64_t(geometry.drawable_width) << 32) | uint32_t(geometry.drawable_height));
     g_interface_portrait = g_gameplay_portrait = g_active_portrait = geometry.IsPortrait();
 #if defined(RB_BLITZ_IOS)
-    UpdateIOSWindowTiers({geometry.drawable_width, geometry.drawable_height});
+    const auto previous_render = CurrentInternalRenderSize();
+    if (!previous_drawable) {
+      const auto basis = IOSProfileDrawable();
+      REXLOG_INFO("mobile_geometry: iOS startup version={} basis={}x{} tier={}p multiplier={} mode={}",
+                  geometry.version, basis.width, basis.height, requested_profile.integer, scale,
+                  MobileRenderScaleModeToken(g_mobile_mode.load()));
+    }
+    UpdateIOSWindowTiers({geometry.drawable_width, geometry.drawable_height}, active, selected.integer);
+    REXLOG_INFO("mobile_geometry: iOS density version={} render={}x{} previous_render={}x{} "
+                "previous_drawable={}x{} multiplier={} mode={}", geometry.version, width * scale,
+                height * scale, previous_render.width, previous_render.height, previous_drawable >> 32,
+                uint32_t(previous_drawable), scale, MobileRenderScaleModeToken(g_mobile_mode.load()));
 #endif
     ui::PublishPortraitViewport({float(geometry.logical_width), float(geometry.logical_height),
         float(geometry.safe_x), float(geometry.safe_y), float(geometry.safe_width),
@@ -1139,8 +1161,20 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #else
           false;
 #endif
-      const auto mobile_frame = PlanMobileWindowFrame({geometry.drawable_width, geometry.drawable_height},
-                                                       selected.integer, scale, allow_tall_portrait);
+      const DisplayMode drawable{geometry.drawable_width, geometry.drawable_height};
+#if defined(RB_BLITZ_IOS)
+      if (allow_tall_portrait && geometry_change) {
+        const int rotated = IOSWindowRotationTier(requested_mode, IOSProfileDrawable(),
+                                                  drawable, selected.integer, scale);
+        // An untiled MSAA frame can exceed the guest EDRAM address space even
+        // when its extent fits the host allocation. Keep the current tier in
+        // that case so the existing adaptive policy can continue from it.
+        if (rotated != selected.integer && IOSWindowFrameFitsEdram(
+            PlanMobileWindowFrame(drawable, rotated, scale, true).target.guest_size, tiled, vertical))
+          selected.integer = rotated;
+      }
+#endif
+      const auto mobile_frame = PlanMobileWindowFrame(drawable, selected.integer, scale, allow_tall_portrait);
       pixels = mobile_frame.source_pixels;
       plan = mobile_frame.target;
       source_plan.guest_size.width = int(mobile_frame.projection_source_width);
@@ -1249,14 +1283,10 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   if (awaiting_geometry && !geometry_change && (read(64) != w || read(68) != h)) return;
 #endif
-  const uint32_t flags = read(796);
-  const bool tiled = !(flags & 1), vertical = (flags & 2) != 0;
   const uint32_t tile_w = tiled && !vertical ? ProfileTileExtent(w) : w;
   const uint32_t tile_h = tiled && vertical ? ProfileTileExtent(h) : h;
 #if defined(RB_BLITZ_IOS)
-  if (follows_window && h > 720 &&
-      (!GuestColorDepthPairFitsEdram(w, h, !tiled) ||
-       !GuestColorDepthPairFitsEdram(tile_w, tile_h, true))) {
+  if (follows_window && !IOSWindowFrameFitsEdram(plan.guest_size, tiled, vertical)) {
     REXLOG_INFO("render: iOS portrait resize refused guest {}x{} with tile {}x{} (EDRAM)",
                 w, h, tile_w, tile_h);
     acknowledge(false);

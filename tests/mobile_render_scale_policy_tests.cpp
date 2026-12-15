@@ -411,9 +411,9 @@ void IOSWindowTiers() {
   CHECK_EQ(IOSWindowAdaptiveTiers(portrait, 4, startup_ceiling, 900).back(), 2622);
 
   BeginCase("iOS carries native density to an upright target at the same multiplier");
-  const int preferred = IOSRenderTierForDensity(startup_ceiling, landscape, portrait);
+  const int preferred = IOSWindowRotationTier(kPerformance, landscape, portrait, startup_ceiling, capacity);
   CHECK_EQ(preferred, 2622);
-  CHECK_EQ(IOSRenderTierForDensity(preferred, portrait, landscape), startup_ceiling);
+  CHECK_EQ(IOSWindowRotationTier(kPerformance, portrait, landscape, preferred, capacity), startup_ceiling);
   const auto upright = PlanMobileWindowFrame(portrait, preferred, capacity, true).target;
   CHECK_TRUE(upright.supported);
   CHECK_EQ(upright.guest_size.width, 603);
@@ -423,6 +423,9 @@ void IOSWindowTiers() {
   CHECK_FALSE(GuestColorDepthPairFitsEdram(603, 1311, true));
   CHECK_TRUE(GuestColorDepthPairFitsEdram(ProfileTileExtent(603), 1311, true));
   CHECK_TRUE(GuestColorDepthPairFitsEdram(603, ProfileTileExtent(1311), true));
+  CHECK_TRUE(IOSWindowFrameFitsEdram(upright.guest_size, true, false));
+  CHECK_TRUE(IOSWindowFrameFitsEdram(upright.guest_size, true, true));
+  CHECK_FALSE(IOSWindowFrameFitsEdram(upright.guest_size, false, false));
   CHECK_EQ(mobile_render_budget::AlignedPixelCount(portrait, capacity, true),
            mobile_render_budget::AlignedPixelCount(landscape, capacity));
   CHECK_FALSE(PlanMobileWindowFrame(portrait, 2622, capacity).target.supported);
@@ -437,10 +440,21 @@ void IOSWindowTiers() {
   controller.Acknowledge(1260, true);
   CHECK_EQ(controller.tier(), 1260);
 
-  const int intermediate = IOSRenderTierForDensity(1080, landscape, portrait);
+  BeginCase("iOS carries a subnative adaptive tier and retains the fixed mode's pixel height");
+  const int intermediate = IOSWindowRotationTier(kQuality, landscape, portrait, 1080, capacity);
   CHECK_EQ(intermediate, 2348);
   const auto intermediate_tiers = IOSWindowAdaptiveTiers(portrait, capacity, 1080, 1080, intermediate);
   CHECK_TRUE(std::binary_search(intermediate_tiers.begin(), intermediate_tiers.end(), intermediate));
+  const auto wide = PlanMobileWindowFrame(landscape, 1080, capacity, true).target;
+  const auto tall = PlanMobileWindowFrame(portrait, intermediate, capacity, true).target;
+  CHECK_EQ(tall.guest_size.width, wide.guest_size.height);
+  CHECK_EQ(tall.guest_size.height, wide.guest_size.width);
+  CHECK_EQ(IOSWindowRotationTier(kPerformancePlus, landscape, portrait, 720, capacity), 720);
+  CHECK_EQ(IOSWindowRotationTier(kQuality, {}, portrait, 1080, capacity), 1080);
+  CHECK_EQ(IOSWindowRotationTier(kQuality, landscape, landscape, 1080, capacity), 1080);
+  const int capacity_bound = IOSWindowRotationTier(kQuality, landscape, portrait, 1206, 1);
+  CHECK_TRUE(capacity_bound < 2622);
+  CHECK_TRUE(PlanMobileWindowFrame(portrait, capacity_bound, 1, true).target.supported);
 
   BeginCase("Performance estimates a meaningful portrait tier after sustained cadence changes");
   controller.Reset(kPerformance, tiers, 2622);
@@ -496,6 +510,37 @@ void IOSStartupTier() {
   controller.Acknowledge(1350, true);
   controller.SetMode(kPerformancePlus);
   CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
+}
+
+void IOSInitialDrawable() {
+  BeginCase("iOS cold portrait launch installs the native boot density before adaptive sampling");
+  constexpr DisplayMode landscape{2622, 1206};
+  constexpr DisplayMode portrait{1206, 2622};
+  constexpr MobileRenderBudget live{3363 * kMiB, 5461 * kMiB, 0, true, 7644 * kMiB};
+  const auto ceiling = PlanMobileModeCeiling(landscape, false, false, false, IOSMobileCapacityBudget(live), true);
+  CHECK_EQ(ceiling.capacity, 2);
+  const int tier = IOSStartupInterfaceTier(landscape, false, false, false, ceiling, live, true);
+  CHECK_EQ(tier, 1206);
+  for (const auto mode : {kQuality, kPerformance}) {
+    const auto wide = PlanIOSInitialWindowFrame(landscape, landscape, tier, ceiling.capacity, mode).target;
+    const auto tall = PlanIOSInitialWindowFrame(landscape, portrait, tier, ceiling.capacity, mode).target;
+    CHECK_TRUE(wide.supported);
+    CHECK_TRUE(tall.supported);
+    CHECK_EQ(wide.guest_size.width * wide.draw_scale, 2622);
+    CHECK_EQ(wide.guest_size.height * wide.draw_scale, 1206);
+    CHECK_EQ(tall.guest_size.width * tall.draw_scale, 1206);
+    CHECK_EQ(tall.guest_size.height * tall.draw_scale, 2622);
+    CHECK_EQ(tall.draw_scale, wide.draw_scale);
+  }
+
+  BeginCase("iOS cold portrait launch maps subnative tiers and retains fixed Performance Plus");
+  const auto reduced = PlanIOSInitialWindowFrame(landscape, portrait, 1080, ceiling.capacity, kQuality).target;
+  CHECK_TRUE(reduced.supported);
+  CHECK_EQ(reduced.guest_size.width * reduced.draw_scale, 1080);
+  CHECK_EQ(reduced.guest_size.height * reduced.draw_scale, 2348);
+  const auto fixed = PlanIOSInitialWindowFrame(landscape, portrait, 720, ceiling.capacity, kPerformancePlus).target;
+  CHECK_TRUE(fixed.supported);
+  CHECK_EQ(fixed.guest_size.height * fixed.draw_scale, 720);
 }
 
 void IOSResizePreparation() {
@@ -835,6 +880,7 @@ int main() {
   MobileModeCapacity();
   IOSWindowTiers();
   IOSStartupTier();
+  IOSInitialDrawable();
   IOSResizePreparation();
   IOSPromotionCadence();
   BudgetPlansSourceAndVisibleExtents();

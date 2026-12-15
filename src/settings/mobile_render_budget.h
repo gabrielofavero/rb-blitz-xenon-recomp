@@ -123,6 +123,35 @@ inline std::vector<int> IOSWindowAdaptiveTiers(DisplayMode drawable, int capacit
   return tiers;
 }
 
+// The tier is expressed in pixels along the drawable's vertical axis. Convert
+// it before planning the first frame after rotation, using the existing guest
+// allocation envelope if the new drawable has a different size or aspect.
+inline int IOSWindowRotationTier(MobileRenderScaleMode mode, DisplayMode from,
+                                 DisplayMode to, int tier, int capacity) {
+  if (!IsAdaptiveMobileMode(mode) || from.width <= 0 || from.height <= 0 ||
+      to.width <= 0 || to.height <= 0 || (from.width < from.height) == (to.width < to.height))
+    return tier;
+  const int rotated = IOSRenderTierForDensity(tier, from, to);
+  if (PlanMobileWindowFrame(to, rotated, capacity, true).target.supported) return rotated;
+  return IOSWindowAdaptiveTiers(to, capacity, rotated, rotated).back();
+}
+
+// Startup quality is selected against the landscape display basis before SDL
+// creates the game window. Use the actual drawable when allocating the guest's
+// first frame, with the same density conversion as a live orientation change.
+inline MobileWindowFrame PlanIOSInitialWindowFrame(DisplayMode basis, DisplayMode drawable,
+    int tier, int capacity, MobileRenderScaleMode mode) {
+  const int oriented_tier = IOSWindowRotationTier(mode, basis, drawable, tier, capacity);
+  if (oriented_tier != tier) {
+    const auto frame = PlanMobileWindowFrame(drawable, oriented_tier, capacity, true);
+    const auto size = frame.target.guest_size;
+    // The full-resolution constructor can split its tiles along either axis.
+    if (frame.target.supported && IOSWindowFrameFitsEdram(size, true, false) &&
+        IOSWindowFrameFitsEdram(size, true, true)) return frame;
+  }
+  return PlanMobileWindowFrame(drawable, tier, capacity);
+}
+
 namespace mobile_render_budget {
 
 constexpr uint64_t kMiB = 1024 * 1024;

@@ -1859,11 +1859,27 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
 
 void SettingsBoot::ApplyInitialMobileDrawable(DisplayMode drawable) {
   if (!service_ || !schema::CurrentReleaseUsesMobileWindowOrientation()) return;
+#if defined(RB_BLITZ_IOS)
+  const auto basis = service_->ResolutionProfileDisplay();
+#endif
   service_->SetMobileDrawableSize(drawable);
   const bool portrait = drawable.width < drawable.height;
   ConfigureOrientations(portrait, portrait);
   const auto selected = BootResolutionProfile(SettingId::kInterfaceRenderScale);
+#if defined(RB_BLITZ_IOS)
+  const auto mode = title::settings_safe_graphics.Get() || probe_render_active_
+      ? MobileRenderScaleMode::kInactive : mobile_render_scale_mode_;
+  const auto frame = PlanIOSInitialWindowFrame(basis, drawable, selected.integer, profile_draw_scale_, mode);
+  if (frame.target.supported && portrait && IsAdaptiveMobileMode(mode) &&
+      frame.source_pixels.height != selected.integer) {
+    auto oriented = selected;
+    oriented.integer = frame.source_pixels.height;
+    if (!BeginResolutionProfileFrame(SettingId::kInterfaceRenderScale, oriented,
+                                     frame.source_pixels, frame.target)) return;
+  }
+#else
   const auto frame = PlanMobileWindowFrame(drawable, selected.integer, profile_draw_scale_);
+#endif
   if (!frame.target.supported) return;
   const auto size = frame.target.guest_size;
   SetBootRenderFrame(size.width, size.height);
