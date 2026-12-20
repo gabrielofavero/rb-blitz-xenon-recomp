@@ -1,0 +1,355 @@
+# Opt-in D3D12 validation and device-removal capture, including startup UI presentation.
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.h b/src/gpu/xenos/host/d3d12/d3d12_provider.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.h
+@@ -15,6 +15,7 @@
+ #include <rex/settings_registry.h>
+ 
+ #include "gpu/xenos/host/d3d12/d3d12_api.h"
++#include "gpu/xenos/host/d3d12/d3d12_device_diagnostics.h"
+ #include "gpu/xenos/host/d3d12/d3d12_settings.h"
+ #include "gpu/xenos/host/graphics_provider.h"
+ 
+@@ -51,6 +52,12 @@
+   IDXGraphicsAnalysis* GetGraphicsAnalysis() const { return graphics_analysis_; }
+   ID3D12Device* GetDevice() const { return device_; }
+   ID3D12CommandQueue* GetDirectQueue() const { return direct_queue_; }
++  void LogDeviceRemovalDiagnostics(HRESULT reason) const {
++    if (device_diagnostics_) device_diagnostics_->Report(reason);
++  }
++  void DrainDiagnosticMessages() const {
++    if (device_diagnostics_) device_diagnostics_->DrainMessages();
++  }
+ 
+   u32 GetDescriptorSize(D3D12_DESCRIPTOR_HEAP_TYPE type) const { return descriptor_sizes_[type]; }
+   u32 GetViewDescriptorSize() const {
+@@ -153,6 +160,7 @@
+ 
+   IDXGIFactory2* dxgi_factory_ = nullptr;
+   ID3D12Device* device_ = nullptr;
++  std::unique_ptr<D3D12DeviceDiagnostics> device_diagnostics_;
+   ID3D12CommandQueue* direct_queue_ = nullptr;
+   IDXGraphicsAnalysis* graphics_analysis_ = nullptr;
+ 
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_provider.cpp
+@@ -51,6 +51,7 @@
+ }
+ 
+ D3D12Provider::~D3D12Provider() {
++  device_diagnostics_.reset();
+   if (graphics_analysis_ != nullptr) {
+     graphics_analysis_->Release();
+   }
+@@ -114,6 +115,10 @@
+     REXUI_WARN("The Xbox UWP renderer uses the system-selected Direct3D 12 adapter");
+   }
+   pfn_d3d12_serialize_root_signature_ = &D3D12SerializeRootSignature;
++  if (settings_->device_lost_diagnostics.Get()) {
++    D3D12DeviceDiagnostics::PrepareDevice(&D3D12GetDebugInterface,
++                                          settings_->device_lost_validation.Get());
++  }
+ 
+   IDXGIFactory2* dxgi_factory;
+   if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&dxgi_factory)))) {
+@@ -222,6 +227,10 @@
+     }
+   }
+ 
++  if (settings_->device_lost_diagnostics.Get()) {
++    D3D12DeviceDiagnostics::PrepareDevice(pfn_d3d12_get_debug_interface_,
++                                          settings_->device_lost_validation.Get());
++  }
+   bool debug = settings_->debug.Get();
+   if (debug) {
+     ID3D12Debug* debug_interface;
+@@ -393,6 +402,10 @@
+   dxgi_factory_ = dxgi_factory;
+   device_ = device;
+   direct_queue_ = direct_queue;
++  if (settings_->device_lost_diagnostics.Get()) {
++    device_diagnostics_ = std::make_unique<D3D12DeviceDiagnostics>(device);
++    direct_queue->SetName(L"ReX shared direct queue (presenter and guest)");
++  }
+ 
+   for (u32 i = 0; i < D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES; ++i) {
+     descriptor_sizes_[i] =
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_settings.h b/src/gpu/xenos/host/d3d12/d3d12_settings.h
+--- a/src/gpu/xenos/host/d3d12/d3d12_settings.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_settings.h
+@@ -58,6 +58,10 @@
+               "Budget for exact CPU snapshots that avoid unchanged guest-memory uploads",
+               Range{0, 128}, kRestart);
+   REX_SETTING(bool, allow_tearing, true, "Allow variable refresh rate and tearing");
++  REX_SETTING(bool, device_lost_validation, true,
++              "Enable CPU validation with device-loss diagnostics", kStartupOnly);
++  REX_SETTING(bool, device_lost_diagnostics, false,
++              "Capture DRED and CPU validation for startup GPU failures", kStartupOnly);
+   REX_SETTING(bool, debug, false, "Enable Direct3D 12 and DXGI debug layer", kStartupOnly);
+   REX_SETTING(bool, break_on_error, false, "Break on Direct3D 12 validation errors");
+   REX_SETTING(bool, break_on_warning, false, "Break on Direct3D 12 validation warnings");
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+@@ -323,6 +323,9 @@
+   rtv_desc.Texture2D.PlaneSlice = 0;
+   for (u32 i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
+     ID3D12Resource* swap_chain_buffer = paint_context_.swap_chain_buffers[i].Get();
++    if (provider_.GetSettings().device_lost_diagnostics.Get()) {
++      swap_chain_buffer->SetName((L"ReX swapchain buffer " + std::to_wstring(i)).c_str());
++    }
+     rtv_desc.Format = kSwapChainFormat;
+     device->CreateRenderTargetView(
+         swap_chain_buffer, &rtv_desc,
+@@ -408,9 +411,10 @@
+   constexpr bool check_paint_errors = false;
+ #endif
+   ID3D12Device* device = provider_.GetDevice();
+-  const auto fail_paint = [](const char* operation, HRESULT result, HRESULT removal_reason) {
++  const auto fail_paint = [this](const char* operation, HRESULT result, HRESULT removal_reason) {
+     REXUI_ERROR("D3D12Presenter: {} failed: HRESULT=0x{:08X}, device removal reason=0x{:08X}",
+                 operation, static_cast<u32>(result), static_cast<u32>(removal_reason));
++    provider_.LogDeviceRemovalDiagnostics(removal_reason);
+     return removal_reason == DXGI_ERROR_DEVICE_REMOVED ||
+                    (SUCCEEDED(removal_reason) && result == DXGI_ERROR_DEVICE_REMOVED)
+                ? PaintResult::kGPULostExternally
+@@ -462,6 +466,12 @@
+     }
+   }
+ 
++  if (provider_.GetSettings().device_lost_diagnostics.Get() && current_paint_submission < 32) {
++    REXUI_INFO("gpu_fault: paint submission={} allocator={} backbuffer={} swap={}x{} overlays={} guest={}",
++                current_paint_submission, current_paint_submission % command_allocator_count,
++                back_buffer_index, paint_context_.swap_chain_width, paint_context_.swap_chain_height,
++                execute_ui_drawers, guest_output_resource != nullptr);
++  }
+   if (guest_output_resource) {
+     GuestOutputPaintFlow guest_output_flow = GetGuestOutputPaintFlow(
+         guest_output_properties, paint_context_.swap_chain_width, paint_context_.swap_chain_height,
+@@ -737,6 +747,7 @@
+       return fail_paint("signaling the present fence", E_FAIL, removal_reason);
+     }
+   }
++  provider_.DrainDiagnosticMessages();
+   if (present_result == DXGI_STATUS_MODE_CHANGED)
+     REXUI_INFO("D3D12Presenter: Display mode changed; refreshing swap chain");
+   return detail::ClassifyPresentResult<PaintResult>(present_result);
+@@ -904,6 +915,12 @@
+                "D3D12Presenter: Failed to create the command list for drawing to a "
+                "swap chain");
+   }
++  if (provider_.GetSettings().device_lost_diagnostics.Get()) {
++    paint_context_.command_list->SetName(L"ReX UI paint (loading screen and guest output)");
++    for (auto& allocator : paint_context_.command_allocators) {
++      allocator->SetName(L"ReX UI paint allocator");
++    }
++  }
+   // Command lists are created open, so close it before the first Reset.
+   paint_context_.command_list->Close();
+ 
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -3394,6 +3394,10 @@
+ }
+ 
+ void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason) {
++  if (GetD3D12Provider().GetSettings().device_lost_diagnostics.Get()) {
++    GetD3D12Provider().LogDeviceRemovalDiagnostics(reason);
++    return;
++  }
+   const char* reason_str = "Unknown";
+   switch (reason) {
+     case DXGI_ERROR_DEVICE_HUNG:
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.cpp b/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_immediate_drawer.cpp
+@@ -240,6 +240,12 @@
+     return Err<std::unique_ptr<gpu::OverlayTexture>>(
+         ErrorCategory::kRuntime, std::format("Failed to create a {}x{} texture", width, height));
+   }
++  if (provider_.GetSettings().device_lost_diagnostics.Get()) {
++    resource->SetName((L"ReX UI texture " + std::to_wstring(width) + L"x" +
++                       std::to_wstring(height)).c_str());
++    REXUI_INFO("gpu_fault: UI texture {}x{} bytes={} expected={}", width, height,
++                rgba8.size(), static_cast<u64>(width) * height * 4);
++  }
+   D3D12_PLACED_SUBRESOURCE_FOOTPRINT upload_footprint;
+   UINT64 upload_size;
+   device->GetCopyableFootprints(&resource_desc, 0, 1, 0, &upload_footprint, nullptr, nullptr,
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_device_diagnostics.h b/src/gpu/xenos/host/d3d12/d3d12_device_diagnostics.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/host/d3d12/d3d12_device_diagnostics.h
+@@ -0,0 +1,170 @@
++#pragma once
++
++#include <algorithm>
++#include <atomic>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include <rex/logging/log_category.h>
++#include <rex/types.h>
++#include "gpu/xenos/host/d3d12/d3d12_api.h"
++
++namespace rex::gpu::d3d12 {
++
++// Opt-in diagnostics shared by the presenter and guest command processor. All
++// interface failures are recorded: a console may expose only part of DRED.
++class D3D12DeviceDiagnostics {
++ public:
++  static void PrepareDevice(PFN_D3D12_GET_DEBUG_INTERFACE get_debug_interface, bool validation) {
++    Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred;
++    HRESULT result = get_debug_interface(IID_PPV_ARGS(&dred));
++    REXGPU_INFO("gpu_fault: DRED settings HRESULT=0x{:08X}", static_cast<u32>(result));
++    if (SUCCEEDED(result)) {
++      dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
++      dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
++      REXGPU_INFO("gpu_fault: requested breadcrumbs and page-fault tracking before device creation");
++    }
++    if (!validation) {
++      REXGPU_INFO("gpu_fault: CPU validation disabled; DRED tracking remains requested");
++      return;
++    }
++    Microsoft::WRL::ComPtr<ID3D12Debug> debug;
++    result = get_debug_interface(IID_PPV_ARGS(&debug));
++    REXGPU_INFO("gpu_fault: debug layer interface HRESULT=0x{:08X}", static_cast<u32>(result));
++    if (SUCCEEDED(result)) {
++      debug->EnableDebugLayer();
++      REXGPU_INFO("gpu_fault: CPU validation enabled; GPU-based validation not requested");
++    }
++  }
++
++  explicit D3D12DeviceDiagnostics(ID3D12Device* device) : device_(device) {
++    HRESULT result = device->QueryInterface(IID_PPV_ARGS(&info_queue_));
++    REXGPU_INFO("gpu_fault: info queue HRESULT=0x{:08X}", static_cast<u32>(result));
++    if (info_queue_) {
++      info_queue_->SetMessageCountLimit(4096);
++      // Retain messages hidden by the renderer's normal warning filter.
++      info_queue_->ClearStorageFilter();
++      result = info_queue_.As(&callback_queue_);
++      if (SUCCEEDED(result)) {
++        result = callback_queue_->RegisterMessageCallback(
++            &MessageCallback, D3D12_MESSAGE_CALLBACK_FLAG_NONE, this, &callback_cookie_);
++        callback_registered_ = SUCCEEDED(result);
++      }
++      REXGPU_INFO("gpu_fault: validation callback HRESULT=0x{:08X}", static_cast<u32>(result));
++    }
++    Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedData> dred;
++    result = device->QueryInterface(IID_PPV_ARGS(&dred));
++    REXGPU_INFO("gpu_fault: device DRED interface HRESULT=0x{:08X}", static_cast<u32>(result));
++  }
++
++  ~D3D12DeviceDiagnostics() {
++    if (callback_registered_) callback_queue_->UnregisterMessageCallback(callback_cookie_);
++  }
++
++  void DrainMessages() {
++    if (!info_queue_ || callback_registered_) return;
++    std::lock_guard lock(messages_mutex_);
++    const UINT64 count = info_queue_->GetNumStoredMessagesAllowedByRetrievalFilter();
++    for (UINT64 i = 0; i < count && i < 4096; ++i) {
++      SIZE_T size = 0;
++      if (FAILED(info_queue_->GetMessage(i, nullptr, &size)) || !size || size > 1024 * 1024) continue;
++      std::vector<unsigned char> storage(size);
++      auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
++      if (SUCCEEDED(info_queue_->GetMessage(i, message, &size))) {
++        MessageCallback(message->Category, message->Severity, message->ID,
++                        message->pDescription, this);
++      }
++    }
++    info_queue_->ClearStoredMessages();
++  }
++
++  void Report(HRESULT reason) {
++    // Competing UI/GPU failures must finish reporting before either aborts.
++    std::lock_guard lock(report_mutex_);
++    DrainMessages();
++    REXGPU_ERROR("gpu_fault: device removed reason=0x{:08X}", static_cast<u32>(reason));
++    Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedData> dred;
++    HRESULT result = device_->QueryInterface(IID_PPV_ARGS(&dred));
++    if (FAILED(result)) {
++      REXGPU_ERROR("gpu_fault: no DRED interface HRESULT=0x{:08X}", static_cast<u32>(result));
++      return;
++    }
++    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT breadcrumbs{};
++    result = dred->GetAutoBreadcrumbsOutput(&breadcrumbs);
++    REXGPU_ERROR("gpu_fault: breadcrumbs HRESULT=0x{:08X}", static_cast<u32>(result));
++    if (SUCCEEDED(result)) {
++      const auto* node = breadcrumbs.pHeadAutoBreadcrumbNode;
++      for (u32 index = 0; node && index < 128; ++index, node = node->pNext) {
++        const u32 completed = node->pLastBreadcrumbValue
++                                  ? std::min(*node->pLastBreadcrumbValue, node->BreadcrumbCount) : 0;
++        REXGPU_ERROR("gpu_fault: node={} list='{}' queue='{}' completed={}/{} progress_available={}",
++                     index, Name(node->pCommandListDebugNameA, node->pCommandListDebugNameW),
++                     Name(node->pCommandQueueDebugNameA, node->pCommandQueueDebugNameW),
++                     completed, node->BreadcrumbCount, node->pLastBreadcrumbValue != nullptr);
++        if (!node->pCommandHistory) continue;
++        const u32 begin = completed > 8 ? completed - 8 : 0;
++        const u32 end = completed + std::min(8u, node->BreadcrumbCount - completed);
++        for (u32 i = begin; i < end; ++i) {
++          REXGPU_ERROR("gpu_fault: op[{}]={} {}", i,
++                       static_cast<u32>(node->pCommandHistory[i]),
++                       i < completed ? "completed" : "not confirmed complete");
++        }
++      }
++      if (!breadcrumbs.pHeadAutoBreadcrumbNode) REXGPU_ERROR("gpu_fault: no breadcrumb nodes");
++    }
++    D3D12_DRED_PAGE_FAULT_OUTPUT page_fault{};
++    result = dred->GetPageFaultAllocationOutput(&page_fault);
++    REXGPU_ERROR("gpu_fault: page fault HRESULT=0x{:08X} VA=0x{:016X}",
++                 static_cast<u32>(result), page_fault.PageFaultVA);
++    if (SUCCEEDED(result)) {
++      LogAllocations("existing", page_fault.pHeadExistingAllocationNode);
++      LogAllocations("recently freed", page_fault.pHeadRecentFreedAllocationNode);
++    }
++    REXGPU_ERROR("gpu_fault: end device-removal diagnostics");
++  }
++
++ private:
++  static std::string Name(const char* narrow, const wchar_t* wide) {
++    if (narrow) return narrow;
++    if (!wide) return "<unnamed>";
++    const int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
++    if (size <= 0) return "<name unavailable>";
++    std::string name(size, '\0');
++    WideCharToMultiByte(CP_UTF8, 0, wide, -1, name.data(), size, nullptr, nullptr);
++    name.pop_back();
++    return name;
++  }
++
++  static void LogAllocations(const char* kind, const D3D12_DRED_ALLOCATION_NODE* node) {
++    for (u32 i = 0; node && i < 128; ++i, node = node->pNext) {
++      REXGPU_ERROR("gpu_fault: {} allocation type={} name='{}'", kind,
++                   static_cast<u32>(node->AllocationType), Name(node->ObjectNameA, node->ObjectNameW));
++    }
++  }
++
++  static void CALLBACK MessageCallback(D3D12_MESSAGE_CATEGORY category,
++      D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id, LPCSTR description, void* context) {
++    if (severity > D3D12_MESSAGE_SEVERITY_WARNING) return;
++    auto* self = static_cast<D3D12DeviceDiagnostics*>(context);
++    const u32 count = self->message_count_.fetch_add(1, std::memory_order_relaxed);
++    if (count < 512) {
++      REXGPU_ERROR("gpu_validation: severity={} category={} id={} {}",
++                   static_cast<u32>(severity), static_cast<u32>(category),
++                   static_cast<u32>(id), description ? description : "<no description>");
++    } else if (count == 512) {
++      REXGPU_ERROR("gpu_validation: message log capped at 512 warnings/errors");
++    }
++  }
++
++  ID3D12Device* device_;
++  Microsoft::WRL::ComPtr<ID3D12InfoQueue> info_queue_;
++  Microsoft::WRL::ComPtr<ID3D12InfoQueue1> callback_queue_;
++  DWORD callback_cookie_ = 0;
++  bool callback_registered_ = false;
++  std::atomic<u32> message_count_{0};
++  std::mutex report_mutex_;
++  std::mutex messages_mutex_;
++};
++
++}  // namespace rex::gpu::d3d12

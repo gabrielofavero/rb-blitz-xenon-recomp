@@ -183,7 +183,12 @@ DocumentStatus Service::Boot(const Profile* legacy, const PathEntry& existing_pa
     constexpr auto mode_id = SettingId::kMobileRenderScaleMode;
     const auto& values = store_.document().values;
     const auto mode = values.find(mode_id);
-    if (schema::IsMobile(release_.platform) && mode != values.end() && mode->second.text == "manual") {
+    const auto& origins = store_.document().origins;
+    const auto origin = origins.find(mode_id);
+    const bool automatic_quality = mode != values.end() && mode->second.text == "quality" &&
+        origin != origins.end() && origin->second == Origin::kAutomatic;
+    if (automatic_quality || (schema::IsMobile(release_.platform) &&
+        mode != values.end() && mode->second.text == "manual")) {
       store_.MarkChanged(mode_id, DescriptorFor(mode_id)->compiled_default, Origin::kAutomatic);
     } else if (release_.mobile_preview && mode == values.end() &&
                (values.contains(SettingId::kInterfaceRenderScale) ||

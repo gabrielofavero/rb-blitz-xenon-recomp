@@ -1402,6 +1402,11 @@ if(BUILD_TESTING)
     add_test(NAME sdk_patch_stack
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/sdk_patch_stack_tests.py")
     if(WIN32 AND TARGET rex::gpu-xenos-d3d12)
+        add_executable(rb_blitz_xbox_guest_view_backing_tests tests/xbox_guest_view_backing_tests.cpp)
+        target_include_directories(rb_blitz_xbox_guest_view_backing_tests PRIVATE "${REXSDK_DIR}/src")
+        target_link_libraries(rb_blitz_xbox_guest_view_backing_tests PRIVATE rex::base)
+        add_test(NAME xbox_guest_view_backing COMMAND rb_blitz_windows_test_runner
+            $<TARGET_FILE:rb_blitz_xbox_guest_view_backing_tests>)
         add_executable(rb_blitz_d3d12_fence_sync_tests tests/d3d12_fence_sync_tests.cpp)
         target_include_directories(rb_blitz_d3d12_fence_sync_tests PRIVATE "${REXSDK_DIR}/include")
         target_link_libraries(rb_blitz_d3d12_fence_sync_tests PRIVATE d3d12 dxgi)

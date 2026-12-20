@@ -11,12 +11,37 @@ guarantee).
 Instead, SDK fixes are kept here as patch files and applied to the pinned
 checkout.
 
+[0143](rexglue-sdk-v0.11/0143-d3d12-startup-device-diagnostics.patch) adds opt-in
+D3D12 startup fault capture. It requests DRED and CPU validation before device
+creation, records validation messages when supported, and reports breadcrumbs
+and matching live/freed allocations before a presenter or guest-processor
+device-loss abort. Named paint objects and initial submission context cover
+loading screens before guest graphics initialization. This is separate from
+0105's Xbox runtime integration: it applies to Windows desktop and Xbox D3D12,
+defaults off, and does not change Vulkan, MoltenVK, render quality or pacing.
+The existing guest-processor diagnostics remain active when the option is off.
+CPU validation can be disabled independently while retaining DRED tracking.
+Patch 0105's Xbox allocation-failure receipt also records current/expected
+commitment limits and actual commitment, preserving the failing Win32 error.
+
+[0144](rexglue-sdk-v0.11/0144-xbox-private-virtual-heaps.patch) owns Xbox guest
+view storage policy. Unaliased virtual heaps use private reservations; XEX
+and physical aliases keep their shared section. This separates virtual heap
+commitment from the mapped commitment ceiling observed on Series S. Cleanup
+releases each private reservation once at the address-space boundary. The
+headless `xbox_guest_view_backing` test covers exact addresses, the failing
+160038912-byte request, protection/decommit/recommit, aliases and view cleanup.
+This is a distinct allocation responsibility from 0105's platform API port and
+0143's fault capture. The temporary 0105 commit probe and its setting are
+retired after isolating the failure; allocation error receipts remain.
+Only Xbox selects private views; other platform mappings retain their paths.
+
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **109 registered production SDK patches** for exact release commit
+contains the **116 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0141**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0144**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.

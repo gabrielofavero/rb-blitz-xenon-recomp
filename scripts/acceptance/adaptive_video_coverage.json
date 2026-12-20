@@ -1,0 +1,63 @@
+{
+  "cases": [
+    {
+      "id": "ADAPTIVE-01",
+      "scenario": "Launch with a fresh profile, open Video from the menu and Pause, verify Performance is selected, finish a named song, relaunch and verify the mode persists. Repeat after Restore Defaults. Desktop retains its separate Interface/Gameplay resolution controls.",
+      "targets": [
+        "xbox-series-s-d3d12",
+        "xbox-series-x-d3d12",
+        "ios-arm64-moltenvk",
+        "android-arm64-vulkan",
+        "android-x86_64-vulkan"
+      ],
+      "automation": {},
+      "host_checks": [
+        "settings_service",
+        "settings_bridge_service",
+        "settings_screen",
+        "mobile_render_scale_policy"
+      ],
+      "pending": "The Series S startup heap crash is isolated: 1.0.9.0 accepted equivalent private commitment but refused the mapped request and stopped short when committing it in chunks. Fix importer 1.0.10.0 is deployed with private backing for unaliased virtual heaps, retaining executable/physical aliases. The 85-check host regression passes. Manual console boot and the full menu/song journey remain pending; other device adapters remain unqualified."
+    },
+    {
+      "id": "ADAPTIVE-02",
+      "scenario": "Upgrade a profile whose Quality mode has automatic provenance. Verify Performance becomes active and persists while the FPS limit and overlay selection survive. Repeat with manually chosen Quality and Performance+; both choices must survive the upgrade and relaunch.",
+      "targets": [
+        "xbox-series-s-d3d12",
+        "xbox-series-x-d3d12",
+        "ios-arm64-moltenvk",
+        "android-arm64-vulkan",
+        "android-x86_64-vulkan"
+      ],
+      "automation": {},
+      "host_checks": [
+        "settings_service",
+        "settings_bridge_service"
+      ],
+      "pending": "The migration and persistence are covered by host fixtures. Device upgrade, effective rendering, menu selection and relaunch still need qualified adapters and an opt-in live run."
+    },
+    {
+      "id": "XBOX-RENDER-01",
+      "scenario": "Capture cold and warm launch through the logo, content discovery and graphics preparation. Correlate frozen animation with guest-frame, submission-fence and presenter trace spans. Compare the same package and profile in Quality and Performance. Confirm private virtual heap receipts for views 0 and 1 and no host commitment failure before the stable title/menu checkpoint.",
+      "targets": [
+        "xbox-series-s-d3d12",
+        "xbox-series-x-d3d12"
+      ],
+      "automation": {},
+      "pending": "Diagnostic 1.0.9.0 isolated a mapped commitment failure despite successful equivalent private allocation. Fix importer 1.0.10.0 is deployed with private unaliased virtual heaps and shared executable/physical aliases. The headless 85-check backing/lifetime test passes. Manual console verification is pending; the prior GPU-reset failure has not recurred in these captures. Device input/capture automation and a matched recording remain unavailable.",
+      "host_checks": [
+        "xbox_guest_view_backing"
+      ]
+    },
+    {
+      "id": "XBOX-RENDER-02",
+      "scenario": "Play a named song through repeated adaptive increases and decreases, Pause, Video settings, resume and Results in Quality and Performance. Pair a frame recording with resize timestamps and check for corrupt geometry, textures and bands. Confirm the logged internal dimensions and per-mode cadence target.",
+      "targets": [
+        "xbox-series-s-d3d12",
+        "xbox-series-x-d3d12"
+      ],
+      "automation": {},
+      "pending": "The Series S log shows successful 1080p-to-1440p increases and later near-59 FPS cadence at the ceiling. It cannot prove visual integrity. A synchronized recording and qualified device input/capture adapter are needed; the reported graphical corruption remains unresolved."
+    }
+  ]
+}

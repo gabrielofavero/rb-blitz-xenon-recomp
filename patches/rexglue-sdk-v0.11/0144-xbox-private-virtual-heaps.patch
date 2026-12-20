@@ -1,0 +1,142 @@
+# Xbox private backing for unaliased virtual heaps; retain executable/physical sharing.
+diff --git a/src/kernel/memory.cpp b/src/kernel/memory.cpp
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -40,6 +40,10 @@
+ #include <rex/kernel/types/status.h>
+ #include <rex/utility.h>
+ #include "kernel/settings_access.h"
++
++#if REX_PLATFORM_XBOX_UWP
++#include "base/guest_view_backing.h"
++#endif
+ 
+ #if REX_PLATFORM_MAC
+ #include <sys/mman.h>
+@@ -348,7 +352,7 @@
+  *
+  * The physical ranges map onto the lower 512MB, so 0xA0000000 is physical 0x00000000.
+  */
+-static const struct {
++static constexpr struct {
+   u64 virtual_address_start;
+   u64 virtual_address_end;
+   u64 target_address;
+@@ -400,6 +404,16 @@
+         0x0000000100000000ull,
+     },
+ };
++#if REX_PLATFORM_XBOX_UWP
++static_assert(!rex::memory::detail::GuestViewHasBackingAlias(kViewRanges, 0));
++static_assert(!rex::memory::detail::GuestViewHasBackingAlias(kViewRanges, 1));
++static_assert([] {
++  for (size_t n = 2; n < rex::CountOf(kViewRanges); ++n) {
++    if (!rex::memory::detail::GuestViewHasBackingAlias(kViewRanges, n)) return false;
++  }
++  return true;
++}());
++#endif
+ #if REX_PLATFORM_MAC
+ int GuestAddressSpace::MapViewsMac() {
+   REX_ASSERT(rex::CountOf(kViewRanges) == rex::CountOf(views_.all_views));
+@@ -451,10 +465,25 @@
+   REX_ASSERT(rex::CountOf(kViewRanges) == rex::CountOf(views_.all_views));
+   u64 page_mask = ~static_cast<u64>(system_page_size_ - 1);
+   for (size_t n = 0; n < rex::CountOf(kViewRanges); n++) {
++#if REX_PLATFORM_XBOX_UWP
++    // Xbox can refuse additional section commitment below the App's overall
++    // memory cap. The two unaliased virtual heaps need private reservations;
++    // executable and physical aliases must keep their shared backing.
++    const bool shared = rex::memory::detail::GuestViewHasBackingAlias(kViewRanges, n);
++    views_.all_views[n] = static_cast<u8*>(rex::memory::detail::ReserveGuestView(
++        mapping_, mapping_base + kViewRanges[n].virtual_address_start,
++        kViewRanges[n].virtual_address_end - kViewRanges[n].virtual_address_start + 1,
++        kViewRanges[n].target_address & page_mask, shared));
++    if (!shared && views_.all_views[n]) {
++      REXSYS_INFO("guest_memory: virtual heap view {} at {:p} uses private backing", n,
++                   static_cast<void*>(views_.all_views[n]));
++    }
++#else
+     views_.all_views[n] = reinterpret_cast<u8*>(rex::memory::MapFileView(
+         mapping_, mapping_base + kViewRanges[n].virtual_address_start,
+         kViewRanges[n].virtual_address_end - kViewRanges[n].virtual_address_start + 1,
+         rex::memory::PageAccess::kReadWrite, kViewRanges[n].target_address & page_mask));
++#endif
+     if (!views_.all_views[n]) {
+       UnmapViews();
+       return 1;
+@@ -467,7 +496,14 @@
+   for (size_t n = 0; n < rex::CountOf(views_.all_views); n++) {
+     if (views_.all_views[n]) {
+       size_t length = kViewRanges[n].virtual_address_end - kViewRanges[n].virtual_address_start + 1;
++#if REX_PLATFORM_XBOX_UWP
++      rex::memory::detail::ReleaseGuestView(
++          mapping_, views_.all_views[n], length,
++          rex::memory::detail::GuestViewHasBackingAlias(kViewRanges, n));
++      views_.all_views[n] = nullptr;
++#else
+       rex::memory::UnmapFileView(mapping_, views_.all_views[n], length);
++#endif
+     }
+   }
+ }
+@@ -1079,6 +1115,11 @@
+ }
+ 
+ void BaseHeap::Dispose() {
++#if REX_PLATFORM_XBOX_UWP
++  // GuestAddressSpace owns each private virtual reservation as one view.
++  // Releasing its first guest allocation here would free the whole view.
++  if (heap_type_ == kernel::HeapType::kGuestVirtual) return;
++#endif
+   for (u32 page_number = 0; page_number < page_table_.size(); ++page_number) {
+     auto& page_entry = page_table_[page_number];
+     if (page_entry.state) {
+diff --git a/src/base/guest_view_backing.h b/src/base/guest_view_backing.h
+new file mode 100644
+--- /dev/null
++++ b/src/base/guest_view_backing.h
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <iterator>
++#include <rex/memory/virtual_memory.h>
++
++namespace rex::memory::detail {
++
++// Sharing is needed only where another view overlaps these backing bytes.
++// Compare inclusive intervals so adjacent private ranges stay independent.
++template <typename Views>
++constexpr bool GuestViewHasBackingAlias(const Views& views, size_t index) {
++  const auto& view = views[index];
++  const u64 begin = view.target_address;
++  const u64 end = begin + (view.virtual_address_end - view.virtual_address_start);
++  for (size_t other = 0; other < std::size(views); ++other) {
++    if (other == index) continue;
++    const auto& candidate = views[other];
++    const u64 other_begin = candidate.target_address;
++    const u64 other_end = other_begin +
++                         (candidate.virtual_address_end - candidate.virtual_address_start);
++    if (begin <= other_end && other_begin <= end) return true;
++  }
++  return false;
++}
++
++inline void* ReserveGuestView(FileMappingHandle mapping, void* address, size_t length,
++                              size_t offset, bool shared) {
++  if (shared) return MapFileView(mapping, address, length, PageAccess::kReadWrite, offset);
++  void* reserved = AllocFixed(address, length, AllocationType::kReserve, PageAccess::kReadWrite);
++  if (reserved && reserved != address) {
++    DeallocFixed(reserved, length, DeallocationType::kRelease);
++    return nullptr;
++  }
++  return reserved;
++}
++
++inline bool ReleaseGuestView(FileMappingHandle mapping, void* address, size_t length, bool shared) {
++  return shared ? UnmapFileView(mapping, address, length)
++                : DeallocFixed(address, length, DeallocationType::kRelease);
++}
++
++}  // namespace rex::memory::detail

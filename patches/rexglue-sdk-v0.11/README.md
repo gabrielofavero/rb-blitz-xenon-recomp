@@ -1,8 +1,25 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack. **113 SDK patches** target exact
+Status: registered production stack. **116 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
+
+[0144](0144-xbox-private-virtual-heaps.patch) owns Xbox virtual heap backing.
+Only unaliased views become private reservations; executable/physical aliases
+remain shared. It pairs allocation and release helpers, clears released view
+pointers and leaves private-view teardown to GuestAddressSpace instead of
+releasing a whole reservation from an individual heap allocation. The title's
+`xbox_guest_view_backing` test exercises those helpers on headless Windows.
+Patch 0105 retains Xbox API integration and allocation-failure logging; its
+temporary commit probe/setting are retired. Patch 0143 retains GPU diagnostics.
+
+[0143](0143-d3d12-startup-device-diagnostics.patch) owns opt-in D3D12 fault
+capture shared by Windows desktop and Xbox UWP. It adds early validation/DRED
+setup, a validation-message sink, named paint resources and device-removal
+reporting from both the presenter and guest command processor. Unsupported
+diagnostic interfaces are logged without preventing startup. Normal D3D12
+behavior and other renderers keep their defaults. Patch 0105 retains Xbox
+runtime integration and patch 0142 retains iOS Vulkan attachment diagnostics.
 The fresh Windows AMD64 production source-SDK release build passes.
 Formal performance and native-platform/package gates remain open after adoption.
 

@@ -697,8 +697,12 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #if defined(RB_BLITZ_XBOX_UWP)
     try {
       using winrt::Windows::System::MemoryManager;
-      REXLOG_INFO("xbox_memory: before guest launch usage={} limit={}",
-                  MemoryManager::AppMemoryUsage(), MemoryManager::AppMemoryUsageLimit());
+      const auto report = MemoryManager::GetAppMemoryReport();
+      REXLOG_INFO("xbox_memory: before guest launch usage={} limit={} private_commit={} "
+                  "total_commit={} commit_limit={} expected_commit_limit={}",
+                  MemoryManager::AppMemoryUsage(), MemoryManager::AppMemoryUsageLimit(),
+                  report.PrivateCommitUsage(), report.TotalCommitUsage(), report.TotalCommitLimit(),
+                  report.ExpectedTotalCommitLimit());
     } catch (const winrt::hresult_error& error) {
       REXLOG_WARN("xbox_memory: budget query failed ({:#x})", uint32_t(error.code()));
     }

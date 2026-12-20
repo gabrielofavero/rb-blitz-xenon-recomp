@@ -99,6 +99,12 @@ touch and a controller. Exercise Continue and Save Screenshot where offered.
 | IOS-DISPLAY-03 | In Quality and Performance, rotate from warmed landscape to portrait and back on the same route. Repeat in menus, gameplay and Pause at native and subnative render scales. Check that D follows the drawable and the first matching presented T keeps the previous render scale, within guest pixel rounding. At native scale on a 2622×1206 iPhone, both values become 1206×2622 in portrait. Verify layout and hit regions with touch and a controller. | Physical ARM64 iPhone and iPad through MoltenVK. Use `swift scripts/acceptance/check_ios_rotation.swift GAME_LOG RECORDING --preserve-scale` on the log and recording from each run. Device input and capture automation are pending. |
 | IOS-DISPLAY-04 | Cold launch directly in portrait in Quality and Performance. Keep the device upright through the first usable menu. The first presented portrait target must use the admitted startup density. At native density on a 2622×1206 iPhone, both T and D read 1206×2622 before adaptive sampling changes T. Check the title and first menu for clipping, then enter a song and verify that adaptive scaling continues. | Physical ARM64 iPhone and iPad through MoltenVK. Use `swift scripts/acceptance/check_ios_rotation.swift GAME_LOG RECORDING --portrait-startup` with logs and video beginning at launch. Device input and capture automation are pending. |
 
+The [adaptive video cases](../../../scripts/acceptance/adaptive_video_coverage.json)
+track fresh Performance defaults, upgrades from automatic Quality, preserved
+manual choices, Xbox startup stalls and visual integrity during resolution
+changes. Host settings fixtures cover defaults and persistence. Device input
+and capture adapters remain the blocker for the full launch/menu/song cases.
+
 The [song scrollbar cases](../../../scripts/acceptance/song_rail_coverage.json)
 exercise narrow groups, native star and difficulty glyphs, and the Scrollbar
 Shortcuts toggle with the Windows mouse driver. Capture the preview while held

@@ -1615,7 +1615,7 @@ void TestXboxReleaseSettings() {
   CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).text == "landscape");
   constexpr auto mode = SettingId::kMobileRenderScaleMode;
   CHECK_TRUE(service.EffectiveValue(mode).text == "performance");
-  CHECK_TRUE(service.DescriptorFor(mode)->compiled_default.text == "quality");
+  CHECK_TRUE(service.DescriptorFor(mode)->compiled_default.text == "performance");
   CHECK_TRUE(service.DescriptorFor(mode)->strategy == ApplicationStrategy::kHot);
   CHECK_EQ(service.DescriptorFor(mode)->choices.size(), 3u);
   auto edit = service.BeginEdit(service.revision());
@@ -2245,8 +2245,45 @@ void TestResolutionProfileAspectBootPolicy() {
   }
 }
 
+void TestPerformanceModeDefault() {
+  constexpr auto id = SettingId::kMobileRenderScaleMode;
+  for (const auto platform : {schema::HostPlatform::kWindows, schema::HostPlatform::kLinux,
+                             schema::HostPlatform::kMacOS, schema::HostPlatform::kXbox,
+                             schema::HostPlatform::kIOS, schema::HostPlatform::kAndroid}) {
+    BeginCase("every release defaults to Performance and upgrades only automatic Quality");
+    Scratch scratch;
+    const auto paths = Paths(scratch);
+    const auto release = schema::SettingsForRelease(platform, "test");
+    Service fresh(paths, release);
+    CHECK_TRUE(fresh.Boot(nullptr, {}, nullptr) == DocumentStatus::kMissing);
+    CHECK_TRUE(fresh.DescriptorFor(id)->compiled_default.text == "performance");
+    CHECK_TRUE(fresh.EffectiveValue(id).text == "performance");
+    for (const auto provenance : {"automatic", "manual", ""}) {
+      std::string document = "schema_version = 1\n[graphics]\n"
+          "mobile_render_scale_mode = 'quality'\nfps_limit = '30'\nfps_counter = 'top_right'\n";
+      if (*provenance)
+        document += std::string("[provenance]\n'graphics.mobile_render_scale_mode' = '") + provenance + "'\n";
+      WriteFile(paths.settings_file, document);
+      Service service(paths, release);
+      CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+      const bool automatic = std::string_view(provenance) == "automatic";
+      CHECK_TRUE(service.RequestedValue(id).text == (automatic ? "performance" : "quality"));
+      CHECK_TRUE(service.store().has_changes() == automatic);
+      CHECK_TRUE(service.RequestedValue(SettingId::kFpsLimit).text == "30");
+      CHECK_TRUE(service.RequestedValue(SettingId::kFpsCounter).text == "top_right");
+      if (automatic) {
+        CHECK_TRUE(service.store().Save().errors.empty());
+        Service reloaded(paths, release);
+        CHECK_TRUE(reloaded.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+        CHECK_TRUE(reloaded.RequestedValue(id).text == "performance");
+        CHECK_FALSE(reloaded.store().has_changes());
+      }
+    }
+  }
+}
+
 void TestMobileRenderScaleModeMigration() {
-  BeginCase("mobile defaults to Quality and replaces Manual without losing other settings");
+  BeginCase("mobile defaults to Performance and replaces Manual without losing other settings");
   auto caps = Capabilities();
   caps.primary_display_size = {2622, 1206};
   constexpr auto mode_id = SettingId::kMobileRenderScaleMode;
@@ -2256,7 +2293,7 @@ void TestMobileRenderScaleModeMigration() {
     const auto release = schema::SettingsForRelease(platform, "test");
     Service fresh(paths, release);
     CHECK_TRUE(fresh.Boot(nullptr, {}, nullptr) == DocumentStatus::kMissing);
-    CHECK_TRUE(fresh.EffectiveValue(mode_id).text == "quality");
+    CHECK_TRUE(fresh.EffectiveValue(mode_id).text == "performance");
     CHECK_TRUE(fresh.EffectiveValue(SettingId::kFpsLimit).text == "60");
     WriteFile(paths.settings_file,
               "schema_version = 1\n[graphics]\ninterface_render_scale = 1988\n"
@@ -2265,8 +2302,8 @@ void TestMobileRenderScaleModeMigration() {
     Service service(paths, release);
     CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
     service.SetCapabilities(caps);
-    CHECK_TRUE(service.RequestedValue(mode_id).text == "quality");
-    CHECK_TRUE(service.EffectiveValue(mode_id).text == "quality");
+    CHECK_TRUE(service.RequestedValue(mode_id).text == "performance");
+    CHECK_TRUE(service.EffectiveValue(mode_id).text == "performance");
     CHECK_TRUE(service.store().document().origins.at(mode_id) == Origin::kAutomatic);
     CHECK_TRUE(service.EffectiveValue(SettingId::kFpsCounter).text == "bottom_left");
     CHECK_TRUE(service.DescriptorFor(SettingId::kFpsLimit)->availability == Availability::kVisible);
@@ -2275,7 +2312,7 @@ void TestMobileRenderScaleModeMigration() {
       CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kHidden);
     }
     CHECK_EQ(service.DescriptorFor(mode_id)->choices.size(), 3u);
-    for (const char* mode : {"performance", "quality", "performance_plus"}) {
+    for (const char* mode : {"quality", "performance", "performance_plus"}) {
       const auto txn = service.BeginEdit(service.revision());
       CHECK_FALSE(service.Set(txn, mode_id, EnumV("manual"), service.capability_revision()).ok);
       CHECK_TRUE(service.Set(txn, mode_id, EnumV(mode), service.capability_revision()).ok);
@@ -2320,6 +2357,7 @@ void TestMobileRenderScaleModeMigration() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  TestPerformanceModeDefault();
   TestMobileRenderScaleModeMigration();
   TestVanillaResolutionProfilesAfterRestart();
   TestResolutionProfileAspectBootPolicy();

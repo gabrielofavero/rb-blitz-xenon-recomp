@@ -1018,13 +1018,13 @@ void TestMobileVideoModeCommit() {
   for (const auto platform : {schema::HostPlatform::kIOS, schema::HostPlatform::kAndroid}) {
     const auto release = schema::SettingsForRelease(platform, "test");
     Harness h(release);
-    CHECK_TRUE(h.Holds(setting, WireValue::Text("quality")));
+    CHECK_TRUE(h.Holds(setting, WireValue::Text("performance")));
     CHECK_TRUE(h.Holds("graphics.fps_limit", WireValue::Text("60")));
     CHECK_TRUE(h.Send("rbbz-settings/set/graphics.fps_limit/t:30").status == Status::kOk);
     CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
     CHECK_TRUE(h.Holds("commit.ok", WireValue::Bool(true)));
     CHECK_FALSE(h.sink.last_commit_requires_restart());
-    for (const char* mode : {"performance", "performance_plus", "quality"}) {
+    for (const char* mode : {"quality", "performance_plus", "performance"}) {
       const auto path = std::string("rbbz-settings/set/") + setting + "/t:" + mode;
       CHECK_TRUE(h.Send(path).status == Status::kOk);
       CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);

@@ -113,6 +113,33 @@ Both game packages store configuration, saves, DLC by default, and optional
 updates in LocalState. Logs and shader data use LocalCache. Download the
 current session log from `LocalCache/Diagnostics/game.log` in Device Portal.
 
+For a startup GPU fault investigation, add this to
+`LocalState/Config/rb_blitz.toml` before launching a diagnostic-capable build:
+
+```toml
+[gpu.d3d12]
+device_lost_diagnostics = true
+# Keep true for validation messages; false captures DRED without CPU validation.
+device_lost_validation = true
+```
+
+The log records `gpu_fault:` capability checks, initial paint submissions,
+available DRED breadcrumbs and page-fault allocations, plus `gpu_validation:`
+warnings/errors when the system exposes a validation layer. Unsupported
+interfaces are reported explicitly. This includes loading-screen failures
+before the guest graphics processor starts. Diagnostic validation and tracking
+can change timing; use ordinary builds/settings for performance measurements.
+Remove the key or set it to false after capture and restart the game.
+
+Xbox host allocation failures also log the current and expected commitment
+limits, actual commitment, and App memory usage. The expected Game budget can
+differ from the commitment available during startup.
+
+The Xbox runtime reserves the two unaliased virtual heaps as private memory.
+Executable and physical aliases retain shared backing. This avoids the mapped
+commitment failure observed below the overall App memory cap without reducing
+the guest heap or render settings.
+
 The Xbox App-mode screen offers **Exit Game**. When the game is installed,
 **Advanced** contains **DLC Path**, **Restore default settings**, and **Restore
 Performance+**. Restoring settings keeps DLC and saves. **DLC Path** opens the
@@ -126,8 +153,8 @@ folder for previously downloaded DLC. Reconnect a disconnected drive and
 relaunch Blitz to use its library again. Remove `dlc-path.txt` while the game is
 closed to restore the default permanently.
 
-**Video → Mode** defaults to **Quality**, which lowers the internal resolution
-when the game falls below its 30 FPS target. **Performance** targets 60 FPS.
+**Video → Mode** defaults to **Performance**, which targets 60 FPS.
+**Quality** lowers the internal resolution when the game falls below its 30 FPS target.
 Both modes adapt independently in menus and gameplay, and use a lower target
 when the selected FPS limit is lower. The console model, HDMI mode, and Game
 memory budget determine the available resolution range. The presentation surface

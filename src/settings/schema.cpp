@@ -247,7 +247,7 @@ std::vector<SchemaRow> BuildTable() {
                      "Use 16:9 rendering proportions."));
   {
     auto d = Make(SettingId::kMobileRenderScaleMode, Category::kGraphics, Provider::kNative,
-                  WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("manual"));
+                  WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("performance"));
     d.choices = Choices({{"manual", "Manual"}, {"quality", "Quality"},
                          {"performance", "Performance"}});
     rows.push_back(Row(std::move(d), {"graphics", "mobile_render_scale_mode"},
@@ -962,7 +962,7 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
   }
   if (UsesAdaptiveVideoModes(platform)) {
     auto& mode = release.rules[SettingId::kMobileRenderScaleMode];
-    mode.default_value = EnumValue("quality");
+    mode.default_value = EnumValue("performance");
     mode.choices = Choices({{"quality", "Quality"}, {"performance", "Performance"},
                             {"performance_plus", "Performance+"}});
     for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})

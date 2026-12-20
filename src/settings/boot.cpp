@@ -864,7 +864,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     if (device_render_scale) mobile_render_scale_mode_ = ParseMobileRenderScaleMode(render_mode.text);
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (mobile_render_scale_mode_ == MobileRenderScaleMode::kInactive)
-      mobile_render_scale_mode_ = MobileRenderScaleMode::kQuality;
+      mobile_render_scale_mode_ = MobileRenderScaleMode::kPerformance;
 #endif
 #if defined(RB_BLITZ_XBOX_UWP)
     if (IsAdaptiveMobileMode(mobile_render_scale_mode_)) {

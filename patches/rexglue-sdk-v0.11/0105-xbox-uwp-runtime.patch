@@ -858,7 +858,17 @@ index 7d0e7581..935c816d 100644
 diff --git a/src/base/memory_win.cpp b/src/base/memory_win.cpp
 --- a/src/base/memory_win.cpp
 +++ b/src/base/memory_win.cpp
-@@ -114,8 +114,18 @@
+@@ -17,6 +17,9 @@
+ 
+ #include <rex/logging/log_category.h>
+ #include <rex/memory/virtual_memory.h>
++#if REX_PLATFORM_XBOX_UWP
++#include <winrt/Windows.System.h>
++#endif
+ 
+ #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_SYSTEM | \
+                             WINAPI_PARTITION_GAMES)
+@@ -114,8 +117,30 @@
  #ifdef REX_BASE_MEMORY_WIN_USE_DESKTOP_FUNCTIONS
    return VirtualAlloc(base_address, length, alloc_type, protect);
  #else
@@ -872,6 +882,18 @@ diff --git a/src/base/memory_win.cpp b/src/base/memory_win.cpp
 +    REXSYS_ERROR(
 +        "VirtualAllocFromApp failed: address={:p} bytes={} type=0x{:X} protect=0x{:X} Win32={}",
 +        base_address, length, alloc_type, protect, error);
++    try {
++      using winrt::Windows::System::MemoryManager;
++      const auto report = MemoryManager::GetAppMemoryReport();
++      REXSYS_ERROR("xbox_memory: allocation failure private_commit={} total_commit={} "
++                   "commit_limit={} expected_commit_limit={} app_usage={} app_limit={}",
++                   report.PrivateCommitUsage(), report.TotalCommitUsage(), report.TotalCommitLimit(),
++                   report.ExpectedTotalCommitLimit(), MemoryManager::AppMemoryUsage(),
++                   MemoryManager::AppMemoryUsageLimit());
++    } catch (const winrt::hresult_error& failure) {
++      REXSYS_ERROR("xbox_memory: allocation report unavailable HRESULT=0x{:08X}",
++                   static_cast<u32>(failure.code().value));
++    }
 +    SetLastError(error);
 +  }
 +#endif
