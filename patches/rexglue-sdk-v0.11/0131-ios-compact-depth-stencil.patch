@@ -168,7 +168,7 @@ diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan
    VkImageCopy region = {};
 -  region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 +  region.srcSubresource = region.dstSubresource = {
-+      key.is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++      VkImageAspectFlags(key.is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1};
    region.extent = {src.GetKey().GetWidth() * GetDrawResolutionScaleX(),
                     src.GetPhysicalHeight() * GetDrawResolutionScaleY(), 1};
    command_processor_.SubmitBarriers(

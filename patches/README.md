@@ -106,6 +106,8 @@ paint references still retain images until the UI finishes sampling them.
 attachment compaction to supported single-sample depth/stencil images. Compact
 images on iOS grow in row classes and copy both depth and stencil before the
 old image and its framebuffers retire. Patch 0115 owns shared RGBA8 compaction.
+The shared Vulkan copy explicitly converts the selected aspect to VkImageAspectFlags
+for compilers that diagnose narrowing from VkImageAspectFlagBits.
 
 [0137](rexglue-sdk-v0.11/0137-vulkan-transfer-rectangle-reuse.patch) computes the
 ordered EDRAM transfer rectangles once per destination transfer. Vulkan reuses
