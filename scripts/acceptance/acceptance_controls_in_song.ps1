@@ -253,6 +253,16 @@ try {
     ClickRow 1 '06-pause-root'
     Assert-Screen 'settings_pause_screen' '06-pause-root' | Out-Null
 
+    # Startup must populate successfully before any language or game-version action.
+    ClickRow 0 'startup-game'
+    Assert-Screen 'settings_general_pause_screen' 'startup-game' | Out-Null
+    ClickRow 0 'startup-page'
+    Assert-Screen 'settings_launch_pause_screen' 'startup-page' | Out-Null
+    ClickRow 0 'startup-game-version'
+    Assert-Screen 'settings_target_pause_screen' 'startup-game-version' | Out-Null
+    Drive @('key:b', "wait:$StepSeconds", 'key:b', "wait:$StepSeconds", 'key:b', "wait:$StepSeconds", 'shot:startup-back.png')
+    Assert-Screen 'settings_pause_screen' 'startup-back' | Out-Null
+
     # The in-song root's rows, in the merged root's current order (screenshot 06-pause-root.png):
     # Game (0), Calibration (1), Controls (2), Audio/Video (3), How to Play (4), Credits (5).
     ClickRow 2 '07-controls'

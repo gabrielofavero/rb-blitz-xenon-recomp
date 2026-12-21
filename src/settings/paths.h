@@ -81,6 +81,10 @@ bool SavePathFile(const std::filesystem::path& file, const PathEntry& entry, std
 std::filesystem::path ResolvePathValue(const std::string& value, const std::filesystem::path& file,
                                        const std::filesystem::path& fallback);
 
+// The Windows installer recorded Ultimate even before it saved the launch target.
+// Recover that initial choice for profiles without a saved Game Version.
+bool InstalledUltimateSelected(const std::filesystem::path& executable_dir);
+
 // The native settings file that belongs to a resolved legacy profile path (§4.1).
 std::filesystem::path SettingsFileForProfile(const std::filesystem::path& legacy_profile);
 

@@ -2721,7 +2721,7 @@ begin
   // the build it just installed, which is the one the install manifest should name.
   if gUpdater and (gUpdatePayloadCommit <> '') then
     args := args + ' --payload-commit ' + QuoteArg(gUpdatePayloadCommit);
-  if gUltimateActive or (gUltimateMode = 'installed') then
+  if gUltimateActive or (gUltimateMode = 'installed') or (gUpdater and UltimatePresent) then
   begin
     args := args + ' --ultimate 1';
     if gUltimateSourceDescription <> '' then
@@ -2731,6 +2731,11 @@ begin
   end
   else
     args := args + ' --ultimate 0';
+
+  // A setup answer selects the game version. An updater has no choice page;
+  // an unattended install without a version answer also preserves preferences.
+  if (not gUpdater) and ((not WizardSilent) or (ParamUltimateSource <> '')) then
+    args := args + ' --select-target 1';
 
   // The two folder answers are recorded in the manifest and the report as the user
   // gave them. The file the game reads is written by the stage after this one, once

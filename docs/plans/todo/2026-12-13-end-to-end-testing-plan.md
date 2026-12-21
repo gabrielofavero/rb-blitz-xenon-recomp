@@ -45,6 +45,14 @@ and qualification.
   routes. Those routes and the Windows scripts provide starting points for the
   cross-platform harness.
 
+### Startup and setup choice coverage
+
+| Case | Scenario | Applicable targets | Automation and qualification |
+| --- | --- | --- | --- |
+| STARTUP-01 | Open Help & Options → Game → Startup → Game Version and return to the root. | All platforms, Retail and Ultimate | `acceptance_controls.ps1` (Windows Retail keyboard/mouse); Ultimate and other platform adapters pending. |
+| STARTUP-02 | Repeat the Startup route from a paused song. | All platforms, Retail and Ultimate | `acceptance_controls_in_song.ps1` (Windows Retail keyboard/mouse); Ultimate and other platform adapters pending. |
+| SETUP-01 | Choose Ultimate in setup, boot Ultimate on the first launch, switch to Retail in Game Version, and retain that choice on a subsequent update. Repeat with Retail setup. | Windows x86-64 and ARM64 | Installer helper tests cover the persisted game version and legacy install manifest. Packaged wizard and live launch/update coverage require a qualified installer and game fixture. |
+
 ## Test design
 
 ### D1. Drive player-facing routes

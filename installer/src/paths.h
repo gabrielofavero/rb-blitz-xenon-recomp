@@ -132,4 +132,7 @@ struct PathWriteResult {
 PathWriteResult WritePathFile(const std::filesystem::path& install_dir, const PathChoice& dlc,
                               const PathChoice& save);
 
+// Persist the explicit installation choice using the game's settings store.
+bool WriteLaunchTarget(const std::filesystem::path& settings_file, bool ultimate, std::string* error);
+
 }  // namespace rb_blitz::installer

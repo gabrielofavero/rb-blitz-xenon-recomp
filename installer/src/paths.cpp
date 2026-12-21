@@ -16,6 +16,7 @@
 #include "profile/profile.h"
 #include "profile/profile_path.h"
 #include "settings/paths.h"
+#include "settings/store.h"
 #include "util.h"
 
 namespace rb_blitz::installer {
@@ -360,6 +361,28 @@ PathWriteResult WritePathFile(const fs::path& install_dir, const PathChoice& dlc
     log::Info(S(Display(result.file), " already says this; left untouched"));
   }
   return result;
+}
+
+bool WriteLaunchTarget(const fs::path& settings_file, bool ultimate, std::string* error) {
+  if (settings_file.empty()) {
+    if (error) *error = "no settings file could be resolved";
+    return false;
+  }
+  settings::Store store({settings_file, {}, {}});
+  const auto loaded = store.Load();
+  if (!loaded.usable()) {
+    if (error) *error = loaded.error;
+    return false;
+  }
+  settings::Value target;
+  target.kind = settings::ValueKind::kEnum;
+  target.text = ultimate ? "ultimate" : "common";
+  store.MarkChanged(settings::SettingId::kTarget, target, settings::Origin::kManual);
+  const auto outcome = store.Save();
+  if (outcome.status == settings::CommitStatus::kSaved ||
+      outcome.status == settings::CommitStatus::kNoChanges) return true;
+  if (error) *error = outcome.errors.empty() ? "game version settings write conflicted" : outcome.errors.front();
+  return false;
 }
 
 }  // namespace rb_blitz::installer

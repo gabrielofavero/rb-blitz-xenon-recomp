@@ -192,6 +192,20 @@ fs::path ResolvePathValue(const std::string& value, const fs::path& file, const 
   return path;
 }
 
+bool InstalledUltimateSelected(const fs::path& executable_dir) {
+  std::string text;
+  bool exists = false;
+  if (!ReadFileText(executable_dir / "install-manifest.toml", &text, &exists) || !exists)
+    return false;
+  bool parsed = false;
+  const auto manifest = toml::Document::Parse(text, &parsed, nullptr);
+  if (!parsed) return false;
+  const auto item = manifest.Get("game_data", "ultimate_installed");
+  bool installed = false;
+  return item.found && item.scalar && item.style == toml::Style::kBare &&
+         toml::ParseBareBool(item.value, &installed) && installed;
+}
+
 fs::path SettingsFileForProfile(const fs::path& legacy_profile) {
   if (legacy_profile.empty()) {
     return {};

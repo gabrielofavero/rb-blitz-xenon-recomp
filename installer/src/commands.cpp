@@ -32,6 +32,7 @@
 #include "download.h"
 #include "install.h"
 #include "profile/profile_path.h"
+#include "settings/paths.h"
 #include "paths.h"
 #include "stfs.h"
 #include "util.h"
@@ -981,7 +982,7 @@ int CommandFinalize(const std::vector<std::string>& args) {
   if (!Begin(args,
              Keys({"dest", "game-source", "payload-source", "payload-version", "ultimate",
                    "ultimate-source", "ultimate-version", "installer-version",
-                   "payload-commit", "dlc-dir", "save-dir"}),
+                   "payload-commit", "dlc-dir", "save-dir", "select-target"}),
              &context)) {
     return kUsage;
   }
@@ -1057,6 +1058,14 @@ int CommandFinalize(const std::vector<std::string>& args) {
 
   if (!FinalizeInstall(install, &error)) {
     return Fail(&context, error);
+  }
+  if (context.GetBool("select-target")) {
+    const auto inputs = profile::ProfilePathInputsFromEnvironment(install.install_dir);
+    const auto settings_file = settings::ResolveSettingsFile(inputs);
+    if (!WriteLaunchTarget(settings_file, install.ultimate_installed, &error)) {
+      return Fail(&context, S("could not save the selected game version: ", error));
+    }
+    log::Info(S("selected game version: ", install.ultimate_installed ? "ultimate" : "common"));
   }
   context.summary.Text("manifest", Display(install.install_dir / PathOf(kInstallManifestName)));
   context.summary.Text("report", Display(install.install_dir / PathOf(kInstallReportName)));
@@ -1165,7 +1174,7 @@ constexpr CommandSpec kCommands[] = {
     {"finalize", CommandFinalize,
      "--dest <dir> [--game-source <text>] [--payload-source <text>] [--payload-version <v>] "
      "[--payload-commit <id>] [--ultimate 0|1] [--ultimate-source <text>] [--ultimate-version <v>] "
-     "[--installer-version <v>] [--dlc-dir <dir>] [--save-dir <dir>]",
+     "[--installer-version <v>] [--dlc-dir <dir>] [--save-dir <dir>] [--select-target 0|1]",
      "manifest report game_dir ultimate_installed"},
     {"uninstall-cleanup", CommandUninstallCleanup, "--dest <dir> [--keep-game-data]",
      "game_data_kept removed removed_items"},

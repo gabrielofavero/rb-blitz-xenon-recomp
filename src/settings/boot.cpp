@@ -853,6 +853,14 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
         target.text = initial == "ultimate" ? "ultimate" : "common";
         store.MarkChanged(SettingId::kTarget, target, Origin::kAutomatic);
       }
+#elif defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+      if (!store.document().values.contains(SettingId::kTarget) &&
+          InstalledUltimateSelected(executable_dir)) {
+        Value target;
+        target.kind = ValueKind::kEnum;
+        target.text = "ultimate";
+        store.MarkChanged(SettingId::kTarget, target, Origin::kAutomatic);
+      }
 #endif
       if (store.has_changes()) {
         store.MarkPolicyVersion(kPolicyVersion);

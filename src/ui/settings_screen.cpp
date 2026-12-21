@@ -1949,11 +1949,11 @@ Node FilterBooleanRow(const Row& row) {
 
 Node PopulateMenu(const PanelSpec& panel) {
   std::vector<Node> body;
-  if (HasLanguageSelector(panel)) body.push_back(SetPageTitle(panel));
 
   if (LiveBindingRows(panel)) {
     body.push_back(
         Arr({Var("rows"), Cmd({Sym("read_file"), Str("rbbz-settings/text/" + panel.name)})}));
+    if (HasLanguageSelector(panel)) body.push_back(SetPageTitle(panel));
     for (Node& statement : FillStatements()) body.push_back(std::move(statement));
     body.insert(body.begin(), Sym("do"));
     return Arr({Sym("populate_menu"), Cmd(std::move(body))});
@@ -1983,6 +1983,9 @@ Node PopulateMenu(const PanelSpec& panel) {
       body.push_back(Cmd({Sym("if"), hide, DropAll(RowSymbols(row))}));
     }
   }
+
+  // The guest binds only the leading local declarations of a do block.
+  if (HasLanguageSelector(panel)) body.push_back(SetPageTitle(panel));
 
   std::vector<std::string> hidden;
   std::vector<std::string> manual_layout_rows;

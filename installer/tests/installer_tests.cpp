@@ -30,6 +30,7 @@
 #include "install.h"
 #include "paths.h"
 #include "settings/paths.h"
+#include "settings/store.h"
 #include "stfs.h"
 #include "util.h"
 #include "zip.h"
@@ -1249,6 +1250,7 @@ static void TestPayloadAndFinalize() {
   CHECK_CONTAINS(manifest_text, "schema_version = 1");
   CHECK_CONTAINS(manifest_text, "[install]");
   CHECK_CONTAINS(manifest_text, "ultimate_installed = false");
+  CHECK_FALSE(rb_blitz::settings::InstalledUltimateSelected(app));
   CHECK_CONTAINS(manifest_text, "[payload]");
   CHECK_CONTAINS(manifest_text, "1.0.0-test");
   CHECK_CONTAINS(manifest_text, "payload_commit = \"" + std::string(kStandInCommit) + "\"");
@@ -1428,6 +1430,7 @@ static void TestUltimate() {
   const std::string report = ReadFileOrEmpty(app / kInstallReportName);
   CHECK_CONTAINS(report, "Ultimate mod");
   CHECK_CONTAINS(ReadFileOrEmpty(app / kInstallManifestName), "ultimate_installed = true");
+  CHECK_TRUE(rb_blitz::settings::InstalledUltimateSelected(app));
 }
 
 // The wizard only ever sees `--summary`, so a rejected command line has to leave
@@ -1628,6 +1631,36 @@ class ScopedEnv {
 };
 
 }  // namespace
+
+static void TestLaunchTarget() {
+  namespace settings = rb_blitz::settings;
+  BeginCase("installation game version is persisted without replacing other settings");
+  const auto dir = FreshDir("launch-target");
+  const auto file = dir / "settings.toml";
+  std::string error;
+  CHECK_TRUE(WriteLaunchTarget(file, true, &error));
+  CHECK_STR_EQ(settings::LoadSettingsDocument(file).document.values.at(settings::SettingId::kTarget).text,
+               "ultimate");
+  WriteText(file, "schema_version = 1\n[general]\ntarget = 'demo'\n[unknown]\ncustom = 'keep'\n");
+  CHECK_TRUE(WriteLaunchTarget(file, false, &error));
+  CHECK_STR_EQ(settings::LoadSettingsDocument(file).document.values.at(settings::SettingId::kTarget).text,
+               "common");
+  CHECK_CONTAINS(ReadFileOrEmpty(file), "custom = 'keep'");
+  CHECK_TRUE(WriteLaunchTarget(file, true, &error));
+  CHECK_STR_EQ(settings::LoadSettingsDocument(file).document.values.at(settings::SettingId::kTarget).text,
+               "ultimate");
+  WriteText(file, "schema_version = 999\n");
+  CHECK_FALSE(WriteLaunchTarget(file, false, &error));
+  CHECK_STR_EQ(ReadFileOrEmpty(file), "schema_version = 999\n");
+
+  BeginCase("existing install manifest supplies the previously selected Ultimate version");
+  const auto manifest = dir / "install-manifest.toml";
+  CHECK_FALSE(settings::InstalledUltimateSelected(dir));
+  WriteText(manifest, "schema_version = 1\n[game_data]\nultimate_installed = true\n");
+  CHECK_TRUE(settings::InstalledUltimateSelected(dir));
+  WriteText(manifest, "schema_version = 1\n[game_data]\nultimate_installed = false\n");
+  CHECK_FALSE(settings::InstalledUltimateSelected(dir));
+}
 
 static void TestLocations() {
   const fs::path scratch = g_root / "locations";
@@ -2082,6 +2115,9 @@ static void TestWizardScript() {
   CHECK_CONTAINS(script, "UsePreviousTasks=no");
   // A reinstall has to show the folder page: the locations are asked there.
   CHECK_CONTAINS(script, "DisableDirPage=no");
+  CHECK_CONTAINS(script, "if (not gUpdater) and ((not WizardSilent) or (ParamUltimateSource <> '')) then");
+  CHECK_CONTAINS(script, "args := args + ' --select-target 1';");
+  CHECK_CONTAINS(script, "or (gUpdater and UltimatePresent) then");
 
   BeginCase("the wizard defaults to the game and offers no settings application");
 
@@ -2234,6 +2270,7 @@ int main() {
   TestUltimate();
   TestUpdateManifest();
   TestLocations();
+  TestLaunchTarget();
   TestWizardScript();
   TestPayloadScripts();
   TestCommandLine();

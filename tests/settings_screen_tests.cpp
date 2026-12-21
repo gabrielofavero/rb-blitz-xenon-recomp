@@ -1503,11 +1503,15 @@ void TestDoTakesStatementsDirectly() {
     for (const dtb::Node* node : found) {
       ++dos;
       CHECK_TRUE(node->kids.size() >= 2);  // `{do}` with nothing to run is always a mistake
+      bool started_statements = false;
       for (size_t i = 1; i < node->kids.size(); ++i) {
         const dtb::Node& kid = node->kids[i];
         const bool declaration =
             kid.tag == dtb::kArray && !kid.kids.empty() && kid.kids[0].tag == dtb::kVar;
         CHECK_TRUE(kid.tag == dtb::kCommand || declaration);
+        // Declarations after executable statements are ignored by the guest interpreter.
+        CHECK_FALSE(declaration && started_statements);
+        if (!declaration) started_statements = true;
       }
     }
   }

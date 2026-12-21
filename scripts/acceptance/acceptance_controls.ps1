@@ -260,6 +260,16 @@ try {
     # --- the hierarchy -----------------------------------------------------------------------
     ClickRow 3 '02-help-and-options'
     Assert-Screen 'settings_screen' '02-help-and-options' | Out-Null
+    # Startup must populate successfully before any language or game-version action.
+    ClickRow 0 'startup-game'
+    Assert-Screen 'settings_general_screen' 'startup-game' | Out-Null
+    ClickRow 0 'startup-page'
+    Assert-Screen 'settings_launch_screen' 'startup-page' | Out-Null
+    ClickRow 0 'startup-game-version'
+    Assert-Screen 'settings_target_screen' 'startup-game-version' | Out-Null
+    Drive @('key:b', "wait:$StepSeconds", 'key:b', "wait:$StepSeconds", 'key:b', "wait:$StepSeconds", 'shot:startup-back.png')
+    Assert-Screen 'settings_screen' 'startup-back' | Out-Null
+
     # The six-entry root places Controls after Game and Calibration.
     ClickRow 2 '03-controls'
     Assert-Screen 'settings_controls_screen' '03-controls' | Out-Null

@@ -464,7 +464,7 @@ commands are:
 | `read-paths` | Read an installation's `paths.toml` and the legacy settings profile beside it, for the folder page's prefill. Read-only. |
 | `validate-paths` | Check the three locations before the install starts: refuse a save folder inside the read-only game data, say what a DLC folder is, create and probe the save folder. `--no-touch` reports the same things without creating anything, which is what the check that runs while the folder page is merely shown uses. |
 | `write-paths` | Commit the two folders to `paths.toml` â€” transactionally, keeping every other key, comment and hand edit in the file. |
-| `finalize` | Write `install-manifest.toml` and `install-report.txt`. |
+| `finalize` | Write `install-manifest.toml` and `install-report.txt`. With `--select-target 1`, save the setup choice as the native Game Version preference. |
 | `uninstall-cleanup` | Remove what the helper wrote, `--keep-game-data` to keep the import. |
 | `version` | Print the versions it was built with. |
 
