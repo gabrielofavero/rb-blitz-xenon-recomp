@@ -39,6 +39,11 @@ _rbblitz_build_ios() (
     sh "$RBBLITZ_DEV_ROOT/scripts/ios/build.sh" "$@"
 )
 build-game() { _rbblitz_dev build "$@"; }
+if [ "$RBBLITZ_DEV_PLATFORM" = windows ]; then
+    build-pc() { _rbblitz_dev build-pc "$@"; }
+    build-xbox() { _rbblitz_dev build-xbox "$@"; }
+    build-android() { _rbblitz_dev build-android "$@"; }
+fi
 build-ios() { _rbblitz_dev build-ios "$@"; }
 run-game() { _rbblitz_dev run "$@"; }
 run-game-normal() { run-game --normal "$@"; }

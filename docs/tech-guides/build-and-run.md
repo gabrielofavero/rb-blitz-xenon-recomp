@@ -369,23 +369,29 @@ Once SDK patches, dependencies, and `game/` are prepared:
 ```sh
 # Bash or zsh; Git Bash/MSYS2 on Windows.
 source ./dev.sh
-build-game
+build-game # On Windows, use build-pc.
 run-game --window
 ```
 
 ```powershell
 # Windows PowerShell; dot-source to load aliases into this shell.
 . ./dev.ps1
-build-game
+build-pc
 run-game --window
 ```
 
 Use `bash ./dev.sh build --configure` or `./dev.ps1 build --configure` to
 reconfigure before building. In a dot-sourced PowerShell session, use
-`build-game -Configure`. Extra build arguments go to `cmake --build`, for example
-`build-game --target rb_blitz`. These helpers configure a missing tree but do not
+`build-pc -Configure`. Extra build arguments go to `cmake --build`, for example
+`build-pc --target rb_blitz` on Windows. These helpers configure a missing tree but do not
 perform the initial SDK/game/dependency preparation. They always select Release;
 use CMake directly for Debug or RelWithDebInfo.
+
+On Windows, `build-pc` produces the unpackaged native files. Use `build-xbox`
+for the signed importer AppX and `build-android` for the ARM64 importer debug
+APK. The commands are also available as `./dev.ps1 build-xbox` and
+`bash ./dev.sh build-android`. See the [development commands](../../scripts/dev/README.md)
+for tool discovery, package options, and output locations.
 
 On a Mac, run `./dev.sh build-ios` to build the bundled IPA with assets, or use
 `build-ios` after `source ./dev.sh`. Add `--importer` for the first-launch importer

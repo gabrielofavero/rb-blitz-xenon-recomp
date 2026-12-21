@@ -8,7 +8,8 @@ $originalLocal = $env:LOCALAPPDATA
 $originalAppData = $env:APPDATA
 $originalProfile = $env:RBBLITZ_CONTROLLER_SETTINGS_PROFILE
 $dlcEnvironment = @{}
-foreach ($name in @('REX_DLC_ROOT', 'REX_DLC_LIBRARY', 'REX_BLITZ_RUNTIME_DLC_ROOT', 'REX_BLITZ_RUNTIME_DLC_LIBRARY')) {
+foreach ($name in @('REX_DLC_ROOT', 'REX_DLC_LIBRARY', 'REX_BLITZ_RUNTIME_DLC_ROOT', 'REX_BLITZ_RUNTIME_DLC_LIBRARY',
+                    'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_NDK_HOME', 'GRADLE_HOME')) {
     $dlcEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
     [Environment]::SetEnvironmentVariable($name, $null)
 }
@@ -84,6 +85,11 @@ assert '# retain this comment' in file.with_name('settings.toml').read_text()
     }
 
     function Build-Blitz { $script:builtPortable = $true }
+    build-pc
+    if (-not $script:builtPortable -or (Get-Alias build-pc).Definition -ne 'Build-Blitz') {
+        throw 'PC build did not use the native build command.'
+    }
+    $script:builtPortable = $false
     function python {
         if (-not $script:builtPortable) { throw 'Packaging ran before the game build.' }
         $script:portableArgs = @($args)
@@ -97,11 +103,44 @@ assert '# retain this comment' in file.with_name('settings.toml').read_text()
         $script:portableArgs[6] -ne $dist) {
         throw 'Portable packaging lost the build, architecture, or output path.'
     }
-    Write-Output 'PASS: DLC precedence, preview arguments, touch overrides, and portable packaging dispatch.'
+    function python { $script:androidArgs = @($args); $global:LASTEXITCODE = 0 }
+    build-android
+    $expected = @((Join-Path $scratch 'scripts/android/build.py'),
+        '--sdk', (Join-Path $scratch 'Android/Sdk'),
+        '--ndk', (Join-Path $scratch 'out/android/toolchains/android-ndk-r29'),
+        '--gradle', (Join-Path $scratch 'out/android/toolchains/gradle-8.13/bin/gradle.bat'))
+    if (($script:androidArgs -join "`n") -cne ($expected -join "`n")) { throw 'Android default tool discovery changed.' }
+    $env:ANDROID_HOME = Join-Path $scratch 'custom SDK'
+    $env:ANDROID_NDK_HOME = Join-Path $scratch 'custom NDK'
+    $env:GRADLE_HOME = Join-Path $scratch 'custom Gradle'
+    build-android
+    $expected = @((Join-Path $scratch 'scripts/android/build.py'), '--sdk', $env:ANDROID_HOME,
+        '--ndk', $env:ANDROID_NDK_HOME, '--gradle', (Join-Path $env:GRADLE_HOME 'bin/gradle.bat'))
+    if (($script:androidArgs -join "`n") -cne ($expected -join "`n")) { throw 'Android environment tool paths were ignored.' }
+    build-android --abi x86_64 --sdk 'explicit SDK' '--ndk=explicit NDK' --gradle 'explicit Gradle'
+    $expected = @((Join-Path $scratch 'scripts/android/build.py'), '--abi', 'x86_64',
+        '--sdk', 'explicit SDK', '--ndk=explicit NDK', '--gradle', 'explicit Gradle')
+    if (($script:androidArgs -join "`n") -cne ($expected -join "`n")) { throw 'Android explicit options were changed.' }
+    build-android --help
+    if ($script:androidArgs.Count -ne 2 -or $script:androidArgs[1] -ne '--help') { throw 'Android help received build options.' }
+
+    function pwsh { $script:xboxArgs = @($args); $global:LASTEXITCODE = 0 }
+    build-xbox -Mode Bundled -GameDir 'private game'
+    $expected = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        (Join-Path $scratch 'scripts/dev/build-xbox.ps1'), '-Mode', 'Bundled', '-GameDir', 'private game')
+    if (($script:xboxArgs -join "`n") -cne ($expected -join "`n")) { throw 'Xbox package options were changed.' }
+    build-xbox --help
+    if ($script:xboxArgs[-1] -ne '-Help') { throw 'Xbox help was not forwarded.' }
+    Write-Output 'PASS: DLC precedence, preview arguments, touch overrides, and target build dispatch.'
 } finally {
     $Global:RbBlitzRoot = $repository
     $env:LOCALAPPDATA = $originalLocal
     $env:APPDATA = $originalAppData
     $env:RBBLITZ_CONTROLLER_SETTINGS_PROFILE = $originalProfile
     foreach ($name in $dlcEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $dlcEnvironment[$name]) }
+    $resolvedScratch = [IO.Path]::GetFullPath($scratch)
+    $scratchParent = [IO.Path]::GetFullPath((Join-Path $repository 'out/dev-command-tests'))
+    if ([IO.Path]::GetDirectoryName($resolvedScratch) -eq $scratchParent) {
+        Remove-Item -LiteralPath $resolvedScratch -Recurse -Force
+    }
 }

@@ -11,7 +11,7 @@ From the repository root, load functions into Bash or zsh:
 
 ```sh
 source ./dev.sh
-build-game
+build-game # On Windows, use build-pc.
 run-game --window
 dev-help
 ```
@@ -20,7 +20,7 @@ Use Git Bash or MSYS2 on Windows. Windows PowerShell users can load aliases with
 
 ```powershell
 . ./dev.ps1
-build-game
+build-pc
 run-game --window
 dev-help
 ```
@@ -55,7 +55,8 @@ run-game --window '--blitz.runtime.dlc_root=/path/to/DLC library'
 | Root `dev.ps1` | Executes or dot-sources the Windows PowerShell implementation. |
 | `dev-windows.sh`, `dev-linux.sh`, `dev-mac.sh`, `dev-ios.sh` | Select the platform and load `common.sh`. iOS must be explicitly selected on a Mac. |
 | `common.sh` | Defines the shared shell functions and aliases. Calls PowerShell on Windows and Python on Linux/macOS/iOS. |
-| `dev-windows.ps1` | Implements Windows builds, launches, DLC discovery, temporary mobile profiles, quick boot input, and installer dispatch. |
+| `dev-windows.ps1` | Implements Windows native builds, launches, DLC discovery, temporary mobile profiles, quick boot input, and package dispatch. |
+| `build-xbox.ps1` | Builds Windows host tools and the Xbox UWP target, then invokes the signed AppX packager. |
 | `dev.py` | Implements native Linux/Mac builds and launches, settings copies, and dispatch to Apple builders, Linux packaging, or Xcode device launch. Requires Python 3.11+. |
 
 The Windows Bash bridge prefers `pwsh`, then `powershell.exe`. Windows DLC/mobile
@@ -73,7 +74,9 @@ Platform acceptance limits still apply; see the main guide's platform table.
 
 | Loaded command | One-action spelling | Behavior |
 | --- | --- | --- |
-| `build-game` | `build` | Configure if no cache exists, then build the native Release preset. Extra arguments go to `cmake --build`. On Mac, stage validated direct-build resources after success. |
+| `build-pc` (Windows), `build-game` (Linux/Mac) | `build-pc` (Windows) or `build` | Configure if no cache exists, then build the unpackaged native Release preset. Extra arguments go to `cmake --build`. On Mac, stage validated direct-build resources after success. |
+| `build-xbox` (Windows) | `build-xbox` | Build native host tools and the Xbox UWP runtime, then sign an importer AppX. |
+| `build-android` (Windows) | `build-android` | Build native host tools and the Android runtime, then package an ARM64 importer debug APK. |
 | `run-game [flags] [engine arguments]` | `run` or `run-game` | Launch the existing build; does not rebuild. |
 | `run-game-normal` | `run-normal` | Launch with `--normal`. |
 | `run-game-window` | `run-window` | Launch with `--window`. |
@@ -86,7 +89,7 @@ Platform acceptance limits still apply; see the main guide's platform table.
 
 `build --configure` forces configure before building on desktop. Bash functions
 also accept `build-game --configure`; a dot-sourced PowerShell session uses
-`build-game -Configure`. This requests a plain preset configure, not a place to
+`build-pc -Configure`. This requests a plain preset configure, not a place to
 pass `-D` cache variables. Set cache variables with `cmake --preset <preset> -D...`
 directly, then use the helpers for incremental builds. Debug/RelWithDebInfo also
 use CMake directly.
@@ -99,8 +102,34 @@ bash ./dev.sh build --configure --parallel 4
 The Windows builder refuses to run while the game is open or another CMake/Ninja
 process is using the selected tree. Close the game or wait for that build before
 retrying. Linux/Mac callers must also avoid concurrent operations in one tree.
-The helpers do not reapply SDK patches or import game input. For the first Mac
+The desktop helpers do not reapply SDK patches or import game input. For the first Mac
 build, use `sh scripts/macos/build.sh --source '/path/to/game'`.
+
+## Windows target builds
+
+All three commands work from a dot-sourced PowerShell session, Git Bash after
+`source ./dev.sh`, or as actions such as `./dev.ps1 build-xbox`.
+
+| Command | Output |
+| --- | --- |
+| `build-pc` | Unpackaged files in `out/build/win-amd64-release/` (or `win-arm64-release/`). The old `build-game` shortcut still works. |
+| `build-xbox` | Signed `out/xbox-dev-mode/RBBlitz.DevModeImporter.x64.appx` and its certificate. |
+| `build-android` | ARM64 debug-signed importer APK in `out/android/packages/`. |
+
+Xbox requires PowerShell 7.4+, Visual Studio x64 Store build tools, and the
+Windows SDK. The shortcut initializes the Store environment for the Xbox build
+in a child shell. Use `-Mode Bundled` for the private bundle or
+`-SigningThumbprint` to reuse a signing certificate. See the
+[Xbox guide](../../installer/xbox/README.md) for package and deployment options.
+
+Android uses `scripts/android/build.py` and accepts its options. SDK discovery
+uses `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or `%LOCALAPPDATA%/Android/Sdk`. The
+NDK uses `ANDROID_NDK_HOME`, the SDK's pinned NDK, or
+`out/android/toolchains/android-ndk-r29`. Gradle uses `GRADLE_HOME` or
+`out/android/toolchains/gradle-8.13`. Override these with `--sdk`, `--ndk`, and
+`--gradle`. Use `--abi x86_64` for an emulator or `--mode bundled` for a private
+APK. See the [Android guide](../../installer/android/README.md) for prerequisites
+and release signing. Both package commands support `--help`.
 
 ## Desktop launch flags
 

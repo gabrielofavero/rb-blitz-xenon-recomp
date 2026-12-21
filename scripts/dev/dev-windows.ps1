@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('build', 'run', 'run-game', 'run-normal', 'run-window', 'run-no-dlc', 'no-dlc', 'run-mobile', 'quick', 'installer', 'build-installer', 'build-portable', 'help', '--help', '-h')]
+    [ValidateSet('build', 'build-pc', 'build-xbox', 'build-android', 'run', 'run-game', 'run-normal', 'run-window', 'run-no-dlc', 'no-dlc', 'run-mobile', 'quick', 'installer', 'build-installer', 'build-portable', 'help', '--help', '-h')]
     [string]$Action = 'help',
 
     [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -173,7 +173,7 @@ function Run-Blitz {
     $exe = Join-Path $buildDir 'rb_blitz.exe'
 
     if (-not (Test-Path $exe)) {
-        Write-Error "rb_blitz.exe not found in '$buildDir'. Run 'build-game' (or 'bash ./dev.sh build') first."
+        Write-Error "rb_blitz.exe not found in '$buildDir'. Run 'build-pc' (or 'bash ./dev.sh build-pc') first."
         return
     }
 
@@ -439,7 +439,7 @@ function Start-BlitzQuick {
     $exe = Join-Path $buildDir 'rb_blitz.exe'
 
     if (-not (Test-Path $exe)) {
-        Write-Error "rb_blitz.exe not found in '$buildDir'. Run 'build-game' (or 'bash ./dev.sh build') first."
+        Write-Error "rb_blitz.exe not found in '$buildDir'. Run 'build-pc' (or 'bash ./dev.sh build-pc') first."
         return
     }
 
@@ -523,14 +523,18 @@ function Get-BlitzHelp {
     @'
 Usage:
   bash ./dev.sh run [game] [options] [engine arguments]
-  bash ./dev.sh build [-Configure] [cmake arguments]
+  bash ./dev.sh build-pc [-Configure] [cmake arguments]
+  bash ./dev.sh build-xbox [Xbox package arguments]
+  bash ./dev.sh build-android [Android build arguments]
   bash ./dev.sh build-installer [installer arguments]
   bash ./dev.sh build-portable [--output DIR]
   bash ./dev.sh --help
 
 In Bash, load with: source ./dev.sh
   run-game [options] [engine arguments]
-  build-game [-Configure] [cmake arguments]
+  build-pc [-Configure] [cmake arguments]
+  build-xbox [-Mode Importer|Bundled] [-SigningThumbprint THUMBPRINT]
+  build-android [--abi arm64-v8a|x86_64] [--mode importer|bundled]
   build-installer [installer arguments]
   build-portable [--output DIR]
   dev-help
@@ -553,6 +557,10 @@ All launches use --game_data_root=..\..\..\game from the release build folder.
 DLC uses the checkout paths.toml, falling back to installed paths.toml or the legacy
 profile when no checkout DLC root is configured. Explicit DLC arguments take priority.
 Builds refuse to run while another build or the game uses the release tree.
+build-pc leaves unpackaged files in out/build/<native release preset>.
+build-xbox creates a signed importer AppX in out/xbox-dev-mode by default.
+build-android creates an ARM64 importer debug APK in out/android/packages by default.
+Use build-xbox --help or build-android --help for package options.
 
 Examples:
   bash ./dev.sh run --mobile --no-dlc
@@ -571,6 +579,7 @@ Dispatcher shortcuts:
 '@
 }
 
+Set-Alias -Name build-pc -Value Build-Blitz -Force
 Set-Alias -Name build-game -Value Build-Blitz -Force
 Set-Alias -Name run-game -Value Run-Blitz -Force
 Set-Alias -Name run-game-normal -Value Run-BlitzNormal -Force
@@ -579,6 +588,33 @@ Set-Alias -Name run-game-quick -Value Run-BlitzQuick -Force
 Set-Alias -Name run-game-no-dlc -Value Run-BlitzNoDlc -Force
 Set-Alias -Name run-game-mobile -Value Run-BlitzMobile -Force
 Set-Alias -Name build-installer -Value Invoke-InstallerBuild -Force
+function build-xbox {
+    $forward = @($args | ForEach-Object { if ($_ -in @('--help', '-h')) { '-Help' } else { $_ } })
+    & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Global:RbBlitzRoot 'scripts/dev/build-xbox.ps1') @forward
+    if ($LASTEXITCODE -ne 0) { throw "Xbox build failed (exit $LASTEXITCODE)." }
+}
+function build-android {
+    $forward = @($args)
+    if ('--help' -notin $forward -and '-h' -notin $forward) {
+        $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME }
+            elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT }
+            else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
+        for ($i = 0; $i -lt $forward.Count; $i++) {
+            if ($forward[$i] -match '^--sdk=(.+)$') { $sdk = $Matches[1] }
+            elseif ($forward[$i] -eq '--sdk' -and $i + 1 -lt $forward.Count) { $sdk = $forward[$i + 1] }
+        }
+        $ndk = if ($env:ANDROID_NDK_HOME) { $env:ANDROID_NDK_HOME }
+            elseif (Test-Path (Join-Path $sdk 'ndk/29.0.14206865/source.properties')) { Join-Path $sdk 'ndk/29.0.14206865' }
+            else { Join-Path $Global:RbBlitzRoot 'out/android/toolchains/android-ndk-r29' }
+        $gradle = if ($env:GRADLE_HOME) { Join-Path $env:GRADLE_HOME 'bin/gradle.bat' }
+            else { Join-Path $Global:RbBlitzRoot 'out/android/toolchains/gradle-8.13/bin/gradle.bat' }
+        if (-not ($forward -match '^--sdk(?:=|$)')) { $forward += '--sdk', $sdk }
+        if (-not ($forward -match '^--ndk(?:=|$)')) { $forward += '--ndk', $ndk }
+        if (-not ($forward -match '^--gradle(?:=|$)')) { $forward += '--gradle', $gradle }
+    }
+    & python (Join-Path $Global:RbBlitzRoot 'scripts/android/build.py') @forward
+    if ($LASTEXITCODE -ne 0) { throw "Android build failed (exit $LASTEXITCODE)." }
+}
 function build-portable {
     if ('--help' -notin $args -and '-h' -notin $args) {
         Build-Blitz -ErrorAction Stop
@@ -600,13 +636,18 @@ if ($MyInvocation.InvocationName -eq '.' -and (Get-Module PSReadLine)) {
 # Executed (not dot-sourced): dispatch once instead of leaving definitions behind.
 if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
-    if ($Help) { Get-BlitzHelp; return }
+    if ($Help) {
+        if ($Action -in @('build-xbox', 'build-android')) { $Rest += '--help' }
+        else { Get-BlitzHelp; return }
+    }
     switch ($Action) {
-        'build' {
+        { $_ -in @('build', 'build-pc') } {
             $configure = @($Rest | Where-Object { $_ -in @('--configure', '-Configure') }).Count -ne 0
             $buildArgs = @($Rest | Where-Object { $_ -notin @('--configure', '-Configure') })
             Build-Blitz -Configure:$configure @buildArgs
         }
+        'build-xbox' { build-xbox @Rest }
+        'build-android' { build-android @Rest }
         'run' {
             if ($Rest.Count -gt 0 -and $Rest[0] -eq 'game') {
                 $Rest = @($Rest | Select-Object -Skip 1)

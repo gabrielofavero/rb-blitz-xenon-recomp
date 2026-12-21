@@ -18,6 +18,7 @@ SPEC.loader.exec_module(dev)
 REPOSITORY = Path(__file__).resolve().parents[1]
 GIT_BASH = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
 BASH = str(GIT_BASH) if GIT_BASH.is_file() else shutil.which("bash")
+PWSH = shutil.which("pwsh")
 SHELL_ENV = dict(os.environ)
 
 
@@ -264,6 +265,69 @@ _rbblitz_dev run '--log.file_name=space ; $literal'
         self.assertEqual(result.returncode, 23)
         arguments = result.stdout.split(b"\0")[:-1]
         self.assertEqual(arguments[-2:], [b"run", b"--log.file_name=space ; $literal"])
+
+    @unittest.skipUnless(BASH, "Bash is unavailable")
+    def test_windows_target_build_shortcuts(self):
+        script = '''
+source "$1"
+_rbblitz_dev() { printf '%s\\0' "$@"; }
+build-pc --target rb_blitz
+build-xbox -Mode Bundled -GameDir 'game with spaces'
+build-android --abi x86_64 --sdk 'SDK with spaces'
+'''
+        env = dict(SHELL_ENV, RBBLITZ_DEV_PLATFORM="windows")
+        result = subprocess.run([BASH, "-c", script, "dev-test", (REPOSITORY / "dev.sh").as_posix()],
+                                env=env, capture_output=True, check=True)
+        self.assertEqual(result.stdout.split(b"\0")[:-1], [
+            b"build-pc", b"--target", b"rb_blitz",
+            b"build-xbox", b"-Mode", b"Bundled", b"-GameDir", b"game with spaces",
+            b"build-android", b"--abi", b"x86_64", b"--sdk", b"SDK with spaces"])
+
+    @unittest.skipUnless(sys.platform == "win32" and PWSH, "PowerShell 7 on Windows is unavailable")
+    def test_xbox_build_packages_only_after_success(self):
+        scripts = self.root / "scripts/dev"
+        scripts.mkdir(parents=True)
+        builder = scripts / "build-xbox.ps1"
+        shutil.copy2(REPOSITORY / "scripts/dev/build-xbox.ps1", builder)
+        (scripts / "dev-windows.ps1").write_text('''
+$Global:RbBlitzRoot = (Resolve-Path "$PSScriptRoot/../..").Path
+$Global:RbBlitzPreset = 'win-amd64-release'
+function Get-BuildTreeUser { param($Preset, $BuildDir) }
+function Build-Blitz {
+    [CmdletBinding()]
+    param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Extra)
+    Write-Output ('host: ' + ($Extra -join ' '))
+}
+function cmd.exe {
+    Write-Output ('store: ' + ($args -join ' '))
+    $global:LASTEXITCODE = [int]$env:TEST_STORE_EXIT
+}
+''')
+        packager = self.root / "installer/xbox/package.ps1"
+        packager.parent.mkdir(parents=True)
+        packager.write_text('''
+param($Mode, $SdkVersion, $GameDir)
+Write-Output "package: $Mode $SdkVersion $GameDir"
+''')
+        vs = self.root / "Visual Studio"
+        vcvars = vs / "VC/Auxiliary/Build/vcvarsall.bat"
+        vcvars.parent.mkdir(parents=True)
+        vcvars.touch()
+        env = dict(SHELL_ENV, VSINSTALLDIR=str(vs), TEST_STORE_EXIT="0")
+        command = [PWSH, "-NoProfile", "-File", str(builder)]
+        success = subprocess.run(command, env=env, text=True, capture_output=True)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        lines = success.stdout.splitlines()
+        self.assertEqual(lines[0], "host: --target rexglue rb_blitz_fingerprint rb_blitz_toolchain rb_blitz_controller_schemes rb_blitz_native_embed_config")
+        self.assertIn("x64 store 10.0.26100.0 && cmake --preset xbox-uwp-amd64-release && cmake --build --preset xbox-uwp-amd64-release --target rb_blitz", lines[1])
+        self.assertEqual(lines[2].strip(), "package: Importer 10.0.26100.0")
+        bundled = [*command, "-Mode", "Bundled", "-GameDir", "game with spaces"]
+        success = subprocess.run(bundled, env=env, text=True, capture_output=True)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertIn("package: Bundled 10.0.26100.0 game with spaces", success.stdout)
+        failed = subprocess.run(bundled, env=dict(env, TEST_STORE_EXIT="17"), text=True, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("package:", failed.stdout)
 
 
 if __name__ == "__main__":
