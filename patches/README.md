@@ -99,7 +99,8 @@ keeps the iOS layer's native extent through a size-changing swapchain replacemen
 The existing completion workaround runs before assigning the final extent and
 only when the old swapchain and layer already use that extent. A Metal texture
 that arrives with different dimensions is skipped at presentation and its
-handlers are retired on command completion. [0064](rexglue-sdk-v0.11/0064-pinned-vulkan-source-stack.patch)
+handlers are retired on command completion. Windows dependency preparation
+launches Git without separate console windows. [0064](rexglue-sdk-v0.11/0064-pinned-vulkan-source-stack.patch)
 ships the same patch and fingerprint. [0077](rexglue-sdk-v0.11/0077-moltenvk-replacement-drawable-size.patch)
 continues to select the native extent. These corrections are iOS MoltenVK only.
 

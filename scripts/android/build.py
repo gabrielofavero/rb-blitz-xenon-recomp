@@ -2,6 +2,7 @@
 """Build a local Android APK from the pinned runtime and an authorized retail build input."""
 
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "out/android"
 NDK_REVISION = "29.0.14206865"
 GRADLE_VERSION = "8.13"
+WINDOWS_STARTUPINFO = subprocess.STARTUPINFO(
+    dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=subprocess.SW_HIDE
+) if os.name == "nt" else None
+WINDOWS_CREATIONFLAGS = (
+    subprocess.CREATE_NEW_CONSOLE if os.name == "nt" and not ctypes.windll.kernel32.GetConsoleCP() else 0
+)
 ABIS = {"arm64-v8a": ("arm64", "aarch64-linux-android"),
         "x86_64": ("amd64", "x86_64-linux-android")}
 sys.path.insert(0, str(ROOT / "installer/tools"))
@@ -25,8 +32,13 @@ from runtime_inventory import vulkan_source
 
 
 def run(*command, env=None, capture=False):
+    # Hide any newly allocated Windows console while keeping inherited output
+    # and a console for descendants of CMake, Ninja and Gradle to share.
+    stdout = subprocess.PIPE if capture else (sys.stdout if WINDOWS_CREATIONFLAGS else None)
     return subprocess.run([str(part) for part in command], cwd=ROOT, env=env, check=True,
-                          text=True, stdout=subprocess.PIPE if capture else None)
+                          text=True, stdout=stdout, stderr=sys.stderr if WINDOWS_CREATIONFLAGS else None,
+                          stdin=sys.stdin if WINDOWS_CREATIONFLAGS else None,
+                          startupinfo=WINDOWS_STARTUPINFO, creationflags=WINDOWS_CREATIONFLAGS)
 
 
 def host_configuration():
@@ -116,25 +128,70 @@ def stage_native(build, stage, ndk, abi):
         raise ValueError("Android native stage is missing the title, setup, or SDL3")
 
 
+def cmake_cache(build):
+    cache = build / "CMakeCache.txt"
+    settings = {}
+    if cache.is_file():
+        for line in cache.read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith(("#", "//")) and "=" in line:
+                key, _, value = line.partition("=")
+                settings[key.split(":", 1)[0]] = value
+    return settings
+
+
+def sdk_cache_matches(build, sdk_source):
+    settings = cmake_cache(build)
+    return (Path(settings.get("REXSDK_DIR", "")).resolve() == sdk_source.resolve()
+            and settings.get("RBBLITZ_USE_INSTALLED_SDK") == "OFF")
+
+
+def build_targets(preset, build, *targets, env=None):
+    # CMake can start Ninja without a console on Windows. Ninja's commands
+    # then allocate their own console windows. Launch the configured Ninja
+    # directly so its children inherit our existing or hidden console.
+    settings = cmake_cache(build) if os.name == "nt" else {}
+    if settings.get("CMAKE_GENERATOR") == "Ninja" and settings.get("CMAKE_MAKE_PROGRAM"):
+        jobs = (env if env is not None else os.environ).get("CMAKE_BUILD_PARALLEL_LEVEL")
+        parallel = ["-j", jobs] if jobs else []
+        run(settings["CMAKE_MAKE_PROGRAM"], "-C", build, *parallel, *targets, env=env)
+    else:
+        run("cmake", "--build", "--preset", preset, "--target", *targets, env=env)
+
+
+def clear_sdk_precompiled_headers(build):
+    # A PCH can retain absolute includes from the old SDK even when CMake's
+    # generated header is rewritten without invalidating the cached output.
+    for header in build.rglob("cmake_pch.*.pch"):
+        if header.resolve().is_relative_to(build.resolve()) and header.is_file():
+            header.unlink()
+
+
 def configure_and_build(args, ndk):
     host, suffix = host_configuration()
     host_build = ROOT / f"out/build/{host}-release"
-    host_rex = ROOT / f"rexglue-sdk/out/{host}/rexglue{suffix}"
+    sdk_source = ROOT / "rexglue-sdk"
+    host_rex = sdk_source / f"out/{host}/rexglue{suffix}"
     replay_options = ["--windows-compatible"] if suffix else []
     run(sys.executable, ROOT / "scripts/setup/apply_sdk_patches.py", *replay_options)
-    if not (host_build / "CMakeCache.txt").is_file():
-        run("cmake", "--preset", f"{host}-release")
-    run("cmake", "--build", "--preset", f"{host}-release", "--target", "rexglue",
+    # Both builds use the SDK just audited above. Existing CMake caches may
+    # point at a different source checkout or an installed SDK.
+    sdk_options = [f"-DREXSDK_DIR={sdk_source}", "-DRBBLITZ_USE_INSTALLED_SDK=OFF"]
+    if not sdk_cache_matches(host_build, sdk_source):
+        clear_sdk_precompiled_headers(host_build)
+        run("cmake", "--preset", f"{host}-release", *sdk_options)
+    build_targets(f"{host}-release", host_build, "rexglue",
         "rb_blitz_fingerprint", "rb_blitz_toolchain", "rb_blitz_controller_schemes",
         "rb_blitz_native_embed_config")
 
     arch = ABIS[args.abi][0]
     target = f"android-{arch}-release"
     build = ROOT / f"out/build/{target}"
+    if not sdk_cache_matches(build, sdk_source):
+        clear_sdk_precompiled_headers(build)
     env = os.environ | {"ANDROID_NDK_HOME": str(ndk)}
-    run("cmake", "--preset", target, f"-DRBBLITZ_HOST_BUILD_DIR={host_build}",
+    run("cmake", "--preset", target, *sdk_options, f"-DRBBLITZ_HOST_BUILD_DIR={host_build}",
         f"-DREXGLUE_HOST_EXECUTABLE={require_file(host_rex)}", *args.cmake_arg, env=env)
-    run("cmake", "--build", "--preset", target, "--target", "rb_blitz", "blitz_setup", env=env)
+    build_targets(target, build, "rb_blitz", "blitz_setup", env=env)
     return build, require_file(host_build / f"rb_blitz_controller_schemes{suffix}")
 
 

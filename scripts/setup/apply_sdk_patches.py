@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+WINDOWS_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def select_patch_directory(repo: Path, sdk_dir: str, patch_root: str, pinned: str) -> Path:
@@ -35,7 +36,8 @@ def select_patch_directory(repo: Path, sdk_dir: str, patch_root: str, pinned: st
 
 def git(directory: Path, *arguments: str, check: bool = True) -> bytes:
     result = subprocess.run(["git", "-C", str(directory), *arguments],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=WINDOWS_CREATIONFLAGS)
     if check and result.returncode:
         raise SystemExit(result.stderr.decode(errors="replace").strip())
     return result.stdout
@@ -82,7 +84,8 @@ def plan_patch_set(sdk: Path, patch_directory: Path, pinned: str,
         pristine = {}
         for path in paths:
             result = subprocess.run(["git", "-C", str(sdk), "show", f"HEAD:{path.as_posix()}"],
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    creationflags=WINDOWS_CREATIONFLAGS)
             pristine[path] = result.stdout if result.returncode == 0 else None
             if pristine[path] is not None:
                 destination = replay / path

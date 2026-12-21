@@ -10,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("dev_commands", Path(__file__).resolve().parents[1] / "scripts/dev/dev.py")
@@ -282,6 +283,65 @@ build-android --abi x86_64 --sdk 'SDK with spaces'
             b"build-pc", b"--target", b"rb_blitz",
             b"build-xbox", b"-Mode", b"Bundled", b"-GameDir", b"game with spaces",
             b"build-android", b"--abi", b"x86_64", b"--sdk", b"SDK with spaces"])
+
+    def test_android_reconfigures_cached_sdk_paths(self):
+        spec = importlib.util.spec_from_file_location("android_build", REPOSITORY / "scripts/android/build.py")
+        android = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(android)
+        host = self.root / "out/build/win-amd64-release"
+        host.mkdir(parents=True)
+        (host / "CMakeCache.txt").write_text("REXSDK_DIR:PATH=old-sdk\nRBBLITZ_USE_INSTALLED_SDK:BOOL=ON\n")
+        target = self.root / "out/build/android-arm64-release"
+        target.mkdir(parents=True)
+        (target / "CMakeCache.txt").write_text("REXSDK_DIR:PATH=old-sdk\nRBBLITZ_USE_INSTALLED_SDK:BOOL=OFF\n")
+        for build in (host, target):
+            (build / "cmake_pch.hxx.pch").touch()
+            (build / "existing-object.o").touch()
+        ndk = self.root / "ndk"
+        args = SimpleNamespace(abi="arm64-v8a", cmake_arg=["-DOTHER_SETTING=ON"])
+        with patch.object(android, "ROOT", self.root), \
+                patch.object(android, "host_configuration", return_value=("win-amd64", ".exe")), \
+                patch.object(android, "require_file", side_effect=lambda path: path), \
+                patch.object(android, "run") as run:
+            android.configure_and_build(args, ndk)
+        commands = [call.args for call in run.call_args_list]
+        self.assertEqual(commands[0][-1], "--windows-compatible")
+        sdk_options = (f"-DREXSDK_DIR={self.root / 'rexglue-sdk'}", "-DRBBLITZ_USE_INSTALLED_SDK=OFF")
+        self.assertEqual(commands[1], ("cmake", "--preset", "win-amd64-release", *sdk_options))
+        self.assertEqual(commands[2][:4], ("cmake", "--build", "--preset", "win-amd64-release"))
+        self.assertEqual(commands[3][:5], ("cmake", "--preset", "android-arm64-release", *sdk_options))
+        self.assertEqual(commands[3][-1], "-DOTHER_SETTING=ON")
+        for build in (host, target):
+            self.assertFalse((build / "cmake_pch.hxx.pch").exists())
+            self.assertTrue((build / "existing-object.o").exists())
+
+        for build in (host, target):
+            (build / "CMakeCache.txt").write_text(
+                f"REXSDK_DIR:PATH={(self.root / 'rexglue-sdk').as_posix()}\nRBBLITZ_USE_INSTALLED_SDK:BOOL=OFF\n")
+            (build / "cmake_pch.hxx.pch").touch()
+        with patch.object(android, "ROOT", self.root), \
+                patch.object(android, "host_configuration", return_value=("win-amd64", ".exe")), \
+                patch.object(android, "require_file", side_effect=lambda path: path), \
+                patch.object(android, "run") as run:
+            android.configure_and_build(args, ndk)
+        self.assertEqual(run.call_args_list[1].args[:4], ("cmake", "--build", "--preset", "win-amd64-release"))
+        for build in (host, target):
+            self.assertTrue((build / "cmake_pch.hxx.pch").exists())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows console handling")
+    def test_android_build_runs_configured_ninja_directly(self):
+        spec = importlib.util.spec_from_file_location("android_build", REPOSITORY / "scripts/android/build.py")
+        android = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(android)
+        build = self.root / "out/build/android-arm64-release"
+        build.mkdir(parents=True)
+        ninja = self.root / "tools with spaces/ninja.exe"
+        (build / "CMakeCache.txt").write_text(
+            f"CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_MAKE_PROGRAM:FILEPATH={ninja.as_posix()}\n")
+        env = {"CMAKE_BUILD_PARALLEL_LEVEL": "4"}
+        with patch.object(android, "run") as run:
+            android.build_targets("android-arm64-release", build, "rb_blitz", "blitz_setup", env=env)
+        run.assert_called_once_with(ninja.as_posix(), "-C", build, "-j", "4", "rb_blitz", "blitz_setup", env=env)
 
     @unittest.skipUnless(sys.platform == "win32" and PWSH, "PowerShell 7 on Windows is unavailable")
     def test_xbox_build_packages_only_after_success(self):

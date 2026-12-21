@@ -756,10 +756,10 @@ new file mode 100644
 +
 +SDK_ROOT = Path(__file__).resolve().parents[1]
 +MANIFEST = SDK_ROOT / "cmake/rexglue_vulkan_stack.json"
-+
++WINDOWS_CREATIONFLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 +
 +def git(root: Path, *args: str, check: bool = True) -> bytes:
-+    result = subprocess.run(["git", "-C", str(root), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++    result = subprocess.run(["git", "-C", str(root), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=WINDOWS_CREATIONFLAGS)
 +    if check and result.returncode:
 +        raise RuntimeError(result.stderr.decode(errors="replace").strip())
 +    return result.stdout
@@ -839,10 +839,10 @@ new file mode 100644
 +        # public path. Rename the verified checkout only after all inputs pass.
 +        with tempfile.TemporaryDirectory(prefix=".rex-vulkan-", dir=source.parent) as temporary:
 +            checkout = Path(temporary) / source.name
-+            subprocess.run(["git", "-c", "core.autocrlf=false", "clone", "--no-hardlinks", "--no-checkout", origin, str(checkout)], check=True)
++            subprocess.run(["git", "-c", "core.autocrlf=false", "clone", "--no-hardlinks", "--no-checkout", origin, str(checkout)], check=True, creationflags=WINDOWS_CREATIONFLAGS)
 +            git(checkout, "config", "core.autocrlf", "false")
 +            git(checkout, "remote", "set-url", "origin", spec["repository"])
-+            found = subprocess.run(["git", "-C", str(checkout), "cat-file", "-e", spec["commit"] + "^{commit}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++            found = subprocess.run(["git", "-C", str(checkout), "cat-file", "-e", spec["commit"] + "^{commit}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=WINDOWS_CREATIONFLAGS)
 +            if found.returncode:
 +                if offline:
 +                    raise RuntimeError(f"Local mirror lacks pinned commit for {source.name}: {spec['commit']}")

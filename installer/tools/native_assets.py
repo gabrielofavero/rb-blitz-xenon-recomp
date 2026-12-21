@@ -20,7 +20,8 @@ def controller_entries(root: Path, validator: Path, destination: str) -> list[di
         mode = ("--list-internal-touch" if folder.name == "touch" else
                 "--list-internal-keyboard" if internal else "--list-declared")
         files = subprocess.run([str(validator), mode, str(folder)], check=True,
-                               capture_output=True, text=True).stdout.splitlines()
+                               capture_output=True, text=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.splitlines()
         if "scheme.toml" not in files or len(files) != len(set(files)):
             raise ValueError(f"invalid controller inventory: {folder}")
         target = folder.name if internal else f"schemes/{folder.name}"

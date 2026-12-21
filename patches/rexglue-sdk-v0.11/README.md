@@ -664,6 +664,9 @@ as earlier checkpoints in E2/the migration plan.
 
 ## Vulkan source and runtime identity
 
+On Windows, the dependency preparer runs its Git commands without new console
+windows. This affects host tooling only.
+
 Patch 0064 owns source dependency preparation, staging/install aliases and the
 nested patch audit. The versioned SDK manifest `cmake/rexglue_vulkan_stack.json`
 selects Vulkan SDK dependency version `1.4.357.0` and these exact source identities:
