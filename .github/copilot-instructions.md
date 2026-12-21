@@ -31,6 +31,11 @@ specialist matches instead of doing that work inline.
   `docs-auditor` agent. Context gathering before writing → a read-only exploration subagent.
 - Roster and routing rules: `.github/agents/README.md`. Add a row there when you add an agent.
 
+## Local build and scratch cleanup
+
+Follow the [cleanup policy in AGENTS.md](../AGENTS.md#local-build-and-scratch-cleanup)
+for build retention and cleanup of scratch files, test profiles, and captures.
+
 ## Build, test, and the docs check
 
 ```powershell

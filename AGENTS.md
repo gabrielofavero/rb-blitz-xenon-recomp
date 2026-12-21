@@ -59,6 +59,22 @@
   captions instead of covering options or Start/Back hints. Preserve the six-entry
   maximum on every settings page. See `src/ui/help_layout.h`.
 
+# Local build and scratch cleanup
+
+- Reuse the configured CMake preset outputs and standard package paths. Keep the
+  current verified package per target and package mode. Once a replacement is
+  verified, remove superseded local copies unless they were retained for release
+  or rollback.
+- Use an ignored directory such as `out/_scratch/` for one-off builds and test
+  runs. On completion, failure, or cancellation, remove disposable profile
+  copies under `out/dev-mobile/`, test payload copies, unpacked installers,
+  raw captures, logs, and probes the run created. Check project-owned Windows
+  temp paths for leftover Android and live-display staging.
+- Reuse the original game and DLC inputs, SDK checkout, and build caches. Keep
+  player profiles, signing material, active build trees, and the small evidence
+  needed for open investigations. Verify the exact paths before clearing old
+  output and check free space on both the project and Windows temp drives.
+
 # End-to-end testing
 
 - For every feature or bugfix, review the affected player journeys, settings,
