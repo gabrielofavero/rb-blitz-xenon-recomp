@@ -47,6 +47,8 @@ bool g_emitting_pause = false;
 constexpr char kRendererRowSetting[] = "graphics.renderer";
 constexpr char kRenderScaleMode[] = "graphics.mobile_render_scale_mode";
 constexpr char kVideoModeRow[] = "settings_video_mode";
+constexpr char kDynamicResolutionRow[] = "settings_dynamic_resolution";
+constexpr char kDesktopAdaptiveQuery[] = "rbbz-settings/snapshot/render_scale.desktop_available/b:1";
 struct VideoModeCaption {
   const char* token;
   const char* symbol;
@@ -1166,7 +1168,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                           "settings_video_screen", MenuPanels(),
                           {
                               SubmenuRow("settings_resolution_menu", "settings_resolution_screen", "Resolution",
-                                         "Set menu and gameplay resolutions"),
+                                         "Set menu and gameplay resolution ceilings"),
                               SubmenuRow("settings_scale_menu", "settings_scale_screen", "Render Scale",
                                          "Scale menu and gameplay detail"),
                               SelectRow("settings_display", "graphics.display", "Window Mode",
@@ -1176,6 +1178,13 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                               BoolRow("settings_overscan", "guest.overscan", "Overscan",
                                       "Fill the screen to its edges"),
                           }});
+  if (g_configuration.desktop_dynamic_resolution) {
+    auto& rows = out.back().rows;
+    rows.insert(rows.begin() + 1,
+        SelectRow(kDynamicResolutionRow, kRenderScaleMode, "Dynamic Res.",
+                  "Quality targets 30 FPS, Performance 60 FPS, and Off uses the selected resolution.",
+                  Choices({"off", "Off", "quality", "Quality", "performance", "Performance"})));
+  }
   if (show_orientation) {
     auto& rows = out.back().rows;
     rows.insert(rows.end() - 1,
@@ -1190,11 +1199,11 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
     if (g_configuration.video_vsync)
       rows.push_back(BoolRow("settings_vsync", "graphics.vsync", "V-Sync", "Prevent screen tearing"));
     rows.push_back(FpsLimitRow(true));
-    rows.push_back(SelectRow("settings_performance_overlay", "graphics.fps_counter",
-                             "Overlay", "Show FPS and render size",
+  }
+  out.back().rows.push_back(SelectRow("settings_performance_overlay", "graphics.fps_counter",
+                             "Overlay", "Show FPS, render and display resolutions, and memory usage",
                              Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",
                                       "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})));
-  }
 
   if (show_orientation) {
     out.push_back(PanelSpec{"settings_orientation_panel", "settings_orientation_screen",
@@ -1212,9 +1221,9 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
     out.push_back(PanelSpec{"settings_resolution_panel", "settings_resolution_screen",
         "settings_display_screen", MenuPanels(), {
         SelectRow("settings_interface_resolution", "graphics.interface_resolution", "Interface",
-                  "Set menu detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
+                  "Set menu detail (higher resolutions may require a restart)", Choices({"native", "Auto"})),
         SelectRow("settings_gameplay_resolution", "graphics.gameplay_resolution", "Gameplay",
-                  "Set gameplay detail (higher resolutions may require a restart)", Choices({"native", "Current"})),
+                  "Set gameplay detail (higher resolutions may require a restart)", Choices({"native", "Auto"})),
         BoolRow("settings_force_16_by_9", "graphics.force_16_by_9", "Force 16:9",
                 "Use 16:9 rendering proportions")}});
     if (!g_configuration.desktop_resolution_choices[0].empty()) {
@@ -1288,10 +1297,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
         "settings_graphics_screen", MenuPanels(), {
         FpsLimitRow(),
         BoolRow("settings_vsync", "graphics.vsync", "V-Sync", "Prevent screen tearing"),
-        SelectRow("settings_fps_counter", "graphics.fps_counter", "FPS Counter",
-                  "Show the frame rate in a screen corner",
-                  Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",
-                           "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})),
     }});
   }
 
@@ -2018,7 +2023,7 @@ Node PopulateMenu(const PanelSpec& panel) {
       body.push_back(FilterBooleanRow(row));
     } else if (row.kind == Kind::kSelect) {
       if (row.symbol == "settings_fps_limit" || row.symbol == "settings_performance_overlay" ||
-          row.symbol == "settings_fps_counter" || row.symbol == "settings_video_mode") {
+          row.symbol == kDynamicResolutionRow || row.symbol == "settings_video_mode") {
         const auto symbols = RowSymbols(row);
         if (symbols.size() <= 1) continue;
         const auto keep = [&](size_t index) {
@@ -2173,6 +2178,10 @@ Node RowCase(const Row& row, const std::string_view symbol, bool suppress_help) 
       const size_t next = (index + 1) % row.choices.size();
       if (row.setting == "graphics.display")
         return Arr({Sym(symbol), PreviewDisplayChoice(row.choices[next], g_emitting_pause)});
+      if (row.symbol == kDynamicResolutionRow)
+        return Arr({Sym(symbol), Cmd({Sym("if"), Cmd({Sym("file_exists"), Str(kDesktopAdaptiveQuery)}),
+            Cmd({Sym("do"), Write(ChoiceSet(row, row.choices[next])), Write(Path("commit", "-", "-")),
+                 CommitResult(g_emitting_pause, UltimateTrialSuccess(row, suppress_help))})})});
       return Arr({Sym(symbol), Write(ChoiceSet(row, row.choices[next])),
                   Write(Path("commit", "-", "-")),
                   CommitResult(g_emitting_pause, UltimateTrialSuccess(row, suppress_help))});
@@ -2360,13 +2369,14 @@ std::vector<Node> DirectionCases(const PanelSpec& panel, const bool forward) {
       const size_t target =
           forward ? (i + 1) % row.choices.size()
                   : (i + row.choices.size() - 1) % row.choices.size();
-      cases.push_back(Arr({Sym(row.symbol + "_" + SymbolToken(row.choices[i].token)),
-                           row.setting == "graphics.display"
-                               ? PreviewDisplayChoice(row.choices[target], g_emitting_pause)
-                               : Cmd({Sym("do"), Write(ChoiceSet(row, row.choices[target])),
-                                      Write(Path("commit", "-", "-")),
-                                      CommitResult(g_emitting_pause,
-                                                   UltimateTrialSuccess(row, suppress_help))})}));
+      auto change = row.setting == "graphics.display"
+          ? PreviewDisplayChoice(row.choices[target], g_emitting_pause)
+          : Cmd({Sym("do"), Write(ChoiceSet(row, row.choices[target])),
+                 Write(Path("commit", "-", "-")),
+                 CommitResult(g_emitting_pause, UltimateTrialSuccess(row, suppress_help))});
+      if (row.symbol == kDynamicResolutionRow)
+        change = Cmd({Sym("if"), Cmd({Sym("file_exists"), Str(kDesktopAdaptiveQuery)}), std::move(change)});
+      cases.push_back(Arr({Sym(row.symbol + "_" + SymbolToken(row.choices[i].token)), std::move(change)}));
     }
   }
   return cases;
@@ -2998,6 +3008,7 @@ std::vector<std::string> RequestPaths() {
       return row.symbol == kScaleModeRow && row.kind == Kind::kSelect;
     });
     for (const Row& row : panel.rows) {
+      if (row.symbol == kDynamicResolutionRow) add(kDesktopAdaptiveQuery);
       if (adaptive_scale && row.setting == kRenderScaleMode) {
         add(kRenderScaleAdaptiveQuery);
         for (const auto& choice : row.choices)
@@ -4446,7 +4457,10 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
         }
         for (const Choice& choice : row.choices) {
           const auto symbol = row.symbol + "_" + SymbolToken(choice.token);
-          add(symbol, label + separator + translate("choice", symbol, choice.label));
+          const bool auto_resolution = g_configuration.desktop_dynamic_resolution &&
+              choice.token == "native" &&
+              (row.setting == "graphics.interface_resolution" || row.setting == "graphics.gameplay_resolution");
+          add(symbol, label + separator + translate("choice", symbol, auto_resolution ? "Auto" : choice.label));
         }
       } else if (row.mark_selected) {
         add(row.symbol + "_selected", "* " + label);

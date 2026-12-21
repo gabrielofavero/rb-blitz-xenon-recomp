@@ -4046,6 +4046,35 @@ void TestMobileVideoModeRows() {
   ConfigureMenu({});
 }
 
+void TestDesktopDynamicResolutionRows() {
+  BeginCase("desktop Display places Dynamic Resolution after Resolution and shares the Overlay route");
+  MenuConfiguration desktop;
+  desktop.desktop_dynamic_resolution = true;
+  desktop.hidden = {"graphics.interface_render_scale", "graphics.gameplay_render_scale"};
+  ConfigureMenu(desktop);
+  for (const bool pause : {false, true}) {
+    const auto panel = [&](const char* name) { return pause ? PausePanel(name) : std::string(name); };
+    const auto display = PanelRowSymbols(panel("settings_display_panel"));
+    CHECK_TRUE(display.size() <= 6);
+    CHECK_TRUE(display.size() >= 2 && display[0] == "settings_resolution_menu" &&
+               display[1] == "settings_dynamic_resolution");
+    CHECK_TRUE(std::find(display.begin(), display.end(), "settings_performance_overlay") != display.end());
+    const auto framerate = PanelRowSymbols(panel("settings_framerate_panel"));
+    CHECK_TRUE(std::find(framerate.begin(), framerate.end(), "settings_performance_overlay") == framerate.end());
+    CHECK_TRUE(std::find(framerate.begin(), framerate.end(), "settings_fps_counter") == framerate.end());
+  }
+  const auto definitions = DefinitionRoots();
+  for (const char* mode : {"off", "quality", "performance"}) {
+    const auto action = CaseWords(definitions, std::string("settings_dynamic_resolution_") + mode);
+    CHECK_TRUE(std::find(action.begin(), action.end(),
+        "rbbz-settings/snapshot/render_scale.desktop_available/b:1") != action.end());
+  }
+  for (const auto& [key, label] : Labels("eng"))
+    if (key.starts_with("settings_dynamic_resolution_")) CHECK_TRUE(label.size() <= 28);
+  CHECK_TRUE(HelpTextFor("settings_dynamic_resolution").size() <= 96);
+  ConfigureMenu({});
+}
+
 void TestResolutionProfileRows() {
   namespace settings = rb_blitz::settings;
   BeginCase("Orientation contains independent Interface and Gameplay controls");
@@ -4587,11 +4616,12 @@ void TestHiddenDisplayGroup() {
   ConfigureMenu(configuration);
   CHECK_TRUE(PageRows("settings_av_panel") ==
              std::vector<std::string>({"settings_audio", "settings_video_menu"}));
-  CHECK_TRUE(PageRows("settings_display_panel").empty());
+  CHECK_TRUE(PanelRowSymbols("settings_display_panel") ==
+             std::vector<std::string>{"settings_performance_overlay"});
   CHECK_TRUE(PanelRowSymbols("settings_graphics_panel") ==
              std::vector<std::string>({"settings_aa", "settings_filtering", "settings_dof",
                                        "settings_framerate_menu"}));
-  const std::vector<std::string> framerate_rows{"settings_fps_limit", "settings_fps_counter"};
+  const std::vector<std::string> framerate_rows{"settings_fps_limit"};
   CHECK_TRUE(PanelRowSymbols("settings_framerate_panel") == framerate_rows);
   CHECK_TRUE(PanelRowSymbols("settings_framerate_pause_panel") == framerate_rows);
   CHECK_FALSE(PageRows("settings_controls_panel").empty());
@@ -5686,6 +5716,7 @@ int main(int argc, char** argv) {
   TestHiddenDisplayGroup();
   TestAntiAliasingSelect();
   TestMobileVideoModeRows();
+  TestDesktopDynamicResolutionRows();
   TestResolutionProfileRows();
   TestScreenBindingRows();
   TestLiveBindingText();

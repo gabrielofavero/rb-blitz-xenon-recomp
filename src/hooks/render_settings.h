@@ -74,6 +74,8 @@ DisplayMode CurrentInternalRenderSize();
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 bool ApplyMobileGraphicsMode(MobileRenderScaleMode mode, std::string* error);
 MobileRenderScaleMode CurrentMobileGraphicsMode();
+#else
+bool ApplyDesktopGraphicsMode(MobileRenderScaleMode mode, std::string* error);
 #endif
 bool QueueResolutionProfile(SettingId id, const Value& value, std::string* error);
 bool QueueDesktopDisplaySetting(SettingId id, const Value& value, DisplayMode basis,

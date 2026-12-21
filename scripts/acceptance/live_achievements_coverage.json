@@ -237,6 +237,27 @@
       "remaining": "Measure track and HUD placement and verify that menus retain their independently selected orientation."
     },
     {
+      "id": "DISPLAY-08", "case": "DynamicResolution", "setting": "graphics.mobile_render_scale_mode", "label": "Dynamic Res.", "symbol": "settings_dynamic_resolution", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Use a desktop above 720p with Auto or an explicit higher resolution ceiling. Under Video > Display highlight Dynamic Res. and advance Off, Quality, and Performance in succession.",
+      "expected": "Each selected mode acknowledges immediately on the original PID. The Overlay follows the active tier as cadence changes.",
+      "remaining": "Run a pinned song with measured load on D3D12 and Vulkan, verify the 30/60 FPS targets, the 720p floor and the saved ceilings, and compare captured frames through changes and resume."
+    },
+    {
+      "id": "DISPLAY-09", "case": "DynamicResolutionFloor", "setting": "graphics.mobile_render_scale_mode",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Set both resolution ceilings to 720p and highlight Dynamic Res. on Video > Display.",
+      "expected": "The selected label remains Off after Confirm, Left and Right, with no mode-change commit.",
+      "remaining": "Increase either ceiling and verify the previous adaptive policy becomes available again."
+    },
+    {
+      "id": "DISPLAY-10", "case": "PerformanceOverlay", "setting": "graphics.fps_counter", "label": "Overlay", "symbol": "settings_performance_overlay", "boundary": "now",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
+      "fixture": "Highlight Overlay in Video > Display. Advance through every corner and Off, capturing each placement.",
+      "expected": "The original process acknowledges each corner and displays the three FPS, resolution and memory values in the captured screen.",
+      "remaining": "Verify correct physical display dimensions and app memory values on each backend, in portrait and landscape, and on mobile and Xbox."
+    },
+    {
       "id": "INPUT-01", "case": "ControllerFaceOrder", "setting": "controller.invert_face_buttons",
       "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
       "fixture": "Use Manual layout. Highlight Switch 2 Pro with Controls > Invert Face Buttons off, or Xbox 360 with it on. Pass -ExpectedValue Switch or Standard respectively. Use fresh evidence for each run and exercise both responses with -KeepButtons for the Keep leg. Repeat with the target layout already active and pass -ReselectLayout. Also try selecting a different layout of the same family while inversion still differs.",

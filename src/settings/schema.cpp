@@ -311,8 +311,8 @@ std::vector<SchemaRow> BuildTable() {
                         WidgetKind::kHorizontalSelect, ValueKind::kEnum, EnumValue("off"));
     d.choices = Choices({{"off", "Off"}, {"top_right", "Top Right"}, {"top_left", "Top Left"},
                          {"bottom_right", "Bottom Right"}, {"bottom_left", "Bottom Left"}});
-    rows.push_back(Row(std::move(d), {"graphics", "fps_counter"}, "", "FPS Counter",
-                       "Show the game's frame rate in a corner of the screen."));
+    rows.push_back(Row(std::move(d), {"graphics", "fps_counter"}, "", "Overlay",
+                       "Show FPS, render and display resolutions, and memory usage."));
   }
   {
     // The window mode (owner decision, 2026-10-13): three states over two SDK cvars - `windowed`
@@ -1078,6 +1078,10 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
     if (descriptor.id == SettingId::kMobileRenderScaleMode) {
       if (UsesAdaptiveVideoModes(release.platform)) {
         descriptor.strategy = ApplicationStrategy::kHot;
+      } else if (!UsesDeviceRenderScale(release)) {
+        descriptor.strategy = ApplicationStrategy::kHot;
+        descriptor.choices = Choices({{"off", "Off"}, {"quality", "Quality"},
+                                      {"performance", "Performance"}});
       } else {
         std::erase_if(descriptor.choices, [](const Choice& choice) { return choice.token == "quality"; });
       }
@@ -1103,16 +1107,16 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
     }
 
     if (descriptor.id == SettingId::kInterfaceResolution || descriptor.id == SettingId::kGameplayResolution) {
-      descriptor.compiled_default = EnumValue(RecommendedProfileResolution(descriptor.choices,
-          caps.verified_sustainable_resolution));
+      descriptor.compiled_default = EnumValue(UsesDeviceRenderScale(release)
+          ? RecommendedProfileResolution(descriptor.choices, caps.verified_sustainable_resolution)
+          : "native");
     }
     if (descriptor.id == SettingId::kAspectRatio || descriptor.id == SettingId::kRenderScale ||
         (descriptor.id == SettingId::kForce16By9 && UsesDeviceRenderScale(release)) ||
         ((descriptor.id == SettingId::kInterfaceResolution || descriptor.id == SettingId::kGameplayResolution)
              ? UsesDeviceRenderScale(release)
              : (descriptor.id == SettingId::kInterfaceRenderScale ||
-                descriptor.id == SettingId::kGameplayRenderScale ||
-                descriptor.id == SettingId::kMobileRenderScaleMode)
+                descriptor.id == SettingId::kGameplayRenderScale)
                    && !UsesDeviceRenderScale(release)))
       descriptor.availability = Availability::kHidden;
     if (descriptor.id == SettingId::kDlcScanThreads && !descriptor.choices.empty())

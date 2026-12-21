@@ -233,6 +233,21 @@ inline int SelectedResolutionProfileDrawScale(DisplayMode interface_pixels, Disp
   return std::max(1, std::max(scale(interface_pixels), scale(gameplay_pixels)));
 }
 
+// Desktop tiers preserve the chosen aspect and never exceed the selected ceiling.
+inline std::vector<int> DesktopResolutionTiers(DisplayMode ceiling) {
+  if (ceiling.height <= 720) return {std::max(1, ceiling.height)};
+  std::vector<int> tiers{720};
+  for (int height = 810; height < ceiling.height; height += 90) tiers.push_back(height);
+  tiers.push_back(ceiling.height);
+  return tiers;
+}
+
+inline DisplayMode DesktopResolutionAtTier(DisplayMode ceiling, int tier) {
+  if (ceiling.width <= 0 || ceiling.height <= 0) return {};
+  const int height = std::clamp(tier, std::min(720, ceiling.height), ceiling.height);
+  return {int32_t((int64_t(ceiling.width) * height + ceiling.height / 2) / ceiling.height), height};
+}
+
 inline bool IsMobileResolutionProfile(SettingId id) {
   return id == SettingId::kInterfaceRenderScale || id == SettingId::kGameplayRenderScale;
 }

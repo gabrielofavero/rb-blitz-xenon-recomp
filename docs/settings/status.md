@@ -38,9 +38,11 @@ tracks remaining runtime and device checks.
 ## Framerate (2026-12-03)
 
 FPS Limit offers live 30, 60, 120 and Unlocked limits for menus and gameplay.
-Recommended Settings restores 60 FPS. On desktop and Xbox, the limit is in
-Video → Graphics → Framerate with V-Sync. On iOS and Android, it is in
-Video → Display with Overlay.
+Recommended Settings restores 60 FPS. On desktop, the limit is in Video →
+Graphics → Framerate with V-Sync. On Xbox, iOS and Android, it is in Video →
+Display. Overlay is in Video → Display on every platform. Desktop Resolution
+profiles default to Auto, with Dynamic Res. supporting Quality, Performance
+(default) and Off. Xbox, iOS and Android also default to Performance.
 The [framerate record](../plans/finished/2026-10-25-framerate-expansion-plan.md)
 documents the Xbox uncapped trial and the remaining measurement limits.
 

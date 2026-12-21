@@ -253,8 +253,7 @@ void Service::RefreshDescriptors() {
          descriptor.id == SettingId::kGameplayResolution))
     {
       descriptor.choices = ProfileResolutionChoices(ResolutionProfileDisplay());
-      descriptor.compiled_default.text = RecommendedProfileResolution(descriptor.choices,
-          capabilities_.verified_sustainable_resolution);
+      descriptor.compiled_default.text = "native";
     }
   }
 }
@@ -466,9 +465,9 @@ Value Service::ReconcileEffective(const Descriptor& descriptor, const Value& req
     if (correction_reason_key) *correction_reason_key = boot_correction_reasons_.at(descriptor.id);
     return it->second;
   }
-  if (descriptor.id == SettingId::kMobileRenderScaleMode && requested.text == "quality" &&
+  if (descriptor.id == SettingId::kMobileRenderScaleMode &&
       std::none_of(descriptor.choices.begin(), descriptor.choices.end(),
-                   [](const Choice& choice) { return choice.token == "quality"; })) {
+                   [&](const Choice& choice) { return choice.token == requested.text; })) {
     Value fallback = requested;
     fallback.text = "performance";
     if (corrected) *corrected = true;

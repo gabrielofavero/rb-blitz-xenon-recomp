@@ -2,7 +2,8 @@
 
 ## Framerate (2026-12-03)
 
-On desktop and Xbox, **Video → Graphics → Framerate** contains FPS Limit, V-Sync and FPS Counter.
+On desktop, **Video → Graphics → Framerate** contains FPS Limit and V-Sync.
+On Xbox, iOS and Android, FPS Limit is in **Video → Display**. Xbox also offers V-Sync there.
 The limit applies live to complete menu and gameplay frames. Choose **30 FPS**,
 **60 FPS** (default and Recommended Settings), **120 FPS** or **Unlocked**.
 V-Sync is independent and defaults on. Turn it off to exceed the standard 60 Hz
@@ -119,11 +120,21 @@ booted simulator. This is an isolated display test, not a simulator game build.
 [tree, updated 2026-11-26] Desktop Resolution retains independent Interface
 and Gameplay preferences, with native-aspect offers down to 720 pixels high.
 For example, 3440x1440 offers 1720x720 with Force 16:9 off; with it on, the
-fitted 2560x1440 basis offers 1280x720. First boot probes the device and saves
-both recommendations before renderer allocation. Without a verified sustainable
-resolution, both profiles start at the 720 source-height floor. Restore Recommended
-uses the same conservative policy. Manual saved requests remain authoritative.
-This is a fallback policy, not a device benchmark or a guarantee against memory pressure.
+fitted 2560x1440 basis offers 1280x720. Both profiles default to Auto, which
+uses the display-matched resolution as the ceiling. Existing manually chosen
+ceilings remain authoritative. **Dynamic Res.**, immediately after Resolution
+in Video → Display, offers **Quality** (30 FPS target), **Performance** (60 FPS
+target and default) and **Off** (fixed at the selected ceiling). The interface
+and gameplay contexts adapt independently between their ceilings and 720p.
+Below or at 720p the context runs at its selected resolution. When both ceilings
+are at or below 720p, the mode selector displays Off and cannot cycle. Raising
+either ceiling makes the stored mode available again.
+
+The controller observes guest mailbox refresh and successful UI presentation
+cadence. Loading, calibration and route transitions clear its sampling window.
+The selected FPS Limit can lower the target without changing the user's cap.
+Resizing uses the existing frame-boundary allocation path and the renderer
+capacity reserved for both ceilings at launch.
 
 Graphics recovery uses Fast startup for that launch, without changing the saved
 startup preference. Once discovery has restored the main menu, the guest's native
@@ -132,9 +143,9 @@ setup and that saved preferences remain available in Help & Options. The notice
 is consumed once per recovery boot, including render-profile allocation recovery.
 Song-load crash recovery also uses Fast startup and retains its existing message.
 
-On iOS and Android, Video starts with **Mode**. The selection applies live.
-**Quality** is the default and reduces resolution when frame delivery stays
-below 30 FPS. **Performance** targets 60 FPS. Both adapt the active interface
+On iOS, Android and Xbox, Video starts with **Mode**. The selection applies live.
+**Quality** reduces resolution when frame delivery stays below 30 FPS.
+**Performance** is the default and targets 60 FPS. Both adapt the active interface
 or gameplay resolution within available graphics capacity. **Performance+**
 stays at the 720p source tier. All three modes keep the 720p source floor.
 
@@ -145,10 +156,14 @@ The selected limit applies to menus and gameplay. On ProMotion devices, 120 FPS
 and Unlocked request high refresh, subject to iOS display policy.
 
 The display probe uses backing pixels. Landscape follows the display aspect,
-and portrait uses a compact target where the scene supports it. The Display
-**Overlay** shows measured FPS and the active internal frame
-dimensions, including the portrait crop and backend multiplier. The earlier
-manual wheel remains available in the desktop `--mobile` preview.
+and portrait uses a compact target where the scene supports it. On every
+platform, **Video → Display → Overlay** offers Off and the four corners. It
+shows three lines with measured FPS, active internal render height and drawable
+height in pixels, and app memory use and total memory. Desktop and Android
+report physical RAM as the total. Xbox reports the app memory limit and iOS
+reports the footprint plus available app memory. The memory sample updates
+once per second. The manual wheel remains available in the desktop `--mobile`
+preview.
 
 Backend capacity remains fixed for a process. Native mobile admits a
 memory-bounded ceiling for both contexts at startup, including a startup in

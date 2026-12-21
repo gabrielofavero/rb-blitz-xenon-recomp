@@ -1551,6 +1551,14 @@ int main() {
   TestProfileTextureUsers();
   TestSafeResolutionProfiles();
   TestProfileResolutionChoices();
+  BeginCase("desktop adaptive tiers preserve aspect, ceiling and the 720p floor");
+  CHECK_TRUE(DesktopResolutionTiers({1280,720}) == std::vector<int>{720});
+  CHECK_TRUE(DesktopResolutionTiers({1024,600}) == std::vector<int>{600});
+  CHECK_TRUE(DesktopResolutionTiers({2560,1080}) == (std::vector<int>{720,810,900,990,1080}));
+  CHECK_TRUE(DesktopResolutionTiers({2250,1000}).back() == 1000);
+  CHECK_TRUE(IsSize(DesktopResolutionAtTier({2560,1080},720),1707,720));
+  CHECK_TRUE(IsSize(DesktopResolutionAtTier({2560,1080},1440),2560,1080));
+  CHECK_TRUE(IsSize(DesktopResolutionAtTier({1024,600},720),1024,600));
   TestProfileAspectService();
   BeginCase("desktop profile resolution tokens retain precise native dimensions");
   const auto ultrawide_profiles = ProfileResolutionChoices({2560,1080});
@@ -1601,7 +1609,7 @@ int main() {
       }
       if (row.id == SettingId::kSettingsLabelSize) CHECK_TRUE(row.compiled_default.text == "big");
       if (row.id == SettingId::kInterfaceResolution || row.id == SettingId::kGameplayResolution) {
-        CHECK_TRUE(row.compiled_default.text == "1280x720");
+        CHECK_TRUE(row.compiled_default.text == (schema::IsMobile(platform) ? "1280x720" : "native"));
         CHECK_EQ(row.availability == Availability::kHidden, schema::IsMobile(platform));
       }
       if (row.id == SettingId::kInterfaceRenderScale || row.id == SettingId::kGameplayRenderScale) {

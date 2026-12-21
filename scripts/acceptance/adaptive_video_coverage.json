@@ -2,13 +2,21 @@
   "cases": [
     {
       "id": "ADAPTIVE-01",
-      "scenario": "Launch with a fresh profile, open Video from the menu and Pause, verify Performance is selected, finish a named song, relaunch and verify the mode persists. Repeat after Restore Defaults. Desktop retains its separate Interface/Gameplay resolution controls.",
+      "scenario": "Launch with a fresh profile, open Video from the menu and Pause, verify Performance is selected, finish a named song, relaunch and verify the mode persists. Repeat after Restore Defaults. On desktop, both Resolution profiles default to Auto and Dynamic Res. defaults to Performance.",
       "targets": [
         "xbox-series-s-d3d12",
         "xbox-series-x-d3d12",
         "ios-arm64-moltenvk",
         "android-arm64-vulkan",
-        "android-x86_64-vulkan"
+        "android-x86_64-vulkan",
+        "windows-x86_64-d3d12",
+        "windows-x86_64-vulkan",
+        "windows-arm64-d3d12",
+        "windows-arm64-vulkan",
+        "linux-x86_64-vulkan",
+        "linux-arm64-vulkan",
+        "macos-x86_64-moltenvk",
+        "macos-arm64-moltenvk"
       ],
       "automation": {},
       "host_checks": [
@@ -21,13 +29,21 @@
     },
     {
       "id": "ADAPTIVE-02",
-      "scenario": "Upgrade a profile whose Quality mode has automatic provenance. Verify Performance becomes active and persists while the FPS limit and overlay selection survive. Repeat with manually chosen Quality and Performance+; both choices must survive the upgrade and relaunch.",
+      "scenario": "Upgrade a profile whose Quality mode has automatic provenance. Verify Performance becomes active and persists while the FPS limit and overlay selection survive. Repeat with manually chosen Quality, desktop Off, and mobile or Xbox Performance+; these choices must survive the upgrade and relaunch.",
       "targets": [
         "xbox-series-s-d3d12",
         "xbox-series-x-d3d12",
         "ios-arm64-moltenvk",
         "android-arm64-vulkan",
-        "android-x86_64-vulkan"
+        "android-x86_64-vulkan",
+        "windows-x86_64-d3d12",
+        "windows-x86_64-vulkan",
+        "windows-arm64-d3d12",
+        "windows-arm64-vulkan",
+        "linux-x86_64-vulkan",
+        "linux-arm64-vulkan",
+        "macos-x86_64-moltenvk",
+        "macos-arm64-moltenvk"
       ],
       "automation": {},
       "host_checks": [
@@ -58,6 +74,58 @@
       ],
       "automation": {},
       "pending": "The Series S log shows successful 1080p-to-1440p increases and later near-59 FPS cadence at the ceiling. It cannot prove visual integrity. A synchronized recording and qualified device input/capture adapter are needed; the reported graphical corruption remains unresolved."
+    },
+    {
+      "id": "DESKTOP-ADAPTIVE-01",
+      "scenario": "With both desktop resolution ceilings at Auto, change modes from menu and Pause, play a pinned song under measured load, and verify Quality targets 30 FPS, Performance targets 60 FPS, and Off restores each ceiling. Return to 720p for both contexts, verify only Off is selectable, and raise either ceiling again. Verify that the selected mode and ceiling persist on relaunch.",
+      "targets": [
+        "windows-x86_64-d3d12",
+        "windows-x86_64-vulkan",
+        "windows-arm64-d3d12",
+        "windows-arm64-vulkan",
+        "linux-x86_64-vulkan",
+        "linux-arm64-vulkan",
+        "macos-x86_64-moltenvk",
+        "macos-arm64-moltenvk"
+      ],
+      "automation": {
+        "windows": "acceptance_live_achievements.ps1 -Case DynamicResolution and -Case DynamicResolutionFloor"
+      },
+      "host_checks": [
+        "settings_service",
+        "settings_bridge_service",
+        "settings_screen",
+        "settings_graphics",
+        "mobile_render_scale_policy"
+      ],
+      "pending": "Windows opt-in menu and pause cases require a running qualified fixture and authorization for live input. Sustained load and visual integrity still require game captures and other desktop adapters."
+    },
+    {
+      "id": "OVERLAY-01",
+      "scenario": "In Video > Display from the menu and Pause, cycle Off and all four corners. Verify three lines of FPS, internal/display pixel heights, and application memory usage/limit. In gameplay and during rotation, compare the changing render and display heights with the platform telemetry and check the overlay placement.",
+      "targets": [
+        "windows-x86_64-d3d12",
+        "windows-x86_64-vulkan",
+        "windows-arm64-d3d12",
+        "windows-arm64-vulkan",
+        "linux-x86_64-vulkan",
+        "linux-arm64-vulkan",
+        "macos-x86_64-moltenvk",
+        "macos-arm64-moltenvk",
+        "xbox-series-s-d3d12",
+        "xbox-series-x-d3d12",
+        "ios-arm64-moltenvk",
+        "android-arm64-vulkan",
+        "android-x86_64-vulkan"
+      ],
+      "automation": {
+        "windows": "acceptance_live_achievements.ps1 -Case PerformanceOverlay"
+      },
+      "host_checks": [
+        "settings_screen",
+        "settings_bridge_service"
+      ],
+      "pending": "Windows opt-in OCR case needs a running qualified fixture and authorization for live input. Mobile, Xbox and other desktop capture adapters remain pending."
     }
   ]
 }

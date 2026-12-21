@@ -2338,7 +2338,9 @@ void TestMobileRenderScaleModeMigration() {
       schema::HostPlatform::kMacOS, "test"));
   for (const auto& descriptor : desktop)
     if (descriptor.id == SettingId::kMobileRenderScaleMode)
-      CHECK_TRUE(descriptor.availability == Availability::kHidden);
+      CHECK_TRUE(descriptor.availability == Availability::kVisible &&
+                 descriptor.strategy == ApplicationStrategy::kHot &&
+                 descriptor.choices.front().token == "off");
 
   BeginCase("the mobile icon shortcut applies Performance+ without committing a guest draft");
   Scratch scratch;

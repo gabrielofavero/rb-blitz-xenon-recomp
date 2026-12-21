@@ -22,10 +22,8 @@
 #include "settings/ios_resize_settling.h"
 #include <rex/gpu/graphics_resize_memory.h>
 #endif
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 #include "hooks/content_progress.h"
 #include "settings/runtime_settings.h"
-#endif
 #include <rex/ppc/call.h>
 
 #include "platform/guest_memory.h"
@@ -76,6 +74,58 @@ struct DesktopDisplayChange {
 DesktopDisplayChange g_desktop_display_change;
 uint64_t g_desktop_display_generation = 0;
 std::atomic<bool> g_desktop_display_pending{false};
+
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
+using namespace rb_blitz::settings;
+using DesktopClock = std::chrono::steady_clock;
+struct DesktopScaleWindow {
+  MobileScaleController controller;
+  DisplayMode ceiling;
+  MobileRenderScaleMode mode = MobileRenderScaleMode::kInactive;
+  DesktopClock::time_point started{}, last_frame{}, settle_until{};
+  rex::gpu::PresentationState presentation;
+  uint64_t route = 0;
+  int frame_limit = 0;
+};
+std::array<DesktopScaleWindow, 2> g_desktop_windows;
+std::atomic<MobileRenderScaleMode> g_desktop_mode{MobileRenderScaleMode::kInactive};
+bool g_desktop_previous_game = false;
+
+std::optional<int> SampleDesktopTier(DesktopScaleWindow& window, bool game, bool stable,
+                                     uint64_t route) {
+  const auto now = DesktopClock::now();
+  const int limit = FrameRateLimit(title::fps_limit.Get());
+  const bool continuous = now - window.last_frame <= std::chrono::seconds(2);
+  window.last_frame = now;
+  if (game != g_desktop_previous_game || route != window.route || limit != window.frame_limit ||
+      !stable || !continuous || now < window.settle_until) {
+    window.started = {};
+    window.controller.ClearCadence();
+    window.route = route;
+    window.frame_limit = limit;
+    g_desktop_previous_game = game;
+    return {};
+  }
+  const auto elapsed = now - window.started;
+  if (window.started != DesktopClock::time_point{} && elapsed < std::chrono::milliseconds(1500))
+    return {};
+  const auto* presentation = REX_INTERFACE(rex::gpu::IGraphicsPresentation);
+  if (!presentation) return {};
+  const auto frames = presentation->GetPresentationState();
+  const auto previous = window.presentation;
+  const bool ready = window.started != DesktopClock::time_point{} &&
+      frames.guest_output_refresh >= previous.guest_output_refresh &&
+      frames.successful_ui_present >= previous.successful_ui_present;
+  window.started = now;
+  window.presentation = frames;
+  if (!ready) return {};
+  const double seconds = std::chrono::duration<double>(elapsed).count();
+  const double fps = (frames.guest_output_refresh - previous.guest_output_refresh) / seconds;
+  const double paint_fps = (frames.successful_ui_present - previous.successful_ui_present) / seconds;
+  return window.controller.Observe(std::min(fps, paint_fps), false, 1 / seconds, limit,
+                                   true, true, true);
+}
+#endif
 
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 using namespace rb_blitz::settings;
@@ -658,7 +708,9 @@ void rb_blitz::settings::ConfigureResolutionProfiles(DisplayMode native, int dra
   g_requested_mobile_mode = mode;
   InitializeMobileMode(mode);
 #else
-  (void)mode;
+  g_desktop_mode = mode;
+  g_desktop_windows = {};
+  g_desktop_previous_game = false;
   (void)ceiling;
   (void)native_msaa;
 #endif
@@ -681,6 +733,16 @@ bool rb_blitz::settings::ApplyMobileGraphicsMode(MobileRenderScaleMode mode, std
 
 rb_blitz::settings::MobileRenderScaleMode rb_blitz::settings::CurrentMobileGraphicsMode() {
   return g_mobile_mode;
+}
+#else
+bool rb_blitz::settings::ApplyDesktopGraphicsMode(MobileRenderScaleMode mode, std::string* error) {
+  std::lock_guard lock(g_profiles_mutex);
+  if (mode == MobileRenderScaleMode::kPerformancePlus || g_mobile_profiles) {
+    if (error) *error = "unsupported desktop graphics mode";
+    return false;
+  }
+  g_desktop_mode = mode;
+  return true;
 }
 #endif
 
@@ -993,6 +1055,9 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   bool first_frame;
   SettingId active;
   Value selected, requested_profile;
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
+  std::optional<int> desktop_trial;
+#endif
   DesktopDisplayChange desktop;
   const bool game = input::GameplayResolutionActive();
   const bool game_screen = input::GameScreenActive();
@@ -1090,6 +1155,14 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   const uint64_t route = adaptive ? input::MenuScreenGeneration() : 0;
   const bool awaiting_geometry = follows_window &&
       platform::CurrentPresentedMobileGeometry().version != geometry.version;
+#else
+  const auto desktop_mode = g_desktop_mode.load();
+  const bool desktop_stable = IsAdaptiveMobileMode(desktop_mode) &&
+      !content_progress::IsFramerateUncapped() && !input::CalibrationMenuActive() &&
+      !autosave_warning && !input::MenuScreenIs("loading_screen") &&
+      (game ? game_screen : input::MenuAvailable()) &&
+      (!input::MenuScreenIs("splash_screen") || input::MainMenuMusicInputAvailable());
+  const uint64_t desktop_route = desktop_stable ? input::MenuScreenGeneration() : 0;
 #endif
 #if defined(RB_BLITZ_IOS)
   const auto profile_generation = g_ios_profile_generation.load(std::memory_order_relaxed);
@@ -1154,6 +1227,32 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
         ? MobileProfilePixels(g_native, g_device_profiles &&
             (game ? gameplay_portrait : interface_portrait), selected.integer)
         : ProfileResolution(selected.text, desktop.choices.empty() ? g_native : desktop.basis);
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
+    if (!g_mobile_profiles) {
+      auto& window = g_desktop_windows[game ? 1 : 0];
+      const auto mode = desktop_mode;
+      if (window.ceiling.width != pixels.width || window.ceiling.height != pixels.height) {
+        window = {};
+        window.ceiling = pixels;
+        window.mode = mode;
+        window.controller.Reset(mode, DesktopResolutionTiers(pixels), pixels.height);
+      } else if (window.mode != mode) {
+        // Off restores the entire selected resolution. Adaptive mode changes
+        // retain the current tier and discard cadence from the old FPS target.
+        if (!IsAdaptiveMobileMode(mode))
+          window.controller.Reset(mode, DesktopResolutionTiers(pixels), pixels.height);
+        else
+          window.controller.SetMode(mode);
+        window.mode = mode;
+        window.started = {};
+      }
+      if (IsAdaptiveMobileMode(mode) && pixels.height > 720) {
+        const bool stable = !first_frame && desktop.settings.empty() && desktop_stable;
+        desktop_trial = SampleDesktopTier(window, game, stable, desktop_route);
+        pixels = DesktopResolutionAtTier(pixels, desktop_trial.value_or(window.controller.tier()));
+      }
+    }
+#endif
     if (follows_window) {
       const bool allow_tall_portrait =
 #if defined(RB_BLITZ_IOS)
@@ -1226,6 +1325,20 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       return;
     }
 #endif
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
+    if (desktop_trial) {
+      std::lock_guard lock(g_profiles_mutex);
+      auto& window = g_desktop_windows[game ? 1 : 0];
+      window.controller.Acknowledge(*desktop_trial, applied, true);
+      window.started = {};
+      window.settle_until = DesktopClock::now() + std::chrono::milliseconds(250);
+      REXLOG_INFO("render: desktop scale mode={} context={} tier={}p size={}x{} status={}",
+                  MobileRenderScaleModeToken(window.mode), game ? "gameplay" : "interface",
+                  *desktop_trial, plan.guest_size.width * plan.draw_scale,
+                  plan.guest_size.height * plan.draw_scale, applied ? "applied" : "refused");
+      return;
+    }
+#endif
     if (!desktop.settings.empty()) {
       bool latest = false;
       {
@@ -1245,6 +1358,14 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       runtime->AcknowledgeResolutionProfile(active, requested_profile, applied, error);
   };
   const auto defer = [&]([[maybe_unused]] std::string_view reason) {
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
+    if (desktop_trial) {
+      std::lock_guard lock(g_profiles_mutex);
+      auto& window = g_desktop_windows[game ? 1 : 0];
+      window.controller.Defer();
+      window.started = {};
+    }
+#endif
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (mobile_trial) {
 #if defined(RB_BLITZ_IOS)
@@ -1343,7 +1464,11 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     constexpr bool retry = false;
 #endif
     if (!retry) {
-      defer("prior_allocation_refusal");
+#if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
+      if (desktop_trial) acknowledge(false, "previous allocation was refused");
+      else
+#endif
+        defer("prior_allocation_refusal");
       return;
     }
   }

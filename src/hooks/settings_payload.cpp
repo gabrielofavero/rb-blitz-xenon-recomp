@@ -383,6 +383,7 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
 #endif
     configuration.mobile_window_orientation = schema::CurrentReleaseUsesMobileWindowOrientation();
     const auto release = schema::CurrentReleaseSettings();
+    configuration.desktop_dynamic_resolution = !schema::UsesDeviceRenderScale(release);
     configuration.desktop_window_orientation = !configuration.mobile_window_orientation &&
         !schema::IsMobile(release.platform) && release.platform != schema::HostPlatform::kXbox;
     const auto native_basis = boot->service()->ResolutionProfileDisplay(false);

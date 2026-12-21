@@ -210,9 +210,7 @@ class CvarHotApplier : public HotApplier {
   bool Knows(SettingId id) const override {
     if (id == SettingId::kShowCurrency) return true;
     if (id == SettingId::kAntiAliasing) return true;
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (id == SettingId::kMobileRenderScaleMode) return true;
-#endif
     if (IsResolutionProfile(id) || IsDesktopDisplaySetting(id)) return true;
     if (IsControllerLayoutSetting(id) || id == SettingId::kInvertFaceButtons) return true;
     if (FindStoreRow(id) != nullptr) {
@@ -247,6 +245,15 @@ class CvarHotApplier : public HotApplier {
         return false;
       }
       return ApplyMobileGraphicsMode(ParseMobileRenderScaleMode(value.text), error);
+    }
+#else
+    if (id == SettingId::kMobileRenderScaleMode) {
+      if (value.kind != ValueKind::kEnum ||
+          (value.text != "off" && !IsAdaptiveMobileMode(ParseMobileRenderScaleMode(value.text)))) {
+        *error = "unsupported desktop graphics mode";
+        return false;
+      }
+      return ApplyDesktopGraphicsMode(ParseMobileRenderScaleMode(value.text), error);
     }
 #endif
     if (IsResolutionProfile(id)) return QueueResolutionProfile(id, value, error);

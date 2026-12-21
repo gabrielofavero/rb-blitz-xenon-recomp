@@ -14,6 +14,7 @@
 #include "profile/input_rows.h"
 #include "profile/face_buttons.h"
 #include "settings/schema.h"
+#include "settings/resolution_profiles.h"
 
 namespace rb_blitz::settings {
 namespace {
@@ -28,6 +29,21 @@ using bridge::WireValue;
 std::string ResolutionText(const Value& value) {
   if (IsAutoResolution(value)) return "auto";
   return std::to_string(value.width) + "x" + std::to_string(value.height);
+}
+
+bool IsDesktopDynamicMode(const Service* service) {
+  if (!service) return false;
+  const auto* descriptor = service->DescriptorFor(SettingId::kMobileRenderScaleMode);
+  return descriptor && std::any_of(descriptor->choices.begin(), descriptor->choices.end(),
+      [](const Choice& choice) { return choice.token == "off"; });
+}
+
+bool DesktopAdaptiveAvailable(const Service* service) {
+  if (!IsDesktopDynamicMode(service)) return false;
+  const auto basis = service->ResolutionProfileDisplay();
+  for (const auto id : {SettingId::kInterfaceResolution, SettingId::kGameplayResolution})
+    if (ProfileResolution(service->EffectiveValue(id).text, basis).height > 720) return true;
+  return false;
 }
 
 }  // namespace
@@ -157,6 +173,9 @@ bool ServiceSink::IsLocalToken(const std::string_view token) const {
 }
 
 Value ServiceSink::CurrentValue(const SettingId id) const {
+  if (id == SettingId::kMobileRenderScaleMode && IsDesktopDynamicMode(service_) &&
+      !DesktopAdaptiveAvailable(service_))
+    return Value{.kind = ValueKind::kEnum, .text = "off"};
   const auto staged = staged_.find(id);
   if (staged != staged_.end()) {
     return staged->second;
@@ -1112,7 +1131,8 @@ bool ServiceSink::Matches(const bridge::Request& request) const {
   if (request.setting == "song_management.unhide_ok")
     return WireValuesEqual(WireValue::Bool(unhide_songs_ok_), request.value);
   if (request.setting.starts_with("application.") ||
-      request.setting == "render_scale.adaptive_available") {
+      request.setting == "render_scale.adaptive_available" ||
+      request.setting == "render_scale.desktop_available") {
     WireValue current;
     return Get(request.setting, &current) && WireValuesEqual(current, request.value);
   }
@@ -1175,6 +1195,10 @@ bool ServiceSink::Acknowledged(const uint64_t request_id) const {
 }
 
 bool ServiceSink::Get(const std::string_view setting, WireValue* out) const {
+  if (setting == "render_scale.desktop_available") {
+    if (out) *out = WireValue::Bool(DesktopAdaptiveAvailable(service_));
+    return true;
+  }
   if (setting == "render_scale.adaptive_available") {
     // The presets use fixed tiers until device telemetry is qualified.
     if (out) *out = WireValue::Bool(false);

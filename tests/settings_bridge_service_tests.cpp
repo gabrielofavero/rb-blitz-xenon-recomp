@@ -265,7 +265,7 @@ void TestNamedRestoreProfiles() {
   CHECK_TRUE(h.Send("rbbz-settings/invoke/settings.restore_recommended/-").status == Status::kOk);
   CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
   CHECK_TRUE(h.service.RequestedValue(SettingId::kRhythmVerse).boolean);
-  CHECK_TRUE(h.service.RequestedValue(SettingId::kInterfaceResolution).text == "1280x720");
+  CHECK_TRUE(h.service.RequestedValue(SettingId::kInterfaceResolution).text == "native");
 }
 
 void TestRestoreDefaultsRetryAfterConflict() {
@@ -1043,6 +1043,47 @@ void TestMobileVideoModeCommit() {
   }
 }
 
+void TestDesktopDynamicResolution() {
+  BeginCase("desktop auto ceilings and adaptive mode survive the 720p-only menu");
+  for (const auto platform : {schema::HostPlatform::kWindows, schema::HostPlatform::kLinux,
+                             schema::HostPlatform::kMacOS}) {
+    const auto release = schema::SettingsForRelease(platform, "test");
+    Harness h(release);
+    CapabilitySnapshot caps;
+    caps.primary_display_size = {1920,1080};
+    h.service.SetCapabilities(caps);
+    constexpr auto mode = "graphics.mobile_render_scale_mode";
+    CHECK_TRUE(h.Holds("graphics.interface_resolution", WireValue::Text("native")));
+    CHECK_TRUE(h.Holds("graphics.gameplay_resolution", WireValue::Text("native")));
+    CHECK_TRUE(h.Holds("render_scale.desktop_available", WireValue::Bool(true)));
+    CHECK_TRUE(h.Holds(mode, WireValue::Text("performance")));
+    for (const char* choice : {"off", "performance", "quality"}) {
+      CHECK_TRUE(h.Send(std::string("rbbz-settings/set/") + mode + "/t:" + choice).status == Status::kOk);
+      CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+      CHECK_FALSE(h.sink.last_commit_requires_restart());
+      CHECK_TRUE(h.Holds(mode, WireValue::Text(choice)));
+      Service saved(h.paths, release);
+      CHECK_TRUE(saved.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+      CHECK_TRUE(saved.RequestedValue(SettingId::kMobileRenderScaleMode).text == choice);
+    }
+    for (const char* context : {"interface", "gameplay"}) {
+      CHECK_TRUE(h.Send(std::string("rbbz-settings/set/graphics.") + context +
+                        "_resolution/t:1280x720").status == Status::kOk);
+      CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+    }
+    CHECK_TRUE(h.Holds("render_scale.desktop_available", WireValue::Bool(false)));
+    CHECK_TRUE(h.Holds(mode, WireValue::Text("off")));
+    CHECK_TRUE(h.service.RequestedValue(SettingId::kMobileRenderScaleMode).text == "quality");
+    CHECK_TRUE(h.Send("rbbz-settings/set/graphics.gameplay_resolution/t:native").status == Status::kOk);
+    CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
+    CHECK_TRUE(h.Holds("render_scale.desktop_available", WireValue::Bool(true)));
+    CHECK_TRUE(h.Holds(mode, WireValue::Text("quality")));
+    Service reloaded(h.paths, release);
+    CHECK_TRUE(reloaded.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+    CHECK_TRUE(reloaded.RequestedValue(SettingId::kMobileRenderScaleMode).text == "quality");
+  }
+}
+
 void TestRenderScaleRiskQuery() {
   BeginCase("render risk asks about the typed candidate without staging a preference");
   Harness h(schema::SettingsForRelease(schema::HostPlatform::kWindows, "test", {}, true));
@@ -1150,6 +1191,7 @@ int main() {
   TestControllerFaceOrderChoice();
   TestSongManagementSettings();
   TestMobileVideoModeCommit();
+  TestDesktopDynamicResolution();
   TestRenderScaleRiskQuery();
   TestRestoreDefaultsConfirmationAction();
   TestNamedRestoreProfiles();

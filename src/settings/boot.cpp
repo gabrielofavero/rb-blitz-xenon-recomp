@@ -801,14 +801,14 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       recommendations[id] = value;
     }
 #endif
-    if (device_render_scale) {
-      const auto id = SettingId::kMobileRenderScaleMode;
-      recommendations[id] = service_->DescriptorFor(id)->compiled_default;
-    }
+    recommendations[SettingId::kMobileRenderScaleMode] =
+        service_->DescriptorFor(SettingId::kMobileRenderScaleMode)->compiled_default;
     for (const auto id : {SettingId::kInterfaceResolution, SettingId::kGameplayResolution}) {
       Value value; value.kind = ValueKind::kEnum;
-      const auto sustainable = capability_snapshot_.verified_sustainable_resolution;
-      value.text = RecommendedProfileResolution(service_->DescriptorFor(id)->choices, sustainable);
+      value.text = device_render_scale
+          ? RecommendedProfileResolution(service_->DescriptorFor(id)->choices,
+                                         capability_snapshot_.verified_sustainable_resolution)
+          : "native";
       recommendations[id] = value;
     }
     auto& store = service_->store();
@@ -824,8 +824,11 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
         const auto& doc = store.document();
         const auto saved = doc.values.find(id);
         const bool refresh = doc.automatic_policy_version != kPolicyVersion;
+        const bool desktop_ceiling = !device_render_scale &&
+            (id == SettingId::kInterfaceResolution || id == SettingId::kGameplayResolution);
         if (saved == doc.values.end() ||
-            (refresh && doc.origins.contains(id) && doc.origins.at(id) == Origin::kAutomatic))
+            ((refresh || desktop_ceiling) && doc.origins.contains(id) &&
+             doc.origins.at(id) == Origin::kAutomatic && !ValueEquals(saved->second, value)))
           store.MarkChanged(id, value, Origin::kAutomatic);
       }
       const auto resolution = service_->RequestedValue(SettingId::kResolution);
@@ -961,8 +964,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
                                     BootResolutionProfile(SettingId::kGameplayRenderScale).integer)
           : ProfileResolution(service_->EffectiveValue(SettingId::kGameplayResolution).text,
                               service_->ResolutionProfileDisplay());
-      // Reserve for the selected profiles on every platform. A conservative
-      // first boot must not allocate native-sized caches behind its 720p frame.
+      // Reserve for the selected resolution ceilings on every platform.
+      // Fixed low-resolution profiles need only their own capacity.
       profile_draw_scale_ = SelectedResolutionProfileDrawScale(profile_pixels, gameplay_pixels);
       profile_draw_scale_ = std::max(profile_draw_scale_, mobile_mode_ceiling_.capacity);
       const auto profile_plan = ProfileGuestFrame(profile_pixels, profile_draw_scale_);
@@ -1765,10 +1768,14 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
       for (const auto id : {SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
                             SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
         profiles[id] = BootResolutionProfile(id);
+      const bool device_scale = schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings());
+      auto mode = mobile_render_scale_mode_;
+      if (!device_scale && !title::settings_safe_graphics.Get() && !probe_render_active_)
+        mode = ParseMobileRenderScaleMode(service_->EffectiveValue(SettingId::kMobileRenderScaleMode).text);
       ConfigureResolutionProfiles(service_->ResolutionProfileDisplay(), screen_plan_.draw_scale,
-          schema::UsesDeviceRenderScale(schema::CurrentReleaseSettings()), profiles,
+          device_scale, profiles,
           auto_orientation || schema::UsesAdaptiveVideoModes(schema::CurrentReleaseSettings().platform),
-          mobile_render_scale_mode_,
+          mode,
           mobile_mode_ceiling_, service_->EffectiveValue(SettingId::kAntiAliasing).text == "native");
       WriteRuntimeSetting("gpu.xenos.present_source_aspect", "true", rex::SettingLayer::kTitle);
       WriteRuntimeSetting("gpu.xenos.clear_caches_on_present_resize", "true", rex::SettingLayer::kTitle);

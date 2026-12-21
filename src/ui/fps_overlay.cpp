@@ -2,25 +2,91 @@
 #include "ui/fps_overlay.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <fstream>
+#include <limits>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <string_view>
+#include <utility>
 
 #include <imgui.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/ui/ui_system.h>
 
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 #include "hooks/render_settings.h"
-#endif
-#if defined(RB_BLITZ_IOS)
 #include "platform/mobile_window_geometry.h"
+#if defined(RB_BLITZ_XBOX_UWP)
+#include <winrt/Windows.System.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <psapi.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#if defined(RB_BLITZ_IOS)
+#include <os/proc.h>
+#endif
 #endif
 #include "settings/runtime_settings.h"
 #include "ui/portrait_viewport.h"
 
 namespace rb_blitz::ui::fps {
 namespace {
+
+// Use the application's memory consumption and the device's memory limit.
+std::pair<uint64_t, uint64_t> ReadMemoryUsage() {
+#if defined(RB_BLITZ_XBOX_UWP)
+  try {
+    using winrt::Windows::System::MemoryManager;
+    return {MemoryManager::AppMemoryUsage(), MemoryManager::AppMemoryUsageLimit()};
+  } catch (const winrt::hresult_error&) {
+    return {};
+  }
+#elif defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS memory{};
+  MEMORYSTATUSEX system{};
+  system.dwLength = sizeof(system);
+  if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)) ||
+      !GlobalMemoryStatusEx(&system)) return {};
+  return {memory.WorkingSetSize, system.ullTotalPhys};
+#elif defined(__APPLE__)
+  task_vm_info_data_t memory{};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&memory), &count) !=
+      KERN_SUCCESS || count < TASK_VM_INFO_REV1_COUNT) return {};
+#if defined(RB_BLITZ_IOS)
+  return {memory.phys_footprint, memory.phys_footprint + os_proc_available_memory()};
+#else
+  uint64_t total = 0;
+  size_t size = sizeof(total);
+  if (sysctlbyname("hw.memsize", &total, &size, nullptr, 0) != 0) return {};
+  return {memory.phys_footprint, total};
+#endif
+#else
+  const auto kib = [](const char* path, std::string_view field) -> uint64_t {
+    std::ifstream file(path);
+    for (std::string key; file >> key;) {
+      if (key == field) {
+        uint64_t value = 0;
+        return file >> value ? value * 1024 : 0;
+      }
+      file.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+    return 0;
+  };
+  return {kib("/proc/self/status", "VmRSS:"), kib("/proc/meminfo", "MemTotal:")};
+#endif
+}
+
+void FormatMemory(char* buffer, size_t size, uint64_t bytes) {
+  if (bytes >= (1ull << 30))
+    std::snprintf(buffer, size, "%.1f GiB", double(bytes) / (1ull << 30));
+  else
+    std::snprintf(buffer, size, "%.0f MiB", double(bytes) / (1ull << 20));
+}
 
 class FpsOverlay final : public rex::ui::DialogBase {
  public:
@@ -31,27 +97,31 @@ class FpsOverlay final : public rex::ui::DialogBase {
     const ImVec2 display = io.DisplaySize;
     if (position == "off" || display.x <= 0 || display.y <= 0) return true;
 
-    const auto* graphics = REX_INTERFACE(rex::gpu::IGraphicsSystem);
+    auto* graphics = REX_INTERFACE(rex::gpu::IGraphicsSystem);
     if (!graphics) return true;
     const auto stats = graphics->GetFrameStats();
     if (!stats.frame_count) return true;
 
     const auto viewport = CurrentPortraitViewport();
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
-    const auto internal = settings::CurrentInternalRenderSize();
-    if (internal.width <= 0 || internal.height <= 0) return true;
-    char resolution[32];
-#if defined(RB_BLITZ_IOS)
-    std::snprintf(resolution, sizeof(resolution), "T: %dx%d", internal.width, internal.height);
-    char drawable[32]{};
+    auto internal = settings::CurrentInternalRenderSize();
+    if (internal.height <= 0)
+      internal.height = settings::BootRenderHeight() * graphics->GetSettings().resolution_scale_y.Get();
+    int display_height = int(std::lround(display.y * io.DisplayFramebufferScale.y));
     const auto geometry = platform::CurrentMobileWindowGeometry();
-    if (geometry.version)
-      std::snprintf(drawable, sizeof(drawable), "D: %dx%d", geometry.drawable_width,
-                    geometry.drawable_height);
-#else
-    std::snprintf(resolution, sizeof(resolution), "%d x %d", internal.width, internal.height);
-#endif
-#endif
+    if (geometry.active && geometry.drawable_height > 0) display_height = geometry.drawable_height;
+    else if (viewport.drawable_height > 0) display_height = viewport.drawable_height;
+    char resolution[48];
+    std::snprintf(resolution, sizeof(resolution), "%dp / %dp", internal.height, display_height);
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_memory_sample_) {
+      memory_ = ReadMemoryUsage();
+      next_memory_sample_ = now + std::chrono::seconds(1);
+    }
+    char used[24], total[24], memory[52];
+    FormatMemory(used, sizeof(used), memory_.first);
+    FormatMemory(total, sizeof(total), memory_.second);
+    std::snprintf(memory, sizeof(memory), "%s / %s", used, total);
 
     ImVec2 safe_min(0, 0), safe_max = display;
     if (viewport.width > 0 && viewport.height > 0 &&
@@ -72,20 +142,12 @@ class FpsOverlay final : public rex::ui::DialogBase {
     const float font_size = 16.f * scale;
     ImFont* font = ImGui::GetFont();
     ImVec2 text = font->CalcTextSizeA(font_size, FLT_MAX, 0, label);
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     const auto resolution_text = font->CalcTextSizeA(font_size, FLT_MAX, 0, resolution);
+    const auto memory_text = font->CalcTextSizeA(font_size, FLT_MAX, 0, memory);
     const float second_line = text.y + 2.f * scale;
-    text.x = std::max(text.x, resolution_text.x);
-    text.y = second_line + resolution_text.y;
-#endif
-#if defined(RB_BLITZ_IOS)
-    const float third_line = text.y + 2.f * scale;
-    if (drawable[0]) {
-      const auto drawable_text = font->CalcTextSizeA(font_size, FLT_MAX, 0, drawable);
-      text.x = std::max(text.x, drawable_text.x);
-      text.y = third_line + drawable_text.y;
-    }
-#endif
+    const float third_line = second_line + resolution_text.y + 2.f * scale;
+    text.x = std::max({text.x, resolution_text.x, memory_text.x});
+    text.y = third_line + memory_text.y;
     const ImVec2 size(text.x + padding.x * 2, text.y + padding.y * 2);
     if (size.x + margin * 2 > safe_max.x - safe_min.x ||
         size.y + margin * 2 > safe_max.y - safe_min.y) return true;
@@ -104,17 +166,16 @@ class FpsOverlay final : public rex::ui::DialogBase {
                         IM_COL32(0, 0, 0, 190), 4.f * scale);
     draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y},
                   IM_COL32_WHITE, label);
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y + second_line},
                   IM_COL32_WHITE, resolution);
-#endif
-#if defined(RB_BLITZ_IOS)
-    if (drawable[0])
-      draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y + third_line},
-                    IM_COL32_WHITE, drawable);
-#endif
+    draw->AddText(font, font_size, {origin.x + padding.x, origin.y + padding.y + third_line},
+                  IM_COL32_WHITE, memory);
     return true;
   }
+
+ private:
+  std::chrono::steady_clock::time_point next_memory_sample_{};
+  std::pair<uint64_t, uint64_t> memory_{};
 };
 }  // namespace
 

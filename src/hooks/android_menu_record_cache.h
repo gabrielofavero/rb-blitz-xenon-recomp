@@ -147,6 +147,7 @@ inline std::string Key(const std::vector<std::string>& locales, bool merge_provi
   key.Add(config.mobile_window_orientation);
   key.Add(config.native_results_screenshots);
   key.Add(config.render_scales_in_display);
+  key.Add(config.desktop_dynamic_resolution);
   key.Add(config.controller_layout_enabled);
   key.Add(config.refresh_row_on);
   key.Add(config.rhythmverse_row);

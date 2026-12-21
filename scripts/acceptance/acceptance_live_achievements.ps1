@@ -1,7 +1,7 @@
 # Windows opt-in cases. Prepare a disposable profile and position its game window as
 # described in live_achievements_coverage.json. This script attaches to that PID.
 param(
-    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox', 'AntiAliasing', 'NativeMsaa', 'TextureFiltering', 'DepthOfField', 'Force16By9', 'InterfaceOrientation', 'GameplayOrientation', 'ControllerFaceOrder')]
+    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox', 'AntiAliasing', 'NativeMsaa', 'TextureFiltering', 'DepthOfField', 'Force16By9', 'InterfaceOrientation', 'GameplayOrientation', 'DynamicResolution', 'DynamicResolutionFloor', 'PerformanceOverlay', 'ControllerFaceOrder')]
     [string]$Case = 'List',
     [int]$ProcessId,
     [string]$ProfileRoot,
@@ -42,7 +42,7 @@ $displayCase = $caseEntry.id -like 'DISPLAY-*'
 if ($gameplayCase -and (!$ExpectedValue -or !$AttemptActions -or !$AttemptScreen)) {
     throw 'Supply the expected saved value, inputs to start the next attempt, and an OCR pattern for gameplay.'
 }
-if ($displayCase -and !$ExpectedValue) { throw 'Supply the expected saved value.' }
+if ($displayCase -and $Case -ne 'DynamicResolutionFloor' -and !$ExpectedValue) { throw 'Supply the expected saved value.' }
 if ($Case -in @('Force16By9', 'NativeMsaa', 'GameplayOrientation') -and !$AttemptScreen) {
     throw 'Supply the OCR pattern for the resulting resolution, restart prompt, or gameplay HUD.'
 }
@@ -162,7 +162,16 @@ $receipt = [ordered]@{
 }
 
 try {
-    if ($gameplayCase -or $displayCase) {
+    if ($Case -eq 'DynamicResolutionFloor') {
+        Assert-FocusedRow 'settings_dynamic_resolution'
+        Save-Screen '00-floor' 'Dynamic Res\.?\s*:\s*Off' | Out-Null
+        Send-Input @('key:key_enter', 'key:lstick_left', 'key:lstick_right')
+        Save-Screen '01-floor' 'Dynamic Res\.?\s*:\s*Off' | Out-Null
+        if ((Read-LogDelta $initialLogOffset) -match "settings_apply: request mobile_render_scale_mode") {
+            throw 'A mode change was queued while both resolution ceilings were 720p.'
+        }
+        $receipt.checks += 'The only mode remains Off at 720p after Confirm, Left and Right.'
+    } elseif ($gameplayCase -or $displayCase) {
         $labelPattern = [regex]::Escape($caseEntry.label)
         $settingToken = [regex]::Escape(($caseEntry.setting -split '\.')[-1])
         $valuePattern = [regex]::Escape($ExpectedValue)
@@ -195,7 +204,14 @@ try {
             if ($AttemptActions) { Send-Input $AttemptActions }
         }
         $afterPattern = if ($AttemptScreen) { $AttemptScreen } else { $labelPattern }
-        Save-Screen '01-after' $afterPattern | Out-Null
+        $after = Save-Screen '01-after' $afterPattern
+        if ($Case -eq 'PerformanceOverlay' -and $ExpectedValue -ne 'off') {
+            foreach ($pattern in @('\d+\s*FPS', '\d+p\s*/\s*\d+p',
+                                   '\d+(?:[.,]\d+)?\s*[GM]iB\s*/\s*\d+(?:[.,]\d+)?\s*[GM]iB')) {
+                if ($after -notmatch $pattern) { throw "The overlay did not contain '$pattern': $after" }
+            }
+            $receipt.checks += 'The screenshot contains the three FPS, resolution and memory value lines.'
+        }
         $delta = Read-LogDelta $offset
         if ($delta -notmatch $consumer) { throw 'The game did not report the expected result in the original process.' }
         if ($Case -in @('InterfaceOrientation', 'GameplayOrientation')) {
