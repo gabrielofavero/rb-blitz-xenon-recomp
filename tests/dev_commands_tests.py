@@ -44,7 +44,7 @@ class DevCommandsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dev.preset("linux", "riscv64")
 
-    def test_mobile_preserves_source_and_forces_portrait(self):
+    def test_mobile_preserves_source_without_manual_orientation(self):
         source = self.root / "custom.toml"
         original = "# profile\n[launch]\ntarget = 'ultimate'\n"
         source.write_text(original)
@@ -53,8 +53,8 @@ class DevCommandsTests(unittest.TestCase):
         settings.write_text(text)
         copied = dev.mobile_profile(source)
         values = tomllib.loads(copied.with_name("settings.toml").read_text())
-        self.assertEqual(values["graphics"]["interface_orientation"], "portrait")
-        self.assertEqual(values["graphics"]["gameplay_orientation"], "portrait")
+        self.assertNotIn("interface_orientation", values["graphics"])
+        self.assertNotIn("gameplay_orientation", values["graphics"])
         self.assertEqual(values["graphics"]["aspect_ratio"], "auto")
         self.assertIs(values["graphics"]["force_16_by_9"], False)
         self.assertEqual(values["graphics"]["renderer"], "vulkan")
@@ -134,7 +134,18 @@ class DevCommandsTests(unittest.TestCase):
         self.assertIn("--log.file_name=path with spaces;$(echo nope)", args)
         self.assertIn(f"--blitz.runtime.dlc_root={self.root / 'out/no-dlc'}", args)
         copied = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("--blitz.runtime.launcher_profile=")))
-        self.assertEqual(tomllib.loads(copied.with_name("settings.toml").read_text())["graphics"]["interface_orientation"], "portrait")
+        self.assertNotIn("interface_orientation", tomllib.loads(copied.with_name("settings.toml").read_text()).get("graphics", {}))
+
+    def test_windowed_portrait_dimensions_are_forwarded(self):
+        build = self.root / "out/build/linux-amd64-release"
+        build.mkdir(parents=True)
+        (build / "rb_blitz").touch()
+        with patch.object(dev.platform, "machine", return_value="x86_64"), patch.object(dev, "execute", return_value=0) as run:
+            dev.run_game("linux", ["--windowed", "--ui.window_width=480", "--ui.window_height=800"])
+        args = run.call_args.args[0]
+        self.assertIn("--ui.fullscreen=false", args)
+        self.assertIn("--ui.window_width=480", args)
+        self.assertIn("--ui.window_height=800", args)
 
     def test_touch_is_opt_in_and_explicit_engine_override_follows_default(self):
         for target in ("linux", "mac"):

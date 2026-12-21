@@ -49,13 +49,12 @@ try {
 import pathlib, sys, tomllib
 file = pathlib.Path(sys.argv[1])
 doc = tomllib.loads(file.with_name('settings.toml').read_text())
-assert doc['graphics']['interface_orientation'] == 'portrait'
-assert doc['graphics']['gameplay_orientation'] == 'portrait'
+assert 'interface_orientation' not in doc['graphics']
+assert 'gameplay_orientation' not in doc['graphics']
 assert doc['graphics']['aspect_ratio'] == 'auto'
 assert doc['graphics']['force_16_by_9'] is False
 assert doc['graphics']['renderer'] == 'vulkan'
 assert doc['controller']['scheme'] == 'xbox-series'
-assert doc['provenance']['graphics.interface_orientation'] == 'manual'
 assert '# retain this comment' in file.with_name('settings.toml').read_text()
 '@
     & python -c $verify $copy
@@ -65,6 +64,11 @@ assert '# retain this comment' in file.with_name('settings.toml').read_text()
     }
     # Exercise launch-tag handling through the quick path with its launcher mocked.
     function Start-BlitzQuick { $script:launchArgs = @($args) }
+    Run-Blitz '--quick' '--windowed' '--ui.window_width=480' '--ui.window_height=800'
+    if ('--fullscreen=false' -notin $script:launchArgs -or
+        '--ui.window_width=480' -notin $script:launchArgs -or '--ui.window_height=800' -notin $script:launchArgs) {
+        throw 'Explicit portrait window dimensions were not forwarded.'
+    }
     Run-Blitz '--quick' '--mobile' "--launcher_profile=$profile" '--blitz.diagnostics.mouse_as_touch=false'
     if ('--blitz.diagnostics.mobile_preview=true' -notin $script:launchArgs -or '--mobile' -in $script:launchArgs) {
         throw 'Mobile launch tag did not enable the mobile settings policy.'

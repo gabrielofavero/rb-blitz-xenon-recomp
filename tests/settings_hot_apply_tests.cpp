@@ -123,7 +123,7 @@ constexpr SettingId kRowsThatMustBeHot[] = {
     SettingId::kProgressBar, SettingId::kShowTimer, SettingId::kShowPb,
     SettingId::kShowSteak, SettingId::kInputViewer,
     SettingId::kAntiAliasing, SettingId::kFiltering, SettingId::kDisableDof,
-    SettingId::kForce16By9, SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation,
+    SettingId::kForce16By9,
 };
 
 void ControllerCatalogUsesStableTokens() {
@@ -184,7 +184,7 @@ void StrategyTableIsComplete() {
              descriptor.strategy == ApplicationStrategy::kRestart);
   }
 
-  CHECK_EQ(hot, 50);
+  CHECK_EQ(hot, 48);
   const auto* shortcuts = rb_blitz::settings::schema::FindRow(SettingId::kScrollbarShortcuts);
   CHECK_TRUE(shortcuts && shortcuts->descriptor.compiled_default.boolean);
   for (const SettingId id : {SettingId::kLanguage, SettingId::kHiddenSongsInSearch,

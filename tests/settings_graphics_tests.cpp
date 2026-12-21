@@ -26,6 +26,7 @@
 #include "settings/graphics_boot.h"
 #include "loading/crash_dialog_state.h"
 #include "settings/resolution_profiles.h"
+#include "settings/portrait_render_target.h"
 #include "settings/render_profile_resources.h"
 #include "settings/schema.h"
 #include "settings/service.h"
@@ -1367,7 +1368,7 @@ void TestMobileOrientationRecovery() {
 }
 
 void TestSafeProfileDefaultsAndRestore() {
-  BeginCase("first boot and Restore Recommended use the conservative device profile before allocation");
+  BeginCase("first boot and Restore Recommended use Auto desktop ceilings and conservative mobile tiers");
   std::error_code code;
   const auto base = fs::temp_directory_path(code) / "rb_blitz-profile-defaults";
   fs::remove_all(base, code);
@@ -1390,8 +1391,8 @@ void TestSafeProfileDefaultsAndRestore() {
         }
       } else {
         for (const auto id : {SettingId::kInterfaceResolution, SettingId::kGameplayResolution}) {
-          CHECK_TRUE(service.EffectiveValue(id).text == "1565x720");
-          service.store().MarkChanged(id, EnumV("native"), Origin::kManual);
+          CHECK_TRUE(service.EffectiveValue(id).text == "native");
+          service.store().MarkChanged(id, EnumV("1565x720"), Origin::kManual);
         }
       }
       CHECK_TRUE(service.store().Save().errors.empty());
@@ -1402,7 +1403,7 @@ void TestSafeProfileDefaultsAndRestore() {
         CHECK_EQ(service.EffectiveValue(SettingId::kInterfaceRenderScale).integer, 720);
         CHECK_EQ(service.EffectiveValue(SettingId::kGameplayRenderScale).integer, 720);
       } else {
-        CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceResolution).text == "1565x720");
+        CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceResolution).text == "native");
       }
     }
     Service restarted(paths, release);
@@ -1410,7 +1411,7 @@ void TestSafeProfileDefaultsAndRestore() {
     restarted.SetCapabilities(caps);
     if (schema::IsMobile(platform))
       CHECK_EQ(restarted.EffectiveValue(SettingId::kInterfaceRenderScale).integer, 720);
-    else CHECK_TRUE(restarted.EffectiveValue(SettingId::kInterfaceResolution).text == "1565x720");
+    else CHECK_TRUE(restarted.EffectiveValue(SettingId::kInterfaceResolution).text == "native");
   }
   fs::remove_all(base, code);
 }
@@ -1551,6 +1552,19 @@ int main() {
   TestProfileTextureUsers();
   TestSafeResolutionProfiles();
   TestProfileResolutionChoices();
+  BeginCase("desktop window orientation follows drawable dimensions and retains the resolution ceiling");
+  const auto landscape_window = PlanDesktopWindowFrame({2560,1440}, {1200,800}, 2);
+  CHECK_TRUE(landscape_window.target.supported);
+  CHECK_TRUE(IsSize(landscape_window.target.guest_size,1280,720));
+  const auto portrait_window = PlanDesktopWindowFrame({2560,1440}, {480,800}, 2);
+  CHECK_TRUE(portrait_window.target.supported);
+  CHECK_TRUE(IsSize(portrait_window.target.guest_size,432,720));
+  CHECK_EQ(portrait_window.projection_source_width,1280u);
+  const auto adaptive_portrait = PlanDesktopWindowFrame({1280,720}, {480,800}, 2);
+  CHECK_TRUE(IsSize(adaptive_portrait.target.guest_size,216,360));
+  const auto portrait_monitor = PlanDesktopWindowFrame({1080,1920}, {1080,1920}, 3);
+  CHECK_TRUE(IsSize(portrait_monitor.target.guest_size,360,640));
+  CHECK_TRUE(!PlanDesktopWindowFrame({1920,1080}, {0,0}, 2).target.supported);
   BeginCase("desktop adaptive tiers preserve aspect, ceiling and the 720p floor");
   CHECK_TRUE(DesktopResolutionTiers({1280,720}) == std::vector<int>{720});
   CHECK_TRUE(DesktopResolutionTiers({1024,600}) == std::vector<int>{600});
@@ -1604,8 +1618,8 @@ int main() {
       if (row.id == SettingId::kLoadGuard) CHECK_TRUE(row.compiled_default.text == "60s");
       if (row.id == SettingId::kOrientation) CHECK_TRUE(row.availability == Availability::kHidden);
       if (row.id == SettingId::kInterfaceOrientation || row.id == SettingId::kGameplayOrientation) {
-        CHECK_EQ(row.availability == Availability::kHidden, schema::IsMobile(platform));
-        CHECK_TRUE(row.strategy == ApplicationStrategy::kHot);
+        CHECK_TRUE(row.availability == Availability::kHidden);
+        CHECK_TRUE(row.strategy == ApplicationStrategy::kRestart);
       }
       if (row.id == SettingId::kSettingsLabelSize) CHECK_TRUE(row.compiled_default.text == "big");
       if (row.id == SettingId::kInterfaceResolution || row.id == SettingId::kGameplayResolution) {

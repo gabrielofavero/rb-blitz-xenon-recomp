@@ -799,10 +799,6 @@ bool rb_blitz::settings::QueueDesktopDisplaySetting(SettingId id, const Value& v
     g_desktop_display_change.basis = basis;
     g_desktop_display_change.choices = std::move(choices);
     g_desktop_display_change.profiles = profiles;
-  } else {
-    if (!DesktopOrientationRouteReady()) return fail("desktop orientation layouts are unavailable");
-    if (value.kind != ValueKind::kEnum || (value.text != "portrait" && value.text != "landscape"))
-      return fail("invalid desktop orientation");
   }
   g_desktop_display_change.settings.insert_or_assign(id, value);
   g_desktop_display_change.generation = ++g_desktop_display_generation;
@@ -1061,7 +1057,9 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   DesktopDisplayChange desktop;
   const bool game = input::GameplayResolutionActive();
   const bool game_screen = input::GameScreenActive();
-  const bool follows_window = schema::CurrentReleaseUsesMobileWindowOrientation();
+  const bool mobile_window = schema::CurrentReleaseUsesMobileWindowOrientation();
+  const bool desktop_window = DesktopOrientationRouteReady();
+  const bool follows_window = mobile_window || desktop_window;
   const auto geometry = follows_window ? platform::CurrentMobileWindowGeometry()
                                        : platform::MobileWindowGeometry{};
   if (follows_window && !geometry.active) return;
@@ -1074,14 +1072,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     std::lock_guard lock(g_profiles_mutex);
     desktop = g_desktop_display_change;
   }
-  const auto portrait = [&](SettingId id, bool running) {
-    const auto next = desktop.settings.find(id);
-    return next == desktop.settings.end() ? running : next->second.text == "portrait";
-  };
-  const bool interface_portrait = follows_window ? geometry.IsPortrait() :
-      portrait(SettingId::kInterfaceOrientation, InterfacePortraitEnabled());
-  const bool gameplay_portrait = follows_window ? interface_portrait :
-      portrait(SettingId::kGameplayOrientation, GameplayPortraitEnabled());
+  const bool interface_portrait = follows_window ? geometry.IsPortrait() : InterfacePortraitEnabled();
+  const bool gameplay_portrait = follows_window ? interface_portrait : GameplayPortraitEnabled();
   const bool autosave_warning = input::MenuScreenIs("autosave_warning_screen");
   const bool compact = follows_window ? geometry.IsPortrait()
       : CompactPortraitContext(game_screen, game, interface_portrait, gameplay_portrait,
@@ -1103,13 +1095,14 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   const auto accept_geometry = [&]([[maybe_unused]] uint32_t width, [[maybe_unused]] uint32_t height) {
     if (!follows_window) return;
 #if !defined(RB_BLITZ_XBOX_UWP)
-    rex::kernel::xboxkrnl::VdSetGuestSwapGeometry(geometry.version, width, height,
-                                                geometry.drawable_width, geometry.drawable_height);
+    if (mobile_window)
+      rex::kernel::xboxkrnl::VdSetGuestSwapGeometry(geometry.version, width, height,
+                                                  geometry.drawable_width, geometry.drawable_height);
 #endif
     if (!geometry_change) return;
     g_render_geometry_version = geometry.version;
-    [[maybe_unused]] const auto previous_drawable = g_mobile_layout_extent.exchange(
-        (uint64_t(geometry.drawable_width) << 32) | uint32_t(geometry.drawable_height));
+    [[maybe_unused]] const auto previous_drawable = mobile_window ? g_mobile_layout_extent.exchange(
+        (uint64_t(geometry.drawable_width) << 32) | uint32_t(geometry.drawable_height)) : 0;
     g_interface_portrait = g_gameplay_portrait = g_active_portrait = geometry.IsPortrait();
 #if defined(RB_BLITZ_IOS)
     const auto previous_render = CurrentInternalRenderSize();
@@ -1128,8 +1121,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     ui::PublishPortraitViewport({float(geometry.logical_width), float(geometry.logical_height),
         float(geometry.safe_x), float(geometry.safe_y), float(geometry.safe_width),
         float(geometry.safe_height), geometry.version, geometry.drawable_width, geometry.drawable_height});
-    REXLOG_INFO("mobile_geometry: guest version={} surface={} target={}x{} drawable={}x{} "
-                "safe={},{} {}x{}", geometry.version, geometry.surface, width, height,
+    REXLOG_INFO("{}: guest version={} surface={} target={}x{} drawable={}x{} "
+                "safe={},{} {}x{}", mobile_window ? "mobile_geometry" : "desktop_geometry", geometry.version, geometry.surface, width, height,
                 geometry.drawable_width, geometry.drawable_height, geometry.safe_x, geometry.safe_y,
                 geometry.safe_width, geometry.safe_height);
   };
@@ -1247,13 +1240,18 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
         window.started = {};
       }
       if (IsAdaptiveMobileMode(mode) && pixels.height > 720) {
-        const bool stable = !first_frame && desktop.settings.empty() && desktop_stable;
+        const bool stable = !first_frame && !geometry_change && desktop.settings.empty() && desktop_stable;
         desktop_trial = SampleDesktopTier(window, game, stable, desktop_route);
         pixels = DesktopResolutionAtTier(pixels, desktop_trial.value_or(window.controller.tier()));
       }
     }
 #endif
-    if (follows_window) {
+    if (desktop_window) {
+      const auto desktop_frame = PlanDesktopWindowFrame(pixels,
+          {geometry.drawable_width, geometry.drawable_height}, scale);
+      plan = desktop_frame.target;
+      source_plan.guest_size.width = int(desktop_frame.projection_source_width);
+    } else if (mobile_window) {
       const bool allow_tall_portrait =
 #if defined(RB_BLITZ_IOS)
           !title::settings_safe_graphics.Get();
@@ -1386,8 +1384,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     static uint64_t unsupported_geometry = 0;
     if (geometry_change && unsupported_geometry != geometry.version) {
       unsupported_geometry = geometry.version;
-      REXLOG_WARN("mobile_geometry: version={} unsupported target at existing capacity={} tier={}",
-                  geometry.version, scale, selected.integer);
+      REXLOG_WARN("{}: version={} unsupported target at existing capacity={}",
+                  mobile_window ? "mobile_geometry" : "desktop_geometry", geometry.version, scale);
     }
     defer("unsupported_frame");
     if (!desktop.settings.empty()) acknowledge(false, "desktop layout cannot use this frame");
@@ -1648,6 +1646,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
         std::lock_guard lock(g_profiles_mutex);
         g_mobile_windows[game ? 1 : 0].controller.Defer();
       }
+#else
+      defer("window_geometry_changed");
 #endif
       return;
     }

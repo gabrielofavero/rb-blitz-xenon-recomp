@@ -836,9 +836,19 @@ std::optional<MouseAction> LandscapePresetArrowAt(PPCContext& ctx, uint8_t* base
 
 bool MouseSupportEnabled() { return true; }
 std::optional<uint64_t> MobilePointerGeometryVersion() {
-  if (!settings::schema::CurrentReleaseUsesMobileWindowOrientation()) return 0;
-  const auto presented = platform::CurrentPresentedMobileGeometry();
+  const bool mobile = settings::schema::CurrentReleaseUsesMobileWindowOrientation();
+  if (!mobile && !settings::DesktopOrientationRouteReady()) return 0;
   const auto window = platform::CurrentMobileWindowGeometry();
+  if (!mobile) {
+    // Desktop backends share the guest frame boundary. Do not reuse a mouse
+    // target from the old view while the replacement layout is being installed.
+    const auto viewport = ui::CurrentPortraitViewport();
+    if (!viewport.geometry_version) return 0;
+    if (window.active && window.version && viewport.geometry_version == window.version)
+      return window.version;
+    return std::nullopt;
+  }
+  const auto presented = platform::CurrentPresentedMobileGeometry();
   if (window.version && window.active && presented.active && window.version == presented.version)
     return window.version;
   return std::nullopt;

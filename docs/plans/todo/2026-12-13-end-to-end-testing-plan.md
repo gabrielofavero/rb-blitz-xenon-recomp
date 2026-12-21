@@ -31,7 +31,7 @@ and qualification.
 - The [Windows settings coverage inventory](../../../scripts/acceptance/live_achievements_coverage.json)
   defines `GAME-01` through `GAME-08` for changing Gameplay settings and consuming the
   saved values through the next song or pause retry in the same process.
-- The same inventory defines `DISPLAY-01` through `DISPLAY-07` for renderer receipts,
+- The same inventory defines `DISPLAY-01` through `DISPLAY-06` for renderer receipts,
   the Native 2x restart boundary, display proportions, and independent desktop orientations.
 - The [Windows diagnostics](../../engine/diagnostics.md) provide UI observation,
   screenshots, and guest trace events. The [shader route](../../../scripts/shaders/shader_run_route.ps1)
@@ -106,6 +106,12 @@ touch and a controller. Exercise Continue and Save Screenshot where offered.
 | IOS-DISPLAY-02 | Rotate between portrait and both landscape directions during continuous use, with time for each result to settle. Capture at the device recording rate and check every encoded frame for solid magenta bands. Repeat in menus and in Pause with an adaptive mode and a user-selected fixed mode. | Physical ARM64 iPhone and iPad through MoltenVK. Use the same checker without `--after-interruption`. Keep each menu or Pause fixture in a separate log and recording. The checker is opt-in and consumes captures from a signed build. |
 | IOS-DISPLAY-03 | In Quality and Performance, rotate from warmed landscape to portrait and back on the same route. Repeat in menus, gameplay and Pause at native and subnative render scales. Check that the overlay display height follows the drawable and the first matching presented render height keeps the previous render scale, within guest pixel rounding. At native scale on a 2622×1206 iPhone, both values become 2622p in portrait. Verify layout and hit regions with touch and a controller. | Physical ARM64 iPhone and iPad through MoltenVK. Use `swift scripts/acceptance/check_ios_rotation.swift GAME_LOG RECORDING --preserve-scale` on the log and recording from each run. Device input and capture automation are pending. |
 | IOS-DISPLAY-04 | Cold launch directly in portrait in Quality and Performance. Keep the device upright through the first usable menu. The first presented portrait target must use the admitted startup density. At native density on a 2622×1206 iPhone, both overlay heights read 2622p before adaptive sampling changes the render height. Check the title and first menu for clipping, then enter a song and verify that adaptive scaling continues. | Physical ARM64 iPhone and iPad through MoltenVK. Use `swift scripts/acceptance/check_ios_rotation.swift GAME_LOG RECORDING --portrait-startup` with logs and video beginning at launch. Device input and capture automation are pending. |
+
+DISPLAY-06 resizes a windowed desktop fixture from portrait to landscape,
+asserting that the guest target follows the drawable and recording both views.
+The former manual gameplay orientation case is retired. Qualify the automatic
+route in menus, Pause and a pinned song on Windows D3D12/Vulkan, Linux and macOS.
+Use explicit portrait window dimensions at launch to cover initial layout.
 
 The [adaptive video cases](../../../scripts/acceptance/adaptive_video_coverage.json)
 track fresh Performance defaults, upgrades from automatic Quality, preserved

@@ -10,7 +10,6 @@
 #include <rex/gpu/graphics_presentation.h>
 #include "hooks/render_settings.h"
 #include "input/native_menu.h"
-#include "platform/window_host.h"
 #if defined(RB_BLITZ_IOS)
 #include "platform/ios_display.h"
 #elif defined(RB_BLITZ_ANDROID)
@@ -22,8 +21,6 @@
 #include <SDL3/SDL.h>
 #endif
 #include <algorithm>
-#include <array>
-#include <optional>
 
 namespace rb_blitz::ui {
 namespace {
@@ -38,7 +35,6 @@ SDL_Window* GetSDLWindow(rex::ui::IUISystem& context) {
 bool ObserveWindow(SDL_Window* window, [[maybe_unused]] rex::ui::IUISystem* repair_queue = nullptr,
                    [[maybe_unused]] bool repair_frame = false) {
   using namespace platform;
-  if (!settings::schema::CurrentReleaseUsesMobileWindowOrientation()) return false;
   if (!window || !SDL_IsMainThread()) return true;
   MobileWindowSample sample;
   sample.window = sample.surface = SDL_GetWindowID(window);
@@ -67,21 +63,35 @@ bool ObserveWindow(SDL_Window* window, [[maybe_unused]] rex::ui::IUISystem* repa
 #elif defined(RB_BLITZ_ANDROID)
   CompleteAndroidWindowSample(sample);
 #else
-  const bool portrait = sample.logical_width < sample.logical_height;
+  const bool portrait = sample.drawable_width < sample.drawable_height;
   sample.orientation = portrait ? MobileOrientation::kPortrait
       : preview_cutout_on_right ? MobileOrientation::kLandscapeRight
                                 : MobileOrientation::kLandscapeLeft;
-  const int inset = std::min(44, std::min(sample.logical_width, sample.logical_height) / 8);
-  sample.safe_x = !portrait && !preview_cutout_on_right ? inset : 0;
-  sample.safe_y = portrait ? inset : 0;
-  sample.safe_width = sample.logical_width - (portrait ? 0 : inset);
-  sample.safe_height = sample.logical_height - (portrait ? inset + inset / 2 : 0);
+  if (settings::schema::CurrentReleaseUsesMobileWindowOrientation()) {
+    const int inset = std::min(44, std::min(sample.logical_width, sample.logical_height) / 8);
+    sample.safe_x = !portrait && !preview_cutout_on_right ? inset : 0;
+    sample.safe_y = portrait ? inset : 0;
+    sample.safe_width = sample.logical_width - (portrait ? 0 : inset);
+    sample.safe_height = sample.logical_height - (portrait ? inset + inset / 2 : 0);
+  } else {
+    SDL_Rect safe{};
+    if (SDL_GetWindowSafeArea(window, &safe)) {
+      sample.safe_x = safe.x;
+      sample.safe_y = safe.y;
+      sample.safe_width = safe.w;
+      sample.safe_height = safe.h;
+    } else {
+      sample.safe_width = sample.logical_width;
+      sample.safe_height = sample.logical_height;
+    }
+  }
 #endif
   const auto before = CurrentMobileWindowGeometry();
   const auto after = g_mobile_window_geometry.Publish(sample);
   if (after.version != before.version)
-    REXLOG_INFO("mobile_geometry: request version={} window={} surface={} orientation={} "
+    REXLOG_INFO("{}: request version={} window={} surface={} orientation={} "
                 "logical={}x{} drawable={}x{} safe={},{} {}x{}",
+                settings::schema::CurrentReleaseUsesMobileWindowOrientation() ? "mobile_geometry" : "desktop_geometry",
                 after.version, after.window, after.surface, int(after.orientation),
                 after.logical_width, after.logical_height, after.drawable_width, after.drawable_height,
                 after.safe_x, after.safe_y, after.safe_width, after.safe_height);
@@ -104,7 +114,9 @@ class GameplayPresentation final : public rex::ui::DialogBase {
 #else
     (void)io;
     auto* window = GetSDLWindow(context_);
-    const bool follows_window = ObserveWindow(window, &context_);
+    ObserveWindow(window, &context_);
+    const bool mobile_window = settings::schema::CurrentReleaseUsesMobileWindowOrientation();
+    const bool follows_window = mobile_window || settings::DesktopOrientationRouteReady();
     int width = 0, height = 0;
     SDL_Rect safe{};
     if (window && !follows_window) {
@@ -113,8 +125,6 @@ class GameplayPresentation final : public rex::ui::DialogBase {
     }
     PortraitViewport viewport{float(width), float(height), float(safe.x), float(safe.y),
                               float(safe.w), float(safe.h)};
-    if (!follows_window && window && settings::DesktopOrientationRouteReady())
-      UpdateDesktopLayoutViewport(window, viewport);
 #if defined(RB_BLITZ_IOS)
     void* native_window = window ? SDL_GetPointerProperty(
         SDL_GetWindowProperties(window), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr) : nullptr;
@@ -123,7 +133,7 @@ class GameplayPresentation final : public rex::ui::DialogBase {
 #endif
 #if !defined(RB_BLITZ_XBOX_UWP)
     if (follows_window) {
-      if (auto* presentation = presentation_()) {
+      if (auto* presentation = mobile_window ? presentation_() : nullptr) {
         const auto version = presentation->GetPresentationState().presented_geometry_version;
         if (platform::g_mobile_window_geometry.ConfirmPresentation(version))
           REXLOG_INFO("mobile_geometry: presented version={}", version);
@@ -146,9 +156,6 @@ class GameplayPresentation final : public rex::ui::DialogBase {
     const bool portrait = false;
 #else
     const bool portrait = game ? settings::GameplayPortraitEnabled() : settings::InterfacePortraitEnabled();
-    if (!follows_window && (!orientation_ || *orientation_ != portrait)) {
-      if (ApplyOrientation(portrait)) orientation_ = portrait;
-    }
 #endif
     const bool compact = settings::CompactPortraitRenderTargetActive();
 #if defined(RB_BLITZ_XBOX_UWP)
@@ -207,77 +214,9 @@ class GameplayPresentation final : public rex::ui::DialogBase {
                 compact ? "compact portrait" : "landscape");
     return true;
   }
-#if !defined(RB_BLITZ_XBOX_UWP)
-  void UpdateDesktopLayoutViewport(SDL_Window* window, PortraitViewport& viewport) {
-    if (viewport.width <= 0 || viewport.height <= 0) return;
-    SDL_GetWindowSizeInPixels(window, &viewport.drawable_width, &viewport.drawable_height);
-    const std::array orientation{settings::InterfacePortraitEnabled(),
-                                 settings::GameplayPortraitEnabled(), input::GameScreenActive()};
-    const bool portrait = orientation[orientation[2] ? 1 : 0];
-    const auto crop_height = settings::BootPortraitHeight();
-    const auto crop_width = settings::BootPortraitWidth();
-    if (portrait && crop_height && crop_width && viewport.width > viewport.height) {
-      // Fullscreen keeps the native window size. Lay out the guest inside its centered crop.
-      const float aspect = float(crop_width) / crop_height;
-      const float width = std::min(viewport.width, viewport.height * aspect);
-      const float left = (viewport.width - width) / 2;
-      const float safe_left = std::clamp(viewport.safe_x - left, 0.f, width);
-      const float safe_right = std::clamp(viewport.safe_x + viewport.safe_width - left, safe_left, width);
-      viewport.safe_x = safe_left;
-      viewport.safe_width = safe_right - safe_left;
-      viewport.width = width;
-      viewport.drawable_width = std::min(viewport.drawable_width, int(viewport.drawable_height * aspect));
-    }
-    const auto previous = CurrentPortraitViewport();
-    if (layout_orientation_ != orientation || viewport.width != previous.width ||
-        viewport.height != previous.height || viewport.drawable_width != previous.drawable_width ||
-        viewport.drawable_height != previous.drawable_height || viewport.safe_x != previous.safe_x ||
-        viewport.safe_y != previous.safe_y || viewport.safe_width != previous.safe_width ||
-        viewport.safe_height != previous.safe_height) {
-      layout_orientation_ = orientation;
-      ++layout_revision_;
-    }
-    viewport.geometry_version = layout_revision_;
-  }
-
-  bool ApplyOrientation(bool portrait) {
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
-    (void)portrait;
-    return false;
-#else
-    if (platform::window_host::Active()) return platform::window_host::SetOrientation(portrait);
-    const auto native = context_.GetNativeWindow();
-    if (!native || !native->sdl) return false;
-    auto* window = static_cast<SDL_Window*>(native->sdl);
-    if (SDL_GetWindowFlags(window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))
-      return true;
-    int width = 0, height = 0;
-    if (!SDL_GetWindowSize(window, &width, &height) || width <= 0 || height <= 0) return false;
-    if ((width < height) == portrait) return true;
-    window_sizes_[width < height] = {width, height};
-    auto target = window_sizes_[portrait];
-    if (!target.x) target = {height, width};
-    SDL_Rect usable{};
-    if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window), &usable)) {
-      int top = 0, left = 0, bottom = 0, right = 0;
-      SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right);
-      const double fit = std::min({1., double(std::max(1, usable.w - left - right)) / target.x,
-                                      double(std::max(1, usable.h - top - bottom)) / target.y});
-      target = {std::max(1, int(target.x * fit)), std::max(1, int(target.y * fit))};
-    }
-    return SDL_SetWindowSize(window, target.x, target.y);
-#endif
-  }
-#endif
   rex::ui::IUISystem& context_;
 #if defined(RB_BLITZ_IOS)
   platform::IOSRefreshRateHint refresh_rate_;
-#endif
-#if !defined(RB_BLITZ_XBOX_UWP)
-  std::optional<bool> orientation_;
-  std::array<SDL_Point, 2> window_sizes_{};
-  std::optional<std::array<bool, 3>> layout_orientation_;
-  uint64_t layout_revision_ = 0;
 #endif
   std::function<rex::gpu::IGraphicsPresentation*()> presentation_;
   std::function<void()> preview_notification_;

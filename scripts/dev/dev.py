@@ -101,32 +101,11 @@ def profile_path(target: str, build: Path, explicit: str = "") -> Path:
     return (build if portable(build) else config) / "launcher.toml"
 
 
-def set_scalars(text: str, section: str, values: dict[str, str]) -> str:
-    """Edit only scalar lines in one table, retaining comments and other tables."""
-    table = re.search(r"(?ms)^\[" + re.escape(section) + r"\][^\r\n]*\r?\n(.*?)(?=^\[|\Z)", text)
-    body = table[1] if table else ""
-    for key, value in values.items():
-        pattern = r"(?m)^[ \t]*(?:" + re.escape(key) + "|'" + re.escape(key) + "'|\"" + re.escape(key) + r"\")[ \t]*=[^\r\n]*"
-        rendered = f"'{key}'" if "." in key else key
-        line = f"{rendered} = {value}"
-        if re.search(pattern, body):
-            body = re.sub(pattern, lambda _: line, body)
-        else:
-            body = body.rstrip() + "\n" + line + "\n"
-    replacement = f"[{section}]\n{body}"
-    return text[:table.start()] + replacement + text[table.end():] if table else text.rstrip() + "\n\n" + replacement
-
-
-def mobile_profile(source: Path, fixed_portrait: bool = True) -> Path:
+def mobile_profile(source: Path) -> Path:
     settings_name = "settings.toml" if source.name == "launcher.toml" else source.stem + ".game-settings.toml"
     settings = source.with_name(settings_name)
     text = settings.read_text(encoding="utf-8") if settings.is_file() else "schema_version = 1\n"
     tomllib.loads(text)  # Refuse malformed input before creating a session.
-    if fixed_portrait:
-        text = set_scalars(text, "graphics", {"interface_orientation": "'portrait'",
-                                              "gameplay_orientation": "'portrait'"})
-        text = set_scalars(text, "provenance", {f"graphics.{key}": "'manual'" for key in
-                                              ("interface_orientation", "gameplay_orientation")})
     parent = ROOT / "out/dev-mobile"
     parent.mkdir(parents=True, exist_ok=True)
     session = Path(tempfile.mkdtemp(dir=parent))
@@ -234,7 +213,7 @@ def run_game(target: str, args: list[str]) -> int:
         defaults += ["--blitz.diagnostics.mobile_preview=true"]
         if rotation_preview:
             defaults += ["--blitz.diagnostics.mobile_rotation_preview=true"]
-        profile_copy = mobile_profile(source, fixed_portrait=not rotation_preview)
+        profile_copy = mobile_profile(source)
         forward = [f"--blitz.runtime.launcher_profile={profile_copy}", *remaining]
     return execute([str(binary), *defaults, *forward], build)
 

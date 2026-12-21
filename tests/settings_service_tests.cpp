@@ -1719,7 +1719,7 @@ void TestIOSImporterDefault() {
 }
 
 void TestMobilePreviewSettings() {
-  BeginCase("fixed desktop mobile preview keeps desktop orientation rows and the native graphics backend");
+  BeginCase("desktop mobile preview uses automatic orientation and the native graphics backend");
   const auto mobile_rows = schema::BuildDescriptors(CapabilitySnapshot{},
       schema::SettingsForRelease(schema::HostPlatform::kIOS, "test"));
   for (const auto platform : {schema::HostPlatform::kWindows, schema::HostPlatform::kLinux,
@@ -1733,13 +1733,12 @@ void TestMobilePreviewSettings() {
     for (const auto& row : mobile_rows) {
       const auto* preview = service.DescriptorFor(row.id);
       const bool device_mode_only = row.id == SettingId::kVsync ||
-          row.id == SettingId::kInterfaceRenderScale || row.id == SettingId::kGameplayRenderScale ||
-          row.id == SettingId::kInterfaceOrientation || row.id == SettingId::kGameplayOrientation;
+          row.id == SettingId::kInterfaceRenderScale || row.id == SettingId::kGameplayRenderScale;
       CHECK_TRUE(preview && preview->availability ==
           (device_mode_only ? Availability::kVisible : row.availability));
     }
-    CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait");
-    CHECK_TRUE(service.EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
+    CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).kind == ValueKind::kNone);
+    CHECK_TRUE(service.EffectiveValue(SettingId::kGameplayOrientation).kind == ValueKind::kNone);
     CHECK_FALSE(service.EffectiveValue(SettingId::kShowRunComparison).boolean);
     CHECK_TRUE(service.EffectiveValue(SettingId::kHideExitGame).boolean);
     for (const auto native : {DisplayMode{2560, 1080}, {3440, 1440}, {5120, 1440}}) {
@@ -1887,42 +1886,39 @@ void TestIOSReleaseSettings() {
 }
 
 void TestOrientationProfiles() {
-  BeginCase("desktop orientation profiles persist mixed choices and restore platform defaults");
+  BeginCase("desktop ignores retired orientation preferences and preserves them on disk");
   for (const auto platform : {schema::HostPlatform::kWindows, schema::HostPlatform::kLinux,
                               schema::HostPlatform::kMacOS}) {
     Scratch scratch;
     const auto paths = Paths(scratch);
     const auto release = schema::SettingsForRelease(platform, "test");
-    const auto expected = "landscape";
+    WriteFile(paths.settings_file, "schema_version = 1\n[graphics]\ninterface_orientation = 'landscape'\n"
+                                    "gameplay_orientation = 'portrait'\n");
     Service service(paths, release);
     service.Boot(nullptr, {}, nullptr);
     service.SetCapabilities(Capabilities());
-    CHECK_TRUE(service.RequestedValue(SettingId::kInterfaceOrientation).text == expected);
-    CHECK_TRUE(service.RequestedValue(SettingId::kGameplayOrientation).text == expected);
-    for (const bool portrait_interface : {false, true}) {
-      const auto txn = service.BeginEdit(service.revision());
-      const auto interface_value = EnumV(portrait_interface ? "portrait" : "landscape");
-      const auto gameplay_value = EnumV(portrait_interface ? "landscape" : "portrait");
-      CHECK_TRUE(service.Set(txn, SettingId::kInterfaceOrientation, interface_value,
-                             service.capability_revision()).ok);
-      CHECK_TRUE(service.Set(txn, SettingId::kGameplayOrientation, gameplay_value,
-                             service.capability_revision()).ok);
-      const auto saved = service.Commit(txn);
-      CHECK_TRUE(saved.status == CommitStatus::kSaved);
-      CHECK_FALSE(saved.restart_required);
-      Service reloaded(paths, release);
-      reloaded.Boot(nullptr, {}, nullptr);
-      reloaded.SetCapabilities(Capabilities());
-      CHECK_TRUE(ValueEquals(reloaded.EffectiveValue(SettingId::kInterfaceOrientation), interface_value));
-      CHECK_TRUE(ValueEquals(reloaded.EffectiveValue(SettingId::kGameplayOrientation), gameplay_value));
+    CHECK_TRUE(schema::UsesWindowOrientation(release));
+    for (const auto id : {SettingId::kOrientation, SettingId::kInterfaceOrientation,
+                          SettingId::kGameplayOrientation}) {
+      CHECK_TRUE(service.DescriptorFor(id)->availability == Availability::kHidden);
+      service.SetOverrides({{id, EnumV("landscape")}}, {{id, Source::kCommandLine}});
+      CHECK_FALSE(service.IsOverridden(id));
+      CHECK_TRUE(service.EffectiveValue(id).kind == ValueKind::kNone);
     }
+    const auto txn = service.BeginEdit(service.revision());
+    CHECK_FALSE(service.Set(txn, SettingId::kInterfaceOrientation, EnumV("portrait"),
+                            service.capability_revision()).ok);
+    CHECK_TRUE(service.Set(txn, SettingId::kFpsCounter, EnumV("bottom_right"),
+                           service.capability_revision()).ok);
+    CHECK_TRUE(service.Commit(txn).status == CommitStatus::kSaved);
     const auto restore = service.BeginEdit(service.revision());
     CHECK_TRUE(service.StageRestore(restore, Service::RestoreProfile::kRecommended).ok);
     CHECK_TRUE(service.Commit(restore).status == CommitStatus::kSaved);
-    Service restored(paths, release);
-    restored.Boot(nullptr, {}, nullptr);
-    CHECK_TRUE(restored.RequestedValue(SettingId::kInterfaceOrientation).text == expected);
-    CHECK_TRUE(restored.RequestedValue(SettingId::kGameplayOrientation).text == expected);
+    Service reloaded(paths, release);
+    reloaded.Boot(nullptr, {}, nullptr);
+    CHECK_TRUE(reloaded.RequestedValue(SettingId::kInterfaceOrientation).text == "landscape");
+    CHECK_TRUE(reloaded.RequestedValue(SettingId::kGameplayOrientation).text == "portrait");
+    CHECK_TRUE(reloaded.EffectiveValue(SettingId::kInterfaceOrientation).kind == ValueKind::kNone);
   }
 }
 
@@ -1990,8 +1986,8 @@ void TestMobileWindowOrientationPreferences() {
       if (upgraded) {
         Service copied_to_desktop(paths, schema::SettingsForRelease(schema::HostPlatform::kMacOS, "test"));
         copied_to_desktop.Boot(nullptr, {}, nullptr);
-        CHECK_TRUE(copied_to_desktop.EffectiveValue(SettingId::kInterfaceOrientation).text == "landscape");
-        CHECK_TRUE(copied_to_desktop.EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
+        CHECK_TRUE(copied_to_desktop.EffectiveValue(SettingId::kInterfaceOrientation).kind == ValueKind::kNone);
+        CHECK_TRUE(copied_to_desktop.EffectiveValue(SettingId::kGameplayOrientation).kind == ValueKind::kNone);
       }
     }
 
@@ -2014,14 +2010,13 @@ void TestMobileWindowOrientationPreferences() {
     CHECK_TRUE(service.EffectiveValue(SettingId::kGameplayOrientation).kind == ValueKind::kNone);
   }
 
-  BeginCase("normal desktop mobile preview keeps fixed controls and the rotation preview uses geometry");
+  BeginCase("desktop previews both follow the window with no manual orientation controls");
   for (const bool rotation : {false, true}) {
     const auto release = schema::SettingsForRelease(schema::HostPlatform::kMacOS, "test", {}, true, rotation);
     Service service({}, release);
     CHECK_EQ(schema::UsesMobileWindowOrientation(release), rotation);
-    CHECK_EQ(service.DescriptorFor(SettingId::kInterfaceOrientation)->availability == Availability::kHidden,
-             rotation);
-    CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).text == (rotation ? "" : "portrait"));
+    CHECK_TRUE(service.DescriptorFor(SettingId::kInterfaceOrientation)->availability == Availability::kHidden);
+    CHECK_TRUE(service.EffectiveValue(SettingId::kInterfaceOrientation).kind == ValueKind::kNone);
   }
 }
 

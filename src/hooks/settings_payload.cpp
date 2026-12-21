@@ -517,8 +517,13 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
       const auto [short_side, long_side] = std::minmax(geometry.drawable_width, geometry.drawable_height);
       configuration.portrait_aspect = float(short_side) / long_side;
     } else if (configuration.desktop_window_orientation) {
-      const auto portrait = PortraitCropSize(boot->service()->ResolutionProfileDisplay());
-      if (portrait.height > 0) configuration.portrait_aspect = float(portrait.width) / portrait.height;
+      if (geometry.active) {
+        const auto [short_side, long_side] = std::minmax(geometry.drawable_width, geometry.drawable_height);
+        if (long_side > 0) configuration.portrait_aspect = float(short_side) / long_side;
+      } else {
+        const auto portrait = PortraitCropSize(boot->service()->ResolutionProfileDisplay());
+        if (portrait.height > 0) configuration.portrait_aspect = float(portrait.width) / portrait.height;
+      }
     } else if (InterfacePortraitEnabled() && BootPortraitHeight())
       configuration.portrait_aspect = float(BootPortraitWidth()) / BootPortraitHeight();
     else if (GameplayPortraitEnabled() && GameplayPortraitHeight())

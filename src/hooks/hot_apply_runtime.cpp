@@ -264,8 +264,6 @@ class CvarHotApplier : public HotApplier {
         *error = "desktop settings are unavailable";
         return false;
       }
-      if (id != SettingId::kForce16By9)
-        return QueueDesktopDisplaySetting(id, value, {}, {}, error);
       const bool previous_aspect = service->UsesForcedResolutionAspect();
       service->SetResolutionProfileAspect(value.boolean);
       const std::map<SettingId, Value> profiles{

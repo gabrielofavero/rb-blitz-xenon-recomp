@@ -70,6 +70,9 @@ inline bool UsesDeviceRenderScale(const ReleaseSettings& release) {
 inline bool UsesMobileWindowOrientation(const ReleaseSettings& release) {
   return IsMobile(release.platform) || release.rotation_mobile_preview;
 }
+inline bool UsesWindowOrientation(const ReleaseSettings& release) {
+  return release.platform != HostPlatform::kXbox;
+}
 constexpr bool IsOrientationPreference(SettingId id) {
   return id == SettingId::kOrientation || id == SettingId::kInterfaceOrientation ||
          id == SettingId::kGameplayOrientation;

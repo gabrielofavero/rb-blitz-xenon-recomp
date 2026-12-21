@@ -231,7 +231,7 @@ bool Service::MobileWindowPortrait() const {
 }
 
 bool Service::WindowManagedOrientationPreference(SettingId id) const {
-  return schema::UsesMobileWindowOrientation(release_) && schema::IsOrientationPreference(id);
+  return schema::UsesWindowOrientation(release_) && schema::IsOrientationPreference(id);
 }
 
 void Service::RefreshDescriptors() {

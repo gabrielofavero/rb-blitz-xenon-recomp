@@ -731,7 +731,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   if (service_) {
     service_->SetReconciler(&reconciler_);
     const auto release = schema::CurrentReleaseSettings();
-    const bool auto_orientation = schema::UsesMobileWindowOrientation(release);
+    const bool auto_orientation = schema::UsesWindowOrientation(release);
+    const bool mobile_window_orientation = schema::UsesMobileWindowOrientation(release);
     const bool device_render_scale = schema::UsesDeviceRenderScale(release);
     const auto portrait_for = [&](SettingId id) {
       const auto geometry = platform::CurrentMobileWindowGeometry();
@@ -752,8 +753,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       const auto native = preview ? MobilePreviewDisplayBasis(capability_snapshot_.primary_display_size)
                                   : capability_snapshot_.primary_display_size;
       mobile_presets = SelectMobileRenderPresets(native,
-          portrait_for(SettingId::kInterfaceOrientation) && auto_orientation,
-          portrait_for(SettingId::kGameplayOrientation) && auto_orientation,
+          portrait_for(SettingId::kInterfaceOrientation) && mobile_window_orientation,
+          portrait_for(SettingId::kGameplayOrientation) && mobile_window_orientation,
           service_->RequestedValue(SettingId::kAntiAliasing).text == "native", budget);
       REXLOG_INFO("render: device assessment app={} MiB GPU={} MiB copy={} MiB/s thermal_limited={} "
                   "interface={} performance={} quality={}",
@@ -795,7 +796,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       value.kind = ValueKind::kInt;
       const auto orientation_id = id == SettingId::kGameplayRenderScale
           ? SettingId::kGameplayOrientation : SettingId::kInterfaceOrientation;
-      const bool portrait = auto_orientation && portrait_for(orientation_id);
+      const bool portrait = mobile_window_orientation && portrait_for(orientation_id);
       value.integer = RecommendedDeviceRenderScale(service_->ResolutionProfileDisplay(), portrait,
           capability_snapshot_.verified_sustainable_resolution);
       recommendations[id] = value;
@@ -1457,8 +1458,11 @@ void SettingsBoot::ApplyWindowPolicy() {
   }
   DisplayMode source{screen_plan_.guest_size.width * screen_plan_.draw_scale,
                      screen_plan_.guest_size.height * screen_plan_.draw_scale};
-  const bool portrait = BootPortraitWidth() != 0 ||
-      schema::CurrentReleaseSettings().rotation_mobile_preview;
+  const auto release = schema::CurrentReleaseSettings();
+  const bool native_portrait = !schema::UsesDeviceRenderScale(release) &&
+      capability_snapshot_.primary_display_size.width > 0 &&
+      capability_snapshot_.primary_display_size.width < capability_snapshot_.primary_display_size.height;
+  const bool portrait = BootPortraitWidth() != 0 || release.mobile_preview || native_portrait;
   // Render profiles only change the picture inside the window. Seed the
   // startup window independently of the quality tier, keeping the selected
   // portrait aspect instead of cropping the physical monitor's aspect.
@@ -1504,7 +1508,8 @@ void SettingsBoot::ApplyWindowPolicy() {
               capability_snapshot_.primary_display_size.width,
               capability_snapshot_.primary_display_size.height);
 #else
-  const DisplayMode render = portrait ? PortraitCropSize(source) : source;
+  const DisplayMode render = native_portrait ? capability_snapshot_.primary_display_size :
+      portrait ? PortraitCropSize(source) : source;
   // Fit the backing-pixel client into the usable desktop. The SDK converts once
   // to native window units. Explicit window settings retain their rank.
   const long monitor_index =
@@ -1759,10 +1764,9 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
     if (service_) service_->SetOverrides(override_values_, overrides_);
   }
   if (screen_plan_.supported) {
-    const bool auto_orientation = schema::CurrentReleaseUsesMobileWindowOrientation();
-    ConfigureOrientations(
-        !auto_orientation && service_ && service_->EffectiveValue(SettingId::kInterfaceOrientation).text == "portrait",
-        !auto_orientation && service_ && service_->EffectiveValue(SettingId::kGameplayOrientation).text == "portrait");
+    const bool mobile_window_orientation = schema::CurrentReleaseUsesMobileWindowOrientation();
+    // The drawable is observed after the window has been created.
+    ConfigureOrientations(false, false);
     if (profile_draw_scale_ && service_) {
       std::map<SettingId, Value> profiles;
       for (const auto id : {SettingId::kInterfaceResolution, SettingId::kGameplayResolution,
@@ -1774,7 +1778,7 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
         mode = ParseMobileRenderScaleMode(service_->EffectiveValue(SettingId::kMobileRenderScaleMode).text);
       ConfigureResolutionProfiles(service_->ResolutionProfileDisplay(), screen_plan_.draw_scale,
           device_scale, profiles,
-          auto_orientation || schema::UsesAdaptiveVideoModes(schema::CurrentReleaseSettings().platform),
+          mobile_window_orientation || schema::UsesAdaptiveVideoModes(schema::CurrentReleaseSettings().platform),
           mode,
           mobile_mode_ceiling_, service_->EffectiveValue(SettingId::kAntiAliasing).text == "native");
       WriteRuntimeSetting("gpu.xenos.present_source_aspect", "true", rex::SettingLayer::kTitle);
@@ -1873,7 +1877,26 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
 }
 
 void SettingsBoot::ApplyInitialMobileDrawable(DisplayMode drawable) {
-  if (!service_ || !schema::CurrentReleaseUsesMobileWindowOrientation()) return;
+  if (!service_ || drawable.width <= 0 || drawable.height <= 0) return;
+  const auto release = schema::CurrentReleaseSettings();
+  if (!schema::UsesWindowOrientation(release)) return;
+  if (!schema::UsesMobileWindowOrientation(release)) {
+    const bool portrait = drawable.width < drawable.height;
+    ConfigureOrientations(portrait, portrait);
+    if (!profile_draw_scale_ || probe_render_active_) return;
+    const bool device = schema::UsesDeviceRenderScale(release);
+    const auto selected = BootResolutionProfile(device ? SettingId::kInterfaceRenderScale
+                                                        : SettingId::kInterfaceResolution);
+    const auto pixels = device ? service_->RenderScalePixels(SettingId::kInterfaceRenderScale, selected.integer)
+                               : ProfileResolution(selected.text, service_->ResolutionProfileDisplay());
+    const auto frame = PlanDesktopWindowFrame(pixels, drawable, profile_draw_scale_);
+    if (!frame.target.supported) return;
+    const auto size = frame.target.guest_size;
+    SetBootRenderFrame(size.width, size.height);
+    const auto crop = portrait ? size : PortraitCropSize(size);
+    SetBootPortraitFrame(crop.width, crop.height);
+    return;
+  }
 #if defined(RB_BLITZ_IOS)
   const auto basis = service_->ResolutionProfileDisplay();
 #endif
@@ -2517,7 +2540,7 @@ bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value,
                             SettingId::kInterfaceOrientation, SettingId::kGameplayOrientation,
                             SettingId::kAspectRatio, SettingId::kRenderScale,
                             SettingId::kAntiAliasing, SettingId::kFiltering}) {
-      if (schema::CurrentReleaseUsesMobileWindowOrientation() && schema::IsOrientationPreference(setting))
+      if (schema::UsesWindowOrientation(schema::CurrentReleaseSettings()) && schema::IsOrientationPreference(setting))
         continue;
       requested[setting] = service_->RequestedValue(setting);
     }

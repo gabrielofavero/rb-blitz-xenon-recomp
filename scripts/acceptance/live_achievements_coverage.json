@@ -223,18 +223,11 @@
       "remaining": "Check rendered proportions and input alignment in windowed and fullscreen modes. Qualify the capacity fallback on wider displays."
     },
     {
-      "id": "DISPLAY-06", "case": "InterfaceOrientation", "setting": "graphics.interface_orientation", "label": "Interface", "symbol": "settings_interface_orientation", "boundary": "now",
-      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
-      "fixture": "Use a resizable desktop window. Highlight Interface under Display > Orientation and repeat in both directions.",
-      "expected": "The desktop layout acknowledges both saved orientations on the original PID and the windowed client fits each orientation.",
-      "remaining": "Verify list selection and pointer alignment in both layouts, including fullscreen."
-    },
-    {
-      "id": "DISPLAY-07", "case": "GameplayOrientation", "setting": "graphics.gameplay_orientation", "label": "Gameplay", "symbol": "settings_gameplay_orientation", "boundary": "now",
-      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
-      "fixture": "Use a resizable desktop window. Highlight Gameplay under Display > Orientation. Use -AttemptActions to begin or resume a pinned song in the same process and match its HUD in -AttemptScreen.",
-      "expected": "The desktop layout acknowledges the saved orientation and gameplay resumes in the original PID. The windowed client fits the new gameplay orientation.",
-      "remaining": "Measure track and HUD placement and verify that menus retain their independently selected orientation."
+      "id": "DISPLAY-06", "case": "WindowOrientation",
+      "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause", "Gameplay"],
+      "fixture": "Launch a resizable windowed desktop fixture with --windowed --ui.window_width=800 --ui.window_height=460. Open Video > Display in Menu or Pause, or start a pinned song in Gameplay. Pass an OCR pattern for the current screen or HUD as -AttemptScreen. The runner resizes the original window to portrait and landscape.",
+      "expected": "The guest target follows both drawable orientations on the original PID. Display has no manual Orientation row. Both views are captured and the original window bounds are restored.",
+      "remaining": "Run on D3D12 and Vulkan with pointer input and a pinned song; compare frame integrity, HUD, pause and resume. Linux and macOS need their window/capture adapters. DISPLAY-07's former manually selected gameplay orientation is retired."
     },
     {
       "id": "DISPLAY-08", "case": "DynamicResolution", "setting": "graphics.mobile_render_scale_mode", "label": "Dynamic Res.", "symbol": "settings_dynamic_resolution", "boundary": "now",

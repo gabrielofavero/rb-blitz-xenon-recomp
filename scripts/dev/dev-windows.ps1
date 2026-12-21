@@ -313,31 +313,6 @@ function New-BlitzMobileArguments {
         "schema_version = 1`r`n"
     }
 
-    # Change only these scalar keys in the copied tables, keeping other settings.
-    foreach ($section in @('graphics', 'provenance')) {
-        $values = if ($section -eq 'graphics') {
-            [ordered]@{ interface_orientation = "'portrait'"; gameplay_orientation = "'portrait'" }
-        } else {
-            [ordered]@{ "'graphics.interface_orientation'" = "'manual'"; "'graphics.gameplay_orientation'" = "'manual'" }
-        }
-        $table = [regex]::Match($text, '(?ms)^\[' + $section + '\][^\r\n]*\r?\n(?<body>.*?)(?=^\[|\z)')
-        $body = if ($table.Success) { $table.Groups['body'].Value } else { '' }
-        foreach ($key in $values.Keys) {
-            $keyPattern = if ($section -eq 'provenance') {
-                '[\x27"]' + [regex]::Escape($key.Trim("'")) + '[\x27"]'
-            } else { [regex]::Escape($key) }
-            $line = $key + ' = ' + $values[$key]
-            $pattern = '(?m)^\s*' + $keyPattern + '\s*=[^\r\n]*'
-            if ([regex]::IsMatch($body, $pattern)) {
-                $body = [regex]::Replace($body, $pattern, $line)
-            } else { $body = $body.TrimEnd() + "`r`n" + $line + "`r`n" }
-        }
-        $replacement = '[' + $section + "]`r`n" + $body
-        if ($table.Success) {
-            $text = $text.Substring(0, $table.Index) + $replacement + $text.Substring($table.Index + $table.Length)
-        } else { $text = $text.TrimEnd() + "`r`n`r`n" + $replacement }
-    }
-
     $sessionDir = Join-Path $Global:RbBlitzRoot ('out\dev-mobile\' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $sessionDir -ErrorAction Stop | Out-Null
     if (Test-Path -LiteralPath $sourceProfile) {

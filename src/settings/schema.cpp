@@ -679,10 +679,8 @@ constexpr StrategyEntry kStrategies[] = {
      "The desktop render frame applies the new aspect and preserves the selected resolution tiers."},
     {SettingId::kResolution, ApplicationStrategy::kRestart, ""},
     {SettingId::kOrientation, ApplicationStrategy::kRestart, ""},
-    {SettingId::kInterfaceOrientation, ApplicationStrategy::kHot,
-     "Desktop presentation reads the interface orientation published at frame setup."},
-    {SettingId::kGameplayOrientation, ApplicationStrategy::kHot,
-     "Desktop presentation reads the gameplay orientation published at frame setup."},
+    {SettingId::kInterfaceOrientation, ApplicationStrategy::kRestart, ""},
+    {SettingId::kGameplayOrientation, ApplicationStrategy::kRestart, ""},
     {SettingId::kAspectRatio, ApplicationStrategy::kRestart, ""},
     {SettingId::kRenderScale, ApplicationStrategy::kRestart, ""},
     // The first row promoted to `hot`, and its evidence is a measurement rather than a guess about
@@ -1017,7 +1015,7 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     for (const VersionRule& entry : version_rules)
       if (entry.platform == platform && entry.version == match)
         release.rules[entry.id] = entry.rule;
-  if (UsesMobileWindowOrientation(release)) {
+  if (UsesWindowOrientation(release)) {
     for (const auto id : {SettingId::kOrientation, SettingId::kInterfaceOrientation,
                           SettingId::kGameplayOrientation})
       release.rules[id].hidden = true;

@@ -73,7 +73,7 @@ using namespace rb_blitz::test;
 
 using dtb::Node;
 
-constexpr size_t kExpectedPagesPerContext = 79;
+constexpr size_t kExpectedPagesPerContext = 78;
 constexpr size_t kExpectedPages = 2 * kExpectedPagesPerContext;
 constexpr size_t kExpectedListPages = kExpectedPages - 2;  // one native Audio-style scale page per context
 
@@ -4077,21 +4077,15 @@ void TestDesktopDynamicResolutionRows() {
 
 void TestResolutionProfileRows() {
   namespace settings = rb_blitz::settings;
-  BeginCase("Orientation contains independent Interface and Gameplay controls");
+  BeginCase("the manual orientation submenu and its writes are retired");
   ConfigureMenu({});
-  CHECK_TRUE(PanelRowSymbols("settings_orientation_panel") ==
-      std::vector<std::string>({"settings_interface_orientation", "settings_gameplay_orientation"}));
-  CHECK_TRUE(PanelRowSymbols("settings_orientation_pause_panel") ==
-      std::vector<std::string>({"settings_interface_orientation", "settings_gameplay_orientation"}));
+  CHECK_TRUE(PanelRowSymbols("settings_orientation_panel").empty());
+  CHECK_TRUE(PanelRowSymbols("settings_orientation_pause_panel").empty());
   const auto orientation_paths = RequestPaths();
-  for (const auto* scope : {"interface", "gameplay"}) {
-    for (const auto* value : {"landscape", "portrait"}) {
-      const auto path = std::string("rbbz-settings/set/graphics.") + scope + "_orientation/t:" + value;
-      CHECK_TRUE(std::find(orientation_paths.begin(), orientation_paths.end(), path) != orientation_paths.end());
-    }
-    const auto caption = HelpTextFor(std::string("settings_") + scope + "_orientation");
-    CHECK_TRUE(!caption.empty() && caption.size() <= 96);
-  }
+  CHECK_TRUE(std::none_of(orientation_paths.begin(), orientation_paths.end(), [](const auto& path) {
+    return path.find("graphics.interface_orientation") != std::string::npos ||
+           path.find("graphics.gameplay_orientation") != std::string::npos;
+  }));
   BeginCase("Force 16:9 is an optional desktop resolution preference with a live path");
   CHECK_EQ(static_cast<uint16_t>(settings::SettingId::kForce16By9), 33);
   CHECK_TRUE(settings::SettingIdToken(settings::SettingId::kForce16By9) == "force_16_by_9");

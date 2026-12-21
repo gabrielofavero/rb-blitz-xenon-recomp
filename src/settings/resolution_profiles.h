@@ -258,8 +258,7 @@ inline bool IsResolutionProfile(SettingId id) {
 }
 
 inline bool IsDesktopDisplaySetting(SettingId id) {
-  return id == SettingId::kForce16By9 || id == SettingId::kInterfaceOrientation ||
-         id == SettingId::kGameplayOrientation;
+  return id == SettingId::kForce16By9;
 }
 
 // Recovery changes the effective profiles, preserving editable saved requests.

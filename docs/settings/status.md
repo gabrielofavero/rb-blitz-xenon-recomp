@@ -5,7 +5,8 @@
 [tree] The compositor applies None, FXAA and FXAA Extreme on the GPU. Native 2x
 still requires restart when changing the sample layout. Texture Filtering is read
 at sampler binding and Ultimate Depth of Field is read by the native post-process
-pass. Desktop orientation changes apply at frame setup. Force 16:9 preserves the
+pass. Desktop window orientation is observed automatically and applies at frame setup.
+Force 16:9 preserves the
 saved quality tiers and applies within the backend allocation available to the session.
 
 ## Achievements & Unlocks (2026-12-13)
@@ -21,13 +22,13 @@ For supported full retail installations, Unlock Powerups takes effect at
 the next song selection or pause restart. A song in progress retains the
 results destination set by its launch route. The [delivery record](../plans/finished/2026-12-13-live-achievements-and-unlocks.md) keeps the Windows validation and pending game checks.
 
-## Mobile orientation settings (2026-12-05)
+## Automatic orientation (2026-12-21)
 
-[tree] iOS and Android omit the Interface and Gameplay orientation controls.
-The settings service derives orientation-sensitive graphics profiles from window
-geometry and excludes old orientation values from graphics recovery. Settings
-edits and restore leave old values and their provenance available to desktop
-profiles.
+[tree] Windows, Linux, macOS, iOS and Android follow the drawable dimensions.
+The manual Interface and Gameplay orientation controls are retired. Legacy
+preferences and provenance remain readable for compatibility and recovery
+excludes them from graphics signatures. A desktop portrait window can be
+forced at launch with explicit window dimensions.
 
 [host] Five macOS ARM64 settings suites passed, covering the generated menu,
 graphics recovery, settings service, store and migration. The evidence is in

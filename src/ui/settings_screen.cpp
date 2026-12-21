@@ -35,11 +35,6 @@ namespace {
 using dtb::Node;
 MenuConfiguration g_configuration;
 
-bool ShowsOrientationMenu() {
-  return !g_configuration.mobile_video_modes &&
-      (!g_configuration.hidden.contains("graphics.interface_orientation") ||
-       !g_configuration.hidden.contains("graphics.gameplay_orientation"));
-}
 bool g_emitting_pause = false;
 
 // The one select row whose list belongs to the machine and whose *disappearance* is a decision
@@ -1149,10 +1144,9 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       RouteRow("settings_audio", "av_options_screen", "back_screen", "Audio", "Adjust volume, bass, and background music"),
       SubmenuRow("settings_video_menu", "settings_video_screen", "Video", "Display and graphics settings")
   }});
-  const bool show_orientation = ShowsOrientationMenu();
   out.push_back(PanelSpec{"settings_video_panel", "settings_video_screen", "settings_av_screen", MenuPanels(), {
       SubmenuRow("settings_display_menu", "settings_display_screen", "Display",
-                 show_orientation ? "Set screen size and rotation" : "Set display options"),
+                 "Set display options"),
       SubmenuRow("settings_graphics_menu", "settings_graphics_screen", "Graphics", "Set smoothing, textures, and effects")
   }});
   if (g_configuration.mobile_video_modes) {
@@ -1185,12 +1179,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                   "Quality targets 30 FPS, Performance 60 FPS, and Off uses the selected resolution.",
                   Choices({"off", "Off", "quality", "Quality", "performance", "Performance"})));
   }
-  if (show_orientation) {
-    auto& rows = out.back().rows;
-    rows.insert(rows.end() - 1,
-        SubmenuRow("settings_orientation_menu", "settings_orientation_screen", "Orientation",
-                   "Set menu and gameplay orientation"));
-  }
   if (g_configuration.mobile_video_modes) {
     auto& rows = out.back().rows;
     std::erase_if(rows, [](const Row& row) {
@@ -1204,18 +1192,6 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                              "Overlay", "Show FPS, render and display resolutions, and memory usage",
                              Choices({"off", "Off", "top_right", "Top Right", "top_left", "Top Left",
                                       "bottom_right", "Bottom Right", "bottom_left", "Bottom Left"})));
-
-  if (show_orientation) {
-    out.push_back(PanelSpec{"settings_orientation_panel", "settings_orientation_screen",
-        "settings_display_screen", MenuPanels(), {
-        SelectRow("settings_interface_orientation", "graphics.interface_orientation", "Interface",
-                  "Set menu orientation",
-                  Choices({"landscape", "Landscape", "portrait", "Portrait"})),
-        SelectRow("settings_gameplay_orientation", "graphics.gameplay_orientation", "Gameplay",
-                  "Rotate gameplay and HUD",
-                  Choices({"landscape", "Landscape", "portrait", "Portrait"})),
-    }});
-  }
 
   if (!g_configuration.mobile_video_modes) {
     out.push_back(PanelSpec{"settings_resolution_panel", "settings_resolution_screen",
@@ -3110,7 +3086,7 @@ std::string HelpTextFor(std::string_view symbol) {
         key = "recomp.settings.caption.language_override";
       } else if (row.symbol == "settings_fps_limit" && g_configuration.mobile_video_modes) {
         key = "recomp.settings.caption.settings_mobile_fps_limit";
-      } else if (row.symbol == "settings_display_menu" && !ShowsOrientationMenu()) {
+      } else if (row.symbol == "settings_display_menu") {
         key = "recomp.settings.caption.settings_window_display_options";
       }
       const auto translated = g_configuration.availability.contains(row.setting)

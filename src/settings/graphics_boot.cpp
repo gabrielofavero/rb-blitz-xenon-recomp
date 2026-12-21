@@ -63,7 +63,7 @@ std::string RemoveOrientationFromSignature(std::string_view signature) {
 }
 
 void ApplyReleaseGraphicsRules(GraphicsValues& values, const schema::ReleaseSettings& release) {
-  if (schema::UsesMobileWindowOrientation(release)) RemoveOrientation(values);
+  if (schema::UsesWindowOrientation(release)) RemoveOrientation(values);
   for (auto& [id, value] : values) {
     const auto rule = release.rules.find(id);
     if (rule != release.rules.end() && rule->second.fixed_default && rule->second.default_value)

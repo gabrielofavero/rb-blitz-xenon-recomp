@@ -57,6 +57,26 @@ inline MobileWindowFrame PlanMobileWindowFrame(DisplayMode drawable, int tier, i
   return {pixels, {true, {width, height}, scale}, uint32_t(source_width)};
 }
 
+// Desktop resolution preferences select a pixel-height ceiling independently
+// of the window. Portrait uses the drawable's aspect and the source camera's
+// landscape projection while preserving that height and the backend multiplier.
+inline MobileWindowFrame PlanDesktopWindowFrame(DisplayMode pixels, DisplayMode drawable, int scale) {
+  if (pixels.width <= 0 || pixels.height <= 0 || drawable.width <= 0 ||
+      drawable.height <= 0 || scale < 1 || scale > 7) return {};
+  if (drawable.width >= drawable.height) {
+    const auto source = ProfileGuestFrame(pixels, scale);
+    return {pixels, source, uint32_t(source.guest_size.width)};
+  }
+  const int height = (pixels.height + scale / 2) / scale;
+  const int width = std::max(1, int((int64_t(height) * drawable.width +
+                                   drawable.height / 2) / drawable.height));
+  const int short_side = std::min(pixels.width, pixels.height);
+  const int long_side = std::max(pixels.width, pixels.height);
+  const auto source_width = uint32_t((int64_t(height) * long_side + short_side / 2) / short_side);
+  if (height <= 0 || height > 720 || width > 1920) return {};
+  return {pixels, {true, {width, height}, scale}, source_width};
+}
+
 // The guest places its 32-bit color and depth surfaces in the same 2048-tile
 // EDRAM address space. The title's 2x MSAA layout doubles the sample height.
 constexpr bool GuestColorDepthPairFitsEdram(int width, int height, bool msaa) {

@@ -30,10 +30,9 @@ The first owner run exposed a void texture-lock call being read as an HRESULT:
 valid high-bit guest pointers were rejected, so the old frame remained active.
 The [live correction record](../plans/finished/2026-11-18-live-display-profile-fixes.md)
 records the typed output fix, deferred setting replay, and validation limits.
-Landscape windows are fitted from the native display, independently of render
-quality. Portrait windows use the active profile aspect basis: Force 16:9 gives
-a 9:16 viewport even on an ultrawide monitor. Context changes keep the current
-window and fit each active aspect with bars.
+Desktop windows are fitted from the native display, independently of render
+quality. Resizing a window to portrait automatically applies its aspect and
+portrait layout. Context changes keep the current window.
 
 Desktop `--mobile` preview uses a 201:437 phone window with a 437:201
 landscape render basis, independent of the desktop monitor and Force 16:9.
@@ -68,9 +67,7 @@ The portrait pause panel uses the same native button style for both its action
 and inline options lists. Up to eight actions fit between the centered heading
 and separate, tappable Continue/Back footer. A dark portrait backdrop replaces
 the wide decorative frame while retaining the guest's entrance animation,
-providers, confirmation routes and touch-release activation. Desktop Pause follows
-Interface orientation, including when Gameplay uses a different orientation.
-Mobile orientation comes from the current game window geometry.
+providers, confirmation routes and touch-release activation. Pause follows the current game window orientation on desktop and mobile.
 This layout is shared across platforms and graphics backends.
 macOS ARM64 and iOS ARM64 release builds passed, as did five targeted host test
 suites and 2,342 extracted-record checks. Windows and Linux builds and in-game
@@ -1601,28 +1598,48 @@ duplicate notifications, repeated resume, startup event pumping, clock continuit
 and old safe/desktop recovery values. Device switching remains a manual gate.
 
 
-## Portrait gameplay experiment (2026-11-16)
+## Automatic desktop orientation (2026-12-21)
 
-On desktop, Audio & Video > Video > Display > Orientation has independent
-Interface and Gameplay choices. The guest publishes them at frame setup, and
-orientation-aware menus and the window presenter consume the resulting layout. Both default to
-Landscape. The fixed mobile preview defaults both to Portrait. A legacy
-`graphics.orientation` preference seeds each missing desktop choice; explicit
-`graphics.interface_orientation` and `graphics.gameplay_orientation` values take
-precedence. Mixed choices switch with song entry and exit. Pause, settings and
-confirmation dialogs use Interface orientation. Windowed desktop clients change
-shape to fit the chosen orientation. Fullscreen and maximized windows retain
-their display bounds.
+Windows, Linux and macOS follow the current drawable. A taller drawable uses the
+portrait menu, gameplay and HUD adjustments. A wider or square drawable uses
+the landscape presentation. Window resizing leaves the selected resolution
+ceilings, dynamic resolution mode and Force 16:9 preference intact. Portrait
+targets use the drawable aspect while preserving the selected source height
+and the landscape camera's vertical coverage.
 
-iOS, Android and the opt-in desktop rotation preview use window geometry for
-orientation. Mobile Help & Options omits both orientation controls and preserves
-legacy keys and their provenance when saving settings or restoring defaults.
-Mobile graphics recovery excludes the old keys from journal requests and recovered
-values. See the [mobile rotation plan](../plans/in-progress/2026-12-05-mobile-auto-orientation-plan.md)
-for runtime and device validation.
+The development launch override still selects the window dimensions. To test
+portrait, run `dev.ps1 run --windowed --ui.window_width=480 --ui.window_height=800`
+or supply the equivalent flags to the desktop executable. Resize the window
+back to landscape to return to the wide layout. The `--mobile` preview continues
+to open a portrait window with its isolated profile.
 
-Gameplay and unadapted interface routes render the landscape source; authored
-portrait Interface routes use compact targets with equivalent camera coverage;
+### Retired manual orientation controls
+
+The former Display > Orientation page contained Interface and Gameplay selectors.
+They saved `graphics.interface_orientation` and `graphics.gameplay_orientation`.
+The legacy `graphics.orientation` seeded missing context preferences. The guest
+applied independent values at frame setup, and the persistent Windows host or
+SDL resized windowed clients to the selected orientation. Fullscreen kept the
+display bounds and used a fitted crop. Pause and confirmations used Interface
+orientation.
+
+The saved keys and provenance remain readable and are preserved by normal edits
+and restore operations. Automatic orientation excludes them from the graphics
+recovery journal and rejects new setting writes. The independent selectors, host
+orientation command and launch-helper writes were removed. Restoring the old
+behavior would require re-enabling the descriptors, the previous hot-apply
+orientation route and its host/SDL resize behavior, along with the old context
+selection at frame setup. The portrait assets and projection implementation are
+shared with the automatic route.
+
+iOS and Android continue to follow device geometry. Xbox retains its landscape
+presentation. See the [mobile rotation plan](../plans/in-progress/2026-12-05-mobile-auto-orientation-plan.md)
+for mobile runtime and device validation.
+
+### Historical portrait experiment geometry
+
+Gameplay and unadapted interface routes originally rendered the landscape source; authored
+portrait Interface routes used compact targets with equivalent camera coverage;
 portrait gameplay crops its centre at a uniform scale. For 16:9 at 1x the source
 is still 1280x720, with a 405x720 visible viewport. The camera projection and
 vertical FOV are unchanged. The title, main menu, connection/content scan and song loading fill the portrait

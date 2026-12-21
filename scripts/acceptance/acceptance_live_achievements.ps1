@@ -1,7 +1,7 @@
 # Windows opt-in cases. Prepare a disposable profile and position its game window as
 # described in live_achievements_coverage.json. This script attaches to that PID.
 param(
-    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox', 'AntiAliasing', 'NativeMsaa', 'TextureFiltering', 'DepthOfField', 'Force16By9', 'InterfaceOrientation', 'GameplayOrientation', 'DynamicResolution', 'DynamicResolutionFloor', 'PerformanceOverlay', 'ControllerFaceOrder')]
+    [ValidateSet('List', 'Alerts', 'Size', 'UltimateUnlockAll', 'RetailPowerups', 'OnlineGrant', 'OnlineReload', 'Currency', 'CurrencyCost', 'LibraryMusic', 'MusicPlayer', 'MusicNavigation', 'NotePrecision', 'CameraAngle', 'GameSpeed', 'TrackWiggles', 'Gems', 'DisablePlots', 'ForcePlot', 'ForceSkybox', 'AntiAliasing', 'NativeMsaa', 'TextureFiltering', 'DepthOfField', 'Force16By9', 'WindowOrientation', 'DynamicResolution', 'DynamicResolutionFloor', 'PerformanceOverlay', 'ControllerFaceOrder')]
     [string]$Case = 'List',
     [int]$ProcessId,
     [string]$ProfileRoot,
@@ -9,7 +9,7 @@ param(
     [string]$OutDir,
     [ValidateSet('D3D12', 'Vulkan')][string]$Backend,
     [ValidateSet('Retail', 'Ultimate')][string]$Edition,
-    [ValidateSet('Menu', 'Pause')][string]$Surface = 'Menu',
+    [ValidateSet('Menu', 'Pause', 'Gameplay')][string]$Surface = 'Menu',
     [string]$PriorRun,
     [switch]$SingleChange,
     [switch]$KeepButtons,
@@ -42,12 +42,9 @@ $displayCase = $caseEntry.id -like 'DISPLAY-*'
 if ($gameplayCase -and (!$ExpectedValue -or !$AttemptActions -or !$AttemptScreen)) {
     throw 'Supply the expected saved value, inputs to start the next attempt, and an OCR pattern for gameplay.'
 }
-if ($displayCase -and $Case -ne 'DynamicResolutionFloor' -and !$ExpectedValue) { throw 'Supply the expected saved value.' }
-if ($Case -in @('Force16By9', 'NativeMsaa', 'GameplayOrientation') -and !$AttemptScreen) {
+if ($displayCase -and $Case -notin @('DynamicResolutionFloor', 'WindowOrientation') -and !$ExpectedValue) { throw 'Supply the expected saved value.' }
+if ($Case -in @('Force16By9', 'NativeMsaa', 'WindowOrientation') -and !$AttemptScreen) {
     throw 'Supply the OCR pattern for the resulting resolution, restart prompt, or gameplay HUD.'
-}
-if ($Case -eq 'GameplayOrientation' -and !$AttemptActions) {
-    throw 'Supply the inputs that enter or resume the song after changing Gameplay orientation.'
 }
 if ($Case -eq 'ControllerFaceOrder' -and $ExpectedValue -notin @('Switch', 'Standard')) {
     throw 'Specify Switch or Standard as the destination button order.'
@@ -62,6 +59,12 @@ foreach ($flag in @("--user_data_root=$profile", "--log_file=$log", "--gpu_backe
     if ($commandLine -notmatch ('(?:^|\s)"?' + [regex]::Escape($flag) + '(?="?(?:\s|$))')) {
         throw "Launch the fixture game with the explicit argument '$flag'."
     }
+}
+$windowOwnerId = $ProcessId
+$windowHandle = $game.MainWindowHandle
+if ($commandLine -match '--window-host=([0-9a-fA-F]+)\.[0-9a-fA-F]+\.([0-9a-fA-F]+)') {
+    $windowOwnerId = [Convert]::ToInt32($Matches[1], 16)
+    $windowHandle = [IntPtr][Convert]::ToInt64($Matches[2], 16)
 }
 if (Test-Path -LiteralPath $OutDir) { throw 'Use a fresh evidence directory.' }
 $evidence = (New-Item -ItemType Directory -Path $OutDir).FullName
@@ -82,7 +85,7 @@ function Save-Screen([string]$Tag, [string]$Expected) {
     Assert-GameRunning
     $shot = Join-Path $evidence "$Tag.png"
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $diagnostics 'capture_window.ps1') `
-        -OutFile $shot -ProcessId $ProcessId -ClientArea | Out-Null
+        -OutFile $shot -ProcessId $windowOwnerId -ClientArea | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Capture failed for $Tag." }
     $screenText = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $diagnostics 'ocr_image.ps1') -Path $shot
     if ($LASTEXITCODE -ne 0) { throw "OCR failed for $Tag." }
@@ -94,7 +97,7 @@ function Save-Screen([string]$Tag, [string]$Expected) {
 
 function Send-Input([string[]]$Actions) {
     Assert-GameRunning
-    & (Join-Path $diagnostics 'drive_ui.ps1') -Actions ($Actions + 'wait:2') -ProcessId $ProcessId -OutDir $driveOut | Out-Null
+    & (Join-Path $diagnostics 'drive_ui.ps1') -Actions ($Actions + 'wait:2') -ProcessId $windowOwnerId -OutDir $driveOut | Out-Null
     Assert-GameRunning
 }
 
@@ -162,7 +165,67 @@ $receipt = [ordered]@{
 }
 
 try {
-    if ($Case -eq 'DynamicResolutionFloor') {
+    if ($Case -eq 'WindowOrientation') {
+        if ($commandLine -notmatch '--(?:ui\.)?fullscreen=false(?:\s|$|")') {
+            throw 'Launch the resizable fixture with fullscreen disabled.'
+        }
+        Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class BlitzOrientationWindow {
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+}
+"@
+        [uint32]$owner = 0
+        $original = New-Object BlitzOrientationWindow+Rect
+        $client = New-Object BlitzOrientationWindow+Rect
+        if (![BlitzOrientationWindow]::GetWindowThreadProcessId($windowHandle, [ref]$owner) -or
+            $owner -ne $windowOwnerId -or [BlitzOrientationWindow]::IsZoomed($windowHandle) -or
+            ![BlitzOrientationWindow]::GetWindowRect($windowHandle, [ref]$original) -or
+            ![BlitzOrientationWindow]::GetClientRect($windowHandle, [ref]$client)) {
+            throw 'The fixture needs a restored window owned by the game.'
+        }
+        $chromeWidth = $original.Right - $original.Left - $client.Right
+        $chromeHeight = $original.Bottom - $original.Top - $client.Bottom
+        try {
+            foreach ($shape in @(@{name='portrait';width=400;height=640}, @{name='landscape';width=800;height=460})) {
+                $offset = (Read-Log).Length
+                if (![BlitzOrientationWindow]::SetWindowPos($windowHandle, [IntPtr]::Zero, 0, 0,
+                      ($shape.width + $chromeWidth), ($shape.height + $chromeHeight), 0x16)) {
+                    throw "Could not resize the game to $($shape.name)."
+                }
+                $deadline = (Get-Date).AddSeconds(30)
+                $matched = $false
+                do {
+                    Assert-GameRunning
+                    $geometry = [regex]::Matches((Read-LogDelta $offset),
+                        'desktop_geometry: guest version=\d+ surface=\d+ target=(\d+)x(\d+) drawable=(\d+)x(\d+)')
+                    foreach ($entry in $geometry) {
+                        $targetPortrait = [int]$entry.Groups[1].Value -lt [int]$entry.Groups[2].Value
+                        $drawablePortrait = [int]$entry.Groups[3].Value -lt [int]$entry.Groups[4].Value
+                        if ($targetPortrait -eq ($shape.name -eq 'portrait') -and $targetPortrait -eq $drawablePortrait) {
+                            $matched = $true
+                        }
+                    }
+                    if (!$matched) { Start-Sleep -Milliseconds 200 }
+                } until ($matched -or (Get-Date) -ge $deadline)
+                if (!$matched) { throw "The guest did not commit the $($shape.name) drawable." }
+                $screen = Save-Screen $shape.name $AttemptScreen
+                if ($Surface -in @('Menu', 'Pause') -and $screen -match '\bOrientation\b') {
+                    throw 'The retired Orientation row is still visible.'
+                }
+                $receipt.checks += "The guest target followed the $($shape.name) window in the original PID."
+            }
+        } finally {
+            [BlitzOrientationWindow]::SetWindowPos($windowHandle, [IntPtr]::Zero, $original.Left, $original.Top,
+                ($original.Right - $original.Left), ($original.Bottom - $original.Top), 0x14) | Out-Null
+        }
+    } elseif ($Case -eq 'DynamicResolutionFloor') {
         Assert-FocusedRow 'settings_dynamic_resolution'
         Save-Screen '00-floor' 'Dynamic Res\.?\s*:\s*Off' | Out-Null
         Send-Input @('key:key_enter', 'key:lstick_left', 'key:lstick_right')
@@ -214,15 +277,6 @@ try {
         }
         $delta = Read-LogDelta $offset
         if ($delta -notmatch $consumer) { throw 'The game did not report the expected result in the original process.' }
-        if ($Case -in @('InterfaceOrientation', 'GameplayOrientation')) {
-            $png = [IO.File]::ReadAllBytes((Join-Path $evidence '01-after.png'))
-            $width = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($png, 16))
-            $height = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($png, 20))
-            $landscape = $ExpectedValue -eq 'landscape' -and $width -gt $height
-            $portrait = $ExpectedValue -eq 'portrait' -and $height -gt $width
-            if (!$landscape -and !$portrait) { throw "The $width x $height client did not match $ExpectedValue." }
-            $receipt.checks += "The windowed client measured $width x $height."
-        }
         $receipt.checks += if ($Case -eq 'NativeMsaa') { 'Native 2x reported the restart boundary on the original PID.' } else {
             "$($caseEntry.label) applied $ExpectedValue at $($caseEntry.boundary) on the original PID."
         }
