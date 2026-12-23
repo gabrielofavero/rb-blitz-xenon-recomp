@@ -1,0 +1,721 @@
+# Android unsigned ordinary 2D vertex texture specialization for audited shader families.
+
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -57,6 +57,8 @@
+               "Use raw hardware vertex inputs for proven native multimesh draws", kRestart);
+   REX_SETTING(bool, android_unsigned_pixel_textures, false,
+               "Specialize pixel texture fetches for proven unsigned 2D bindings", kRestart);
++  REX_SETTING(bool, android_unsigned_vertex_textures, false,
++              "Specialize audited vertex texture fetches for proven unsigned 2D bindings", kRestart);
+   REX_SETTING(bool, android_direct_shared_memory_loads, false,
+               "Use native nonuniform descriptor access for split guest-memory loads",
+               kRestart);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -72,6 +72,8 @@
+       u32 android_native_multimesh : 1;
+       /** Raw slot-95 hardware vertex attributes for the native multimesh variant. */
+       u32 android_native_multimesh_vertex_input : 1;
++      /** Transient variant admitted with valid unsigned ordinary 2D vertex textures. */
++      u32 android_unsigned_2d_textures : 1;
+     } vertex;
+     struct PixelShaderModification {
+       u32 interpolator_mask : xenos::kMaxInterpolators;
+@@ -377,6 +379,15 @@
+     return static_cast<bool>(GetNativeMultimeshVertexLayout(microcode_hash));
+   }
+ 
++  static constexpr bool IsAndroidUnsigned2DVertexShader(u64 microcode_hash) {
++    return IsAndroidNativeMultimeshShader(microcode_hash) ||
++           microcode_hash == UINT64_C(0x7AFECC632A1B894A) ||
++           microcode_hash == UINT64_C(0x8043256BDCB59A6E) ||
++           microcode_hash == UINT64_C(0x8C7549F6CFC56589) ||
++           microcode_hash == UINT64_C(0xE7E53E3202877C70) ||
++           microcode_hash == UINT64_C(0x15AA57AB1A78EE22);
++  }
++
+   std::string FragmentEntryPointName(u64 microcode_hash, u64 modification) const;
+ 
+   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -564,15 +564,20 @@
+ 
+     u32 fetch_constant_index = instr.operands[1].storage_index;
+     u32 fetch_constant_word_0_index = 6 * fetch_constant_index;
+-    const bool unsigned_2d_fetch = IsPixelShader() &&
+-        features_.image_view_format_swizzle &&
++    const Modification modification = GetSPIRVShaderModification();
++    const bool unsigned_vertex_textures = IsVertexShader() &&
++        modification.vertex.android_unsigned_2d_textures &&
++        modification.vertex.host_vertex_shader_type == Shader::HostVertexShaderType::kVertex &&
++        IsAndroidUnsigned2DVertexShader(GetCurrentShader().GetUcodeDataHash());
++    const bool unsigned_pixel_textures = IsPixelShader() &&
++        (modification.pixel.android_unsigned_2d_textures ||
++         (modification.pixel.blitz_unsigned_filter && features_.moltenvk_no_contraction_fma &&
++          GetCurrentShader().GetUcodeDataHash() == kBlitzTapFilterShader &&
++          fetch_constant_index == 0));
++    const bool unsigned_2d_fetch = features_.image_view_format_swizzle &&
+         instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+         instr.dimension == xenos::FetchOpDimension::k2D &&
+-        (GetSPIRVShaderModification().pixel.android_unsigned_2d_textures ||
+-         (GetSPIRVShaderModification().pixel.blitz_unsigned_filter &&
+-          features_.moltenvk_no_contraction_fma &&
+-          GetCurrentShader().GetUcodeDataHash() == kBlitzTapFilterShader &&
+-          fetch_constant_index == 0));
++        (unsigned_vertex_textures || unsigned_pixel_textures);
+ 
+     spv::Id sampler = spv::NoResult;
+     spv::Id image_2d_array_or_cube_unsigned = spv::NoResult;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -50,6 +50,7 @@
+ #include "gpu/xenos/vulkan/command_processor.h"
+ #include "gpu/xenos/vulkan/pipeline_cache.h"
+ #include "gpu/xenos/vulkan/async_pipeline_state.h"
++#include "gpu/xenos/vulkan/unsigned_2d_pixel_bindings.h"
+ #include "gpu/xenos/vulkan/shader.h"
+ #include "gpu/xenos/vulkan/tessellation_glsl.h"
+ #include <rex/xenos/format.h>
+@@ -68,6 +69,34 @@
+ constexpr std::array<VkFormat, 5> kNativeMultimeshVertexFormats = {
+     VK_FORMAT_UNDEFINED, VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT,
+     VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32A32_UINT};
++
++// Static metadata may admit a recipe for optional compilation, but never a
++// live draw. Runtime texture resource dimensions, views and signs are checked
++// separately before the warmed recipe is selected.
++bool HasPotentialUnsigned2DTextureBindings(const SPIRVShader& shader) {
++  const bool vertex = shader.GetType() == xenos::ShaderType::kVertex;
++  u32 ordinary_slots = 0, cube_slots = 0;
++  u32 ordinary_unsigned_slots = 0, cube_unsigned_slots = 0;
++  for (const auto& binding : shader.GetTextureBindingsAfterTranslation()) {
++    const u32 slot = UINT32_C(1) << binding.fetch_constant;
++    if (binding.dimension == xenos::FetchOpDimension::k2D) {
++      ordinary_slots |= slot;
++      if (!binding.is_signed) ordinary_unsigned_slots |= slot;
++    } else if (!vertex && binding.dimension == xenos::FetchOpDimension::kCube) {
++      cube_slots |= slot;
++      if (!binding.is_signed) cube_unsigned_slots |= slot;
++    } else {
++      return false;
++    }
++  }
++  const u32 used_slots = shader.GetUsedTextureMaskAfterTranslation();
++  if (vertex) {
++    return ordinary_slots && ordinary_slots == used_slots && ordinary_slots == ordinary_unsigned_slots;
++  }
++  return detail::IsUnsigned2DPixelBindingLayoutEligible(
++      shader.GetUcodeDataHash(), used_slots, ordinary_slots, cube_slots,
++      ordinary_unsigned_slots, cube_unsigned_slots);
++}
+ 
+ constexpr std::string_view kPlaceholderPixelShaderSource = R"(#version 460
+ layout(location = 0) out vec4 oC0;
+@@ -213,6 +242,7 @@
+     // the UI. Use the required preparation pool's scheduling priority, without
+     // reducing the number of workers or changing pipeline readiness.
+     if (command_processor_.GetVulkanSettings().android_unsigned_pixel_textures.Get() ||
++        command_processor_.GetVulkanSettings().android_unsigned_vertex_textures.Get() ||
+         command_processor_.GetVulkanSettings().android_native_multimesh.Get()) {
+       creation_parameters.initial_priority = rex::platform::ThreadPriority::kBelowNormal;
+     }
+@@ -234,6 +264,10 @@
+ #if REX_PLATFORM_ANDROID
+   if (command_processor_.GetVulkanSettings().android_unsigned_pixel_textures.Get()) {
+     REXGPU_INFO("Vulkan Android unsigned 2D pixel variants: native_swizzle={} workers={}",
++                shader_features.image_view_format_swizzle, creation_threads_.size());
++  }
++  if (command_processor_.GetVulkanSettings().android_unsigned_vertex_textures.Get()) {
++    REXGPU_INFO("Vulkan Android unsigned 2D vertex variants: native_swizzle={} workers={}",
+                 shader_features.image_view_format_swizzle, creation_threads_.size());
+   }
+   if (command_processor_.GetVulkanSettings().android_native_multimesh.Get()) {
+@@ -570,6 +604,7 @@
+             pipeline_stored_description.description.pixel_shader_modification);
+         if (description_vertex_modification.vertex.android_native_multimesh ||
+             description_vertex_modification.vertex.android_native_multimesh_vertex_input ||
++            description_vertex_modification.vertex.android_unsigned_2d_textures ||
+             description_pixel_modification.pixel.blitz_unsigned_filter ||
+             description_pixel_modification.pixel.android_unsigned_2d_textures ||
+             !IsPipelineSupported(pipeline_stored_description.description)) {
+@@ -1076,14 +1111,15 @@
+ 
+ #if REX_PLATFORM_ANDROID
+ void VulkanPipelineCache::StartAndroidOptionalWarmup() {
+-  if (!command_processor_.GetVulkanSettings().android_native_multimesh.Get() ||
+-      creation_threads_.empty()) {
+-    return;
+-  }
+-  const bool unsigned_enabled =
+-      command_processor_.GetVulkanSettings().android_unsigned_pixel_textures.Get() &&
+-      command_processor_.GetVulkanDevice()->GetProperties().imageViewFormatSwizzle;
+-  constexpr size_t kMaxWarmupRecipes = 192;
++  const auto& settings = command_processor_.GetVulkanSettings();
++  const bool native_enabled = settings.android_native_multimesh.Get();
++  const bool image_swizzle = command_processor_.GetVulkanDevice()->GetProperties().imageViewFormatSwizzle;
++  const bool unsigned_vertex_enabled = settings.android_unsigned_vertex_textures.Get() && image_swizzle;
++  if ((!native_enabled && !unsigned_vertex_enabled) || creation_threads_.empty()) return;
++  const bool unsigned_pixel_enabled = settings.android_unsigned_pixel_textures.Get() && image_swizzle;
++  // Preserve the time and pending-job budgets while allowing the eleven audited
++  // shader families to supply both a preferred combined recipe and its pixel-only companion.
++  constexpr size_t kMaxWarmupRecipes = 288;
+   android_optional_warmup_candidates_.clear();
+   android_optional_warmup_candidates_.reserve(kMaxWarmupRecipes);
+   auto append = [&](const PipelineDescription& description) {
+@@ -1095,52 +1131,58 @@
+       android_optional_warmup_candidates_.push_back(description);
+     }
+   };
+-  for (const auto& stored : preparation_descriptions_) {
+-    const auto& ordinary = stored.description;
+-    if (android_optional_warmup_candidates_.size() >= kMaxWarmupRecipes) break;
+-    if (!SPIRVShaderTranslator::IsAndroidNativeMultimeshShader(ordinary.vertex_shader_hash) ||
+-        ordinary.geometry_shader != PipelineGeometryShader::kNone ||
+-        ordinary.primitive_topology != PipelinePrimitiveTopology::kTriangleList ||
+-        ordinary.primitive_restart || ordinary.rasterizer_discard) {
+-      continue;
+-    }
+-    SPIRVShaderTranslator::Modification vertex_modification(ordinary.vertex_shader_modification);
+-    if (vertex_modification.vertex.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex) {
+-      continue;
+-    }
+-    const auto generic = pipelines_.find(ordinary);
+-    if (generic == pipelines_.end() ||
+-        generic->second.pipeline.load(std::memory_order_acquire) == VK_NULL_HANDLE ||
+-        generic->second.is_placeholder.load(std::memory_order_acquire) ||
+-        generic->second.real_pipeline_failed.load(std::memory_order_acquire)) {
+-      continue;
+-    }
+-    auto preferred = ordinary;
+-    // The static texture metadata can rule out unsigned specialization. It
+-    // cannot prove a live binding's signs, dimensions or validity; IssueDraw
+-    // still checks every one of those before using any warmed variant.
+-    if (unsigned_enabled && ordinary.pixel_shader_hash) {
+-      const auto pixel = shaders_.find(ordinary.pixel_shader_hash);
+-      if (pixel != shaders_.end()) {
+-        const auto& bindings = pixel->second->GetTextureBindingsAfterTranslation();
+-        if (!bindings.empty() && std::all_of(bindings.begin(), bindings.end(), [](const auto& entry) {
+-              return entry.dimension == xenos::FetchOpDimension::k2D;
+-            })) {
++  // Keep catalogue order within each family, with the previously qualified
++  // native multimesh path first and the ordinary indexed shader families next.
++  for (const bool native_family_pass : {true, false}) {
++    for (const auto& stored : preparation_descriptions_) {
++      const auto& ordinary = stored.description;
++      if (android_optional_warmup_candidates_.size() >= kMaxWarmupRecipes) break;
++      const bool native_family =
++          SPIRVShaderTranslator::IsAndroidNativeMultimeshShader(ordinary.vertex_shader_hash);
++      if (native_family != native_family_pass ||
++          ordinary.geometry_shader != PipelineGeometryShader::kNone ||
++          ordinary.primitive_topology != PipelinePrimitiveTopology::kTriangleList ||
++          ordinary.primitive_restart || ordinary.rasterizer_discard) {
++        continue;
++      }
++      SPIRVShaderTranslator::Modification vertex_modification(ordinary.vertex_shader_modification);
++      if (vertex_modification.vertex.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex) {
++        continue;
++      }
++      const bool native_candidate = native_enabled && native_family;
++      const auto vertex = shaders_.find(ordinary.vertex_shader_hash);
++      const bool unsigned_vertex_candidate = unsigned_vertex_enabled &&
++          SupportsAndroidUnsignedVertexTextures(ordinary.vertex_shader_hash) &&
++          vertex != shaders_.end() && HasPotentialUnsigned2DTextureBindings(*vertex->second);
++      if (!native_candidate && !unsigned_vertex_candidate) continue;
++      const auto generic = pipelines_.find(ordinary);
++      if (generic == pipelines_.end() ||
++          generic->second.pipeline.load(std::memory_order_acquire) == VK_NULL_HANDLE ||
++          generic->second.is_placeholder.load(std::memory_order_acquire) ||
++          generic->second.real_pipeline_failed.load(std::memory_order_acquire)) {
++        continue;
++      }
++      auto preferred = ordinary;
++      if (unsigned_pixel_enabled && ordinary.pixel_shader_hash) {
++        const auto pixel = shaders_.find(ordinary.pixel_shader_hash);
++        if (pixel != shaders_.end() && HasPotentialUnsigned2DTextureBindings(*pixel->second)) {
+           SPIRVShaderTranslator::Modification pixel_modification(ordinary.pixel_shader_modification);
+           pixel_modification.pixel.android_unsigned_2d_textures = 1;
+           preferred.pixel_shader_modification = pixel_modification.value;
+           append(preferred);
+         }
+       }
+-    }
+-    vertex_modification.vertex.android_native_multimesh = 1;
+-    // Create the directly useful packed+pixel variant without waiting for the
+-    // shader-pull PSO. Shader-pull and ordinary paths remain demand fallbacks.
+-    vertex_modification.vertex.android_native_multimesh_vertex_input =
+-        command_processor_.SupportsNativeMultimeshVertexInput() &&
+-        SupportsNativeMultimeshVertexInput(ordinary.vertex_shader_hash);
+-    preferred.vertex_shader_modification = vertex_modification.value;
+-    append(preferred);
++      vertex_modification.vertex.android_unsigned_2d_textures = unsigned_vertex_candidate;
++      vertex_modification.vertex.android_native_multimesh = native_candidate;
++      // The directly useful unsigned+packed+pixel combination is independent
++      // of ordinary unsigned VS and native shader-pull readiness. The original
++      // pipelines and intermediate variants remain available on demand.
++      vertex_modification.vertex.android_native_multimesh_vertex_input = native_candidate &&
++          command_processor_.SupportsNativeMultimeshVertexInput() &&
++          SupportsNativeMultimeshVertexInput(ordinary.vertex_shader_hash);
++      preferred.vertex_shader_modification = vertex_modification.value;
++      append(preferred);
++    }
+   }
+   android_optional_warmup_next_ = 0;
+   android_optional_warmup_queued_ = 0;
+@@ -1155,8 +1197,16 @@
+   }
+   android_optional_warmup_active_ = !android_optional_warmup_candidates_.empty();
+   android_optional_warmup_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+-  REXGPU_INFO("vulkan_android_optional_warmup: candidates={} window_ms=8000",
+-              android_optional_warmup_candidates_.size());
++  size_t native_candidates = 0, unsigned_vertex_candidates = 0, packed_candidates = 0;
++  for (const auto& candidate : android_optional_warmup_candidates_) {
++    const SPIRVShaderTranslator::Modification modification(candidate.vertex_shader_modification);
++    native_candidates += modification.vertex.android_native_multimesh;
++    unsigned_vertex_candidates += modification.vertex.android_unsigned_2d_textures;
++    packed_candidates += modification.vertex.android_native_multimesh_vertex_input;
++  }
++  REXGPU_INFO("vulkan_android_optional_warmup: candidates={} window_ms=8000 native={} "
++              "unsigned_vertex={} packed={}", android_optional_warmup_candidates_.size(),
++              native_candidates, unsigned_vertex_candidates, packed_candidates);
+ }
+ 
+ bool VulkanPipelineCache::QueueAndroidOptionalWarmup(const PipelineDescription& description,
+@@ -1637,12 +1687,21 @@
+     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
+     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
+-    const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out) {
++    const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
++    bool ready_only) {
+ #if REXGPU_FINE_GRAINED_DRAW_SCOPES
+   REX_PROFILE_SCOPE("gpu");
+ #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
+ 
+   const SPIRVShaderTranslator::Modification vertex_modification(vertex_shader->GetModification());
++  if (vertex_modification.vertex.android_unsigned_2d_textures &&
++      (vertex_modification.vertex.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex ||
++       primitive_processing_result.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex ||
++       !SupportsAndroidUnsignedVertexTextures(vertex_shader->GetShader().GetUcodeDataHash()) ||
++       !HasPotentialUnsigned2DTextureBindings(
++           static_cast<const SPIRVShader&>(vertex_shader->GetShader())))) {
++    return false;
++  }
+   if (vertex_modification.vertex.android_native_multimesh_vertex_input &&
+       (!vertex_modification.vertex.android_native_multimesh ||
+        vertex_modification.vertex.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex ||
+@@ -1658,6 +1717,7 @@
+   const SPIRVShaderTranslator::Modification pixel_modification(
+       pixel_shader ? pixel_shader->GetModification() : 0);
+   const bool android_optional = vertex_modification.vertex.android_native_multimesh ||
++                                vertex_modification.vertex.android_unsigned_2d_textures ||
+                                 pixel_modification.pixel.android_unsigned_2d_textures;
+   const bool optional_variant = pixel_modification.pixel.blitz_unsigned_filter || android_optional;
+   // Android optional variants also have an existing real generic fallback, so
+@@ -1671,36 +1731,46 @@
+   if (optional_variant && (!use_async || !use_null_placeholder)) {
+     return false;
+   }
+-  if (!TranslateShaders(vertex_shader, pixel_shader)) {
+-    return false;
+-  }
+-  if (storage_.shader_file.is_open() &&
+-      vertex_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
+-    vertex_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
+-    REX_ASSERT(storage_.write_thread != nullptr || preparation_running_.load());
+-    storage_.shader_file_flush_needed = true;
+-    {
+-      std::lock_guard<std::mutex> lock(storage_.write_request_lock);
+-      storage_.write_shader_queue.push_back(&vertex_shader->GetShader());
+-    }
+-    storage_.write_request_cond.notify_all();
+-  }
+-  if (pixel_shader && storage_.shader_file.is_open() &&
+-      pixel_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
+-    pixel_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
+-    REX_ASSERT(storage_.write_thread != nullptr || preparation_running_.load());
+-    storage_.shader_file_flush_needed = true;
+-    {
+-      std::lock_guard<std::mutex> lock(storage_.write_request_lock);
+-      storage_.write_shader_queue.push_back(&pixel_shader->GetShader());
+-    }
+-    storage_.write_request_cond.notify_all();
++  if (ready_only) {
++    // A lower-priority optional fallback is useful only if it is already
++    // available. Do not translate it, write storage or enqueue additional work.
++    if (!android_optional || !vertex_shader->IsTranslated() || !vertex_shader->IsValid() ||
++        (pixel_shader && (!pixel_shader->IsTranslated() || !pixel_shader->IsValid()))) {
++      return false;
++    }
++  } else {
++    if (!TranslateShaders(vertex_shader, pixel_shader)) {
++      return false;
++    }
++    if (storage_.shader_file.is_open() &&
++        vertex_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
++      vertex_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
++      REX_ASSERT(storage_.write_thread != nullptr || preparation_running_.load());
++      storage_.shader_file_flush_needed = true;
++      {
++        std::lock_guard<std::mutex> lock(storage_.write_request_lock);
++        storage_.write_shader_queue.push_back(&vertex_shader->GetShader());
++      }
++      storage_.write_request_cond.notify_all();
++    }
++    if (pixel_shader && storage_.shader_file.is_open() &&
++        pixel_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
++      pixel_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
++      REX_ASSERT(storage_.write_thread != nullptr || preparation_running_.load());
++      storage_.shader_file_flush_needed = true;
++      {
++        std::lock_guard<std::mutex> lock(storage_.write_request_lock);
++        storage_.write_shader_queue.push_back(&pixel_shader->GetShader());
++      }
++      storage_.write_request_cond.notify_all();
++    }
+   }
+ 
+   PipelineDescription description;
+   if (!GetCurrentStateDescription(vertex_shader, pixel_shader, primitive_processing_result,
+                                   normalized_depth_control, normalized_color_mask, render_pass_key,
+                                   description)) {
++    if (ready_only) return false;
+     REXGPU_FAIL(false,
+                 "VulkanPipelineCache: GetCurrentStateDescription failed "
+                 "(guest_prim={}, host_prim={}, host_vs_type={}, tess_mode={}, host_reset={}, "
+@@ -1711,6 +1781,22 @@
+                 static_cast<u32>(primitive_processing_result.tessellation_mode),
+                 static_cast<u32>(primitive_processing_result.host_primitive_reset_enabled),
+                 render_pass_key.key);
++  }
++  if (ready_only) {
++    const auto found = pipelines_.find(description);
++    if (found == pipelines_.end() ||
++        found->second.is_placeholder.load(std::memory_order_acquire) ||
++        found->second.real_pipeline_failed.load(std::memory_order_acquire)) {
++      return false;
++    }
++    const VkPipeline ready_pipeline = found->second.pipeline.load(std::memory_order_acquire);
++    const auto* ready_layout = found->second.pipeline_layout.load(std::memory_order_acquire);
++    if (ready_pipeline == VK_NULL_HANDLE || !ready_layout) return false;
++    last_pipeline_ = &*found;
++    pipeline_out = ready_pipeline;
++    pipeline_layout_out = ready_layout;
++    if (pipeline_handle_out) *pipeline_handle_out = &found->second;
++    return true;
+   }
+   if (last_pipeline_ && last_pipeline_->first == description) {
+     VkPipeline last_pipeline = last_pipeline_->second.pipeline.load(std::memory_order_acquire);
+@@ -2241,9 +2327,27 @@
+   return (native_multimesh_vertex_input_format_mask_ & required_formats) == required_formats;
+ }
+ 
++bool VulkanPipelineCache::SupportsAndroidUnsignedVertexTextures(u64 shader_hash) const {
++#if REX_PLATFORM_ANDROID
++  // Callable by a creation worker: do not read the processor-owned shader map.
++  // Static binding metadata is checked before enqueueing on the processor.
++  return command_processor_.GetVulkanSettings().android_unsigned_vertex_textures.Get() &&
++         command_processor_.GetVulkanDevice()->GetProperties().imageViewFormatSwizzle &&
++         SPIRVShaderTranslator::IsAndroidUnsigned2DVertexShader(shader_hash);
++#else
++  (void)shader_hash;
++  return false;
++#endif
++}
++
+ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& description) const {
+   const SPIRVShaderTranslator::Modification vertex_modification(
+       description.vertex_shader_modification);
++  if (vertex_modification.vertex.android_unsigned_2d_textures &&
++      (vertex_modification.vertex.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex ||
++       !SupportsAndroidUnsignedVertexTextures(description.vertex_shader_hash))) {
++    return false;
++  }
+   if (vertex_modification.vertex.android_native_multimesh_vertex_input &&
+       (!vertex_modification.vertex.android_native_multimesh ||
+        vertex_modification.vertex.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex ||
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -108,7 +108,8 @@
+       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
+       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
+-      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
++      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr,
++      bool ready_only = false);
+   bool IsCreatingPipelines() const;
+   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
+                                     const IPipelineLayoutProvider*& pipeline_layout_out,
+@@ -384,6 +385,7 @@
+       PipelineDescription& description_out) const;
+ 
+   bool SupportsNativeMultimeshVertexInput(u64 shader_hash) const;
++  bool SupportsAndroidUnsignedVertexTextures(u64 shader_hash) const;
+   bool IsPipelineSupported(const PipelineDescription& description) const;
+ 
+   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -928,7 +928,9 @@
+                 "slot0_unsigned_draws={} unclassified_sign_draws={} ps_texture_mask={} "
+                 "slot0_sign_observed_draws={} slot0_signs_or={} ps_static_register_bound={} "
+                 "ps_has_dynamic_gpr={} android_unsigned_eligible_draws={} "
+-                "android_unsigned_used_draws={}",
++                "android_unsigned_used_draws={} android_unsigned_vertex_eligible_draws={} "
++                "android_unsigned_vertex_used_draws={} android_unsigned_vertex_eligible_elements={} "
++                "android_unsigned_vertex_used_elements={}",
+                 frame, submission, selected_draw_pass, draw_pass_span, group.ordinal,
+                 selected_draw_group_span, group.key.pipeline, group.key.pipeline_ready, group.key.vs,
+                 group.key.ps, group.counts.draws, group.counts.indexed_draws,
+@@ -937,7 +939,10 @@
+                 group.counts.ps_texture_mask, group.counts.slot0_sign_observed_draws,
+                 group.counts.slot0_signs_or, group.key.ps_static_register_bound,
+                 group.key.ps_has_dynamic_gpr, group.counts.android_unsigned_eligible_draws,
+-                group.counts.android_unsigned_used_draws);
++                group.counts.android_unsigned_used_draws, group.counts.android_unsigned_vertex_eligible_draws,
++                group.counts.android_unsigned_vertex_used_draws,
++                group.counts.android_unsigned_vertex_eligible_elements,
++                group.counts.android_unsigned_vertex_used_elements);
+     selected_draw_group_span = UINT32_MAX;
+   }
+ 
+@@ -974,7 +979,9 @@
+                 "width={} height={} draws={} indexed_draws={} host_elements={} scissor_pixels={} "
+                 "groups={} pipelines={} unavailable_draws={} overflow_draws={} transfer_reuses={} "
+                 "timed_groups={} timed_draws={} dropped_groups={} group_first={} group_limit={} "
+-                "android_unsigned_eligible_draws={} android_unsigned_used_draws={}",
++                "android_unsigned_eligible_draws={} android_unsigned_used_draws={} "
++                "android_unsigned_vertex_eligible_draws={} android_unsigned_vertex_used_draws={} "
++                "android_unsigned_vertex_eligible_elements={} android_unsigned_vertex_used_elements={}",
+                 frame, submission, selected_draw_pass, draw_pass_span, selected_draw_extent.width,
+                 selected_draw_extent.height, totals.draws, totals.indexed_draws, totals.host_elements,
+                 totals.scissor_pixels, sampled_draw_pass.GroupCount(), sampled_draw_pass.PipelineCount(),
+@@ -982,7 +989,9 @@
+                 sampled_draw_pass.TransferReuses(), selected_draw_groups_timed, selected_draws_timed,
+                 selected_draw_groups_dropped, selected_draw_group_first,
+                 time_selected_draw_groups ? SampledDrawPass::kMaxTimedGroups : 0,
+-                totals.android_unsigned_eligible_draws, totals.android_unsigned_used_draws);
++                totals.android_unsigned_eligible_draws, totals.android_unsigned_used_draws,
++                totals.android_unsigned_vertex_eligible_draws, totals.android_unsigned_vertex_used_draws,
++                totals.android_unsigned_vertex_eligible_elements, totals.android_unsigned_vertex_used_elements);
+     for (u32 i = 0; i < sampled_draw_pass.PipelineCount(); ++i) {
+       const auto& pipeline = sampled_draw_pass.GetPipeline(i);
+       const auto& counts = pipeline.counts;
+@@ -992,7 +1001,9 @@
+                   "unsigned_draws={} slot0_unsigned_draws={} unclassified_sign_draws={} ps_texture_mask={} "
+                   "slot0_sign_observed_draws={} slot0_signs_or={} ps_static_register_bound={} "
+                   "ps_has_dynamic_gpr={} android_unsigned_eligible_draws={} "
+-                  "android_unsigned_used_draws={}",
++                  "android_unsigned_used_draws={} android_unsigned_vertex_eligible_draws={} "
++                  "android_unsigned_vertex_used_draws={} android_unsigned_vertex_eligible_elements={} "
++                  "android_unsigned_vertex_used_elements={}",
+                   frame, submission, selected_draw_pass, draw_pass_span, pipeline.key.pipeline,
+                   pipeline.key.pipeline_ready, pipeline.key.vs, pipeline.key.ps, counts.draws,
+                   counts.indexed_draws, counts.host_elements, counts.scissor_pixels, pipeline.groups,
+@@ -1000,7 +1011,9 @@
+                   counts.slot0_unsigned_draws, counts.unclassified_sign_draws, counts.ps_texture_mask,
+                   counts.slot0_sign_observed_draws, counts.slot0_signs_or,
+                   pipeline.key.ps_static_register_bound, pipeline.key.ps_has_dynamic_gpr,
+-                  counts.android_unsigned_eligible_draws, counts.android_unsigned_used_draws);
++                  counts.android_unsigned_eligible_draws, counts.android_unsigned_used_draws,
++                  counts.android_unsigned_vertex_eligible_draws, counts.android_unsigned_vertex_used_draws,
++                  counts.android_unsigned_vertex_eligible_elements, counts.android_unsigned_vertex_used_elements);
+     }
+     if (sample_multimesh) {
+       for (size_t shader_index = 0; shader_index < SampledMultimesh::kShaderHashes.size();
+@@ -4855,11 +4868,12 @@
+   bool pipeline_is_placeholder = false;
+   const auto render_pass_key = render_target_cache_->GetLastUpdateRenderPassKey();
+   const auto configure = [&](VulkanShader::VulkanTranslation* vertex_translation,
+-                             VulkanShader::VulkanTranslation* pixel_translation) {
++                             VulkanShader::VulkanTranslation* pixel_translation,
++                             bool ready_only = false) {
+     if (!pipeline_cache_->ConfigurePipeline(vertex_translation, pixel_translation,
+                                             primitive_processing_result, normalized_depth_control,
+                                             normalized_color_mask, render_pass_key, pipeline,
+-                                            pipeline_layout_provider, &pipeline_handle)) {
++                                            pipeline_layout_provider, &pipeline_handle, ready_only)) {
+       return false;
+     }
+     // Reload async hot swaps completed since configuration.
+@@ -4884,6 +4898,7 @@
+   }
+ #endif
+ #if REX_PLATFORM_ANDROID
++  auto* selected_pixel_translation = pixel_shader_translation;
+   const bool android_unsigned_eligible =
+       pixel_shader && device_properties.imageViewFormatSwizzle &&
+       GetVulkanSettings().android_unsigned_pixel_textures.Get() &&
+@@ -4897,6 +4912,7 @@
+     // has been successfully created and published.
+     specialized = configure(vertex_shader_translation, translation) && !pipeline_is_placeholder &&
+                   pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
++    if (specialized) selected_pixel_translation = translation;
+   }
+ #endif
+   if (!specialized && !configure(vertex_shader_translation, pixel_shader_translation)) {
+@@ -4912,6 +4928,32 @@
+   }
+   bool geometry_requested = false;
+ #if REX_PLATFORM_ANDROID
++  const bool android_unsigned_vertex_eligible =
++      GetVulkanSettings().android_unsigned_vertex_textures.Get() &&
++      device_properties.imageViewFormatSwizzle &&
++      primitive_processing_result.host_vertex_shader_type == Shader::HostVertexShaderType::kVertex &&
++      SPIRVShaderTranslator::IsAndroidUnsigned2DVertexShader(vertex_shader->GetUcodeDataHash()) &&
++      texture_cache_->HasValidUnsigned2DPixelBindings(*vertex_shader);
++  bool android_unsigned_vertex_used = false;
++  enum class VertexPipelineState { kUnavailable, kPending, kReady };
++  const auto configure_vertex = [&](SPIRVShaderTranslator::Modification variant,
++                                    bool ready_only = false) {
++    auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
++        vertex_shader->GetOrCreateTranslation(variant.value));
++    if (!configure(translation, selected_pixel_translation, ready_only)) {
++      return VertexPipelineState::kUnavailable;
++    }
++    if (pipeline_is_placeholder) return VertexPipelineState::kPending;
++    return pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr
++               ? VertexPipelineState::kReady : VertexPipelineState::kUnavailable;
++  };
++  const auto configure_unsigned_vertex = [&](SPIRVShaderTranslator::Modification variant) {
++    if (!android_unsigned_vertex_eligible) return VertexPipelineState::kUnavailable;
++    variant.vertex.android_unsigned_2d_textures = 1;
++    const auto state = configure_vertex(variant);
++    android_unsigned_vertex_used = state == VertexPipelineState::kReady;
++    return state;
++  };
+   bool native_multimesh_eligible = false;
+   bool native_multimesh_used = false;
+   bool native_multimesh_vertex_input_eligible = false;
+@@ -4975,48 +5017,66 @@
+           bool(GetNativeMultimeshVertexLayout(vertex_shader->GetUcodeDataHash()));
+       auto variant = vertex_shader_modification;
+       variant.vertex.android_native_multimesh = 1;
+-      auto* selected_pixel_translation = pixel_shader_translation;
+-      if (specialized) {
+-        auto pixel_variant = pixel_shader_modification;
+-        pixel_variant.pixel.android_unsigned_2d_textures = 1;
+-        selected_pixel_translation = static_cast<VulkanShader::VulkanTranslation*>(
+-            pixel_shader->GetOrCreateTranslation(pixel_variant.value));
+-      }
+       const auto fallback_pipeline = pipeline;
+       const auto fallback_layout = pipeline_layout_provider;
+       void* const fallback_handle = pipeline_handle;
+       // The full index and slot-95 bounds proof applies to either native variant.
+       // Prefer an independently prepared packed pipeline, including when the
+       // native shader-fetch pipeline has not been created yet.
++      bool fallback_ready_only = false;
+       if (native_multimesh_vertex_input_eligible) {
+         auto packed_variant = variant;
+         packed_variant.vertex.android_native_multimesh_vertex_input = 1;
+-        auto* packed_translation = static_cast<VulkanShader::VulkanTranslation*>(
+-            vertex_shader->GetOrCreateTranslation(packed_variant.value));
+-        native_multimesh_vertex_input_used = configure(packed_translation, selected_pixel_translation) &&
+-            !pipeline_is_placeholder && pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
++        const auto unsigned_packed = configure_unsigned_vertex(packed_variant);
++        fallback_ready_only = unsigned_packed == VertexPipelineState::kPending;
++        native_multimesh_vertex_input_used = unsigned_packed == VertexPipelineState::kReady ||
++            configure_vertex(packed_variant, fallback_ready_only) == VertexPipelineState::kReady;
+         if (native_multimesh_vertex_input_used) {
+           native_multimesh_vertex_input_offset = VkDeviceSize(fetch95.address) << 2;
+         }
+       }
+       bool native_pipeline_ready = native_multimesh_vertex_input_used;
+       if (!native_pipeline_ready) {
+-        auto* vertex_translation = static_cast<VulkanShader::VulkanTranslation*>(
+-            vertex_shader->GetOrCreateTranslation(variant.value));
+-        native_pipeline_ready = configure(vertex_translation, selected_pixel_translation) &&
+-            !pipeline_is_placeholder && pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
++        // While a combined packed variant is pending, use any already ready
++        // fallback. If no packed layout is supported, request the combined
++        // shader-fetch variant instead. An unavailable combined variant allows
++        // the regular fallback creation path.
++        if (!native_multimesh_vertex_input_eligible) {
++          const auto unsigned_native = configure_unsigned_vertex(variant);
++          fallback_ready_only = unsigned_native == VertexPipelineState::kPending;
++          native_pipeline_ready = unsigned_native == VertexPipelineState::kReady;
++        }
++        if (!native_pipeline_ready) {
++          native_pipeline_ready = configure_vertex(variant, fallback_ready_only) ==
++                                  VertexPipelineState::kReady;
++        }
+       }
+       if (native_pipeline_ready) {
+         native_multimesh_index_buffer = primitive_processor_->UploadMultimeshIndices(native_multimesh_words_);
+         native_multimesh_used = native_multimesh_index_buffer.first != VK_NULL_HANDLE;
+       }
+       if (!native_multimesh_used) {
++        android_unsigned_vertex_used = false;
+         native_multimesh_vertex_input_used = false;
+         pipeline = fallback_pipeline;
+         pipeline_layout_provider = fallback_layout;
+         pipeline_handle = fallback_handle;
+         pipeline_is_placeholder = false;
+       }
++    }
++  }
++  // Prefer a combined variant of the actual ordinary draw and its selected
++  // pixel shader. Retain the already ready pipeline while it is being created.
++  // Native candidates above request their own combined variant independently.
++  if (!native_multimesh_eligible && android_unsigned_vertex_eligible && !pipeline_is_placeholder) {
++    const auto fallback_pipeline = pipeline;
++    const auto fallback_layout = pipeline_layout_provider;
++    void* const fallback_handle = pipeline_handle;
++    if (configure_unsigned_vertex(vertex_shader_modification) != VertexPipelineState::kReady) {
++      pipeline = fallback_pipeline;
++      pipeline_layout_provider = fallback_layout;
++      pipeline_handle = fallback_handle;
++      pipeline_is_placeholder = false;
+     }
+   }
+ #endif
+@@ -5248,6 +5308,8 @@
+     SampledDrawPass::TextureSigns signs;
+     signs.android_unsigned_eligible = android_unsigned_eligible;
+     signs.android_unsigned_used = specialized;
++    signs.android_unsigned_vertex_eligible = android_unsigned_vertex_eligible;
++    signs.android_unsigned_vertex_used = android_unsigned_vertex_used;
+     signs.ps_texture_mask = pixel_shader ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0;
+     signs.all_unsigned = signs.ps_texture_mask != 0;
+     signs.unclassified = !signs.ps_texture_mask;
+diff --git a/src/gpu/xenos/vulkan/sampled_draw_pass.h b/src/gpu/xenos/vulkan/sampled_draw_pass.h
+--- a/src/gpu/xenos/vulkan/sampled_draw_pass.h
++++ b/src/gpu/xenos/vulkan/sampled_draw_pass.h
+@@ -39,6 +39,8 @@
+     uint32_t slot0_signs = 0;
+     bool android_unsigned_eligible = false;
+     bool android_unsigned_used = false;
++    bool android_unsigned_vertex_eligible = false;
++    bool android_unsigned_vertex_used = false;
+   };
+ 
+   struct Counts {
+@@ -54,6 +56,10 @@
+     uint32_t ps_texture_mask = 0;
+     uint64_t android_unsigned_eligible_draws = 0;
+     uint64_t android_unsigned_used_draws = 0;
++    uint64_t android_unsigned_vertex_eligible_draws = 0;
++    uint64_t android_unsigned_vertex_used_draws = 0;
++    uint64_t android_unsigned_vertex_eligible_elements = 0;
++    uint64_t android_unsigned_vertex_used_elements = 0;
+ 
+     void Add(uint32_t elements, bool indexed, uint64_t pixels, const TextureSigns& signs) {
+       ++draws;
+@@ -68,6 +74,10 @@
+       ps_texture_mask |= signs.ps_texture_mask;
+       android_unsigned_eligible_draws += signs.android_unsigned_eligible;
+       android_unsigned_used_draws += signs.android_unsigned_used;
++      android_unsigned_vertex_eligible_draws += signs.android_unsigned_vertex_eligible;
++      android_unsigned_vertex_used_draws += signs.android_unsigned_vertex_used;
++      if (signs.android_unsigned_vertex_eligible) android_unsigned_vertex_eligible_elements += elements;
++      if (signs.android_unsigned_vertex_used) android_unsigned_vertex_used_elements += elements;
+     }
+   };
+ 

@@ -96,12 +96,14 @@ diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/
 diff --git a/src/gpu/xenos/vulkan/texture_cache.h b/src/gpu/xenos/vulkan/texture_cache.h
 --- a/src/gpu/xenos/vulkan/texture_cache.h
 +++ b/src/gpu/xenos/vulkan/texture_cache.h
-@@ -125,6 +125,10 @@
+@@ -125,6 +125,12 @@
  
    VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
                                                xenos::FetchOpDimension dimension, bool is_signed);
 +#if REX_PLATFORM_ANDROID
 +  // Called after RequestTextures, while the translated shader bindings are current.
++  // Ordinary 2D bindings must be unsigned; the audited mixed shader may retain
++  // its separate cube fetch on the original generic sampling path.
 +  bool HasValidUnsigned2DPixelBindings(const SPIRVShader& shader) const;
 +#endif
  
@@ -110,19 +112,59 @@ diff --git a/src/gpu/xenos/vulkan/texture_cache.h b/src/gpu/xenos/vulkan/texture
 diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/texture_cache.cpp
 --- a/src/gpu/xenos/vulkan/texture_cache.cpp
 +++ b/src/gpu/xenos/vulkan/texture_cache.cpp
-@@ -639,6 +639,32 @@
+@@ -26,6 +26,9 @@
+ #include "gpu/xenos/vulkan/command_processor.h"
+ #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+ #include "gpu/xenos/vulkan/texture_cache.h"
++#if REX_PLATFORM_ANDROID
++#include "gpu/xenos/vulkan/unsigned_2d_pixel_bindings.h"
++#endif
+ #include "gpu/xenos/vulkan/resolve_scale.h"
+ #include "gpu/xenos/vulkan/texture_conversion_shader.h"
+ #include "gpu/xenos/pipeline/texture/conversion.h"
+@@ -639,6 +642,64 @@
    }
  }
  
 +#if REX_PLATFORM_ANDROID
 +bool VulkanTextureCache::HasValidUnsigned2DPixelBindings(const SPIRVShader& shader) const {
-+  u32 valid_slots = 0;
++  const u64 shader_hash = shader.GetUcodeDataHash();
++  u32 ordinary_slots = 0, cube_slots = 0;
++  u32 valid_ordinary_slots = 0, valid_cube_slots = 0;
 +  for (const auto& entry : shader.GetTextureBindingsAfterTranslation()) {
-+    // Require ordinary 2D bindings throughout. 3D-as-2D views, cube views and
-+    // other fetch dimensions remain on the generic translation.
++    if (entry.fetch_constant >= xenos::kTextureFetchConstantCount) {
++      return false;
++    }
++    const u32 slot = UINT32_C(1) << entry.fetch_constant;
++    if (entry.dimension == xenos::FetchOpDimension::kCube) {
++      // Only the audited mixed shader has an independent ordinary 2D fetch.
++      // Its cube fetch keeps the original sign-dependent sampling and decoding.
++      if (shader_hash != detail::kAndroidMixedCube2DPixelShader) {
++        return false;
++      }
++      cube_slots |= slot;
++      if (entry.is_signed) {
++        continue;
++      }
++      const TextureBinding* binding = GetValidTextureBinding(entry.fetch_constant);
++      if (!binding || binding->key.dimension != xenos::DataDimension::kCube ||
++          binding->host_swizzle == xenos::REXGPU_SWIZZLE_0000) {
++        return false;
++      }
++      const VulkanTextureBinding& host_binding = vulkan_texture_bindings_[entry.fetch_constant];
++      if ((xenos::HasNonSignedComponent(binding->swizzled_signs) &&
++           host_binding.image_view_unsigned == VK_NULL_HANDLE) ||
++          (xenos::HasSignedComponent(binding->swizzled_signs) &&
++           host_binding.image_view_signed == VK_NULL_HANDLE)) {
++        return false;
++      }
++      valid_cube_slots |= slot;
++      continue;
++    }
 +    if (entry.dimension != xenos::FetchOpDimension::k2D) {
 +      return false;
 +    }
++    ordinary_slots |= slot;
 +    if (entry.is_signed) {
 +      continue;
 +    }
@@ -134,9 +176,11 @@ diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/textu
 +        vulkan_texture_bindings_[entry.fetch_constant].image_view_unsigned == VK_NULL_HANDLE) {
 +      return false;
 +    }
-+    valid_slots |= UINT32_C(1) << entry.fetch_constant;
++    valid_ordinary_slots |= slot;
 +  }
-+  return valid_slots != 0 && valid_slots == shader.GetUsedTextureMaskAfterTranslation();
++  return detail::IsUnsigned2DPixelBindingLayoutEligible(
++      shader_hash, shader.GetUsedTextureMaskAfterTranslation(), ordinary_slots, cube_slots,
++      valid_ordinary_slots, valid_cube_slots);
 +}
 +#endif
 +
@@ -441,3 +485,93 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      }
    }
  }
+diff --git a/src/gpu/xenos/vulkan/unsigned_2d_pixel_bindings.h b/src/gpu/xenos/vulkan/unsigned_2d_pixel_bindings.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/unsigned_2d_pixel_bindings.h
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <cstdint>
++
++namespace rex::gpu::vulkan::detail {
++
++inline constexpr uint64_t kAndroidMixedCube2DPixelShader = UINT64_C(0x2D791500C49C6218);
++inline constexpr uint32_t kAndroidMixedCube2DOrdinarySlots = UINT32_C(1) << 0;
++inline constexpr uint32_t kAndroidMixedCube2DCubeSlots = UINT32_C(1) << 4;
++
++// Require full metadata and current view coverage, with no slot interpreted
++// as two dimensions. The audited mixed shader samples only 2D slot 0 and cube
++// slot 4; the shader variant changes only ordinary 2D fetches.
++constexpr bool IsUnsigned2DPixelBindingLayoutEligible(uint64_t shader_hash, uint32_t used_slots,
++                                                       uint32_t ordinary_slots, uint32_t cube_slots,
++                                                       uint32_t valid_ordinary_slots,
++                                                       uint32_t valid_cube_slots) {
++  if (!ordinary_slots || (ordinary_slots & cube_slots) ||
++      (ordinary_slots | cube_slots) != used_slots || valid_ordinary_slots != ordinary_slots ||
++      valid_cube_slots != cube_slots) {
++    return false;
++  }
++  if (shader_hash == kAndroidMixedCube2DPixelShader) {
++    return ordinary_slots == kAndroidMixedCube2DOrdinarySlots &&
++           cube_slots == kAndroidMixedCube2DCubeSlots;
++  }
++  return cube_slots == 0;
++}
++
++}  // namespace rex::gpu::vulkan::detail
+diff --git a/tests/unit/gpu/unsigned_2d_pixel_bindings_test.cpp b/tests/unit/gpu/unsigned_2d_pixel_bindings_test.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/unit/gpu/unsigned_2d_pixel_bindings_test.cpp
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#include "gpu/xenos/vulkan/unsigned_2d_pixel_bindings.h"
++#include "rex_test.h"
++
++namespace {
++using namespace rex::gpu::vulkan::detail;
++
++REX_TEST_CASE("ordinary unsigned 2D pixel admission requires every used slot",
++              "[gpu][unsigned_2d_pixel_bindings]") {
++  constexpr uint64_t kOtherShader = UINT64_C(0x1F28609B5A7DA353);
++  constexpr uint32_t kSlots = (UINT32_C(1) << 0) | (UINT32_C(1) << 2);
++  CHECK(IsUnsigned2DPixelBindingLayoutEligible(kOtherShader, kSlots, kSlots, 0, kSlots, 0));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kOtherShader, 0, 0, 0, 0, 0));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kOtherShader, kSlots, kSlots, 0, 1, 0));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kOtherShader, kSlots, 1, 0, 1, 0));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kOtherShader, 1, kSlots, 0, kSlots, 0));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kOtherShader, kSlots, kSlots, 0, kSlots, 1));
++}
++
++REX_TEST_CASE("mixed unsigned 2D pixel admission is limited to the audited distinct slots",
++              "[gpu][unsigned_2d_pixel_bindings]") {
++  constexpr auto kShader = kAndroidMixedCube2DPixelShader;
++  constexpr uint32_t kOrdinary = kAndroidMixedCube2DOrdinarySlots;
++  constexpr uint32_t kCube = kAndroidMixedCube2DCubeSlots;
++  constexpr uint32_t kUsed = kOrdinary | kCube;
++  CHECK(IsUnsigned2DPixelBindingLayoutEligible(kShader, kUsed, kOrdinary, kCube, kOrdinary, kCube));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(1, kUsed, kOrdinary, kCube, kOrdinary, kCube));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kUsed, kCube, kOrdinary, kCube, kOrdinary));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kUsed, kOrdinary, kCube, 0, kCube));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kUsed, kOrdinary, kCube, kOrdinary, 0));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kUsed, kUsed, kCube, kUsed, kCube));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kOrdinary, kOrdinary, 0, kOrdinary, 0));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kCube, 0, kCube, 0, kCube));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kUsed | 2, kOrdinary, kCube, kOrdinary, kCube));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kUsed, kOrdinary, kCube, kUsed, kCube));
++  CHECK_FALSE(IsUnsigned2DPixelBindingLayoutEligible(kShader, kUsed, kOrdinary, kCube, kOrdinary, kUsed));
++}
++}  // namespace
+diff --git a/tests/unit/CMakeLists.txt b/tests/unit/CMakeLists.txt
+--- a/tests/unit/CMakeLists.txt
++++ b/tests/unit/CMakeLists.txt
+@@ -91,6 +91,7 @@
+   kernel/crypt_md5_test.cpp
+   kernel/crypt_parve_test.cpp
+   gpu/async_pipeline_state_test.cpp
++  gpu/unsigned_2d_pixel_bindings_test.cpp
+   kernel/crypt_pkcs_test.cpp
+   kernel/crypt_rsa_test.cpp
+   kernel/crypt_sig_test.cpp

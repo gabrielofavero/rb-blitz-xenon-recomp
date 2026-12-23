@@ -1,0 +1,162 @@
+# Android audio deadline scheduling and guest creation priority semantics.
+
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -207,11 +207,26 @@
+           static_cast<u32>(command_processor_.GetVulkanSettings().pipeline_creation_threads.Get()),
+           logical_processor_count);
+     }
++    rex::platform::Thread::CreationParameters creation_parameters;
++#if REX_PLATFORM_ANDROID
++    // Optional runtime compilation competes with the guest audio producer and
++    // the UI. Use the required preparation pool's scheduling priority, without
++    // reducing the number of workers or changing pipeline readiness.
++    if (command_processor_.GetVulkanSettings().android_unsigned_pixel_textures.Get() ||
++        command_processor_.GetVulkanSettings().android_native_multimesh.Get()) {
++      creation_parameters.initial_priority = rex::platform::ThreadPriority::kBelowNormal;
++    }
++#endif
+     for (size_t i = 0; i < creation_thread_count; ++i) {
+-      std::unique_ptr<rex::platform::Thread> creation_thread =
+-          rex::platform::Thread::Create({}, [this, i]() { CreationThread(i); });
++      std::unique_ptr<rex::platform::Thread> creation_thread = rex::platform::Thread::Create(
++          creation_parameters, [this, i]() { CreationThread(i); });
+       REX_ASSERT(creation_thread != nullptr);
+       creation_thread->SetName("Vulkan Pipelines");
++#if REX_PLATFORM_ANDROID
++      REXGPU_INFO("vulkan_android_pipeline_worker_priority: pool=runtime index={} "
++                  "requested_priority={} effective_priority={}", i,
++                  creation_parameters.initial_priority, creation_thread->GetPriority());
++#endif
+       creation_threads_.push_back(std::move(creation_thread));
+     }
+   }
+@@ -893,6 +908,11 @@
+       break;
+     }
+     creation_thread->SetName("Vulkan Prep Pipelines");
++#if REX_PLATFORM_ANDROID
++    REXGPU_INFO("vulkan_android_pipeline_worker_priority: pool=preparation index={} "
++                "requested_priority={} effective_priority={}", thread_index,
++                i32(rex::platform::ThreadPriority::kBelowNormal), creation_thread->GetPriority());
++#endif
+     preparation_creation_threads_.push_back(std::move(creation_thread));
+   }
+ #if REX_PLATFORM_ANDROID
+diff --git a/src/kernel/kernel_thread.cpp b/src/kernel/kernel_thread.cpp
+--- a/src/kernel/kernel_thread.cpp
++++ b/src/kernel/kernel_thread.cpp
+@@ -491,7 +491,15 @@
+   }
+ 
+   if (creation_params_.creation_flags & 0x60) {
++#if REX_PLATFORM_ANDROID
++    // These creation flags select above-normal or normal priority. Raw Win32
++    // values 1/0 do not have the same meaning in Android's nice mapping.
++    thread_->SetPriority(creation_params_.creation_flags & 0x20
++                             ? rex::platform::ThreadPriority::kAboveNormal
++                             : rex::platform::ThreadPriority::kNormal);
++#else
+     thread_->SetPriority(creation_params_.creation_flags & 0x20 ? 1 : 0);
++#endif
+   }
+ 
+   SetActiveCPU(cpu_index);
+diff --git a/src/kernel/apu.cpp b/src/kernel/apu.cpp
+--- a/src/kernel/apu.cpp
++++ b/src/kernel/apu.cpp
+@@ -5,6 +5,10 @@
+ #include <array>
+ #include <chrono>
+ #include <cstddef>
++#if REX_PLATFORM_ANDROID
++#include <cerrno>
++#include <sys/resource.h>
++#endif
+ 
+ #include <rex/platform/perf.h>
+ #include <rex/logging/log_category.h>
+@@ -72,6 +76,16 @@
+ void APU::WorkerMain() {
+   // Audio deadlines take precedence over loading and preparation throughput.
+   platform::SetCurrentThreadPriority(platform::ThreadPriority::kHighest);
++#if REX_PLATFORM_ANDROID
++  constexpr int requested_nice = platform::ThreadPriority::kNormal -
++                                 platform::ThreadPriority::kHighest;
++  errno = 0;
++  const int effective_nice = getpriority(PRIO_PROCESS, 0);
++  const int query_error = errno;
++  REXAPU_INFO("android_audio_worker_priority: role=apu requested_nice={} effective_nice={} "
++              "query_errno={} applied={}", requested_nice, effective_nice, query_error,
++              !query_error && requested_nice == effective_nice);
++#endif
+   while (worker_running_) {
+     auto result = platform::WaitAny(wait_handles_.data(), wait_handles_.size(), true,
+                                     std::chrono::milliseconds(500));
+diff --git a/src/kernel/xma/decoder.cpp b/src/kernel/xma/decoder.cpp
+--- a/src/kernel/xma/decoder.cpp
++++ b/src/kernel/xma/decoder.cpp
+@@ -11,6 +11,10 @@
+ 
+ #include <rex/platform/thread.h>
+ #include <bit>
++#if REX_PLATFORM_ANDROID
++#include <cerrno>
++#include <sys/resource.h>
++#endif
+ 
+ #include "kernel/xma/context.h"
+ #include "kernel/xma/decoder.h"
+@@ -103,6 +107,16 @@
+ void XMADecoder::WorkerThreadMain(const std::stop_token& stop) {
+   // Audio deadlines take precedence over loading and preparation throughput.
+   platform::SetCurrentThreadPriority(platform::ThreadPriority::kHighest);
++#if REX_PLATFORM_ANDROID
++  constexpr int requested_nice = platform::ThreadPriority::kNormal -
++                                 platform::ThreadPriority::kHighest;
++  errno = 0;
++  const int effective_nice = getpriority(PRIO_PROCESS, 0);
++  const int query_error = errno;
++  REXAPU_INFO("android_audio_worker_priority: role=xma requested_nice={} effective_nice={} "
++              "query_errno={} applied={}", requested_nice, effective_nice, query_error,
++              !query_error && requested_nice == effective_nice);
++#endif
+   while (!stop.stop_requested()) {
+     bool did_work = false;
+     for (u32 n = 0; n < kContextCount && !stop.stop_requested(); n++) {
+diff --git a/tests/unit/kernel/threads_test.cpp b/tests/unit/kernel/threads_test.cpp
+--- a/tests/unit/kernel/threads_test.cpp
++++ b/tests/unit/kernel/threads_test.cpp
+@@ -654,6 +654,31 @@
+ 
+ }  // namespace
+ 
++#if REX_PLATFORM_ANDROID
++REX_TEST_CASE("Android above-normal creation flags do not demote the guest thread",
++              "[kernel][threads][priority]") {
++  KernelFixture fixture;
++  fixture.RunOnGuestThread([](Caller& c) {
++    auto priority_of = [&](u32 flags) {
++      auto priority = std::make_shared<std::atomic<rex::i32>>(INT32_MIN);
++      const u32 handle = c.Spawn([priority](Caller&) {
++        priority->store(rex::kernel::KernelThread::GetCallingThread()->GetHostPriority());
++      }, flags);
++      Join(c, handle);
++      return priority->load();
++    };
++    const rex::i32 inherited = priority_of(0);
++    const rex::i32 above_normal = priority_of(0x20);
++    const rex::i32 normal = priority_of(0x40);
++    // An unprivileged app can fail to raise priority. It must still retain its
++    // inherited priority instead of mapping the Win32 value 1 to nice +15.
++    CHECK(inherited != INT32_MIN);
++    CHECK(above_normal >= std::min(inherited, rex::i32(rex::platform::ThreadPriority::kAboveNormal)));
++    CHECK(normal >= std::min(inherited, rex::i32(rex::platform::ThreadPriority::kNormal)));
++  });
++}
++#endif
++
+ REX_TEST_CASE("A rejected creation mask still creates the thread on its initial processor",
+               "[kernel][threads][affinity]") {
+   KernelFixture fixture;

@@ -1874,6 +1874,8 @@ def android_targeted_draw_statistics(log, intervals):
     workload_fields = ("draws", "indexed_draws", "host_elements", "scissor_pixels", "unsigned_draws",
                        "slot0_unsigned_draws", "unclassified_sign_draws", "slot0_sign_observed_draws")
     variant_fields = ("android_unsigned_eligible_draws", "android_unsigned_used_draws")
+    vertex_variant_fields = ("android_unsigned_vertex_eligible_draws", "android_unsigned_vertex_used_draws",
+                             "android_unsigned_vertex_eligible_elements", "android_unsigned_vertex_used_elements")
 
     def read_variant_counts(fields, receipt):
         if any(name in fields for name in variant_fields):
@@ -1881,6 +1883,13 @@ def android_targeted_draw_statistics(log, intervals):
             if not used <= eligible <= receipt["draws"]:
                 raise ValueError("invalid unsigned variant draw counts")
             receipt.update(zip(variant_fields, (eligible, used)))
+        if any(name in fields for name in vertex_variant_fields):
+            eligible, used, eligible_elements, used_elements = (
+                gpu_timing_uint(fields, name) for name in vertex_variant_fields)
+            if (not used <= eligible <= receipt["draws"] or
+                    not used_elements <= eligible_elements <= receipt["host_elements"]):
+                raise ValueError("invalid unsigned vertex variant workload")
+            receipt.update(zip(vertex_variant_fields, (eligible, used, eligible_elements, used_elements)))
 
     for line in Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines():
         tag = re.search(r"\b(gpu_timing_draw_config|gpu_timing_draw_pass|gpu_timing_draw_pipeline|"
@@ -2005,10 +2014,10 @@ def android_targeted_draw_statistics(log, intervals):
                                     ps_texture_masks=sorted({row["ps_texture_mask"] for row in metadata}),
                                     slot0_signs_or=sorted({row["slot0_signs_or"] for row in metadata}),
                                     workload={name: summarize_values([row[name] for row in rows if name in row])
-                                              for name in workload_fields + variant_fields},
+                                              for name in workload_fields + variant_fields + vertex_variant_fields},
                                     timed_group_workload={name: summarize_values([row[name] for row in group_workloads[identity]
                                                                                   if name in row])
-                                                          for name in workload_fields + variant_fields},
+                                                          for name in workload_fields + variant_fields + vertex_variant_fields},
                                     gpu_group_ms=summarize_values(timings[identity])))
             recipes.sort(key=lambda item: (item["gpu_group_ms"]["maximum"] or 0,
                                            item["workload"]["draws"]["median"] or 0), reverse=True)
@@ -2061,6 +2070,10 @@ def android_multimesh_statistics(log, intervals):
             if tag[1] == "gpu_timing_multimesh_config":
                 config = {name: gpu_timing_uint(fields, name) for name in
                           ("pass", "prefix_words", "receipts_per_shader", "shader_count")}
+                if "vertex_input_stats" in fields:
+                    if gpu_timing_uint(fields, "vertex_input_stats") != 1:
+                        raise ValueError("invalid native vertex input schema")
+                    config["vertex_input_stats"] = 1
                 continue
             frame = gpu_timing_uint(fields, "frame")
             if tag[1] == "gpu_timing_sample_frame":
@@ -2087,12 +2100,26 @@ def android_multimesh_statistics(log, intervals):
                             bool(row["native_used_draws"]) == bool(row["native_mesh_indices"]) ==
                             bool(row["native_used_host_elements"])):
                         raise ValueError("invalid native multimesh workload receipt")
+                input_fields = ("native_vertex_input_eligible_draws", "native_vertex_input_used_draws",
+                                "native_vertex_input_used_host_elements")
+                if config.get("vertex_input_stats") or any(name in fields for name in input_fields):
+                    row.update({name: gpu_timing_uint(fields, name) for name in input_fields})
+                    if not (row["native_vertex_input_used_draws"] <= row["native_vertex_input_eligible_draws"] <=
+                            row["native_eligible_draws"] and row["native_vertex_input_used_draws"] <=
+                            row["native_used_draws"] and row["native_vertex_input_used_host_elements"] <=
+                            row["native_used_host_elements"] and bool(row["native_vertex_input_used_draws"]) ==
+                            bool(row["native_vertex_input_used_host_elements"])):
+                        raise ValueError("invalid native vertex input workload receipt")
                 if shader in summaries[key] or row["receipts"] > row["draws"]:
                     invalid.add(key)
                 summaries[key][shader] = row
                 continue
             row = {name: gpu_timing_uint(fields, name) for name in counts}
-            for name in raw_registers:
+            extra_registers = ("c253x", "c255y", "c255w")
+            present_registers = raw_registers
+            if config.get("shader_count", 0) >= 6 or any(name in fields for name in extra_registers):
+                present_registers += extra_registers
+            for name in present_registers:
                 if not re.fullmatch(r"[0-9a-fA-F]{8}", fields[name]):
                     raise ValueError("invalid multimesh register bits")
                 row[name] = fields[name].upper()
@@ -2100,6 +2127,11 @@ def android_multimesh_statistics(log, intervals):
                 if fields[name] not in ("true", "false"):
                     raise ValueError("invalid multimesh boolean")
                 row[name] = fields[name] == "true"
+            if "vs_texture_mask" in fields:
+                row["vs_texture_mask"] = gpu_timing_uint(fields, "vs_texture_mask")
+                if fields["vs_unsigned_2d_eligible"] not in ("true", "false"):
+                    raise ValueError("invalid multimesh vertex texture eligibility")
+                row["vs_unsigned_2d_eligible"] = fields["vs_unsigned_2d_eligible"] == "true"
             row["prefix_status"] = fields["prefix_status"]
             words = row["prefix_words"]
             if (not row["shader_draw"] or words > row["prefix_requested_words"] or
@@ -2159,6 +2191,131 @@ def android_multimesh_statistics(log, intervals):
                       "ranges or GPU vertex-cache behavior.")
 
 
+def android_indexed_vertex_statistics(log, intervals):
+    """Join bounded full DMA-index receipts with the selected pass and phase."""
+    config, markers, passes = {}, {}, set()
+    summaries, details = defaultdict(dict), defaultdict(lambda: defaultdict(dict))
+    invalid, malformed = set(), 0
+    integers = ("shader_draw", "vgt_source", "guest_primitive", "host_primitive",
+                "guest_elements", "host_elements", "host_vs_type", "index_buffer_type",
+                "index_base", "index_length", "guest_index_format", "host_index_format",
+                "guest_endian", "host_endian", "closing_index", "f95_addr_words",
+                "f95_size_words", "f95_endian", "stride_words", "last_dword", "snapshot_bytes",
+                "pages", "valid_pages", "gpu_owned_pages", "cpu_snapshot_pages", "indices",
+                "raw_min", "raw_max", "effective_min", "effective_max", "changed_indices",
+                "vs_texture_mask")
+    flags = ("indexed", "pipeline_ready", "memexport", "occlusion", "shader_index_dma",
+             "vgt_reset_enabled", "host_reset", "raw_identity", "fits_uint16", "vertex_bounds",
+             "identity_eligible", "uint16_normalized_eligible", "vs_unsigned_2d_eligible")
+    registers = ("vgt_draw", "vgt_dma_size", "vgt_offset", "vgt_min", "vgt_max",
+                 "vgt_reset_index", "vs_const", "f95_dword0", "f95_dword1")
+    for line in Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        tag = re.search(r"\b(gpu_timing_indexed_vertex(?:_config|_summary)?|"
+                        r"gpu_timing_sample_frame|gpu_timing_draw_pass):", line)
+        if not tag:
+            continue
+        fields = dict(re.findall(r"(\w+)=([^\s]+)", line[tag.end():]))
+        if fields.get("backend") != "vulkan":
+            continue
+        try:
+            kind = tag[1]
+            if kind == "gpu_timing_indexed_vertex_config":
+                config = {name: gpu_timing_uint(fields, name) for name in
+                          ("pass", "max_snapshot_bytes", "receipts_per_shader", "shader_count")}
+                continue
+            frame = gpu_timing_uint(fields, "frame")
+            if kind == "gpu_timing_sample_frame":
+                markers[frame] = tuple(gpu_timing_uint(fields, name) for name in
+                                       ("host_us", "first_submission", "last_submission"))
+                continue
+            key = tuple(gpu_timing_uint(fields, name) for name in
+                        ("frame", "submission", "pass", "draw_span"))
+            if kind == "gpu_timing_draw_pass":
+                passes.add(key)
+                continue
+            shader = fields["vs"].upper()
+            if not re.fullmatch(r"[0-9A-F]{16}", shader):
+                raise ValueError("invalid indexed vertex shader hash")
+            if kind == "gpu_timing_indexed_vertex_summary":
+                row = {name: gpu_timing_uint(fields, name) for name in
+                       ("draws", "host_elements", "receipts", "receipt_elements")}
+                if (shader in summaries[key] or row["receipts"] > row["draws"] or
+                        row["receipt_elements"] > row["host_elements"]):
+                    invalid.add(key)
+                summaries[key][shader] = row
+                continue
+            row = {name: gpu_timing_uint(fields, name) for name in integers}
+            for name in registers + ("raw_dword_mask",):
+                if not re.fullmatch(r"[0-9a-fA-F]{3}" if name == "raw_dword_mask" else
+                                    r"[0-9a-fA-F]{8}", fields[name]):
+                    raise ValueError("invalid indexed vertex register or layout bits")
+                row[name] = fields[name].upper()
+            for name in flags:
+                if fields[name] not in ("true", "false"):
+                    raise ValueError("invalid indexed vertex boolean")
+                row[name] = fields[name] == "true"
+            row.update(snapshot_status=fields["snapshot_status"], reason=fields["reason"])
+            count = row["indices"]
+            if (not row["shader_draw"] or row["changed_indices"] > count or
+                    max(row["valid_pages"], row["gpu_owned_pages"], row["cpu_snapshot_pages"]) > row["pages"] or
+                    (row["snapshot_status"] == "complete" and
+                     (not count or row["snapshot_bytes"] != row["index_length"] or
+                      count != row["host_elements"] or row["gpu_owned_pages"] or
+                      row["valid_pages"] != row["pages"] or row["cpu_snapshot_pages"] != row["pages"])) or
+                    (row["snapshot_status"] != "complete" and (count or row["snapshot_bytes"])) or
+                    row["raw_identity"] != bool(count and not row["changed_indices"]) or
+                    row["fits_uint16"] != bool(count and row["effective_max"] <= 65535) or
+                    row["identity_eligible"] != (row["raw_identity"] and row["vertex_bounds"]) or
+                    row["uint16_normalized_eligible"] != (row["fits_uint16"] and row["vertex_bounds"])):
+                raise ValueError("inconsistent indexed vertex receipt")
+            if row["shader_draw"] in details[key][shader]:
+                invalid.add(key)
+            details[key][shader][row["shader_draw"]] = row
+        except (KeyError, ValueError):
+            malformed += 1
+    windows = []
+    if config:
+        for interval in intervals:
+            aggregate = defaultdict(Counter)
+            observations = []
+            complete = incomplete = 0
+            for key in sorted(passes):
+                frame, submission, ordinal, span = key
+                marker = markers.get(frame)
+                if (ordinal != config["pass"] or not marker or
+                        not marker[1] <= submission <= marker[2] or
+                        not interval["begin_us"] <= marker[0] < interval["end_us"]):
+                    continue
+                rows = summaries[key]
+                if (key in invalid or len(rows) != config["shader_count"] or
+                        set(details[key]) - set(rows) or any(
+                            row["receipts"] != len(details[key][shader]) or
+                            row["receipts"] > config["receipts_per_shader"] or
+                            row["receipt_elements"] != sum(item["host_elements"] for item in
+                                                           details[key][shader].values()) or
+                            any(draw > row["draws"] or item["snapshot_bytes"] > config["max_snapshot_bytes"]
+                                for draw, item in details[key][shader].items())
+                            for shader, row in rows.items())):
+                    incomplete += 1
+                    continue
+                complete += 1
+                for shader, row in rows.items():
+                    aggregate[shader].update(row)
+                    observations.extend(dict(frame=frame, submission=submission, draw_pass=ordinal,
+                                             draw_span=span, vs=shader, **item)
+                                        for item in details[key][shader].values())
+            if complete or incomplete:
+                windows.append(dict(interval=interval, complete_passes=complete,
+                                    incomplete_passes=incomplete,
+                                    shader_totals={shader: dict(row) for shader, row in aggregate.items()},
+                                    reason_counts=dict(Counter(row["reason"] for row in observations)),
+                                    receipts=observations))
+    return dict(status="sampled" if config else "unavailable", configuration=config,
+                malformed_records=malformed, windows=windows,
+                scope="Full retained CPU DMA-index snapshots for bounded receipts only; raw or "
+                      "normalized eligibility describes the observed draws.")
+
+
 def android_trace_statistics(log, budget_ms):
     """Use cumulative snapshots for full event counts and exact sites for logged samples."""
     sites = defaultdict(list)
@@ -2175,9 +2332,11 @@ def android_trace_statistics(log, budget_ms):
         if "android_display_timing: wrote " in line:
             display_receipts.append(line)
         if ("native pipeline cache" in line.lower() or "shader storage preload" in line.lower() or
-                "vulkan_native_cache_open:" in line or "vulkan_preparation_" in line):
+                "vulkan_native_cache_open:" in line or "vulkan_preparation_" in line or
+                "vulkan_android_optional_warmup:" in line or "vulkan_android_pipeline_worker_priority:" in line):
             native_cache.append(line)
-        if re.search(r"Audio (?:starvation|queue totals|device largest callback gap|queue overflow)", line):
+        if ("android_audio_worker_priority:" in line or
+                re.search(r"Audio (?:starvation|queue totals|device largest callback gap|queue overflow)", line)):
             audio.append(line)
         if "shader_trace:" not in line:
             continue
@@ -2236,6 +2395,7 @@ def android_trace_statistics(log, budget_ms):
                 sampled_gpu=android_sampled_gpu_statistics(log, intervals, budget_ms),
                 targeted_draw=android_targeted_draw_statistics(log, intervals),
                 multimesh=android_multimesh_statistics(log, intervals),
+                indexed_vertex=android_indexed_vertex_statistics(log, intervals),
                 capture_complete=bool(counters and all(row["reason"] == "title_stopping" for row in counters.values())),
                 limitations=["Logged individual spans can be thresholded at 50 ms and capped; their percentiles "
                              "describe only recorded events. Missing sites do not prove zero cost.",

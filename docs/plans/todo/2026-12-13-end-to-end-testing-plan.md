@@ -26,7 +26,7 @@ and qualification.
   Some fixtures, waits, and assertions depend on a particular build layout or
   diagnostic format. Use the [historical Windows matrix](../../../post-smoke-ui-matrix.md)
   to identify the useful routes and their known limits, then qualify them against
-  the current binaries. Use the [runtime UI acceptance backlog](2026-10-31-runtime-ui-acceptance-plan.md)
+  the current binaries. Use the [runtime UI acceptance backlog](../cancelled/2026-10-31-runtime-ui-acceptance-plan.md)
   to seed cases for the unresolved settings and controls checks.
 - The [Windows settings coverage inventory](../../../scripts/acceptance/live_achievements_coverage.json)
   defines `GAME-01` through `GAME-08` for changing Gameplay settings and consuming the
@@ -129,7 +129,17 @@ Shader qualification covers signed, mixed and invalid texture-binding fallback,
 pending optional variant compilation, divergent split shared-memory loads and
 the generic descriptor-switch path, and audited native multimesh instancing with
 full CPU snapshot validation, index bounds, matrix selection, primitive order and
-software-instancing fallback.
+software-instancing fallback, plus raw packed hardware vertex input with exact
+endian/format decoding, shared-memory read dependencies and backing/pipeline fallback.
+Cold and repeated same-build sessions cover optional pipeline preparation, ready
+packed selection before native shader-fetch creation, required-work completion
+with optional jobs pending, and late compilation without changing draw admission.
+Compare audio queue starvation and effective Android worker priorities throughout
+cold and warm preparation and song entry. The audited mixed cube/2D pixel shader
+retains its cube path with a distinct valid unsigned 2D slot.
+Verify that recent low-queue audio observations defer new speculative work and
+that the combined unsigned vertex variants preserve the ordinary and packed
+shader interfaces, signed/unsupported fallback and exact gameplay appearance.
 The existing ADB capture/analysis path is available, while the native Android device
 adapter and live display cadence qualification remain pending.
 

@@ -1,0 +1,336 @@
+# Android sampled ordinary indexed vertex and vertex texture binding receipts.
+
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -55,6 +55,7 @@
+ #include "gpu/xenos/vulkan/shader.h"
+ #if REX_PLATFORM_ANDROID
+ #include "gpu/xenos/vulkan/sampled_draw_pass.h"
++#include "gpu/xenos/vulkan/sampled_indexed_vertex.h"
+ #include "gpu/xenos/vulkan/sampled_multimesh.h"
+ #include "gpu/xenos/vulkan/native_multimesh.h"
+ #include "gpu/xenos/pipeline/shader/native_multimesh_vertex_layout.h"
+@@ -627,6 +628,8 @@
+   DrawAttachmentStoreStats draw_attachment_stores;
+   SampledDrawPass sampled_draw_pass;
+   SampledMultimesh sampled_multimesh;
++  SampledIndexedVertex sampled_indexed_vertex;
++  std::vector<u8> sampled_indexed_vertex_bytes;
+   bool sample_multimesh = false;
+   u32 selected_draw_pass = 0;
+   u32 selected_draw_group_first = 1;
+@@ -697,7 +700,10 @@
+ #if REX_PLATFORM_ANDROID
+   void BeginSelectedDrawPass(VkExtent2D extent) {
+     sampled_draw_pass.Begin();
+-    if (sample_multimesh) sampled_multimesh.Begin();
++    if (sample_multimesh) {
++      sampled_multimesh.Begin();
++      sampled_indexed_vertex.Begin();
++    }
+     selected_draw_extent = extent;
+     selected_draw_group_span = UINT32_MAX;
+     selected_draw_groups_timed = 0;
+@@ -710,7 +716,9 @@
+                                const PrimitiveProcessor::ProcessingResult& geometry,
+                                const xenos::RegisterFile& regs, const SharedMemory& shared_memory,
+                                bool native_eligible, bool native_used, u32 native_mesh_size,
+-                               bool vertex_input_eligible, bool vertex_input_used) {
++                               bool vertex_input_eligible, bool vertex_input_used,
++                               const VulkanShader& shader, const VulkanTextureCache& texture_cache,
++                               bool image_view_format_swizzle) {
+     if (!sample_multimesh) return;
+     const u32 ordinal = sampled_multimesh.Select(shader_hash, geometry.host_draw_vertex_count,
+                                                 native_eligible, native_used, native_mesh_size,
+@@ -775,7 +783,8 @@
+                 "prefix_status={} mesh_prefix_bound={} prefix_requested_words={} prefix_words={} "
+                 "pages={} valid_pages={} "
+                 "gpu_owned_pages={} cpu_snapshot_pages={} prefix_distinct={} prefix_min={} "
+-                "prefix_max={} lru16_hits={} lru32_hits={}",
++                "prefix_max={} lru16_hits={} lru32_hits={} vs_texture_mask={} "
++                "vs_unsigned_2d_eligible={}",
+                 frame, submission, selected_draw_pass, draw_pass_span, shader_hash, ordinal,
+                 indexed, pipeline_ready, memexport, occlusion, initiator.value,
+                 regs[xenos::Register::VGT_INDX_OFFSET], regs[xenos::Register::VGT_MIN_VTX_INDX],
+@@ -791,7 +800,120 @@
+                 fetch95.dword_0, fetch95.dword_1, u32(fetch95.size), u32(fetch95.endian),
+                 reason, mesh_prefix_bound, requested_words, stats.words, snapshot.pages, snapshot.valid_pages,
+                 snapshot.gpu_owned_pages, snapshot.cpu_snapshot_pages, stats.distinct,
+-                stats.minimum, stats.maximum, stats.lru16_hits, stats.lru32_hits);
++                stats.minimum, stats.maximum, stats.lru16_hits, stats.lru32_hits,
++                shader.GetUsedTextureMaskAfterTranslation(), image_view_format_swizzle &&
++                    texture_cache.HasValidUnsigned2DPixelBindings(shader));
++  }
++
++  void RecordSampledIndexedVertex(u64 frame, u64 submission, bool indexed,
++                                  bool pipeline_ready, bool memexport, bool occlusion,
++                                  bool shader_index_dma,
++                                  const PrimitiveProcessor::ProcessingResult& geometry,
++                                  const xenos::RegisterFile& regs,
++                                  const SharedMemory& shared_memory, const VulkanShader& shader,
++                                  const VulkanTextureCache& texture_cache,
++                                  bool image_view_format_swizzle) {
++    if (!sample_multimesh) return;
++    const u64 shader_hash = shader.GetUcodeDataHash();
++    const auto& layouts = SampledIndexedVertex::kLayouts;
++    const auto layout = std::ranges::find(layouts, shader_hash,
++                                         &SampledIndexedVertex::Layout::shader_hash);
++    if (layout == layouts.end()) return;
++    const u32 ordinal = sampled_indexed_vertex.Select(size_t(layout - layouts.begin()),
++                                                       geometry.host_draw_vertex_count);
++    if (!ordinal) return;
++    const auto fetch95 = regs.GetVertexFetch(95);
++    const auto initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
++    const auto dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
++    const auto raster_mode = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
++    const u32 offset = regs[xenos::Register::VGT_INDX_OFFSET];
++    const u32 minimum = regs[xenos::Register::VGT_MIN_VTX_INDX];
++    const u32 maximum = regs[xenos::Register::VGT_MAX_VTX_INDX];
++    const u32 index_bytes = geometry.host_index_format == xenos::IndexFormat::kInt16 ? 2 : 4;
++    const u64 expected_bytes = u64(geometry.host_draw_vertex_count) * index_bytes;
++    const bool valid_fetch = fetch95.type == xenos::FetchConstantType::kVertex &&
++        fetch95.size && fetch95.address < SharedMemory::kBufferSize / sizeof(u32) &&
++        fetch95.size <= SharedMemory::kBufferSize / sizeof(u32) - fetch95.address;
++    static_assert(SampledIndexedVertex::kVertexIndexMask == xenos::kVertexIndexMask);
++    const char* reason = "not_indexed_dma_triangle_list";
++    SharedMemory::CpuUploadSnapshotReceipt snapshot;
++    snapshot.status = "not_requested";
++    SampledIndexedVertex::IndexStats stats;
++    if (!pipeline_ready || memexport || occlusion) {
++      reason = "unknown_pipeline_or_side_effects";
++    } else if (!valid_fetch) {
++      reason = "invalid_vertex_fetch";
++    } else if (indexed && !shader_index_dma &&
++               initiator.source_select == xenos::SourceSelect::kDMA &&
++               geometry.index_buffer_type == PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA &&
++               geometry.host_vertex_shader_type == Shader::HostVertexShaderType::kVertex &&
++               geometry.guest_primitive_type == xenos::PrimitiveType::kTriangleList &&
++               geometry.host_primitive_type == xenos::PrimitiveType::kTriangleList &&
++               !geometry.host_primitive_reset_enabled &&
++               geometry.guest_draw_vertex_count == geometry.host_draw_vertex_count &&
++               initiator.num_indices == geometry.host_draw_vertex_count &&
++               initiator.index_size == geometry.host_index_format) {
++      if (minimum > maximum || (index_bytes == 2 && u32(geometry.host_shader_index_endian) > 1)) {
++        reason = "invalid_index_remap";
++      } else if (!expected_bytes || expected_bytes != geometry.guest_index_length ||
++                 expected_bytes > SharedMemory::kNativeMultimeshSnapshotMaxBytes ||
++                 geometry.guest_index_base >= SharedMemory::kBufferSize ||
++                 expected_bytes > SharedMemory::kBufferSize - geometry.guest_index_base) {
++        reason = "index_span";
++      } else {
++        // The ordinary draw already requested geometry at this command-stream
++        // position. Only read its retained authoritative CPU upload, and only
++        // for the selected receipts. No new memory requests or GPU readback.
++        sampled_indexed_vertex_bytes.resize(size_t(expected_bytes));
++        snapshot = shared_memory.CopyCpuUploadSnapshot(geometry.guest_index_base,
++                                                       sampled_indexed_vertex_bytes);
++        reason = snapshot.status;
++        if (snapshot.copied_bytes == expected_bytes) {
++          stats = SampledIndexedVertex::AnalyzeIndices(
++              sampled_indexed_vertex_bytes, index_bytes, u32(geometry.host_shader_index_endian),
++              offset, minimum, maximum, geometry.line_loop_closing_index, fetch95.size, *layout);
++          reason = !stats.indices ? "invalid_index_remap" :
++                   !stats.vertex_bounds ? "vertex_bounds" :
++                   stats.raw_identity ? "raw_identity" :
++                   stats.fits_uint16 ? "normalized_uint16" : "normalized_uint16_range";
++        }
++      }
++    }
++    REXGPU_INFO("gpu_timing_indexed_vertex: backend=vulkan frame={} submission={} pass={} "
++                "draw_span={} vs={:016x} shader_draw={} indexed={} pipeline_ready={} "
++                "memexport={} occlusion={} shader_index_dma={} vgt_draw={:08x} "
++                "vgt_dma_size={:08x} vgt_source={} vgt_offset={:08x} vgt_min={:08x} "
++                "vgt_max={:08x} vgt_reset_enabled={} vgt_reset_index={:08x} "
++                "guest_primitive={} host_primitive={} guest_elements={} host_elements={} "
++                "host_vs_type={} index_buffer_type={} host_reset={} index_base={} index_length={} "
++                "guest_index_format={} host_index_format={} guest_endian={} host_endian={} "
++                "closing_index={} vs_const={:08x} f95_dword0={:08x} f95_dword1={:08x} "
++                "f95_addr_words={} f95_size_words={} f95_endian={} stride_words={} "
++                "raw_dword_mask={:03x} last_dword={} snapshot_status={} snapshot_bytes={} "
++                "pages={} valid_pages={} gpu_owned_pages={} cpu_snapshot_pages={} indices={} "
++                "raw_min={} raw_max={} effective_min={} effective_max={} changed_indices={} "
++                "raw_identity={} fits_uint16={} vertex_bounds={} identity_eligible={} "
++                "uint16_normalized_eligible={} reason={} vs_texture_mask={} vs_unsigned_2d_eligible={}",
++                frame, submission, selected_draw_pass, draw_pass_span, shader_hash, ordinal,
++                indexed, pipeline_ready, memexport, occlusion, shader_index_dma, initiator.value,
++                dma_size.value, u32(initiator.source_select), offset, minimum, maximum,
++                bool(raster_mode.multi_prim_ib_ena), regs[xenos::Register::VGT_MULTI_PRIM_IB_RESET_INDX],
++                u32(geometry.guest_primitive_type), u32(geometry.host_primitive_type),
++                geometry.guest_draw_vertex_count, geometry.host_draw_vertex_count,
++                u32(geometry.host_vertex_shader_type), u32(geometry.index_buffer_type),
++                geometry.host_primitive_reset_enabled, geometry.guest_index_base,
++                geometry.guest_index_length, u32(initiator.index_size), u32(geometry.host_index_format),
++                u32(dma_size.swap_mode), u32(geometry.host_shader_index_endian),
++                geometry.line_loop_closing_index, regs[xenos::Register::SQ_VS_CONST],
++                fetch95.dword_0, fetch95.dword_1, u32(fetch95.address), u32(fetch95.size),
++                u32(fetch95.endian), SampledIndexedVertex::kStrideWords, layout->dword_mask,
++                layout->last_dword, snapshot.status, snapshot.copied_bytes, snapshot.pages,
++                snapshot.valid_pages, snapshot.gpu_owned_pages, snapshot.cpu_snapshot_pages,
++                stats.indices, stats.raw_min, stats.raw_max, stats.effective_min, stats.effective_max,
++                stats.changed_indices, stats.raw_identity, stats.fits_uint16, stats.vertex_bounds,
++                stats.raw_identity && stats.vertex_bounds, stats.fits_uint16 && stats.vertex_bounds,
++                reason, shader.GetUsedTextureMaskAfterTranslation(), image_view_format_swizzle &&
++                    texture_cache.HasValidUnsigned2DPixelBindings(shader));
+   }
+ 
+   void FinishSelectedDrawGroup(u64 frame, u64 submission, DeferredCommandBuffer& commands) {
+@@ -895,6 +1017,15 @@
+                     workload.native_used_draws, workload.native_used_host_elements,
+                     workload.native_mesh_indices, workload.native_vertex_input_eligible_draws,
+                     workload.native_vertex_input_used_draws, workload.native_vertex_input_used_host_elements);
++      }
++      for (size_t layout_index = 0; layout_index < SampledIndexedVertex::kLayouts.size();
++           ++layout_index) {
++        const auto& workload = sampled_indexed_vertex.GetWorkload(layout_index);
++        REXGPU_INFO("gpu_timing_indexed_vertex_summary: backend=vulkan frame={} submission={} "
++                    "pass={} draw_span={} vs={:016x} draws={} host_elements={} receipts={} "
++                    "receipt_elements={}", frame, submission, selected_draw_pass, draw_pass_span,
++                    SampledIndexedVertex::kLayouts[layout_index].shader_hash, workload.draws,
++                    workload.host_elements, workload.receipts, workload.receipt_elements);
+       }
+     }
+     sampled_draw_pass.End();
+@@ -1069,6 +1200,10 @@
+                       "prefix_words={} receipts_per_shader={} shader_count={} vertex_input_stats=1",
+                       timing->selected_draw_pass, SampledMultimesh::kPrefixWords,
+                       SampledMultimesh::kReceiptsPerShader, SampledMultimesh::kShaderHashes.size());
++          REXGPU_INFO("gpu_timing_indexed_vertex_config: backend=vulkan pass={} "
++                      "max_snapshot_bytes={} receipts_per_shader={} shader_count={}",
++                      timing->selected_draw_pass, SharedMemory::kNativeMultimeshSnapshotMaxBytes,
++                      SampledIndexedVertex::kReceiptsPerShader, SampledIndexedVertex::kLayouts.size());
+         }
+       }
+     }
+@@ -5100,7 +5235,13 @@
+         key.pipeline_ready, memexport_writes_possible, active_occlusion_query_.valid,
+         primitive_processing_result, regs, *shared_memory_, native_multimesh_eligible,
+         native_multimesh_used, native_multimesh_mesh_size, native_multimesh_vertex_input_eligible,
+-        native_multimesh_vertex_input_used);
++        native_multimesh_vertex_input_used, *vertex_shader, *texture_cache_,
++        device_properties.imageViewFormatSwizzle);
++    sampled_scope_timing_->RecordSampledIndexedVertex(
++        GetCurrentFrame(), GetCurrentSubmission(), indexed && !native_multimesh_used,
++        key.pipeline_ready, memexport_writes_possible, active_occlusion_query_.valid,
++        shader_32bit_index_dma, primitive_processing_result, regs, *shared_memory_,
++        *vertex_shader, *texture_cache_, device_properties.imageViewFormatSwizzle);
+ 
+     // A texture binding without a valid host swizzle is conservatively unknown:
+     // the signs getter alone returns unsigned for invalid bindings as well.
+diff --git a/src/gpu/xenos/vulkan/sampled_indexed_vertex.h b/src/gpu/xenos/vulkan/sampled_indexed_vertex.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/sampled_indexed_vertex.h
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++#include "gpu/xenos/vulkan/sampled_multimesh.h"
++
++namespace rex::gpu::vulkan {
++
++// Archived ordinary indexed vertex shaders using only slot 95, with a 9-dword
++// record stride and the following raw dword offsets.
++class SampledIndexedVertex {
++ public:
++  struct Layout {
++    uint64_t shader_hash;
++    uint32_t dword_mask;
++    uint32_t last_dword;
++  };
++  static constexpr std::array<Layout, 5> kLayouts = {{
++      {UINT64_C(0x7AFECC632A1B894A), 0x017, 4},
++      {UINT64_C(0x8043256BDCB59A6E), 0x1B7, 8},
++      {UINT64_C(0x8C7549F6CFC56589), 0x037, 5},
++      {UINT64_C(0xE7E53E3202877C70), 0x037, 5},
++      {UINT64_C(0x15AA57AB1A78EE22), 0x017, 4},
++  }};
++  static constexpr uint32_t kStrideWords = 9;
++  static constexpr uint32_t kReceiptsPerShader = 2;
++  static constexpr uint32_t kVertexIndexMask = 0x00FFFFFF;
++
++  struct Workload {
++    uint32_t draws = 0;
++    uint64_t host_elements = 0;
++    uint32_t receipts = 0;
++    uint64_t receipt_elements = 0;
++  };
++
++  void Begin() { workloads_ = {}; }
++
++  // All matching draws contribute workload totals, but only two produce a
++  // detailed receipt and may copy the retained index bytes.
++  uint32_t Select(size_t layout_index, uint32_t host_elements) {
++    auto& workload = workloads_[layout_index];
++    ++workload.draws;
++    workload.host_elements += host_elements;
++    if (workload.receipts == kReceiptsPerShader) return 0;
++    ++workload.receipts;
++    workload.receipt_elements += host_elements;
++    return workload.draws;
++  }
++
++  const Workload& GetWorkload(size_t index) const { return workloads_[index]; }
++
++  struct IndexStats {
++    uint32_t indices = 0;
++    uint32_t raw_min = 0;
++    uint32_t raw_max = 0;
++    uint32_t effective_min = 0;
++    uint32_t effective_max = 0;
++    uint32_t changed_indices = 0;
++    bool raw_identity = false;
++    bool fits_uint16 = false;
++    bool vertex_bounds = false;
++  };
++
++  // Match the ordinary vertex shader's initial vertex-index remap: closing
++  // index substitution, endian conversion, wrapping add, 24-bit mask, clamp.
++  // The compared value is exactly representable as a float whenever an
++  // in-bounds packed record in 512 MiB of shared memory has been proven.
++  static IndexStats AnalyzeIndices(std::span<const uint8_t> bytes, uint32_t index_bytes,
++                                   uint32_t endian, uint32_t offset, uint32_t minimum,
++                                   uint32_t maximum, uint32_t closing_index,
++                                   uint32_t fetch_words, const Layout& layout) {
++    if (bytes.empty() || (index_bytes != 2 && index_bytes != 4) ||
++        bytes.size() % index_bytes || endian > 3 || minimum > maximum ||
++        (index_bytes == 2 && endian > 1)) {
++      return {};
++    }
++    IndexStats stats;
++    stats.raw_min = UINT32_MAX;
++    stats.effective_min = UINT32_MAX;
++    stats.indices = uint32_t(bytes.size() / index_bytes);
++    for (size_t pos = 0; pos < bytes.size(); pos += index_bytes) {
++      uint32_t raw = uint32_t(bytes[pos]) | (uint32_t(bytes[pos + 1]) << 8);
++      if (index_bytes == 4) {
++        raw |= (uint32_t(bytes[pos + 2]) << 16) | (uint32_t(bytes[pos + 3]) << 24);
++      }
++      const uint32_t decoded = SampledMultimesh::DecodeWord(
++          raw == closing_index ? 0 : raw, endian);
++      const uint32_t effective = std::clamp((decoded + offset) & kVertexIndexMask,
++                                            minimum, maximum);
++      stats.raw_min = std::min(stats.raw_min, raw);
++      stats.raw_max = std::max(stats.raw_max, raw);
++      stats.effective_min = std::min(stats.effective_min, effective);
++      stats.effective_max = std::max(stats.effective_max, effective);
++      stats.changed_indices += raw != effective;
++    }
++    stats.raw_identity = stats.changed_indices == 0;
++    stats.fits_uint16 = stats.effective_max <= UINT16_MAX;
++    stats.vertex_bounds = stats.effective_max <= kVertexIndexMask &&
++        uint64_t(stats.effective_max) * kStrideWords + layout.last_dword < fetch_words;
++    return stats;
++  }
++
++ private:
++  std::array<Workload, kLayouts.size()> workloads_{};
++};
++
++}  // namespace rex::gpu::vulkan

@@ -115,7 +115,17 @@ shaders retain the existing array representation. SDK patch 0155 owns this trial
 restart) admits a pixel pipeline variant when the current texture bindings are
 valid, unsigned, ordinary 2D and support native image-view swizzle. The generic
 pipeline remains available for unsupported bindings or a pending optional variant.
-SDK patch 0156 owns the admission and optional variant compilation.
+SDK patch 0156 owns the admission and optional variant compilation. The audited mixed cube/2D
+shader additionally admits an unsigned 2D slot with a separate valid cube slot,
+retaining the cube sampling path.
+
+`gpu.vulkan.android_unsigned_vertex_textures` (Android Vulkan, default
+**false**, restart) specializes ordinary 2D vertex texture fetches for eleven
+audited shader families when the active image views are valid and unsigned.
+It combines with the native multimesh and packed vertex-input variants and
+the selected pixel pipeline. Pending combinations retain a ready older
+packed, native or ordinary pipeline. SDK patch 0164 owns this variant.
+
 
 `gpu.vulkan.android_direct_shared_memory_loads` (Android Vulkan, default **false**,
 restart) uses native nonuniform storage-buffer descriptor indexing for split
@@ -124,10 +134,20 @@ descriptor layout and out-of-range zero behavior are preserved. SDK patch 0157
 owns the capability-gated load path.
 
 `gpu.vulkan.android_native_multimesh` (Android Vulkan, default **false**, restart)
-uses native indexed instancing for three audited multimesh vertex shaders when the
-whole mesh, guest constants and CPU-owned uploaded index stream are proven.
+uses native indexed instancing for six audited multimesh vertex shaders when the
+whole mesh, shader-specific guest constants and CPU-owned uploaded index stream are proven.
 Incomplete, invalid or GPU-owned buffers and pending optional pipelines retain
 the software-instanced draw. SDK patch 0159 owns this candidate.
+
+`gpu.vulkan.android_native_multimesh_vertex_input` (Android Vulkan, default **false**,
+restart) uses two raw integer vertex attributes for proven native multimesh draws.
+It requires the native multimesh option and supported Vulkan formats and buffer
+usage. The shader retains guest endian and format decoding; unavailable packed
+pipelines retain the native shader-fetch path. SDK patch 0160 owns this candidate.
+SDK patch 0161 independently prepares enabled Android optional variants from
+successful generic recipes during ordinary loading and menu submissions. Live
+binding and geometry checks still govern selection, and optional preparation
+uses background workers outside the required readiness barrier.
 
 `gpu.vulkan.gpu_timing_sample_multimesh` (Android Vulkan, default **false**,
 restart) adds bounded exact multimesh vertex shader state and CPU-uploaded index

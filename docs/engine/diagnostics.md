@@ -329,6 +329,8 @@ vertex shader work in the selected sampled pass. The `multimesh` report joins
 per-shader draw and submitted-element totals to bounded detailed receipts.
 It retains raw VGT state, shader constant bits, vertex fetch descriptors,
 prefix coverage, unique decoded values and modeled 16/32-entry LRU reuse.
+The expanded native candidate records c253.x, c255.y and c255.w in addition to
+c86.x and c254.y/z, with shader-specific constant admission.
 The prefix is copied only from valid retained CPU upload snapshots, excludes
 GPU-owned or invalid pages, and can be incomplete or unavailable. These
 observations neither establish the actual consumed index range nor measure
@@ -336,8 +338,44 @@ hardware post-transform cache behavior. When `android_native_multimesh` is
 admitted, `native_eligible_draws` counts validated full index streams,
 `native_used_draws` and `native_used_host_elements` count actual native draws
 and equivalent original elements, and `native_mesh_indices` counts indices
-uploaded once per mesh draw. These are workload counts, and execution time and
-visual equivalence require device comparison.
+uploaded once per mesh draw. With the nested hardware vertex-input candidate,
+`vertex_input_stats=1` identifies the expanded receipt format.
+`native_vertex_input_eligible_draws`, `native_vertex_input_used_draws` and
+`native_vertex_input_used_host_elements` count the admitted capability, actual
+ready packed draws and equivalent original elements. These are workload counts,
+and execution time and visual equivalence require device comparison.
+The sampled `gpu_timing_indexed_vertex` and summary receipts cover five additional
+ordinary indexed slot-95 shader families. Each sampled pass records all matching
+draw and element totals plus up to two detailed receipts per family, including
+retained CPU snapshot status, raw and effective index extrema, equality and
+16-bit normalization candidates, layout masks, bounds and exact current vertex
+texture binding eligibility. No new index or vertex uploads are issued. Do not
+extrapolate detailed receipt admission to every counted draw without further proof.
+Android optional variants can be queued from successfully prepared ordinary
+recipes. `vulkan_android_optional_warmup: candidates=… window_ms=8000` records
+the bounded post-preparation candidate set. Its terminal receipt records queued,
+ready, failed, skipped, cancelled and promoted jobs. Ordinary recipe readiness
+and live binding, index and buffer admission are independent of these counts.
+Compare the first ten seconds and subsequent gameplay on a cold build and a
+second launch using the same native driver cache. Correlate the background
+`guest_pipeline` spans, guest frames, GPU samples and actual packed admission.
+`vulkan_android_pipeline_worker_priority` reports requested and effective host
+priority for runtime and preparation workers. `android_audio_worker_priority`
+records the audio producer and XMA decoder requested/effective nice values and
+priority-query status. Correlate these with audio starvation, queued frames and
+loading/gameplay phase boundaries on both cold and warm launches.
+When an active audio stream with submitted frames has at most two frames
+queued, Android records the latest low-queue timestamp. Optional speculative
+warmup enqueue is deferred for 100 ms from that observation, within its
+existing eight-second deadline. The terminal warmup receipt includes
+`audio_deferred_slices`; required and live-demand work proceed independently.
+
+The selected-pass, pipeline and group receipts include
+`android_unsigned_vertex_eligible_draws`, `android_unsigned_vertex_used_draws`,
+`android_unsigned_vertex_eligible_elements` and
+`android_unsigned_vertex_used_elements`. Compare actual ready variant usage
+and sampled GPU time, including the first song and same-process restart.
+
 Use the full timing capture below for continuous per-frame attribution.
 The `shared_memory_write_watches` records report cumulative non-exact CPU write
 notifications, requested pages, and expanded invalidation spans. Compare deltas

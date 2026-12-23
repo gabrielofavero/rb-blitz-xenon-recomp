@@ -1,0 +1,679 @@
+diff --git a/src/gpu/xenos/vulkan/async_pipeline_state.h b/src/gpu/xenos/vulkan/async_pipeline_state.h
+--- a/src/gpu/xenos/vulkan/async_pipeline_state.h
++++ b/src/gpu/xenos/vulkan/async_pipeline_state.h
+@@ -2,6 +2,8 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <cstddef>
++#include <cstdint>
+ 
+ namespace rex::gpu::vulkan::detail {
+ 
+@@ -19,6 +21,28 @@
+   return pending && (async_enabled || missing);
+ }
+ 
++// Optional work is counted across the queue and running workers, but never in
++// a submission's required completion gate.
++constexpr bool HasRequiredPipelineCreation(std::size_t queued, std::size_t running,
++                                           std::size_t optional_pending) {
++  return queued + running > optional_pending;
++}
++
++struct PipelineCreationPriority {
++  uint8_t priority = 0;
++  bool optional = false;
++  bool warmup = false;
++  uint32_t warmup_order = 0;
++};
++
++constexpr bool IsLowerPipelineCreationPriority(PipelineCreationPriority a,
++                                               PipelineCreationPriority b) {
++  if (a.optional != b.optional) return a.optional;
++  if (a.warmup != b.warmup) return a.warmup;
++  if (a.warmup) return a.warmup_order > b.warmup_order;
++  return a.priority < b.priority;
++}
++
+ // Failure retires the pending marker after publishing the missing handle. The
+ // demand path can then retry, while an existing placeholder remains usable.
+ template <typename Pipeline>
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -4836,12 +4836,10 @@
+     }
+     if (native_multimesh_eligible) {
+       native_multimesh_vertex_input_eligible =
+-          shared_memory_->SupportsNativeMultimeshVertexInput() &&
++          SupportsNativeMultimeshVertexInput() &&
+           bool(GetNativeMultimeshVertexLayout(vertex_shader->GetUcodeDataHash()));
+       auto variant = vertex_shader_modification;
+       variant.vertex.android_native_multimesh = 1;
+-      auto* vertex_translation = static_cast<VulkanShader::VulkanTranslation*>(
+-          vertex_shader->GetOrCreateTranslation(variant.value));
+       auto* selected_pixel_translation = pixel_shader_translation;
+       if (specialized) {
+         auto pixel_variant = pixel_shader_modification;
+@@ -4852,29 +4850,28 @@
+       const auto fallback_pipeline = pipeline;
+       const auto fallback_layout = pipeline_layout_provider;
+       void* const fallback_handle = pipeline_handle;
+-      if (configure(vertex_translation, selected_pixel_translation) && !pipeline_is_placeholder &&
+-          pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr) {
+-        // All native indices were validated against the exact slot-95 range.
+-        // A ready packed-input variant uses the same indices and instance count,
+-        // retaining the native shader-fetch variant while its optional PSO is pending.
+-        if (native_multimesh_vertex_input_eligible) {
+-          const auto native_pipeline = pipeline;
+-          const auto native_layout = pipeline_layout_provider;
+-          void* const native_handle = pipeline_handle;
+-          variant.vertex.android_native_multimesh_vertex_input = 1;
+-          auto* packed_translation = static_cast<VulkanShader::VulkanTranslation*>(
+-              vertex_shader->GetOrCreateTranslation(variant.value));
+-          native_multimesh_vertex_input_used = configure(packed_translation, selected_pixel_translation) &&
+-              !pipeline_is_placeholder && pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
+-          if (native_multimesh_vertex_input_used) {
+-            native_multimesh_vertex_input_offset = VkDeviceSize(fetch95.address) << 2;
+-          } else {
+-            pipeline = native_pipeline;
+-            pipeline_layout_provider = native_layout;
+-            pipeline_handle = native_handle;
+-            pipeline_is_placeholder = false;
+-          }
++      // The full index and slot-95 bounds proof applies to either native variant.
++      // Prefer an independently prepared packed pipeline, including when the
++      // native shader-fetch pipeline has not been created yet.
++      if (native_multimesh_vertex_input_eligible) {
++        auto packed_variant = variant;
++        packed_variant.vertex.android_native_multimesh_vertex_input = 1;
++        auto* packed_translation = static_cast<VulkanShader::VulkanTranslation*>(
++            vertex_shader->GetOrCreateTranslation(packed_variant.value));
++        native_multimesh_vertex_input_used = configure(packed_translation, selected_pixel_translation) &&
++            !pipeline_is_placeholder && pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
++        if (native_multimesh_vertex_input_used) {
++          native_multimesh_vertex_input_offset = VkDeviceSize(fetch95.address) << 2;
+         }
++      }
++      bool native_pipeline_ready = native_multimesh_vertex_input_used;
++      if (!native_pipeline_ready) {
++        auto* vertex_translation = static_cast<VulkanShader::VulkanTranslation*>(
++            vertex_shader->GetOrCreateTranslation(variant.value));
++        native_pipeline_ready = configure(vertex_translation, selected_pixel_translation) &&
++            !pipeline_is_placeholder && pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
++      }
++      if (native_pipeline_ready) {
+         native_multimesh_index_buffer = primitive_processor_->UploadMultimeshIndices(native_multimesh_words_);
+         native_multimesh_used = native_multimesh_index_buffer.first != VK_NULL_HANDLE;
+       }
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -142,6 +142,11 @@
+   void ServiceShaderStoragePreparationOnProcessorThread() override;
+ 
+   const VulkanSettings& GetVulkanSettings() const;
++#if REX_PLATFORM_ANDROID
++  bool SupportsNativeMultimeshVertexInput() const {
++    return shared_memory_ && shared_memory_->SupportsNativeMultimeshVertexInput();
++  }
++#endif
+   bool AreResolveReadbacksEnabled() const;
+ 
+   gpu::vulkan::VulkanDevice* GetVulkanDevice() const {
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1045,9 +1045,240 @@
+   shader_storage_preload_result_ = preload_result;
+   preparation_running_ = false;
+   preparation.Finish(terminal_phase);
+-}
++#if REX_PLATFORM_ANDROID
++  // Only prepare optional recipes after required preparation has finished.
++  // Queue them in future submission slices, never in the mandatory readiness gate.
++  if (terminal_phase == GraphicsPreparationPhase::kSucceeded) {
++    StartAndroidOptionalWarmup();
++  }
++#endif
++}
++
++#if REX_PLATFORM_ANDROID
++void VulkanPipelineCache::StartAndroidOptionalWarmup() {
++  if (!command_processor_.GetVulkanSettings().android_native_multimesh.Get() ||
++      creation_threads_.empty()) {
++    return;
++  }
++  const bool unsigned_enabled =
++      command_processor_.GetVulkanSettings().android_unsigned_pixel_textures.Get() &&
++      command_processor_.GetVulkanDevice()->GetProperties().imageViewFormatSwizzle;
++  constexpr size_t kMaxWarmupRecipes = 192;
++  android_optional_warmup_candidates_.clear();
++  android_optional_warmup_candidates_.reserve(kMaxWarmupRecipes);
++  auto append = [&](const PipelineDescription& description) {
++    if (android_optional_warmup_candidates_.size() < kMaxWarmupRecipes &&
++        std::find(android_optional_warmup_candidates_.begin(),
++                  android_optional_warmup_candidates_.end(), description) ==
++            android_optional_warmup_candidates_.end() &&
++        !pipelines_.contains(description) && IsPipelineSupported(description)) {
++      android_optional_warmup_candidates_.push_back(description);
++    }
++  };
++  for (const auto& stored : preparation_descriptions_) {
++    const auto& ordinary = stored.description;
++    if (android_optional_warmup_candidates_.size() >= kMaxWarmupRecipes) break;
++    if (!SPIRVShaderTranslator::IsAndroidNativeMultimeshShader(ordinary.vertex_shader_hash) ||
++        ordinary.geometry_shader != PipelineGeometryShader::kNone ||
++        ordinary.primitive_topology != PipelinePrimitiveTopology::kTriangleList ||
++        ordinary.primitive_restart || ordinary.rasterizer_discard) {
++      continue;
++    }
++    SPIRVShaderTranslator::Modification vertex_modification(ordinary.vertex_shader_modification);
++    if (vertex_modification.vertex.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex) {
++      continue;
++    }
++    const auto generic = pipelines_.find(ordinary);
++    if (generic == pipelines_.end() ||
++        generic->second.pipeline.load(std::memory_order_acquire) == VK_NULL_HANDLE ||
++        generic->second.is_placeholder.load(std::memory_order_acquire) ||
++        generic->second.real_pipeline_failed.load(std::memory_order_acquire)) {
++      continue;
++    }
++    auto preferred = ordinary;
++    // The static texture metadata can rule out unsigned specialization. It
++    // cannot prove a live binding's signs, dimensions or validity; IssueDraw
++    // still checks every one of those before using any warmed variant.
++    if (unsigned_enabled && ordinary.pixel_shader_hash) {
++      const auto pixel = shaders_.find(ordinary.pixel_shader_hash);
++      if (pixel != shaders_.end()) {
++        const auto& bindings = pixel->second->GetTextureBindingsAfterTranslation();
++        if (!bindings.empty() && std::all_of(bindings.begin(), bindings.end(), [](const auto& entry) {
++              return entry.dimension == xenos::FetchOpDimension::k2D;
++            })) {
++          SPIRVShaderTranslator::Modification pixel_modification(ordinary.pixel_shader_modification);
++          pixel_modification.pixel.android_unsigned_2d_textures = 1;
++          preferred.pixel_shader_modification = pixel_modification.value;
++          append(preferred);
++        }
++      }
++    }
++    vertex_modification.vertex.android_native_multimesh = 1;
++    // Create the directly useful packed+pixel variant without waiting for the
++    // shader-pull PSO. Shader-pull and ordinary paths remain demand fallbacks.
++    vertex_modification.vertex.android_native_multimesh_vertex_input =
++        command_processor_.SupportsNativeMultimeshVertexInput() &&
++        SupportsNativeMultimeshVertexInput(ordinary.vertex_shader_hash);
++    preferred.vertex_shader_modification = vertex_modification.value;
++    append(preferred);
++  }
++  android_optional_warmup_next_ = 0;
++  android_optional_warmup_queued_ = 0;
++  android_optional_warmup_skipped_ = 0;
++  android_optional_warmup_cancelled_ = 0;
++  android_optional_warmup_promoted_ = 0;
++  android_optional_warmup_ready_ = 0;
++  {
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    REX_ASSERT(android_optional_warmup_pending_ == 0);
++    android_optional_warmup_failed_ = 0;
++  }
++  android_optional_warmup_active_ = !android_optional_warmup_candidates_.empty();
++  android_optional_warmup_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(8);
++  REXGPU_INFO("vulkan_android_optional_warmup: candidates={} window_ms=8000",
++              android_optional_warmup_candidates_.size());
++}
++
++bool VulkanPipelineCache::QueueAndroidOptionalWarmup(const PipelineDescription& description,
++                                                      u32 order) {
++  if (pipelines_.contains(description) || !IsPipelineSupported(description)) return false;
++  const auto translate = [&](u64 hash, u64 modification) {
++    if (!hash) return true;
++    const auto it = shaders_.find(hash);
++    if (it == shaders_.end() || !it->second->IsUcodeAnalyzed()) return false;
++    auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
++        it->second->GetOrCreateTranslation(modification));
++    return (translation->IsTranslated() || TranslateAnalyzedShader(*shader_translator_, *translation)) &&
++           translation->IsValid();
++  };
++  if (!translate(description.vertex_shader_hash, description.vertex_shader_modification) ||
++      !translate(description.pixel_shader_hash, description.pixel_shader_modification)) {
++    return false;
++  }
++  auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
++  pipeline.second.description_hash = description.GetHash();
++  PipelineCreationArguments arguments;
++  if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline, arguments)) {
++    pipelines_.erase(description);
++    return false;
++  }
++  arguments.priority = pipeline_priority::kPriorityLowest;
++  arguments.android_optional = true;
++  arguments.android_optional_warmup = true;
++  arguments.android_optional_warmup_order = order;
++  {
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    pipeline.second.is_placeholder.store(true, std::memory_order_release);
++    pipeline.second.android_optional_warmup_queued.store(true, std::memory_order_release);
++    creation_queue_.push(arguments);
++    ++android_optional_creations_pending_;
++    ++android_optional_warmup_pending_;
++  }
++  creation_request_cond_.notify_one();
++  return true;
++}
++
++void VulkanPipelineCache::PromoteAndroidOptionalWarmup(Pipeline& pipeline) {
++  // The normal draw lookup is cheap, even for in-flight warmups. Only an actual
++  // queued match needs to acquire the lock and rebuild the bounded queue once.
++  if (!pipeline.android_optional_warmup_queued.load(std::memory_order_acquire)) return;
++  std::lock_guard<std::mutex> lock(creation_request_lock_);
++  if (!pipeline.android_optional_warmup_queued.load(std::memory_order_relaxed)) return;
++  decltype(creation_queue_) reordered;
++  while (!creation_queue_.empty()) {
++    auto arguments = creation_queue_.top();
++    creation_queue_.pop();
++    if (arguments.android_optional_warmup && &arguments.pipeline->second == &pipeline) {
++      arguments.android_optional_warmup = false;
++      pipeline.android_optional_warmup_queued.store(false, std::memory_order_release);
++      --android_optional_warmup_pending_;
++      ++android_optional_warmup_promoted_;
++    }
++    reordered.push(arguments);
++  }
++  creation_queue_.swap(reordered);
++}
++
++void VulkanPipelineCache::ServiceAndroidOptionalWarmup() {
++  if (!android_optional_warmup_active_) return;
++  if (std::chrono::steady_clock::now() >= android_optional_warmup_deadline_) {
++    android_optional_warmup_skipped_ +=
++        android_optional_warmup_candidates_.size() - android_optional_warmup_next_;
++    android_optional_warmup_next_ = android_optional_warmup_candidates_.size();
++  }
++  bool pending;
++  {
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    pending = android_optional_warmup_pending_ != 0;
++    // Reserve half of the shared optional queue for live demand. Translate no
++    // recipes while required work is queued/running, and at most one per slice.
++    if (HasRequiredCreationPendingLocked() || android_optional_creations_pending_ >= 16 ||
++        android_optional_creations_pending_ > android_optional_warmup_pending_) return;
++  }
++  if (android_optional_warmup_next_ >= android_optional_warmup_candidates_.size()) {
++    if (!pending) {
++      // The last completion may have arrived just after EndSubmission published.
++      PublishCompletedPipelines();
++      FinishAndroidOptionalWarmup("finished");
++    }
++    return;
++  }
++  const size_t order = android_optional_warmup_next_++;
++  if (QueueAndroidOptionalWarmup(android_optional_warmup_candidates_[order], u32(order))) {
++    ++android_optional_warmup_queued_;
++  } else {
++    ++android_optional_warmup_skipped_;
++  }
++}
++
++void VulkanPipelineCache::FinishAndroidOptionalWarmup(const char* reason) {
++  REXGPU_INFO("vulkan_android_optional_warmup: status={} candidates={} queued={} ready={} "
++              "failed={} skipped={} cancelled={} promoted={}", reason,
++              android_optional_warmup_candidates_.size(), android_optional_warmup_queued_,
++              android_optional_warmup_ready_, android_optional_warmup_failed_,
++              android_optional_warmup_skipped_, android_optional_warmup_cancelled_,
++              android_optional_warmup_promoted_);
++  android_optional_warmup_candidates_.clear();
++  android_optional_warmup_active_ = false;
++}
++
++void VulkanPipelineCache::StopAndroidOptionalWarmup() {
++  if (!android_optional_warmup_active_) return;
++  android_optional_warmup_skipped_ +=
++      android_optional_warmup_candidates_.size() - android_optional_warmup_next_;
++  {
++    std::unique_lock<std::mutex> lock(creation_request_lock_);
++    decltype(creation_queue_) retained;
++    while (!creation_queue_.empty()) {
++      const auto arguments = creation_queue_.top();
++      creation_queue_.pop();
++      if (arguments.android_optional_warmup) {
++        // Never let queued speculative recipes cross a storage generation. A
++        // future real request can recover this unready cache entry normally.
++        arguments.pipeline->second.android_optional_warmup_queued.store(false,
++                                                                        std::memory_order_release);
++        arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
++        --android_optional_creations_pending_;
++        --android_optional_warmup_pending_;
++        ++android_optional_warmup_cancelled_;
++      } else {
++        retained.push(arguments);
++      }
++    }
++    creation_queue_.swap(retained);
++    // This lifecycle boundary already closes the driver cache. Join only
++    // warmup calls already inside the worker path before reopening storage.
++    creation_request_cond_.wait(lock, [&] { return android_optional_warmup_pending_ == 0; });
++  }
++  PublishCompletedPipelines();
++  FinishAndroidOptionalWarmup("storage_closed");
++}
++#endif  // REX_PLATFORM_ANDROID
+ 
+ void VulkanPipelineCache::ShutdownShaderStorage() {
++#if REX_PLATFORM_ANDROID
++  StopAndroidOptionalWarmup();
++#endif
+   if (preparation_running_) {
+     auto& preparation = command_processor_.GetPreparation();
+     preparation.RequestCancel();
+@@ -1089,7 +1320,7 @@
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       startup_loading = startup_loading_;
+       only_optional_android_creations = android_optional_creations_pending_ != 0 &&
+-          android_optional_creations_pending_ == creation_queue_.size() + creation_threads_busy_;
++                                        !HasRequiredCreationPendingLocked();
+     }
+     if (startup_loading || only_optional_android_creations ||
+         command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
+@@ -1106,8 +1337,8 @@
+       bool await_creation_completion_event;
+       {
+         std::lock_guard<std::mutex> lock(creation_request_lock_);
+-        // The queue is empty here, so only in flight worker creation is checked.
+-        await_creation_completion_event = creation_threads_busy_ != 0;
++        // The remaining queue and worker jobs can include Android optional work.
++        await_creation_completion_event = HasRequiredCreationPendingLocked();
+         if (await_creation_completion_event) {
+           creation_completion_event_->Reset();
+           creation_completion_set_event_ = true;
+@@ -1126,6 +1357,9 @@
+   // Handle and layout publication happens together on their only reader's thread.
+   PublishCompletedPipelines();
+   ProcessDeferredPipelineDestructions(false);
++#if REX_PLATFORM_ANDROID
++  ServiceAndroidOptionalWarmup();
++#endif
+ }
+ 
+ void VulkanPipelineCache::Shutdown() {
+@@ -1144,10 +1378,16 @@
+   {
+     std::lock_guard<std::mutex> lock(creation_request_lock_);
+     while (!creation_queue_.empty()) {
++#if REX_PLATFORM_ANDROID
++      if (creation_queue_.top().android_optional_warmup) ++android_optional_warmup_cancelled_;
++#endif
+       creation_queue_.pop();
+     }
+     creation_threads_busy_ = 0;
+     android_optional_creations_pending_ = 0;
++#if REX_PLATFORM_ANDROID
++    android_optional_warmup_pending_ = 0;
++#endif
+     startup_loading_ = false;
+     creation_completion_set_event_ = false;
+     creation_threads_shutdown_from_ = SIZE_MAX;
+@@ -1479,6 +1719,9 @@
+ 
+   auto it = pipelines_.find(description);
+   if (it != pipelines_.end()) {
++#if REX_PLATFORM_ANDROID
++    if (android_optional) PromoteAndroidOptionalWarmup(it->second);
++#endif
+     if (optional_variant && it->second.real_pipeline_failed.load(std::memory_order_acquire)) {
+       return false;
+     }
+@@ -1609,8 +1852,7 @@
+     return startup_loading_;
+   }
+   // Optional Android variants are never required for the submission to finish.
+-  return startup_loading_ ||
+-      creation_queue_.size() + creation_threads_busy_ > android_optional_creations_pending_;
++  return startup_loading_ || HasRequiredCreationPendingLocked();
+ }
+ 
+ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+@@ -3860,7 +4102,8 @@
+     REX_ASSERT(!creating_placeholder);
+     // Workers never inspect submission counters or replace the recorded handle/layout pair.
+     completed_pipelines_.Push(
+-        {&creation_arguments.pipeline->second, pipeline, creation_arguments.pipeline_layout});
++        {&creation_arguments.pipeline->second, pipeline, creation_arguments.pipeline_layout,
++         creation_arguments.android_optional_warmup});
+     return true;
+   }
+   bool was_placeholder =
+@@ -3890,7 +4133,7 @@
+     {
+       std::unique_lock<std::mutex> lock(creation_request_lock_);
+       if (thread_index >= creation_threads_shutdown_from_ || creation_queue_.empty()) {
+-        if (creation_completion_set_event_ && creation_threads_busy_ == 0) {
++        if (creation_completion_set_event_ && !HasRequiredCreationPendingLocked()) {
+           creation_completion_set_event_ = false;
+           creation_completion_event_->Set();
+         }
+@@ -3902,6 +4145,10 @@
+       }
+       creation_arguments = creation_queue_.top();
+       creation_queue_.pop();
++      if (creation_arguments.android_optional_warmup) {
++        creation_arguments.pipeline->second.android_optional_warmup_queued.store(
++            false, std::memory_order_release);
++      }
+       ++creation_threads_busy_;
+     }
+ 
+@@ -3914,6 +4161,19 @@
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       --creation_threads_busy_;
+       android_optional_creations_pending_ -= creation_arguments.android_optional;
++#if REX_PLATFORM_ANDROID
++      if (creation_arguments.android_optional_warmup) {
++        --android_optional_warmup_pending_;
++        if (!created) ++android_optional_warmup_failed_;
++        creation_request_cond_.notify_all();
++      }
++#endif
++      // A required pipeline may be the last required job even when optional
++      // workers are still running. Signal immediately, without waiting for idle.
++      if (creation_completion_set_event_ && !HasRequiredCreationPendingLocked()) {
++        creation_completion_set_event_ = false;
++        creation_completion_event_->Set();
++      }
+     }
+   }
+ }
+@@ -3924,7 +4184,9 @@
+     PipelineCreationArguments creation_arguments;
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+-      if (creation_queue_.empty()) {
++      // Required jobs sort ahead of every Android optional job. Leave the
++      // optional queue for workers, including during an async-to-sync change.
++      if (creation_queue_.empty() || creation_queue_.top().android_optional) {
+         break;
+       }
+       creation_arguments = creation_queue_.top();
+@@ -3933,10 +4195,6 @@
+     bool created = CreatePipeline(creation_arguments);
+     if (!created) {
+       detail::FailAsyncPipelineCreation(creation_arguments.pipeline->second);
+-    }
+-    if (creation_arguments.android_optional) {
+-      std::lock_guard<std::mutex> lock(creation_request_lock_);
+-      --android_optional_creations_pending_;
+     }
+   }
+ }
+@@ -3948,6 +4206,9 @@
+     completion.target->pipeline_layout.store(completion.layout, std::memory_order_release);
+     completion.target->is_placeholder.store(false, std::memory_order_release);
+     completion.target->real_pipeline_failed.store(false, std::memory_order_release);
++#if REX_PLATFORM_ANDROID
++    if (completion.android_optional_warmup) ++android_optional_warmup_ready_;
++#endif
+     if (old_pipeline != VK_NULL_HANDLE) {
+       std::lock_guard<std::mutex> lock(deferred_destroy_lock_);
+       deferred_destroy_pipelines_.emplace_back(command_processor_.GetCurrentSubmission(), old_pipeline);
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ #include "gpu/xenos/host/vulkan/pipeline_compilation_gate.h"
++#include "gpu/xenos/vulkan/async_pipeline_state.h"
+ #include <rex/gpu/native_pipeline_cache.h>
+ 
+ #ifndef XXH_INLINE_ALL
+@@ -21,6 +22,7 @@
+ 
+ #include <atomic>
+ #include <rex/gpu/graphics_preparation.h>
++#include <chrono>
+ #include <condition_variable>
+ #include <cstddef>
+ #include <cstring>
+@@ -267,6 +269,8 @@
+     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
+     std::atomic<bool> is_placeholder{false};
+     std::atomic<bool> real_pipeline_failed{false};
++    // Only true while this speculative job remains queued, not during a driver call.
++    std::atomic<bool> android_optional_warmup_queued{false};
+     Pipeline() = default;
+     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
+         : pipeline_layout(pipeline_layout_provider) {}
+@@ -275,7 +279,9 @@
+           pipeline(other.pipeline.load(std::memory_order_acquire)),
+           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
+           is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
+-            real_pipeline_failed(other.real_pipeline_failed.load(std::memory_order_acquire)) {}
++          real_pipeline_failed(other.real_pipeline_failed.load(std::memory_order_acquire)),
++          android_optional_warmup_queued(
++              other.android_optional_warmup_queued.load(std::memory_order_acquire)) {}
+     Pipeline& operator=(const Pipeline& other) {
+       if (this == &other) {
+         return *this;
+@@ -286,8 +292,11 @@
+                             std::memory_order_release);
+       is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
+                            std::memory_order_release);
+-        real_pipeline_failed.store(other.real_pipeline_failed.load(std::memory_order_acquire),
+-                                   std::memory_order_release);
++      real_pipeline_failed.store(other.real_pipeline_failed.load(std::memory_order_acquire),
++                                 std::memory_order_release);
++      android_optional_warmup_queued.store(
++          other.android_optional_warmup_queued.load(std::memory_order_acquire),
++          std::memory_order_release);
+       return *this;
+     }
+   };
+@@ -296,6 +305,8 @@
+   struct PipelineCreationArguments {
+     u8 priority = 0;
+     bool android_optional = false;
++    bool android_optional_warmup = false;
++    u32 android_optional_warmup_order = 0;
+     u64 preload_identity = kNoPreloadIdentity;
+     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
+     const IPipelineLayoutProvider* pipeline_layout = nullptr;
+@@ -310,7 +321,11 @@
+   };
+   struct PipelineCreationArgumentsPriorityComparator {
+     bool operator()(const PipelineCreationArguments& a, const PipelineCreationArguments& b) const {
+-      return a.priority < b.priority;
++      // Required work always precedes speculative Android variants. A live
++      // optional request also takes precedence over a cold-catalogue warmup.
++      return detail::IsLowerPipelineCreationPriority(
++          {a.priority, a.android_optional, a.android_optional_warmup, a.android_optional_warmup_order},
++          {b.priority, b.android_optional, b.android_optional_warmup, b.android_optional_warmup_order});
+     }
+   };
+ 
+@@ -414,6 +429,27 @@
+   void StartPreparationWorkers();
+   void ShutdownPreparationWorkers();
+   void FinishShaderStoragePreparation(GraphicsPreparationPhase terminal_phase);
++#if REX_PLATFORM_ANDROID
++  void StartAndroidOptionalWarmup();
++  void ServiceAndroidOptionalWarmup();
++  bool QueueAndroidOptionalWarmup(const PipelineDescription& description, u32 order);
++  void PromoteAndroidOptionalWarmup(Pipeline& pipeline);
++  void StopAndroidOptionalWarmup();
++  void FinishAndroidOptionalWarmup(const char* reason);
++
++  std::vector<PipelineDescription> android_optional_warmup_candidates_;
++  std::chrono::steady_clock::time_point android_optional_warmup_deadline_;
++  size_t android_optional_warmup_next_ = 0;
++  size_t android_optional_warmup_queued_ = 0;
++  size_t android_optional_warmup_skipped_ = 0;
++  size_t android_optional_warmup_cancelled_ = 0;
++  size_t android_optional_warmup_promoted_ = 0;
++  size_t android_optional_warmup_ready_ = 0;
++  bool android_optional_warmup_active_ = false;
++  // Protected by creation_request_lock_.
++  size_t android_optional_warmup_pending_ = 0;
++  size_t android_optional_warmup_failed_ = 0;
++#endif
+ 
+   std::atomic<bool> preparation_running_{false};
+   bool preparation_blocking_ = false;
+@@ -496,6 +532,13 @@
+   void StorageWriteThread();
+   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
+ 
++  // Call with creation_request_lock_ held. Optional tasks do not participate in
++  // the synchronous submission completion gate.
++  bool HasRequiredCreationPendingLocked() const {
++    return detail::HasRequiredPipelineCreation(creation_queue_.size(), creation_threads_busy_,
++                                               android_optional_creations_pending_);
++  }
++
+   mutable std::mutex creation_request_lock_;
+   std::condition_variable creation_request_cond_;
+   std::priority_queue<PipelineCreationArguments, std::vector<PipelineCreationArguments>,
+@@ -514,6 +557,7 @@
+     Pipeline* target;
+     VkPipeline pipeline;
+     const IPipelineLayoutProvider* layout;
++    bool android_optional_warmup = false;
+   };
+   PipelineCompletionQueue<CompletedPipeline> completed_pipelines_;
+ };
+diff --git a/tests/unit/gpu/async_pipeline_state_test.cpp b/tests/unit/gpu/async_pipeline_state_test.cpp
+--- a/tests/unit/gpu/async_pipeline_state_test.cpp
++++ b/tests/unit/gpu/async_pipeline_state_test.cpp
+@@ -68,4 +68,32 @@
+   CHECK(GetMissingPipelineAction(false, false, true) == MissingPipelineAction::kCreate);
+   CHECK(GetMissingPipelineAction(false, true, false) == MissingPipelineAction::kCreate);
+ }
++REX_TEST_CASE("required completion ignores queued and running optional pipelines",
++              "[gpu][async_pipeline_state]") {
++  CHECK_FALSE(HasRequiredPipelineCreation(0, 0, 0));
++  CHECK(HasRequiredPipelineCreation(1, 0, 0));
++  CHECK(HasRequiredPipelineCreation(0, 1, 0));
++  CHECK_FALSE(HasRequiredPipelineCreation(3, 2, 5));
++  CHECK(HasRequiredPipelineCreation(3, 2, 4));
++  CHECK(HasRequiredPipelineCreation(2, 3, 4));
++  // The required worker finishes while optional workers and queued jobs remain.
++  CHECK_FALSE(HasRequiredPipelineCreation(2, 2, 4));
++}
++
++REX_TEST_CASE("required pipeline work and live demand precede catalogue warmup",
++              "[gpu][async_pipeline_state]") {
++  const PipelineCreationPriority required_low{0, false, false, 0};
++  const PipelineCreationPriority required_high{3, false, false, 0};
++  const PipelineCreationPriority demand{0, true, false, 0};
++  const PipelineCreationPriority warmup_first{0, true, true, 1};
++  const PipelineCreationPriority warmup_second{0, true, true, 2};
++  CHECK(IsLowerPipelineCreationPriority(required_low, required_high));
++  CHECK(IsLowerPipelineCreationPriority(demand, required_low));
++  CHECK_FALSE(IsLowerPipelineCreationPriority(required_low, demand));
++  CHECK(IsLowerPipelineCreationPriority(warmup_first, demand));
++  CHECK_FALSE(IsLowerPipelineCreationPriority(demand, warmup_first));
++  CHECK(IsLowerPipelineCreationPriority(warmup_second, warmup_first));
++  CHECK_FALSE(IsLowerPipelineCreationPriority(warmup_first, warmup_second));
++  CHECK_FALSE(IsLowerPipelineCreationPriority(warmup_first, warmup_first));
++}
+ }  // namespace

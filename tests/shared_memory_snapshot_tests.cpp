@@ -3,6 +3,8 @@
 #include "gpu/xenos/shared_memory_snapshot_cache.h"
 #include "gpu/xenos/shared_memory_write_watch_bounds.h"
 #include "gpu/xenos/vulkan/native_multimesh.h"
+#include "gpu/xenos/vulkan/sampled_indexed_vertex.h"
+#include "gpu/xenos/pipeline/shader/native_multimesh_vertex_layout.h"
 #include <limits>
 #include <array>
 #include <cstring>
@@ -139,6 +141,7 @@ int main() {
   replay();
   CHECK_TRUE(reused > 500);
   CHECK_TRUE(copied > 500);
+  using rex::gpu::vulkan::GetNativeMultimeshConstants;
   using rex::gpu::vulkan::NativeMultimeshMeshSize;
   using rex::gpu::vulkan::DecodeNativeMultimeshIndices;
   using rex::gpu::vulkan::SampledMultimesh;
@@ -163,6 +166,50 @@ int main() {
   CHECK_EQ(NativeMultimeshMeshSize(9.5f, 0.5f, 3, 18), 0u);
   CHECK_EQ(NativeMultimeshMeshSize(9, 0.5f, 3, 65538), 0u);
   CHECK_EQ(NativeMultimeshMeshSize(std::numeric_limits<float>::quiet_NaN(), 0.5f, 3, 18), 0u);
+
+  BeginCase("native multimesh uses the exact shader-specific constant sources");
+  for (uint64_t hash : SampledMultimesh::kShaderHashes) {
+    const auto constants = GetNativeMultimeshConstants(hash);
+    CHECK_TRUE(constants.bias_dword != 0 && constants.matrix_stride_dword != 0);
+    const uint32_t expected_bias = hash == UINT64_C(0x267714C3FCF0585F) ? 4 * 255 + 1 :
+        hash == UINT64_C(0x9A3CDAF12DE7FCF3) ? 4 * 255 + 3 : 4 * 254 + 1;
+    const uint32_t expected_matrix = hash == UINT64_C(0x9A3CDAF12DE7FCF3) ? 4 * 253 : 4 * 254 + 2;
+    CHECK_EQ(constants.bias_dword, expected_bias);
+    CHECK_EQ(constants.matrix_stride_dword, expected_matrix);
+    // Make every unused float constant unsuitable for native admission.
+    std::array<float, 4 * 256> guest_constants{};
+    guest_constants[4 * 86] = 9.0f;
+    guest_constants[constants.bias_dword] = 0.5f;
+    guest_constants[constants.matrix_stride_dword] = 3.0f;
+    CHECK_EQ(NativeMultimeshMeshSize(guest_constants[4 * 86],
+        guest_constants[constants.bias_dword], guest_constants[constants.matrix_stride_dword], 18), 9u);
+    guest_constants[constants.bias_dword] = 0.0f;
+    CHECK_EQ(NativeMultimeshMeshSize(guest_constants[4 * 86],
+        guest_constants[constants.bias_dword], guest_constants[constants.matrix_stride_dword], 18), 0u);
+  }
+  CHECK_EQ(GetNativeMultimeshConstants(UINT64_C(0x7AFECC632A1B894A)).bias_dword, 0u);
+  CHECK_EQ(GetNativeMultimeshConstants(UINT64_C(0x7AFECC632A1B894A)).matrix_stride_dword, 0u);
+
+  BeginCase("native multimesh packed vertex input covers only audited dword spans");
+  using namespace rex::gpu;
+  CHECK_EQ(kNativeMultimeshVertexStride, 36u);
+  CHECK_EQ(kNativeMultimeshVertexBinding, 0u);
+  CHECK_EQ(kNativeMultimeshVertexFirstLocation, 0u);
+  CHECK_EQ(kNativeMultimeshVertexSecondLocation, 1u);
+  CHECK_EQ(kNativeMultimeshVertexSecondDword, 4u);
+  for (uint64_t hash : SampledMultimesh::kShaderHashes) {
+    const auto layout = GetNativeMultimeshVertexLayout(hash);
+    CHECK_TRUE(bool(layout));
+    CHECK_EQ(layout.first_components, hash == UINT64_C(0x74BF595C29D1427C) ? 4u : 3u);
+    CHECK_EQ(layout.second_components, hash == UINT64_C(0x267714C3FCF0585F) ? 1u :
+        hash == UINT64_C(0xC91929BEDCBB1B50) ? 3u : 2u);
+    CHECK_TRUE(layout.first_components <= kNativeMultimeshVertexSecondDword);
+    CHECK_TRUE((kNativeMultimeshVertexSecondDword + layout.second_components) * sizeof(uint32_t) <=
+               kNativeMultimeshVertexStride);
+    // The native full-stream bound admits no access beyond dword 6.
+    CHECK_TRUE(kNativeMultimeshVertexSecondDword + layout.second_components <= 7u);
+  }
+  CHECK_FALSE(bool(GetNativeMultimeshVertexLayout(UINT64_C(0x7AFECC632A1B894A))));
 
   BeginCase("native multimesh full stream preserves endian order, duplicates, and bounds");
   const std::array<uint32_t, 6> decoded = {2, 0, 1, 2, 1, 3};
@@ -189,5 +236,96 @@ int main() {
   CHECK_EQ(native_workload.native_used_draws, 1u);
   CHECK_EQ(native_workload.native_used_host_elements, 18u);
   CHECK_EQ(native_workload.native_mesh_indices, 6u);
+  for (size_t index = 1; index < SampledMultimesh::kShaderHashes.size(); ++index) {
+    diagnostics.Select(SampledMultimesh::kShaderHashes[index], 9, true, true, 3);
+    CHECK_EQ(diagnostics.GetWorkload(index).native_mesh_indices, 3u);
+    CHECK_EQ(diagnostics.GetWorkload(index).native_used_draws, 1u);
+  }
+  BeginCase("nested native vertex input receipts distinguish readiness and fallback");
+  diagnostics.Begin();
+  auto hash = SampledMultimesh::kShaderHashes.front();
+  diagnostics.Select(hash, 18, true, true, 6, true, true);
+  diagnostics.Select(hash, 12, true, true, 6, true, false);
+  diagnostics.Select(hash, 9, true, false, 3, true, false);
+  diagnostics.Select(hash, 6, false, false, 0, false, false);
+  const auto& vertex_input_workload = diagnostics.GetWorkload(0);
+  CHECK_EQ(vertex_input_workload.native_eligible_draws, 3u);
+  CHECK_EQ(vertex_input_workload.native_used_draws, 2u);
+  CHECK_EQ(vertex_input_workload.native_vertex_input_eligible_draws, 3u);
+  CHECK_EQ(vertex_input_workload.native_vertex_input_used_draws, 1u);
+  CHECK_EQ(vertex_input_workload.native_vertex_input_used_host_elements, 18u);
+
+  BeginCase("sampled indexed vertex receipts use bounded complete index spans");
+  using rex::gpu::vulkan::SampledIndexedVertex;
+  const auto& indexed_layouts = SampledIndexedVertex::kLayouts;
+  CHECK_EQ(indexed_layouts[0].dword_mask, 0x17u);
+  CHECK_EQ(indexed_layouts[1].dword_mask, 0x1B7u);
+  CHECK_EQ(indexed_layouts[1].last_dword, 8u);
+  CHECK_EQ(indexed_layouts[2].last_dword, 5u);
+  CHECK_EQ(indexed_layouts[3].last_dword, 5u);
+  CHECK_EQ(indexed_layouts[4].last_dword, 4u);
+  SampledIndexedVertex indexed_diagnostics;
+  indexed_diagnostics.Begin();
+  CHECK_EQ(indexed_diagnostics.Select(0, 18), 1u);
+  CHECK_EQ(indexed_diagnostics.Select(0, 6), 2u);
+  CHECK_EQ(indexed_diagnostics.Select(0, 12), 0u);
+  CHECK_EQ(indexed_diagnostics.GetWorkload(0).host_elements, 36u);
+  CHECK_EQ(indexed_diagnostics.GetWorkload(0).receipt_elements, 24u);
+  CHECK_EQ(indexed_diagnostics.GetWorkload(0).receipts, 2u);
+  CHECK_EQ(indexed_diagnostics.Select(1, 3), 1u);
+  indexed_diagnostics.Begin();
+  CHECK_EQ(indexed_diagnostics.GetWorkload(0).draws, 0u);
+
+  const auto& indexed_layout = indexed_layouts[0];
+  const std::array<uint8_t, 6> raw16 = {0, 0, 1, 0, 3, 0};
+  auto indexed_stats = SampledIndexedVertex::AnalyzeIndices(
+      raw16, 2, 0, 0, 0, 0x00FFFFFF, UINT32_MAX, 32, indexed_layout);
+  CHECK_EQ(indexed_stats.indices, 3u);
+  CHECK_EQ(indexed_stats.effective_max, 3u);
+  CHECK_EQ(indexed_stats.changed_indices, 0u);
+  CHECK_TRUE(indexed_stats.raw_identity);
+  CHECK_TRUE(indexed_stats.fits_uint16);
+  CHECK_TRUE(indexed_stats.vertex_bounds);
+  CHECK_FALSE(SampledIndexedVertex::AnalyzeIndices(
+      raw16, 2, 0, 0, 0, 0x00FFFFFF, UINT32_MAX, 31, indexed_layout).vertex_bounds);
+  CHECK_FALSE(SampledIndexedVertex::AnalyzeIndices(
+      raw16, 2, 0, 0, 0, 0x00FFFFFF, UINT32_MAX, 32, indexed_layouts[1]).vertex_bounds);
+  CHECK_TRUE(SampledIndexedVertex::AnalyzeIndices(
+      raw16, 2, 0, 0, 0, 0x00FFFFFF, UINT32_MAX, 36, indexed_layouts[1]).vertex_bounds);
+
+  BeginCase("sampled indexed vertex remap preserves endian, wrapping offset and clamp");
+  const std::array<uint8_t, 6> swapped16 = {0, 0, 0, 2, 0, 5};
+  indexed_stats = SampledIndexedVertex::AnalyzeIndices(
+      swapped16, 2, 1, UINT32_MAX, 0, 3, UINT32_MAX, 32, indexed_layout);
+  CHECK_EQ(indexed_stats.raw_min, 0u);
+  CHECK_EQ(indexed_stats.raw_max, 0x500u);
+  CHECK_EQ(indexed_stats.effective_min, 1u);
+  CHECK_EQ(indexed_stats.effective_max, 3u);
+  CHECK_EQ(indexed_stats.changed_indices, 3u);
+  CHECK_FALSE(indexed_stats.raw_identity);
+  CHECK_TRUE(indexed_stats.fits_uint16);
+  CHECK_TRUE(indexed_stats.vertex_bounds);
+  for (uint32_t endian = 0; endian < 4; ++endian) {
+    const uint32_t raw = SampledMultimesh::DecodeWord(0xFF000003, endian);
+    const std::array<uint8_t, 8> raw32 = {
+        uint8_t(raw), uint8_t(raw >> 8), uint8_t(raw >> 16), uint8_t(raw >> 24),
+        0xFF, 0xFF, 0xFF, 0xFF};
+    indexed_stats = SampledIndexedVertex::AnalyzeIndices(
+        raw32, 4, endian, 1, 0, 0x00FFFFFF, UINT32_MAX, 41, indexed_layout);
+    CHECK_EQ(indexed_stats.effective_min, 1u);
+    CHECK_EQ(indexed_stats.effective_max, 4u);
+    CHECK_EQ(indexed_stats.changed_indices, 2u);
+    CHECK_TRUE(indexed_stats.vertex_bounds);
+  }
+  indexed_stats = SampledIndexedVertex::AnalyzeIndices(
+      raw16, 2, 0, 65536, 0, 0x00FFFFFF, UINT32_MAX, 600000, indexed_layout);
+  CHECK_FALSE(indexed_stats.fits_uint16);
+  CHECK_TRUE(indexed_stats.vertex_bounds);
+  CHECK_EQ(SampledIndexedVertex::AnalyzeIndices(
+      std::span(raw16).first(5), 2, 0, 0, 0, 3, UINT32_MAX, 32, indexed_layout).indices, 0u);
+  CHECK_EQ(SampledIndexedVertex::AnalyzeIndices(
+      raw16, 2, 2, 0, 0, 3, UINT32_MAX, 32, indexed_layout).indices, 0u);
+  CHECK_EQ(SampledIndexedVertex::AnalyzeIndices(
+      raw16, 2, 0, 0, 3, 0, UINT32_MAX, 32, indexed_layout).indices, 0u);
   return Finish();
 }

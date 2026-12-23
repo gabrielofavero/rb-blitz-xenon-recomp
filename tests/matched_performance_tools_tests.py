@@ -994,10 +994,12 @@ class PerformanceTests(unittest.TestCase):
             path = Path(folder) / "game.log"
             identity = "pipeline=0000000000000001 pipeline_ready=true vs=0000000000000002 ps=0000000000000003"
             overflow_identity = "pipeline=0000000000000004 pipeline_ready=true vs=0000000000000005 ps=0000000000000006"
+            vertex_variant = (" android_unsigned_vertex_eligible_draws=2 android_unsigned_vertex_used_draws=1 "
+                              "android_unsigned_vertex_eligible_elements=60 android_unsigned_vertex_used_elements=24")
             workload = ("draws=2 indexed_draws=1 host_elements=60 scissor_pixels=2000 unsigned_draws=2 "
                         "slot0_unsigned_draws=2 unclassified_sign_draws=0 ps_texture_mask=1 "
                         "slot0_sign_observed_draws=2 slot0_signs_or=0 ps_static_register_bound=16 ps_has_dynamic_gpr=false "
-                        "android_unsigned_eligible_draws=2 android_unsigned_used_draws=1")
+                        "android_unsigned_eligible_draws=2 android_unsigned_used_draws=1" + vertex_variant)
             pass_key = "backend=vulkan frame=60 submission=61 pass=4 draw_span=8"
             path.write_text("\n".join([
                 "shader_trace: phase=active_song previous=menu t_us=1000000 reason=song",
@@ -1010,7 +1012,7 @@ class PerformanceTests(unittest.TestCase):
                 f"gpu_timing_draw_pass: {pass_key} width=1120 height=2352 draws=3 indexed_draws=1 host_elements=66 "
                 "scissor_pixels=3000 groups=30 pipelines=1 unavailable_draws=0 overflow_draws=1 transfer_reuses=0 "
                 "timed_groups=2 timed_draws=3 dropped_groups=0 group_first=1 group_limit=32 "
-                "android_unsigned_eligible_draws=2 android_unsigned_used_draws=1",
+                "android_unsigned_eligible_draws=2 android_unsigned_used_draws=1" + vertex_variant,
                 f"gpu_timing_draw_pipeline: {pass_key} {identity} {workload} groups=1 first_group=17 last_group=17",
                 "gpu_timing_sample_frame: backend=vulkan frame=60 first_submission=61 last_submission=63 host_us=2000000",
                 "gpu_timing: backend=vulkan frame=60 submission=61 scope=draw span=8 duration_ns=12000000",
@@ -1027,6 +1029,8 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(window["pass_workload"]["draws"]["median"], 3)
             self.assertEqual(window["pass_workload"]["android_unsigned_eligible_draws"]["median"], 2)
             self.assertEqual(window["pass_workload"]["android_unsigned_used_draws"]["median"], 1)
+            self.assertEqual(window["pass_workload"]["android_unsigned_vertex_eligible_draws"]["median"], 2)
+            self.assertEqual(window["pass_workload"]["android_unsigned_vertex_used_elements"]["median"], 24)
             self.assertEqual(window["matched_group_timings"], 2)
             self.assertEqual(window["incomplete_workload_receipts"], 0)
             self.assertEqual(window["timed_group_positions"][0]["group"], 17)
@@ -1038,22 +1042,31 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(pipeline["ps_has_dynamic_gpr"], [False])
             self.assertEqual(pipeline["workload"]["android_unsigned_eligible_draws"]["median"], 2)
             self.assertEqual(pipeline["timed_group_workload"]["android_unsigned_used_draws"]["median"], 1)
+            self.assertEqual(pipeline["workload"]["android_unsigned_vertex_eligible_elements"]["median"], 60)
+            self.assertEqual(pipeline["timed_group_workload"]["android_unsigned_vertex_used_draws"]["median"], 1)
             self.assertEqual(pipeline["gpu_group_ms"]["median"], 5.4)
             self.assertEqual(window["pipelines"][1]["observed_passes"], 0)
             self.assertEqual(window["pipelines"][1]["gpu_group_ms"]["median"], 2.6)
             self.assertEqual(window["pipelines"][1]["timed_group_workload"]["android_unsigned_used_draws"]["samples"], 0)
-            legacy_text = path.read_text(encoding="utf-8").replace(
+            legacy_text = path.read_text(encoding="utf-8").replace(vertex_variant, "").replace(
                 " android_unsigned_eligible_draws=2 android_unsigned_used_draws=1", "")
             path.write_text(legacy_text, encoding="utf-8")
             legacy = perf.android_trace_statistics(path, 1000 / 60)["targeted_draw"]
             self.assertEqual(legacy["malformed_records"], 0)
             self.assertNotIn("android_unsigned_used_draws", legacy["windows"][0]["pass_workload"])
+            self.assertNotIn("android_unsigned_vertex_used_draws", legacy["windows"][0]["pass_workload"])
             path.write_text(legacy_text.replace("group_first=1 group_limit=32",
                                                "group_first=1 group_limit=32 android_unsigned_eligible_draws=1 "
                                                "android_unsigned_used_draws=2"), encoding="utf-8")
             invalid = perf.android_trace_statistics(path, 1000 / 60)["targeted_draw"]
             self.assertEqual(invalid["malformed_records"], 1)
             self.assertEqual(invalid["windows"], [])
+            path.write_text(legacy_text.replace("group_first=1 group_limit=32",
+                                               "group_first=1 group_limit=32" + vertex_variant.replace(
+                                                   "used_elements=24", "used_elements=61")), encoding="utf-8")
+            invalid_vertex = perf.android_trace_statistics(path, 1000 / 60)["targeted_draw"]
+            self.assertEqual(invalid_vertex["malformed_records"], 1)
+            self.assertEqual(invalid_vertex["windows"], [])
 
     def test_android_multimesh_receipts_join_complete_passes_and_preserve_register_bits(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1096,6 +1109,23 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(window["prefix_status_counts"], {"complete": 1, "gpu_owned_page": 1})
             self.assertEqual(window["receipts"][0]["c86x"], "41100000")
             self.assertEqual(window["receipts"][0]["lru32_hits"], 5)
+            extra_registers = " c253x=40400000 c255y=3f000000 c255w=3f000000"
+            expanded_lines = [line.replace("c254z=40800000", "c254z=40800000" + extra_registers)
+                              if "gpu_timing_multimesh:" in line else line for line in lines]
+            path.write_text("\n".join(expanded_lines), encoding="utf-8")
+            expanded = perf.android_multimesh_statistics(path, intervals)["windows"][0]
+            self.assertEqual(expanded["complete_passes"], 1)
+            self.assertEqual(expanded["receipts"][0]["c253x"], "40400000")
+            self.assertEqual(expanded["receipts"][0]["c255w"], "3F000000")
+            path.write_text("\n".join(line.replace("c255w=3f000000", "c255w=short")
+                                      for line in expanded_lines), encoding="utf-8")
+            invalid_extra = perf.android_multimesh_statistics(path, intervals)
+            self.assertEqual(invalid_extra["malformed_records"], 2)
+            self.assertEqual(invalid_extra["windows"][0]["incomplete_passes"], 1)
+            # Expanded captures always include all additional source registers.
+            path.write_text("\n".join(line.replace("shader_count=1", "shader_count=6")
+                                      for line in lines), encoding="utf-8")
+            self.assertEqual(perf.android_multimesh_statistics(path, intervals)["malformed_records"], 2)
             native = (" native_eligible_draws=3 native_used_draws=2 "
                       "native_used_host_elements=36 native_mesh_indices=18")
             native_lines = [line + native if "multimesh_summary:" in line else line for line in lines]
@@ -1104,6 +1134,26 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(native_result["windows"][0]["shader_totals"][shader],
                              dict(draws=4, host_elements=72, receipts=2, native_eligible_draws=3,
                                   native_used_draws=2, native_used_host_elements=36, native_mesh_indices=18))
+            packed = (" native_vertex_input_eligible_draws=3 native_vertex_input_used_draws=1 "
+                      "native_vertex_input_used_host_elements=18")
+            packed_lines = [line + packed if "multimesh_summary:" in line else
+                            line + " vertex_input_stats=1" if "multimesh_config:" in line else line
+                            for line in native_lines]
+            path.write_text("\n".join(packed_lines), encoding="utf-8")
+            packed_result = perf.android_multimesh_statistics(path, intervals)
+            self.assertEqual(packed_result["configuration"]["vertex_input_stats"], 1)
+            packed_totals = packed_result["windows"][0]["shader_totals"][shader]
+            self.assertEqual(packed_totals["native_vertex_input_used_draws"], 1)
+            self.assertEqual(packed_totals["native_vertex_input_used_host_elements"], 18)
+            path.write_text("\n".join(line.replace("native_vertex_input_used_draws=1", "native_vertex_input_used_draws=3")
+                                      for line in packed_lines), encoding="utf-8")
+            invalid_packed = perf.android_multimesh_statistics(path, intervals)
+            self.assertEqual(invalid_packed["malformed_records"], 1)
+            self.assertEqual(invalid_packed["windows"][0]["incomplete_passes"], 1)
+            path.write_text("\n".join(line.replace(packed, "") for line in packed_lines), encoding="utf-8")
+            missing_packed = perf.android_multimesh_statistics(path, intervals)
+            self.assertEqual(missing_packed["malformed_records"], 1)
+            self.assertEqual(missing_packed["windows"][0]["incomplete_passes"], 1)
             path.write_text("\n".join(line.replace("native_used_draws=2", "native_used_draws=4")
                                       for line in native_lines), encoding="utf-8")
             invalid_native = perf.android_multimesh_statistics(path, intervals)
@@ -1118,10 +1168,69 @@ class PerformanceTests(unittest.TestCase):
             path.write_text("\n".join(line for line in lines if "multimesh" not in line), encoding="utf-8")
             self.assertEqual(perf.android_multimesh_statistics(path, intervals)["status"], "unavailable")
 
+    def test_android_indexed_vertex_receipts_keep_complete_span_and_coverage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            identity = "backend=vulkan frame=60 submission=61 pass=4 draw_span=8"
+            shader = "7AFECC632A1B894A"
+            fields = (
+                "shader_draw=1 indexed=true pipeline_ready=true memexport=false occlusion=false "
+                "shader_index_dma=false vgt_draw=00120004 vgt_dma_size=40000009 vgt_source=0 "
+                "vgt_offset=00000000 vgt_min=00000000 vgt_max=00ffffff vgt_reset_enabled=false "
+                "vgt_reset_index=0000ffff guest_primitive=4 host_primitive=4 guest_elements=18 "
+                "host_elements=18 host_vs_type=0 index_buffer_type=1 host_reset=false index_base=4096 "
+                "index_length=36 guest_index_format=0 host_index_format=0 guest_endian=1 host_endian=1 "
+                "closing_index=4294967295 vs_const=000ff000 f95_dword0=00000503 f95_dword1=00008002 "
+                "f95_addr_words=320 f95_size_words=512 f95_endian=2 stride_words=9 raw_dword_mask=017 "
+                "last_dword=4 snapshot_status=complete snapshot_bytes=36 pages=1 valid_pages=1 "
+                "gpu_owned_pages=0 cpu_snapshot_pages=1 indices=18 raw_min=256 raw_max=1280 "
+                "effective_min=1 effective_max=5 changed_indices=18 raw_identity=false fits_uint16=true "
+                "vertex_bounds=true identity_eligible=false uint16_normalized_eligible=true "
+                "reason=normalized_uint16 vs_texture_mask=32768 vs_unsigned_2d_eligible=true")
+            lines = [
+                "gpu_timing_indexed_vertex_config: backend=vulkan pass=4 max_snapshot_bytes=262140 "
+                "receipts_per_shader=2 shader_count=1",
+                f"gpu_timing_indexed_vertex: {identity} vs={shader} {fields}",
+                f"gpu_timing_indexed_vertex_summary: {identity} vs={shader} draws=1 host_elements=18 "
+                "receipts=1 receipt_elements=18",
+                f"gpu_timing_draw_pass: {identity}",
+                "gpu_timing_sample_frame: backend=vulkan frame=60 first_submission=61 "
+                "last_submission=63 host_us=2000000",
+            ]
+            intervals = [dict(phase="active_song", begin_us=1000000, end_us=7000000)]
+            path.write_text("\n".join(lines), encoding="utf-8")
+            result = perf.android_indexed_vertex_statistics(path, intervals)
+            self.assertEqual(result["malformed_records"], 0)
+            window = result["windows"][0]
+            self.assertEqual(window["complete_passes"], 1)
+            self.assertEqual(window["shader_totals"][shader],
+                             dict(draws=1, host_elements=18, receipts=1, receipt_elements=18))
+            self.assertEqual(window["reason_counts"], {"normalized_uint16": 1})
+            receipt = window["receipts"][0]
+            self.assertEqual(receipt["raw_dword_mask"], "017")
+            self.assertEqual(receipt["effective_max"], 5)
+            self.assertTrue(receipt["uint16_normalized_eligible"])
+            self.assertFalse(receipt["identity_eligible"])
+            self.assertTrue(receipt["vs_unsigned_2d_eligible"])
+            path.write_text("\n".join(line.replace("receipt_elements=18", "receipt_elements=9")
+                                      for line in lines), encoding="utf-8")
+            invalid = perf.android_indexed_vertex_statistics(path, intervals)
+            self.assertEqual(invalid["windows"][0]["incomplete_passes"], 1)
+            path.write_text("\n".join(line.replace("snapshot_bytes=36", "snapshot_bytes=32")
+                                      for line in lines), encoding="utf-8")
+            invalid = perf.android_indexed_vertex_statistics(path, intervals)
+            self.assertEqual(invalid["malformed_records"], 1)
+            self.assertEqual(invalid["windows"][0]["incomplete_passes"], 1)
+
     def test_android_trace_keeps_exact_sites_and_final_counter_totals(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "game.log"
             path.write_text("\n".join([
+                "vulkan_android_pipeline_worker_priority: pool=runtime index=0 requested_priority=8 effective_priority=8",
+                "android_audio_worker_priority: role=apu requested_nice=-16 effective_nice=0 query_errno=0 applied=false",
+                "vulkan_android_optional_warmup: candidates=12 window_ms=8000",
+                "vulkan_android_optional_warmup: status=finished candidates=12 queued=11 ready=9 "
+                "failed=0 skipped=1 cancelled=0 promoted=2",
                 "shader_trace: phase=active_song previous=menu t_us=1000000 reason=song",
                 "shader_trace: connect_state previous=0 requested=1 t_us=1002000",
                 'shader_trace: event=present phase=active_song end_phase=active_song site="vulkan.queue_present" '
@@ -1146,6 +1255,13 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(sites["vulkan.queue_present"]["mean"], 60)
             self.assertEqual(sites["presenter.paint_and_present"]["mean"], 61)
             self.assertEqual(result["power_samples"][0]["guest_thread_cpu_percent"], 25)
+            self.assertEqual(len(result["native_cache_records"]), 3)
+            self.assertIn("effective_priority=8", result["native_cache_records"][0])
+            self.assertIn("candidates=12 window_ms=8000", result["native_cache_records"][1])
+            self.assertIn("ready=9", result["native_cache_records"][2])
+            self.assertIn("promoted=2", result["native_cache_records"][2])
+            self.assertEqual(len(result["audio_records"]), 1)
+            self.assertIn("effective_nice=0", result["audio_records"][0])
 
     def test_android_collection_combines_only_stable_log_parts_and_uses_remote_exit_status(self):
         with tempfile.TemporaryDirectory() as folder:

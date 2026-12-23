@@ -1,0 +1,205 @@
+# Defer speculative Android Vulkan warmup enqueue during recent audio queue pressure.
+
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -1189,6 +1189,7 @@
+   android_optional_warmup_skipped_ = 0;
+   android_optional_warmup_cancelled_ = 0;
+   android_optional_warmup_promoted_ = 0;
++  android_optional_warmup_audio_deferred_slices_ = 0;
+   android_optional_warmup_ready_ = 0;
+   {
+     std::lock_guard<std::mutex> lock(creation_request_lock_);
+@@ -1293,6 +1294,18 @@
+     }
+     return;
+   }
++  // If the audio output recently observed a low queue, allow its producer to
++  // recover before starting another speculative translation/driver call. Never
++  // defer required or live-demand jobs, or extend the existing warmup deadline.
++  if (const auto counter = rex::platform::FindCounter("android_audio_low_queue_us")) {
++    const i64 low_queue_us = rex::platform::GetCounter(*counter);
++    const i64 now_us = std::chrono::duration_cast<std::chrono::microseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++    if (detail::HasRecentAudioQueuePressure(low_queue_us, now_us)) {
++      ++android_optional_warmup_audio_deferred_slices_;
++      return;
++    }
++  }
+   const size_t order = android_optional_warmup_next_++;
+   if (QueueAndroidOptionalWarmup(android_optional_warmup_candidates_[order], u32(order))) {
+     ++android_optional_warmup_queued_;
+@@ -1303,11 +1316,11 @@
+ 
+ void VulkanPipelineCache::FinishAndroidOptionalWarmup(const char* reason) {
+   REXGPU_INFO("vulkan_android_optional_warmup: status={} candidates={} queued={} ready={} "
+-              "failed={} skipped={} cancelled={} promoted={}", reason,
++              "failed={} skipped={} cancelled={} promoted={} audio_deferred_slices={}", reason,
+               android_optional_warmup_candidates_.size(), android_optional_warmup_queued_,
+               android_optional_warmup_ready_, android_optional_warmup_failed_,
+               android_optional_warmup_skipped_, android_optional_warmup_cancelled_,
+-              android_optional_warmup_promoted_);
++              android_optional_warmup_promoted_, android_optional_warmup_audio_deferred_slices_);
+   android_optional_warmup_candidates_.clear();
+   android_optional_warmup_active_ = false;
+ }
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -446,6 +446,7 @@
+   size_t android_optional_warmup_skipped_ = 0;
+   size_t android_optional_warmup_cancelled_ = 0;
+   size_t android_optional_warmup_promoted_ = 0;
++  size_t android_optional_warmup_audio_deferred_slices_ = 0;
+   size_t android_optional_warmup_ready_ = 0;
+   bool android_optional_warmup_active_ = false;
+   // Protected by creation_request_lock_.
+diff --git a/src/apu/audio_system.cpp b/src/apu/audio_system.cpp
+--- a/src/apu/audio_system.cpp
++++ b/src/apu/audio_system.cpp
+@@ -10,6 +10,9 @@
+ 
+ #include <rex/apu/audio_driver.h>
+ #include <rex/logging/log_category.h>
++#if REX_PLATFORM_ANDROID
++#include <rex/platform/perf.h>
++#endif
+ #include <rex/utility.h>
+ 
+ #include "apu/mix.h"
+@@ -59,6 +62,9 @@
+   u64 starved_frames = 0;
+   u64 reported_starved_frames = 0;
+   Clock::time_point next_report{};
++#if REX_PLATFORM_ANDROID
++  std::optional<platform::CounterID> low_queue_counter;
++#endif
+ 
+   std::thread thread;
+   std::mutex wake_mutex;
+@@ -91,7 +97,17 @@
+ 
+ rex::apu::AudioSettings::AudioSettings() : SettingOwner("apu") {}
+ 
+-AudioSystem::AudioSystem() : state_(std::make_unique<State>()) {}
++AudioSystem::AudioSystem() : state_(std::make_unique<State>()) {
++#if REX_PLATFORM_ANDROID
++  if (auto counter = platform::RegisterCounter("android_audio_low_queue_us",
++                                                platform::CounterType::kGauge)) {
++    state_->low_queue_counter = *counter;
++    platform::SetCounter(*counter, 0);
++  } else {
++    REXAPU_WARN("Audio queue pressure counter unavailable: {}", counter.error().message);
++  }
++#endif
++}
+ 
+ AudioSystem::~AudioSystem() {
+   Stop();
+@@ -100,6 +116,11 @@
+ void AudioSystem::SetActive(bool active) {
+   std::lock_guard lock(state_->mix_mutex);
+   state_->active = active;
++#if REX_PLATFORM_ANDROID
++  if (!active && state_->low_queue_counter) {
++    platform::SetCounter(*state_->low_queue_counter, 0);
++  }
++#endif
+ #if !REX_PLATFORM_IOS
+   if (active) state_->out_pos = state_->out_samples;
+ #endif
+@@ -214,6 +235,11 @@
+   s.out_samples = 0;
+   s.out_pos = 0;
+   s.out_channels = 0;
++#if REX_PLATFORM_ANDROID
++  if (s.low_queue_counter) {
++    platform::SetCounter(*s.low_queue_counter, 0);
++  }
++#endif
+ 
+   s.mix_period = [this](u32 out_channels) {
+     State& s = *state_;
+@@ -223,12 +249,18 @@
+     {
+       std::lock_guard lock(s.mutex);
+       const auto now = Clock::now();
++#if REX_PLATFORM_ANDROID
++      bool low_queue = false;
++#endif
+       for (u32 i = 0; i < kMaxStreams; ++i) {
+         Slot& slot = s.slots[i];
+         if (!slot.open) {
+           continue;
+         }
+         generations[i] = slot.generation;
++#if REX_PLATFORM_ANDROID
++        low_queue |= slot.has_submitted && slot.count <= 2;
++#endif
+         if (slot.count == 0) {
+           s.underruns.fetch_add(1);
+           if (slot.has_submitted) {
+@@ -249,6 +281,15 @@
+           slot.on_frame_played();
+         }
+       }
++#if REX_PLATFORM_ANDROID
++      // A previously running stream has at most two periods queued. Publish
++      // the observation without changing the mixer, queue depth or callback.
++      if (low_queue && s.low_queue_counter) {
++        platform::SetCounter(*s.low_queue_counter,
++                             std::chrono::duration_cast<std::chrono::microseconds>(
++                                 now.time_since_epoch()).count());
++      }
++#endif
+       if (now - s.latency_window >= std::chrono::seconds(1)) {
+         s.latency_us = s.latency_count ? static_cast<u32>(s.latency_sum_us / s.latency_count) : 0;
+         s.latency_sum_us = 0;
+@@ -405,6 +446,11 @@
+   }
+   state_->wake.notify_all();
+   state_->thread.join();
++#if REX_PLATFORM_ANDROID
++  if (state_->low_queue_counter) {
++    platform::SetCounter(*state_->low_queue_counter, 0);
++  }
++#endif
+   state_->driver = nullptr;
+   state_->channels = 2;
+   u64 submitted;
+diff --git a/src/gpu/xenos/vulkan/async_pipeline_state.h b/src/gpu/xenos/vulkan/async_pipeline_state.h
+--- a/src/gpu/xenos/vulkan/async_pipeline_state.h
++++ b/src/gpu/xenos/vulkan/async_pipeline_state.h
+@@ -28,6 +28,12 @@
+   return queued + running > optional_pending;
+ }
+ 
++// The audio gauge is a steady-clock microsecond timestamp, with zero unset.
++// Never treat a future timestamp as pressure and never extend the cooldown.
++constexpr bool HasRecentAudioQueuePressure(int64_t mark_us, int64_t now_us) {
++  return mark_us > 0 && mark_us <= now_us && now_us - mark_us < 100'000;
++}
++
+ struct PipelineCreationPriority {
+   uint8_t priority = 0;
+   bool optional = false;
+diff --git a/tests/unit/gpu/async_pipeline_state_test.cpp b/tests/unit/gpu/async_pipeline_state_test.cpp
+--- a/tests/unit/gpu/async_pipeline_state_test.cpp
++++ b/tests/unit/gpu/async_pipeline_state_test.cpp
+@@ -96,4 +96,15 @@
+   CHECK_FALSE(IsLowerPipelineCreationPriority(warmup_first, warmup_second));
+   CHECK_FALSE(IsLowerPipelineCreationPriority(warmup_first, warmup_first));
+ }
++REX_TEST_CASE("optional warmup only defers for recent audio queue pressure",
++              "[gpu][async_pipeline_state]") {
++  CHECK_FALSE(HasRecentAudioQueuePressure(0, 200000));
++  CHECK_FALSE(HasRecentAudioQueuePressure(-1, 200000));
++  CHECK_FALSE(HasRecentAudioQueuePressure(200001, 200000));
++  CHECK(HasRecentAudioQueuePressure(200000, 200000));
++  CHECK(HasRecentAudioQueuePressure(199999, 200000));
++  CHECK(HasRecentAudioQueuePressure(100001, 200000));
++  CHECK_FALSE(HasRecentAudioQueuePressure(100000, 200000));
++  CHECK_FALSE(HasRecentAudioQueuePressure(99999, 200000));
++}
+ }  // namespace

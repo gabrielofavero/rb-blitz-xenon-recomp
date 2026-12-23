@@ -1,4 +1,4 @@
-# Admit exact whole-mesh indexed instancing for audited Android Vulkan vertex shaders.
+# Admit exact whole-mesh indexed instancing for six audited Android Vulkan vertex shaders.
 
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
 --- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
@@ -75,20 +75,23 @@ diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pi
      } vertex;
      struct PixelShaderModification {
        u32 interpolator_mask : xenos::kMaxInterpolators;
-@@ -368,6 +370,12 @@
+@@ -368,6 +370,15 @@
      return microcode_hash == kBlitzTapFilterShader && swizzled_signs == 0;
    }
  
 +  static constexpr bool IsAndroidNativeMultimeshShader(u64 microcode_hash) {
 +    return microcode_hash == UINT64_C(0xC526432A87EAEEF6) ||
 +           microcode_hash == UINT64_C(0x749E64DDEF5AB99F) ||
-+           microcode_hash == UINT64_C(0xC91929BEDCBB1B50);
++           microcode_hash == UINT64_C(0xC91929BEDCBB1B50) ||
++           microcode_hash == UINT64_C(0x9A3CDAF12DE7FCF3) ||
++           microcode_hash == UINT64_C(0x267714C3FCF0585F) ||
++           microcode_hash == UINT64_C(0x74BF595C29D1427C);
 +  }
 +
    std::string FragmentEntryPointName(u64 microcode_hash, u64 modification) const;
  
    SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
-@@ -552,6 +560,13 @@
+@@ -552,6 +563,13 @@
    bool IsSPIRVRectangleListVertexLoopEnabled() const {
      return IsSPIRVVertexShader() && GetSPIRVShaderModification().vertex.host_vertex_shader_type ==
                                          Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
@@ -102,7 +105,7 @@ diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pi
    }
  
    bool IsExecutionModeEarlyFragmentTests() const {
-@@ -1125,6 +1140,8 @@
+@@ -1125,6 +1143,8 @@
  
    /** int for VS as VS, uint3 for VS as compute (kMemExportCompute). */
    spv::Id input_vertex_index_;
@@ -121,7 +124,7 @@ diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/
 +
 +  if (IsAndroidNativeMultimesh() && !instr.is_mini_fetch &&
 +      instr.operands[1].storage_index == 94) {
-+    // In the three audited shaders this unsigned integer fetch writes only r0.x.
++    // In the audited shaders this unsigned integer fetch writes only r0.x.
 +    // The next full fetch (slot 95) replaces the saved address before any mini
 +    // fetch. The endian-decoded hardware index is the original slot-94 value.
 +    REX_ASSERT(!instr.is_predicated && instr.operands[0].storage_index == 0 &&
@@ -212,7 +215,25 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
            fetch94.address << 2,
            std::span<u8>(reinterpret_cast<u8*>(words.data()), requested_words * sizeof(u32)));
        reason = snapshot.status;
-@@ -877,10 +880,14 @@
+@@ -763,7 +766,7 @@
+                 "vgt_draw={:08x} vgt_offset={:08x} vgt_min={:08x} vgt_max={:08x} "
+                 "guest_primitive={} host_primitive={} guest_elements={} host_elements={} "
+                 "host_vs_type={} index_buffer_type={} host_reset={} vs_const={:08x} "
+-                "c86x={:08x} c254y={:08x} c254z={:08x} "
++                "c86x={:08x} c254y={:08x} c254z={:08x} c253x={:08x} c255y={:08x} c255w={:08x} "
+                 "f94_dword0={:08x} f94_dword1={:08x} f94_size_words={} f94_endian={} "
+                 "f95_dword0={:08x} f95_dword1={:08x} f95_size_words={} f95_endian={} "
+                 "prefix_status={} mesh_prefix_bound={} prefix_requested_words={} prefix_words={} "
+@@ -779,6 +782,8 @@
+                 u32(geometry.index_buffer_type), geometry.host_primitive_reset_enabled,
+                 regs[xenos::Register::SQ_VS_CONST], regs[constant_base + 4 * 86],
+                 regs[constant_base + 4 * 254 + 1], regs[constant_base + 4 * 254 + 2],
++                regs[constant_base + 4 * 253], regs[constant_base + 4 * 255 + 1],
++                regs[constant_base + 4 * 255 + 3],
+                 fetch94.dword_0, fetch94.dword_1, u32(fetch94.size), u32(fetch94.endian),
+                 fetch95.dword_0, fetch95.dword_1, u32(fetch95.size), u32(fetch95.endian),
+                 reason, mesh_prefix_bound, requested_words, stats.words, snapshot.pages, snapshot.valid_pages,
+@@ -877,10 +882,14 @@
             ++shader_index) {
          const auto& workload = sampled_multimesh.GetWorkload(shader_index);
          REXGPU_INFO("gpu_timing_multimesh_summary: backend=vulkan frame={} submission={} pass={} "
@@ -229,7 +250,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
        }
      }
      sampled_draw_pass.End();
-@@ -4705,8 +4712,9 @@
+@@ -4705,8 +4714,9 @@
    void* pipeline_handle = nullptr;
    bool pipeline_is_placeholder = false;
    const auto render_pass_key = render_target_cache_->GetLastUpdateRenderPassKey();
@@ -241,7 +262,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
                                              primitive_processing_result, normalized_depth_control,
                                              normalized_color_mask, render_pass_key, pipeline,
                                              pipeline_layout_provider, &pipeline_handle)) {
-@@ -4729,7 +4737,7 @@
+@@ -4729,7 +4739,7 @@
      auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
          pixel_shader->GetOrCreateTranslation(variant.value));
      // The generic pipeline still draws while the optional variant is pending or unavailable.
@@ -250,7 +271,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
                    pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
    }
  #endif
-@@ -4745,11 +4753,11 @@
+@@ -4745,11 +4755,11 @@
          pixel_shader->GetOrCreateTranslation(variant.value));
      // The real generic pipeline draws until the independently queued variant
      // has been successfully created and published.
@@ -264,7 +285,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
      return draw_fail("configure_pipeline");
    }
    if (detail::ShouldSkipPendingPipeline(pipeline_is_placeholder,
-@@ -4760,6 +4768,87 @@
+@@ -4760,6 +4770,91 @@
    if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
      return draw_fail("pipeline_lookup");
    }
@@ -294,9 +315,13 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 +      regs[xenos::Register::VGT_MAX_VTX_INDX] == 0x00FFFFFF &&
 +      regs[xenos::Register::SQ_VS_CONST] == 0x000FF000) {
 +    const u32 constant_base = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X);
-+    native_multimesh_mesh_size = NativeMultimeshMeshSize(
-+        regs.Get<f32>(constant_base + 4 * 86), regs.Get<f32>(constant_base + 4 * 254 + 1),
-+        regs.Get<f32>(constant_base + 4 * 254 + 2), primitive_processing_result.host_draw_vertex_count);
++    const auto constants = GetNativeMultimeshConstants(vertex_shader->GetUcodeDataHash());
++    if (constants.bias_dword && constants.matrix_stride_dword) {
++      native_multimesh_mesh_size = NativeMultimeshMeshSize(
++          regs.Get<f32>(constant_base + 4 * 86), regs.Get<f32>(constant_base + constants.bias_dword),
++          regs.Get<f32>(constant_base + constants.matrix_stride_dword),
++          primitive_processing_result.host_draw_vertex_count);
++    }
 +    const auto fetch94 = regs.GetVertexFetch(94);
 +    const auto fetch95 = regs.GetVertexFetch(95);
 +    const auto valid_fetch = [](const xenos::VertexFetch& fetch) {
@@ -352,7 +377,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    if (current_guest_graphics_pipeline_ != pipeline) {
      deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
      current_guest_graphics_pipeline_ = pipeline;
-@@ -4832,7 +4921,7 @@
+@@ -4832,7 +4927,7 @@
      return draw_fail("update_bindings");
    }
  
@@ -361,7 +386,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
                                primitive_processing_result.guest_index_base,
                                primitive_processing_result.guest_index_length)) {
      return false;
-@@ -4971,9 +5060,10 @@
+@@ -4971,9 +5066,10 @@
            pipeline_handle, pipeline, key.pipeline);
      }
      sampled_scope_timing_->RecordSelectedMultimesh(
@@ -375,7 +400,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
      // A texture binding without a valid host swizzle is conservatively unknown:
      // the signs getter alone returns unsigned for invalid bindings as well.
-@@ -5017,6 +5107,17 @@
+@@ -5017,6 +5113,17 @@
          primitive_processing_result.host_draw_vertex_count, scissor_pixels, signs,
          deferred_command_buffer_);
    };
@@ -410,7 +435,7 @@ diff --git a/src/gpu/xenos/vulkan/native_multimesh.h b/src/gpu/xenos/vulkan/nati
 new file mode 100644
 --- /dev/null
 +++ b/src/gpu/xenos/vulkan/native_multimesh.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,66 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +#pragma once
 +
@@ -421,6 +446,30 @@ new file mode 100644
 +#include "gpu/xenos/vulkan/sampled_multimesh.h"
 +
 +namespace rex::gpu::vulkan {
++
++struct NativeMultimeshConstants {
++  uint32_t bias_dword = 0;
++  uint32_t matrix_stride_dword = 0;
++};
++
++// The initial ALU prefix uses the same c86.x mesh size in all six shaders,
++// but two variants source the bias and matrix stride from different constants.
++// Keep the original shader arithmetic and validate the actual source registers.
++constexpr NativeMultimeshConstants GetNativeMultimeshConstants(uint64_t shader_hash) {
++  switch (shader_hash) {
++    case UINT64_C(0xC526432A87EAEEF6):
++    case UINT64_C(0x749E64DDEF5AB99F):
++    case UINT64_C(0xC91929BEDCBB1B50):
++    case UINT64_C(0x74BF595C29D1427C):
++      return {4 * 254 + 1, 4 * 254 + 2};
++    case UINT64_C(0x267714C3FCF0585F):
++      return {4 * 255 + 1, 4 * 254 + 2};
++    case UINT64_C(0x9A3CDAF12DE7FCF3):
++      return {4 * 255 + 3, 4 * 253};
++    default:
++      return {};
++  }
++}
 +
 +// For the audited shaders, the guest computes q = trunc((v + .5) * RCP(N))
 +// and the slot-94 ordinal v - N*q. With M=N*K <= 65535, v+.5 is exact,
@@ -438,7 +487,7 @@ new file mode 100644
 +}
 +
 +// Decode every consumed dword. The audited slot-95 fetches use a nine-word
-+// stride and offsets through five or six; use the larger bound for all three.
++// stride and offsets through six; use the largest bound for all variants.
 +// UINT16 limits the host buffer representation, with generic fallback for
 +// larger values. It also guarantees exact float conversion of every index.
 +inline bool DecodeNativeMultimeshIndices(std::span<uint32_t> words, uint32_t endian,
@@ -489,7 +538,15 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
              description_pixel_modification.pixel.android_unsigned_2d_textures ||
              !IsPipelineSupported(pipeline_stored_description.description)) {
            ++pipeline_storage_skipped_unsupported_count;
-@@ -1054,8 +1060,8 @@
+@@ -697,6 +703,7 @@
+       continue;
+     }
+     auto& pipeline = *pipelines_.emplace(pipeline_description, Pipeline()).first;
++    pipeline.second.description_hash = pipeline_description.GetHash();
+     PipelineCreationArguments creation_arguments;
+     if (!TryGetPipelineCreationArgumentsForDescription(pipeline_description, &pipeline,
+                                                        creation_arguments)) {
+@@ -1054,8 +1061,8 @@
      {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        startup_loading = startup_loading_;
@@ -500,7 +557,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      }
      if (startup_loading || only_optional_android_creations ||
          command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
-@@ -1113,7 +1119,7 @@
+@@ -1113,7 +1120,7 @@
        creation_queue_.pop();
      }
      creation_threads_busy_ = 0;
@@ -509,7 +566,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      startup_loading_ = false;
      creation_completion_set_event_ = false;
      creation_threads_shutdown_from_ = SIZE_MAX;
-@@ -1348,19 +1354,21 @@
+@@ -1348,19 +1355,21 @@
    REX_PROFILE_SCOPE("gpu");
  #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
  
@@ -535,7 +592,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      return false;
    }
    if (!TranslateShaders(vertex_shader, pixel_shader)) {
-@@ -1419,7 +1427,7 @@
+@@ -1419,7 +1428,7 @@
    }
  
    u8 async_priority = pipeline_priority::kPriorityLowest;
@@ -544,7 +601,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
      u32 shader_writes_color_targets =
          pixel_shader ? pixel_shader->GetShader().GetWritesColorTargets() : 0;
-@@ -1431,7 +1439,7 @@
+@@ -1431,7 +1440,7 @@
  
    auto it = pipelines_.find(description);
    if (it != pipelines_.end()) {
@@ -553,7 +610,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        return false;
      }
      VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
-@@ -1448,13 +1456,16 @@
+@@ -1448,13 +1457,16 @@
          // Entries left unready by a cancelled preload must follow the same
          // demand-compilation path as entirely new entries, without a GPU-thread
          // driver call. is_placeholder also prevents duplicate queued requests.
@@ -573,7 +630,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
          }
          creation_request_cond_.notify_one();
        } else if (!CreatePipeline(creation_arguments)) {
-@@ -1477,7 +1488,7 @@
+@@ -1477,11 +1489,12 @@
    if (android_optional) {
      // Bound optional creation backlog while keeping the generic path available.
      std::lock_guard<std::mutex> lock(creation_request_lock_);
@@ -582,7 +639,12 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
        return false;
      }
    }
-@@ -1493,11 +1504,11 @@
+   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
++  pipeline.second.description_hash = description.GetHash();
+   PipelineCreationArguments creation_arguments_real;
+   if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
+                                                      creation_arguments_real)) {
+@@ -1493,11 +1506,11 @@
    if (use_async && use_null_placeholder) {
      pipeline.second.is_placeholder.store(true, std::memory_order_release);
      creation_arguments_real.priority = async_priority;
@@ -596,7 +658,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      }
      creation_request_cond_.notify_one();
      queued_async_creation = true;
-@@ -1528,8 +1539,8 @@
+@@ -1528,8 +1541,8 @@
      pipeline.second.is_placeholder.store(false, std::memory_order_release);
    }
  
@@ -607,7 +669,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      REX_ASSERT(storage_.write_thread != nullptr || preparation_running_.load());
      storage_.pipeline_file_flush_needed = true;
      {
-@@ -1558,7 +1569,7 @@
+@@ -1558,7 +1571,7 @@
    }
    // Optional Android variants are never required for the submission to finish.
    return startup_loading_ ||
@@ -616,7 +678,27 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
  }
  
  void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
-@@ -3817,7 +3828,7 @@
+@@ -1583,16 +1596,16 @@
+ bool VulkanPipelineCache::GetReadyDrawPipelineDescriptionHash(const void* handle,
+                                                              VkPipeline bound_pipeline,
+                                                              u64& key_out) const {
+-  if (bound_pipeline == VK_NULL_HANDLE || !last_pipeline_ || &last_pipeline_->second != handle) {
++  if (bound_pipeline == VK_NULL_HANDLE || !handle) {
+     return false;
+   }
+-  const Pipeline& pipeline = last_pipeline_->second;
++  const auto& pipeline = *static_cast<const Pipeline*>(handle);
+   if (pipeline.pipeline.load(std::memory_order_acquire) != bound_pipeline ||
+       pipeline.is_placeholder.load(std::memory_order_acquire) ||
+       pipeline.real_pipeline_failed.load(std::memory_order_acquire)) {
+     return false;
+   }
+-  key_out = last_pipeline_->first.GetHash();
++  key_out = pipeline.description_hash;
+   return true;
+ }
+ 
+@@ -3817,7 +3830,7 @@
      {
        std::lock_guard<std::mutex> lock(creation_request_lock_);
        --creation_threads_busy_;
@@ -625,7 +707,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
      }
    }
  }
-@@ -3838,9 +3849,9 @@
+@@ -3838,9 +3851,9 @@
      if (!created) {
        detail::FailAsyncPipelineCreation(creation_arguments.pipeline->second);
      }
@@ -640,7 +722,35 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipe
 diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
 --- a/src/gpu/xenos/vulkan/pipeline_cache.h
 +++ b/src/gpu/xenos/vulkan/pipeline_cache.h
-@@ -290,7 +290,7 @@
+@@ -259,6 +259,9 @@
+   static_assert(sizeof(PipelineStoredDescription) == 68);
+ 
+   struct Pipeline {
++    // Immutable after insertion into the cache. Receipts follow the selected
++    // handle even when a later optional pipeline lookup changes last_pipeline_.
++    u64 description_hash = 0;
+     std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
+     /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
+     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
+@@ -268,7 +271,8 @@
+     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
+         : pipeline_layout(pipeline_layout_provider) {}
+     Pipeline(const Pipeline& other)
+-        : pipeline(other.pipeline.load(std::memory_order_acquire)),
++        : description_hash(other.description_hash),
++          pipeline(other.pipeline.load(std::memory_order_acquire)),
+           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
+           is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
+             real_pipeline_failed(other.real_pipeline_failed.load(std::memory_order_acquire)) {}
+@@ -276,6 +280,7 @@
+       if (this == &other) {
+         return *this;
+       }
++      description_hash = other.description_hash;
+       pipeline.store(other.pipeline.load(std::memory_order_acquire), std::memory_order_release);
+       pipeline_layout.store(other.pipeline_layout.load(std::memory_order_acquire),
+                             std::memory_order_release);
+@@ -290,7 +295,7 @@
    /** Creation request passed from the command processor thread to the creation threads. */
    struct PipelineCreationArguments {
      u8 priority = 0;
@@ -649,7 +759,7 @@ diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeli
      u64 preload_identity = kNoPreloadIdentity;
      std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
      const IPipelineLayoutProvider* pipeline_layout = nullptr;
-@@ -494,8 +494,8 @@
+@@ -494,8 +499,8 @@
                        PipelineCreationArgumentsPriorityComparator>
        creation_queue_;
    size_t creation_threads_busy_ = 0;
@@ -710,7 +820,20 @@ diff --git a/src/gpu/xenos/vulkan/primitive_processor.h b/src/gpu/xenos/vulkan/p
 diff --git a/src/gpu/xenos/vulkan/sampled_multimesh.h b/src/gpu/xenos/vulkan/sampled_multimesh.h
 --- a/src/gpu/xenos/vulkan/sampled_multimesh.h
 +++ b/src/gpu/xenos/vulkan/sampled_multimesh.h
-@@ -24,6 +24,10 @@
+@@ -14,9 +14,10 @@
+ // slot-95 packed vertex fetch and a software-computed instance matrix index.
+ class SampledMultimesh {
+  public:
+-  static constexpr std::array<uint64_t, 3> kShaderHashes = {
++  static constexpr std::array<uint64_t, 6> kShaderHashes = {
+       UINT64_C(0xC526432A87EAEEF6), UINT64_C(0x749E64DDEF5AB99F),
+-      UINT64_C(0xC91929BEDCBB1B50)};
++      UINT64_C(0xC91929BEDCBB1B50), UINT64_C(0x74BF595C29D1427C),
++      UINT64_C(0x267714C3FCF0585F), UINT64_C(0x9A3CDAF12DE7FCF3)};
+   static constexpr uint32_t kPrefixWords = 512;
+   static constexpr uint32_t kReceiptsPerShader = 4;
+ 
+@@ -24,6 +25,10 @@
      uint32_t draws = 0;
      uint64_t host_elements = 0;
      uint32_t receipts = 0;
@@ -721,7 +844,7 @@ diff --git a/src/gpu/xenos/vulkan/sampled_multimesh.h b/src/gpu/xenos/vulkan/sam
    };
  
    void Begin() {
-@@ -35,12 +39,19 @@
+@@ -35,12 +40,19 @@
  
    // Zero means no detailed receipt. A positive value is the shader-specific
    // draw ordinal, not the ordinal of the selected draw pass.

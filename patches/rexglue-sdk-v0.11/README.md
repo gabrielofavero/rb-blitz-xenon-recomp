@@ -1,6 +1,6 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack. **131 SDK patches** target exact
+Status: registered production stack. **137 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
 
@@ -16,6 +16,8 @@ ordinary 2D pixel texture fetches for proven valid unsigned bindings on Android
 Vulkan with native image-view swizzle. Signed, mixed, unsupported or unknown
 bindings retain generic pipelines, including while optional pipeline creation is
 pending. The portable recipe store and MoltenVK-specific 0139 admission are preserved.
+The audited mixed cube/2D pixel shader can specialize its unsigned slot-0 fetch
+only with distinct valid 2D and cube slot-4 bindings; the cube sampling stays generic.
 [0157](0157-android-vulkan-direct-shared-memory-loads.patch) uses a guarded
 nonuniform descriptor load in place of the per-dword split-buffer switch when
 Android Vulkan 1.2 enables native storage-buffer array nonuniform indexing.
@@ -30,11 +32,47 @@ snapshot bytes under the watch lock, and rejects missing, invalid or GPU-owned
 pages. It defaults off and requires restart.
 
 [0159](0159-android-vulkan-native-multimesh.patch) adds a restart-scoped Android
-Vulkan native indexed-instancing candidate for three exact vertex shader hashes.
-Whole mesh intervals, shader constants, all endian-decoded index values, fetch
+Vulkan native indexed-instancing candidate for six exact vertex shader hashes.
+Whole mesh intervals, shader-specific constants, all endian-decoded index values, fetch
 bounds and retained CPU upload ownership are checked before using the variant.
 Frame-owned converted indices and the optional pipeline queue preserve draw order
 and the existing generic fallback. The variant stays out of portable recipes.
+
+[0160](0160-android-vulkan-native-multimesh-vertex-input.patch) adds the independent
+Android Vulkan packed hardware vertex-input variant nested under 0159. The exact
+raw slot-95 attribute layout preserves the guest endian/format decode, bounds and
+instance/index semantics. It adds optional vertex-buffer usage and read dependency
+to shared memory while retrying ordinary usage within each existing backing mode.
+Optional pipeline admission retains the native shader-fetch fallback.
+
+[0161](0161-android-vulkan-optional-pipeline-warmup.patch) schedules enabled
+optional variants after successful generic preparation on Android. Bounded
+background recipe warmup precedes gameplay when loading time permits. Live
+optional and required work take priority, and only required work participates
+in readiness and synchronous submission completion. Ready packed variants may
+be selected independently of native shader-fetch creation.
+
+[0162](0162-android-audio-compiler-scheduling.patch) aligns Android optional-enabled
+runtime compiler worker priority with ordinary preparation and fixes the Android
+guest creation flags to use named host priorities. Audio/decoder and pipeline
+worker receipts record actual effective priorities. Worker counts and the
+required completion rules remain the same.
+
+[0163](0163-android-vulkan-sampled-indexed-vertex-receipts.patch) adds bounded
+ordinary indexed shader receipts within Android selected-pass samples. Five
+audited layouts record authoritative snapshot coverage, effective index remapping
+and bounds, and sampled vertex texture binding eligibility. Issuance is unchanged.
+
+[0164](0164-android-vulkan-unsigned-vertex-textures.patch) adds exact transient
+vertex texture specialization for eleven audited ordinary VS hashes. All live
+ordinary 2D bindings must be valid and unsigned; the existing explicit LOD and
+descriptor layout are preserved. Optional preparation combines this with native
+multimesh and pixel variants, retaining ready-only fallback during compilation.
+
+[0165](0165-android-audio-queue-pressure-warmup.patch) reports the latest active
+low-audio-queue observation and temporarily defers new speculative warmup
+enqueue within the existing deadline. Audio latency, demand compilation and
+required readiness are preserved.
 
 [0151](0151-android-vulkan-read-only-attachment-stores.patch) admits STORE_OP_NONE
 for proven unwritten Android ordinary dynamic-rendering attachments, with
