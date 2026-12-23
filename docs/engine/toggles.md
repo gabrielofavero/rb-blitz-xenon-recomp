@@ -22,16 +22,18 @@ keeps current D3D12 and Vulkan shader bindings after bit-identical bulk ALU,
 bool and loop writes. Disable it for matched testing of constant upload work.
 SDK patch 0109 owns the comparison.
 
-`blitz.performance.pace_gpu_ring_wait` (default **false**, startup-only)
+`blitz.performance.pace_gpu_ring_wait` (Android default **true**, otherwise **false**, startup-only)
 paces repeated polls of the same guest graphics ring cursor at the verified
 ring-space call site. The guest watchdog and non-ring calls retain their
 original logic. Windows desktop uses a thread-local high-resolution timer
 when available. The matched Shader Run workflow can enable it explicitly.
 
-`blitz.performance.event_gpu_ring_wait` (default **false**, startup-only)
+`blitz.performance.event_gpu_ring_wait` (Android default **true**, otherwise **false**, startup-only)
 allows ring pacing to wake on the exact Xenos shader event write. It requires
 `blitz.performance.pace_gpu_ring_wait`. The original watchdog and cursor
 recheck run after the bounded wait. SDK patch 0111 owns event publication.
+Android graphics recovery disables ring pacing; unsupported event addresses
+use the original polling path when event pacing is enabled.
 
 `gpu.vulkan.direct_rgba8_texture_load` (SDK default **false**, startup-only)
 writes qualifying tiled RGBA8 texture reloads into a typed storage image.
@@ -49,6 +51,22 @@ write-through dispatch and exact texture watch retention.
 bounds Vulkan FBO ownership-transfer and resolve-clear render areas to the
 affected rectangles. Patch 0113 owns the pass bounds and pass reuse checks.
 
+`gpu.vulkan.bounded_draw_render_area` (Android Vulkan, default **false**, restart)
+bounds eligible ordinary host-target passes by the aligned union of emitted draw
+scissors, preserving the full area for uncertain draws, commands and transfer
+reuse. It has an independent opt-in for device comparisons. Patch 0150 owns the
+ordinary draw-pass admission and deferred render-area amendment.
+
+`gpu.vulkan.omit_read_only_attachment_stores` (Android Vulkan, default **false**,
+restart) omits the dynamic-rendering store operation for attachments proven
+unwritten across an eligible ordinary pass. Combined depth/stencil is handled
+jointly. Aliased images, unknown draws and transfer reuse keep STORE. Patch 0151
+owns the deferred store amendment.
+
+`gpu.vulkan.android_reciprocal_transfer_pitch` (Android Vulkan, default **false**,
+restart) uses the same exact 0127 integer reciprocal source-pitch calculation for
+ownership transfers on Android host targets. Patch 0153 owns Android admission.
+
 `gpu.vulkan.defer_scaled_rgba8_resolves` (SDK default **false**, startup-only)
 keeps eligible 2× RGBA8 resolves in their cached image until an overlapping
 guest-layout access needs the deferred pixels. It requires `resolve_direct_to_texture`.
@@ -60,6 +78,66 @@ the storage image layout and texture eligibility determine which operations use
 these paths. The existing graphics recovery preset uses the SDK defaults.
 Physical-device qualification is tracked in the
 [Android runtime optimization plan](../plans/finished/2026-12-12-android-runtime-optimization-plan.md).
+
+`gpu.vulkan.separate_present_queue` (Android Vulkan, default **true**, startup-only)
+uses a second graphics-family queue for WSI presentation when available. Game and paint
+submissions still use queue 0. Same-build comparisons can turn the option off.
+Patch 0145 owns queue admission, semaphore lifetime and presentation retirement.
+See the [Android performance plan](../plans/in-progress/2026-12-21-android-quest-performance-plan.md).
+
+`gpu.vulkan.android_display_timing_capture` (Android Vulkan, restart-scoped) writes a bounded host paint and surface-presentation CSV. The setting is activated by `blitz.diagnostics.probe_frame_timing` with the diagnostics directory path, and can be explicitly configured. It admits `VK_GOOGLE_display_timing` only where exposed. SDK patch 0147 owns the Android capture.
+
+`gpu.vulkan.gpu_timing_sample_interval` (Android Vulkan, defaults to **60** guest
+frames, restart-scoped) records sparse native submission timestamps. Set it to
+`0` to disable sampling. Full GPU timing takes precedence, and the recovery
+profile disables ordinary sampling by default. SDK patch 0148 owns sampling.
+
+`gpu.vulkan.gpu_timing_sample_scopes` (Android Vulkan, default **false**, restart)
+extends those sampled frames with native draw-pass, attachment, resolve and
+present scope timestamps. The full-timing mode takes precedence. If the larger
+query pool is unavailable, submission-only sampling continues. SDK patch 0152
+owns sparse scope attribution.
+
+`gpu.vulkan.gpu_timing_sample_draw_pass` (Android Vulkan, default **0**, restart)
+selects a 1-based ordinary draw-pass ordinal for shader, recipe and draw workload
+receipts on sampled scope frames. `gpu.vulkan.gpu_timing_sample_draw_groups` enables
+additional timing for a bounded set of contiguous pipeline groups within that
+pass. `gpu.vulkan.gpu_timing_sample_draw_group_first = 0` rotates the timing window
+between samples; a positive value selects a fixed starting group. Group timings
+are diagnostic and may affect tile scheduling. SDK patch 0154 owns this mode.
+
+`gpu.vulkan.android_static_pixel_registers` (Android Vulkan, default **false**,
+restart) emits individual SPIR-V function variables for pixel GPRs with only
+absolute register accesses. Dynamically addressed pixel registers and vertex
+shaders retain the existing array representation. SDK patch 0155 owns this trial.
+
+`gpu.vulkan.android_unsigned_pixel_textures` (Android Vulkan, default **false**,
+restart) admits a pixel pipeline variant when the current texture bindings are
+valid, unsigned, ordinary 2D and support native image-view swizzle. The generic
+pipeline remains available for unsupported bindings or a pending optional variant.
+SDK patch 0156 owns the admission and optional variant compilation.
+
+`gpu.vulkan.android_direct_shared_memory_loads` (Android Vulkan, default **false**,
+restart) uses native nonuniform storage-buffer descriptor indexing for split
+guest shared-memory loads on capable Vulkan 1.2+ devices. The existing split
+descriptor layout and out-of-range zero behavior are preserved. SDK patch 0157
+owns the capability-gated load path.
+
+`gpu.vulkan.android_native_multimesh` (Android Vulkan, default **false**, restart)
+uses native indexed instancing for three audited multimesh vertex shaders when the
+whole mesh, guest constants and CPU-owned uploaded index stream are proven.
+Incomplete, invalid or GPU-owned buffers and pending optional pipelines retain
+the software-instanced draw. SDK patch 0159 owns this candidate.
+
+`gpu.vulkan.gpu_timing_sample_multimesh` (Android Vulkan, default **false**,
+restart) adds bounded exact multimesh vertex shader state and CPU-uploaded index
+prefix diagnostics to the selected sampled ordinary draw pass. Enable sampled
+scopes and select a draw pass to collect receipts. SDK patch 0158 owns this mode.
+
+`gpu.vulkan.shared_memory_fine_cpu_write_watches` (Android Vulkan, startup-only)
+uses smaller CPU write-watch groups to reduce repeated shared-memory validation.
+Blitz enables it for regular startup. Set it to `false` for a same-build
+comparison with the existing 64-page groups. SDK patch 0149 owns the policy.
 
 `gpu.xenos.gpu_timing` (SDK default **false**, startup-only) enables native
 graphics queue timestamps on D3D12 and Vulkan, shared Xenos packet counters
@@ -170,8 +248,11 @@ CPU copies of recorded uploads for their respective backends. Exact
 comparisons skip unchanged GPU copies while retaining frame refresh and
 write tracking. The SDK defaults each budget to 0 (disabled) and accepts 0
 to 128 MiB. Blitz defaults the selected Windows x64 desktop D3D12 or Vulkan
-backend and the Xbox UWP D3D12 backend to **32 MiB**. The budget covers CPU copies and applies across
-the selected backend's render-target paths. GPU writes and explicit cache
+backend and the Xbox UWP D3D12 backend to **32 MiB**. Android Vulkan also
+defaults to **32 MiB** when the payload and page maps fit within half of the
+uncommitted portion of the mobile application memory budget. The budget
+covers CPU copies and applies across the selected backend's render-target paths.
+GPU writes and explicit cache
 invalidation retire matching snapshots. Allocation failure falls back to
 ordinary uploads. SDK patch 0101 introduces the Vulkan trial and 0121 owns
 the shared policy and D3D12 integration.
@@ -236,9 +317,12 @@ change the audio device's latency setting or replace the song clock. Implemented
 in [audio_stream.cpp](../../src/hooks/audio_stream.cpp); verified addresses and
 measurements are in the [Mac performance follow-up](vulkan-performance.md#root-cause-follow-up-rendering-cost-and-audio-rewind-2026-11-15).
 
-`vulkan_shared_memory_upload_batching` (GPU/Vulkan, default **true**, hot-reload)
-enables dependency-checked upload batching on MoltenVK. Off retains immediate
-ordered transfers; other drivers keep that route regardless. SDK patch 0070 and
+`gpu.vulkan.shared_memory_upload_batching` (GPU/Vulkan, hot-reload) enables
+dependency-checked upload batching on MoltenVK and Android Vulkan. The SDK
+default is true on Apple and false on Android. Normal Android Blitz startup
+enables it. Android graphics recovery and explicit opt-out retain immediate
+ordered transfers. Other native Vulkan drivers retain their existing path.
+SDK patch 0070 and
 the same [performance study](vulkan-performance.md#root-cause-follow-up-rendering-cost-and-audio-rewind-2026-11-15)
 record its barriers, alias checks and measured limits.
 

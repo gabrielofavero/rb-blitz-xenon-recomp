@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,15 @@ bool song_active = false;
 std::atomic_uint32_t hint_generation{0};
 std::mutex geometry_mutex;
 MobileWindowSample surface_geometry;
+
+// KGSL exposes these frequencies on some Adreno devices. Access may be
+// denied or absent on other devices, so record an unavailable value.
+int64_t ReadGpuFrequency(const char* path) {
+  std::ifstream stream(path);
+  int64_t hz = 0;
+  if (!(stream >> hz) || hz <= 0) return -1;
+  return hz;
+}
 
 struct PerformanceHintApi {
   using GetManager = APerformanceHintManager* (*)();
@@ -180,6 +190,7 @@ void SampleAndroidPerformance(int requested_fps) {
     rex::gpu::PresentationState frames;
     unsigned generation = 0;
     int limit = 0;
+    int64_t guest_cpu_ns = 0;
   };
   thread_local Sample previous;
   const auto now = Clock::now();
@@ -189,7 +200,8 @@ void SampleAndroidPerformance(int requested_fps) {
   const auto* presentation = REX_INTERFACE(rex::gpu::IGraphicsPresentation);
   if (!presentation) return;
   const auto current = Sample{now, presentation->GetPresentationState(),
-                              activation_generation.load(std::memory_order_relaxed), requested_fps};
+                              activation_generation.load(std::memory_order_relaxed), requested_fps,
+                              ThreadCpuNanoseconds()};
   const bool continuous = previous.at != Clock::time_point{} &&
       previous.generation == current.generation && previous.limit == requested_fps &&
       current.frames.guest_output_refresh >= previous.frames.guest_output_refresh &&
@@ -199,6 +211,8 @@ void SampleAndroidPerformance(int requested_fps) {
       (current.frames.guest_output_refresh - previous.frames.guest_output_refresh) / seconds : 0.0;
   const double paint = continuous ?
       (current.frames.successful_ui_present - previous.frames.successful_ui_present) / seconds : 0.0;
+  const auto guest_cpu_ns = continuous && previous.guest_cpu_ns > 0 &&
+      current.guest_cpu_ns >= previous.guest_cpu_ns ? current.guest_cpu_ns - previous.guest_cpu_ns : -1;
   previous = current;
 
   static const std::unique_ptr<AThermalManager, decltype(&AThermal_releaseManager)> thermal(
@@ -212,14 +226,20 @@ void SampleAndroidPerformance(int requested_fps) {
   const auto internal = settings::CurrentInternalRenderSize();
   const auto* audio = REX_INTERFACE(rex::apu::IAudioSystem);
   const auto stats = audio ? audio->GetStats() : rex::apu::AudioStats{};
+  const int64_t gpu_freq_hz = ReadGpuFrequency("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq");
+  const int64_t gpu_max_freq_hz = ReadGpuFrequency("/sys/class/kgsl/kgsl-3d0/devfreq/max_freq");
   REXLOG_INFO("android_power: host_us={} sample_s={:.1f} continuous={} thermal_status={} "
               "thermal_headroom={:.3f} fps_limit={} guest_fps={:.2f} ui_present_fps={:.2f} "
+              "guest_thread={} guest_thread_cpu_ms={} guest_refresh_total={} ui_present_total={} "
               "internal={}x{} user_cpu_ms_total={} system_cpu_ms_total={} peak_rss_kib={} "
-              "audio_underruns_total={} audio_queued_frames={}",
+              "audio_underruns_total={} audio_queued_frames={} kgsl_freq_hz={} kgsl_max_freq_hz={}",
               rex::diagnostics::compile_trace::Now(), seconds, continuous, status, headroom,
-              requested_fps, guest, paint, internal.width, internal.height,
+              requested_fps, guest, paint, gettid(), guest_cpu_ns >= 0 ? guest_cpu_ns / 1e6 : -1.0,
+              current.frames.guest_output_refresh, current.frames.successful_ui_present,
+              internal.width, internal.height,
               has_usage ? cpu_ms(usage.ru_utime) : -1, has_usage ? cpu_ms(usage.ru_stime) : -1,
-              has_usage ? usage.ru_maxrss : -1, stats.underruns, stats.queued_frames);
+              has_usage ? usage.ru_maxrss : -1, stats.underruns, stats.queued_frames,
+              gpu_freq_hz, gpu_max_freq_hz);
 }
 
 }  // namespace rb_blitz::platform

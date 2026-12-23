@@ -1,0 +1,744 @@
+# Admit exact whole-mesh indexed instancing for audited Android Vulkan vertex shaders.
+
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -51,6 +51,8 @@
+   REX_SETTING(bool, android_static_pixel_registers, false,
+               "Emit individual function variables for statically addressed pixel registers",
+               kRestart);
++  REX_SETTING(bool, android_native_multimesh, false,
++              "Use native indexed instancing for proven CPU-backed multimesh draws", kRestart);
+   REX_SETTING(bool, android_unsigned_pixel_textures, false,
+               "Specialize pixel texture fetches for proven unsigned 2D bindings", kRestart);
+   REX_SETTING(bool, android_direct_shared_memory_loads, false,
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -122,6 +122,7 @@
+   uniform_float_constants_ = spv::NoResult;
+ 
+   input_vertex_index_ = spv::NoResult;
++  input_instance_index_ = spv::NoResult;
+   input_primitive_id_ = spv::NoResult;
+   input_tess_coord_ = spv::NoResult;
+   input_patch_control_point_indices_ = spv::NoResult;
+@@ -1563,6 +1564,13 @@
+                                                    type_int, "gl_VertexIndex");
+     builder_->addDecoration(input_vertex_index_, spv::DecorationBuiltIn, spv::BuiltInVertexIndex);
+     main_interface_.push_back(input_vertex_index_);
++    if (IsAndroidNativeMultimesh()) {
++      input_instance_index_ = builder_->createVariable(
++          spv::NoPrecision, spv::StorageClassInput, type_int, "gl_InstanceIndex");
++      builder_->addDecoration(input_instance_index_, spv::DecorationBuiltIn,
++                              spv::BuiltInInstanceIndex);
++      main_interface_.push_back(input_instance_index_);
++    }
+   }
+ 
+   u32 output_location = 0;
+@@ -2103,7 +2111,24 @@
+                                                index, vertex_index_min, vertex_index_max);
+         return builder_->createUnaryOp(spv::OpConvertUToF, type_float, index);
+       };
+-      spv::Id vertex_index_float = remap_vertex_index_to_float(vertex_index);
++      spv::Id vertex_index_float;
++      if (IsAndroidNativeMultimesh()) {
++        // Admission proves every original ordinal in each instance has the same
++        // truncated quotient and that the instance base is exactly representable.
++        // Retain the guest's quotient and matrix-selection ALU instructions.
++        InstructionOperand mesh_size_constant;
++        mesh_size_constant.storage_source = InstructionStorageSource::kConstantFloat;
++        mesh_size_constant.storage_index = 86;
++        spv::Id mesh_size = builder_->createCompositeExtract(
++            LoadOperandStorage(mesh_size_constant), type_float, 0);
++        spv::Id instance_index = builder_->createUnaryOp(
++            spv::OpConvertSToF, type_float,
++            builder_->createLoad(input_instance_index_, spv::NoPrecision));
++        vertex_index_float = builder_->CreateNoContractionBinOp(
++            spv::OpFMul, type_float, instance_index, mesh_size);
++      } else {
++        vertex_index_float = remap_vertex_index_to_float(vertex_index);
++      }
+       if (IsSPIRVComputeShader()) {
+         auto load_compute_vertex_index_float = [this, compute_load_vertex_index,
+                                                 compute_vertex_index_is_32bit,
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -67,6 +67,8 @@
+       Shader::HostVertexShaderType host_vertex_shader_type : Shader::kHostVertexShaderTypeBitCount;
+       /** Domain host vertex shader types only. */
+       u32 tessellation_mode : 2;
++      /** Transient Android indexed-instanced variant for audited multimesh vertex shaders. */
++      u32 android_native_multimesh : 1;
+     } vertex;
+     struct PixelShaderModification {
+       u32 interpolator_mask : xenos::kMaxInterpolators;
+@@ -368,6 +370,12 @@
+     return microcode_hash == kBlitzTapFilterShader && swizzled_signs == 0;
+   }
+ 
++  static constexpr bool IsAndroidNativeMultimeshShader(u64 microcode_hash) {
++    return microcode_hash == UINT64_C(0xC526432A87EAEEF6) ||
++           microcode_hash == UINT64_C(0x749E64DDEF5AB99F) ||
++           microcode_hash == UINT64_C(0xC91929BEDCBB1B50);
++  }
++
+   std::string FragmentEntryPointName(u64 microcode_hash, u64 modification) const;
+ 
+   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
+@@ -552,6 +560,13 @@
+   bool IsSPIRVRectangleListVertexLoopEnabled() const {
+     return IsSPIRVVertexShader() && GetSPIRVShaderModification().vertex.host_vertex_shader_type ==
+                                         Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
++  }
++
++  bool IsAndroidNativeMultimesh() const {
++    return IsVertexShader() && GetSPIRVShaderModification().vertex.android_native_multimesh &&
++           GetSPIRVShaderModification().vertex.host_vertex_shader_type ==
++               Shader::HostVertexShaderType::kVertex &&
++           IsAndroidNativeMultimeshShader(GetCurrentShader().GetUcodeDataHash());
+   }
+ 
+   bool IsExecutionModeEarlyFragmentTests() const {
+@@ -1125,6 +1140,8 @@
+ 
+   /** int for VS as VS, uint3 for VS as compute (kMemExportCompute). */
+   spv::Id input_vertex_index_;
++  /** int, indexed-instanced multimesh VS only. */
++  spv::Id input_instance_index_;
+   /** int, VS as TES only. */
+   spv::Id input_primitive_id_;
+   /** float3, VS as TES only. */
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -37,6 +37,23 @@
+   }
+ 
+   StartNewBlockIfTerminated();
++
++  if (IsAndroidNativeMultimesh() && !instr.is_mini_fetch &&
++      instr.operands[1].storage_index == 94) {
++    // In the three audited shaders this unsigned integer fetch writes only r0.x.
++    // The next full fetch (slot 95) replaces the saved address before any mini
++    // fetch. The endian-decoded hardware index is the original slot-94 value.
++    REX_ASSERT(!instr.is_predicated && instr.operands[0].storage_index == 0 &&
++               instr.attributes.data_format == xenos::VertexFormat::k_32 &&
++               !instr.attributes.is_signed && instr.attributes.is_integer &&
++               !instr.attributes.is_index_rounded && !instr.attributes.exp_adjust &&
++               instr.attributes.stride == 1 && !instr.attributes.offset &&
++               instr.result.GetUsedResultComponents() == 1);
++    spv::Id native_index = builder_->createUnaryOp(
++        spv::OpBitcast, type_uint, builder_->createLoad(input_vertex_index_, spv::NoPrecision));
++    StoreResult(instr.result, builder_->createUnaryOp(spv::OpConvertUToF, type_float, native_index));
++    return;
++  }
+ 
+   u32 fetch_constant_word_0_index = instr.operands[1].storage_index << 1;
+ 
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -642,10 +642,10 @@
+ }
+ 
+ #if REX_PLATFORM_ANDROID
+-SharedMemory::CpuUploadSnapshotReceipt SharedMemory::CopyCpuUploadSnapshotForDiagnostics(
++SharedMemory::CpuUploadSnapshotReceipt SharedMemory::CopyCpuUploadSnapshot(
+     u32 address, std::span<u8> destination) const {
+   CpuUploadSnapshotReceipt receipt;
+-  if (destination.empty() || destination.size() > kDiagnosticSnapshotMaxBytes ||
++  if (destination.empty() || destination.size() > kNativeMultimeshSnapshotMaxBytes ||
+       address >= kBufferSize ||
+       destination.size() > kBufferSize - address) {
+     return receipt;
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -92,6 +92,8 @@
+   bool RequestRange(u32 start, u32 length);
+ #if REX_PLATFORM_ANDROID
+   static constexpr u32 kDiagnosticSnapshotMaxBytes = 2048;
++  // The VGT draw element count is 16 bits, bounding a whole auto-indexed mesh.
++  static constexpr u32 kNativeMultimeshSnapshotMaxBytes = 65535 * sizeof(u32);
+   struct CpuUploadSnapshotReceipt {
+     const char* status = "invalid_range";
+     u32 pages = 0;
+@@ -100,9 +102,9 @@
+     u32 cpu_snapshot_pages = 0;
+     u32 copied_bytes = 0;
+   };
+-  // GPU-worker diagnostic, after a successful range request. Uses only retained upload
++  // GPU-worker read, after a successful range request. Uses only retained upload
+   // snapshots while holding the page validity lock; makes no new memory requests.
+-  CpuUploadSnapshotReceipt CopyCpuUploadSnapshotForDiagnostics(
++  CpuUploadSnapshotReceipt CopyCpuUploadSnapshot(
+       u32 address, std::span<u8> destination) const;
+ #endif
+   Result<std::span<const u8>> GetTextureOverrideBytes(u32 address, u32 length) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -56,6 +56,7 @@
+ #if REX_PLATFORM_ANDROID
+ #include "gpu/xenos/vulkan/sampled_draw_pass.h"
+ #include "gpu/xenos/vulkan/sampled_multimesh.h"
++#include "gpu/xenos/vulkan/native_multimesh.h"
+ #endif
+ #include "gpu/xenos/vulkan/shared_memory.h"
+ #include "gpu/xenos/vulkan/transfer_render_area.h"
+@@ -706,9 +707,11 @@
+   void RecordSelectedMultimesh(u64 frame, u64 submission, u64 shader_hash, bool indexed,
+                                bool pipeline_ready, bool memexport, bool occlusion,
+                                const PrimitiveProcessor::ProcessingResult& geometry,
+-                               const xenos::RegisterFile& regs, const SharedMemory& shared_memory) {
++                               const xenos::RegisterFile& regs, const SharedMemory& shared_memory,
++                               bool native_eligible, bool native_used, u32 native_mesh_size) {
+     if (!sample_multimesh) return;
+-    const u32 ordinal = sampled_multimesh.Select(shader_hash, geometry.host_draw_vertex_count);
++    const u32 ordinal = sampled_multimesh.Select(shader_hash, geometry.host_draw_vertex_count,
++                                                native_eligible, native_used, native_mesh_size);
+     if (!ordinal) return;
+     const auto fetch94 = regs.GetVertexFetch(94);
+     const auto fetch95 = regs.GetVertexFetch(95);
+@@ -749,7 +752,7 @@
+         requested_words = std::min(requested_words, u32(mesh_elements_hint));
+       }
+       std::array<u32, SampledMultimesh::kPrefixWords> words;
+-      snapshot = shared_memory.CopyCpuUploadSnapshotForDiagnostics(
++      snapshot = shared_memory.CopyCpuUploadSnapshot(
+           fetch94.address << 2,
+           std::span<u8>(reinterpret_cast<u8*>(words.data()), requested_words * sizeof(u32)));
+       reason = snapshot.status;
+@@ -877,10 +880,14 @@
+            ++shader_index) {
+         const auto& workload = sampled_multimesh.GetWorkload(shader_index);
+         REXGPU_INFO("gpu_timing_multimesh_summary: backend=vulkan frame={} submission={} pass={} "
+-                    "draw_span={} vs={:016x} draws={} host_elements={} receipts={}",
++                    "draw_span={} vs={:016x} draws={} host_elements={} receipts={} "
++                    "native_eligible_draws={} native_used_draws={} native_used_host_elements={} "
++                    "native_mesh_indices={}",
+                     frame, submission, selected_draw_pass, draw_pass_span,
+                     SampledMultimesh::kShaderHashes[shader_index], workload.draws,
+-                    workload.host_elements, workload.receipts);
++                    workload.host_elements, workload.receipts, workload.native_eligible_draws,
++                    workload.native_used_draws, workload.native_used_host_elements,
++                    workload.native_mesh_indices);
+       }
+     }
+     sampled_draw_pass.End();
+@@ -4705,8 +4712,9 @@
+   void* pipeline_handle = nullptr;
+   bool pipeline_is_placeholder = false;
+   const auto render_pass_key = render_target_cache_->GetLastUpdateRenderPassKey();
+-  const auto configure = [&](VulkanShader::VulkanTranslation* translation) {
+-    if (!pipeline_cache_->ConfigurePipeline(vertex_shader_translation, translation,
++  const auto configure = [&](VulkanShader::VulkanTranslation* vertex_translation,
++                             VulkanShader::VulkanTranslation* pixel_translation) {
++    if (!pipeline_cache_->ConfigurePipeline(vertex_translation, pixel_translation,
+                                             primitive_processing_result, normalized_depth_control,
+                                             normalized_color_mask, render_pass_key, pipeline,
+                                             pipeline_layout_provider, &pipeline_handle)) {
+@@ -4729,7 +4737,7 @@
+     auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
+         pixel_shader->GetOrCreateTranslation(variant.value));
+     // The generic pipeline still draws while the optional variant is pending or unavailable.
+-    specialized = configure(translation) && !pipeline_is_placeholder &&
++    specialized = configure(vertex_shader_translation, translation) && !pipeline_is_placeholder &&
+                   pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
+   }
+ #endif
+@@ -4745,11 +4753,11 @@
+         pixel_shader->GetOrCreateTranslation(variant.value));
+     // The real generic pipeline draws until the independently queued variant
+     // has been successfully created and published.
+-    specialized = configure(translation) && !pipeline_is_placeholder &&
++    specialized = configure(vertex_shader_translation, translation) && !pipeline_is_placeholder &&
+                   pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
+   }
+ #endif
+-  if (!specialized && !configure(pixel_shader_translation)) {
++  if (!specialized && !configure(vertex_shader_translation, pixel_shader_translation)) {
+     return draw_fail("configure_pipeline");
+   }
+   if (detail::ShouldSkipPendingPipeline(pipeline_is_placeholder,
+@@ -4760,6 +4768,87 @@
+   if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
+     return draw_fail("pipeline_lookup");
+   }
++  bool geometry_requested = false;
++#if REX_PLATFORM_ANDROID
++  bool native_multimesh_eligible = false;
++  bool native_multimesh_used = false;
++  u32 native_multimesh_mesh_size = 0;
++  std::pair<VkBuffer, VkDeviceSize> native_multimesh_index_buffer{VK_NULL_HANDLE, 0};
++  // Only the audited software-instanced, ordinary auto-indexed triangle lists
++  // can use a native index stream. The already configured real pipeline stays
++  // available until the optional translation, index data and allocation agree.
++  if (GetVulkanSettings().android_native_multimesh.Get() &&
++      !pipeline_is_placeholder && !memexport_writes_possible && !active_occlusion_query_.valid &&
++      is_rasterization_done &&
++      SPIRVShaderTranslator::IsAndroidNativeMultimeshShader(vertex_shader->GetUcodeDataHash()) &&
++      primitive_processing_result.host_vertex_shader_type == Shader::HostVertexShaderType::kVertex &&
++      primitive_processing_result.guest_primitive_type == xenos::PrimitiveType::kTriangleList &&
++      primitive_processing_result.host_primitive_type == xenos::PrimitiveType::kTriangleList &&
++      primitive_processing_result.index_buffer_type == PrimitiveProcessor::ProcessedIndexBufferType::kNone &&
++      !primitive_processing_result.host_primitive_reset_enabled &&
++      regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().source_select == xenos::SourceSelect::kAutoIndex &&
++      regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().num_indices == primitive_processing_result.guest_draw_vertex_count &&
++      primitive_processing_result.guest_draw_vertex_count == primitive_processing_result.host_draw_vertex_count &&
++      regs[xenos::Register::VGT_INDX_OFFSET] == 0 &&
++      regs[xenos::Register::VGT_MIN_VTX_INDX] == 0 &&
++      regs[xenos::Register::VGT_MAX_VTX_INDX] == 0x00FFFFFF &&
++      regs[xenos::Register::SQ_VS_CONST] == 0x000FF000) {
++    const u32 constant_base = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X);
++    native_multimesh_mesh_size = NativeMultimeshMeshSize(
++        regs.Get<f32>(constant_base + 4 * 86), regs.Get<f32>(constant_base + 4 * 254 + 1),
++        regs.Get<f32>(constant_base + 4 * 254 + 2), primitive_processing_result.host_draw_vertex_count);
++    const auto fetch94 = regs.GetVertexFetch(94);
++    const auto fetch95 = regs.GetVertexFetch(95);
++    const auto valid_fetch = [](const xenos::VertexFetch& fetch) {
++      return fetch.type == xenos::FetchConstantType::kVertex && fetch.size &&
++             fetch.address < SharedMemory::kBufferSize / sizeof(u32) &&
++             fetch.size <= SharedMemory::kBufferSize / sizeof(u32) - fetch.address;
++    };
++    if (native_multimesh_mesh_size && valid_fetch(fetch94) && valid_fetch(fetch95) &&
++        native_multimesh_mesh_size <= fetch94.size) {
++      // Request the complete ordinary shader geometry at the same command-stream
++      // position, before copying the authoritative retained upload snapshot.
++      if (!RequestGeometryBuffers(*shared_memory_, *vertex_shader,
++                                  primitive_processing_result.guest_index_base,
++                                  primitive_processing_result.guest_index_length)) return false;
++      geometry_requested = true;
++      native_multimesh_words_.resize(native_multimesh_mesh_size);
++      const auto snapshot = shared_memory_->CopyCpuUploadSnapshot(
++          fetch94.address << 2,
++          std::span<u8>(reinterpret_cast<u8*>(native_multimesh_words_.data()),
++                        native_multimesh_words_.size() * sizeof(u32)));
++      native_multimesh_eligible = snapshot.copied_bytes == native_multimesh_words_.size() * sizeof(u32) &&
++          DecodeNativeMultimeshIndices(native_multimesh_words_, u32(fetch94.endian), fetch95.size);
++    }
++    if (native_multimesh_eligible) {
++      auto variant = vertex_shader_modification;
++      variant.vertex.android_native_multimesh = 1;
++      auto* vertex_translation = static_cast<VulkanShader::VulkanTranslation*>(
++          vertex_shader->GetOrCreateTranslation(variant.value));
++      auto* selected_pixel_translation = pixel_shader_translation;
++      if (specialized) {
++        auto pixel_variant = pixel_shader_modification;
++        pixel_variant.pixel.android_unsigned_2d_textures = 1;
++        selected_pixel_translation = static_cast<VulkanShader::VulkanTranslation*>(
++            pixel_shader->GetOrCreateTranslation(pixel_variant.value));
++      }
++      const auto fallback_pipeline = pipeline;
++      const auto fallback_layout = pipeline_layout_provider;
++      void* const fallback_handle = pipeline_handle;
++      if (configure(vertex_translation, selected_pixel_translation) && !pipeline_is_placeholder &&
++          pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr) {
++        native_multimesh_index_buffer = primitive_processor_->UploadMultimeshIndices(native_multimesh_words_);
++        native_multimesh_used = native_multimesh_index_buffer.first != VK_NULL_HANDLE;
++      }
++      if (!native_multimesh_used) {
++        pipeline = fallback_pipeline;
++        pipeline_layout_provider = fallback_layout;
++        pipeline_handle = fallback_handle;
++        pipeline_is_placeholder = false;
++      }
++    }
++  }
++#endif
+   if (current_guest_graphics_pipeline_ != pipeline) {
+     deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+     current_guest_graphics_pipeline_ = pipeline;
+@@ -4832,7 +4921,7 @@
+     return draw_fail("update_bindings");
+   }
+ 
+-  if (!RequestGeometryBuffers(*shared_memory_, *vertex_shader,
++  if (!geometry_requested && !RequestGeometryBuffers(*shared_memory_, *vertex_shader,
+                               primitive_processing_result.guest_index_base,
+                               primitive_processing_result.guest_index_length)) {
+     return false;
+@@ -4971,9 +5060,10 @@
+           pipeline_handle, pipeline, key.pipeline);
+     }
+     sampled_scope_timing_->RecordSelectedMultimesh(
+-        GetCurrentFrame(), GetCurrentSubmission(), key.vs, indexed, key.pipeline_ready,
+-        memexport_writes_possible, active_occlusion_query_.valid, primitive_processing_result,
+-        regs, *shared_memory_);
++        GetCurrentFrame(), GetCurrentSubmission(), key.vs, indexed && !native_multimesh_used,
++        key.pipeline_ready, memexport_writes_possible, active_occlusion_query_.valid,
++        primitive_processing_result, regs, *shared_memory_, native_multimesh_eligible,
++        native_multimesh_used, native_multimesh_mesh_size);
+ 
+     // A texture binding without a valid host swizzle is conservatively unknown:
+     // the signs getter alone returns unsigned for invalid bindings as well.
+@@ -5017,6 +5107,17 @@
+         primitive_processing_result.host_draw_vertex_count, scissor_pixels, signs,
+         deferred_command_buffer_);
+   };
++#endif
++#if REX_PLATFORM_ANDROID
++  if (native_multimesh_used) {
++    record_sampled_draw(true);
++    deferred_command_buffer_.CmdVkBindIndexBuffer(native_multimesh_index_buffer.first,
++                                                 native_multimesh_index_buffer.second,
++                                                 VK_INDEX_TYPE_UINT16);
++    deferred_command_buffer_.CmdVkDrawIndexed(native_multimesh_mesh_size,
++        primitive_processing_result.host_draw_vertex_count / native_multimesh_mesh_size,
++        0, 0, 0, guest_draw_scissor, guest_attachment_writes);
++  } else
+ #endif
+   if (primitive_processing_result.index_buffer_type ==
+           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -628,6 +628,9 @@
+   // Cached at frame open and cleared at close to avoid modulo checks on every draw.
+   GpuTiming* sampled_frame_timing_ = nullptr;
+   GpuTiming* sampled_scope_timing_ = nullptr;
++  // Scratch CPU snapshot for the current candidate draw. Uploaded indices are
++  // owned by the primitive processor's completion-tracked frame pool.
++  std::vector<u32> native_multimesh_words_;
+ #endif
+   GpuTiming* GetFrameGpuTiming() const;
+   GpuTiming* GetScopeGpuTiming() const {
+diff --git a/src/gpu/xenos/vulkan/native_multimesh.h b/src/gpu/xenos/vulkan/native_multimesh.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/native_multimesh.h
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <cmath>
++#include <cstdint>
++#include <span>
++
++#include "gpu/xenos/vulkan/sampled_multimesh.h"
++
++namespace rex::gpu::vulkan {
++
++// For the audited shaders, the guest computes q = trunc((v + .5) * RCP(N))
++// and the slot-94 ordinal v - N*q. With M=N*K <= 65535, v+.5 is exact,
++// and the quotient is at least .5/N from either integer boundary. Even
++// allowing 2.5 ULP error for Vulkan division and float multiplication,
++// the error is below K*5*2^-23 < .5/N. q=floor(v/N); N*q and q*3
++// are exact floats. A whole instance may therefore use v=instance*N.
++inline uint32_t NativeMultimeshMeshSize(float mesh_elements, float bias, float matrix_stride,
++                                        uint32_t elements) {
++  if (bias != 0.5f || matrix_stride != 3.0f || !std::isfinite(mesh_elements) ||
++      mesh_elements < 3.0f || mesh_elements > 65535.0f ||
++      mesh_elements != std::trunc(mesh_elements) || !elements || elements > 65535) return 0;
++  const uint32_t mesh = uint32_t(mesh_elements);
++  return mesh % 3 == 0 && elements % mesh == 0 ? mesh : 0;
++}
++
++// Decode every consumed dword. The audited slot-95 fetches use a nine-word
++// stride and offsets through five or six; use the larger bound for all three.
++// UINT16 limits the host buffer representation, with generic fallback for
++// larger values. It also guarantees exact float conversion of every index.
++inline bool DecodeNativeMultimeshIndices(std::span<uint32_t> words, uint32_t endian,
++                                          uint32_t vertex_fetch_words) {
++  if (words.empty() || endian > 3 || vertex_fetch_words < 7) return false;
++  const uint32_t max_vertex = (vertex_fetch_words - 7) / 9;
++  for (uint32_t& word : words) {
++    word = SampledMultimesh::DecodeWord(word, endian);
++    if (word > UINT16_MAX || word > max_vertex) return false;
++  }
++  return true;
++}
++
++}  // namespace rex::gpu::vulkan
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -186,7 +186,7 @@
+     logical_processor_count = 6;
+   }
+   creation_threads_busy_ = 0;
+-  android_unsigned_creations_pending_ = 0;
++  android_optional_creations_pending_ = 0;
+   startup_loading_ = false;
+   creation_completion_event_ = rex::platform::Event::CreateManualResetEvent(true);
+   REX_ASSERT(creation_completion_event_ != nullptr);
+@@ -214,6 +214,9 @@
+   if (command_processor_.GetVulkanSettings().android_unsigned_pixel_textures.Get()) {
+     REXGPU_INFO("Vulkan Android unsigned 2D pixel variants: native_swizzle={} workers={}",
+                 shader_features.image_view_format_swizzle, creation_threads_.size());
++  }
++  if (command_processor_.GetVulkanSettings().android_native_multimesh.Get()) {
++    REXGPU_INFO("Vulkan Android native multimesh variants: workers={}", creation_threads_.size());
+   }
+ #endif
+   return true;
+@@ -520,9 +523,12 @@
+           pipeline_storage_read_count = i;
+           break;
+         }
++        const SPIRVShaderTranslator::Modification description_vertex_modification(
++            pipeline_stored_description.description.vertex_shader_modification);
+         const SPIRVShaderTranslator::Modification description_pixel_modification(
+             pipeline_stored_description.description.pixel_shader_modification);
+-        if (description_pixel_modification.pixel.blitz_unsigned_filter ||
++        if (description_vertex_modification.vertex.android_native_multimesh ||
++            description_pixel_modification.pixel.blitz_unsigned_filter ||
+             description_pixel_modification.pixel.android_unsigned_2d_textures ||
+             !IsPipelineSupported(pipeline_stored_description.description)) {
+           ++pipeline_storage_skipped_unsupported_count;
+@@ -1054,8 +1060,8 @@
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       startup_loading = startup_loading_;
+-      only_optional_android_creations = android_unsigned_creations_pending_ != 0 &&
+-          android_unsigned_creations_pending_ == creation_queue_.size() + creation_threads_busy_;
++      only_optional_android_creations = android_optional_creations_pending_ != 0 &&
++          android_optional_creations_pending_ == creation_queue_.size() + creation_threads_busy_;
+     }
+     if (startup_loading || only_optional_android_creations ||
+         command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
+@@ -1113,7 +1119,7 @@
+       creation_queue_.pop();
+     }
+     creation_threads_busy_ = 0;
+-    android_unsigned_creations_pending_ = 0;
++    android_optional_creations_pending_ = 0;
+     startup_loading_ = false;
+     creation_completion_set_event_ = false;
+     creation_threads_shutdown_from_ = SIZE_MAX;
+@@ -1348,19 +1354,21 @@
+   REX_PROFILE_SCOPE("gpu");
+ #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
+ 
++  const SPIRVShaderTranslator::Modification vertex_modification(vertex_shader->GetModification());
+   const SPIRVShaderTranslator::Modification pixel_modification(
+       pixel_shader ? pixel_shader->GetModification() : 0);
+-  const bool android_optional = pixel_modification.pixel.android_unsigned_2d_textures;
+-  const bool optional_filter = pixel_modification.pixel.blitz_unsigned_filter || android_optional;
++  const bool android_optional = vertex_modification.vertex.android_native_multimesh ||
++                                pixel_modification.pixel.android_unsigned_2d_textures;
++  const bool optional_variant = pixel_modification.pixel.blitz_unsigned_filter || android_optional;
+   // Android optional variants also have an existing real generic fallback, so
+   // scheduling them needs neither a placeholder PSO nor the user async policy.
+   const bool use_null_placeholder = android_optional ||
+       command_processor_.GetVulkanDevice()->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK;
+   const bool use_async =
+       (android_optional || command_processor_.GetXenosSettings().async_shader_compilation.Get()) &&
+-      !creation_threads_.empty() && pixel_shader &&
++      !creation_threads_.empty() && (android_optional || pixel_shader) &&
+       (use_null_placeholder || placeholder_pixel_shader_ != VK_NULL_HANDLE);
+-  if (optional_filter && (!use_async || !use_null_placeholder)) {
++  if (optional_variant && (!use_async || !use_null_placeholder)) {
+     return false;
+   }
+   if (!TranslateShaders(vertex_shader, pixel_shader)) {
+@@ -1419,7 +1427,7 @@
+   }
+ 
+   u8 async_priority = pipeline_priority::kPriorityLowest;
+-  if (use_async && !optional_filter) {
++  if (use_async && !optional_variant) {
+     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
+     u32 shader_writes_color_targets =
+         pixel_shader ? pixel_shader->GetShader().GetWritesColorTargets() : 0;
+@@ -1431,7 +1439,7 @@
+ 
+   auto it = pipelines_.find(description);
+   if (it != pipelines_.end()) {
+-    if (optional_filter && it->second.real_pipeline_failed.load(std::memory_order_acquire)) {
++    if (optional_variant && it->second.real_pipeline_failed.load(std::memory_order_acquire)) {
+       return false;
+     }
+     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+@@ -1448,13 +1456,16 @@
+         // Entries left unready by a cancelled preload must follow the same
+         // demand-compilation path as entirely new entries, without a GPU-thread
+         // driver call. is_placeholder also prevents duplicate queued requests.
+-        it->second.is_placeholder.store(true, std::memory_order_release);
+         creation_arguments.priority = async_priority;
+-        creation_arguments.android_unsigned_optional = android_optional;
++        creation_arguments.android_optional = android_optional;
+         {
+           std::lock_guard<std::mutex> lock(creation_request_lock_);
++          if (android_optional && android_optional_creations_pending_ >= 32) {
++            return false;
++          }
++          it->second.is_placeholder.store(true, std::memory_order_release);
+           creation_queue_.push(creation_arguments);
+-          android_unsigned_creations_pending_ += android_optional;
++          android_optional_creations_pending_ += android_optional;
+         }
+         creation_request_cond_.notify_one();
+       } else if (!CreatePipeline(creation_arguments)) {
+@@ -1477,7 +1488,7 @@
+   if (android_optional) {
+     // Bound optional creation backlog while keeping the generic path available.
+     std::lock_guard<std::mutex> lock(creation_request_lock_);
+-    if (android_unsigned_creations_pending_ >= 32) {
++    if (android_optional_creations_pending_ >= 32) {
+       return false;
+     }
+   }
+@@ -1493,11 +1504,11 @@
+   if (use_async && use_null_placeholder) {
+     pipeline.second.is_placeholder.store(true, std::memory_order_release);
+     creation_arguments_real.priority = async_priority;
+-    creation_arguments_real.android_unsigned_optional = android_optional;
++    creation_arguments_real.android_optional = android_optional;
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       creation_queue_.push(creation_arguments_real);
+-      android_unsigned_creations_pending_ += android_optional;
++      android_optional_creations_pending_ += android_optional;
+     }
+     creation_request_cond_.notify_one();
+     queued_async_creation = true;
+@@ -1528,8 +1539,8 @@
+     pipeline.second.is_placeholder.store(false, std::memory_order_release);
+   }
+ 
+-  // The binding-dependent variant is prepared on demand and stays out of portable storage.
+-  if (storage_.pipeline_file.is_open() && !optional_filter) {
++  // Runtime-admitted variants are prepared on demand and stay out of portable storage.
++  if (storage_.pipeline_file.is_open() && !optional_variant) {
+     REX_ASSERT(storage_.write_thread != nullptr || preparation_running_.load());
+     storage_.pipeline_file_flush_needed = true;
+     {
+@@ -1558,7 +1569,7 @@
+   }
+   // Optional Android variants are never required for the submission to finish.
+   return startup_loading_ ||
+-      creation_queue_.size() + creation_threads_busy_ > android_unsigned_creations_pending_;
++      creation_queue_.size() + creation_threads_busy_ > android_optional_creations_pending_;
+ }
+ 
+ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+@@ -3817,7 +3828,7 @@
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       --creation_threads_busy_;
+-      android_unsigned_creations_pending_ -= creation_arguments.android_unsigned_optional;
++      android_optional_creations_pending_ -= creation_arguments.android_optional;
+     }
+   }
+ }
+@@ -3838,9 +3849,9 @@
+     if (!created) {
+       detail::FailAsyncPipelineCreation(creation_arguments.pipeline->second);
+     }
+-    if (creation_arguments.android_unsigned_optional) {
++    if (creation_arguments.android_optional) {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+-      --android_unsigned_creations_pending_;
++      --android_optional_creations_pending_;
+     }
+   }
+ }
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -290,7 +290,7 @@
+   /** Creation request passed from the command processor thread to the creation threads. */
+   struct PipelineCreationArguments {
+     u8 priority = 0;
+-    bool android_unsigned_optional = false;
++    bool android_optional = false;
+     u64 preload_identity = kNoPreloadIdentity;
+     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
+     const IPipelineLayoutProvider* pipeline_layout = nullptr;
+@@ -494,8 +494,8 @@
+                       PipelineCreationArgumentsPriorityComparator>
+       creation_queue_;
+   size_t creation_threads_busy_ = 0;
+-  // Queued and running Android texture variants never require a guest draw to wait.
+-  size_t android_unsigned_creations_pending_ = 0;
++  // Queued and running optional Android variants never require a guest draw to wait.
++  size_t android_optional_creations_pending_ = 0;
+   bool startup_loading_ = false;
+   std::unique_ptr<rex::platform::Event> creation_completion_event_;
+   bool creation_completion_set_event_ = false;
+diff --git a/src/gpu/xenos/vulkan/primitive_processor.cpp b/src/gpu/xenos/vulkan/primitive_processor.cpp
+--- a/src/gpu/xenos/vulkan/primitive_processor.cpp
++++ b/src/gpu/xenos/vulkan/primitive_processor.cpp
+@@ -187,6 +187,21 @@
+   builtin_index_buffer_upload_submission_ = UINT64_MAX;
+   return true;
+ }
++
++#if REX_PLATFORM_ANDROID
++std::pair<VkBuffer, VkDeviceSize> VulkanPrimitiveProcessor::UploadMultimeshIndices(
++    std::span<const u32> indices) {
++  size_t handle;
++  auto* mapping = static_cast<u16*>(RequestHostConvertedIndexBufferForCurrentFrame(
++      xenos::IndexFormat::kInt16, u32(indices.size()), false, 0, handle));
++  if (!mapping) return {VK_NULL_HANDLE, 0};
++  for (u32 index : indices) {
++    REX_ASSERT(index <= UINT16_MAX);
++    *mapping++ = u16(index);
++  }
++  return GetConvertedIndexBuffer(handle);
++}
++#endif
+ 
+ void* VulkanPrimitiveProcessor::RequestHostConvertedIndexBufferForCurrentFrame(
+     xenos::IndexFormat format, u32 index_count, bool coalign_for_simd,
+diff --git a/src/gpu/xenos/vulkan/primitive_processor.h b/src/gpu/xenos/vulkan/primitive_processor.h
+--- a/src/gpu/xenos/vulkan/primitive_processor.h
++++ b/src/gpu/xenos/vulkan/primitive_processor.h
+@@ -12,6 +12,7 @@
+ #pragma once
+ 
+ #include <memory>
++#include <span>
+ #include <utility>
+ 
+ #include <rex/assert.h>
+@@ -49,6 +50,10 @@
+   std::pair<VkBuffer, VkDeviceSize> GetConvertedIndexBuffer(size_t handle) const {
+     return frame_index_buffers_[handle];
+   }
++#if REX_PLATFORM_ANDROID
++  // Retain decoded indices until the frame's submissions have completed.
++  std::pair<VkBuffer, VkDeviceSize> UploadMultimeshIndices(std::span<const u32> indices);
++#endif
+ 
+  protected:
+   bool InitializeBuiltinIndexBuffer(size_t size_bytes,
+diff --git a/src/gpu/xenos/vulkan/sampled_multimesh.h b/src/gpu/xenos/vulkan/sampled_multimesh.h
+--- a/src/gpu/xenos/vulkan/sampled_multimesh.h
++++ b/src/gpu/xenos/vulkan/sampled_multimesh.h
+@@ -24,6 +24,10 @@
+     uint32_t draws = 0;
+     uint64_t host_elements = 0;
+     uint32_t receipts = 0;
++    uint32_t native_eligible_draws = 0;
++    uint32_t native_used_draws = 0;
++    uint64_t native_used_host_elements = 0;
++    uint64_t native_mesh_indices = 0;
+   };
+ 
+   void Begin() {
+@@ -35,12 +39,19 @@
+ 
+   // Zero means no detailed receipt. A positive value is the shader-specific
+   // draw ordinal, not the ordinal of the selected draw pass.
+-  uint32_t Select(uint64_t shader_hash, uint32_t host_elements) {
++  uint32_t Select(uint64_t shader_hash, uint32_t host_elements, bool native_eligible = false,
++                  bool native_used = false, uint32_t native_mesh_size = 0) {
+     const auto found = std::ranges::find(kShaderHashes, shader_hash);
+     if (found == kShaderHashes.end()) return 0;
+     auto& workload = workloads_[size_t(found - kShaderHashes.begin())];
+     const uint32_t ordinal = ++workload.draws;
+     workload.host_elements += host_elements;
++    workload.native_eligible_draws += native_eligible;
++    if (native_used) {
++      ++workload.native_used_draws;
++      workload.native_used_host_elements += host_elements;
++      workload.native_mesh_indices += native_mesh_size;
++    }
+     if (ordinal == 1 ||
+         (ordinal >= window_first_ && ordinal < window_first_ + kReceiptsPerShader - 1)) {
+       ++workload.receipts;

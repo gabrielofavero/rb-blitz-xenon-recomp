@@ -4,6 +4,9 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [Android and Quest performance plan](2026-12-21-android-quest-performance-plan.md) tracks
+physical-device frame pacing, Vulkan queue contention, shader preparation and sustainable gameplay.
+
 The [graphics and display settings plan](2026-12-13-graphics-display-live-apply.md) tracks
 settings changes at the renderer and desktop window boundaries.
 

@@ -1,0 +1,410 @@
+# Sample bounded software multimesh state and CPU-uploaded index prefix evidence on Android Vulkan.
+
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -148,6 +148,9 @@
+   REX_SETTING(i32, gpu_timing_sample_draw_group_first, 1,
+               "First pipeline group to timestamp; 0 rotates through the selected sampled pass",
+               Range{0, 65536}, kRestart);
++  REX_SETTING(bool, gpu_timing_sample_multimesh, false,
++              "Log bounded multimesh state and retained CPU index prefixes in the sampled pass",
++              kRestart);
+   REX_SETTING(std::string, android_display_timing_capture, "",
+               "Write bounded Android Vulkan surface timing to this CSV path on shutdown", kRestart);
+   REX_SETTING(bool, separate_present_queue, true,
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -641,6 +641,56 @@
+   return RequestRanges(&range, 1);
+ }
+ 
++#if REX_PLATFORM_ANDROID
++SharedMemory::CpuUploadSnapshotReceipt SharedMemory::CopyCpuUploadSnapshotForDiagnostics(
++    u32 address, std::span<u8> destination) const {
++  CpuUploadSnapshotReceipt receipt;
++  if (destination.empty() || destination.size() > kDiagnosticSnapshotMaxBytes ||
++      address >= kBufferSize ||
++      destination.size() > kBufferSize - address) {
++    return receipt;
++  }
++  const u32 page_size = u32(1) << page_size_log2_;
++  const u32 first_page = address >> page_size_log2_;
++  const u32 last_page = (address + u32(destination.size()) - 1) >> page_size_log2_;
++  receipt.pages = last_page - first_page + 1;
++  auto lock = AcquireLock();
++  for (u32 page = first_page; page <= last_page; ++page) {
++    const u64 bit = u64(1) << (page & 63);
++    const u32 block = page >> 6;
++    const bool valid = (system_page_flags_valid_[block] & bit) != 0;
++    const bool gpu_owned = ((system_page_flags_valid_and_gpu_written_[block] |
++                             system_page_flags_scaled_resolved_[block]) & bit) != 0;
++    receipt.valid_pages += valid;
++    receipt.gpu_owned_pages += gpu_owned;
++    receipt.cpu_snapshot_pages += valid && !gpu_owned &&
++                                  snapshot_cache_ && snapshot_cache_->FindPage(page);
++  }
++  if (receipt.gpu_owned_pages) {
++    receipt.status = "gpu_owned_page";
++  } else if (receipt.valid_pages != receipt.pages) {
++    receipt.status = "invalid_page";
++  } else if (!snapshot_cache_) {
++    receipt.status = "snapshot_disabled";
++  } else if (receipt.cpu_snapshot_pages != receipt.pages) {
++    receipt.status = "snapshot_missing";
++  } else {
++    // Every touched page is resident and CPU-backed. Retained bytes are independent
++    // of live guest mappings; the page flags and GPU-write invalidations are locked.
++    u32 page_offset = address & (page_size - 1);
++    for (u32 page = first_page; page <= last_page; ++page) {
++      const size_t length = std::min<size_t>(page_size - page_offset, destination.size());
++      std::memcpy(destination.data(), snapshot_cache_->FindPage(page) + page_offset, length);
++      destination = destination.subspan(length);
++      receipt.copied_bytes += u32(length);
++      page_offset = 0;
++    }
++    receipt.status = "complete";
++  }
++  return receipt;
++}
++#endif
++
+ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_range) {
+   u32 physical_address_start = range.address;
+   u32 length = range.length;
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -90,6 +90,21 @@
+    */
+   bool RequestRanges(const std::pair<u32, u32>* ranges, size_t count);
+   bool RequestRange(u32 start, u32 length);
++#if REX_PLATFORM_ANDROID
++  static constexpr u32 kDiagnosticSnapshotMaxBytes = 2048;
++  struct CpuUploadSnapshotReceipt {
++    const char* status = "invalid_range";
++    u32 pages = 0;
++    u32 valid_pages = 0;
++    u32 gpu_owned_pages = 0;
++    u32 cpu_snapshot_pages = 0;
++    u32 copied_bytes = 0;
++  };
++  // GPU-worker diagnostic, after a successful range request. Uses only retained upload
++  // snapshots while holding the page validity lock; makes no new memory requests.
++  CpuUploadSnapshotReceipt CopyCpuUploadSnapshotForDiagnostics(
++      u32 address, std::span<u8> destination) const;
++#endif
+   Result<std::span<const u8>> GetTextureOverrideBytes(u32 address, u32 length) {
+     auto bytes = physical_memory_.GetReadOnlyPhysicalSpan({address, length});
+     if (!bytes) return Err<std::span<const u8>>(bytes.error());
+diff --git a/src/gpu/xenos/shared_memory_snapshot_cache.h b/src/gpu/xenos/shared_memory_snapshot_cache.h
+--- a/src/gpu/xenos/shared_memory_snapshot_cache.h
++++ b/src/gpu/xenos/shared_memory_snapshot_cache.h
+@@ -25,6 +25,13 @@
+     const uint32_t slot = page_to_slot_[page];
+     return slot != kMissing && valid_[slot] &&
+            std::memcmp(bytes_.get() + size_t(slot) * page_size_, source, page_size_) == 0;
++  }
++  // Returns retained upload bytes without changing cache residency. The caller must
++  // also establish current shared-memory page validity before using this evidence.
++  const uint8_t* FindPage(uint32_t page) const {
++    if (page >= page_to_slot_.size()) return nullptr;
++    const uint32_t slot = page_to_slot_[page];
++    return slot != kMissing && valid_[slot] ? bytes_.get() + size_t(slot) * page_size_ : nullptr;
+   }
+   // Call only for bytes in an upload staging buffer that will be recorded before
+   // the next lookup, including when an allocation fails after a partial upload.
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -55,6 +55,7 @@
+ #include "gpu/xenos/vulkan/shader.h"
+ #if REX_PLATFORM_ANDROID
+ #include "gpu/xenos/vulkan/sampled_draw_pass.h"
++#include "gpu/xenos/vulkan/sampled_multimesh.h"
+ #endif
+ #include "gpu/xenos/vulkan/shared_memory.h"
+ #include "gpu/xenos/vulkan/transfer_render_area.h"
+@@ -623,6 +624,8 @@
+   u64 draw_pass_render_pixels = 0;
+   DrawAttachmentStoreStats draw_attachment_stores;
+   SampledDrawPass sampled_draw_pass;
++  SampledMultimesh sampled_multimesh;
++  bool sample_multimesh = false;
+   u32 selected_draw_pass = 0;
+   u32 selected_draw_group_first = 1;
+   bool rotate_selected_draw_groups = false;
+@@ -692,11 +695,95 @@
+ #if REX_PLATFORM_ANDROID
+   void BeginSelectedDrawPass(VkExtent2D extent) {
+     sampled_draw_pass.Begin();
++    if (sample_multimesh) sampled_multimesh.Begin();
+     selected_draw_extent = extent;
+     selected_draw_group_span = UINT32_MAX;
+     selected_draw_groups_timed = 0;
+     selected_draw_groups_dropped = 0;
+     selected_draws_timed = 0;
++  }
++
++  void RecordSelectedMultimesh(u64 frame, u64 submission, u64 shader_hash, bool indexed,
++                               bool pipeline_ready, bool memexport, bool occlusion,
++                               const PrimitiveProcessor::ProcessingResult& geometry,
++                               const xenos::RegisterFile& regs, const SharedMemory& shared_memory) {
++    if (!sample_multimesh) return;
++    const u32 ordinal = sampled_multimesh.Select(shader_hash, geometry.host_draw_vertex_count);
++    if (!ordinal) return;
++    const auto fetch94 = regs.GetVertexFetch(94);
++    const auto fetch95 = regs.GetVertexFetch(95);
++    const auto initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
++    const u32 constant_base = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X);
++    const auto valid_fetch = [](const xenos::VertexFetch& fetch) {
++      return fetch.type == xenos::FetchConstantType::kVertex && fetch.size &&
++             fetch.address < SharedMemory::kBufferSize / sizeof(u32) &&
++             fetch.size <= SharedMemory::kBufferSize / sizeof(u32) - fetch.address;
++    };
++    const char* reason = "not_auto_triangle_list";
++    SharedMemory::CpuUploadSnapshotReceipt snapshot;
++    SampledMultimesh::PrefixStats stats;
++    u32 requested_words = 0;
++    bool mesh_prefix_bound = false;
++    if (!pipeline_ready || memexport || occlusion) {
++      reason = "unknown_pipeline_or_side_effects";
++    } else if (!valid_fetch(fetch94) || !valid_fetch(fetch95)) {
++      reason = "invalid_vertex_fetch";
++    } else if (!indexed && initiator.source_select == xenos::SourceSelect::kAutoIndex &&
++               geometry.guest_primitive_type == xenos::PrimitiveType::kTriangleList &&
++               geometry.host_primitive_type == xenos::PrimitiveType::kTriangleList &&
++               geometry.host_vertex_shader_type == Shader::HostVertexShaderType::kVertex &&
++               geometry.index_buffer_type == PrimitiveProcessor::ProcessedIndexBufferType::kNone &&
++               !geometry.host_primitive_reset_enabled &&
++               geometry.guest_draw_vertex_count == geometry.host_draw_vertex_count) {
++      // The prefix is deliberately a binding observation. Proving the guest
++      // index range actually consumed requires the raw shader constants and
++      // VGT state logged alongside it.
++      static_assert(SampledMultimesh::kPrefixWords * sizeof(u32) ==
++                    SharedMemory::kDiagnosticSnapshotMaxBytes);
++      requested_words = std::min(u32(fetch94.size), SampledMultimesh::kPrefixWords);
++      const f32 mesh_elements_hint = regs.Get<f32>(constant_base + 4 * 86);
++      mesh_prefix_bound = std::isfinite(mesh_elements_hint) && mesh_elements_hint > 0 &&
++                          mesh_elements_hint == std::trunc(mesh_elements_hint) &&
++                          mesh_elements_hint <= f32(fetch94.size);
++      if (mesh_prefix_bound) {
++        requested_words = std::min(requested_words, u32(mesh_elements_hint));
++      }
++      std::array<u32, SampledMultimesh::kPrefixWords> words;
++      snapshot = shared_memory.CopyCpuUploadSnapshotForDiagnostics(
++          fetch94.address << 2,
++          std::span<u8>(reinterpret_cast<u8*>(words.data()), requested_words * sizeof(u32)));
++      reason = snapshot.status;
++      if (snapshot.copied_bytes == requested_words * sizeof(u32)) {
++        stats = SampledMultimesh::AnalyzePrefix(
++            std::span<u32>(words.data(), requested_words), u32(fetch94.endian));
++      }
++    }
++    REXGPU_INFO("gpu_timing_multimesh: backend=vulkan frame={} submission={} pass={} draw_span={} "
++                "vs={:016x} shader_draw={} indexed={} pipeline_ready={} memexport={} occlusion={} "
++                "vgt_draw={:08x} vgt_offset={:08x} vgt_min={:08x} vgt_max={:08x} "
++                "guest_primitive={} host_primitive={} guest_elements={} host_elements={} "
++                "host_vs_type={} index_buffer_type={} host_reset={} vs_const={:08x} "
++                "c86x={:08x} c254y={:08x} c254z={:08x} "
++                "f94_dword0={:08x} f94_dword1={:08x} f94_size_words={} f94_endian={} "
++                "f95_dword0={:08x} f95_dword1={:08x} f95_size_words={} f95_endian={} "
++                "prefix_status={} mesh_prefix_bound={} prefix_requested_words={} prefix_words={} "
++                "pages={} valid_pages={} "
++                "gpu_owned_pages={} cpu_snapshot_pages={} prefix_distinct={} prefix_min={} "
++                "prefix_max={} lru16_hits={} lru32_hits={}",
++                frame, submission, selected_draw_pass, draw_pass_span, shader_hash, ordinal,
++                indexed, pipeline_ready, memexport, occlusion, initiator.value,
++                regs[xenos::Register::VGT_INDX_OFFSET], regs[xenos::Register::VGT_MIN_VTX_INDX],
++                regs[xenos::Register::VGT_MAX_VTX_INDX], u32(geometry.guest_primitive_type),
++                u32(geometry.host_primitive_type), geometry.guest_draw_vertex_count,
++                geometry.host_draw_vertex_count, u32(geometry.host_vertex_shader_type),
++                u32(geometry.index_buffer_type), geometry.host_primitive_reset_enabled,
++                regs[xenos::Register::SQ_VS_CONST], regs[constant_base + 4 * 86],
++                regs[constant_base + 4 * 254 + 1], regs[constant_base + 4 * 254 + 2],
++                fetch94.dword_0, fetch94.dword_1, u32(fetch94.size), u32(fetch94.endian),
++                fetch95.dword_0, fetch95.dword_1, u32(fetch95.size), u32(fetch95.endian),
++                reason, mesh_prefix_bound, requested_words, stats.words, snapshot.pages, snapshot.valid_pages,
++                snapshot.gpu_owned_pages, snapshot.cpu_snapshot_pages, stats.distinct,
++                stats.minimum, stats.maximum, stats.lru16_hits, stats.lru32_hits);
+   }
+ 
+   void FinishSelectedDrawGroup(u64 frame, u64 submission, DeferredCommandBuffer& commands) {
+@@ -784,6 +871,17 @@
+                   counts.slot0_sign_observed_draws, counts.slot0_signs_or,
+                   pipeline.key.ps_static_register_bound, pipeline.key.ps_has_dynamic_gpr,
+                   counts.android_unsigned_eligible_draws, counts.android_unsigned_used_draws);
++    }
++    if (sample_multimesh) {
++      for (size_t shader_index = 0; shader_index < SampledMultimesh::kShaderHashes.size();
++           ++shader_index) {
++        const auto& workload = sampled_multimesh.GetWorkload(shader_index);
++        REXGPU_INFO("gpu_timing_multimesh_summary: backend=vulkan frame={} submission={} pass={} "
++                    "draw_span={} vs={:016x} draws={} host_elements={} receipts={}",
++                    frame, submission, selected_draw_pass, draw_pass_span,
++                    SampledMultimesh::kShaderHashes[shader_index], workload.draws,
++                    workload.host_elements, workload.receipts);
++      }
+     }
+     sampled_draw_pass.End();
+     if (rotate_selected_draw_groups && time_selected_draw_groups) {
+@@ -939,6 +1037,7 @@
+   if (sample_interval) {
+     if (sample_scopes) {
+       timing->selected_draw_pass = GetVulkanSettings().gpu_timing_sample_draw_pass.Get();
++      timing->sample_multimesh = GetVulkanSettings().gpu_timing_sample_multimesh.Get();
+       timing->time_selected_draw_groups = timing->selected_draw_pass &&
+           GetVulkanSettings().gpu_timing_sample_draw_groups.Get();
+       const u32 group_first = GetVulkanSettings().gpu_timing_sample_draw_group_first.Get();
+@@ -951,6 +1050,12 @@
+                     group_first,
+                     timing->time_selected_draw_groups ? SampledDrawPass::kMaxTimedGroups : 0,
+                     SampledDrawPass::kMaxPipelines, timing->rotate_selected_draw_groups);
++        if (timing->sample_multimesh) {
++          REXGPU_INFO("gpu_timing_multimesh_config: backend=vulkan pass={} "
++                      "prefix_words={} receipts_per_shader={} shader_count={}",
++                      timing->selected_draw_pass, SampledMultimesh::kPrefixWords,
++                      SampledMultimesh::kReceiptsPerShader, SampledMultimesh::kShaderHashes.size());
++        }
+       }
+     }
+     sampled_gpu_timing_ = std::move(timing);
+@@ -4865,6 +4970,10 @@
+       key.pipeline_ready = pipeline_cache_->GetReadyDrawPipelineDescriptionHash(
+           pipeline_handle, pipeline, key.pipeline);
+     }
++    sampled_scope_timing_->RecordSelectedMultimesh(
++        GetCurrentFrame(), GetCurrentSubmission(), key.vs, indexed, key.pipeline_ready,
++        memexport_writes_possible, active_occlusion_query_.valid, primitive_processing_result,
++        regs, *shared_memory_);
+ 
+     // A texture binding without a valid host swizzle is conservatively unknown:
+     // the signs getter alone returns unsigned for invalid bindings as well.
+diff --git a/src/gpu/xenos/vulkan/sampled_multimesh.h b/src/gpu/xenos/vulkan/sampled_multimesh.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/sampled_multimesh.h
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <bit>
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++namespace rex::gpu::vulkan {
++
++// Exact archived shaders with slot-94 uint32 index indirection followed by a
++// slot-95 packed vertex fetch and a software-computed instance matrix index.
++class SampledMultimesh {
++ public:
++  static constexpr std::array<uint64_t, 3> kShaderHashes = {
++      UINT64_C(0xC526432A87EAEEF6), UINT64_C(0x749E64DDEF5AB99F),
++      UINT64_C(0xC91929BEDCBB1B50)};
++  static constexpr uint32_t kPrefixWords = 512;
++  static constexpr uint32_t kReceiptsPerShader = 4;
++
++  struct Workload {
++    uint32_t draws = 0;
++    uint64_t host_elements = 0;
++    uint32_t receipts = 0;
++  };
++
++  void Begin() {
++    workloads_ = {};
++    // Always retain a first draw, and rotate the remaining receipt window
++    // across the next 48 invocations of each shader over successive samples.
++    window_first_ = 2 + (sample_++ % 16) * (kReceiptsPerShader - 1);
++  }
++
++  // Zero means no detailed receipt. A positive value is the shader-specific
++  // draw ordinal, not the ordinal of the selected draw pass.
++  uint32_t Select(uint64_t shader_hash, uint32_t host_elements) {
++    const auto found = std::ranges::find(kShaderHashes, shader_hash);
++    if (found == kShaderHashes.end()) return 0;
++    auto& workload = workloads_[size_t(found - kShaderHashes.begin())];
++    const uint32_t ordinal = ++workload.draws;
++    workload.host_elements += host_elements;
++    if (ordinal == 1 ||
++        (ordinal >= window_first_ && ordinal < window_first_ + kReceiptsPerShader - 1)) {
++      ++workload.receipts;
++      return ordinal;
++    }
++    return 0;
++  }
++
++  const Workload& GetWorkload(size_t shader_index) const { return workloads_[shader_index]; }
++
++  struct PrefixStats {
++    uint32_t words = 0;
++    uint32_t distinct = 0;
++    uint32_t minimum = 0;
++    uint32_t maximum = 0;
++    uint32_t lru16_hits = 0;
++    uint32_t lru32_hits = 0;
++  };
++
++  // Xenos vertex fetch endian modes on a little-endian Android host.
++  static uint32_t DecodeWord(uint32_t raw, uint32_t endian) {
++    switch (endian) {
++      case 1:
++        return ((raw & UINT32_C(0x00FF00FF)) << 8) | ((raw & UINT32_C(0xFF00FF00)) >> 8);
++      case 2: return std::byteswap(raw);
++      case 3: return std::rotl(raw, 16);
++      default: return raw;
++    }
++  }
++
++  // A model of index reuse in the captured prefix, not a measured Vulkan
++  // post-transform cache hit rate or a proof of the consumed index range.
++  static PrefixStats AnalyzePrefix(std::span<uint32_t> words, uint32_t endian) {
++    if (words.empty() || words.size() > kPrefixWords || endian > 3) return {};
++    PrefixStats stats;
++    stats.words = uint32_t(words.size());
++    Lru<16> lru16;
++    Lru<32> lru32;
++    for (uint32_t& word : words) {
++      word = DecodeWord(word, endian);
++      stats.lru16_hits += lru16.Access(word);
++      stats.lru32_hits += lru32.Access(word);
++    }
++    std::ranges::sort(words);
++    stats.minimum = words.front();
++    stats.maximum = words.back();
++    stats.distinct = 1;
++    for (size_t index = 1; index < words.size(); ++index) {
++      stats.distinct += words[index] != words[index - 1];
++    }
++    return stats;
++  }
++
++ private:
++  template <size_t Capacity>
++  class Lru {
++   public:
++    bool Access(uint32_t index) {
++      const auto end = entries_.begin() + used_;
++      const auto found = std::find(entries_.begin(), end, index);
++      const bool hit = found != end;
++      const auto move_end = hit ? found + 1 : entries_.begin() + std::min(used_ + 1, Capacity);
++      std::move_backward(entries_.begin(), move_end - 1, move_end);
++      entries_.front() = index;
++      used_ = std::min(used_ + size_t(!hit), Capacity);
++      return hit;
++    }
++
++   private:
++    std::array<uint32_t, Capacity> entries_{};
++    size_t used_ = 0;
++  };
++
++  std::array<Workload, kShaderHashes.size()> workloads_{};
++  uint32_t sample_ = 0;
++  uint32_t window_first_ = 2;
++};
++
++}  // namespace rex::gpu::vulkan

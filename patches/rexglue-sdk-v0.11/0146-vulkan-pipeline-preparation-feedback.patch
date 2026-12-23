@@ -1,0 +1,179 @@
+# Native cache-open receipts and bounded Android Vulkan 1.3 preparation feedback.
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -268,12 +268,24 @@
+   info.pInitialData = bytes.empty() ? nullptr : bytes.data();
+   return info;
+ }
++
++#if REX_PLATFORM_ANDROID
++bool SupportsPreparationFeedback(const gpu::vulkan::VulkanDevice& device) {
++  // Core Vulkan 1.3 needs no extension enablement. Earlier devices keep the
++  // original create path, even if they advertise an optional extension.
++  return device.GetVulkanInstance()->GetAPIVersion() >= VK_API_VERSION_1_3 &&
++         device.GetProperties().apiVersion >= VK_API_VERSION_1_3;
++}
++#endif
+ }  // namespace
+ 
+ void VulkanPipelineCache::OpenNativeCache(const std::filesystem::path& root, u32 title_id,
+                                           bool interlock) {
+   CloseNativeCache();
+-  if (!command_processor_.GetXenosSettings().native_pipeline_cache.Get()) return;
++  if (!command_processor_.GetXenosSettings().native_pipeline_cache.Get()) {
++    REXGPU_INFO("vulkan_native_cache_open: status=disabled");
++    return;
++  }
+   const auto* device = command_processor_.GetVulkanDevice();
+   if (!device) return;
+   NativePipelineCacheIdentity identity;
+@@ -285,10 +297,23 @@
+   identity.source_build = REX_NATIVE_CACHE_SOURCE_BUILD ":" REXGLUE_BUILD_IDENTITY ":" REXGLUE_BUILD_CONFIG;
+   identity.adapter = GetNativeAdapterIdentity(*device);
+   if (!native_store_.Configure(root / std::format("{:08X}.{}.vk", title_id,
+-                                                 interlock ? "fsi" : "fbo"), identity)) return;
++                                                 interlock ? "fsi" : "fbo"), identity)) {
++    REXGPU_WARN("vulkan_native_cache_open: status=unavailable identity={:016X}", identity.Hash());
++    return;
++  }
++  const auto disk = native_store_.counters();
++  const bool entry_exists = native_store_.Has(kNativeCacheEntryKey);
+   std::vector<u8> stored;
+-  bool loaded = native_store_.Load(kNativeCacheEntryKey, stored) &&
+-                ValidateVulkanCacheData(stored, identity.adapter);
++  const bool entry_loaded = native_store_.Load(kNativeCacheEntryKey, stored);
++  bool loaded = entry_loaded && ValidateVulkanCacheData(stored, identity.adapter);
++  const auto reads = native_store_.counters();
++  const char* open_status = entry_exists ? "unreadable" : "absent";
++  if (entry_loaded) {
++    open_status = loaded ? "accepted" : "invalid_vulkan_header";
++  } else if (reads.rejected) {
++    open_status = "store_rejected";
++  }
++  const size_t loaded_bytes = stored.size();
+   if (!loaded) {
+     native_store_.Forget(kNativeCacheEntryKey);
+     stored.clear();
+@@ -300,6 +325,7 @@
+     VkResult created = dfn.vkCreatePipelineCache(native_device, &info, nullptr, &cache);
+     if (created != VK_SUCCESS && loaded) {
+       REXGPU_WARN("Vulkan rejected stored pipeline cache ({}); retrying an empty cache", i32(created));
++      open_status = "driver_rejected";
+       loaded = false;
+       stored.clear();
+       info = NativeCacheCreateInfo(stored);
+@@ -309,6 +335,10 @@
+     return created;
+   });
+   if (!loaded) native_store_.Forget(kNativeCacheEntryKey);
++  REXGPU_INFO("vulkan_native_cache_open: status={} identity={:016X} root={} entry_exists={} "
++              "directory_entries={} directory_bytes={} loaded_bytes={} result={}",
++              open_status, identity.Hash(), rex::string::PathToUTF8(native_store_.directory()),
++              entry_exists, disk.directory_entries, disk.directory_bytes, loaded_bytes, i32(result));
+   if (result != VK_SUCCESS) {
+     REXGPU_WARN("Vulkan pipeline cache unavailable ({}); creating pipelines normally", i32(result));
+     native_store_.Reset();
+@@ -380,6 +410,13 @@
+   preparation_next_creation_ = 0;
+   pipelines_already_present_ = 0;
+   preparation_cancelled_ = false;
++#if REX_PLATFORM_ANDROID
++  preparation_feedback_requested_.store(0, std::memory_order_relaxed);
++  preparation_feedback_valid_.store(0, std::memory_order_relaxed);
++  preparation_feedback_hits_.store(0, std::memory_order_relaxed);
++  preparation_feedback_duration_ns_.store(0, std::memory_order_relaxed);
++  preparation_feedback_hit_duration_ns_.store(0, std::memory_order_relaxed);
++#endif
+ 
+   {
+     std::lock_guard<std::mutex> lock(creation_request_lock_);
+@@ -802,6 +839,13 @@
+     creation_thread->SetName("Vulkan Prep Pipelines");
+     preparation_creation_threads_.push_back(std::move(creation_thread));
+   }
++#if REX_PLATFORM_ANDROID
++  REXGPU_INFO("vulkan_preparation_workers: workers={} logical_processors={} requested={} "
++              "feedback_supported={}",
++              preparation_creation_threads_.size(), logical_processor_count,
++              command_processor_.GetVulkanSettings().pipeline_creation_threads.Get(),
++              SupportsPreparationFeedback(*command_processor_.GetVulkanDevice()));
++#endif
+ }
+ 
+ size_t VulkanPipelineCache::CreatePreparationPipelinesOnProcessorThread(size_t max_count) {
+@@ -897,6 +941,15 @@
+   // Joining the workers is what makes the counts final - a worker must not
+   // publish a pipeline after the result is reported.
+   ShutdownPreparationWorkers();
++#if REX_PLATFORM_ANDROID
++  REXGPU_INFO("vulkan_preparation_feedback: requested={} valid={} application_cache_hits={} "
++              "duration_ns={} hit_duration_ns={}",
++              preparation_feedback_requested_.load(std::memory_order_relaxed),
++              preparation_feedback_valid_.load(std::memory_order_relaxed),
++              preparation_feedback_hits_.load(std::memory_order_relaxed),
++              preparation_feedback_duration_ns_.load(std::memory_order_relaxed),
++              preparation_feedback_hit_duration_ns_.load(std::memory_order_relaxed));
++#endif
+ 
+   // Publish every worker completion before making the generation ready.
+   PublishCompletedPipelines();
+@@ -3608,6 +3661,19 @@
+   pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
+   pipeline_create_info.basePipelineIndex = -1;
+ 
++#if REX_PLATFORM_ANDROID
++  VkPipelineCreationFeedback feedback = {};
++  VkPipelineCreationFeedbackCreateInfo feedback_info = {};
++  const bool request_feedback = creation_arguments.preload_identity != kNoPreloadIdentity &&
++                                SupportsPreparationFeedback(*vulkan_device);
++  if (request_feedback) {
++    feedback_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO;
++    feedback_info.pNext = pipeline_create_info.pNext;
++    feedback_info.pPipelineCreationFeedback = &feedback;
++    pipeline_create_info.pNext = &feedback_info;
++  }
++#endif
++
+   VkPipeline pipeline;
+   VkResult create_result = rex::diagnostics::compile_trace::Call(creating_placeholder ? rex::diagnostics::compile_trace::Event::kPlaceholder : rex::diagnostics::compile_trace::Event::kGuestPipeline,
+         "src/gpu/xenos/vulkan/pipeline_cache.cpp:3082", XXH3_64bits(&description, sizeof(description)), [&] {
+@@ -3618,6 +3684,20 @@
+             return compilation_gate_.Run(background_preparation, create);
+           return create();
+         });
++#if REX_PLATFORM_ANDROID
++  if (request_feedback) {
++    preparation_feedback_requested_.fetch_add(1, std::memory_order_relaxed);
++    if (create_result == VK_SUCCESS &&
++        (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT)) {
++      preparation_feedback_valid_.fetch_add(1, std::memory_order_relaxed);
++      preparation_feedback_duration_ns_.fetch_add(feedback.duration, std::memory_order_relaxed);
++      if (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) {
++        preparation_feedback_hits_.fetch_add(1, std::memory_order_relaxed);
++        preparation_feedback_hit_duration_ns_.fetch_add(feedback.duration, std::memory_order_relaxed);
++      }
++    }
++  }
++#endif
+   if (create_result != VK_SUCCESS) {
+     u64 ps_hash = creation_arguments.pixel_shader
+                       ? creation_arguments.pixel_shader->GetShader().GetUcodeDataHash()
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -431,6 +431,14 @@
+   size_t preparation_creation_busy_ = 0;
+   bool preparation_creation_shutdown_ = false;
+   std::vector<std::unique_ptr<rex::platform::Thread>> preparation_creation_threads_;
++#if REX_PLATFORM_ANDROID
++  // Only preparation workers contribute; the processor reads after joining them.
++  std::atomic<u64> preparation_feedback_requested_{0};
++  std::atomic<u64> preparation_feedback_valid_{0};
++  std::atomic<u64> preparation_feedback_hits_{0};
++  std::atomic<u64> preparation_feedback_duration_ns_{0};
++  std::atomic<u64> preparation_feedback_hit_duration_ns_{0};
++#endif
+ 
+   VulkanCommandProcessor& command_processor_;
+   const xenos::RegisterFile& register_file_;

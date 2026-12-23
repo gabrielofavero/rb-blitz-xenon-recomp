@@ -1,0 +1,238 @@
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -113,6 +113,9 @@
+               "Write bounded native Apple display timing to this CSV path on shutdown", kRestart);
+ #endif
+ #if REX_PLATFORM_ANDROID
++  REX_SETTING(i32, gpu_timing_sample_interval, 60,
++              "Sample Vulkan GPU submissions every N guest frames; 0 disables sampling",
++              Range{0, 3600}, kRestart);
+   REX_SETTING(std::string, android_display_timing_capture, "",
+               "Write bounded Android Vulkan surface timing to this CSV path on shutdown", kRestart);
+   REX_SETTING(bool, separate_present_queue, true,
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -620,7 +620,12 @@
+   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
+   DeferredCommandBuffer deferred_command_buffer_;
+   struct GpuTiming;
++  // Full diagnostics alone enable per-draw timing and attachment accounting.
+   std::unique_ptr<GpuTiming> gpu_timing_;
++#if REX_PLATFORM_ANDROID
++  std::unique_ptr<GpuTiming> sampled_gpu_timing_;
++#endif
++  GpuTiming* GetFrameGpuTiming() const;
+   struct ShaderDrawTrace;
+   std::unique_ptr<ShaderDrawTrace> shader_draw_trace_;
+ 
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -605,6 +605,8 @@
+   };
+ 
+   VkQueryPool pool = VK_NULL_HANDLE;
++  u32 query_stride = kQueriesPerBatch;
++  u32 sample_interval = 0;
+   u64 tick_mask = 0;
+   double period_ns = 0;
+   u64 first_submission = 0;
+@@ -628,7 +630,7 @@
+   std::array<u32, kScopeCount> dropped{};
+ 
+   u32 FirstQuery(const Batch& batch) const {
+-    return static_cast<u32>(&batch - batches.data()) * kQueriesPerBatch;
++    return static_cast<u32>(&batch - batches.data()) * query_stride;
+   }
+ 
+   static void ReportDrop(u64 frame, u64 submission, size_t scope, u32 count) {
+@@ -742,8 +744,26 @@
+   }
+ };
+ 
++VulkanCommandProcessor::GpuTiming* VulkanCommandProcessor::GetFrameGpuTiming() const {
++  if (gpu_timing_) return gpu_timing_.get();
++#if REX_PLATFORM_ANDROID
++  if (sampled_gpu_timing_ && frame_open_ &&
++      frame_current_ % sampled_gpu_timing_->sample_interval == 0) {
++    return sampled_gpu_timing_.get();
++  }
++#endif
++  return nullptr;
++}
++
+ void VulkanCommandProcessor::InitializeGpuTiming() {
+-  if (!GetXenosSettings().gpu_timing.Get()) return;
++  const bool full_timing = GetXenosSettings().gpu_timing.Get();
++  u32 sample_interval = 0;
++#if REX_PLATFORM_ANDROID
++  if (!full_timing) {
++    sample_interval = GetVulkanSettings().gpu_timing_sample_interval.Get();
++  }
++#endif
++  if (!full_timing && !sample_interval) return;
+ 
+   const VulkanDevice& device = *GetVulkanDevice();
+   const auto& ifn = device.GetVulkanInstance()->GetFunctions();
+@@ -765,8 +785,13 @@
+   VkQueryPoolCreateInfo info{};
+   info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+   info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+-  info.queryCount = GpuTiming::kBatchCount * GpuTiming::kQueriesPerBatch;
+   auto timing = std::make_unique<GpuTiming>();
++  timing->sample_interval = sample_interval;
++  if (sample_interval) {
++    // The ordinary sampler writes just the start and end of each sampled submission.
++    timing->query_stride = 2;
++  }
++  info.queryCount = GpuTiming::kBatchCount * timing->query_stride;
+   if (device.GetFunctions().vkCreateQueryPool(device.GetDevice(), &info, nullptr, &timing->pool) !=
+       VK_SUCCESS) {
+     REXGPU_WARN("gpu_timing_unavailable: backend=vulkan reason=query_pool");
+@@ -774,6 +799,14 @@
+   }
+   timing->tick_mask = UINT64_MAX >> (64 - timestamp_bits);
+   timing->period_ns = period_ns;
++#if REX_PLATFORM_ANDROID
++  if (sample_interval) {
++    sampled_gpu_timing_ = std::move(timing);
++    REXGPU_INFO("gpu_timing_config: backend=vulkan timestamp_bits={} period_ns={} sample_interval={}",
++                timestamp_bits, period_ns, sample_interval);
++    return;
++  }
++#endif
+   gpu_timing_ = std::move(timing);
+ #if REX_PLATFORM_IOS
+   render_target_cache_->EnableDrawAttachmentCoverage();
+@@ -791,6 +824,13 @@
+     device.GetFunctions().vkDestroyQueryPool(device.GetDevice(), gpu_timing_->pool, nullptr);
+     gpu_timing_.reset();
+   }
++#if REX_PLATFORM_ANDROID
++  if (sampled_gpu_timing_) {
++    const VulkanDevice& device = *GetVulkanDevice();
++    device.GetFunctions().vkDestroyQueryPool(device.GetDevice(), sampled_gpu_timing_->pool, nullptr);
++    sampled_gpu_timing_.reset();
++  }
++#endif
+ }
+ 
+ u32 VulkanCommandProcessor::BeginGpuTimingScope(GpuTimingScope scope) {
+@@ -2672,10 +2712,10 @@
+     REXGPU_ERROR("XELOG_GPU PRESENT: BeginSubmission FAILED");
+     return;
+   }
+-  if (gpu_timing_) {
+-    gpu_timing_->frontbuffer = frontbuffer_ptr;
+-    gpu_timing_->width = frontbuffer_width;
+-    gpu_timing_->height = frontbuffer_height;
++  if (GpuTiming* timing = GetFrameGpuTiming()) {
++    timing->frontbuffer = frontbuffer_ptr;
++    timing->width = frontbuffer_width;
++    timing->height = frontbuffer_height;
+   }
+ 
+   bool skip_present_due_async_placeholder =
+@@ -5411,6 +5451,11 @@
+   if (gpu_timing_) {
+     gpu_timing_->ReadCompleted(*vulkan_device, submission_completed_);
+   }
++#if REX_PLATFORM_ANDROID
++  if (sampled_gpu_timing_) {
++    sampled_gpu_timing_->ReadCompleted(*vulkan_device, submission_completed_);
++  }
++#endif
+ 
+   while (!submissions_in_flight_semaphores_.empty()) {
+     const auto& semaphore_submission = submissions_in_flight_semaphores_.front();
+@@ -5538,8 +5583,10 @@
+ 
+     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
+     deferred_command_buffer_.Reset();
+-    if (frame_open_ && gpu_timing_) {
+-      gpu_timing_->BeginSubmission(frame_current_, deferred_command_buffer_);
++    if (frame_open_) {
++      if (GpuTiming* timing = GetFrameGpuTiming()) {
++        timing->BeginSubmission(frame_current_, deferred_command_buffer_);
++      }
+     }
+     texture_descriptor_cache_.Clear();
+ 
+@@ -5570,12 +5617,14 @@
+ 
+   if (is_opening_frame) {
+     frame_open_ = true;
+-    if (gpu_timing_) {
+-      gpu_timing_->first_submission = GetCurrentSubmission();
+-      gpu_timing_->draw_pass_starts = 0;
+-      gpu_timing_->draw_entry_barrier_breaks = 0;
+-      gpu_timing_->draw_pass_ends.fill(0);
+-      gpu_timing_->BeginSubmission(frame_current_, deferred_command_buffer_);
++    if (GpuTiming* timing = GetFrameGpuTiming()) {
++      timing->first_submission = GetCurrentSubmission();
++      if (gpu_timing_) {
++        timing->draw_pass_starts = 0;
++        timing->draw_entry_barrier_breaks = 0;
++        timing->draw_pass_ends.fill(0);
++      }
++      timing->BeginSubmission(frame_current_, deferred_command_buffer_);
+     }
+     texture_descriptor_cache_.Clear();
+     frame_used_async_placeholder_pipeline_ = false;
+@@ -5798,8 +5847,9 @@
+     if (dfn.vkBeginCommandBuffer(command_buffer.buffer, &command_buffer_begin_info) != VK_SUCCESS) {
+       REXGPU_FAIL(false, "Failed to begin a Vulkan command buffer");
+     }
+-    if (gpu_timing_) {
+-      gpu_timing_->ResetRecordedQueries(dfn, command_buffer.buffer);
++    GpuTiming* const timing = GetFrameGpuTiming();
++    if (timing) {
++      timing->ResetRecordedQueries(dfn, command_buffer.buffer);
+     }
+     {
+       rex::diagnostics::compile_trace::Scope trace_replay(
+@@ -5807,8 +5857,8 @@
+       deferred_command_buffer_.Execute(command_buffer.buffer);
+       trace_replay.Success();
+     }
+-    if (gpu_timing_) {
+-      gpu_timing_->FinishRecordedQueries(dfn, command_buffer.buffer);
++    if (timing) {
++      timing->FinishRecordedQueries(dfn, command_buffer.buffer);
+     }
+     if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
+       REXGPU_FAIL(false, "Failed to end a Vulkan command buffer");
+@@ -5863,8 +5913,8 @@
+       return false;
+     }
+     u64 submission_current = GetCurrentSubmission();
+-    if (gpu_timing_ && frame_open_) {
+-      gpu_timing_->Submit(frame_current_, submission_current);
++    if (timing && frame_open_) {
++      timing->Submit(frame_current_, submission_current);
+     }
+     if (shader_draw_trace_) shader_draw_trace_->Publish(submission_current);
+     current_submission_wait_stage_masks_.clear();
+@@ -5914,6 +5964,20 @@
+       }
+ #endif
+     }
++#if REX_PLATFORM_ANDROID
++    if (!gpu_timing_) {
++      if (const GpuTiming* timing = GetFrameGpuTiming()) {
++        REXGPU_INFO("gpu_timing_sample_frame: backend=vulkan frame={} first_submission={} "
++                    "last_submission={} host_us={} frontbuffer_addr={} width={} height={} "
++                    "scale_x={} scale_y={} swap={}",
++                    frame_current_, timing->first_submission, GetCurrentSubmission() - 1,
++                    rex::diagnostics::compile_trace::Now(), timing->frontbuffer,
++                    timing->width, timing->height,
++                    texture_cache_->GetDrawResolutionScaleX(),
++                    texture_cache_->GetDrawResolutionScaleY(), GetObservedSwapId());
++      }
++    }
++#endif
+     if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
+       shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
+     }

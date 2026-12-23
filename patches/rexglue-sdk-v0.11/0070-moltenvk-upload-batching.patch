@@ -266,8 +266,8 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vu
                "placeholder pipelines to avoid visible flashing");
    REX_SETTING(bool, submit_on_primary_buffer_end, true,
                "Submit command buffer when PM4 primary buffer ends");
-+  REX_SETTING(bool, shared_memory_upload_batching, true,
-+              "Batch independent guest-memory uploads before MoltenVK render passes");
++  REX_SETTING(bool, shared_memory_upload_batching, !REX_PLATFORM_ANDROID,
++              "Batch independent guest-memory uploads before eligible Vulkan render passes");
    REX_SETTING(bool, texture_descriptor_cache, true,
                "Reuse identical texture/sampler descriptor sets within a submission");
    REX_SETTING(bool, dynamic_rendering, true,
@@ -384,7 +384,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
 +  // Every draw contributes its reads, including vertex/index cache hits. Later
 +  // uploads may move before this pass only if they cannot change those reads.
 +  const bool hoist_reads = !memexport_writes_possible &&
-+      device_properties.driverID == VK_DRIVER_ID_MOLTENVK && GetVulkanSettings().shared_memory_upload_batching.Get();
++      (device_properties.driverID == VK_DRIVER_ID_MOLTENVK || REX_PLATFORM_ANDROID) && GetVulkanSettings().shared_memory_upload_batching.Get();
 +  deferred_command_buffer_.SetSharedMemoryReadOnlyPass(hoist_reads);
 +  if (hoist_reads) {
 +    for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {

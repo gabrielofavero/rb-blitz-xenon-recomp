@@ -86,6 +86,15 @@ class ApkAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "undeclared release asset"):
             audit_apk.validate_stage(assets, native, False)
 
+    def test_android_stage_requires_packaged_fonts_and_licenses_in_debug(self):
+        required = audit_apk.ANDROID_FONT_RESOURCES | audit_apk.ANDROID_FONT_LICENSES
+        assets = {path: Path(path) for path in required}
+        native = {path: Path(path) for path in audit_apk.REQUIRED_LIBRARIES}
+        audit_apk.validate_stage(assets, native, True)
+        for missing in required:
+            with self.subTest(path=missing), self.assertRaisesRegex(ValueError, "missing an approved runtime font or license"):
+                audit_apk.validate_stage({path: value for path, value in assets.items() if path != missing}, native, True)
+
 
 if __name__ == "__main__":
     unittest.main()

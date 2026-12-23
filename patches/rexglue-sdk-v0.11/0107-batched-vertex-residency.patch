@@ -362,7 +362,7 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
  
    u32 memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
 @@ -4103,6 +4069,7 @@
-       device_properties.driverID == VK_DRIVER_ID_MOLTENVK && GetVulkanSettings().shared_memory_upload_batching.Get();
+       (device_properties.driverID == VK_DRIVER_ID_MOLTENVK || REX_PLATFORM_ANDROID) && GetVulkanSettings().shared_memory_upload_batching.Get();
    deferred_command_buffer_.SetSharedMemoryReadOnlyPass(hoist_reads);
    if (hoist_reads) {
 +    const auto& constant_map_vertex = vertex_shader->GetConstantRegisterMap();

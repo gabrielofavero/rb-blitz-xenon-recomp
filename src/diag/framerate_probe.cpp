@@ -405,8 +405,7 @@ void PaceGuestFrame(int fps) {
 #if defined(RB_BLITZ_IOS)
   rb_blitz::platform::SampleIOSPerformance(fps);
 #elif defined(RB_BLITZ_ANDROID)
-  if (rb_blitz::diag::framerate_probe::FrameCaptureActive())
-    rb_blitz::platform::SampleAndroidPerformance(fps);
+  rb_blitz::platform::SampleAndroidPerformance(fps);
 #endif
   const auto now = Clock::now();
   if (!fps

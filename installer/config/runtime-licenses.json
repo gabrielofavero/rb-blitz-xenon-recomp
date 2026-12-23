@@ -1,5 +1,26 @@
 [
   {
+    "from": "assets/fonts/android/Selawik-LICENSE.txt",
+    "to": "fonts/Selawik-LICENSE.txt",
+    "platforms": [
+      "android"
+    ]
+  },
+  {
+    "from": "assets/fonts/android/Liberation-LICENSE.txt",
+    "to": "fonts/Liberation-LICENSE.txt",
+    "platforms": [
+      "android"
+    ]
+  },
+  {
+    "from": "assets/fonts/android/Roboto-LICENSE.txt",
+    "to": "fonts/Roboto-LICENSE.txt",
+    "platforms": [
+      "android"
+    ]
+  },
+  {
     "from": "installer/config/licenses/native-song-codecs.txt",
     "to": "native-song-codecs.txt",
     "platforms": [

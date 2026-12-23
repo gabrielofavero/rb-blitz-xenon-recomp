@@ -214,6 +214,17 @@ inline MobileRenderRisk CheckLimits(MobileRenderRisk risk, MobileRenderBudget bu
 
 }  // namespace mobile_render_budget
 
+inline constexpr int AndroidUploadSnapshotBudgetMiB(const MobileRenderBudget& budget) {
+  using namespace mobile_render_budget;
+  constexpr int kSnapshotMiB = 32;
+  // Allow for the cache's page maps and keep at least half of the existing
+  // uncommitted application memory margin for other runtime allocations.
+  constexpr uint64_t kSnapshotAllocation = (kSnapshotMiB + 1) * kMiB;
+  const uint64_t uncommitted = budget.app_headroom_bytes -
+      Percent(budget.app_headroom_bytes, kMemoryUsePercent);
+  return uncommitted / 2 >= kSnapshotAllocation ? kSnapshotMiB : 0;
+}
+
 inline MobileRenderExtents PlanMobileRenderExtents(DisplayMode display, bool interface_portrait,
     bool gameplay_portrait, int interface_tier, int gameplay_tier, int minimum_capacity = 1) {
   if (!mobile_render_budget::ValidDisplay(display, interface_portrait || gameplay_portrait) ||

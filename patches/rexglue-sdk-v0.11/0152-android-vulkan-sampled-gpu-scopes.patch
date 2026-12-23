@@ -1,0 +1,230 @@
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -126,6 +126,8 @@
+   REX_SETTING(i32, gpu_timing_sample_interval, 60,
+               "Sample Vulkan GPU submissions every N guest frames; 0 disables sampling",
+               Range{0, 3600}, kRestart);
++  REX_SETTING(bool, gpu_timing_sample_scopes, false,
++              "Include detailed GPU scope timing only in sampled Vulkan frames", kRestart);
+   REX_SETTING(std::string, android_display_timing_capture, "",
+               "Write bounded Android Vulkan surface timing to this CSV path on shutdown", kRestart);
+   REX_SETTING(bool, separate_present_queue, true,
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -180,7 +180,7 @@
+ 
+   enum class GpuTimingScope : u8 { kSubmission, kResolve, kAttachment, kPresent, kDraw, kCount };
+ 
+-  bool IsGpuTimingEnabled() const { return gpu_timing_ != nullptr; }
++  bool IsGpuTimingEnabled() const { return GetScopeGpuTiming() != nullptr; }
+ 
+   class ScopedGpuTiming {
+    public:
+@@ -620,12 +620,22 @@
+   std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
+   DeferredCommandBuffer deferred_command_buffer_;
+   struct GpuTiming;
+-  // Full diagnostics alone enable per-draw timing and attachment accounting.
+   std::unique_ptr<GpuTiming> gpu_timing_;
+ #if REX_PLATFORM_ANDROID
+   std::unique_ptr<GpuTiming> sampled_gpu_timing_;
++  // Cached at frame open and cleared at close to avoid modulo checks on every draw.
++  GpuTiming* sampled_frame_timing_ = nullptr;
++  GpuTiming* sampled_scope_timing_ = nullptr;
+ #endif
+   GpuTiming* GetFrameGpuTiming() const;
++  GpuTiming* GetScopeGpuTiming() const {
++    if (gpu_timing_) return gpu_timing_.get();
++#if REX_PLATFORM_ANDROID
++    return sampled_scope_timing_;
++#else
++    return nullptr;
++#endif
++  }
+   struct ShaderDrawTrace;
+   std::unique_ptr<ShaderDrawTrace> shader_draw_trace_;
+ 
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -622,7 +622,7 @@
+ #endif
+   // Track passes by their begin site so exits account for the existing draw-pass starts.
+   bool draw_pass_active = false;
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   u32 draw_pass_span = UINT32_MAX;
+ #endif
+   std::array<u32, size_t(RenderPassEndReason::kCount)> draw_pass_ends{};
+@@ -658,7 +658,7 @@
+   }
+ 
+   u32 BeginSpan(GpuTimingScope scope, DeferredCommandBuffer& commands) {
+-    if (!recording || recording->span_count == kSpansPerBatch) {
++    if (!recording || recording->span_count >= query_stride / 2) {
+       ++dropped[static_cast<size_t>(scope)];
+       return UINT32_MAX;
+     }
+@@ -720,7 +720,11 @@
+         const auto& begin = results[2 * span];
+         const auto& end = results[2 * span + 1];
+         const auto scope = static_cast<size_t>(batch.spans[span].scope);
+-        if (!usable || !begin.available || !end.available) {
++        // A non-submission scope that crossed the submission boundary has
++        // only a partial duration. Do not report it as a complete sample.
++        const bool incomplete_sample_scope = sample_interval &&
++            batch.spans[span].scope != GpuTimingScope::kSubmission && !batch.spans[span].closed;
++        if (incomplete_sample_scope || !usable || !begin.available || !end.available) {
+           ++missing[scope];
+           continue;
+         }
+@@ -752,20 +756,20 @@
+ VulkanCommandProcessor::GpuTiming* VulkanCommandProcessor::GetFrameGpuTiming() const {
+   if (gpu_timing_) return gpu_timing_.get();
+ #if REX_PLATFORM_ANDROID
+-  if (sampled_gpu_timing_ && frame_open_ &&
+-      frame_current_ % sampled_gpu_timing_->sample_interval == 0) {
+-    return sampled_gpu_timing_.get();
+-  }
++  return sampled_frame_timing_;
++#else
++  return nullptr;
+ #endif
+-  return nullptr;
+ }
+ 
+ void VulkanCommandProcessor::InitializeGpuTiming() {
+   const bool full_timing = GetXenosSettings().gpu_timing.Get();
+   u32 sample_interval = 0;
++  bool sample_scopes = false;
+ #if REX_PLATFORM_ANDROID
+   if (!full_timing) {
+     sample_interval = GetVulkanSettings().gpu_timing_sample_interval.Get();
++    sample_scopes = sample_interval && GetVulkanSettings().gpu_timing_sample_scopes.Get();
+   }
+ #endif
+   if (!full_timing && !sample_interval) return;
+@@ -792,13 +796,23 @@
+   info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+   auto timing = std::make_unique<GpuTiming>();
+   timing->sample_interval = sample_interval;
+-  if (sample_interval) {
+-    // The ordinary sampler writes just the start and end of each sampled submission.
++  if (sample_interval && !sample_scopes) {
++    // Submission-only mode keeps the small two-query stride.
+     timing->query_stride = 2;
+   }
+   info.queryCount = GpuTiming::kBatchCount * timing->query_stride;
+-  if (device.GetFunctions().vkCreateQueryPool(device.GetDevice(), &info, nullptr, &timing->pool) !=
+-      VK_SUCCESS) {
++  VkResult query_result =
++      device.GetFunctions().vkCreateQueryPool(device.GetDevice(), &info, nullptr, &timing->pool);
++  if (query_result != VK_SUCCESS && sample_scopes) {
++    REXGPU_WARN("gpu_timing_sample_scopes_unavailable: backend=vulkan reason=query_pool");
++    sample_scopes = false;
++    timing->pool = VK_NULL_HANDLE;
++    timing->query_stride = 2;
++    info.queryCount = GpuTiming::kBatchCount * timing->query_stride;
++    query_result =
++        device.GetFunctions().vkCreateQueryPool(device.GetDevice(), &info, nullptr, &timing->pool);
++  }
++  if (query_result != VK_SUCCESS) {
+     REXGPU_WARN("gpu_timing_unavailable: backend=vulkan reason=query_pool");
+     return;
+   }
+@@ -807,8 +821,9 @@
+ #if REX_PLATFORM_ANDROID
+   if (sample_interval) {
+     sampled_gpu_timing_ = std::move(timing);
+-    REXGPU_INFO("gpu_timing_config: backend=vulkan timestamp_bits={} period_ns={} sample_interval={}",
+-                timestamp_bits, period_ns, sample_interval);
++    REXGPU_INFO("gpu_timing_config: backend=vulkan timestamp_bits={} period_ns={} "
++                "sample_interval={} sample_scopes={}",
++                timestamp_bits, period_ns, sample_interval, sample_scopes);
+     return;
+   }
+ #endif
+@@ -830,6 +845,8 @@
+     gpu_timing_.reset();
+   }
+ #if REX_PLATFORM_ANDROID
++  sampled_frame_timing_ = nullptr;
++  sampled_scope_timing_ = nullptr;
+   if (sampled_gpu_timing_) {
+     const VulkanDevice& device = *GetVulkanDevice();
+     device.GetFunctions().vkDestroyQueryPool(device.GetDevice(), sampled_gpu_timing_->pool, nullptr);
+@@ -839,14 +856,18 @@
+ }
+ 
+ u32 VulkanCommandProcessor::BeginGpuTimingScope(GpuTimingScope scope) {
+-  return frame_open_ && submission_open_ ? gpu_timing_->BeginSpan(scope, deferred_command_buffer_)
+-                                         : UINT32_MAX;
++  GpuTiming* timing = GetScopeGpuTiming();
++  return timing && frame_open_ && submission_open_
++             ? timing->BeginSpan(scope, deferred_command_buffer_)
++             : UINT32_MAX;
+ }
+ 
+ void VulkanCommandProcessor::EndGpuTimingScope(u64 submission, u32 query,
+                                                const AttachmentWork* attachment_work) {
+   if (submission == GetCurrentSubmission() && submission_open_) {
+-    gpu_timing_->EndSpan(query, deferred_command_buffer_, attachment_work);
++    if (GpuTiming* timing = GetScopeGpuTiming()) {
++      timing->EndSpan(query, deferred_command_buffer_, attachment_work);
++    }
+   }
+ }
+ 
+@@ -3617,6 +3638,10 @@
+   if (gpu_timing_ && GetVulkanSettings().apple_time_draw_passes.Get()) {
+     gpu_timing_->draw_pass_span = BeginGpuTimingScope(GpuTimingScope::kDraw);
+   }
++#elif REX_PLATFORM_ANDROID
++  if (sampled_scope_timing_) {
++    sampled_scope_timing_->draw_pass_span = BeginGpuTimingScope(GpuTimingScope::kDraw);
++  }
+ #endif
+ 
+   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
+@@ -3839,6 +3864,11 @@
+     EndGpuTimingScope(GetCurrentSubmission(), gpu_timing_->draw_pass_span, nullptr);
+     gpu_timing_->draw_pass_span = UINT32_MAX;
+   }
++#elif REX_PLATFORM_ANDROID
++  if (sampled_scope_timing_ && sampled_scope_timing_->draw_pass_span != UINT32_MAX) {
++    EndGpuTimingScope(GetCurrentSubmission(), sampled_scope_timing_->draw_pass_span, nullptr);
++    sampled_scope_timing_->draw_pass_span = UINT32_MAX;
++  }
+ #endif
+ }
+ 
+@@ -5714,6 +5744,16 @@
+ 
+   if (is_opening_frame) {
+     frame_open_ = true;
++#if REX_PLATFORM_ANDROID
++    sampled_frame_timing_ = sampled_gpu_timing_ &&
++                                    frame_current_ % sampled_gpu_timing_->sample_interval == 0
++                                ? sampled_gpu_timing_.get()
++                                : nullptr;
++    sampled_scope_timing_ = sampled_frame_timing_ && sampled_frame_timing_->query_stride > 2
++                                ? sampled_frame_timing_
++                                : nullptr;
++    if (sampled_scope_timing_) sampled_scope_timing_->draw_pass_span = UINT32_MAX;
++#endif
+     if (GpuTiming* timing = GetFrameGpuTiming()) {
+       timing->first_submission = GetCurrentSubmission();
+       timing->draw_pass_starts = 0;
+@@ -6105,6 +6145,10 @@
+     if (GetXenosSettings().clear_memory_page_state.Get() && shared_memory_) {
+       shared_memory_->SetSystemPageFlagsValidWithGPUDataWritten();
+     }
++#if REX_PLATFORM_ANDROID
++    sampled_scope_timing_ = nullptr;
++    sampled_frame_timing_ = nullptr;
++#endif
+     frame_open_ = false;
+     // The frame's last submission is the one that ended.
+     closed_frame_submissions_[(frame_current_++) % kMaxFramesInFlight] = GetCurrentSubmission() - 1;

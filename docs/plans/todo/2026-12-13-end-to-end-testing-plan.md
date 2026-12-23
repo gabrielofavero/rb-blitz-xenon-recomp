@@ -122,6 +122,17 @@ telemetry lines. The Windows opt-in settings runner has mode, floor and
 overlay cases. Full cadence and visual verification requires a pinned game
 fixture and device input/capture adapters on the remaining targets.
 
+The [Android performance cases](../../../scripts/acceptance/android_performance_coverage.json)
+cover matched single-queue and separate-presentation-queue gameplay, cold and warm
+preparation, surface recreation, a sustained physical-device run and capability fallbacks.
+Shader qualification covers signed, mixed and invalid texture-binding fallback,
+pending optional variant compilation, divergent split shared-memory loads and
+the generic descriptor-switch path, and audited native multimesh instancing with
+full CPU snapshot validation, index bounds, matrix selection, primitive order and
+software-instancing fallback.
+The existing ADB capture/analysis path is available, while the native Android device
+adapter and live display cadence qualification remain pending.
+
 The [song scrollbar cases](../../../scripts/acceptance/song_rail_coverage.json)
 exercise narrow groups, native star and difficulty glyphs, and the Scrollbar
 Shortcuts toggle with the Windows mouse driver. Capture the preview while held

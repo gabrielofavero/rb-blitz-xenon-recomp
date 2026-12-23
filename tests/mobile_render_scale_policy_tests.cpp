@@ -334,6 +334,15 @@ void SongForegroundInvalidation() {
 constexpr uint64_t kMiB = 1024 * 1024;
 constexpr MobileRenderBudget kRenderBudget{4096 * kMiB, 4096 * kMiB, 30'000'000'000, false};
 
+void AndroidUploadSnapshotBudget() {
+  BeginCase("Android upload snapshots fit the uncommitted mobile memory margin");
+  CHECK_EQ(AndroidUploadSnapshotBudgetMiB({}), 0);
+  CHECK_EQ(AndroidUploadSnapshotBudgetMiB({263 * kMiB}), 0);
+  CHECK_EQ(AndroidUploadSnapshotBudgetMiB({264 * kMiB}), 32);
+  CHECK_EQ(AndroidUploadSnapshotBudgetMiB({2585 * kMiB}), 32);
+  CHECK_EQ(AndroidUploadSnapshotBudgetMiB(kRenderBudget), 32);
+}
+
 void MobileModeCapacity() {
   BeginCase("mobile mode startup reserves enough scope for the live tiers");
   const DisplayMode small = MobileModeDisplayBasis({960, 540});
@@ -867,6 +876,7 @@ void BudgetPresetChoices() {
 }  // namespace
 
 int main() {
+  AndroidUploadSnapshotBudget();
   ModeTokens();
   AdaptiveCadence();
   AdaptiveSafety();

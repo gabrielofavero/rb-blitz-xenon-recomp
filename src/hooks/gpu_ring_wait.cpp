@@ -25,14 +25,23 @@ using rb_blitz::gpu_ring_wait::PollBackoff;
 using rb_blitz::gpu_ring_wait::kRingWaitReturnAddress;
 using namespace std::chrono_literals;
 
+#if defined(__ANDROID__)
+constexpr bool kDefaultRingWaitPacing = true;
+#else
+constexpr bool kDefaultRingWaitPacing = false;
+#endif
+
 rex::Setting<bool> pace_gpu_ring_wait{
-    &rb_blitz::settings::TitleSettingOwner("blitz.performance"), "pace_gpu_ring_wait", false,
+    &rb_blitz::settings::TitleSettingOwner("blitz.performance"), "pace_gpu_ring_wait",
+    kDefaultRingWaitPacing,
     "Pace repeated waits for the guest GPU command ring", rex::kRestart};
 
 rex::Setting<bool> event_gpu_ring_wait{
-    &rb_blitz::settings::TitleSettingOwner("blitz.performance"), "event_gpu_ring_wait", false,
+    &rb_blitz::settings::TitleSettingOwner("blitz.performance"), "event_gpu_ring_wait",
+    kDefaultRingWaitPacing,
     "Wake paced GPU ring waits from guest event writes", rex::kRestart};
 
+bool use_paced_waits = false;
 bool use_event_waits = false;
 
 #if !defined(RB_BLITZ_XBOX_UWP)
@@ -87,10 +96,19 @@ uint32_t ReadGuestWord(uint8_t* base, uint32_t address) {
 }  // namespace
 
 void rb_blitz::gpu_ring_wait::ConfigureEventWaits() {
-  use_event_waits = pace_gpu_ring_wait.Get() && event_gpu_ring_wait.Get();
+  use_paced_waits = pace_gpu_ring_wait.Get();
+#if defined(__ANDROID__)
+  if (rb_blitz::settings::title::settings_safe_graphics.Get()) {
+    use_paced_waits = false;
+  }
+#endif
+  use_event_waits = use_paced_waits && event_gpu_ring_wait.Get();
   if (use_event_waits) {
     rex::gpu::EnableXenosEventWriteWaits();
   }
+#if defined(__ANDROID__)
+  REXLOG_INFO("ring_wait_pacing: paced={}, event={}", use_paced_waits, use_event_waits);
+#endif
 }
 
 REX_HOOK_RAW(sub_82511D80) {
@@ -99,8 +117,7 @@ REX_HOOK_RAW(sub_82511D80) {
   if (static_cast<uint32_t>(ctx.lr) != kRingWaitReturnAddress) {
     return __imp__sub_82511D80(ctx, base);
   }
-  static const bool enabled = pace_gpu_ring_wait.Get();
-  if (!enabled) {
+  if (!use_paced_waits) {
     return __imp__sub_82511D80(ctx, base);
   }
 
@@ -117,6 +134,12 @@ REX_HOOK_RAW(sub_82511D80) {
   const uint32_t cursor_address = ReadGuestWord(base, device + kReadCursorPointerOffset);
   const auto* cursor_word = rex::memory::GuestPtr<const rex::be_u32*>(base, cursor_address);
   const uint32_t cursor = cursor_word->Load(std::memory_order_acquire);
+  // The watchdog stores the cursor it observed at wait+8. If progress was
+  // published during the watchdog, let the caller recheck ring space now.
+  if (use_event_waits && cursor != ReadGuestWord(base, wait + 8)) {
+    backoff.Reset();
+    return;
+  }
   if (!backoff.ShouldPause(wait, cursor_address, cursor)) {
     return;
   }
@@ -130,6 +153,13 @@ REX_HOOK_RAW(sub_82511D80) {
   if (use_event_waits) {
     if (const auto address = rb_blitz::gpu_ring_wait::EventWritePhysicalAddress(cursor_address)) {
       const auto result = rex::gpu::WaitForXenosEventWrite(*address, *cursor_word, cursor);
+#if defined(__ANDROID__)
+      thread_local bool logged_first_event_wake = false;
+      if (result == rex::gpu::XenosEventWriteWaitResult::kSignaled && !logged_first_event_wake) {
+        logged_first_event_wake = true;
+        REXLOG_INFO("ring_event_wait: observed a shader event wake");
+      }
+#endif
       thread_local bool logged_event_wake = false;
       if (result == rex::gpu::XenosEventWriteWaitResult::kSignaled && !logged_event_wake &&
           trace::Enabled() && trace::CurrentPhase() == trace::Phase::kActiveSong) {
@@ -140,6 +170,12 @@ REX_HOOK_RAW(sub_82511D80) {
         return;
       }
     }
+#if defined(__ANDROID__)
+    // Without an exact GPU event address (or a working event), keep the
+    // original poll available. The default event policy adds no timer delay
+    // for an unsupported cursor.
+    return;
+#endif
   }
   PausePoll();
 }

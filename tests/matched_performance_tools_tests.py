@@ -923,16 +923,344 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(len(result["framerate_windows"]), 1)
             self.assertNotIn("p99", result)
 
+    def test_android_sampled_gpu_rejects_incomplete_frames_and_keeps_phase(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            path.write_text("\n".join([
+                "gpu_timing_config: backend=vulkan timestamp_bits=64 period_ns=1 sample_interval=60",
+                "shader_trace: phase=active_song previous=menu t_us=1000000 reason=song",
+                "gpu_timing_sample_frame: backend=vulkan frame=60 first_submission=61 last_submission=62 host_us=2000000 draw_pass_starts=42 draw_pass_end_shared_upload=3 draw_pass_full_pixels=1000000 draw_pass_render_pixels=300000 draw_pass_store_color_total=42 draw_pass_store_color_eligible=10 draw_pass_store_none_color=7",
+                "gpu_timing_sample_frame: backend=vulkan frame=120 first_submission=121 last_submission=122 host_us=4000000",
+                "gpu_timing_sample_frame: backend=vulkan frame=180 first_submission=181 last_submission=181 host_us=6000000",
+                "gpu_timing: backend=vulkan frame=60 submission=61 scope=submission duration_ns=12000000",
+                "gpu_timing: backend=vulkan frame=60 submission=62 scope=submission duration_ns=6000000",
+                "gpu_timing: backend=vulkan frame=120 submission=121 scope=submission duration_ns=17000000",
+                "gpu_timing: backend=vulkan frame=180 submission=181 scope=submission duration_ns=15000000",
+                "gpu_timing_dropped: backend=vulkan frame=180 submission=181 scope=submission count=1",
+                "shader_trace: phase=paused previous=active_song t_us=7000000 reason=pause",
+            ]), encoding="utf-8")
+            result = perf.android_trace_statistics(path, 1000 / 60)["sampled_gpu"]
+            self.assertEqual(result["sample_interval"], 60)
+            window = result["windows"][0]
+            self.assertEqual(window["interval"]["phase"], "active_song")
+            self.assertEqual(window["sampled_frames"], 3)
+            self.assertEqual(window["incomplete_frames"], 2)
+            self.assertEqual(window["submission_sum_ms"]["median"], 18)
+            self.assertEqual(window["submission_counts"], {2: 1})
+            self.assertEqual(window["submission_position_ms"][1]["median"], 12)
+            self.assertEqual(window["submission_position_ms"][2]["median"], 6)
+            self.assertEqual(window["draw_pass_counters"]["draw_pass_starts"]["median"], 42)
+            self.assertEqual(window["draw_pass_counters"]["draw_pass_end_shared_upload"]["median"], 3)
+            self.assertEqual(window["draw_pass_render_area_fraction"]["median"], 0.3)
+            self.assertEqual(window["draw_pass_counters"]["draw_pass_store_none_color"]["median"], 7)
+
+    def test_android_sampled_scopes_keep_overlapping_categories_and_reject_drops(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            path.write_text("\n".join([
+                "gpu_timing_config: backend=vulkan timestamp_bits=64 period_ns=1 sample_interval=60 sample_scopes=true",
+                "shader_trace: phase=active_song previous=menu t_us=1000000 reason=song",
+                "gpu_timing_sample_frame: backend=vulkan frame=60 first_submission=61 last_submission=61 host_us=2000000",
+                "gpu_timing_sample_frame: backend=vulkan frame=120 first_submission=121 last_submission=121 host_us=4000000",
+                "gpu_timing: backend=vulkan frame=60 submission=61 scope=submission duration_ns=20000000",
+                "gpu_timing: backend=vulkan frame=60 submission=61 scope=draw span=1 duration_ns=11000000",
+                "gpu_timing: backend=vulkan frame=60 submission=61 scope=attachment span=2 duration_ns=4000000",
+                "gpu_timing: backend=vulkan frame=60 submission=61 scope=resolve span=3 duration_ns=5000000",
+                "gpu_timing: backend=vulkan frame=120 submission=121 scope=submission duration_ns=19000000",
+                "gpu_timing: backend=vulkan frame=120 submission=121 scope=draw span=1 duration_ns=9000000",
+                "gpu_timing_dropped: backend=vulkan frame=120 submission=121 scope=draw count=2",
+                "gpu_timing: backend=vulkan frame=120 submission=121 scope=attachment span=2 duration_ns=3000000",
+                "gpu_timing: backend=vulkan frame=120 submission=121 scope=attachment span=2 duration_ns=3000000",
+                "shader_trace: phase=paused previous=active_song t_us=7000000 reason=pause",
+            ]), encoding="utf-8")
+            result = perf.android_trace_statistics(path, 1000 / 60)["sampled_gpu"]
+            self.assertTrue(result["sample_scopes"])
+            window = result["windows"][0]
+            self.assertEqual(window["submission_sum_ms"]["samples"], 2)
+            scopes = window["scope_sum_ms"]
+            self.assertEqual(scopes["draw"]["duration_ms"]["median"], 11)
+            self.assertEqual(scopes["draw"]["dropped_spans"], 2)
+            self.assertEqual(scopes["draw"]["incomplete_frames"], 1)
+            self.assertEqual(window["draw_pass_position_ms"][1]["median"], 11)
+            self.assertEqual(window["draw_pass_position_ms"][1]["samples"], 1)
+            self.assertEqual(scopes["attachment"]["duration_ms"]["median"], 4)
+            self.assertEqual(scopes["attachment"]["incomplete_frames"], 1)
+            self.assertEqual(scopes["resolve"]["duration_ms"]["samples"], 2)
+            self.assertEqual(scopes["resolve"]["duration_ms"]["maximum"], 5)
+            self.assertEqual(scopes["present"]["duration_ms"]["median"], 0)
+
+    def test_android_targeted_draw_pass_joins_group_timestamps_and_reports_coverage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            identity = "pipeline=0000000000000001 pipeline_ready=true vs=0000000000000002 ps=0000000000000003"
+            overflow_identity = "pipeline=0000000000000004 pipeline_ready=true vs=0000000000000005 ps=0000000000000006"
+            workload = ("draws=2 indexed_draws=1 host_elements=60 scissor_pixels=2000 unsigned_draws=2 "
+                        "slot0_unsigned_draws=2 unclassified_sign_draws=0 ps_texture_mask=1 "
+                        "slot0_sign_observed_draws=2 slot0_signs_or=0 ps_static_register_bound=16 ps_has_dynamic_gpr=false "
+                        "android_unsigned_eligible_draws=2 android_unsigned_used_draws=1")
+            pass_key = "backend=vulkan frame=60 submission=61 pass=4 draw_span=8"
+            path.write_text("\n".join([
+                "shader_trace: phase=active_song previous=menu t_us=1000000 reason=song",
+                "gpu_timing_draw_config: backend=vulkan pass=4 group_timing=true group_first=0 group_rotate=true group_limit=32 pipeline_limit=64",
+                f"gpu_timing_draw_group: {pass_key} group=17 span=9 {identity} {workload}",
+                f"gpu_timing_draw_group: {pass_key} group=18 span=10 {overflow_identity} "
+                "draws=1 indexed_draws=0 host_elements=6 scissor_pixels=1000 unsigned_draws=0 "
+                "slot0_unsigned_draws=0 unclassified_sign_draws=1 ps_texture_mask=0 "
+                "slot0_sign_observed_draws=0 slot0_signs_or=0 ps_static_register_bound=8 ps_has_dynamic_gpr=true",
+                f"gpu_timing_draw_pass: {pass_key} width=1120 height=2352 draws=3 indexed_draws=1 host_elements=66 "
+                "scissor_pixels=3000 groups=30 pipelines=1 unavailable_draws=0 overflow_draws=1 transfer_reuses=0 "
+                "timed_groups=2 timed_draws=3 dropped_groups=0 group_first=1 group_limit=32 "
+                "android_unsigned_eligible_draws=2 android_unsigned_used_draws=1",
+                f"gpu_timing_draw_pipeline: {pass_key} {identity} {workload} groups=1 first_group=17 last_group=17",
+                "gpu_timing_sample_frame: backend=vulkan frame=60 first_submission=61 last_submission=63 host_us=2000000",
+                "gpu_timing: backend=vulkan frame=60 submission=61 scope=draw span=8 duration_ns=12000000",
+                "gpu_timing: backend=vulkan frame=60 submission=61 scope=draw_group span=9 duration_ns=5400000",
+                "gpu_timing: backend=vulkan frame=60 submission=61 scope=draw_group span=10 duration_ns=2600000",
+                "shader_trace: phase=paused previous=active_song t_us=7000000 reason=pause",
+            ]), encoding="utf-8")
+            result = perf.android_trace_statistics(path, 1000 / 60)["targeted_draw"]
+            self.assertEqual(result["status"], "sampled")
+            self.assertEqual(result["configuration"]["group_rotate"], "true")
+            self.assertEqual(result["malformed_records"], 0)
+            window = result["windows"][0]
+            self.assertEqual(window["pass_frames"], 1)
+            self.assertEqual(window["pass_workload"]["draws"]["median"], 3)
+            self.assertEqual(window["pass_workload"]["android_unsigned_eligible_draws"]["median"], 2)
+            self.assertEqual(window["pass_workload"]["android_unsigned_used_draws"]["median"], 1)
+            self.assertEqual(window["matched_group_timings"], 2)
+            self.assertEqual(window["incomplete_workload_receipts"], 0)
+            self.assertEqual(window["timed_group_positions"][0]["group"], 17)
+            self.assertEqual(window["selected_pass_duration_ms"]["median"], 12)
+            self.assertEqual(window["timed_group_subset_sum_ms"]["median"], 8)
+            self.assertEqual(window["timed_draw_fraction"]["median"], 1)
+            pipeline = window["pipelines"][0]
+            self.assertEqual(pipeline["ps_static_register_bounds"], [16])
+            self.assertEqual(pipeline["ps_has_dynamic_gpr"], [False])
+            self.assertEqual(pipeline["workload"]["android_unsigned_eligible_draws"]["median"], 2)
+            self.assertEqual(pipeline["timed_group_workload"]["android_unsigned_used_draws"]["median"], 1)
+            self.assertEqual(pipeline["gpu_group_ms"]["median"], 5.4)
+            self.assertEqual(window["pipelines"][1]["observed_passes"], 0)
+            self.assertEqual(window["pipelines"][1]["gpu_group_ms"]["median"], 2.6)
+            self.assertEqual(window["pipelines"][1]["timed_group_workload"]["android_unsigned_used_draws"]["samples"], 0)
+            legacy_text = path.read_text(encoding="utf-8").replace(
+                " android_unsigned_eligible_draws=2 android_unsigned_used_draws=1", "")
+            path.write_text(legacy_text, encoding="utf-8")
+            legacy = perf.android_trace_statistics(path, 1000 / 60)["targeted_draw"]
+            self.assertEqual(legacy["malformed_records"], 0)
+            self.assertNotIn("android_unsigned_used_draws", legacy["windows"][0]["pass_workload"])
+            path.write_text(legacy_text.replace("group_first=1 group_limit=32",
+                                               "group_first=1 group_limit=32 android_unsigned_eligible_draws=1 "
+                                               "android_unsigned_used_draws=2"), encoding="utf-8")
+            invalid = perf.android_trace_statistics(path, 1000 / 60)["targeted_draw"]
+            self.assertEqual(invalid["malformed_records"], 1)
+            self.assertEqual(invalid["windows"], [])
+
+    def test_android_multimesh_receipts_join_complete_passes_and_preserve_register_bits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            identity = "backend=vulkan frame=60 submission=61 pass=4 draw_span=8"
+            shader = "C526432A87EAEEF6"
+            common = (
+                "indexed=false pipeline_ready=true memexport=false occlusion=false "
+                "vgt_draw=00090000 vgt_offset=00000000 vgt_min=00000000 vgt_max=00ffffff "
+                "guest_primitive=4 host_primitive=4 guest_elements=18 host_elements=18 "
+                "host_vs_type=0 index_buffer_type=0 host_reset=false vs_const=000ff000 "
+                "c86x=41100000 c254y=00000000 c254z=40800000 "
+                "f94_dword0=00000103 f94_dword1=00000242 f94_size_words=9 f94_endian=2 "
+                "f95_dword0=00000503 f95_dword1=00001002 f95_size_words=64 f95_endian=2 "
+                "mesh_prefix_bound=true prefix_requested_words=9 ")
+            complete = ("prefix_status=complete prefix_words=9 pages=1 valid_pages=1 "
+                        "gpu_owned_pages=0 cpu_snapshot_pages=1 prefix_distinct=4 prefix_min=0 "
+                        "prefix_max=5 lru16_hits=5 lru32_hits=5")
+            skip = ("prefix_status=gpu_owned_page prefix_words=0 pages=1 valid_pages=1 "
+                    "gpu_owned_pages=1 cpu_snapshot_pages=0 prefix_distinct=0 prefix_min=0 "
+                    "prefix_max=0 lru16_hits=0 lru32_hits=0")
+            lines = [
+                "shader_trace: phase=active_song previous=menu t_us=1000000 reason=song",
+                "gpu_timing_multimesh_config: backend=vulkan pass=4 prefix_words=512 receipts_per_shader=4 shader_count=1",
+                f"gpu_timing_multimesh: {identity} vs={shader} shader_draw=1 {common}{complete}",
+                f"gpu_timing_multimesh: {identity} vs={shader} shader_draw=2 {common}{skip}",
+                f"gpu_timing_multimesh_summary: {identity} vs={shader} draws=4 host_elements=72 receipts=2",
+                f"gpu_timing_draw_pass: {identity}",
+                "gpu_timing_sample_frame: backend=vulkan frame=60 first_submission=61 last_submission=63 host_us=2000000",
+                "shader_trace: phase=paused previous=active_song t_us=7000000 reason=pause",
+            ]
+            path.write_text("\n".join(lines), encoding="utf-8")
+            intervals = [dict(phase="active_song", begin_us=1000000, end_us=7000000)]
+            result = perf.android_multimesh_statistics(path, intervals)
+            self.assertEqual(result["malformed_records"], 0)
+            window = result["windows"][0]
+            self.assertEqual(window["complete_passes"], 1)
+            self.assertEqual(window["shader_totals"][shader],
+                             dict(draws=4, host_elements=72, receipts=2))
+            self.assertEqual(window["prefix_status_counts"], {"complete": 1, "gpu_owned_page": 1})
+            self.assertEqual(window["receipts"][0]["c86x"], "41100000")
+            self.assertEqual(window["receipts"][0]["lru32_hits"], 5)
+            native = (" native_eligible_draws=3 native_used_draws=2 "
+                      "native_used_host_elements=36 native_mesh_indices=18")
+            native_lines = [line + native if "multimesh_summary:" in line else line for line in lines]
+            path.write_text("\n".join(native_lines), encoding="utf-8")
+            native_result = perf.android_multimesh_statistics(path, intervals)
+            self.assertEqual(native_result["windows"][0]["shader_totals"][shader],
+                             dict(draws=4, host_elements=72, receipts=2, native_eligible_draws=3,
+                                  native_used_draws=2, native_used_host_elements=36, native_mesh_indices=18))
+            path.write_text("\n".join(line.replace("native_used_draws=2", "native_used_draws=4")
+                                      for line in native_lines), encoding="utf-8")
+            invalid_native = perf.android_multimesh_statistics(path, intervals)
+            self.assertEqual(invalid_native["malformed_records"], 1)
+            self.assertEqual(invalid_native["windows"][0]["incomplete_passes"], 1)
+            path.write_text("\n".join(line.replace("prefix_distinct=4", "prefix_distinct=10")
+                                      for line in lines), encoding="utf-8")
+            invalid = perf.android_multimesh_statistics(path, intervals)
+            self.assertEqual(invalid["malformed_records"], 1)
+            self.assertEqual(invalid["windows"][0]["incomplete_passes"], 1)
+            self.assertEqual(invalid["windows"][0]["receipts"], [])
+            path.write_text("\n".join(line for line in lines if "multimesh" not in line), encoding="utf-8")
+            self.assertEqual(perf.android_multimesh_statistics(path, intervals)["status"], "unavailable")
+
+    def test_android_trace_keeps_exact_sites_and_final_counter_totals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            path.write_text("\n".join([
+                "shader_trace: phase=active_song previous=menu t_us=1000000 reason=song",
+                "shader_trace: connect_state previous=0 requested=1 t_us=1002000",
+                'shader_trace: event=present phase=active_song end_phase=active_song site="vulkan.queue_present" '
+                'begin_us=1000000 end_us=1060000 duration_us=60000 success=true',
+                'shader_trace: event=present phase=active_song end_phase=active_song site="presenter.paint_and_present" '
+                'begin_us=1000000 end_us=1061000 duration_us=61000 success=true',
+                'shader_trace: summary snapshot=1 reason=periodic phase=active_song event=guest_frame '
+                'count=20 total_us=1000000 max_us=50000 failed=0 ge50=20 ge100=0 ge250=0 suppressed=0',
+                'android_power: host_us=12000000 sample_s=10.0 continuous=true guest_thread_cpu_ms=2500',
+                "shader_trace: phase=paused previous=active_song t_us=15000000 reason=pause",
+                'shader_trace: summary snapshot=2 reason=title_stopping phase=active_song event=guest_frame '
+                'count=200 total_us=14000000 max_us=70000 failed=0 ge50=200 ge100=0 ge250=0 suppressed=30',
+            ]), encoding="utf-8")
+            result = perf.android_trace_statistics(path, 1000 / 60)
+            self.assertTrue(result["capture_complete"])
+            self.assertEqual(result["damaged_lines"], [])
+            self.assertEqual(result["last_counter_snapshots"][0]["count"], 200)
+            self.assertEqual(result["last_counter_snapshots"][0]["mean_ms"], 70)
+            self.assertEqual(result["last_counter_snapshots"][0]["suppressed"], 30)
+            self.assertEqual(result["completed_phase_intervals"][0]["duration_ms"], 14000)
+            sites = {row["site"]: row["duration_ms"] for row in result["logged_sites"]}
+            self.assertEqual(sites["vulkan.queue_present"]["mean"], 60)
+            self.assertEqual(sites["presenter.paint_and_present"]["mean"], 61)
+            self.assertEqual(result["power_samples"][0]["guest_thread_cpu_percent"], 25)
+
+    def test_android_collection_combines_only_stable_log_parts_and_uses_remote_exit_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "capture"
+            args = SimpleNamespace(adb=Path("adb"), serial=None, package="org.rbblitz.android.dev",
+                                   label="baseline", song_id=None, cache_state="warm", logcat_lines=0,
+                                   output=output)
+            def response(command, **kwargs):
+                if command[1:3] == ["devices", "-l"]:
+                    return SimpleNamespace(stdout="List of devices attached\nquest device\n")
+                name = command[-1].split("/")[-1]
+                if "cat" in command:
+                    self.assertIn("-T", command)
+                    files = {"session-info.txt": b"started_unix_ms=1\n", "game.1.log": b"first\n",
+                             "game.log": b"second\n", "previous-session-info.txt": b"started_unix_ms=0\n",
+                             "previous.log": b"previous\n"}
+                    return SimpleNamespace(returncode=0 if name in files else 1,
+                                           stdout=files.get(name, b""), stderr=b"missing")
+                if "ls" in command:
+                    return SimpleNamespace(returncode=0, stdout=b"10 game.1.log\n11 game.log\n12 previous.log\n",
+                                           stderr=b"")
+                return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            with patch.object(perf.subprocess, "run", side_effect=response):
+                perf.android_collect(args)
+            self.assertEqual((output / "current.log").read_bytes(), b"first\nsecond\n")
+            self.assertEqual((output / "previous-combined.log").read_bytes(), b"previous\n")
+            self.assertFalse((output / "guest-frame-timing.csv").exists())
+            report = perf.android_analyze(output, "current", 1000 / 60)
+            self.assertEqual(report["guest_frames"]["status"], "unmeasured")
+            self.assertEqual(report["display"]["status"], "unmeasured")
+            with (output / "current.log").open("ab") as log:
+                log.write(b"changed")
+            with self.assertRaisesRegex(ValueError, "changed after collection"):
+                perf.android_analyze(output, "current", 1000 / 60)
+
+    def test_android_frame_intervals_do_not_cross_pause_or_reuse_old_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = root / "current.log"
+            log.write_text("", encoding="utf-8")
+            (root / "session-info.txt").write_text("started_unix_ms=1000\n", encoding="utf-8")
+            frames = root / "guest-frame-timing.csv"
+            with frames.open("w", newline="", encoding="utf-8") as stream:
+                fields = ("event_id", "event", "begin_us", "end_us", "begin_route", "end_route",
+                          "begin_attempt", "end_attempt", "anchor_unix_us", "anchor_steady_us")
+                writer = csv.DictWriter(stream, fieldnames=fields)
+                writer.writeheader()
+                for index, (end, route) in enumerate(((11000, "active_song"), (21000, "active_song"),
+                                                       (31000, "paused"), (131000, "active_song"),
+                                                       (141000, "active_song")), 1):
+                    writer.writerow(dict(event_id=index, event="swap", begin_us=end - 1000, end_us=end,
+                                         begin_route=route, end_route=route, begin_attempt=1, end_attempt=1,
+                                         anchor_unix_us=1000001, anchor_steady_us=1000))
+            (root / "android-capture.json").write_text(json.dumps(dict(current_session_receipt_stable=True,
+                current_log=dict(filename=log.name, sha256=perf.sha256(log)),
+                captures={frames.name: dict(sha256=perf.sha256(frames))})), encoding="utf-8")
+            report = perf.android_analyze(root, "current", 1000 / 60)
+            results = report["guest_frames"]["results"]
+            self.assertEqual(len(results), 2)
+            self.assertEqual([row["swap_interval_ms"]["maximum"] for row in results], [10, 10])
+            (root / "session-info.txt").write_text("started_unix_ms=2000\n", encoding="utf-8")
+            report = perf.android_analyze(root, "current", 1000 / 60)
+            self.assertIn("predates", report["guest_frame_or_gpu_timing_error"])
+
+    def test_android_surface_display_receipt_uses_driver_timestamps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "android-display-timing.csv"
+            self.make_csv(path, [
+                dict(present_id=1, guest_swap=1, submit_steady_us=900,
+                     result=0, actual_present_ns=1_000_000),
+                dict(present_id=2, guest_swap=2, submit_steady_us=1100,
+                     result=0, actual_present_ns=2_000_000),
+                dict(present_id=3, guest_swap=2, submit_steady_us=2100,
+                     result=0, actual_present_ns=3_000_000),
+                dict(present_id=4, guest_swap=3, submit_steady_us=3100,
+                     result=0, actual_present_ns=4_000_000),
+                dict(present_id=5, guest_swap=4, submit_steady_us=4100,
+                     result=0, actual_present_ns=5_000_000),
+            ])
+            report = perf.analyze_apple_display_window(path,
+                dict(utc_begin=1.0, utc_end=1.003),
+                dict(unix_us=1_000_000, steady_us=1000), "Android")
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual(report["distinct_guest_frames"], 2)
+            self.assertEqual(report["repeated_guest_frames"], 1)
+            self.assertIn("Quest panel", report["runtime_requirement"])
+
     @unittest.skipUnless(sys.platform == "win32", "native Windows API sampler")
     def test_attach_sampler_observes_exit_and_preserves_raw_identity(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "capture"
-            child = subprocess.Popen([sys.executable, "-c", "import time; p=bytearray(1048576); time.sleep(.6)"])
+            # Keep the child alive until real process and thread samples have
+            # been flushed. A fixed short lifetime races slow process startup.
+            child_code = """\
+import sys, time
+from pathlib import Path
+output = Path(sys.argv[1])
+allocation = bytearray(1048576)
+deadline = time.monotonic() + 8
+while time.monotonic() < deadline:
+    try:
+        if ((output / 'process.csv').read_bytes().count(b'\\n') >= 4 and
+                (output / 'threads.ndjson').stat().st_size > 0):
+            break
+    except OSError:
+        pass
+    time.sleep(.02)
+"""
+            child = subprocess.Popen([sys.executable, "-c", child_code, str(output)])
             try:
                 run = subprocess.run([sys.executable, str(TOOL), "capture", "--pid", str(child.pid),
                                       "--thread-cpu",
-                                      "--interval", ".05", "--duration", "3", "--output", str(output)],
-                                     capture_output=True, text=True, timeout=10)
+                                      "--interval", ".05", "--duration", "5", "--output", str(output)],
+                                     capture_output=True, text=True, timeout=15)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 metadata = json.loads((output / "capture.json").read_text())
                 self.assertEqual(metadata["stop_reason"], "process exited")
@@ -946,6 +1274,8 @@ class PerformanceTests(unittest.TestCase):
                 self.assertEqual({row["pid"] for row in rows}, {child.pid})
                 self.assertGreater(result["peak_working_set_bytes_maximum"], 0)
             finally:
+                if child.poll() is None:
+                    child.terminate()
                 child.wait(timeout=5)
 
 

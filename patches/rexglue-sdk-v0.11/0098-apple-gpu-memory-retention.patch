@@ -210,8 +210,8 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vu
                "Submit command buffer when PM4 primary buffer ends");
 +  REX_SETTING(bool, host_memory_backing, true,
 +              "Use demand-paged host backing for large MoltenVK buffers", kRestart);
-   REX_SETTING(bool, shared_memory_upload_batching, true,
-               "Batch independent guest-memory uploads before MoltenVK render passes");
+   REX_SETTING(bool, shared_memory_upload_batching, !REX_PLATFORM_ANDROID,
+               "Batch independent guest-memory uploads before eligible Vulkan render passes");
    REX_SETTING(bool, texture_descriptor_cache, true,
 diff --git a/src/gpu/xenos/vulkan/shared_memory.h b/src/gpu/xenos/vulkan/shared_memory.h
 --- a/src/gpu/xenos/vulkan/shared_memory.h

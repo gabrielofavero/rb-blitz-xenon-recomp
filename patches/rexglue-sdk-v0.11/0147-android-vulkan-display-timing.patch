@@ -1,0 +1,395 @@
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -113,6 +113,8 @@
+               "Write bounded native Apple display timing to this CSV path on shutdown", kRestart);
+ #endif
+ #if REX_PLATFORM_ANDROID
++  REX_SETTING(std::string, android_display_timing_capture, "",
++              "Write bounded Android Vulkan surface timing to this CSV path on shutdown", kRestart);
+   REX_SETTING(bool, separate_present_queue, true,
+               "Use a separate Vulkan presentation queue when the graphics family has two queues",
+               kStartupOnly);
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -205,7 +205,7 @@
+   struct Extensions {
+     bool ext_KHR_swapchain = false;
+     bool present_fences = false;
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     bool ext_GOOGLE_display_timing = false;
+ #endif
+     bool ext_1_1_KHR_dedicated_allocation = false;
+@@ -229,7 +229,7 @@
+   VkDevice GetDevice() const { return device_; }
+ 
+   struct Functions {
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     PFN_vkGetPastPresentationTimingGOOGLE vkGetPastPresentationTimingGOOGLE = nullptr;
+ #endif
+ #define REX_VK_FUNCTION(name) PFN_##name name = nullptr;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -175,6 +175,10 @@
+ #endif
+ #if REX_PLATFORM_MAC && !TARGET_OS_SIMULATOR
+     if (!settings.apple_display_timing_capture.Get().empty()) {
++      REX_VK_STRUCT_EXTENSION(GOOGLE_display_timing)
++    }
++#elif REX_PLATFORM_ANDROID
++    if (!settings.android_display_timing_capture.Get().empty()) {
+       REX_VK_STRUCT_EXTENSION(GOOGLE_display_timing)
+     }
+ #endif
+@@ -809,9 +813,12 @@
+ 
+ #undef REX_VK_FUNCTION
+ 
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
++  if (device->extensions_.ext_GOOGLE_display_timing
+ #if REX_PLATFORM_MAC
+-  if (device->extensions_.ext_GOOGLE_display_timing &&
+-      device->properties_.driverID == VK_DRIVER_ID_MOLTENVK) {
++      && device->properties_.driverID == VK_DRIVER_ID_MOLTENVK
++#endif
++  ) {
+     dfn.vkGetPastPresentationTimingGOOGLE =
+         reinterpret_cast<PFN_vkGetPastPresentationTimingGOOGLE>(
+             ifn.vkGetDeviceProcAddr(device->device_, "vkGetPastPresentationTimingGOOGLE"));
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -24,7 +24,7 @@
+ #include "gpu/xenos/host/surface.h"
+ #include <rex/types.h>
+ #include <rex/utility.h>
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+ #include <filesystem>
+ #include <mutex>
+ #endif
+@@ -387,9 +387,9 @@
+      */
+     VkSwapchainKHR PrepareForSwapchainRetirement();
+ 
+-#if REX_PLATFORM_MAC
+-    struct AppleDisplayTimingCapture {
+-      explicit AppleDisplayTimingCapture(std::filesystem::path capture_path);
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
++    struct VulkanDisplayTimingCapture {
++      explicit VulkanDisplayTimingCapture(std::filesystem::path capture_path);
+ 
+       u32 NextPresentId() const { return present_count < UINT32_MAX ? present_count + 1 : 0; }
+       struct HostPaint {
+@@ -426,7 +426,7 @@
+       u64 query_errors = 0;
+       u64 unlinked_timings = 0;
+     };
+-    std::unique_ptr<AppleDisplayTimingCapture> display_timing_capture;
++    std::unique_ptr<VulkanDisplayTimingCapture> display_timing_capture;
+ #endif
+     /** Destroys the swapchain and the surface. May be called from the presenter destructor. */
+     void DestroySwapchainAndVulkanSurface();
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -34,9 +34,11 @@
+ #if REX_PLATFORM_GNU_LINUX
+ #include <X11/Xlib-xcb.h>
+ #endif
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+ #include <fstream>
+ #include <new>
++#endif
++#if REX_PLATFORM_MAC
+ 
+ #if REX_PLATFORM_IOS
+ #include <mvk_private_api.h>
+@@ -431,7 +433,7 @@
+ 
+ VulkanPresenter::~VulkanPresenter() {
+   paint_context_.DestroySwapchainAndVulkanSurface();
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   if (paint_context_.display_timing_capture) {
+     paint_context_.display_timing_capture->Write();
+   }
+@@ -1273,14 +1275,14 @@
+   return swapchain;
+ }
+ 
+-#if REX_PLATFORM_MAC
+-VulkanPresenter::PaintContext::AppleDisplayTimingCapture::AppleDisplayTimingCapture(
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
++VulkanPresenter::PaintContext::VulkanDisplayTimingCapture::VulkanDisplayTimingCapture(
+     std::filesystem::path capture_path)
+     : path(std::move(capture_path)) {
+   records.reserve(kCapacity);
+ }
+ 
+-void VulkanPresenter::PaintContext::AppleDisplayTimingCapture::Record(
++void VulkanPresenter::PaintContext::VulkanDisplayTimingCapture::Record(
+     u32 present_id, u64 guest_swap, u64 submit_steady_us, VkResult result,
+     const HostPaint& paint) {
+   std::lock_guard lock(mutex);
+@@ -1293,13 +1295,13 @@
+   ++present_count;
+ }
+ 
+-void VulkanPresenter::PaintContext::AppleDisplayTimingCapture::ReadCompleted(
++void VulkanPresenter::PaintContext::VulkanDisplayTimingCapture::ReadCompleted(
+     const VulkanDevice& device, VkSwapchainKHR swapchain_handle) {
+   const auto get_past_timing = device.GetFunctions().vkGetPastPresentationTimingGOOGLE;
+   if (!get_past_timing) return;
+   std::lock_guard lock(mutex);
+   // MoltenVK keeps at most 60 uncollected presentation observations. This
+-  // query polls the already-completed Metal callbacks without a queue wait.
++  // query polls already-completed surface observations without a queue wait.
+   std::array<VkPastPresentationTimingGOOGLE, 64> observations;
+   u32 count = static_cast<u32>(observations.size());
+   const VkResult result = get_past_timing(
+@@ -1319,14 +1321,19 @@
+   }
+ }
+ 
+-void VulkanPresenter::PaintContext::AppleDisplayTimingCapture::Write() const {
++void VulkanPresenter::PaintContext::VulkanDisplayTimingCapture::Write() const {
+   std::lock_guard lock(mutex);
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_ANDROID
++  constexpr const char* log_prefix = "android_display_timing";
++#else
++  constexpr const char* log_prefix = "apple_display_timing";
++#endif
++#if REX_PLATFORM_IOS || REX_PLATFORM_ANDROID
+   if (path.has_parent_path()) {
+     std::error_code error;
+     std::filesystem::create_directories(path.parent_path(), error);
+     if (error) {
+-      REXUI_WARN("apple_display_timing: could not create {}: {}", path.parent_path().string(),
++      REXUI_WARN("{}: could not create {}: {}", log_prefix, path.parent_path().string(),
+                  error.message());
+       return;
+     }
+@@ -1336,7 +1343,7 @@
+   temporary += ".tmp";
+   std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+   if (!stream) {
+-    REXUI_WARN("apple_display_timing: could not open {}", temporary.string());
++    REXUI_WARN("{}: could not open {}", log_prefix, temporary.string());
+     return;
+   }
+   stream << "present_id,guest_swap,submit_steady_us,result,actual_present_ns,"
+@@ -1358,14 +1365,14 @@
+   if (stream) {
+     std::filesystem::rename(temporary, path, error);
+     if (!error) {
+-      REXUI_INFO("apple_display_timing: wrote {} rows, overwritten={} query_errors={} "
+-                 "unlinked_timings={}: {}", records.size(), first, query_errors, unlinked_timings,
++      REXUI_INFO("{}: wrote {} rows, overwritten={} query_errors={} "
++                 "unlinked_timings={}: {}", log_prefix, records.size(), first, query_errors, unlinked_timings,
+                  path.string());
+       return;
+     }
+-    REXUI_WARN("apple_display_timing: could not replace {}: {}", path.string(), error.message());
++    REXUI_WARN("{}: could not replace {}: {}", log_prefix, path.string(), error.message());
+   } else {
+-    REXUI_WARN("apple_display_timing: could not write {}", temporary.string());
++    REXUI_WARN("{}: could not write {}", log_prefix, temporary.string());
+   }
+   std::filesystem::remove(temporary, error);
+ }
+@@ -1408,7 +1415,7 @@
+         }
+       }
+     }
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     if (display_timing_capture) {
+       display_timing_capture->ReadCompleted(*vulkan_device, swapchain);
+     }
+@@ -1537,9 +1544,9 @@
+ }
+ 
+ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_drawers) {
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   auto* const display_timing = paint_context_.display_timing_capture.get();
+-  PaintContext::AppleDisplayTimingCapture::HostPaint host_paint;
++  PaintContext::VulkanDisplayTimingCapture::HostPaint host_paint;
+   auto paint_timestamp = [display_timing]() {
+     return display_timing ? rex::diagnostics::compile_trace::Now() : u64{0};
+   };
+@@ -1553,12 +1560,12 @@
+     rex::diagnostics::compile_trace::Scope trace_wait(
+         rex::diagnostics::compile_trace::Event::kGpuOperation, "vulkan.paint_fence_wait", 0, 0);
+ 
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     const u64 wait_begin = paint_timestamp();
+ #endif
+     paint_context_.submission_tracker.AwaitSubmissionCompletion(current_paint_submission_index -
+                                                                 paint_submission_count);
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     host_paint.fence_wait_us = elapsed_us(wait_begin, paint_timestamp());
+ #endif
+     trace_wait.Success();
+@@ -1592,19 +1599,19 @@
+   VkSemaphore acquire_semaphore = paint_submission.GetAcquireSemaphore();
+   u32 swapchain_image_index;
+   VkResult acquire_result;
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   u64 record_begin;
+ #endif
+   {
+     rex::diagnostics::compile_trace::Scope trace_acquire(
+         rex::diagnostics::compile_trace::Event::kPresent, "vulkan.acquire_image", 0, 0);
+ 
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     const u64 acquire_begin = paint_timestamp();
+ #endif
+     acquire_result = dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX,
+         acquire_semaphore, VK_NULL_HANDLE, &swapchain_image_index);
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     record_begin = paint_timestamp();
+     host_paint.acquire_us = elapsed_us(acquire_begin, record_begin);
+ #endif
+@@ -1667,7 +1674,7 @@
+   u64 painted_geometry_version = 0;
+   GuestOutputPaintConfig guest_output_paint_config;
+   std::shared_ptr<GuestOutputImage> guest_output_image;
+-#if REX_PLATFORM_MAC || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
+   u64 painted_swap_id = 0;
+ #endif
+   {
+@@ -1885,7 +1892,7 @@
+         if (guest_output_properties.drawable_width == paint_context_.swapchain_extent.width &&
+             guest_output_properties.drawable_height == paint_context_.swapchain_extent.height)
+           painted_geometry_version = guest_output_properties.geometry_version;
+-#if REX_PLATFORM_MAC || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
+         painted_swap_id = guest_output_properties.observed_swap_id;
+ #endif
+ #if REX_PLATFORM_IOS
+@@ -1954,7 +1961,7 @@
+   }
+ 
+   if (execute_ui_drawers) {
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     const u64 overlay_begin = paint_timestamp();
+ #endif
+     auto& ui_submissions = UISubmissionsDuringPaint();
+@@ -1964,7 +1971,7 @@
+         ui_submissions.UpdateAndGetCompletedSubmission(),
+         paint_context_.swapchain_render_pass, paint_context_.swapchain_render_pass_format);
+     ExecuteOverlayLayersFromUIThread(ui_draw_context);
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     host_paint.overlay_us = elapsed_us(overlay_begin, paint_timestamp());
+ #endif
+   }
+@@ -1972,7 +1979,7 @@
+   dfn.vkCmdEndRenderPass(draw_command_buffer);
+ 
+   dfn.vkEndCommandBuffer(draw_command_buffer);
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   const u64 submit_begin = paint_timestamp();
+   host_paint.record_us = elapsed_us(record_begin, submit_begin);
+ #endif
+@@ -2054,7 +2061,7 @@
+     }
+   }
+ 
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   const u64 submit_end = paint_timestamp();
+   host_paint.submit_us = elapsed_us(submit_begin, submit_end);
+ #endif
+@@ -2087,7 +2094,7 @@
+     present_fence_info.pFences = &swapchain_framebuffer.present_fence;
+     present_info.pNext = &present_fence_info;
+   }
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   u64 display_submit_steady_us = 0;
+   VkPresentTimeGOOGLE display_time{};
+   VkPresentTimesInfoGOOGLE display_times{};
+@@ -2097,6 +2104,7 @@
+       display_times.sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE;
+       display_times.swapchainCount = 1;
+       display_times.pTimes = &display_time;
++      display_times.pNext = present_info.pNext;
+       present_info.pNext = &display_times;
+     }
+   }
+@@ -2120,7 +2128,7 @@
+ #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+     if (painted_swap_id) present_qpc_begin = Clock::GetHostTickCount();
+ #endif
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     if (display_time.presentID) display_submit_steady_us = rex::diagnostics::compile_trace::Now();
+ #endif
+     present_result = dfn.vkQueuePresentKHR(queue_acquisition.GetQueue(), &present_info);
+@@ -2132,7 +2140,7 @@
+           present_result == VK_ERROR_OUT_OF_DATE_KHR || present_result == VK_ERROR_SURFACE_LOST_KHR ||
+           present_result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT;
+     }
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     host_paint.queue_present_us = elapsed_us(submit_end, paint_timestamp());
+ #endif
+ #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+@@ -2146,7 +2154,7 @@
+                painted_swap_id, present_qpc_begin, present_qpc_end, int(present_result));
+   }
+ #endif
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   if (display_time.presentID) {
+     host_paint.drawable = paint_context_.swapchain_extent;
+     if (guest_output_image) {
+@@ -2388,8 +2396,14 @@
+     return false;
+   }
+ 
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
++#if REX_PLATFORM_ANDROID
++  std::filesystem::path path = settings_.android_display_timing_capture.Get();
++  constexpr const char* log_prefix = "android_display_timing";
++#else
+   std::filesystem::path path = settings_.apple_display_timing_capture.Get();
++  constexpr const char* log_prefix = "apple_display_timing";
++#endif
+ #if REX_PLATFORM_IOS
+   if (!path.empty() && path.is_relative()) {
+     if (const auto home = rex::platform::GetEnvironmentValue("HOME"); home && !home->empty()) {
+@@ -2403,12 +2417,12 @@
+   if (!path.empty()) {
+     try {
+       paint_context_.display_timing_capture =
+-          std::make_unique<PaintContext::AppleDisplayTimingCapture>(std::move(path));
++          std::make_unique<PaintContext::VulkanDisplayTimingCapture>(std::move(path));
+       if (!dfn.vkGetPastPresentationTimingGOOGLE) {
+-        REXUI_INFO("apple_display_timing: recording host paint timing without native display timestamps");
++        REXUI_INFO("{}: recording host paint timing without native display timestamps", log_prefix);
+       }
+     } catch (const std::bad_alloc&) {
+-      REXUI_WARN("apple_display_timing: could not reserve capture storage");
++      REXUI_WARN("{}: could not reserve capture storage", log_prefix);
+     }
+   }
+ #endif

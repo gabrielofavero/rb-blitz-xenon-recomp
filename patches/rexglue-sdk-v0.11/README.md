@@ -1,8 +1,74 @@
 # ReXGlue v0.11.0 production stack and migration ledger
 
-Status: registered production stack. **116 SDK patches** target exact
+Status: registered production stack. **131 SDK patches** target exact
 upstream v0.11.0 commit `a3e1d82678ca20d68d4837a8e9ee4652ff073745`.
 The production gitlink and title integration now use this release and patch set.
+
+[0154](0154-android-vulkan-sampled-draw-pass-attribution.patch) adds a separate
+targeted sampled draw-pass receipt and bounded group timestamps on Android,
+using 0152's sample-only query activation. [0155](0155-android-vulkan-static-pixel-registers.patch)
+adds a restart-scoped Android Vulkan opt-in for per-register function variables
+when pixel GPR addressing is statically analyzed. Dynamic-addressed shaders and
+vertex shaders continue to use the register array. Shader arithmetic is unchanged.
+
+[0156](0156-android-vulkan-unsigned-pixel-textures.patch) independently specializes
+ordinary 2D pixel texture fetches for proven valid unsigned bindings on Android
+Vulkan with native image-view swizzle. Signed, mixed, unsupported or unknown
+bindings retain generic pipelines, including while optional pipeline creation is
+pending. The portable recipe store and MoltenVK-specific 0139 admission are preserved.
+[0157](0157-android-vulkan-direct-shared-memory-loads.patch) uses a guarded
+nonuniform descriptor load in place of the per-dword split-buffer switch when
+Android Vulkan 1.2 enables native storage-buffer array nonuniform indexing.
+Out-of-range descriptor indices still return zero; stores and other configurations
+retain their existing paths. Both options default off and require restart.
+
+[0158](0158-android-vulkan-sampled-multimesh-receipts.patch) extends targeted
+Android draw-pass diagnostics with bounded software-multimesh shader state,
+CPU-owned upload snapshot index-prefix evidence and modeled index reuse.
+It leaves rendering and upload behavior intact, observes only already-retained
+snapshot bytes under the watch lock, and rejects missing, invalid or GPU-owned
+pages. It defaults off and requires restart.
+
+[0159](0159-android-vulkan-native-multimesh.patch) adds a restart-scoped Android
+Vulkan native indexed-instancing candidate for three exact vertex shader hashes.
+Whole mesh intervals, shader constants, all endian-decoded index values, fetch
+bounds and retained CPU upload ownership are checked before using the variant.
+Frame-owned converted indices and the optional pipeline queue preserve draw order
+and the existing generic fallback. The variant stays out of portable recipes.
+
+[0151](0151-android-vulkan-read-only-attachment-stores.patch) admits STORE_OP_NONE
+for proven unwritten Android ordinary dynamic-rendering attachments, with
+conservative color/depth/stencil, image alias and uncertain-command checks.
+[0152](0152-android-vulkan-sampled-gpu-scopes.patch) adds a separate sparse GPU
+scope timing control atop 0148's submission sampler and 0116's query machinery.
+[0153](0153-android-vulkan-reciprocal-transfer-pitch.patch) extends 0127's exact
+reciprocal source-pitch arithmetic and existing layouts to independently admitted
+Android Vulkan host targets. All three settings default off and preserve the
+previous paths on other platforms.
+
+[0150](0150-android-vulkan-bounded-draw-render-area.patch) owns Android Vulkan
+ordinary host-target draw bounds, reusing 0113's aligned render-area union.
+Deferred begin arguments use a stable offset compatible with 0070 upload hoisting.
+Unknown draws, commands, and transfer-pass reuse admit the original full area.
+The independent restart setting defaults off, and 0148 sampled GPU receipts add
+pass counts, exit reasons and effective versus full render-area pixels.
+
+[0148](0148-android-vulkan-gpu-timing-sampler.patch) adds sparse Android Vulkan submission timing using the 0116 query machinery. Full timestamp tracing and draw accounting retain their existing mode.
+[0149](0149-android-fine-shared-memory-write-watches.patch) introduces Android Vulkan 8-page write-watch group admission with an independent restart setting and callback/page receipts. The existing 64-page mode, exact notifications and GPU-owned page boundaries remain available.
+
+[0147](0147-android-vulkan-display-timing.patch) extends 0126’s opt-in surface timing capture to Android; the same CSV format and 0145 presentation fence chain are preserved. Android timing extension use is capability gated.
+
+[0145](0145-android-vulkan-presentation-queue.patch) requests a separate presentation queue
+on qualifying Android Vulkan graphics families. Guest rendering and paint stay on queue 0.
+Presentation-only queue 1 uses per-image semaphores and maintenance1 fences where supported,
+with the conventional queue-idle retirement path when unavailable. The startup-only setting
+permits same-build A/B testing and the single-queue fallback preserves device admission.
+Patch 0068 retains stall attribution, and 0122 retains Android platform surface support.
+[0146](0146-vulkan-pipeline-preparation-feedback.patch) adds preparation-time driver pipeline
+creation feedback on Android Vulkan 1.3 and cache-open diagnostics on Vulkan. Cache identity,
+worker policy and required preparation remain owned by the existing implementation.
+The [Android performance plan](../../docs/plans/in-progress/2026-12-21-android-quest-performance-plan.md)
+tracks implementation and hardware qualification.
 
 [0144](0144-xbox-private-virtual-heaps.patch) owns Xbox virtual heap backing.
 Only unaliased views become private reservations; executable/physical aliases
@@ -293,7 +359,7 @@ of the loaded, patched MoltenVK binary recorded in the run receipt.
   introduces the Vulkan trial and 0121 owns the shared policy and D3D12
   integration. The per-backend budgets default to zero.
 
-The [core performance plan](../../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
+The [core performance plan](../../docs/plans/finished/2026-11-29-cross-platform-performance-plan.md)
 records measured validation and outstanding hardware coverage.
 
 ### Scaled resolve outer-edge half-pixel fill (2026-11-29)
@@ -309,7 +375,7 @@ file-size lookup uses `GetFileSizeEx` on both Windows targets. The companion
 [FFmpeg patch](thirdparty/FFmpeg/0001-uwp-log-without-terminal.patch) applies to
 submodule `0604b464c7cb4ebc94940cf1f324a3b26b87717c` and gates only terminal
 detection in app builds. Xbox hardware acceptance and build evidence are in
-the [release plan](../../docs/plans/in-progress/2026-11-25-xbox-dev-mode-release-plan.md).
+the [release plan](../../docs/plans/finished/2026-11-25-xbox-dev-mode-release-plan.md).
 
 [0125](0125-xbox-picker-file-access.patch) uses title-supplied Xbox user grants
 when ordinary read-only host file opens and listings fail. It connects the same
@@ -365,7 +431,7 @@ The migration submission still retains and synchronizes its source buffers
 through its fence. Later work uses the live mapping, preventing a freed buffer
 from reaching asynchronous MoltenVK barrier encoding. This correction is
 specific to compact scaled-resolve backing. See the
-[Apple device validation record](../../docs/plans/in-progress/2026-11-26-apple-performance-plan.md#8-implementation-record).
+[Apple device validation record](../../docs/plans/finished/2026-11-26-apple-performance-plan.md#8-implementation-record).
 
 ### Exact guest upload snapshots (2026-11-26)
 
@@ -637,7 +703,7 @@ as earlier checkpoints in E2/the migration plan.
 | [0067](../rexglue-sdk/0067-portable-vulkan-shader-storage.patch) | [0067-portable-vulkan-shader-storage.patch](0067-portable-vulkan-shader-storage.patch). Port portable Vulkan shader records. | Vulkan explicit record-layout assertions and valid-record truncation accounting preserve unsupported recipes; native-cache identity remains in 0028. | Focused storage/native fixture retained; final integrated suite passes E1; native Apple ABI/storage behavior unproven. |
 | [0068](../rexglue-sdk/0068-vulkan-stall-attribution.patch) | [0068-vulkan-stall-attribution.patch](0068-vulkan-stall-attribution.patch). Port Vulkan stall attribution. | Vulkan acquire/fence/submit/replay and driver/queue wait spans remain bounded by 0020; 0073 retains these producers. | Actual producers compiled; final integrated tests pass E1; matched captures remain pending E12. No queue-wait attribution discarded with Apple policy move. |
 | [0069](../rexglue-sdk/0069-moltenvk-nonblocking-pending-pipelines.patch) | [0069-moltenvk-pending-pipelines.patch](0069-moltenvk-pending-pipelines.patch). Port MoltenVK pending pipelines. | MoltenVK emits null pending pipeline without synchronous placeholder driver call. Failure clears pending state, keeps failure flag, allows valid requeue; changing async setting cannot duplicate an active job. 0034 drain/publication remains paired. | E11: 18 assertions/four production state-transition cases; both backend objects compiled. Native MoltenVK compile/stop behavior unproven. |
-| [0070](../rexglue-sdk/0070-moltenvk-shared-memory-upload-batching.patch) | [0070-moltenvk-upload-batching.patch](0070-moltenvk-upload-batching.patch). Port MoltenVK upload batching. | MoltenVK read-only-pass upload hoist uses conservative 4 KiB read/write hazards; every draw includes vertex/index reads even cache hits, helper draw/clear and memexport/alias paths preserve order. Default enabled only on MoltenVK. | Actual staged GPU objects compiled; native hazard/performance game captures unproven E12. |
+| [0070](../rexglue-sdk/0070-moltenvk-shared-memory-upload-batching.patch) | [0070-moltenvk-upload-batching.patch](0070-moltenvk-upload-batching.patch). Port MoltenVK upload batching. | MoltenVK read-only-pass upload hoist uses conservative 4 KiB read/write hazards; every draw includes vertex/index reads even cache hits, helper draw/clear and memexport/alias paths preserve order. Originally admitted on MoltenVK. Android now admits the same hazard-checked path when enabled by the title; the Android SDK default stays off. | Actual staged GPU objects compiled; native hazard/performance game captures unproven E12. |
 | [0072](../rexglue-sdk/0072-explicit-native-video-mode.patch) | No standalone candidate. Upstream typed intent replaces duplicate patch. | Shared `src/ui/video_mode.cpp::GetVideoMode` falls back only when both guest dimensions are default layer; explicit default values remain explicit. Guest video exports consume public UI mode. | E13: 20 actual public UI checks for preset fallback, explicit default 1280x720, explicit 1152x720 and Reset. Native high-DPI sizing is separate 0014 proof. |
 | [0073](../rexglue-sdk/0073-moltenvk-asynchronous-queue-submissions.patch) | [0073-moltenvk-ordered-queue-submissions.patch](0073-moltenvk-ordered-queue-submissions.patch). Port Apple queue environment policy. | Apple Vulkan sets `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0` only when absent, before both macOS/iOS loader branches; explicit overrides survive. Vulkan wait/driver trace stays in 0068. | Chronological 0073/0074 replay checked E1; native queue ordering/latency unproven E12. |
 | [0074](../rexglue-sdk/0074-ios-runtime.patch) | [0074-ios-runtime.patch](0074-ios-runtime.patch). Port iOS runtime boundaries. | iOS platform/toolchain/memory/library/UIKit and direct MoltenVK framework loader; non-Apple routes retain guards/defaults. Title preinit importer/bootstrap remains in `main.cpp`/App. | iOS conditional title main object compiled; no native iOS build/importer/runtime proof. |

@@ -280,16 +280,132 @@ audio underrun establishes an empty queue during the sample.
 See [capture settings](toggles.md) and [Apple Game Performance](https://developer.apple.com/documentation/xcode/analyzing-the-performance-of-your-metal-app).
 
 On Android, capture an equivalent passage with Perfetto scheduling, CPU frequency,
-and graphics/display data. `probe_frame_timing` also records `android_power`
+and graphics/display data. Ordinary gameplay records `android_power`
 with guest and UI present rates, cumulative CPU and audio counters, peak RSS,
-internal size, and Android thermal status and headroom. Headroom is sampled
+internal size, and Android thermal status and headroom. The guest pacing thread's
+ID and interval running CPU time distinguish its scheduled work from elapsed
+time spent waiting or runnable. `guest_refresh_total` and `ui_present_total`
+are cumulative successful output refresh and UI present counts, respectively.
+They do not measure distinct frames latched by the display compositor. Headroom is sampled
 at least ten seconds apart and can be unavailable (`nan`). Frame-rate windows
 that cross lifecycle or FPS-limit changes are marked discontinuous. Use
 `host_us` to join these rows with the frame capture clock.
+Where Android exposes readable KGSL frequency counters, `kgsl_freq_hz` and
+`kgsl_max_freq_hz` report instantaneous current and permitted maximum GPU clocks.
+Unavailable readings are `-1`; these samples do not represent an interval average.
+Ordinary Vulkan gameplay also samples GPU submissions every 60 guest frames on
+devices with usable timestamps. `android-analyze` reports completed sampled
+submission duration sums by completed phase, including missing or dropped samples.
+It also reports the number of submissions per complete sampled frame and GPU
+duration distributions by submission position, allowing the dominant submission
+to be identified during ordinary gameplay.
+Sampled draw-pass starts, exit reasons and full/effective render-area pixel sums
+measure the scope of draw-pass interruptions and the geometry affected by bounded
+areas. The pixel fraction is based on render areas and does not measure actual
+attachment memory traffic.
+Sampled dynamic-rendering store counts distinguish total, eligible and omitted
+color and combined depth/stencil stores. Enable `gpu.vulkan.gpu_timing_sample_scopes`
+for detailed scope timestamps on the sampled frames instead of every frame.
+The tool reports inclusive draw, attachment, resolve and present scope sums
+independently, marks dropped or duplicate scopes incomplete, and preserves valid
+submission totals. Nested scopes can overlap. Use a larger log buffer for this
+diagnostic mode, such as `log.max_file_size_bytes = 8388608`.
+The report also summarizes ordinary draw-pass positions within complete scope
+samples. A position is meaningful across frames only when the same pass ordering
+persists. `gpu_timing_sample_draw_pass` selects a 1-based pass ordinal for native
+shader hashes, pipeline keys, register addressing, live texture-sign observations,
+draw counts, host elements and scissor-area upper bounds. Enable
+`gpu_timing_sample_draw_groups` to time contiguous ready-pipeline groups, with
+`gpu_timing_sample_draw_group_first = 0` to rotate the bounded 32-group window.
+The `targeted_draw` report preserves overflow/unknown workload and timing coverage.
+The Android unsigned 2D variant adds `android_unsigned_eligible_draws` and
+`android_unsigned_used_draws` counters to pass, pipeline and group receipts. The
+pass totals include overflow workload; used draws require a ready specialized
+pipeline. Group timestamps can affect native execution and may miss deferred
+tile fragment execution. Compare them with enclosing pass and submission times
+before interpreting them as GPU cost.
+Enable `gpu.vulkan.gpu_timing_sample_multimesh` to qualify software-instanced
+vertex shader work in the selected sampled pass. The `multimesh` report joins
+per-shader draw and submitted-element totals to bounded detailed receipts.
+It retains raw VGT state, shader constant bits, vertex fetch descriptors,
+prefix coverage, unique decoded values and modeled 16/32-entry LRU reuse.
+The prefix is copied only from valid retained CPU upload snapshots, excludes
+GPU-owned or invalid pages, and can be incomplete or unavailable. These
+observations neither establish the actual consumed index range nor measure
+hardware post-transform cache behavior. When `android_native_multimesh` is
+admitted, `native_eligible_draws` counts validated full index streams,
+`native_used_draws` and `native_used_host_elements` count actual native draws
+and equivalent original elements, and `native_mesh_indices` counts indices
+uploaded once per mesh draw. These are workload counts, and execution time and
+visual equivalence require device comparison.
+Use the full timing capture below for continuous per-frame attribution.
+The `shared_memory_write_watches` records report cumulative non-exact CPU write
+notifications, requested pages, and expanded invalidation spans. Compare deltas
+within a stable gameplay phase and the same write-watch group size. The existing
+snapshot hit/upload counters provide the associated validation workload.
 Enable device-supported GPU counters if the scheduler capture leaves a gap
 unattributed. Validate on Adreno and Mali before treating either driver's
 behavior as portable. [Android system tracing](https://developer.android.com/topic/performance/tracing)
 · [Android Thermal API](https://developer.android.com/games/optimize/adpf/thermal)
+
+For a debuggable Android importer APK, the developer configuration lives at
+`files/user/rb_blitz.toml` under the application's private data directory.
+Merge the following keys into existing sections for a matched diagnostic run
+and restart the title. Keep the same renderer settings, song, variant, panel
+extent, input and cache state for each comparison.
+
+```toml
+[blitz.diagnostics]
+probe_frame_timing = true
+probe_framerate = true
+
+[gpu.xenos]
+gpu_timing = true
+
+[log]
+max_file_size_bytes = 67108864
+max_files = 1
+```
+
+Compare Android's presentation queue policy with `gpu.vulkan.separate_present_queue = false`
+for the single-queue run and `true` for the separate-queue run, both restart-scoped.
+The `vulkan_present_queue` receipt identifies the selected queue family/index and
+swapchain image count. A single-queue-only device retains its supported path.
+The frame timing probe also enables `gpu.vulkan.android_display_timing_capture`
+at `Diagnostics/android-display-timing.csv`. Host paint timings are available
+even when the device cannot report native display timestamps. When the driver
+provides `VK_GOOGLE_display_timing`, the CSV associates completed Android surface
+presentations with guest output IDs. Quest panel observations describe the
+Android surface and may differ from headset-wide refresh cadence.
+
+These probes and the larger bounded diagnostic logs are opt-in and can affect
+capture overhead and storage use. Restore the original log limits and repeat
+with the probes disabled to qualify the final performance gain. The `android-collect` command
+reads existing evidence via ADB after the operator has completed the route and
+closed the game normally. It does not launch, drive or modify the application.
+Use `--serial` to select a device if more than one is connected, and `--package`
+to select a different debuggable package.
+
+```powershell
+python scripts/diagnostics/matched_performance.py android-collect `
+  --label quest-baseline --song-id <song-id> --cache-state warm `
+  --output out/performance/quest-baseline
+python scripts/diagnostics/matched_performance.py android-analyze `
+  --capture out/performance/quest-baseline `
+  --output out/performance/quest-baseline/report.json
+```
+
+The collector preserves the two rotated pieces of the current session, the
+previous session, session receipts, guest-frame CSV when present, APK identity,
+Vulkan capability dump and current device state. Logs whose identity changes
+while collecting are retained individually. The analyzer checks the combined
+log digest and reports cumulative event counts and exact-site logged
+distributions. It uses the optional frame receipt for active-song cadence and
+native GPU timing. Add `--window BEGIN END` (seconds in the song clock) for an
+identical measured interval in both runs. Add `--session previous` to analyze
+the prior session's logs independently. Because individual trace spans are
+thresholded and bounded, these distributions describe only retained samples.
+Actual display cadence requires compositor/presentation timing evidence.
 
 Since shader-cache P1 (2026-10-24) a storage preload also logs its own result whether
 or not the trace switch is on. Since P4 the line names the terminal phase and carries
@@ -510,7 +626,7 @@ menu's three-strip border fit to keep the top and bottom at equal scale.
 Use the notification's three-second Start hold or the pending-download prompt at Your Songs to
 enter `server_connect_screen`. Explicit refresh captures the pending IDs when confirmed so any
 later installs remain pending. See the
-[RhythmVerse download queue plan](../plans/in-progress/2026-12-03-rhythmverse-download-queue-plan.md).
+[RhythmVerse download queue plan](../plans/finished/2026-12-03-rhythmverse-download-queue-plan.md).
 
 **Historical download popup (2026-10-24).** P5 drew a transfer's progress and outcome as a host-side
 caption line; the owner's 2026-10-23 pass replaced it with one **modal** panel, in the shape the

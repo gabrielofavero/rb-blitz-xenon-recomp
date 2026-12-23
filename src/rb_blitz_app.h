@@ -475,9 +475,20 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     REX_TRY_VOID(SetTitleDefault(registry, "diagnostics.shader_compile_trace", "false"));
 #elif defined(RB_BLITZ_ANDROID)
     if (!title::settings_safe_graphics.Get()) {
+      const auto snapshot_mib = AndroidUploadSnapshotBudgetMiB(CurrentMobileRenderBudget());
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.shared_memory_snapshot_cache_mb",
+                                  std::to_string(snapshot_mib)));
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.shared_memory_upload_batching", "true"));
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.shared_memory_fine_cpu_write_watches", "true"));
       REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.direct_rgba8_texture_load", "true"));
       REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.resolve_direct_to_texture", "true"));
       REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.defer_scaled_rgba8_resolves", "true"));
+    } else {
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.gpu_timing_sample_interval", "0"));
+    }
+    if (ReadSdkSetting<bool>("blitz.diagnostics.probe_frame_timing")) {
+      REX_TRY_VOID(SetTitleDefault(registry, "gpu.vulkan.android_display_timing_capture",
+          (UserRoot() / "Diagnostics" / "android-display-timing.csv").string()));
     }
 #endif
     std::string art_error;
@@ -503,8 +514,7 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     rex::ScopeGuard rollback([&] { if (!initialized) OnShutdown(); });
     selected_backend_ = GetGraphics().GetDriverName();
     REXLOG_INFO("host_system: renderer_selected={}", selected_backend_);
-#if defined(_WIN32) && \
-    (defined(_M_X64) || defined(__x86_64__))
+#if (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))) || defined(RB_BLITZ_ANDROID)
 #if defined(RB_BLITZ_XBOX_UWP)
     REXLOG_INFO("Rock Band Blitz {}", RBBLITZ_GAME_VERSION);
 #endif
@@ -515,6 +525,13 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
           "gpu.xenos.skip_known_zero_stencil_transfers");
       REXLOG_INFO("graphics: renderer={} upload_snapshot_mib={} stencil_skip_requested={}",
                   selected_backend_, snapshot.active_value, stencil.active_value);
+#if defined(RB_BLITZ_ANDROID)
+      if (selected_backend_ == "vulkan") {
+        const auto batching = rb_blitz::settings::InspectRuntimeSetting(
+            "gpu.vulkan.shared_memory_upload_batching");
+        REXLOG_INFO("graphics: android_shared_memory_upload_batching={}", batching.active_value);
+      }
+#endif
     }
 #endif
     if (settings_boot_) settings_boot_->BeginStartupShaderCompilation();

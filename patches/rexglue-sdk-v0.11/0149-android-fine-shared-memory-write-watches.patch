@@ -1,0 +1,195 @@
+diff --git a/src/gpu/xenos/shared_memory_write_watch_bounds.h b/src/gpu/xenos/shared_memory_write_watch_bounds.h
+new file mode 100644
+--- /dev/null
++++ b/src/gpu/xenos/shared_memory_write_watch_bounds.h
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++
++#include <algorithm>
++#include <bit>
++#include <cstdint>
++#include <utility>
++
++namespace rex::gpu {
++
++// Bound a non-exact CPU write watch by aligned page groups and the nearest
++// GPU-owned pages outside the write. Both boundaries stay in their original
++// 64-page flag blocks. Exact write notifications bypass this calculation.
++inline std::pair<uint32_t, uint32_t> ExpandCpuWriteWatchBounds(
++    uint32_t first, uint32_t last, uint64_t gpu_owned_first, uint64_t gpu_owned_last,
++    uint32_t group_pages) {
++  const uint32_t group_mask = group_pages - 1;
++  uint32_t expanded_first = first & ~group_mask;
++  uint32_t expanded_last = last | group_mask;
++  const uint32_t first_offset = first & 63;
++  const uint32_t last_offset = last & 63;
++  if (first_offset) {
++    gpu_owned_first &= (uint64_t(1) << first_offset) - 1;
++    expanded_first = std::max(expanded_first, first - first_offset + 64 -
++        uint32_t(std::countl_zero(gpu_owned_first)));
++  }
++  if (last_offset != 63) {
++    gpu_owned_last &= ~((uint64_t(1) << (last_offset + 1)) - 1);
++    expanded_last = std::min(expanded_last, last - last_offset +
++        uint32_t(std::countr_zero(gpu_owned_last)) - 1);
++  }
++  return {expanded_first, expanded_last};
++}
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
+--- a/src/gpu/xenos/shared_memory.h
++++ b/src/gpu/xenos/shared_memory.h
+@@ -124,7 +124,7 @@
+  protected:
+   SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch);
+   /** Implementations call it from their initialization. */
+-  void InitializeCommon();
++  void InitializeCommon(bool fine_cpu_write_watches = false);
+   void InitializeUploadSnapshots(i32 budget_mib, bool report_uncached_uploads);
+   void ReportUploadSnapshots(const char* backend);
+ 
+@@ -210,6 +210,13 @@
+   /** Pages with resolves in separate storage, used to bound CPU write invalidation. */
+   std::vector<u64> system_page_flags_scaled_resolved_;
+   u32 num_system_page_flags_ = 0;
++  u32 cpu_write_watch_group_pages_ = 64;
++#if REX_PLATFORM_ANDROID
++  bool report_cpu_write_watches_ = false;
++  u64 cpu_write_watch_callbacks_ = 0;
++  u64 cpu_write_watch_requested_pages_ = 0;
++  u64 cpu_write_watch_invalidated_span_pages_ = 0;
++#endif
+ 
+   struct GlobalWatch {
+     GlobalWatchCallback callback;
+diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
+--- a/src/gpu/xenos/shared_memory.cpp
++++ b/src/gpu/xenos/shared_memory.cpp
+@@ -23,6 +23,7 @@
+ #include "gpu/xenos/physical_memory.h"
+ #include "gpu/xenos/shared_memory.h"
+ #include "gpu/xenos/shared_memory_snapshot_cache.h"
++#include "gpu/xenos/shared_memory_write_watch_bounds.h"
+ #include <rex/math.h>
+ #include <rex/memory.h>
+ 
+@@ -37,7 +38,14 @@
+   log::NoThrow(log::gpu, [this] { ShutdownCommon(); });
+ }
+ 
+-void SharedMemory::InitializeCommon() {
++void SharedMemory::InitializeCommon(bool fine_cpu_write_watches) {
++  cpu_write_watch_group_pages_ = fine_cpu_write_watches ? 8 : 64;
++#if REX_PLATFORM_ANDROID
++  report_cpu_write_watches_ = rex::diagnostics::compile_trace::Enabled();
++  cpu_write_watch_callbacks_ = 0;
++  cpu_write_watch_requested_pages_ = 0;
++  cpu_write_watch_invalidated_span_pages_ = 0;
++#endif
+   num_system_page_flags_ = ((kBufferSize >> page_size_log2_) + 63) / 64;
+   system_page_flags_valid_.assign(num_system_page_flags_, 0);
+   system_page_flags_valid_and_gpu_written_.assign(num_system_page_flags_, 0);
+@@ -73,6 +81,21 @@
+                 "capacity_bytes={}",
+                 backend, snapshot_hits_, uploaded_pages_,
+                 snapshot_cache_ ? snapshot_cache_->capacity_bytes() : 0);
++#if REX_PLATFORM_ANDROID
++    if (report_cpu_write_watches_) {
++      u64 callbacks, requested_pages, invalidated_span_pages;
++      {
++        auto lock = AcquireLock();
++        callbacks = cpu_write_watch_callbacks_;
++        requested_pages = cpu_write_watch_requested_pages_;
++        invalidated_span_pages = cpu_write_watch_invalidated_span_pages_;
++      }
++      REXGPU_INFO("shared_memory_write_watches: backend={} group_pages={} callbacks={} "
++                  "requested_pages={} invalidated_span_pages={}",
++                  backend, cpu_write_watch_group_pages_, callbacks, requested_pages,
++                  invalidated_span_pages);
++    }
++#endif
+     upload_stats_time_us_ = now;
+   }
+ }
+@@ -633,19 +656,28 @@
+   u32 block_last = page_last >> 6;
+ 
+   if (!exact_range) {
+-    if (page_first & 63) {
+-      u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first] |
+-                              system_page_flags_scaled_resolved_[block_first];
+-      gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
+-      page_first = (page_first & ~static_cast<u32>(63)) + (64 - rex::lzcnt(gpu_written_start));
+-    }
+-    if ((page_last & 63) != 63) {
+-      u64 gpu_written_end = system_page_flags_valid_and_gpu_written_[block_last] |
+-                            system_page_flags_scaled_resolved_[block_last];
+-      gpu_written_end &= ~((static_cast<u64>(1) << ((page_last & 63) + 1)) - 1);
+-      page_last = (page_last & ~static_cast<u32>(63)) +
+-                  (std::max(rex::tzcnt(gpu_written_end), static_cast<u8>(1)) - 1);
+-    }
++#if REX_PLATFORM_ANDROID
++    if (report_cpu_write_watches_) {
++      ++cpu_write_watch_callbacks_;
++      cpu_write_watch_requested_pages_ += page_last - page_first + 1;
++    }
++#endif
++    // A smaller unwatch group leaves neighboring frequently-read resources
++    // protected and valid, limiting redundant upload snapshot comparisons.
++    const auto [expanded_first, expanded_last] = ExpandCpuWriteWatchBounds(
++        page_first, page_last,
++        system_page_flags_valid_and_gpu_written_[block_first] |
++            system_page_flags_scaled_resolved_[block_first],
++        system_page_flags_valid_and_gpu_written_[block_last] |
++            system_page_flags_scaled_resolved_[block_last],
++        cpu_write_watch_group_pages_);
++    page_first = expanded_first;
++    page_last = expanded_last;
++#if REX_PLATFORM_ANDROID
++    if (report_cpu_write_watches_) {
++      cpu_write_watch_invalidated_span_pages_ += page_last - page_first + 1;
++    }
++#endif
+   }
+ 
+   for (u32 i = block_first; i <= block_last; ++i) {
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -42,6 +42,10 @@
+   REX_SETTING(i32, shared_memory_snapshot_cache_mb, 0,
+               "Budget for exact CPU snapshots that avoid unchanged guest-memory uploads",
+               Range{0, 128}, kRestart);
++#if REX_PLATFORM_ANDROID
++  REX_SETTING(bool, shared_memory_fine_cpu_write_watches, false,
++              "Use smaller write-watch groups to keep neighboring GPU resources valid", kRestart);
++#endif
+   REX_SETTING(bool, shared_memory_upload_batching, !REX_PLATFORM_ANDROID,
+               "Batch independent guest-memory uploads before eligible Vulkan render passes");
+   REX_SETTING(bool, texture_descriptor_cache, true,
+diff --git a/src/gpu/xenos/vulkan/shared_memory.cpp b/src/gpu/xenos/vulkan/shared_memory.cpp
+--- a/src/gpu/xenos/vulkan/shared_memory.cpp
++++ b/src/gpu/xenos/vulkan/shared_memory.cpp
+@@ -38,7 +38,11 @@
+ }
+ 
+ bool VulkanSharedMemory::Initialize() {
++#if REX_PLATFORM_ANDROID
++  InitializeCommon(command_processor_.GetVulkanSettings().shared_memory_fine_cpu_write_watches.Get());
++#else
+   InitializeCommon();
++#endif
+ 
+   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+@@ -165,7 +169,7 @@
+                        static_cast<size_t>(1) << GetPageSizeLog2()));
+ 
+   InitializeUploadSnapshots(command_processor_.GetVulkanSettings().shared_memory_snapshot_cache_mb.Get(),
+-                            false);
++                            REX_PLATFORM_ANDROID);
+   return true;
+ }
+ 

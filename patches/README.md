@@ -36,12 +36,41 @@ This is a distinct allocation responsibility from 0105's platform API port and
 retired after isolating the failure; allocation error receipts remain.
 Only Xbox selects private views; other platform mappings retain their paths.
 
+[0145](rexglue-sdk-v0.11/0145-android-vulkan-presentation-queue.patch) owns Android's
+optional separate presentation queue. Graphics/compute and paint work retain queue 0,
+while a second supported queue takes the blocking WSI present call. A per-image signal
+semaphore and maintenance1 presentation fences (where supported) cover reuse and retirement.
+Single-queue admission and device creation fallback preserve older Android GPUs. Other
+platforms retain the previous queue topology. This is distinct from 0122's Android runtime
+and surface admission and 0068's stall attribution; no earlier patch is superseded.
+[0146](rexglue-sdk-v0.11/0146-vulkan-pipeline-preparation-feedback.patch) adds native cache-open
+identity/status receipts and Android Vulkan 1.3 preparation feedback and worker totals.
+It retains 0028's native pipeline cache policy and existing preparation requirements.
+
+On Android, the existing 0070 dependency-checked shared-memory upload hoist is admitted by the title setting following a Quest capture with a median of 351 upload-related pass exits per frame. 0070 remains the owner and later 0098, 0101 and 0107 contexts follow the widened platform scope. Android recovery retains the original ordered path; prior non-Android admission is unchanged.
+
+[0147](rexglue-sdk-v0.11/0147-android-vulkan-display-timing.patch) extends the bounded surface timing capture owned by 0126 to opt-in Android surfaces, preserving Apple format and settings. It requests the driver timing extension only for a capture and chains timing information with 0145 present fences.
+
+[0148](rexglue-sdk-v0.11/0148-android-vulkan-gpu-timing-sampler.patch) adds ordinary Android submission-only timestamp sampling using the query retirement machinery from 0116. Full timing retains its existing draw and attachment accounting. [0149](rexglue-sdk-v0.11/0149-android-fine-shared-memory-write-watches.patch) adds an Android Vulkan admission policy for smaller non-exact CPU write-watch groups. The existing exact write notifications, GPU-owned page boundaries and 0101 snapshot comparison semantics are preserved. All other backends retain 64-page groups. Both patches have independent restart-scoped controls.
+
+[0150](rexglue-sdk-v0.11/0150-android-vulkan-bounded-draw-render-area.patch) adds independently restart-admitted Android Vulkan ordinary draw-pass render areas. It reuses 0113's aligned bounds calculation, and modifies the deferred pass begin arguments at their stable byte offset before execution. This is distinct from 0113's attachment transfer/resolve-clear bounds. Unknown commands, unproven draws and transfer reuse preserve full areas; 0070's upload-hoist ordering remains intact. The Android sampled timing path also reports draw pass counts, exit reasons and aggregate full/effective render-area pixels.
+
+[0151](rexglue-sdk-v0.11/0151-android-vulkan-read-only-attachment-stores.patch) owns Android Vulkan dynamic-rendering store omission for attachments proven unwritten across an admitted ordinary draw pass. It modifies only store operations at the deferred begin offset, couples depth/stencil, rejects aliased images and uncertain commands, and preserves LOAD, ordering and dependencies. The 0150 area setting stays independent. [0152](rexglue-sdk-v0.11/0152-android-vulkan-sampled-gpu-scopes.patch) extends 0148's submission-only sampler with an independent Android sparse scope-timing mode using 0116's full-query machinery only for the sampled frames; incomplete scopes retain drop receipts. [0153](rexglue-sdk-v0.11/0153-android-vulkan-reciprocal-transfer-pitch.patch) admits 0127's already-proven reciprocal source-pitch arithmetic and identical push-constant layout on Android host targets through a separate startup control. 0127 retains ownership of the arithmetic and Apple specialization. None supersedes the existing fallback paths.
+
+[0154](rexglue-sdk-v0.11/0154-android-vulkan-sampled-draw-pass-attribution.patch) adds targeted, bounded shader recipe and draw-workload attribution to 0152's sampled Android GPU scopes. Optional contiguous pipeline-group timestamps use a bounded rotating diagnostic window. Full mode and other passes retain their existing timings. [0155](rexglue-sdk-v0.11/0155-android-vulkan-static-pixel-registers.patch) independently admits individual function variables for analyzed absolute-addressed pixel GPRs on Android Vulkan. The shared register-pointer helper preserves the array route for dynamic GPR addressing and vertex shaders. Existing descriptor layouts, shader recipe identity, and arithmetic semantics are preserved.
+
+[0156](rexglue-sdk-v0.11/0156-android-vulkan-unsigned-pixel-textures.patch) generalizes the exact unsigned 2D sampling branch from 0139 for independently admitted Android Vulkan pixel variants. It validates live texture bindings and preserves the generic pipeline while an optional variant is pending or unavailable. [0157](rexglue-sdk-v0.11/0157-android-vulkan-direct-shared-memory-loads.patch) separately admits native nonuniform storage-buffer descriptor indexing for split guest-memory loads on Android Vulkan 1.2+. Loads keep their segment and offset calculation and out-of-range zero behavior. The existing descriptor layout, store operations and other platform routes are preserved.
+
+[0158](rexglue-sdk-v0.11/0158-android-vulkan-sampled-multimesh-receipts.patch) builds on 0154's targeted sampled-pass telemetry, alongside 0101's retained CPU upload snapshots. It gathers exact multimesh shader state and bounded index-prefix reuse observations on Android. Conservative snapshot admission and read-only resident page lookup preserve upload validity, ownership and cache replacement behavior.
+
+[0159](rexglue-sdk-v0.11/0159-android-vulkan-native-multimesh.patch) admits exact native indexed instancing for three audited Android Vulkan multimesh shaders. It builds on 0158's CPU upload snapshots and the optional-variant queue from 0156 to preserve the guest draw while the native pipeline or full validated index stream is unavailable. The whole-mesh guard, frame-owned index upload and shader variant form a separate geometry responsibility.
+
 ## Registered production v0.11.0 stack (2026-11-18)
 
 The [v0.11.0 stack and complete disposition ledger](rexglue-sdk-v0.11/README.md)
-contains the **116 registered production SDK patches** for exact release commit
+contains the **131 registered production SDK patches** for exact release commit
 `a3e1d82678ca20d68d4837a8e9ee4652ff073745`. It accounts for **all 71 original
-SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0144**:
+SDK patch IDs, the nested MoltenVK and FFmpeg patches, and responsibilities 0089–0159**:
 sixty original IDs retain v0.11 files; eleven use upstream/title replacements
 or fold into an owning patch. The title integration and SDK pin are adopted;
 the fresh Windows AMD64 production source-SDK release build passes.
@@ -254,7 +283,7 @@ owns native execution timestamps on Vulkan and D3D12, shared frame work
 counters, attachment work by destination EDRAM owner, and bounded PM4 capture.
 It also links guest output to QPC-bracketed Vulkan present calls on Windows
 desktop. Compilation timing remains in 0020. Review
-the [core performance plan](../docs/plans/in-progress/2026-11-29-cross-platform-performance-plan.md)
+the [core performance plan](../docs/plans/finished/2026-11-29-cross-platform-performance-plan.md)
 for measured validation and platform coverage.
 
 [0117 shared viewport state cache](rexglue-sdk-v0.11/0117-shared-viewport-state-cache.patch)

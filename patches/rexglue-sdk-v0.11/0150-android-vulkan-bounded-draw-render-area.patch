@@ -1,0 +1,441 @@
+diff --git a/src/gpu/xenos/vulkan/transfer_render_area.h b/src/gpu/xenos/vulkan/transfer_render_area.h
+--- a/src/gpu/xenos/vulkan/transfer_render_area.h
++++ b/src/gpu/xenos/vulkan/transfer_render_area.h
+@@ -3,6 +3,7 @@
+ 
+ #include <algorithm>
+ #include <cstdint>
++#include <optional>
+ 
+ #include <vulkan/vulkan_core.h>
+ 
+@@ -66,4 +67,48 @@
+   VkRect2D bounds_{};
+ };
+ 
++// Tracks only explicitly admitted ordinary draws. Unknown commands or draws
++// invalidate the entire candidate, so ending an uncertain pass uses its original
++// full render area. A pass containing no draws also retains the full area.
++class DrawRenderArea {
++ public:
++  void Begin(VkExtent2D extent, VkExtent2D granularity) {
++    extent_ = extent;
++    granularity_ = granularity;
++    bounds_.emplace(extent);
++  }
++
++  void Disable() { bounds_.reset(); }
++  bool Active() const { return bounds_.has_value(); }
++
++  void Include(const VkRect2D* scissor) {
++    if (!bounds_) return;
++    if (!scissor || scissor->offset.x < 0 || scissor->offset.y < 0 ||
++        !scissor->extent.width || !scissor->extent.height) {
++      Disable();
++      return;
++    }
++    // The framebuffer already clips fragments outside its physical extent.
++    const auto x = uint32_t(scissor->offset.x);
++    const auto y = uint32_t(scissor->offset.y);
++    const auto right = std::min(uint64_t(extent_.width), uint64_t(x) + scissor->extent.width);
++    const auto bottom = std::min(uint64_t(extent_.height), uint64_t(y) + scissor->extent.height);
++    if (right <= x || bottom <= y) {
++      Disable();
++      return;
++    }
++    bounds_->Include({scissor->offset, {uint32_t(right - x), uint32_t(bottom - y)}});
++  }
++
++  std::optional<VkRect2D> Get() const {
++    if (!bounds_) return std::nullopt;
++    return bounds_->Get(granularity_);
++  }
++
++ private:
++  std::optional<TransferRenderArea> bounds_;
++  VkExtent2D extent_{};
++  VkExtent2D granularity_{};
++};
++
+ }  // namespace rex::gpu::vulkan
+diff --git a/src/gpu/xenos/host/deferred_stream.h b/src/gpu/xenos/host/deferred_stream.h
+--- a/src/gpu/xenos/host/deferred_stream.h
++++ b/src/gpu/xenos/host/deferred_stream.h
+@@ -42,6 +42,7 @@
+   /** Discards every command and keeps the capacity. */
+   void Clear() { stream_.clear(); }
+ 
++  uintmax_t* Data() { return stream_.data(); }
+   const uintmax_t* Data() const { return stream_.data(); }
+ 
+   size_t Size() const { return stream_.size(); }
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -69,6 +69,10 @@
+ #if REX_PLATFORM_IOS
+   REX_SETTING(bool, ios_trim_resize_targets, false,
+               "Keep live Vulkan caches and retire unused attachments after a valid iOS resize", kRestart);
++#endif
++#if REX_PLATFORM_ANDROID
++  REX_SETTING(bool, bounded_draw_render_area, false,
++              "Bound ordinary host render target passes by observed draw scissors", kRestart);
+ #endif
+   REX_SETTING(bool, bounded_transfer_render_area, false,
+               "Bound render areas for EDRAM transfers and resolve clears", kRestart);
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -2481,7 +2481,11 @@
+     return nullptr;
+   }
+   VkExtent2D render_area_granularity{1, 1};
+-  if (command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get()) {
++  if (command_processor_.GetVulkanSettings().bounded_transfer_render_area.Get()
++#if REX_PLATFORM_ANDROID
++      || command_processor_.GetVulkanSettings().bounded_draw_render_area.Get()
++#endif
++  ) {
+     const auto get_render_area_granularity = reinterpret_cast<PFN_vkGetRenderAreaGranularity>(
+         vulkan_device->GetVulkanInstance()->GetFunctions().vkGetDeviceProcAddr(
+             device, "vkGetRenderAreaGranularity"));
+diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.h b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.h
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+@@ -20,8 +20,12 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/math.h>
++#include <rex/platform.h>
+ #include "gpu/xenos/host/vulkan/api.h"
+ #include "gpu/xenos/host/deferred_stream.h"
++#if REX_PLATFORM_ANDROID
++#include "gpu/xenos/vulkan/transfer_render_area.h"
++#endif
+ 
+ namespace rex::gpu::vulkan {
+ 
+@@ -34,6 +38,15 @@
+ 
+   void Reset();
+   void Execute(VkCommandBuffer command_buffer);
++
++#if REX_PLATFORM_ANDROID
++  // Called only after the begin command of a known ordinary LOAD/STORE pass.
++  void BeginBoundedDrawPass(VkExtent2D extent, VkExtent2D granularity) {
++    draw_render_area_.Begin(extent, granularity);
++  }
++  void DisableBoundedDrawPass() { draw_render_area_.Disable(); }
++  std::optional<VkRect2D> GetBoundedDrawArea() const { return draw_render_area_.Get(); }
++#endif
+ 
+   // render_pass_begin->pNext must be null.
+   void CmdVkBeginRenderPass(const VkRenderPassBeginInfo* render_pass_begin,
+@@ -247,7 +260,11 @@
+     args.group_count_z = group_count_z;
+   }
+ 
+-  void CmdVkDraw(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance) {
++  void CmdVkDraw(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance,
++                 [[maybe_unused]] const VkRect2D* guest_draw_scissor = nullptr) {
++#if REX_PLATFORM_ANDROID
++    draw_render_area_.Include(guest_draw_scissor);
++#endif
+     shared_upload_hazards_.FinishDraw();
+     auto& args = *reinterpret_cast<ArgsVkDraw*>(WriteCommand(Command::kVkDraw, sizeof(ArgsVkDraw)));
+     args.vertex_count = vertex_count;
+@@ -257,7 +274,11 @@
+   }
+ 
+   void CmdVkDrawIndexed(u32 index_count, u32 instance_count, u32 first_index, i32 vertex_offset,
+-                        u32 first_instance) {
++                        u32 first_instance,
++                        [[maybe_unused]] const VkRect2D* guest_draw_scissor = nullptr) {
++#if REX_PLATFORM_ANDROID
++    draw_render_area_.Include(guest_draw_scissor);
++#endif
+     shared_upload_hazards_.FinishDraw();
+     auto& args = *reinterpret_cast<ArgsVkDrawIndexed*>(
+         WriteCommand(Command::kVkDrawIndexed, sizeof(ArgsVkDrawIndexed)));
+@@ -276,6 +297,9 @@
+   }
+ 
+   void CmdVkEndRenderPass() {
++#if REX_PLATFORM_ANDROID
++    FinishBoundedDrawPass(false);
++#endif
+     shared_pass_offset_ = SIZE_MAX;
+     WriteCommand(Command::kVkEndRenderPass, 0);
+   }
+@@ -283,6 +307,9 @@
+   // Requires VK_KHR_dynamic_rendering or Vulkan 1.3.
+   void CmdVkBeginRendering(const VkRenderingInfo* rendering_info);
+   void CmdVkEndRendering() {
++#if REX_PLATFORM_ANDROID
++    FinishBoundedDrawPass(true);
++#endif
+     shared_pass_offset_ = SIZE_MAX;
+     WriteCommand(Command::kVkEndRendering, 0);
+   }
+@@ -624,6 +651,9 @@
+   };
+ 
+   void BeginSharedMemoryPass(const void* arguments);
++#if REX_PLATFORM_ANDROID
++  void FinishBoundedDrawPass(bool dynamic_rendering);
++#endif
+   void ExecuteHoistedUploads(VkCommandBuffer command_buffer, size_t offset);
+   void* WriteCommand(Command command, size_t arguments_size_bytes);
+ 
+@@ -638,6 +668,9 @@
+   std::unordered_map<size_t, std::vector<HoistedUpload>> shared_pass_uploads_;
+   SharedMemoryUploadHazards shared_upload_hazards_;
+   size_t shared_pass_offset_ = SIZE_MAX;
++#if REX_PLATFORM_ANDROID
++  DrawRenderArea draw_render_area_;
++#endif
+ };
+ 
+ }  // namespace rex::gpu::vulkan
+diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+@@ -31,6 +31,9 @@
+   command_stream_.Clear();
+   shared_pass_uploads_.clear();
+   shared_pass_offset_ = SIZE_MAX;
++#if REX_PLATFORM_ANDROID
++  draw_render_area_.Disable();
++#endif
+ }
+ 
+ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+@@ -433,7 +436,27 @@
+   shared_pass_offset_ = reinterpret_cast<const u8*>(arguments) -
+                         reinterpret_cast<const u8*>(command_stream_.Data());
+   shared_upload_hazards_.BeginPass();
+-}
++#if REX_PLATFORM_ANDROID
++  draw_render_area_.Disable();
++#endif
++}
++
++#if REX_PLATFORM_ANDROID
++void DeferredCommandBuffer::FinishBoundedDrawPass(bool dynamic_rendering) {
++  if (const auto area = GetBoundedDrawArea()) {
++    REX_ASSERT(shared_pass_offset_ != SIZE_MAX);
++    // The begin arguments have a stable byte offset even if the stream grows.
++    // Hoisted uploads use a separate offset-keyed map, leaving that offset intact.
++    auto* args = reinterpret_cast<u8*>(command_stream_.Data()) + shared_pass_offset_;
++    if (dynamic_rendering) {
++      reinterpret_cast<ArgsVkBeginRendering*>(args)->render_area = *area;
++    } else {
++      reinterpret_cast<ArgsVkBeginRenderPass*>(args)->render_area = *area;
++    }
++  }
++  draw_render_area_.Disable();
++}
++#endif
+ 
+ bool DeferredCommandBuffer::CanHoistSharedMemoryUpload(u32 start, u32 length) const {
+   return shared_pass_offset_ != SIZE_MAX && shared_upload_hazards_.CanUpload(start, length);
+@@ -479,6 +502,34 @@
+ }
+ 
+ void* DeferredCommandBuffer::WriteCommand(Command command, size_t arguments_size_bytes) {
++#if REX_PLATFORM_ANDROID
++  if (draw_render_area_.Active()) {
++    // Only drawing and harmless associated state changes may use the union.
++    // In particular, clears, queries, copies and unclassified commands fall
++    // back to the original full area. Each draw supplies its own scissor.
++    switch (command) {
++      case Command::kVkBindDescriptorSets:
++      case Command::kVkBindIndexBuffer:
++      case Command::kVkBindPipeline:
++      case Command::kVkBindVertexBuffers:
++      case Command::kVkDraw:
++      case Command::kVkDrawIndexed:
++      case Command::kVkPushConstants:
++      case Command::kVkSetBlendConstants:
++      case Command::kVkSetDepthBias:
++      case Command::kVkSetScissor:
++      case Command::kVkSetStencilCompareMask:
++      case Command::kVkSetStencilReference:
++      case Command::kVkSetStencilWriteMask:
++      case Command::kVkSetViewport:
++      case Command::kVkWriteTimestamp:
++        break;
++      default:
++        draw_render_area_.Disable();
++        break;
++    }
++  }
++#endif
+   return command_stream_.Write(command, arguments_size_bytes);
+ }
+ 
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -615,6 +615,10 @@
+   u32 height = 0;
+   u32 draw_pass_starts = 0;
+   u32 draw_entry_barrier_breaks = 0;
++#if REX_PLATFORM_ANDROID
++  u64 draw_pass_full_pixels = 0;
++  u64 draw_pass_render_pixels = 0;
++#endif
+   // Track passes by their begin site so exits account for the existing draw-pass starts.
+   bool draw_pass_active = false;
+ #if REX_PLATFORM_MAC
+@@ -3586,8 +3590,9 @@
+   const VkRect2D render_area{{0, 0}, framebuffer->host_extent};
+   const bool was_in_render_pass = in_render_pass_;
+   const bool barriers_submitted = SubmitBarriers(false, RenderPassEndReason::kDrawBarrier);
+-  if (gpu_timing_ && was_in_render_pass && barriers_submitted) {
+-    ++gpu_timing_->draw_entry_barrier_breaks;
++  GpuTiming* const pass_timing = GetFrameGpuTiming();
++  if (pass_timing && was_in_render_pass && barriers_submitted) {
++    ++pass_timing->draw_entry_barrier_breaks;
+   }
+   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+   bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
+@@ -3651,10 +3656,21 @@
+     deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
+                                                   VK_SUBPASS_CONTENTS_INLINE);
+   }
++#if REX_PLATFORM_ANDROID
++  // The ordinary host render target pass uses one layer, LOAD/STORE attachments
++  // and no attachment resolves, for either dynamic or legacy rendering.
++  // Attachment-free and FSI passes are excluded.
++  if (GetVulkanSettings().bounded_draw_render_area.Get() &&
++      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
++      render_target_cache_->GetLastUpdateRenderPassKey().depth_and_color_used) {
++    deferred_command_buffer_.BeginBoundedDrawPass(framebuffer->host_extent,
++                                                 framebuffer->render_area_granularity);
++  }
++#endif
+   in_render_pass_ = true;
+-  if (gpu_timing_) {
+-    ++gpu_timing_->draw_pass_starts;
+-    gpu_timing_->draw_pass_active = true;
++  if (pass_timing) {
++    ++pass_timing->draw_pass_starts;
++    pass_timing->draw_pass_active = true;
+   }
+ }
+ 
+@@ -3670,11 +3686,17 @@
+     if (in_render_pass_ && current_framebuffer_ == framebuffer &&
+         current_render_pass_ == VK_NULL_HANDLE &&
+         RenderAreaContains(current_render_area_, render_area)) {
++#if REX_PLATFORM_ANDROID
++      deferred_command_buffer_.DisableBoundedDrawPass();
++#endif
+       return false;
+     }
+   } else {
+     if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer &&
+         RenderAreaContains(current_render_area_, render_area)) {
++#if REX_PLATFORM_ANDROID
++      deferred_command_buffer_.DisableBoundedDrawPass();
++#endif
+       return false;
+     }
+   }
+@@ -3755,9 +3777,15 @@
+   if (!in_render_pass_) {
+     return;
+   }
+-  if (gpu_timing_ && gpu_timing_->draw_pass_active) {
+-    ++gpu_timing_->draw_pass_ends[size_t(reason)];
+-    gpu_timing_->draw_pass_active = false;
++  if (GpuTiming* timing = GetFrameGpuTiming(); timing && timing->draw_pass_active) {
++    ++timing->draw_pass_ends[size_t(reason)];
++    timing->draw_pass_active = false;
++#if REX_PLATFORM_ANDROID
++    const VkRect2D area = deferred_command_buffer_.GetBoundedDrawArea().value_or(current_render_area_);
++    timing->draw_pass_full_pixels +=
++        u64(current_render_area_.extent.width) * current_render_area_.extent.height;
++    timing->draw_pass_render_pixels += u64(area.extent.width) * area.extent.height;
++#endif
+   }
+   if (current_render_pass_ == VK_NULL_HANDLE) {
+     deferred_command_buffer_.CmdVkEndRendering();
+@@ -4563,10 +4591,17 @@
+                                                      primitive_processing_result.guest_index_length);
+     }
+   }
++  const VkRect2D* guest_draw_scissor = nullptr;
++#if REX_PLATFORM_ANDROID
++  if (!memexport_writes_possible && !active_occlusion_query_.valid && !pipeline_is_placeholder) {
++    guest_draw_scissor = &dynamic_scissor_;
++  }
++#endif
+   if (primitive_processing_result.index_buffer_type ==
+           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
+       shader_32bit_index_dma) {
+-    deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
++    deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0,
++                                       guest_draw_scissor);
+   } else {
+     std::pair<VkBuffer, VkDeviceSize> index_buffer;
+     switch (primitive_processing_result.index_buffer_type) {
+@@ -4598,7 +4633,7 @@
+             ? VK_INDEX_TYPE_UINT16
+             : VK_INDEX_TYPE_UINT32);
+     deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
+-                                              0, 0, 0);
++                                              0, 0, 0, guest_draw_scissor);
+   }
+ 
+   if (shader_draw_trace_ && !pipeline_is_placeholder) {
+@@ -5619,11 +5654,14 @@
+     frame_open_ = true;
+     if (GpuTiming* timing = GetFrameGpuTiming()) {
+       timing->first_submission = GetCurrentSubmission();
+-      if (gpu_timing_) {
+-        timing->draw_pass_starts = 0;
+-        timing->draw_entry_barrier_breaks = 0;
+-        timing->draw_pass_ends.fill(0);
+-      }
++      timing->draw_pass_starts = 0;
++      timing->draw_entry_barrier_breaks = 0;
++      timing->draw_pass_ends.fill(0);
++      timing->draw_pass_active = false;
++#if REX_PLATFORM_ANDROID
++      timing->draw_pass_full_pixels = 0;
++      timing->draw_pass_render_pixels = 0;
++#endif
+       timing->BeginSubmission(frame_current_, deferred_command_buffer_);
+     }
+     texture_descriptor_cache_.Clear();
+@@ -5969,12 +6007,26 @@
+       if (const GpuTiming* timing = GetFrameGpuTiming()) {
+         REXGPU_INFO("gpu_timing_sample_frame: backend=vulkan frame={} first_submission={} "
+                     "last_submission={} host_us={} frontbuffer_addr={} width={} height={} "
+-                    "scale_x={} scale_y={} swap={}",
++                    "scale_x={} scale_y={} swap={} "
++                    "draw_pass_starts={} draw_entry_barrier_breaks={} "
++                    "draw_pass_end_shared_upload={} draw_pass_end_draw_barrier={} "
++                    "draw_pass_end_draw_target={} draw_pass_end_attachment={} "
++                    "draw_pass_end_texture={} draw_pass_end_submission={} draw_pass_end_other={} "
++                    "draw_pass_full_pixels={} draw_pass_render_pixels={}",
+                     frame_current_, timing->first_submission, GetCurrentSubmission() - 1,
+                     rex::diagnostics::compile_trace::Now(), timing->frontbuffer,
+                     timing->width, timing->height,
+                     texture_cache_->GetDrawResolutionScaleX(),
+-                    texture_cache_->GetDrawResolutionScaleY(), GetObservedSwapId());
++                    texture_cache_->GetDrawResolutionScaleY(), GetObservedSwapId(),
++                    timing->draw_pass_starts, timing->draw_entry_barrier_breaks,
++                    timing->DrawPassEnds(RenderPassEndReason::kSharedUpload),
++                    timing->DrawPassEnds(RenderPassEndReason::kDrawBarrier),
++                    timing->DrawPassEnds(RenderPassEndReason::kDrawTarget),
++                    timing->DrawPassEnds(RenderPassEndReason::kAttachment),
++                    timing->DrawPassEnds(RenderPassEndReason::kTexture),
++                    timing->DrawPassEnds(RenderPassEndReason::kSubmission),
++                    timing->DrawPassEnds(RenderPassEndReason::kOther), timing->draw_pass_full_pixels,
++                    timing->draw_pass_render_pixels);
+       }
+     }
+ #endif

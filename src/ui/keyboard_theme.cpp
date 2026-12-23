@@ -3,6 +3,10 @@
 #ifdef __APPLE__
 #include "ui/apple_font.h"
 #endif
+#ifdef RB_BLITZ_ANDROID
+#include "platform/android_paths.h"
+#include "ui/android_font.h"
+#endif
 
 #include "input/last_device.h"
 #include "input/native_menu.h"
@@ -60,6 +64,16 @@ void ConfigureKeyboardFonts(ImFontAtlas *atlas) {
   const char *heading[] = {"arialbd.ttf", "tahomabd.ttf", "seguisb.ttf"};
   g_font = LoadFont(atlas, regular, 3);
   g_heading_font = LoadFont(atlas, heading, 3);
+#ifdef RB_BLITZ_ANDROID
+  const auto font_directory = platform::AndroidAppPaths().resources / "assets" / "fonts";
+  const auto fonts = LoadAndroidKeyboardFonts(atlas, font_directory, kBakedSize);
+  g_font = fonts.regular ? fonts.regular : fonts.heading;
+  g_heading_font = fonts.heading;
+  if (g_font && g_heading_font) {
+    REXLOG_INFO("keyboard: Android sans fonts '{}' / '{}' baked at 64 px",
+                g_font->GetDebugName(), g_heading_font->GetDebugName());
+  }
+#endif
 #ifdef __APPLE__
   const char* apple_regular[] = {"ArialNarrow-Bold", "Arial-BoldMT", "Helvetica-Bold"};
   const char* apple_heading[] = {"Arial-BoldMT", "Helvetica-Bold"};

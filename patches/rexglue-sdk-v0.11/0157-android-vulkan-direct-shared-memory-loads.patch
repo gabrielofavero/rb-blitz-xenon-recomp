@@ -1,0 +1,137 @@
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -103,6 +103,13 @@
+       command_processor_.GetVulkanSettings().android_static_pixel_registers.Get();
+   if (shader_features.scalarize_static_pixel_registers) {
+     REXGPU_INFO("Vulkan uses individual static pixel GPR variables");
++  }
++  shader_features.direct_shared_memory_loads =
++      vulkan_device->GetProperties().shaderStorageBufferArrayNonUniformIndexing;
++  if (shader_features.direct_shared_memory_loads) {
++    REXGPU_INFO("Vulkan uses native nonuniform indexing for split shared-memory loads");
++  } else if (command_processor_.GetVulkanSettings().android_direct_shared_memory_loads.Get()) {
++    REXGPU_INFO("Vulkan split shared-memory loads retain the descriptor switch");
+   }
+ #endif
+ #if REX_PLATFORM_MAC
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -315,6 +315,13 @@
+                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT>
+       features_ext_robustness2;
+ #if REX_PLATFORM_ANDROID
++  auto properties_1_2_descriptor_indexing =
++      objects::BuildStructure<VkPhysicalDeviceDescriptorIndexingProperties>(
++          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES);
++  const bool request_direct_shared_memory_loads =
++      with_gpu_emulation && settings.android_direct_shared_memory_loads.Get() &&
++      properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0) &&
++      properties.limits.maxStorageBufferRange < UINT32_C(512) * 1024 * 1024;
+   VulkanFeatures<VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT,
+                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT>
+       features_ext_swapchain_maintenance1;
+@@ -323,6 +330,12 @@
+   if (get_physical_device_properties2_supported) {
+     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+       features_1_2.Link(supported_features_2, device_create_info);
++#if REX_PLATFORM_ANDROID
++      if (request_direct_shared_memory_loads) {
++        properties_1_2_descriptor_indexing.pNext = properties_2.pNext;
++        properties_2.pNext = &properties_1_2_descriptor_indexing;
++      }
++#endif
+     }
+     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
+       features_1_3.Link(supported_features_2, device_create_info);
+@@ -654,6 +667,16 @@
+       REX_VK_FEATURE_2(features_1_2, samplerMirrorClampToEdge);
+       REX_VK_FEATURE_2(features_1_2, uniformBufferStandardLayout);
+       REX_VK_FEATURE_2(features_1_2, scalarBlockLayout);
++#if REX_PLATFORM_ANDROID
++      if (request_direct_shared_memory_loads &&
++          properties_1_2_descriptor_indexing.shaderStorageBufferArrayNonUniformIndexingNative &&
++          features_1_2.supported.descriptorIndexing) {
++        REX_VK_FEATURE_2(features_1_2, shaderStorageBufferArrayNonUniformIndexing);
++        if (device->properties_.shaderStorageBufferArrayNonUniformIndexing) {
++          features_1_2.enabled.descriptorIndexing = VK_TRUE;
++        }
++      }
++#endif
+     }
+   } else {
+     if (ext_1_2_KHR_sampler_mirror_clamp_to_edge) {
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -141,6 +141,11 @@
+ 
+     bool scalarBlockLayout = false;
+ 
++#if REX_PLATFORM_ANDROID
++    // Enabled only for native descriptor indexing on split shared-memory devices.
++    bool shaderStorageBufferArrayNonUniformIndexing = false;
++#endif
++
+     // VK_KHR_portability_subset (#164)
+ 
+     bool constantAlphaColorBlendFactors = false;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -53,6 +53,9 @@
+               kRestart);
+   REX_SETTING(bool, android_unsigned_pixel_textures, false,
+               "Specialize pixel texture fetches for proven unsigned 2D bindings", kRestart);
++  REX_SETTING(bool, android_direct_shared_memory_loads, false,
++              "Use native nonuniform descriptor access for split guest-memory loads",
++              kRestart);
+ #endif
+   REX_SETTING(bool, shared_memory_upload_batching, !REX_PLATFORM_ANDROID,
+               "Batch independent guest-memory uploads before eligible Vulkan render passes");
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -3715,6 +3715,30 @@
+       builder_->makeIntConstant(
+           static_cast<int>((static_cast<u32>(1) << binding_address_bits) - 1)));
+ 
++  if (features_.direct_shared_memory_loads && features_.spirv_version >= spv::Spv_1_5) {
++    builder_->addCapability(spv::CapabilityShaderNonUniform);
++    builder_->addCapability(spv::CapabilityStorageBufferArrayNonUniformIndexing);
++    // A descriptor index outside the split guest-memory range returned zero from the switch.
++    // Keep that behavior without accessing an invalid descriptor, including negative addresses.
++    const spv::Id binding_valid = builder_->createBinOp(
++        spv::OpULessThan, type_bool, binding_index,
++        builder_->makeUintConstant(static_cast<u32>(1) << binding_count_log2));
++    SPIRVBuilder::IfBuilder valid_binding_if(binding_valid, spv::SelectionControlMaskNone,
++                                            *builder_);
++    id_vector_temp_.clear();
++    id_vector_temp_.push_back(binding_index);
++    id_vector_temp_.push_back(const_int_0_);
++    id_vector_temp_.push_back(binding_address);
++    const spv::Id pointer =
++        builder_->createAccessChain(storage_class, buffers_shared_memory_, id_vector_temp_);
++    // Addresses can vary between invocations, even when most fetches stay in one segment.
++    builder_->addDecoration(binding_index, spv::DecorationNonUniform);
++    builder_->addDecoration(pointer, spv::DecorationNonUniform);
++    const spv::Id value = builder_->createLoad(pointer, spv::NoPrecision);
++    valid_binding_if.MakeEndIf();
++    return valid_binding_if.CreateMergePhi(value, const_uint_0_);
++  }
++
+   auto value_phi_op =
+       std::make_unique<spv::Instruction>(builder_->getUniqueId(), type_uint, spv::OpPhi);
+   value_phi_op->addIdOperand(const_uint_0_);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -360,6 +360,7 @@
+     bool moltenvk_no_contraction_fma = false;
+     bool name_fragment_shaders = false;
+     bool scalarize_static_pixel_registers = false;
++    bool direct_shared_memory_loads = false;
+   };
+ 
+   static constexpr u64 kBlitzTapFilterShader = UINT64_C(0x6AECEF3352000A1D);

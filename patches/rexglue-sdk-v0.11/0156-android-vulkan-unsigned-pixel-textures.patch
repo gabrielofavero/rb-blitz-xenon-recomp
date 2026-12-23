@@ -1,0 +1,443 @@
+# Android unsigned 2D pixel texture variants with live binding proof.
+
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -51,6 +51,8 @@
+   REX_SETTING(bool, android_static_pixel_registers, false,
+               "Emit individual function variables for statically addressed pixel registers",
+               kRestart);
++  REX_SETTING(bool, android_unsigned_pixel_textures, false,
++              "Specialize pixel texture fetches for proven unsigned 2D bindings", kRestart);
+ #endif
+   REX_SETTING(bool, shared_memory_upload_batching, !REX_PLATFORM_ANDROID,
+               "Batch independent guest-memory uploads before eligible Vulkan render passes");
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -80,6 +80,8 @@
+       DepthStencilMode depth_stencil_mode : 3;
+       /** Transient pipeline variant for the Blitz filter's unsigned texture slot zero. */
+       u32 blitz_unsigned_filter : 1;
++      /** Transient Android pipeline variant admitted with valid all-unsigned 2D bindings. */
++      u32 android_unsigned_2d_textures : 1;
+     } pixel;
+     u64 value = 0;
+ 
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+@@ -506,12 +506,15 @@
+ 
+     u32 fetch_constant_index = instr.operands[1].storage_index;
+     u32 fetch_constant_word_0_index = 6 * fetch_constant_index;
+-    const bool blitz_unsigned_filter = IsPixelShader() &&
+-        GetSPIRVShaderModification().pixel.blitz_unsigned_filter &&
+-        features_.image_view_format_swizzle && features_.moltenvk_no_contraction_fma &&
+-        GetCurrentShader().GetUcodeDataHash() == kBlitzTapFilterShader &&
++    const bool unsigned_2d_fetch = IsPixelShader() &&
++        features_.image_view_format_swizzle &&
+         instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+-        instr.dimension == xenos::FetchOpDimension::k2D && fetch_constant_index == 0;
++        instr.dimension == xenos::FetchOpDimension::k2D &&
++        (GetSPIRVShaderModification().pixel.android_unsigned_2d_textures ||
++         (GetSPIRVShaderModification().pixel.blitz_unsigned_filter &&
++          features_.moltenvk_no_contraction_fma &&
++          GetCurrentShader().GetUcodeDataHash() == kBlitzTapFilterShader &&
++          fetch_constant_index == 0));
+ 
+     spv::Id sampler = spv::NoResult;
+     spv::Id image_2d_array_or_cube_unsigned = spv::NoResult;
+@@ -1093,7 +1096,7 @@
+       }
+ 
+       spv::Id swizzled_signs_word = spv::NoResult;
+-      if (!blitz_unsigned_filter) {
++      if (!unsigned_2d_fetch) {
+         id_vector_temp_.clear();
+         id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureSwizzledSigns));
+         id_vector_temp_.push_back(
+@@ -1172,7 +1175,7 @@
+         spv::Id const_uint_2 = builder_->makeUintConstant(2);
+         spv::Id const_uint_sign_signed =
+             builder_->makeUintConstant(std::to_underlying(xenos::TextureSign::kSigned));
+-        if (!blitz_unsigned_filter) {
++        if (!unsigned_2d_fetch) {
+           u32 result_remaining_components = used_result_nonzero_components;
+           u32 result_component_index;
+           while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
+@@ -1199,7 +1202,7 @@
+             }
+           }
+         }
+-        spv::Id is_any_unsigned = blitz_unsigned_filter
++        spv::Id is_any_unsigned = unsigned_2d_fetch
+             ? spv::NoResult : builder_->createUnaryOp(spv::OpLogicalNot, type_bool, is_all_signed);
+ 
+         id_vector_temp_.clear();
+@@ -1585,7 +1588,7 @@
+           }
+           texture_parameters.coords =
+               builder_->createCompositeConstruct(type_float3, id_vector_temp_);
+-          if (blitz_unsigned_filter) {
++          if (unsigned_2d_fetch) {
+             // Register both texture bindings in their usual order so the generic layout also
+             // serves this variant. Only the active unsigned image is sampled.
+             sample_result_unsigned = SampleTextureImage(texture_parameters, image_operands_mask,
+@@ -1675,7 +1678,7 @@
+                     ? builder_->createCompositeExtract(sample_result_unsigned, type_float,
+                                                        result_component_index)
+                     : result[result_component_index];
+-            if (blitz_unsigned_filter) {
++            if (unsigned_2d_fetch) {
+               result[result_component_index] = sample_result_component_unsigned;
+               continue;
+             }
+diff --git a/src/gpu/xenos/vulkan/texture_cache.h b/src/gpu/xenos/vulkan/texture_cache.h
+--- a/src/gpu/xenos/vulkan/texture_cache.h
++++ b/src/gpu/xenos/vulkan/texture_cache.h
+@@ -125,6 +125,10 @@
+ 
+   VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
+                                               xenos::FetchOpDimension dimension, bool is_signed);
++#if REX_PLATFORM_ANDROID
++  // Called after RequestTextures, while the translated shader bindings are current.
++  bool HasValidUnsigned2DPixelBindings(const SPIRVShader& shader) const;
++#endif
+ 
+   SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding) const;
+ 
+diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/texture_cache.cpp
+--- a/src/gpu/xenos/vulkan/texture_cache.cpp
++++ b/src/gpu/xenos/vulkan/texture_cache.cpp
+@@ -639,6 +639,32 @@
+   }
+ }
+ 
++#if REX_PLATFORM_ANDROID
++bool VulkanTextureCache::HasValidUnsigned2DPixelBindings(const SPIRVShader& shader) const {
++  u32 valid_slots = 0;
++  for (const auto& entry : shader.GetTextureBindingsAfterTranslation()) {
++    // Require ordinary 2D bindings throughout. 3D-as-2D views, cube views and
++    // other fetch dimensions remain on the generic translation.
++    if (entry.dimension != xenos::FetchOpDimension::k2D) {
++      return false;
++    }
++    if (entry.is_signed) {
++      continue;
++    }
++    const TextureBinding* binding = GetValidTextureBinding(entry.fetch_constant);
++    if (!binding || !binding->texture ||
++        binding->key.dimension != xenos::DataDimension::k2DOrStacked ||
++        binding->host_swizzle == xenos::REXGPU_SWIZZLE_0000 ||
++        binding->swizzled_signs != kSwizzledSignsUnsigned ||
++        vulkan_texture_bindings_[entry.fetch_constant].image_view_unsigned == VK_NULL_HANDLE) {
++      return false;
++    }
++    valid_slots |= UINT32_C(1) << entry.fetch_constant;
++  }
++  return valid_slots != 0 && valid_slots == shader.GetUsedTextureMaskAfterTranslation();
++}
++#endif
++
+ VkImageView VulkanTextureCache::GetActiveBindingOrNullImageView(u32 fetch_constant_index,
+                                                                 xenos::FetchOpDimension dimension,
+                                                                 bool is_signed) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -710,7 +710,8 @@
+                 "draws={} indexed_draws={} host_elements={} scissor_pixels={} unsigned_draws={} "
+                 "slot0_unsigned_draws={} unclassified_sign_draws={} ps_texture_mask={} "
+                 "slot0_sign_observed_draws={} slot0_signs_or={} ps_static_register_bound={} "
+-                "ps_has_dynamic_gpr={}",
++                "ps_has_dynamic_gpr={} android_unsigned_eligible_draws={} "
++                "android_unsigned_used_draws={}",
+                 frame, submission, selected_draw_pass, draw_pass_span, group.ordinal,
+                 selected_draw_group_span, group.key.pipeline, group.key.pipeline_ready, group.key.vs,
+                 group.key.ps, group.counts.draws, group.counts.indexed_draws,
+@@ -718,7 +719,8 @@
+                 group.counts.slot0_unsigned_draws, group.counts.unclassified_sign_draws,
+                 group.counts.ps_texture_mask, group.counts.slot0_sign_observed_draws,
+                 group.counts.slot0_signs_or, group.key.ps_static_register_bound,
+-                group.key.ps_has_dynamic_gpr);
++                group.key.ps_has_dynamic_gpr, group.counts.android_unsigned_eligible_draws,
++                group.counts.android_unsigned_used_draws);
+     selected_draw_group_span = UINT32_MAX;
+   }
+ 
+@@ -754,14 +756,16 @@
+     REXGPU_INFO("gpu_timing_draw_pass: backend=vulkan frame={} submission={} pass={} draw_span={} "
+                 "width={} height={} draws={} indexed_draws={} host_elements={} scissor_pixels={} "
+                 "groups={} pipelines={} unavailable_draws={} overflow_draws={} transfer_reuses={} "
+-                "timed_groups={} timed_draws={} dropped_groups={} group_first={} group_limit={}",
++                "timed_groups={} timed_draws={} dropped_groups={} group_first={} group_limit={} "
++                "android_unsigned_eligible_draws={} android_unsigned_used_draws={}",
+                 frame, submission, selected_draw_pass, draw_pass_span, selected_draw_extent.width,
+                 selected_draw_extent.height, totals.draws, totals.indexed_draws, totals.host_elements,
+                 totals.scissor_pixels, sampled_draw_pass.GroupCount(), sampled_draw_pass.PipelineCount(),
+                 sampled_draw_pass.UnavailableDraws(), sampled_draw_pass.OverflowDraws(),
+                 sampled_draw_pass.TransferReuses(), selected_draw_groups_timed, selected_draws_timed,
+                 selected_draw_groups_dropped, selected_draw_group_first,
+-                time_selected_draw_groups ? SampledDrawPass::kMaxTimedGroups : 0);
++                time_selected_draw_groups ? SampledDrawPass::kMaxTimedGroups : 0,
++                totals.android_unsigned_eligible_draws, totals.android_unsigned_used_draws);
+     for (u32 i = 0; i < sampled_draw_pass.PipelineCount(); ++i) {
+       const auto& pipeline = sampled_draw_pass.GetPipeline(i);
+       const auto& counts = pipeline.counts;
+@@ -770,14 +774,16 @@
+                   "host_elements={} scissor_pixels={} groups={} first_group={} last_group={} "
+                   "unsigned_draws={} slot0_unsigned_draws={} unclassified_sign_draws={} ps_texture_mask={} "
+                   "slot0_sign_observed_draws={} slot0_signs_or={} ps_static_register_bound={} "
+-                  "ps_has_dynamic_gpr={}",
++                  "ps_has_dynamic_gpr={} android_unsigned_eligible_draws={} "
++                  "android_unsigned_used_draws={}",
+                   frame, submission, selected_draw_pass, draw_pass_span, pipeline.key.pipeline,
+                   pipeline.key.pipeline_ready, pipeline.key.vs, pipeline.key.ps, counts.draws,
+                   counts.indexed_draws, counts.host_elements, counts.scissor_pixels, pipeline.groups,
+                   pipeline.first_group, pipeline.last_group, counts.unsigned_draws,
+                   counts.slot0_unsigned_draws, counts.unclassified_sign_draws, counts.ps_texture_mask,
+                   counts.slot0_sign_observed_draws, counts.slot0_signs_or,
+-                  pipeline.key.ps_static_register_bound, pipeline.key.ps_has_dynamic_gpr);
++                  pipeline.key.ps_static_register_bound, pipeline.key.ps_has_dynamic_gpr,
++                  counts.android_unsigned_eligible_draws, counts.android_unsigned_used_draws);
+     }
+     sampled_draw_pass.End();
+     if (rotate_selected_draw_groups && time_selected_draw_groups) {
+@@ -4622,6 +4628,22 @@
+                   pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
+   }
+ #endif
++#if REX_PLATFORM_ANDROID
++  const bool android_unsigned_eligible =
++      pixel_shader && device_properties.imageViewFormatSwizzle &&
++      GetVulkanSettings().android_unsigned_pixel_textures.Get() &&
++      texture_cache_->HasValidUnsigned2DPixelBindings(*pixel_shader);
++  if (android_unsigned_eligible) {
++    auto variant = pixel_shader_modification;
++    variant.pixel.android_unsigned_2d_textures = 1;
++    auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
++        pixel_shader->GetOrCreateTranslation(variant.value));
++    // The real generic pipeline draws until the independently queued variant
++    // has been successfully created and published.
++    specialized = configure(translation) && !pipeline_is_placeholder &&
++                  pipeline != VK_NULL_HANDLE && pipeline_layout_provider != nullptr;
++  }
++#endif
+   if (!specialized && !configure(pixel_shader_translation)) {
+     return draw_fail("configure_pipeline");
+   }
+@@ -4847,6 +4869,8 @@
+     // A texture binding without a valid host swizzle is conservatively unknown:
+     // the signs getter alone returns unsigned for invalid bindings as well.
+     SampledDrawPass::TextureSigns signs;
++    signs.android_unsigned_eligible = android_unsigned_eligible;
++    signs.android_unsigned_used = specialized;
+     signs.ps_texture_mask = pixel_shader ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0;
+     signs.all_unsigned = signs.ps_texture_mask != 0;
+     signs.unclassified = !signs.ps_texture_mask;
+diff --git a/src/gpu/xenos/vulkan/sampled_draw_pass.h b/src/gpu/xenos/vulkan/sampled_draw_pass.h
+--- a/src/gpu/xenos/vulkan/sampled_draw_pass.h
++++ b/src/gpu/xenos/vulkan/sampled_draw_pass.h
+@@ -37,6 +37,8 @@
+     bool unclassified = false;
+     bool slot0_sign_observed = false;
+     uint32_t slot0_signs = 0;
++    bool android_unsigned_eligible = false;
++    bool android_unsigned_used = false;
+   };
+ 
+   struct Counts {
+@@ -50,6 +52,8 @@
+     uint64_t slot0_sign_observed_draws = 0;
+     uint32_t slot0_signs_or = 0;
+     uint32_t ps_texture_mask = 0;
++    uint64_t android_unsigned_eligible_draws = 0;
++    uint64_t android_unsigned_used_draws = 0;
+ 
+     void Add(uint32_t elements, bool indexed, uint64_t pixels, const TextureSigns& signs) {
+       ++draws;
+@@ -62,6 +66,8 @@
+       slot0_sign_observed_draws += signs.slot0_sign_observed;
+       slot0_signs_or |= signs.slot0_signs;
+       ps_texture_mask |= signs.ps_texture_mask;
++      android_unsigned_eligible_draws += signs.android_unsigned_eligible;
++      android_unsigned_used_draws += signs.android_unsigned_used;
+     }
+   };
+ 
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.h b/src/gpu/xenos/vulkan/pipeline_cache.h
+--- a/src/gpu/xenos/vulkan/pipeline_cache.h
++++ b/src/gpu/xenos/vulkan/pipeline_cache.h
+@@ -290,6 +290,7 @@
+   /** Creation request passed from the command processor thread to the creation threads. */
+   struct PipelineCreationArguments {
+     u8 priority = 0;
++    bool android_unsigned_optional = false;
+     u64 preload_identity = kNoPreloadIdentity;
+     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
+     const IPipelineLayoutProvider* pipeline_layout = nullptr;
+@@ -493,6 +494,8 @@
+                       PipelineCreationArgumentsPriorityComparator>
+       creation_queue_;
+   size_t creation_threads_busy_ = 0;
++  // Queued and running Android texture variants never require a guest draw to wait.
++  size_t android_unsigned_creations_pending_ = 0;
+   bool startup_loading_ = false;
+   std::unique_ptr<rex::platform::Event> creation_completion_event_;
+   bool creation_completion_set_event_ = false;
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -179,6 +179,7 @@
+     logical_processor_count = 6;
+   }
+   creation_threads_busy_ = 0;
++  android_unsigned_creations_pending_ = 0;
+   startup_loading_ = false;
+   creation_completion_event_ = rex::platform::Event::CreateManualResetEvent(true);
+   REX_ASSERT(creation_completion_event_ != nullptr);
+@@ -202,6 +203,12 @@
+     }
+   }
+ 
++#if REX_PLATFORM_ANDROID
++  if (command_processor_.GetVulkanSettings().android_unsigned_pixel_textures.Get()) {
++    REXGPU_INFO("Vulkan Android unsigned 2D pixel variants: native_swizzle={} workers={}",
++                shader_features.image_view_format_swizzle, creation_threads_.size());
++  }
++#endif
+   return true;
+ }
+ 
+@@ -509,6 +516,7 @@
+         const SPIRVShaderTranslator::Modification description_pixel_modification(
+             pipeline_stored_description.description.pixel_shader_modification);
+         if (description_pixel_modification.pixel.blitz_unsigned_filter ||
++            description_pixel_modification.pixel.android_unsigned_2d_textures ||
+             !IsPipelineSupported(pipeline_stored_description.description)) {
+           ++pipeline_storage_skipped_unsupported_count;
+           continue;
+@@ -1035,12 +1043,17 @@
+ 
+   if (!creation_threads_.empty()) {
+     bool startup_loading = false;
++    bool only_optional_android_creations = false;
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       startup_loading = startup_loading_;
+-    }
+-    if (startup_loading || command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
+-      // Runtime draws can skip unready pipelines; keep unbounded creation on workers.
++      only_optional_android_creations = android_unsigned_creations_pending_ != 0 &&
++          android_unsigned_creations_pending_ == creation_queue_.size() + creation_threads_busy_;
++    }
++    if (startup_loading || only_optional_android_creations ||
++        command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
++      // Runtime optional variants have a real generic fallback even in synchronous mode.
++      // Required pipelines keep the existing compile-drain behavior.
+       creation_request_cond_.notify_all();
+     } else {
+       {
+@@ -1093,6 +1106,7 @@
+       creation_queue_.pop();
+     }
+     creation_threads_busy_ = 0;
++    android_unsigned_creations_pending_ = 0;
+     startup_loading_ = false;
+     creation_completion_set_event_ = false;
+     creation_threads_shutdown_from_ = SIZE_MAX;
+@@ -1327,14 +1341,18 @@
+   REX_PROFILE_SCOPE("gpu");
+ #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
+ 
+-  const bool optional_filter = pixel_shader &&
+-      SPIRVShaderTranslator::Modification(pixel_shader->GetModification()).pixel.blitz_unsigned_filter;
+-  // MoltenVK demand compilation queues the real pipeline without creating a placeholder PSO.
+-  const bool use_null_placeholder =
++  const SPIRVShaderTranslator::Modification pixel_modification(
++      pixel_shader ? pixel_shader->GetModification() : 0);
++  const bool android_optional = pixel_modification.pixel.android_unsigned_2d_textures;
++  const bool optional_filter = pixel_modification.pixel.blitz_unsigned_filter || android_optional;
++  // Android optional variants also have an existing real generic fallback, so
++  // scheduling them needs neither a placeholder PSO nor the user async policy.
++  const bool use_null_placeholder = android_optional ||
+       command_processor_.GetVulkanDevice()->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK;
+-  const bool use_async = command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
+-                         !creation_threads_.empty() && pixel_shader &&
+-                         (use_null_placeholder || placeholder_pixel_shader_ != VK_NULL_HANDLE);
++  const bool use_async =
++      (android_optional || command_processor_.GetXenosSettings().async_shader_compilation.Get()) &&
++      !creation_threads_.empty() && pixel_shader &&
++      (use_null_placeholder || placeholder_pixel_shader_ != VK_NULL_HANDLE);
+   if (optional_filter && (!use_async || !use_null_placeholder)) {
+     return false;
+   }
+@@ -1425,9 +1443,11 @@
+         // driver call. is_placeholder also prevents duplicate queued requests.
+         it->second.is_placeholder.store(true, std::memory_order_release);
+         creation_arguments.priority = async_priority;
++        creation_arguments.android_unsigned_optional = android_optional;
+         {
+           std::lock_guard<std::mutex> lock(creation_request_lock_);
+           creation_queue_.push(creation_arguments);
++          android_unsigned_creations_pending_ += android_optional;
+         }
+         creation_request_cond_.notify_one();
+       } else if (!CreatePipeline(creation_arguments)) {
+@@ -1447,6 +1467,13 @@
+            (pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr);
+   }
+ 
++  if (android_optional) {
++    // Bound optional creation backlog while keeping the generic path available.
++    std::lock_guard<std::mutex> lock(creation_request_lock_);
++    if (android_unsigned_creations_pending_ >= 32) {
++      return false;
++    }
++  }
+   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
+   PipelineCreationArguments creation_arguments_real;
+   if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
+@@ -1459,9 +1486,11 @@
+   if (use_async && use_null_placeholder) {
+     pipeline.second.is_placeholder.store(true, std::memory_order_release);
+     creation_arguments_real.priority = async_priority;
++    creation_arguments_real.android_unsigned_optional = android_optional;
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       creation_queue_.push(creation_arguments_real);
++      android_unsigned_creations_pending_ += android_optional;
+     }
+     creation_request_cond_.notify_one();
+     queued_async_creation = true;
+@@ -1520,7 +1549,9 @@
+   if (creation_threads_.empty()) {
+     return startup_loading_;
+   }
+-  return startup_loading_ || !creation_queue_.empty() || creation_threads_busy_ != 0;
++  // Optional Android variants are never required for the submission to finish.
++  return startup_loading_ ||
++      creation_queue_.size() + creation_threads_busy_ > android_unsigned_creations_pending_;
+ }
+ 
+ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
+@@ -3779,6 +3810,7 @@
+     {
+       std::lock_guard<std::mutex> lock(creation_request_lock_);
+       --creation_threads_busy_;
++      android_unsigned_creations_pending_ -= creation_arguments.android_unsigned_optional;
+     }
+   }
+ }
+@@ -3798,6 +3830,10 @@
+     bool created = CreatePipeline(creation_arguments);
+     if (!created) {
+       detail::FailAsyncPipelineCreation(creation_arguments.pipeline->second);
++    }
++    if (creation_arguments.android_unsigned_optional) {
++      std::lock_guard<std::mutex> lock(creation_request_lock_);
++      --android_unsigned_creations_pending_;
+     }
+   }
+ }

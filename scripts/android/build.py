@@ -88,6 +88,9 @@ def stage_assets(stage, validator, build, ndk):
         "config/graphics_preparation.json": "graphics-preparation.json",
         "LICENSE": "LICENSE",
     }
+    for filename in ("Selawik-Regular.ttf", "LiberationSans-Regular.ttf",
+                     "RobotoCondensed-Bold.ttf", "LiberationSans-Bold.ttf"):
+        files[f"assets/fonts/android/{filename}"] = f"assets/fonts/{filename}"
     scheme_index = ["RBBLITZ_CONTROLLER_INDEX_1"]
     for entry in controller_entries(ROOT, validator, "assets/controller"):
         files[entry["from"]] = entry["to"]

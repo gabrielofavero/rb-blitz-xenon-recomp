@@ -1,0 +1,108 @@
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -45,6 +45,9 @@
+ #if REX_PLATFORM_ANDROID
+   REX_SETTING(bool, shared_memory_fine_cpu_write_watches, false,
+               "Use smaller write-watch groups to keep neighboring GPU resources valid", kRestart);
++  REX_SETTING(bool, android_reciprocal_transfer_pitch, false,
++              "Use exact reciprocal multiplication for Vulkan ownership source addresses",
++              kRestart);
+ #endif
+   REX_SETTING(bool, shared_memory_upload_batching, !REX_PLATFORM_ANDROID,
+               "Batch independent guest-memory uploads before eligible Vulkan render passes");
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.h b/src/gpu/xenos/vulkan/render_target_cache.h
+--- a/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -871,7 +871,7 @@
+   VkShaderModule transfer_passthrough_vertex_shader_ = VK_NULL_HANDLE;
+   VkPipelineLayout
+       transfer_pipeline_layouts_[static_cast<size_t>(TransferPipelineLayoutIndex::kCount)] = {};
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   bool reciprocal_transfer_pitch_ = false;
+ #endif
+   /** VK_NULL_HANDLE if failed to create. */
+diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -38,7 +38,7 @@
+ #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+ #include "gpu/xenos/vulkan/render_target_cache.h"
+ #include "gpu/xenos/vulkan/transfer_render_area.h"
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+ #include "gpu/xenos/vulkan/transfer_pitch.h"
+ #endif
+ #include <rex/xenos/fetch.h>
+@@ -633,11 +633,15 @@
+ 
+   if (path_ == Path::kHostRenderTargets) {
+     gamma_render_target_as_unorm16_ = gamma_render_target_as_unorm16_requested;
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     const auto& vulkan_settings = command_processor_.GetVulkanSettings();
++#if REX_PLATFORM_ANDROID
++    reciprocal_transfer_pitch_ = vulkan_settings.android_reciprocal_transfer_pitch.Get();
++#else
+     reciprocal_transfer_pitch_ = device_properties.driverID == VK_DRIVER_ID_MOLTENVK &&
+                                  vulkan_settings.apple_reciprocal_transfer_pitch.Get() &&
+                                  !vulkan_settings.apple_static_transfer_pitch.Get();
++#endif
+     if (reciprocal_transfer_pitch_) {
+       REXGPU_INFO("Vulkan ownership transfers use exact reciprocal source pitch");
+     }
+@@ -768,7 +772,7 @@
+       }
+       u32 transfer_push_constant_dwords =
+           rex::BitCount(transfer_pipeline_layout_info.used_push_constant_dwords);
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+       transfer_push_constant_dwords += reciprocal_transfer_pitch_;
+ #endif
+       transfer_pipeline_layout_push_constant_range.size =
+@@ -2726,7 +2730,7 @@
+     push_constants_member_address = static_cast<u32>(id_vector_temp.size());
+     id_vector_temp.push_back(type_uint);
+   }
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   const u32 push_constants_member_pitch_reciprocal = static_cast<u32>(id_vector_temp.size());
+   if (reciprocal_transfer_pitch_) {
+     id_vector_temp.push_back(type_uint);
+@@ -2772,7 +2776,7 @@
+           type_push_constants, push_constants_member_stencil_mask, spv::DecorationOffset,
+           sizeof(u32) * push_constants_member_stencil_mask);
+     }
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+     if (reciprocal_transfer_pitch_) {
+       builder.addMemberName(type_push_constants, push_constants_member_pitch_reciprocal,
+                             "source_pitch_reciprocal");
+@@ -3096,7 +3100,7 @@
+   }
+   spv::Id source_tile_index_y;
+   spv::Id source_tile_index_x;
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+   if (reciprocal_transfer_pitch_) {
+     id_vector_temp.clear();
+     id_vector_temp.push_back(builder.makeIntConstant(push_constants_member_pitch_reciprocal));
+@@ -5273,7 +5277,7 @@
+           const u32 address_offset =
+               sizeof(u32) * rex::BitCount(transfer_pipeline_layout_info.used_push_constant_dwords &
+                                           (kTransferUsedPushConstantDwordAddressBit - 1));
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+           if (reciprocal_transfer_pitch_) {
+             const u32 address[] = {last_address_constant.constant,
+                                    kTransferPitchReciprocal[last_address_constant.source_pitch]};
+@@ -5298,7 +5302,7 @@
+               u32 stencil_mask_dword =
+                   rex::BitCount(transfer_pipeline_layout_info.used_push_constant_dwords &
+                                 (kTransferUsedPushConstantDwordStencilMaskBit - 1));
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+               stencil_mask_dword += reciprocal_transfer_pitch_;
+ #endif
+               command_buffer.CmdVkPushConstants(

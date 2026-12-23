@@ -1,0 +1,199 @@
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
+@@ -357,6 +357,7 @@
+     bool sample_rate_shading;
+     bool moltenvk_no_contraction_fma = false;
+     bool name_fragment_shaders = false;
++    bool scalarize_static_pixel_registers = false;
+   };
+ 
+   static constexpr u64 kBlitzTapFilterShader = UINT64_C(0x6AECEF3352000A1D);
+@@ -654,6 +655,7 @@
+ 
+   spv::Id GetStorageAddressingIndex(InstructionStorageAddressingMode addressing_mode,
+                                     u32 storage_index, bool is_float_constant = false);
++  spv::Id GetRegisterPointer(InstructionStorageAddressingMode addressing_mode, u32 storage_index);
+   /** Loads the unswizzled operand without sign modifiers as float4. */
+   spv::Id LoadOperandStorage(const InstructionOperand& operand);
+   spv::Id ApplyOperandModifiers(spv::Id operand_value, const InstructionOperand& original_operand,
+@@ -1185,6 +1187,8 @@
+   spv::Id var_main_tfetch_gradients_h_;
+   spv::Id var_main_tfetch_gradients_v_;
+   spv::Id var_main_registers_;
++  // Per-register function variables, only for pixel shaders with absolute GPR addressing.
++  std::vector<spv::Id> var_main_static_registers_;
+   spv::Id var_main_memexport_address_;
+   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
+   /** uint bit field of the eM# elements written by the invocation since the last memory write. */
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+@@ -146,6 +146,7 @@
+ 
+   main_interface_.clear();
+   var_main_registers_ = spv::NoResult;
++  var_main_static_registers_.clear();
+   var_main_memexport_address_ = spv::NoResult;
+   std::ranges::fill(var_main_memexport_data_, spv::NoResult);
+   var_main_memexport_data_written_ = spv::NoResult;
+@@ -500,10 +501,23 @@
+         builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_float3,
+                                  "xe_var_tfetch_gradients_v", const_float3_0);
+     if (GetRegisterCount()) {
+-      spv::Id type_register_array =
+-          builder_->makeArrayType(type_float4, builder_->makeUintConstant(GetRegisterCount()), 1);
+-      var_main_registers_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
+-                                                     type_register_array, "xe_var_registers");
++      // Static-address pixel shaders need no addressable GPR array. Express each
++      // vec4 as its own function variable so the native compiler can allocate it
++      // independently, keeping dynamic addressing and all VS storage unchanged.
++      if (features_.scalarize_static_pixel_registers && IsPixelShader() &&
++          !GetCurrentShader().HasRegisterDynamicAddressing()) {
++        var_main_static_registers_.reserve(GetRegisterCount());
++        for (u32 i = 0; i < GetRegisterCount(); ++i) {
++          var_main_static_registers_.push_back(builder_->createVariable(
++              spv::NoPrecision, spv::StorageClassFunction, type_float4,
++              std::format("xe_var_register_{}", i).c_str()));
++        }
++      } else {
++        spv::Id type_register_array =
++            builder_->makeArrayType(type_float4, builder_->makeUintConstant(GetRegisterCount()), 1);
++        var_main_registers_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
++                                                       type_register_array, "xe_var_registers");
++      }
+     }
+     if (IsSPIRVRectangleListVertexLoopEnabled()) {
+       Modification shader_modification = GetSPIRVShaderModification();
+@@ -2903,14 +2917,12 @@
+     if (i == param_gen_interpolator) {
+       continue;
+     }
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
++    spv::Id register_pointer = GetRegisterPointer(InstructionStorageAddressingMode::kAbsolute, i);
+     builder_->createStore(
+         (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i)))
+             ? builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision)
+             : const_float4_0,
+-        builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+-                                    id_vector_temp_));
++        register_pointer);
+   }
+ 
+   if (param_gen_interpolator != UINT32_MAX) {
+@@ -3002,11 +3014,8 @@
+     id_vector_temp_.push_back(param_gen_z);
+     id_vector_temp_.push_back(param_gen_w);
+     spv::Id param_gen = builder_->createCompositeConstruct(type_float4, id_vector_temp_);
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(param_gen_interpolator)));
+-    builder_->createStore(
+-        param_gen, builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+-                                               id_vector_temp_));
++    builder_->createStore(param_gen, GetRegisterPointer(InstructionStorageAddressingMode::kAbsolute,
++                                                        param_gen_interpolator));
+   }
+ 
+   if (!edram_fragment_shader_interlock_) {
+@@ -3183,28 +3192,41 @@
+   return index;
+ }
+ 
++spv::Id SPIRVShaderTranslator::GetRegisterPointer(InstructionStorageAddressingMode addressing_mode,
++                                                 u32 storage_index) {
++  if (!var_main_static_registers_.empty()) {
++    // The analyzed static bound covers all absolute GPR operands and results.
++    REX_ASSERT(addressing_mode == InstructionStorageAddressingMode::kAbsolute);
++    REX_ASSERT(storage_index < var_main_static_registers_.size());
++    StartNewBlockIfTerminated();
++    return var_main_static_registers_[storage_index];
++  }
++  REX_ASSERT(var_main_registers_ != spv::NoResult);
++  spv::Id index = GetStorageAddressingIndex(addressing_mode, storage_index);
++  id_vector_inner_temp_.clear();
++  id_vector_inner_temp_.push_back(index);
++  return builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
++                                     id_vector_inner_temp_);
++}
++
+ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& operand) {
+-  spv::Id index =
+-      GetStorageAddressingIndex(operand.storage_addressing_mode, operand.storage_index,
+-                                operand.storage_source == InstructionStorageSource::kConstantFloat);
+   StartNewBlockIfTerminated();
+   spv::Id vec4_pointer = spv::NoResult;
+   switch (operand.storage_source) {
+     case InstructionStorageSource::kRegister:
+-      REX_ASSERT(var_main_registers_ != spv::NoResult);
+-      id_vector_inner_temp_.clear();
+-      id_vector_inner_temp_.push_back(index);
+-      vec4_pointer = builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+-                                                 id_vector_inner_temp_);
++      vec4_pointer = GetRegisterPointer(operand.storage_addressing_mode, operand.storage_index);
+       break;
+-    case InstructionStorageSource::kConstantFloat:
++    case InstructionStorageSource::kConstantFloat: {
+       REX_ASSERT(uniform_float_constants_ != spv::NoResult);
++      spv::Id index = GetStorageAddressingIndex(operand.storage_addressing_mode,
++                                                operand.storage_index, true);
+       id_vector_inner_temp_.clear();
+       id_vector_inner_temp_.push_back(const_int_0_);
+       id_vector_inner_temp_.push_back(index);
+       vec4_pointer = builder_->createAccessChain(spv::StorageClassUniform, uniform_float_constants_,
+                                                  id_vector_inner_temp_);
+       break;
++    }
+     default:
+       REX_UNHANDLED_CASE(operand.storage_source);
+   }
+@@ -3302,16 +3324,9 @@
+   switch (result.storage_target) {
+     case InstructionStorageTarget::kNone:
+       break;
+-    case InstructionStorageTarget::kRegister: {
+-      REX_ASSERT(var_main_registers_ != spv::NoResult);
+-      // Call GetStorageAddressingIndex first, as it uses id_vector_inner_temp_.
+-      spv::Id register_index =
+-          GetStorageAddressingIndex(result.storage_addressing_mode, result.storage_index);
+-      id_vector_inner_temp_.clear();
+-      id_vector_inner_temp_.push_back(register_index);
+-      target_pointer = builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+-                                                   id_vector_inner_temp_);
+-    } break;
++    case InstructionStorageTarget::kRegister:
++      target_pointer = GetRegisterPointer(result.storage_addressing_mode, result.storage_index);
++      break;
+     case InstructionStorageTarget::kInterpolator: {
+       REX_ASSERT(IsVertexShader());
+       target_pointer = input_output_interpolators_[result.storage_index];
+diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+--- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
++++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
+@@ -98,6 +98,13 @@
+       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+ 
+   SPIRVShaderTranslator::Features shader_features(vulkan_device);
++#if REX_PLATFORM_ANDROID
++  shader_features.scalarize_static_pixel_registers =
++      command_processor_.GetVulkanSettings().android_static_pixel_registers.Get();
++  if (shader_features.scalarize_static_pixel_registers) {
++    REXGPU_INFO("Vulkan uses individual static pixel GPR variables");
++  }
++#endif
+ #if REX_PLATFORM_MAC
+   shader_features.name_fragment_shaders =
+       vulkan_device->GetProperties().driverID == VK_DRIVER_ID_MOLTENVK &&
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -47,6 +47,9 @@
+               "Use smaller write-watch groups to keep neighboring GPU resources valid", kRestart);
+   REX_SETTING(bool, android_reciprocal_transfer_pitch, false,
+               "Use exact reciprocal multiplication for Vulkan ownership source addresses",
++              kRestart);
++  REX_SETTING(bool, android_static_pixel_registers, false,
++              "Emit individual function variables for statically addressed pixel registers",
+               kRestart);
+ #endif
+   REX_SETTING(bool, shared_memory_upload_batching, !REX_PLATFORM_ANDROID,

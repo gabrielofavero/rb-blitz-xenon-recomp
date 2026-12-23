@@ -42,6 +42,10 @@
 #include "ui/help_topics.h"
 #include "ui/help_layout.h"
 #include "ui/settings_screen.h"
+#ifdef RB_BLITZ_ANDROID
+#include "platform/android_paths.h"
+#include "ui/android_font.h"
+#endif
 #ifdef __APPLE__
 #include "ui/apple_font.h"
 #endif
@@ -236,6 +240,15 @@ void ConfigureCaptionFont(ImFontAtlas* atlas) {
   }
   const std::string directory = SystemFontDirectory();
   static const ImWchar ranges[] = {0x20,0x024F,0x0370,0x052F,0x2000,0x206F,0};
+#ifdef RB_BLITZ_ANDROID
+  const auto font_directory = platform::AndroidAppPaths().resources / "assets" / "fonts";
+  g_caption_font = LoadAndroidCaptionFont(atlas, font_directory, kCaptionBakedSize, ranges);
+  if (g_caption_font) {
+    REXLOG_INFO("help_overlay: Android sans font '{}' baked at {:.0f} px",
+                g_caption_font->GetDebugName(), static_cast<double>(kCaptionBakedSize));
+    return;
+  }
+#endif
 #ifdef __APPLE__
   constexpr const char* names[] = {"ArialMT", "Helvetica"};
   g_caption_font = LoadAppleFont(atlas, kCaptionBakedSize, names, ranges);

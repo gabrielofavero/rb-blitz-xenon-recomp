@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -41,6 +42,10 @@ DRAW_PASS_COUNTERS = ("draw_pass_starts", "draw_entry_barrier_breaks")
 DRAW_PASS_EXIT_COUNTERS = ("draw_pass_end_shared_upload", "draw_pass_end_draw_barrier",
                            "draw_pass_end_draw_target", "draw_pass_end_attachment",
                            "draw_pass_end_texture", "draw_pass_end_submission", "draw_pass_end_other")
+DRAW_PASS_PIXEL_COUNTERS = ("draw_pass_full_pixels", "draw_pass_render_pixels")
+DRAW_PASS_STORE_COUNTERS = ("draw_pass_store_color_total", "draw_pass_store_depth_stencil_total",
+                            "draw_pass_store_color_eligible", "draw_pass_store_depth_stencil_eligible",
+                            "draw_pass_store_none_color", "draw_pass_store_none_depth_stencil")
 GPU_TIMING_PM4_COUNTERS = ("packets", "dwords", "draw_packets", "issued_draws", "copy_draws",
                            "indirect_packets", "wait_packets", "indices_bytes")
 THREAD_CPU_INTERVAL_SECONDS = 1
@@ -812,7 +817,7 @@ def analyze_guest_frame_window(path, window):
                 swap_interval_ms=summarize_values([(b - a) / 1000 for a, b in zip(swaps, swaps[1:])]))
 
 
-def analyze_apple_display_window(path, window, anchor):
+def analyze_apple_display_window(path, window, anchor, platform="Apple"):
     fields = ("present_id", "guest_swap", "submit_steady_us", "result", "actual_present_ns")
     stage_fields = ("fence_wait_us", "acquire_us", "record_us", "overlay_us", "submit_us",
                     "queue_present_us")
@@ -822,25 +827,25 @@ def analyze_apple_display_window(path, window, anchor):
         reader = csv.DictReader(stream)
         has_host_paint = reader.fieldnames == list(fields + paint_fields)
         if not has_host_paint and reader.fieldnames != list(fields):
-            raise ValueError("invalid Apple display timing receipt header")
+            raise ValueError(f"invalid {platform} display timing receipt header")
         rows = [tuple(int(row[field]) for field in reader.fieldnames) for row in reader]
     if not rows:
-        return dict(status="unavailable", reason="no Apple display timing receipts")
+        return dict(status="unavailable", reason=f"no {platform} display timing receipts")
 
     prior_id, prior_submit = rows[0][0] - 1, 0
     for present_id, swap, submit_us, result, actual_ns, *paint in rows:
         if (present_id != prior_id + 1 or present_id < 1 or swap < 0 or submit_us <= 0 or
                 submit_us < prior_submit or not -2**31 <= result < 2**31 or actual_ns < 0):
-            raise ValueError("invalid sequence in Apple display timing receipts")
+            raise ValueError(f"invalid sequence in {platform} display timing receipts")
         prior_id, prior_submit = present_id, submit_us
         if has_host_paint and (any(not 0 <= value < 2**32 for value in paint) or
                                paint[-1] not in (0, 1)):
-            raise ValueError("invalid host paint metrics in Apple display timing receipts")
+            raise ValueError(f"invalid host paint metrics in {platform} display timing receipts")
 
     begin, end = [round(window[field] * 1e6) - anchor["unix_us"] + anchor["steady_us"]
                   for field in ("utc_begin", "utc_end")]
     if end <= begin:
-        raise ValueError("Apple display timing window must span at least one microsecond")
+        raise ValueError(f"{platform} display timing window must span at least one microsecond")
     selected = [row for row in rows if begin <= row[2] < end and row[1] and row[3] in (0, 1000001003)]
     displayed = defaultdict(set)
     for _, swap, _, _, actual_ns, *_ in selected:
@@ -869,7 +874,10 @@ def analyze_apple_display_window(path, window, anchor):
     bracketed = rows[0][2] <= begin and end <= rows[-1][2]
     status = "complete" if bracketed and not (missing or ambiguous) else "partial"
     report = dict(status=status if display_times else "unavailable", source_sha256=sha256(path),
-                  runtime_requirement="Display qualification requires a verified patched MoltenVK binary.",
+                  runtime_requirement=("Android surface timing requires valid driver display observations; "
+                                       "Quest panel timing is independent of headset-wide display cadence."
+                                       if platform == "Android" else
+                                       "Display qualification requires a verified patched MoltenVK binary."),
                   window_selection="Present submissions inside the guest song-clock window.",
                   bracketed=bracketed, retained_rows=len(rows), overwritten_rows=rows[0][0] - 1,
                   successful_guest_presents=len(selected), missing_display_times=missing,
@@ -1582,6 +1590,746 @@ def schedule(pairs, backends):
                 requirement="same-build cold cache seeds its warm run only after a valid completed route")
 
 
+def android_adb(explicit):
+    if explicit:
+        return str(explicit)
+    installed = shutil.which("adb")
+    if installed:
+        return installed
+    executable = "adb.exe" if sys.platform == "win32" else "adb"
+    sdk_roots = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")]
+    if os.environ.get("LOCALAPPDATA"):
+        sdk_roots.append(str(Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk"))
+    for root in filter(None, sdk_roots):
+        candidate = Path(root) / "platform-tools" / executable
+        if candidate.is_file():
+            return str(candidate)
+    raise ValueError("adb is unavailable; pass --adb or configure the Android SDK")
+
+
+def android_collect(args):
+    """Read existing Android logs and OS diagnostics without launching a title."""
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", args.package):
+        raise ValueError("invalid package name")
+    adb = android_adb(args.adb)
+    devices = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, check=True,
+                             timeout=15)
+    online = [line.split()[0] for line in devices.stdout.splitlines()
+              if len(line.split()) >= 2 and line.split()[1] == "device"]
+    if args.serial:
+        if args.serial not in online:
+            raise ValueError(f"requested device {args.serial} is unavailable")
+        serial = args.serial
+    elif len(online) == 1:
+        serial = online[0]
+    else:
+        raise ValueError("select one online adb device with --serial")
+    output = args.output
+    output.mkdir(parents=True)
+    (output / "adb-devices.txt").write_text(devices.stdout, encoding="utf-8")
+    metadata = dict(schema=1, collected_begin_utc=utc_now(), package=args.package, serial=serial,
+                    label=args.label, song_id=args.song_id, cache_state=args.cache_state,
+                    captures={}, limitations=["All OS snapshots describe collection time, not past gameplay.",
+                                               "No app launch, cache reset, settings change or input is performed."])
+
+    def read(name, *command):
+        start = utc_now()
+        try:
+            result = subprocess.run([adb, "-s", serial, *command], capture_output=True, timeout=45)
+        except subprocess.TimeoutExpired:
+            metadata["captures"][name] = dict(status="timeout", begin_utc=start, end_utc=utc_now())
+            return None
+        receipt = dict(status="collected" if result.returncode == 0 else "unavailable",
+                       returncode=result.returncode, begin_utc=start, end_utc=utc_now())
+        metadata["captures"][name] = receipt
+        if result.returncode:
+            receipt["error"] = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
+            return None
+        path = output / name
+        path.write_bytes(result.stdout)
+        receipt.update(bytes=path.stat().st_size, sha256=sha256(path))
+        return result.stdout
+
+    def private(name, path=None):
+        # A non-PTY shell retains the remote command's exit status. exec-out
+        # can report success when cat emitted a missing-file error instead.
+        return read(name, "shell", "-T", "run-as", args.package, "cat",
+                    "files/user/Diagnostics/" + (path or name))
+
+    def identities(name):
+        return read(name, "shell", "run-as", args.package, "ls", "-i", "files/user/Diagnostics")
+
+    before_pid = read("pid-before.txt", "shell", "pidof", args.package)
+    receipts = ("session-info.txt", "previous-session-info.txt")
+    before = {name: private(name) for name in receipts}
+    before_identities = identities("diagnostics-before.txt")
+    for name in ("game.1.log", "game.log", "previous.1.log", "previous.log", "guest-frame-timing.csv",
+                 "android-display-timing.csv"):
+        private(name)
+    after_identities = identities("diagnostics-after.txt")
+    after = {name: private("after-" + name, name) for name in receipts}
+    after_pid = read("pid-after.txt", "shell", "pidof", args.package)
+    for prefix, name in (("current", receipts[0]), ("previous", receipts[1])):
+        same = before[name] is not None and before[name] == after[name]
+        metadata[prefix + "_session_receipt_stable"] = same
+    metadata["app_observed_running"] = bool((before_pid or b"").strip() or (after_pid or b"").strip())
+    if metadata["app_observed_running"]:
+        metadata["limitations"].append("App process existed during collection; logs may append or rotate. "
+                                        "Collect after a clean game exit for final frame receipts.")
+    for prefix, files, name in (("current", ("game.1.log", "game.log"), "current.log"),
+                                ("previous", ("previous.1.log", "previous.log"), "previous-combined.log")):
+        # Logs are rolled in pairs. Check inode identities to detect a rotation while copying.
+        def part_identities(listing):
+            return [line for line in (listing or b"").splitlines()
+                    if any(line.split()[-1:] == [filename.encode()] for filename in files)]
+
+        unchanged = (before_identities is not None and after_identities is not None and
+                     sorted(part_identities(before_identities)) == sorted(part_identities(after_identities)))
+        parts = [output / filename for filename in files if (output / filename).is_file()]
+        if metadata[prefix + "_session_receipt_stable"] and unchanged and parts:
+            combined = output / name
+            with combined.open("wb") as stream:
+                for path in parts:
+                    data = path.read_bytes()
+                    stream.write(data)
+                    if data and not data.endswith(b"\n"):
+                        stream.write(b"\n")
+            metadata[prefix + "_log"] = dict(filename=name, parts=[path.name for path in parts],
+                                             sha256=sha256(combined))
+        elif parts:
+            metadata["limitations"].append(f"{prefix} session receipt or log identities changed while collecting; "
+                                            "raw parts retained without combining them.")
+    read("package.txt", "shell", "dumpsys", "package", args.package)
+    paths = read("apk-paths.txt", "shell", "pm", "path", args.package)
+    for index, line in enumerate((paths or b"").decode("utf-8", errors="replace").splitlines()):
+        if line.startswith("package:") and re.fullmatch(r"/[A-Za-z0-9/_.=+~-]+\.apk", line[8:]):
+            read(f"apk-{index}-sha256.txt", "shell", "sha256sum", line[8:])
+    for prop in ("ro.product.model", "ro.product.cpu.abilist", "ro.soc.model", "ro.build.version.release",
+                 "ro.build.version.sdk", "ro.build.fingerprint"):
+        read(prop + ".txt", "shell", "getprop", prop)
+    read("page-size.txt", "shell", "getconf", "PAGE_SIZE")
+    read("vk.json", "shell", "cmd", "gpu", "vkjson")
+    read("thermalservice.txt", "shell", "dumpsys", "thermalservice")
+    if args.logcat_lines:
+        read("logcat.txt", "logcat", "-d", "-t", str(args.logcat_lines), "-v", "threadtime")
+    metadata["collected_end_utc"] = utc_now()
+    write_json(output / "android-capture.json", metadata)
+    if "current_log" not in metadata and "previous_log" not in metadata:
+        raise ValueError("no stable session log was collected; check run-as access or app restart. "
+                         "Partial evidence is in the capture directory.")
+
+
+def duration_statistics(values, budget_ms):
+    result = summarize_values(values)
+    result.update(mean=sum(values) / len(values) if values else None,
+                  over_budget=sum(value > budget_ms for value in values), budget_ms=budget_ms)
+    return result
+
+
+def android_sampled_gpu_statistics(log, intervals, budget_ms):
+    """Summarize complete sampled submissions without implying full frame coverage."""
+    markers, submissions, invalid = {}, defaultdict(dict), set()
+    scoped_spans = defaultdict(lambda: defaultdict(dict))
+    scoped_span_ids = defaultdict(dict)
+    scoped_drops = defaultdict(Counter)
+    invalid_scopes = set()
+    sample_interval = None
+    sample_scopes = None
+    malformed = 0
+    for line in Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        tag = re.search(r"\b(gpu_timing_sample_frame|gpu_timing_config|gpu_timing_dropped|gpu_timing):", line)
+        if not tag:
+            continue
+        fields = dict(re.findall(r"(\w+)=([^\s]+)", line[tag.end():]))
+        if fields.get("backend") != "vulkan":
+            continue
+        try:
+            if tag[1] == "gpu_timing_config":
+                if "sample_interval" in fields:
+                    sample_interval = gpu_timing_uint(fields, "sample_interval")
+                if "sample_scopes" in fields:
+                    sample_scopes = fields["sample_scopes"] == "true"
+                continue
+            frame = gpu_timing_uint(fields, "frame")
+            if tag[1] == "gpu_timing_sample_frame":
+                first, last, host = (gpu_timing_uint(fields, key) for key in
+                                     ("first_submission", "last_submission", "host_us"))
+                if frame in markers or last < first:
+                    invalid.add(frame)
+                counters = {name: gpu_timing_uint(fields, name)
+                            for name in (*DRAW_PASS_COUNTERS, *DRAW_PASS_EXIT_COUNTERS,
+                                         *DRAW_PASS_PIXEL_COUNTERS, *DRAW_PASS_STORE_COUNTERS)
+                            if name in fields}
+                if (all(name in counters for name in DRAW_PASS_PIXEL_COUNTERS) and
+                        counters["draw_pass_render_pixels"] > counters["draw_pass_full_pixels"]):
+                    invalid.add(frame)
+                for kind in ("color", "depth_stencil"):
+                    names = (f"draw_pass_store_none_{kind}", f"draw_pass_store_{kind}_eligible",
+                             f"draw_pass_store_{kind}_total")
+                    if all(name in counters for name in names) and not (
+                            counters[names[0]] <= counters[names[1]] <= counters[names[2]]):
+                        invalid.add(frame)
+                markers[frame] = dict(first=first, last=last, host=host, counters=counters)
+            elif fields.get("scope") == "submission":
+                submission = gpu_timing_uint(fields, "submission")
+                if tag[1] == "gpu_timing_dropped" or submission in submissions[frame]:
+                    invalid.add(frame)
+                else:
+                    submissions[frame][submission] = gpu_timing_uint(fields, "duration_ns")
+            elif fields.get("scope") in GPU_TIMING_SCOPES:
+                scope = fields["scope"]
+                submission = gpu_timing_uint(fields, "submission")
+                if tag[1] == "gpu_timing_dropped":
+                    scoped_drops[frame][scope] += gpu_timing_uint(fields, "count")
+                else:
+                    span = (submission, gpu_timing_uint(fields, "span"))
+                    samples = scoped_spans[frame][scope]
+                    prior_scope = scoped_span_ids[frame].get(span)
+                    if prior_scope is not None:
+                        invalid_scopes.add((frame, prior_scope))
+                        invalid_scopes.add((frame, scope))
+                    else:
+                        scoped_span_ids[frame][span] = scope
+                        samples[span] = gpu_timing_uint(fields, "duration_ns")
+        except (KeyError, ValueError):
+            malformed += 1
+    windows = []
+    for interval in intervals:
+        selected = {frame: marker for frame, marker in markers.items()
+                    if interval["begin_us"] <= marker["host"] < interval["end_us"]}
+        durations, area_fractions = [], []
+        positions, pass_counters = defaultdict(list), defaultdict(list)
+        submission_counts = Counter()
+        scope_totals, scope_counts = defaultdict(list), defaultdict(list)
+        scope_incomplete, scope_dropped_spans = Counter(), Counter()
+        draw_pass_positions = defaultdict(list)
+        for frame, marker in selected.items():
+            first, last = marker["first"], marker["last"]
+            samples = submissions[frame]
+            if (frame not in invalid and len(samples) == last - first + 1 and
+                    all(first <= submission <= last for submission in samples)):
+                durations.append(sum(samples.values()) / 1e6)
+                submission_counts[len(samples)] += 1
+                for submission, duration_ns in samples.items():
+                    positions[submission - first + 1].append(duration_ns / 1e6)
+                for name, value in marker["counters"].items():
+                    pass_counters[name].append(value)
+                full_pixels = marker["counters"].get("draw_pass_full_pixels", 0)
+                render_pixels = marker["counters"].get("draw_pass_render_pixels")
+                if full_pixels and render_pixels is not None:
+                    area_fractions.append(render_pixels / full_pixels)
+                if sample_scopes or frame in scoped_spans or frame in scoped_drops:
+                    for scope in GPU_TIMING_SCOPES:
+                        if scope == "submission":
+                            continue
+                        scoped = scoped_spans[frame][scope]
+                        drops = scoped_drops[frame][scope]
+                        scope_dropped_spans[scope] += drops
+                        if (drops or (frame, scope) in invalid_scopes or
+                                any(not first <= submission <= last for submission, _ in scoped)):
+                            scope_incomplete[scope] += 1
+                            continue
+                        scope_totals[scope].append(sum(scoped.values()) / 1e6)
+                        scope_counts[scope].append(len(scoped))
+                        if scope == "draw":
+                            for position, duration_ns in enumerate(
+                                    (scoped[key] for key in sorted(scoped)), 1):
+                                draw_pass_positions[position].append(duration_ns / 1e6)
+        if selected:
+            windows.append(dict(interval=interval, sampled_frames=len(selected),
+                                incomplete_frames=len(selected) - len(durations),
+                                submission_sum_ms=duration_statistics(durations, budget_ms),
+                                submission_counts=dict(sorted(submission_counts.items())),
+                                submission_position_ms={position: summarize_values(values)
+                                                        for position, values in sorted(positions.items())},
+                                draw_pass_counters={name: summarize_values(values)
+                                                    for name, values in sorted(pass_counters.items())},
+                                draw_pass_render_area_fraction=summarize_values(area_fractions),
+                                draw_pass_position_ms={position: summarize_values(values)
+                                                       for position, values in sorted(draw_pass_positions.items())},
+                                scope_sum_ms={scope: dict(duration_ms=duration_statistics(scope_totals[scope], budget_ms),
+                                                        span_counts=summarize_values(scope_counts[scope]),
+                                                        incomplete_frames=scope_incomplete[scope],
+                                                        dropped_spans=scope_dropped_spans[scope])
+                                              for scope in GPU_TIMING_SCOPES if scope != "submission" and
+                                              (scope in scope_totals or scope in scope_incomplete)}))
+    return dict(status="sampled" if markers else "unavailable", sample_interval=sample_interval,
+                sample_scopes=sample_scopes, malformed_records=malformed, windows=windows,
+                scope="Sampled GPU submission duration sums; phase assigned by frame-end clock. "
+                      "Gaps between submissions and unsampled frames are excluded. "
+                      "Inclusive draw, attachment, resolve and present scopes may overlap; "
+                      "interpret each scope independently.")
+
+
+def android_targeted_draw_statistics(log, intervals):
+    """Join bounded draw-pass workload receipts to sampled GPU group queries."""
+    frame_markers, passes, pipelines, groups = {}, {}, defaultdict(dict), defaultdict(dict)
+    group_timings, draw_timings, group_drops = {}, {}, Counter()
+    configuration = {}
+    invalid_passes, invalid_groups, invalid_draw_timings = set(), set(), set()
+    malformed = 0
+    pass_fields = ("width", "height", "draws", "indexed_draws", "host_elements", "scissor_pixels",
+                   "groups", "pipelines", "unavailable_draws", "overflow_draws", "transfer_reuses",
+                   "timed_groups", "timed_draws", "dropped_groups", "group_first", "group_limit")
+    workload_fields = ("draws", "indexed_draws", "host_elements", "scissor_pixels", "unsigned_draws",
+                       "slot0_unsigned_draws", "unclassified_sign_draws", "slot0_sign_observed_draws")
+    variant_fields = ("android_unsigned_eligible_draws", "android_unsigned_used_draws")
+
+    def read_variant_counts(fields, receipt):
+        if any(name in fields for name in variant_fields):
+            eligible, used = (gpu_timing_uint(fields, name) for name in variant_fields)
+            if not used <= eligible <= receipt["draws"]:
+                raise ValueError("invalid unsigned variant draw counts")
+            receipt.update(zip(variant_fields, (eligible, used)))
+
+    for line in Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        tag = re.search(r"\b(gpu_timing_draw_config|gpu_timing_draw_pass|gpu_timing_draw_pipeline|"
+                        r"gpu_timing_draw_group|gpu_timing_sample_frame|gpu_timing_dropped|gpu_timing):", line)
+        if not tag:
+            continue
+        fields = dict(re.findall(r"(\w+)=([^\s]+)", line[tag.end():]))
+        if fields.get("backend") != "vulkan":
+            continue
+        try:
+            if tag[1] == "gpu_timing_draw_config":
+                configuration.update(fields)
+                continue
+            frame = gpu_timing_uint(fields, "frame")
+            if tag[1] == "gpu_timing_sample_frame":
+                frame_markers[frame] = (gpu_timing_uint(fields, "host_us"),
+                                        gpu_timing_uint(fields, "first_submission"),
+                                        gpu_timing_uint(fields, "last_submission"))
+                continue
+            if tag[1] in ("gpu_timing", "gpu_timing_dropped"):
+                scope = fields.get("scope")
+                if scope not in ("draw", "draw_group"):
+                    continue
+                submission = gpu_timing_uint(fields, "submission")
+                if tag[1] == "gpu_timing_dropped":
+                    if scope == "draw_group":
+                        group_drops[frame] += gpu_timing_uint(fields, "count")
+                else:
+                    key = frame, submission, gpu_timing_uint(fields, "span")
+                    times = group_timings if scope == "draw_group" else draw_timings
+                    invalid_times = invalid_groups if scope == "draw_group" else invalid_draw_timings
+                    if key in times:
+                        invalid_times.add(key)
+                    else:
+                        times[key] = gpu_timing_uint(fields, "duration_ns") / 1e6
+                continue
+            key = tuple(gpu_timing_uint(fields, name) for name in ("frame", "submission", "pass", "draw_span"))
+            if tag[1] == "gpu_timing_draw_pass":
+                if key in passes:
+                    invalid_passes.add(key)
+                receipt = {name: gpu_timing_uint(fields, name) for name in pass_fields}
+                read_variant_counts(fields, receipt)
+                passes[key] = receipt
+                continue
+            identity = tuple(fields[name].upper() for name in ("pipeline", "vs", "ps"))
+            if not all(re.fullmatch(r"[0-9A-F]{16}", value) for value in identity):
+                raise ValueError("invalid shader identity")
+            workload = {name: gpu_timing_uint(fields, name) for name in workload_fields}
+            read_variant_counts(fields, workload)
+            workload.update(pipeline_ready=fields.get("pipeline_ready") in ("true", "1"),
+                            ps_texture_mask=gpu_timing_uint(fields, "ps_texture_mask"),
+                            slot0_signs_or=gpu_timing_uint(fields, "slot0_signs_or"))
+            if "ps_static_register_bound" in fields:
+                workload["ps_static_register_bound"] = gpu_timing_uint(fields, "ps_static_register_bound")
+            if "ps_has_dynamic_gpr" in fields:
+                workload["ps_has_dynamic_gpr"] = fields["ps_has_dynamic_gpr"] in ("true", "1")
+            if tag[1] == "gpu_timing_draw_pipeline":
+                if identity in pipelines[key]:
+                    invalid_passes.add(key)
+                pipelines[key][identity] = workload
+            else:
+                group = gpu_timing_uint(fields, "group")
+                span = gpu_timing_uint(fields, "span")
+                if group in groups[key]:
+                    invalid_passes.add(key)
+                groups[key][group] = (identity, span, workload)
+        except (KeyError, ValueError):
+            malformed += 1
+    windows = []
+    for interval in intervals:
+        metrics, workloads, timings = defaultdict(list), defaultdict(list), defaultdict(list)
+        group_workloads = defaultdict(list)
+        group_positions = defaultdict(list)
+        pass_durations, timed_group_sums, timed_draw_fractions = [], [], []
+        matched_groups = dropped_groups = pass_frames = 0
+        incomplete_workload_receipts = 0
+        for key, receipt in passes.items():
+            frame, submission, _, draw_span = key
+            marker = frame_markers.get(frame)
+            if (key in invalid_passes or not marker or not marker[1] <= submission <= marker[2] or
+                    not interval["begin_us"] <= marker[0] < interval["end_us"]):
+                continue
+            pass_frames += 1
+            dropped_groups += group_drops[frame]
+            parent_query = frame, submission, draw_span
+            if parent_query in draw_timings and parent_query not in invalid_draw_timings:
+                pass_durations.append(draw_timings[parent_query])
+            for name, value in receipt.items():
+                metrics[name].append(value)
+            if (len(pipelines[key]) != receipt["pipelines"] or
+                    sum(row["draws"] for row in pipelines[key].values()) + receipt["overflow_draws"] != receipt["draws"]):
+                incomplete_workload_receipts += 1
+                continue
+            for identity, workload in pipelines[key].items():
+                workloads[identity].append(workload)
+            timed_ms = 0.0
+            timed_draws = 0
+            for ordinal, (identity, span, workload) in groups[key].items():
+                query = frame, submission, span
+                if query in group_timings and query not in invalid_groups and workload["pipeline_ready"]:
+                    matched_groups += 1
+                    timings[identity].append(group_timings[query])
+                    group_workloads[identity].append(workload)
+                    group_positions[ordinal, identity].append((group_timings[query], workload["draws"]))
+                    timed_ms += group_timings[query]
+                    timed_draws += workload["draws"]
+            if timed_draws and receipt["draws"]:
+                timed_group_sums.append(timed_ms)
+                timed_draw_fractions.append(timed_draws / receipt["draws"])
+        if pass_frames:
+            recipes = []
+            for identity in sorted(set(workloads) | set(timings)):
+                rows = workloads[identity]
+                metadata = rows or group_workloads[identity]
+                recipes.append(dict(pipeline=identity[0], vs=identity[1], ps=identity[2],
+                                    observed_passes=len(rows),
+                                    pipeline_ready=all(row["pipeline_ready"] for row in metadata),
+                                    ps_static_register_bounds=sorted({row["ps_static_register_bound"] for row in metadata
+                                                                      if "ps_static_register_bound" in row}),
+                                    ps_has_dynamic_gpr=sorted({row["ps_has_dynamic_gpr"] for row in metadata
+                                                               if "ps_has_dynamic_gpr" in row}),
+                                    ps_texture_masks=sorted({row["ps_texture_mask"] for row in metadata}),
+                                    slot0_signs_or=sorted({row["slot0_signs_or"] for row in metadata}),
+                                    workload={name: summarize_values([row[name] for row in rows if name in row])
+                                              for name in workload_fields + variant_fields},
+                                    timed_group_workload={name: summarize_values([row[name] for row in group_workloads[identity]
+                                                                                  if name in row])
+                                                          for name in workload_fields + variant_fields},
+                                    gpu_group_ms=summarize_values(timings[identity])))
+            recipes.sort(key=lambda item: (item["gpu_group_ms"]["maximum"] or 0,
+                                           item["workload"]["draws"]["median"] or 0), reverse=True)
+            windows.append(dict(interval=interval, pass_frames=pass_frames,
+                                pass_workload={name: summarize_values(values) for name, values in metrics.items()},
+                                selected_pass_duration_ms=summarize_values(pass_durations),
+                                timed_group_subset_sum_ms=summarize_values(timed_group_sums),
+                                timed_draw_fraction=summarize_values(timed_draw_fractions),
+                                incomplete_workload_receipts=incomplete_workload_receipts,
+                                matched_group_timings=matched_groups, dropped_group_spans=dropped_groups,
+                                timed_group_positions=[dict(group=ordinal, pipeline=identity[0], vs=identity[1],
+                                                            ps=identity[2], duration_ms=summarize_values([row[0] for row in rows]),
+                                                            draws=summarize_values([row[1] for row in rows]))
+                                                       for (ordinal, identity), rows in sorted(group_positions.items())],
+                                pipelines=recipes))
+    return dict(status="sampled" if passes else "unavailable", configuration=configuration,
+                malformed_records=malformed, invalid_pass_receipts=len(invalid_passes), windows=windows,
+                scope="Targeted sampled draw-pass workload and available contiguous group timings. "
+                      "Group timings may cover only a subset of draws and are nested inside the pass.")
+
+
+def android_multimesh_statistics(log, intervals):
+    """Keep sampled multimesh register and CPU upload-prefix evidence by active phase."""
+    config = {}
+    markers = {}
+    passes = set()
+    summaries = defaultdict(dict)
+    details = defaultdict(lambda: defaultdict(dict))
+    invalid = set()
+    malformed = 0
+    counts = ("shader_draw", "guest_primitive", "host_primitive", "guest_elements",
+              "host_elements", "host_vs_type", "index_buffer_type", "f94_size_words",
+              "f94_endian", "f95_size_words", "f95_endian", "prefix_requested_words",
+              "prefix_words", "pages", "valid_pages", "gpu_owned_pages", "cpu_snapshot_pages",
+              "prefix_distinct", "prefix_min", "prefix_max", "lru16_hits", "lru32_hits")
+    raw_registers = ("vgt_draw", "vgt_offset", "vgt_min", "vgt_max", "vs_const",
+                     "c86x", "c254y", "c254z", "f94_dword0", "f94_dword1",
+                     "f95_dword0", "f95_dword1")
+    flags = ("indexed", "pipeline_ready", "memexport", "occlusion", "host_reset",
+             "mesh_prefix_bound")
+    for line in Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        tag = re.search(r"\b(gpu_timing_multimesh(?:_config|_summary)?|"
+                        r"gpu_timing_sample_frame|gpu_timing_draw_pass):", line)
+        if not tag:
+            continue
+        fields = dict(re.findall(r"(\w+)=([^\s]+)", line[tag.end():]))
+        if fields.get("backend") != "vulkan":
+            continue
+        try:
+            if tag[1] == "gpu_timing_multimesh_config":
+                config = {name: gpu_timing_uint(fields, name) for name in
+                          ("pass", "prefix_words", "receipts_per_shader", "shader_count")}
+                continue
+            frame = gpu_timing_uint(fields, "frame")
+            if tag[1] == "gpu_timing_sample_frame":
+                markers[frame] = tuple(gpu_timing_uint(fields, name) for name in
+                                       ("host_us", "first_submission", "last_submission"))
+                continue
+            key = tuple(gpu_timing_uint(fields, name) for name in
+                        ("frame", "submission", "pass", "draw_span"))
+            if tag[1] == "gpu_timing_draw_pass":
+                passes.add(key)
+                continue
+            shader = fields["vs"].upper()
+            if not re.fullmatch(r"[0-9A-F]{16}", shader):
+                raise ValueError("invalid multimesh shader hash")
+            if tag[1] == "gpu_timing_multimesh_summary":
+                row = {name: gpu_timing_uint(fields, name) for name in
+                       ("draws", "host_elements", "receipts")}
+                native_fields = ("native_eligible_draws", "native_used_draws",
+                                 "native_used_host_elements", "native_mesh_indices")
+                if any(name in fields for name in native_fields):
+                    row.update({name: gpu_timing_uint(fields, name) for name in native_fields})
+                    if not (row["native_used_draws"] <= row["native_eligible_draws"] <= row["draws"] and
+                            row["native_mesh_indices"] <= row["native_used_host_elements"] <= row["host_elements"] and
+                            bool(row["native_used_draws"]) == bool(row["native_mesh_indices"]) ==
+                            bool(row["native_used_host_elements"])):
+                        raise ValueError("invalid native multimesh workload receipt")
+                if shader in summaries[key] or row["receipts"] > row["draws"]:
+                    invalid.add(key)
+                summaries[key][shader] = row
+                continue
+            row = {name: gpu_timing_uint(fields, name) for name in counts}
+            for name in raw_registers:
+                if not re.fullmatch(r"[0-9a-fA-F]{8}", fields[name]):
+                    raise ValueError("invalid multimesh register bits")
+                row[name] = fields[name].upper()
+            for name in flags:
+                if fields[name] not in ("true", "false"):
+                    raise ValueError("invalid multimesh boolean")
+                row[name] = fields[name] == "true"
+            row["prefix_status"] = fields["prefix_status"]
+            words = row["prefix_words"]
+            if (not row["shader_draw"] or words > row["prefix_requested_words"] or
+                    not row["prefix_distinct"] <= words or
+                    max(row["lru16_hits"], row["lru32_hits"]) > words or
+                    max(row["valid_pages"], row["gpu_owned_pages"], row["cpu_snapshot_pages"]) > row["pages"] or
+                    (row["prefix_status"] == "complete" and
+                     (not words or words != row["prefix_requested_words"] or
+                      row["gpu_owned_pages"] or row["cpu_snapshot_pages"] != row["pages"] or
+                      row["valid_pages"] != row["pages"])) or
+                    (row["prefix_status"] != "complete" and words)):
+                raise ValueError("invalid multimesh prefix receipt")
+            if row["shader_draw"] in details[key][shader]:
+                invalid.add(key)
+            details[key][shader][row["shader_draw"]] = row
+        except (KeyError, ValueError):
+            malformed += 1
+    windows = []
+    if config:
+        for interval in intervals:
+            aggregate = defaultdict(lambda: dict(draws=0, host_elements=0, receipts=0))
+            observations = []
+            complete = incomplete = 0
+            for key in sorted(passes):
+                frame, submission, ordinal, span = key
+                marker = markers.get(frame)
+                if (ordinal != config["pass"] or not marker or
+                        not marker[1] <= submission <= marker[2] or
+                        not interval["begin_us"] <= marker[0] < interval["end_us"]):
+                    continue
+                rows = summaries[key]
+                if (key in invalid or len(rows) != config["shader_count"] or
+                        any(shader not in rows for shader in details[key]) or
+                        any(row["receipts"] != len(details[key][shader]) or
+                            row["receipts"] > config["receipts_per_shader"] or
+                            any(draw > row["draws"] or
+                                item["prefix_requested_words"] > config["prefix_words"]
+                                for draw, item in details[key][shader].items())
+                            for shader, row in rows.items())):
+                    incomplete += 1
+                    continue
+                complete += 1
+                for shader, row in rows.items():
+                    for name, count in row.items():
+                        aggregate[shader][name] = aggregate[shader].get(name, 0) + count
+                    observations.extend(dict(frame=frame, submission=submission, draw_pass=ordinal,
+                                             draw_span=span, vs=shader, **item)
+                                        for item in details[key][shader].values())
+            if complete or incomplete:
+                windows.append(dict(interval=interval, complete_passes=complete,
+                                    incomplete_passes=incomplete, shader_totals=dict(aggregate),
+                                    prefix_status_counts=dict(Counter(row["prefix_status"] for row in observations)),
+                                    receipts=observations))
+    return dict(status="sampled" if config else "unavailable", configuration=config,
+                malformed_records=malformed, windows=windows,
+                scope="CPU upload snapshot prefixes; modeled index reuse does not prove actual consumed "
+                      "ranges or GPU vertex-cache behavior.")
+
+
+def android_trace_statistics(log, budget_ms):
+    """Use cumulative snapshots for full event counts and exact sites for logged samples."""
+    sites = defaultdict(list)
+    failed = Counter()
+    counters, phases, power, configuration, damaged = {}, [], [], {}, []
+    audio, native_cache, present_queues, display_receipts, write_watches = [], [], [], [], []
+    for number, line in enumerate(Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
+        if "android_power:" in line:
+            power.append(dict(re.findall(r"(\w+)=([^\s]+)", line)))
+        if "vulkan_present_queue:" in line:
+            present_queues.append(dict(re.findall(r"(\w+)=([^\s]+)", line)))
+        if "shared_memory_write_watches:" in line:
+            write_watches.append(dict(re.findall(r"(\w+)=([^\s]+)", line)))
+        if "android_display_timing: wrote " in line:
+            display_receipts.append(line)
+        if ("native pipeline cache" in line.lower() or "shader storage preload" in line.lower() or
+                "vulkan_native_cache_open:" in line or "vulkan_preparation_" in line):
+            native_cache.append(line)
+        if re.search(r"Audio (?:starvation|queue totals|device largest callback gap|queue overflow)", line):
+            audio.append(line)
+        if "shader_trace:" not in line:
+            continue
+        try:
+            fields = dict(re.findall(r'(\w+)=("(?:\\.|[^"\\])*"|[^\s]+)', line))
+            fields = {key: json.loads(value) if value.startswith('"') else value
+                      for key, value in fields.items()}
+            if "summary snapshot=" in line:
+                count, total = int(fields["count"]), int(fields["total_us"])
+                key = fields["phase"], fields["event"]
+                receipt = dict(phase=key[0], event=key[1], snapshot=int(fields["snapshot"]),
+                               reason=fields["reason"], count=count, total_ms=total / 1000,
+                               mean_ms=total / count / 1000 if count else None, max_ms=int(fields["max_us"]) / 1000,
+                               failed=int(fields["failed"]), ge50=int(fields["ge50"]), ge100=int(fields["ge100"]),
+                               ge250=int(fields["ge250"]), suppressed=int(fields["suppressed"]))
+                if key in counters and receipt["snapshot"] < counters[key]["snapshot"]:
+                    raise ValueError("cumulative snapshot regressed")
+                counters[key] = receipt
+            elif "shader_trace: event=" in line:
+                begin, end, duration = (int(fields[key]) for key in ("begin_us", "end_us", "duration_us"))
+                if begin < 0 or end < begin or end - begin != duration:
+                    raise ValueError("invalid event interval")
+                key = fields["phase"], fields["event"], fields["site"]
+                sites[key].append(duration / 1000)
+                failed[key] += fields["success"] == "false"
+            elif "shader_trace: phase=" in line:
+                phases.append(dict(phase=fields["phase"], previous=fields["previous"], t_us=int(fields["t_us"])))
+            elif "shader_trace: config " in line:
+                configuration.update(fields)
+        except (KeyError, ValueError) as error:
+            damaged.append(dict(line=number, reason=str(error)))
+    intervals = [dict(phase=before["phase"], begin_us=before["t_us"], end_us=after["t_us"],
+                      duration_ms=(after["t_us"] - before["t_us"]) / 1000)
+                 for before, after in zip(phases, phases[1:])
+                 if after["previous"] == before["phase"] and after["t_us"] > before["t_us"]]
+    for row in power:
+        seconds = numeric(row.get("sample_s"))
+        host_us = numeric(row.get("host_us"))
+        if row.get("continuous") != "true" or not seconds or host_us is None:
+            continue
+        for interval in intervals:
+            if interval["begin_us"] <= host_us - seconds * 1e6 and host_us <= interval["end_us"]:
+                row["window_phase"] = interval["phase"]
+                break
+        cpu = numeric(row.get("guest_thread_cpu_ms"))
+        if cpu is not None and cpu >= 0:
+            row["guest_thread_cpu_percent"] = cpu / (seconds * 10)
+    details = [dict(phase=phase, event=event, site=site, failed=failed[(phase, event, site)],
+                    duration_ms=duration_statistics(samples, budget_ms))
+               for (phase, event, site), samples in sorted(sites.items())]
+    return dict(source_sha256=sha256(log), phase_transitions=phases, completed_phase_intervals=intervals,
+                configuration=configuration, last_counter_snapshots=list(counters.values()), logged_sites=details,
+                power_samples=power, damaged_lines=damaged, native_cache_records=native_cache, audio_records=audio,
+                present_queues=present_queues, display_receipts=display_receipts,
+                write_watch_samples=write_watches,
+                sampled_gpu=android_sampled_gpu_statistics(log, intervals, budget_ms),
+                targeted_draw=android_targeted_draw_statistics(log, intervals),
+                multimesh=android_multimesh_statistics(log, intervals),
+                capture_complete=bool(counters and all(row["reason"] == "title_stopping" for row in counters.values())),
+                limitations=["Logged individual spans can be thresholded at 50 ms and capped; their percentiles "
+                             "describe only recorded events. Missing sites do not prove zero cost.",
+                             "Event summaries are cumulative across all attempts in a session; never sum snapshots.",
+                             "CPU spans can overlap or nest; no sum represents native GPU time or display cadence.",
+                             "Power samples may mark discontinuous windows."])
+
+
+def android_analyze(capture, session, budget_ms, song_window=None):
+    metadata = json.loads((capture / "android-capture.json").read_text(encoding="utf-8"))
+    receipt = metadata.get(session + "_log")
+    if not receipt or not metadata.get(session + "_session_receipt_stable"):
+        raise ValueError("requested capture has no stable session log")
+    log = capture / receipt["filename"]
+    if sha256(log) != receipt["sha256"]:
+        raise ValueError("combined log changed after collection")
+    trace = android_trace_statistics(log, budget_ms)
+    report = dict(schema=1, session=session, capture=metadata, cpu_trace=trace,
+                  guest_frames=dict(status="unmeasured"), display=dict(status="unmeasured",
+                  reason="successful UI presents and guest swaps are not physical display observations"))
+    frame_path = capture / "guest-frame-timing.csv"
+    if session != "current" or not frame_path.is_file():
+        if song_window:
+            raise ValueError("matched song window requires current-session frame timing data")
+        report["guest_frames"]["reason"] = "no frame receipt for requested session"
+        return report
+    try:
+        if sha256(frame_path) != metadata["captures"][frame_path.name]["sha256"]:
+            raise ValueError("frame receipt changed after collection")
+        rows, anchor = read_guest_frame_capture(frame_path)
+        session_info = dict(line.split("=", 1) for line in
+                            (capture / "session-info.txt").read_text(encoding="utf-8-sig").splitlines() if "=" in line)
+        if anchor["unix_us"] < int(session_info["started_unix_ms"]) * 1000:
+            raise ValueError("frame receipt predates the collected session")
+        segments = defaultdict(list)
+        previous_attempt = None
+        segment = 0
+        for row in rows:
+            if (row["begin_route"] == row["end_route"] == "active_song" and
+                    row["begin_attempt"] == row["end_attempt"] and int(row["begin_attempt"]) > 0):
+                attempt = int(row["begin_attempt"])
+                if previous_attempt != attempt:
+                    segment += 1
+                segments[attempt, segment].append(row)
+                previous_attempt = attempt
+            else:
+                # Pausing can retain the same song attempt. Never count the
+                # paused duration as an active frame interval on resume.
+                previous_attempt = None
+        results = []
+        for (attempt, segment), samples in sorted(segments.items()):
+            draw_starts = sorted(int(row["begin_us"]) for row in samples if row["event"] == "draw")
+            swaps = sorted(int(row["end_us"]) for row in samples if row["event"] == "swap")
+            intervals = [(b - a) / 1000 for a, b in zip(swaps, swaps[1:])]
+            draw_intervals = [(b - a) / 1000 for a, b in zip(draw_starts, draw_starts[1:])]
+            results.append(dict(attempt=attempt, segment=segment,
+                                draw_interval_ms=duration_statistics(draw_intervals, budget_ms),
+                                swap_interval_ms=duration_statistics(intervals, budget_ms),
+                                draw_count=len(draw_starts), swap_count=len(swaps),
+                                swap_fps=1000 * len(intervals) / sum(intervals) if sum(intervals) else None))
+        report["guest_frames"] = dict(status="sampled", clock_anchor=anchor, results=results,
+                                      overwritten_records=int(rows[0]["event_id"]) - 1,
+                                      scope="Consecutive recorded active-song segments within each attempt; "
+                                            "excludes cross-route spans and pause gaps.")
+        active = [row for row in trace["completed_phase_intervals"] if row["phase"] == "active_song"]
+        offset = anchor["unix_us"] - anchor["steady_us"]
+        display_path = capture / "android-display-timing.csv"
+        if display_path.is_file() and trace["display_receipts"]:
+            if sha256(display_path) != metadata["captures"][display_path.name]["sha256"]:
+                raise ValueError("Android display timing receipt changed after collection")
+            windows = []
+            for interval in active:
+                window = {"utc_begin": (interval["begin_us"] + offset) / 1e6,
+                          "utc_end": (interval["end_us"] + offset) / 1e6}
+                windows.append(dict(interval=interval, timing=analyze_apple_display_window(
+                    display_path, window, anchor, "Android")))
+            report["display"] = dict(status="sampled", windows=windows)
+        if song_window:
+            report["matched_song"] = analyze_guest_song(log, frame_path, *song_window, gpu_timing=True)
+        else:
+            # Native query records can be joined using the same steady-clock anchor as the guest CSV.
+            report["gpu_timing"] = []
+            for interval in active:
+                window = {"utc_begin": (interval["begin_us"] + offset) / 1e6,
+                          "utc_end": (interval["end_us"] + offset) / 1e6}
+                report["gpu_timing"].append(dict(interval=interval, timing=analyze_gpu_timing_window(
+                    log, window, report["guest_frames"])))
+    except (KeyError, OSError, ValueError) as error:
+        if song_window:
+            raise ValueError(f"matched song window could not be established: {error}") from error
+        report["guest_frame_or_gpu_timing_error"] = str(error)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1595,6 +2343,22 @@ def main():
     run.add_argument("--output", type=Path, required=True)
     run.add_argument("--interval", type=float, default=.25)
     run.add_argument("--duration", type=float, default=600)
+    android_capture = commands.add_parser("android-collect", help="collect existing Android session evidence via adb")
+    android_capture.add_argument("--adb", type=Path)
+    android_capture.add_argument("--serial")
+    android_capture.add_argument("--package", default="org.rbblitz.android.dev")
+    android_capture.add_argument("--label", help="matched run identifier")
+    android_capture.add_argument("--song-id", help="operator-observed song identity")
+    android_capture.add_argument("--cache-state", choices=("cold", "warm"))
+    android_capture.add_argument("--logcat-lines", type=int, default=4000)
+    android_capture.add_argument("--output", type=Path, required=True)
+    android_report = commands.add_parser("android-analyze", help="analyze an Android capture without device access")
+    android_report.add_argument("--capture", type=Path, required=True)
+    android_report.add_argument("--session", choices=("current", "previous"), default="current")
+    android_report.add_argument("--budget-ms", type=float, default=1000 / 60)
+    android_report.add_argument("--window", type=float, nargs=2, metavar=("BEGIN", "END"),
+                                help="matched song-clock seconds (requires probe_framerate and frame timing)")
+    android_report.add_argument("--output", type=Path, required=True)
     report = commands.add_parser("analyze")
     report.add_argument("--log", type=Path)
     report.add_argument("--samples", type=Path)
@@ -1645,6 +2409,16 @@ def main():
     args = parser.parse_args()
     if args.command == "capture":
         capture(args)
+    elif args.command == "android-collect":
+        if not 0 <= args.logcat_lines <= 20000:
+            parser.error("logcat-lines must be between 0 and 20000")
+        android_collect(args)
+    elif args.command == "android-analyze":
+        if not math.isfinite(args.budget_ms) or args.budget_ms <= 0:
+            parser.error("budget-ms must be finite and positive")
+        if args.window and args.session != "current":
+            parser.error("matched song windows require the current session's frame receipt")
+        write_json(args.output, android_analyze(args.capture, args.session, args.budget_ms, args.window))
     elif args.command == "idle":
         args.pid, args.presentmon = None, None
         capture(args)

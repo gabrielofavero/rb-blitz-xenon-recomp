@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "scope": "Physical Android performance qualification through opt-in current-build A/B routes with matched settings, song fixtures and capture windows.",
+  "capture": "scripts/diagnostics/matched_performance.py android-collect and android-analyze",
+  "cases": [
+    {
+      "id": "AND-PERF-01",
+      "scenario": "Import, launch to the main menu, close normally, and repeat with the same package, profile and settings. Repeat after a compatible update.",
+      "targets": ["quest-3-arm64-adreno-vulkan", "android-arm64-adreno-vulkan", "android-arm64-other-vulkan"],
+      "expected": "All required pipeline recipes are prepared, cache admission and driver feedback are recorded, and warm gameplay avoids preparation spikes.",
+      "automation": {},
+      "pending": "Android device adapter and pinned import/song fixture pending. Post-session collection and analysis are available."
+    },
+    {
+      "id": "AND-PERF-02",
+      "scenario": "Complete the same named song while comparing separate presentation queue, fine CPU write watches and exact event ring waits independently on the same release, matching effective resolution, power-ups, input and FPS target. Repeat in Retail and Ultimate.",
+      "targets": ["quest-3-arm64-adreno-vulkan", "android-arm64-adreno-vulkan", "android-arm64-other-vulkan"],
+      "expected": "Queue, write-watch and ring-wait receipts prove the intended policies; sampled GPU and CPU timing identify workload changes. Guest and visible cadence meet the measured budget, audio stays synchronized, input responds, Results identifies the song, and the score persists.",
+      "automation": {},
+      "host_checks": ["shared_memory_snapshot", "matched_performance_tools_tests.py", "SDK Xenos event write wait"],
+      "pending": "Device navigation, actual display cadence, event wake and write-watch runtime qualification, and song/Results fixture pending."
+    },
+    {
+      "id": "AND-PERF-03",
+      "scenario": "In warmed menu, song and Pause, resize the Quest panel or rotate the phone, interrupt and resume the app, then rebuild the swapchain and quit following a song.",
+      "targets": ["quest-3-arm64-adreno-vulkan", "android-arm64-adreno-vulkan", "android-arm64-other-vulkan"],
+      "expected": "Correct frames and inputs after each transition, valid presentation retirement, no corruption or crash, consistent guest timing.",
+      "automation": {},
+      "pending": "Android native input/lifecycle adapter and visual captures pending."
+    },
+    {
+      "id": "AND-PERF-04",
+      "scenario": "Play repeated matched songs for at least twenty minutes with the chosen FPS target and normal dynamic resolution behavior.",
+      "targets": ["quest-3-arm64-adreno-vulkan", "android-arm64-adreno-vulkan", "android-arm64-other-vulkan"],
+      "expected": "Record sustained cadence, thermal status, memory, CPU/GPU timing and audio starvation with no persistent degradation or uncontrolled memory growth.",
+      "automation": {},
+      "pending": "Device adapter and physical thermal soak pending."
+    },
+    {
+      "id": "AND-PERF-05",
+      "scenario": "Compare capable two-queue and single-queue devices with both settings, admitted fixed/adaptive resolutions, antialiasing, compact RGBA8 targets, bounded draw areas, read-only attachment stores, exact reciprocal transfer addresses, static pixel register representation, unsigned pixel texture variants, direct split shared-memory loads, native indexed multimesh instancing, graphics recovery and screenshot route. Exercise dynamic and legacy render passes.",
+      "targets": ["quest-3-arm64-adreno-vulkan", "android-arm64-adreno-vulkan", "android-arm64-other-vulkan", "android-x86_64-vulkan"],
+      "expected": "Supported topology is admitted and image, UI, timing and fallback behavior remain correct. One-queue devices and explicit disabled setting retain queue 0. Graphics recovery uses coarse CPU write watches and guest ring polling, and unsupported event addresses fall back to polling. Compact targets preserve image contents across promotion, resize, resolves, and unsupported attachment formats. Bounded draw areas contain every emitted draw. Store omission retains pre-pass contents for read-only attachments and preserves all writes, depth/stencil results, clears, queries, and alias fallbacks. Reciprocal transfer addresses preserve pixels and stencil/depth ownership across resize, resolve and format changes. Static pixel register representation preserves shader output and dynamically addressed pixel or vertex fallback. Unsigned 2D specialization preserves pixel output for valid unsigned images and generic fallback for signed, mixed, invalid, unsupported and pending variants. Direct shared-memory loads preserve values for dynamically selected segments, boundaries and invalid descriptor indices, while incapable devices and opt-out use the descriptor switch. Native multimesh preserves exact vertex and instance matrix selection, triangle and blending order, HUD and scene images, including one and multiple instances, and falls back for missing, invalid, GPU-authored or evicted index snapshots, unsupported shapes, out-of-range indices, side effects and pending pipelines.",
+      "automation": {},
+      "host_checks": ["SDK gpu/present policy", "matched_performance_tools_tests.py", "SDK bounded multimesh receipt and read-only upload snapshot fixture", "shared_memory_snapshot native multimesh whole-interval and endian/bounds checks", "SDK translated multimesh SPIR-V interface and validation"],
+      "pending": "Device adapter, single-queue physical device or emulator, and visual/actual display cadence qualification pending."
+    },
+    {
+      "id": "AND-FONT-01",
+      "scenario": "Open Help & Options captions at Normal, Big and Biggest, song search and keyboard, menu music, notification toasts and portrait recovery dialog. Repeat in portrait and landscape with touch/controller, comparing against the same PC routes.",
+      "targets": ["quest-3-arm64-adreno-vulkan", "android-arm64-adreno-vulkan", "android-arm64-other-vulkan", "android-x86_64-vulkan"],
+      "expected": "The packaged proportional caption and condensed/bold host faces load, text and wrapped content fit their allocated regions, and keyboard and toast labels remain readable with proper glyph coverage.",
+      "automation": {},
+      "host_checks": ["android_font", "android_apk_audit_tests.py"],
+      "pending": "Device input adapter and captured visual comparison with Windows remain pending."
+    }
+  ]
+}

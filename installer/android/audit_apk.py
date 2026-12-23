@@ -28,7 +28,15 @@ SYSTEM_LIBRARIES = {
     "libnativewindow.so", "libOpenSLES.so", "libstdc++.so", "libvulkan.so", "libz.so",
 }
 REQUIRED_LIBRARIES = {"libblitz_setup.so", "librb_blitz.so", "libSDL3.so"}
-RUNTIME_RESOURCES = {
+ANDROID_FONT_RESOURCES = {
+    "runtime/assets/fonts/Selawik-Regular.ttf", "runtime/assets/fonts/LiberationSans-Regular.ttf",
+    "runtime/assets/fonts/RobotoCondensed-Bold.ttf", "runtime/assets/fonts/LiberationSans-Bold.ttf",
+}
+ANDROID_FONT_LICENSES = {
+    "runtime/licenses/fonts/Selawik-LICENSE.txt", "runtime/licenses/fonts/Liberation-LICENSE.txt",
+    "runtime/licenses/fonts/Roboto-LICENSE.txt",
+}
+RUNTIME_RESOURCES = ANDROID_FONT_RESOURCES | {
     "runtime/LICENSE", "runtime/graphics-preparation.json", "runtime/assets/messages/feed.json",
     "runtime/assets/controller/Attributions.txt", "runtime/assets/controller/README.md",
 }
@@ -170,6 +178,8 @@ def validate_stage(assets: dict[str, Path], native: dict[str, Path], debug: bool
         raise ValueError("stage is missing packaged runtime resources")
     if REQUIRED_LIBRARIES - native.keys():
         raise ValueError(f"stage is missing required runtime libraries: {sorted(REQUIRED_LIBRARIES - native.keys())}")
+    if (ANDROID_FONT_RESOURCES | ANDROID_FONT_LICENSES) - assets.keys():
+        raise ValueError("stage is missing an approved runtime font or license")
     if debug:
         return
     modules = json.loads((ROOT / "installer/config/runtime-modules.json").read_text(encoding="utf-8"))

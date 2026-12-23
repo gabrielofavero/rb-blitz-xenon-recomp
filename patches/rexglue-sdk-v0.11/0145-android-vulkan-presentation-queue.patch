@@ -1,0 +1,490 @@
+diff --git a/src/gpu/xenos/host/present_policy.h b/src/gpu/xenos/host/present_policy.h
+--- a/src/gpu/xenos/host/present_policy.h
++++ b/src/gpu/xenos/host/present_policy.h
+@@ -44,6 +44,18 @@
+ /** Reports whether a connection made for one vsync value no longer matches the requested value. */
+ constexpr bool IsPaintConnectionVsyncStale(bool connected_vsync, bool requested_vsync) {
+   return connected_vsync != requested_vsync;
++}
++
++/** Request a second graphics queue only for a swapchain that may use it. */
++constexpr u32 VulkanGraphicsQueueCount(bool with_swapchain, bool separate_present_queue,
++                                       u32 available_count) {
++  return with_swapchain && separate_present_queue && available_count >= 2 ? 2 : 1;
++}
++
++/** A second queue in the graphics family is reserved for presentation. */
++constexpr u32 VulkanPresentQueueIndex(u32 graphics_family, u32 present_family,
++                                      u32 enabled_present_family_queues) {
++  return graphics_family == present_family && enabled_present_family_queues >= 2 ? 1 : 0;
+ }
+ 
+ enum class VulkanPresentMode : u8 {
+diff --git a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
+--- a/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
++++ b/src/gpu/xenos/host/vulkan/functions/device_1_0.inc
+@@ -93,6 +93,7 @@
+ REX_VK_FUNCTION(vkResetFences)
+ REX_VK_FUNCTION(vkQueueBindSparse)
+ REX_VK_FUNCTION(vkQueueSubmit)
++REX_VK_FUNCTION(vkQueueWaitIdle)
+ REX_VK_FUNCTION(vkDeviceWaitIdle)
+ REX_VK_FUNCTION(vkUnmapMemory)
+ REX_VK_FUNCTION(vkUpdateDescriptorSets)
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -22,6 +22,7 @@
+ #include <SDL3/SDL.h>
+ #endif
+ #include <rex/string/text.h>
++#include "gpu/xenos/host/present_policy.h"
+ #include "gpu/xenos/host/vulkan/vulkan_device.h"
+ #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+ #include "gpu/xenos/host/vulkan/vulkan_to_string.h"
+@@ -161,8 +162,17 @@
+     REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_dynamic_rendering, 1, 3)
+   }
+ 
++#if REX_PLATFORM_ANDROID
++  bool ext_EXT_swapchain_maintenance1 = false;
++#endif
+   if (with_swapchain) {
+     REX_VK_STRUCT_EXTENSION(KHR_swapchain)
++#if REX_PLATFORM_ANDROID
++    if (settings.separate_present_queue.Get() &&
++        vulkan_instance->GetExtensions().ext_EXT_surface_maintenance1) {
++      REX_VK_LOCAL_EXTENSION(EXT_swapchain_maintenance1)
++    }
++#endif
+ #if REX_PLATFORM_MAC && !TARGET_OS_SIMULATOR
+     if (!settings.apple_display_timing_capture.Get().empty()) {
+       REX_VK_STRUCT_EXTENSION(GOOGLE_display_timing)
+@@ -300,6 +310,11 @@
+   VulkanFeatures<VkPhysicalDeviceRobustness2FeaturesEXT,
+                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT>
+       features_ext_robustness2;
++#if REX_PLATFORM_ANDROID
++  VulkanFeatures<VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT,
++                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT>
++      features_ext_swapchain_maintenance1;
++#endif
+ 
+   if (get_physical_device_properties2_supported) {
+     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+@@ -341,8 +356,21 @@
+     if (device->extensions_.ext_EXT_robustness2) {
+       features_ext_robustness2.Link(supported_features_2, device_create_info);
+     }
++#if REX_PLATFORM_ANDROID
++    if (ext_EXT_swapchain_maintenance1) {
++      features_ext_swapchain_maintenance1.Link(supported_features_2, device_create_info);
++    }
++#endif
+     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
+     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
++#if REX_PLATFORM_ANDROID
++    if (ext_EXT_swapchain_maintenance1) {
++      features_ext_swapchain_maintenance1.enabled.swapchainMaintenance1 =
++          features_ext_swapchain_maintenance1.supported.swapchainMaintenance1;
++      device->extensions_.present_fences =
++          features_ext_swapchain_maintenance1.enabled.swapchainMaintenance1;
++    }
++#endif
+   }
+ 
+   u32 queue_family_count = 0;
+@@ -432,9 +460,17 @@
+     device->queue_family_sparse_binding_ = first_queue_family_sparse_binding;
+   }
+ 
+-  device->queue_families_[device->queue_family_graphics_compute_].queues.resize(
+-      std::max(static_cast<size_t>(1),
+-               device->queue_families_[device->queue_family_graphics_compute_].queues.size()));
++  const u32 graphics_family = device->queue_family_graphics_compute_;
++#if REX_PLATFORM_ANDROID
++  const bool separate_present_queue = settings.separate_present_queue.Get();
++#else
++  constexpr bool separate_present_queue = false;
++#endif
++  const u32 graphics_queue_count = VulkanGraphicsQueueCount(
++      with_swapchain, separate_present_queue, queue_families[graphics_family].queueCount);
++  auto& graphics_queues = device->queue_families_[graphics_family].queues;
++  graphics_queues.resize(std::max(static_cast<size_t>(graphics_queue_count),
++                                  graphics_queues.size()));
+   if (device->queue_family_sparse_binding_ != UINT32_MAX) {
+     device->queue_families_[device->queue_family_sparse_binding_].queues.resize(
+         std::max(static_cast<size_t>(1),
+@@ -699,8 +735,21 @@
+ #undef REX_VK_ENUM_PROPERTY_2
+ #undef REX_VK_FEATURE_2
+ 
+-  const VkResult device_create_result =
++  VkResult device_create_result =
+       ifn.vkCreateDevice(physical_device, &device_create_info, nullptr, &device->device_);
++  if (device_create_result != VK_SUCCESS && graphics_queue_count == 2) {
++    // Some drivers may reject a second queue despite advertising it. Keep the
++    // original single-queue configuration available in this case.
++    REXUI_WARN("Vulkan device: separate presentation queue unavailable ({}), retrying one queue",
++               int(device_create_result));
++    graphics_queues.resize(1);
++    for (auto& info : queue_create_infos) {
++      if (info.queueFamilyIndex == graphics_family) info.queueCount = 1;
++    }
++    device->device_ = VK_NULL_HANDLE;
++    device_create_result =
++        ifn.vkCreateDevice(physical_device, &device_create_info, nullptr, &device->device_);
++  }
+   if (device_create_result != VK_SUCCESS) {
+     REXUI_FAIL(nullptr,
+                "Failed to create a Vulkan logical device from the physical device "
+@@ -789,6 +838,15 @@
+       queue_family.queues[queue_index] = std::make_unique<Queue>(queue, lifecycle);
+     }
+   }
++
++#if REX_PLATFORM_ANDROID
++  for (u32 family = 0; family < queue_family_count; ++family) {
++    REXUI_INFO("vulkan_queue: family={} flags={} available={} enabled={} timestamp_bits={}",
++               family, u32(queue_families[family].queueFlags), queue_families[family].queueCount,
++               device->queue_families_[family].queues.size(),
++               queue_families[family].timestampValidBits);
++  }
++#endif
+ 
+   VkPhysicalDeviceMemoryProperties memory_properties;
+   ifn.vkGetPhysicalDeviceMemoryProperties(physical_device, &memory_properties);
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -204,6 +204,7 @@
+    */
+   struct Extensions {
+     bool ext_KHR_swapchain = false;
++    bool present_fences = false;
+ #if REX_PLATFORM_MAC
+     bool ext_GOOGLE_display_timing = false;
+ #endif
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_instance.cpp b/src/gpu/xenos/host/vulkan/vulkan_instance.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_instance.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_instance.cpp
+@@ -9,7 +9,9 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <algorithm>
+ #include <cstdlib>
++#include <cstring>
+ #include <sstream>
+ #include <string>
+ #include <unordered_map>
+@@ -210,6 +212,26 @@
+       *requested_extension_it->second = true;
+     }
+   }
++
++#if REX_PLATFORM_ANDROID
++  if (with_surface && settings.separate_present_queue.Get() &&
++      vulkan_instance->extensions_.ext_KHR_surface &&
++      vulkan_instance->extensions_.ext_1_1_KHR_get_physical_device_properties2) {
++    const auto supports = [&](const char* name) {
++      return std::any_of(supported_implementation_extensions.begin(),
++                         supported_implementation_extensions.end(),
++                         [&](const VkExtensionProperties& properties) {
++                           return std::strcmp(properties.extensionName, name) == 0;
++                         });
++    };
++    if (supports(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) &&
++        supports(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
++      enabled_extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
++      enabled_extensions.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
++      vulkan_instance->extensions_.ext_EXT_surface_maintenance1 = true;
++    }
++  }
++#endif
+ 
+   // Truncating to this size discards layer provided extensions when layers are absent.
+   const size_t enabled_implementation_extension_count = enabled_extensions.size();
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_instance.h b/src/gpu/xenos/host/vulkan/vulkan_instance.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_instance.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_instance.h
+@@ -110,6 +110,9 @@
+    */
+   struct Extensions {
+     bool ext_KHR_surface = false;
++#if REX_PLATFORM_ANDROID
++    bool ext_EXT_surface_maintenance1 = false;
++#endif
+ #ifdef VK_USE_PLATFORM_XCB_KHR
+     bool ext_KHR_xcb_surface = false;
+ #endif
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -811,6 +811,16 @@
+     return SurfacePaintConnectResult::kFailure;
+   }
+ 
++  paint_context_.present_queue_index = VulkanPresentQueueIndex(
++      vulkan_device_->GetQueueFamilyGraphicsCompute(), paint_context_.present_queue_family,
++      u32(vulkan_device_->GetQueueFamilies()[paint_context_.present_queue_family].queues.size()));
++#if REX_PLATFORM_ANDROID
++  REXUI_INFO("vulkan_present_queue: graphics_family={} graphics_index=0 present_family={} "
++             "present_index={} swapchain_images={} mode_fifo={} present_fences={}",
++             vulkan_device_->GetQueueFamilyGraphicsCompute(), paint_context_.present_queue_family,
++             paint_context_.present_queue_index, paint_context_.swapchain_images.size(),
++             paint_context_.swapchain_is_fifo, vulkan_device_->GetExtensions().present_fences);
++#endif
+   REX_ASSERT(paint_context_.swapchain_framebuffers.empty());
+   paint_context_.swapchain_framebuffers.reserve(paint_context_.swapchain_images.size());
+   VkImageViewCreateInfo image_view_create_info;
+@@ -855,7 +865,28 @@
+       paint_context_.DestroySwapchainAndVulkanSurface();
+       return SurfacePaintConnectResult::kFailure;
+     }
+-    paint_context_.swapchain_framebuffers.emplace_back(image_view, framebuffer);
++    auto& swapchain_framebuffer =
++        paint_context_.swapchain_framebuffers.emplace_back(image_view, framebuffer);
++    if (paint_context_.present_queue_index != 0) {
++      VkSemaphoreCreateInfo semaphore_create_info = {};
++      semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
++      if (dfn.vkCreateSemaphore(device, &semaphore_create_info, nullptr,
++                                &swapchain_framebuffer.present_semaphore) != VK_SUCCESS) {
++        REXUI_ERROR("VulkanPresenter: Failed to create a per-image presentation semaphore");
++        paint_context_.DestroySwapchainAndVulkanSurface();
++        return SurfacePaintConnectResult::kFailure;
++      }
++      if (vulkan_device_->GetExtensions().present_fences) {
++        VkFenceCreateInfo fence_create_info = {};
++        fence_create_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
++        if (dfn.vkCreateFence(device, &fence_create_info, nullptr,
++                              &swapchain_framebuffer.present_fence) != VK_SUCCESS) {
++          REXUI_ERROR("VulkanPresenter: Failed to create a per-image presentation fence");
++          paint_context_.DestroySwapchainAndVulkanSurface();
++          return SurfacePaintConnectResult::kFailure;
++        }
++      }
++    }
+   }
+ 
+   is_vsync_implicit_out = paint_context_.swapchain_is_fifo;
+@@ -928,10 +959,19 @@
+   {
+     VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
+         guest_output_image_refresher_submission_tracker_.AcquireFenceToAdvanceSubmission());
+-    const VulkanDevice::Queue::Acquisition queue_acquisition =
+-        vulkan_device_->AcquireQueue(vulkan_device_->GetQueueFamilyGraphicsCompute(), 0);
+-    if (dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 0, nullptr, fence_acquisition.GetFence()) !=
+-        VK_SUCCESS) {
++    const auto queue_acquisition = [&] {
++      rex::diagnostics::compile_trace::Scope trace_wait(
++          rex::diagnostics::compile_trace::Event::kGpuOperation, "vulkan.refresh_queue_wait");
++      auto acquired = vulkan_device_->AcquireQueue(vulkan_device_->GetQueueFamilyGraphicsCompute(), 0);
++      trace_wait.Success();
++      return acquired;
++    }();
++    rex::diagnostics::compile_trace::Scope trace_submit(
++        rex::diagnostics::compile_trace::Event::kGpuOperation, "vulkan.refresh_driver_submit");
++    const VkResult submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 0, nullptr,
++                                                    fence_acquisition.GetFence());
++    trace_submit.Success(submit_result == VK_SUCCESS);
++    if (submit_result != VK_SUCCESS) {
+       fence_acquisition.MarkFenceSignalFailed();
+     }
+   }
+@@ -1345,6 +1385,29 @@
+ VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
+   if (swapchain != VK_NULL_HANDLE) {
+     submission_tracker.AwaitAllSubmissionsCompletion();
++    if (present_queue_index != 0) {
++      const auto& dfn = vulkan_device->GetFunctions();
++      bool drain_queue = !vulkan_device->GetExtensions().present_fences;
++      // A paint fence covers the signal on queue 0, not the present wait.
++      // Maintenance1 explicitly reports when presentation resources can retire.
++      for (auto& framebuffer : swapchain_framebuffers) {
++        if (framebuffer.present_fence_pending) {
++          const VkResult result = dfn.vkWaitForFences(vulkan_device->GetDevice(), 1,
++                                                      &framebuffer.present_fence, VK_TRUE, UINT64_MAX);
++          if (result != VK_SUCCESS) {
++            REXUI_WARN("VulkanPresenter: Presentation fence retirement returned {}", int(result));
++            drain_queue = true;
++          }
++        }
++      }
++      if (drain_queue) {
++        const auto acquired = vulkan_device->AcquireQueue(present_queue_family, present_queue_index);
++        const VkResult result = dfn.vkQueueWaitIdle(acquired.GetQueue());
++        if (result != VK_SUCCESS) {
++          REXUI_WARN("VulkanPresenter: Presentation queue retirement returned {}", int(result));
++        }
++      }
++    }
+ #if REX_PLATFORM_MAC
+     if (display_timing_capture) {
+       display_timing_capture->ReadCompleted(*vulkan_device, swapchain);
+@@ -1354,6 +1417,12 @@
+   const VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
+   for (const SwapchainFramebuffer& framebuffer : swapchain_framebuffers) {
++    if (framebuffer.present_fence != VK_NULL_HANDLE) {
++      dfn.vkDestroyFence(device, framebuffer.present_fence, nullptr);
++    }
++    if (framebuffer.present_semaphore != VK_NULL_HANDLE) {
++      dfn.vkDestroySemaphore(device, framebuffer.present_semaphore, nullptr);
++    }
+     dfn.vkDestroyFramebuffer(device, framebuffer.framebuffer, nullptr);
+     dfn.vkDestroyImageView(device, framebuffer.image_view, nullptr);
+   }
+@@ -1361,6 +1430,7 @@
+   swapchain_images.clear();
+   swapchain_extent.width = 0;
+   swapchain_extent.height = 0;
++  present_queue_index = 0;
+   VkSwapchainKHR old_swapchain = swapchain;
+   swapchain = nullptr;
+   return old_swapchain;
+@@ -1373,6 +1443,7 @@
+                                                         nullptr);
+   }
+   present_queue_family = UINT32_MAX;
++  present_queue_index = 0;
+   if (vulkan_surface != VK_NULL_HANDLE) {
+     const VulkanInstance* vulkan_instance = vulkan_device->GetVulkanInstance();
+     vulkan_instance->GetFunctions().vkDestroySurfaceKHR(vulkan_instance->GetInstance(),
+@@ -1921,7 +1992,9 @@
+     paint_context_.ui_setup_command_buffer_current_index = SIZE_MAX;
+   }
+   command_buffers[command_buffer_count++] = draw_command_buffer;
+-  VkSemaphore present_semaphore = paint_submission.GetPresentSemaphore();
++  VkSemaphore present_semaphore = paint_context_.present_queue_index != 0
++      ? paint_context_.swapchain_framebuffers[swapchain_image_index].present_semaphore
++      : paint_submission.GetPresentSemaphore();
+   VkSubmitInfo submit_info;
+   submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+   submit_info.pNext = nullptr;
+@@ -1985,6 +2058,19 @@
+   const u64 submit_end = paint_timestamp();
+   host_paint.submit_us = elapsed_us(submit_begin, submit_end);
+ #endif
++  auto& swapchain_framebuffer = paint_context_.swapchain_framebuffers[swapchain_image_index];
++  if (swapchain_framebuffer.present_fence_pending) {
++    rex::diagnostics::compile_trace::Scope trace_wait(
++        rex::diagnostics::compile_trace::Event::kPresent, "vulkan.present_fence_wait");
++    const VkResult result = dfn.vkWaitForFences(device, 1, &swapchain_framebuffer.present_fence,
++                                                VK_TRUE, UINT64_MAX);
++    trace_wait.Success(result == VK_SUCCESS);
++    if (result != VK_SUCCESS) return PaintResult::kNotPresentedConnectionOutdated;
++    swapchain_framebuffer.present_fence_pending = false;
++    if (dfn.vkResetFences(device, 1, &swapchain_framebuffer.present_fence) != VK_SUCCESS) {
++      return PaintResult::kNotPresentedConnectionOutdated;
++    }
++  }
+   VkPresentInfoKHR present_info;
+   present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+   present_info.pNext = nullptr;
+@@ -1994,6 +2080,13 @@
+   present_info.pSwapchains = &paint_context_.swapchain;
+   present_info.pImageIndices = &swapchain_image_index;
+   present_info.pResults = nullptr;
++  VkSwapchainPresentFenceInfoEXT present_fence_info = {};
++  if (swapchain_framebuffer.present_fence != VK_NULL_HANDLE) {
++    present_fence_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT;
++    present_fence_info.swapchainCount = 1;
++    present_fence_info.pFences = &swapchain_framebuffer.present_fence;
++    present_info.pNext = &present_fence_info;
++  }
+ #if REX_PLATFORM_MAC
+   u64 display_submit_steady_us = 0;
+   VkPresentTimeGOOGLE display_time{};
+@@ -2014,8 +2107,14 @@
+   u64 present_qpc_end = 0;
+ #endif
+   {
+-    const VulkanDevice::Queue::Acquisition queue_acquisition =
+-        vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
++    const auto queue_acquisition = [&] {
++      rex::diagnostics::compile_trace::Scope trace_wait(
++          rex::diagnostics::compile_trace::Event::kPresent, "vulkan.present_queue_wait");
++      auto acquired = vulkan_device_->AcquireQueue(paint_context_.present_queue_family,
++                                                   paint_context_.present_queue_index);
++      trace_wait.Success();
++      return acquired;
++    }();
+     rex::diagnostics::compile_trace::Scope trace_present(
+         rex::diagnostics::compile_trace::Event::kPresent, "vulkan.queue_present");
+ #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+@@ -2025,6 +2124,14 @@
+     if (display_time.presentID) display_submit_steady_us = rex::diagnostics::compile_trace::Now();
+ #endif
+     present_result = dfn.vkQueuePresentKHR(queue_acquisition.GetQueue(), &present_info);
++    if (swapchain_framebuffer.present_fence != VK_NULL_HANDLE) {
++      // Surface and out-of-date rejection still enqueues the presentation
++      // waits. Allocation failures, in contrast, leave the fence untouched.
++      swapchain_framebuffer.present_fence_pending =
++          present_result == VK_SUCCESS || present_result == VK_SUBOPTIMAL_KHR ||
++          present_result == VK_ERROR_OUT_OF_DATE_KHR || present_result == VK_ERROR_SURFACE_LOST_KHR ||
++          present_result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT;
++    }
+ #if REX_PLATFORM_MAC
+     host_paint.queue_present_us = elapsed_us(submit_end, paint_timestamp());
+ #endif
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -340,6 +340,11 @@
+ 
+       VkImageView image_view;
+       VkFramebuffer framebuffer;
++      // Used with a dedicated present queue. Reacquiring this image and waiting
++      // on its acquire semaphore proves its earlier present wait is complete.
++      VkSemaphore present_semaphore = VK_NULL_HANDLE;
++      VkFence present_fence = VK_NULL_HANDLE;
++      bool present_fence_pending = false;
+     };
+ 
+     explicit PaintContext(const VulkanDevice* const vulkan_device)
+@@ -456,6 +461,7 @@
+ 
+     VkSurfaceKHR vulkan_surface = VK_NULL_HANDLE;
+     u32 present_queue_family = UINT32_MAX;
++    u32 present_queue_index = 0;
+     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+     VkExtent2D swapchain_extent = {};
+     bool swapchain_is_fifo = false;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -112,6 +112,11 @@
+   REX_SETTING(std::string, apple_display_timing_capture, "",
+               "Write bounded native Apple display timing to this CSV path on shutdown", kRestart);
+ #endif
++#if REX_PLATFORM_ANDROID
++  REX_SETTING(bool, separate_present_queue, true,
++              "Use a separate Vulkan presentation queue when the graphics family has two queues",
++              kStartupOnly);
++#endif
+   REX_SETTING(bool, allow_present_mode_immediate, true, "Allow immediate present mode (no vsync)");
+   REX_SETTING(bool, allow_present_mode_mailbox, true,
+               "Allow mailbox present mode (triple buffering)");
+diff --git a/tests/unit/gpu/present_policy_test.cpp b/tests/unit/gpu/present_policy_test.cpp
+--- a/tests/unit/gpu/present_policy_test.cpp
++++ b/tests/unit/gpu/present_policy_test.cpp
+@@ -70,6 +70,18 @@
+   CHECK_FALSE(IsVsyncImplicit(ChoosePresentSync(false, false)));
+ }
+ 
++REX_TEST_CASE("A dedicated Vulkan present queue is optional and capability bounded", "[gpu][present]") {
++  CHECK(VulkanGraphicsQueueCount(true, true, 1) == 1);
++  CHECK(VulkanGraphicsQueueCount(true, true, 2) == 2);
++  CHECK(VulkanGraphicsQueueCount(true, true, 4) == 2);
++  CHECK(VulkanGraphicsQueueCount(true, false, 4) == 1);
++  CHECK(VulkanGraphicsQueueCount(false, true, 4) == 1);
++  CHECK(VulkanPresentQueueIndex(0, 0, 1) == 0);
++  CHECK(VulkanPresentQueueIndex(0, 0, 2) == 1);
++  CHECK(VulkanPresentQueueIndex(0, 1, 1) == 0);
++  CHECK(VulkanPresentQueueIndex(0, 1, 2) == 0);
++}
++
+ REX_TEST_CASE("A paint connection is stale when the requested vsync differs", "[gpu][present]") {
+   CHECK_FALSE(IsPaintConnectionVsyncStale(true, true));
+   CHECK_FALSE(IsPaintConnectionVsyncStale(false, false));
