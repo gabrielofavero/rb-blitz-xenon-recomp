@@ -1312,6 +1312,95 @@ void TestResolutionProfileCrashRecovery() {
   fs::remove_all(base, code);
 }
 
+void TestXboxPerformancePlusRecovery() {
+  BeginCase("Xbox recovery saves Performance+ and allows either adaptive mode on reopen");
+  std::error_code code;
+  const auto base = fs::temp_directory_path(code) / "rb_blitz-xbox-performance-plus-recovery";
+  fs::remove_all(base, code);
+  fs::create_directories(base, code);
+  constexpr auto mode_id = SettingId::kMobileRenderScaleMode;
+  constexpr auto interface = SettingId::kInterfaceRenderScale;
+  constexpr auto gameplay = SettingId::kGameplayRenderScale;
+  const auto xbox = schema::SettingsForRelease(schema::HostPlatform::kXbox, "0.1.0");
+  const Value tier{.kind = ValueKind::kInt, .integer = 1440};
+  const GraphicsValues adaptive{{interface, tier}, {gameplay, tier}, {mode_id, EnumV("quality")}};
+
+  for (const auto* mode : {"quality", "performance"}) {
+    const auto file = base / (std::string(mode) + ".toml");
+    const auto set_mode = [&](Service& service, const char* token) {
+      const auto snapshot = service.GetSnapshot();
+      const auto transaction = service.BeginEdit(snapshot.revision);
+      CHECK_TRUE(service.Set(transaction, mode_id, EnumV(token), snapshot.capabilities.revision).ok);
+      CHECK_TRUE(service.Commit(transaction).status == CommitStatus::kSaved);
+    };
+    std::string error;
+    {
+      Service service({.settings_file = file}, xbox);
+      CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kMissing);
+      set_mode(service, "quality");
+      GraphicsBootState startup;
+      ResolutionProfileState profiles;
+      CHECK_TRUE(startup.Open(file, &error));
+      CHECK_TRUE(profiles.Open(file, &error));
+      startup.Select(adaptive, adaptive, adaptive, false);
+      CHECK_TRUE(startup.Begin(adaptive, &error));
+      CHECK_TRUE(startup.Rejected(&error));
+      CHECK_FALSE(profiles.Recover(adaptive, &error));
+      CHECK_TRUE(profiles.Begin(adaptive, gameplay, "1440p@3", &error));
+      CHECK_TRUE(profiles.Rejected(&error));
+    }
+    {
+      Service service({.settings_file = file}, xbox);
+      CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+      GraphicsBootState startup;
+      ResolutionProfileState profiles;
+      CHECK_TRUE(startup.Open(file, &error));
+      CHECK_TRUE(profiles.Open(file, &error));
+      CHECK_TRUE(profiles.Recover(adaptive, &error));
+      auto requested = adaptive;
+      auto effective = startup.Select(adaptive, adaptive, adaptive, true);
+      CHECK_TRUE(startup.recovered());
+      SelectXboxPerformancePlusRecovery(service, startup, profiles, requested, effective, &error);
+      CHECK_TRUE(error.empty());
+      CHECK_TRUE(IsToken(service.RequestedValue(mode_id), "performance_plus"));
+      CHECK_TRUE(IsToken(service.EffectiveValue(mode_id), "performance_plus"));
+      CHECK_TRUE(IsToken(requested.at(mode_id), "performance_plus"));
+      CHECK_TRUE(effective.at(interface).integer == 720);
+      CHECK_TRUE(effective.at(gameplay).integer == 720);
+      CHECK_TRUE(startup.Begin(effective, &error));
+      CHECK_TRUE(startup.Presented(&error));
+      CHECK_TRUE(profiles.Begin(requested, interface, "720p@1", &error));
+      CHECK_TRUE(profiles.Closed(&error));
+    }
+    // Reopening the store verifies the fallback was written, while writing
+    // the new selection models the settings commit before the Xbox reopen.
+    {
+      Service service({.settings_file = file}, xbox);
+      CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+      CHECK_TRUE(IsToken(service.RequestedValue(mode_id), "performance_plus"));
+      set_mode(service, mode);
+    }
+    {
+      Service service({.settings_file = file}, xbox);
+      CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
+      auto requested = adaptive;
+      requested[mode_id] = service.EffectiveValue(mode_id);
+      CHECK_TRUE(IsToken(requested.at(mode_id), mode));
+      GraphicsBootState startup;
+      ResolutionProfileState profiles;
+      CHECK_TRUE(startup.Open(file, &error));
+      CHECK_TRUE(profiles.Open(file, &error));
+      CHECK_FALSE(profiles.Recover(requested, &error));
+      const auto effective = startup.Select(requested, requested, requested, false);
+      CHECK_FALSE(startup.recovered());
+      CHECK_FALSE(startup.retrying());
+      CHECK_TRUE(effective.at(interface).integer == 1440);
+      CHECK_TRUE(effective.at(gameplay).integer == 1440);
+    }
+  }
+  fs::remove_all(base, code);
+}
+
 void TestMobileOrientationRecovery() {
   BeginCase("graphics recovery reconciles legacy orientation keys out of mobile journal signatures");
   std::error_code code;
@@ -1439,6 +1528,7 @@ int main() {
   recovery.Query("rbbz-load/recovery/timeout60", &answer); CHECK_FALSE(answer);
   TestSafeProfileDefaultsAndRestore();
   TestResolutionProfileCrashRecovery();
+  TestXboxPerformancePlusRecovery();
   TestMobileOrientationRecovery();
   BeginCase("iOS profiles use ten device-relative heights with a true native endpoint");
   for (const auto native : {DisplayMode{1206,2622}, {2622,1206}, {2048,2732}, {1080,2400}}) {

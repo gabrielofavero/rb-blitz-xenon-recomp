@@ -15,6 +15,14 @@ class IUISystem;
 
 namespace rb_blitz::settings {
 
+#if defined(RB_BLITZ_XBOX_UWP)
+struct DisplayMode;
+
+// Read the active HDMI signal on the CoreWindow's UI thread. An empty size
+// means Xbox did not report an HDMI mode.
+DisplayMode XboxHdmiDisplaySize();
+#endif
+
 // Applies the display token and its two cvars as one runtime operation. The
 // caller may be a guest thread; SDL and cvar work runs on the host UI thread.
 // A successful return confirms native window flags and the cvar readback.

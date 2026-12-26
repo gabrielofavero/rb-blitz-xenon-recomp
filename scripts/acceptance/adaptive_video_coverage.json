@@ -111,8 +111,21 @@
       "pending": "Windows opt-in menu and pause cases require a running qualified fixture and authorization for live input. Sustained load and visual integrity still require game captures and other desktop adapters."
     },
     {
+      "id": "XBOX-RENDER-03",
+      "scenario": "With the importer configured for Game mode and a 2160p HDMI signal, warm a large library and let the menu adapt above 1440p. Enter a pinned song using native AA and verify the first gameplay frames, full song, Results, and a second song. Repeat in Quality and Performance. If a D3D12 render target allocation needs a retry, verify that the same dimensions and sample count render after completed textures are reclaimed.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
+      "pending": "The Series X log shows depth allocation failures on song entry before resolve and upload allocations failed. The installed runtime did not log the first HRESULT. A qualified console input and capture adapter is pending."
+    },
+    {
+      "id": "XBOX-RENDER-04",
+      "scenario": "With an adaptive render allocation rejection recorded, reopen the Xbox importer and verify the recovery notice, saved Performance+ mode and exact 720p rendering. In separate runs, select Quality or Performance, exit Settings and reopen the game. Confirm the selected mode and the model and HDMI startup tier and ceiling in both the menu and a pinned song. Include reselecting the same mode that failed before recovery.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
+      "host_checks": ["settings_graphics"],
+      "pending": "Physical Series X and Series S checks need console input and overlay captures."
+    },
+    {
       "id": "OVERLAY-01",
-      "scenario": "In Video > Display from the menu and Pause, cycle Off and all four corners. Verify three lines of FPS, internal/display pixel heights, and application memory usage/limit. In gameplay and during rotation, compare the changing render and display heights with the platform telemetry and check the overlay placement.",
+      "scenario": "In Video > Display from the menu and Pause, cycle Off and all four corners. Verify three lines of FPS, internal/display pixel heights, and application memory usage/limit. In gameplay and during rotation, compare the changing render and display heights with platform telemetry and check placement. On Xbox, compare the first height with the adaptive tier and the second with active HDMI on 2160p and 1080p signals. Include a 2160p signal with a 1080p CoreWindow and a sub-2160p render height. Check that the second value follows a signal change and shows a dash if no mode is reported.",
       "targets": [
         "windows-x86_64-d3d12",
         "windows-x86_64-vulkan",
@@ -135,7 +148,7 @@
         "settings_screen",
         "settings_bridge_service"
       ],
-      "pending": "Windows opt-in OCR case needs a running qualified fixture and authorization for live input. Mobile, Xbox and other desktop capture adapters remain pending."
+      "pending": "Windows opt-in OCR case needs a running qualified fixture and authorization for live input. Mobile, Xbox and other desktop capture adapters remain pending. Xbox Series X and Series S still need synchronized overlay captures and HDMI mode readbacks."
     }
   ]
 }

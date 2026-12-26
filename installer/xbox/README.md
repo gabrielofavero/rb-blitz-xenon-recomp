@@ -163,9 +163,12 @@ stays at its boot size as the render resolution changes.
 **Performance+** renders at 1280×720. Reopen the game when switching to or from
 Performance+ so it can allocate the render targets and presentation surface for
 the new mode.
+Graphics recovery selects Performance+. To return to adaptive resolution, select
+Quality or Performance in Video → Mode and reopen the game.
 
 **Video → Display** contains **FPS Limit**, **Overlay**, **V-Sync**, and
-**Overscan**. The optional overlay shows FPS and the current internal resolution.
+**Overscan**. The optional overlay shows FPS, the current internal render
+resolution, the active HDMI output resolution, and application memory usage.
 The FPS limit applies live to menus and gameplay. The options are 30 FPS,
 recommended 60 FPS, 120 FPS, and Unlocked. Turn V-Sync off to exceed the standard
 60 Hz guest pacing.

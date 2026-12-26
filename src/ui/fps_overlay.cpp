@@ -20,6 +20,7 @@
 #include "platform/mobile_window_geometry.h"
 #if defined(RB_BLITZ_XBOX_UWP)
 #include <winrt/Windows.System.h>
+#include "settings/display_runtime.h"
 #elif defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
@@ -106,18 +107,30 @@ class FpsOverlay final : public rex::ui::DialogBase {
     auto internal = settings::CurrentInternalRenderSize();
     if (internal.height <= 0)
       internal.height = settings::BootRenderHeight() * graphics->GetSettings().resolution_scale_y.Get();
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_sample_) {
+      memory_ = ReadMemoryUsage();
+#if defined(RB_BLITZ_XBOX_UWP)
+      hdmi_height_ = settings::XboxHdmiDisplaySize().height;
+#endif
+      next_sample_ = now + std::chrono::seconds(1);
+    }
+
+    char resolution[48];
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (hdmi_height_ > 0)
+      std::snprintf(resolution, sizeof(resolution), "%dp / %dp", internal.height, hdmi_height_);
+    else
+      std::snprintf(resolution, sizeof(resolution), "%dp / --", internal.height);
+#else
     int display_height = int(std::lround(display.y * io.DisplayFramebufferScale.y));
     const auto geometry = platform::CurrentMobileWindowGeometry();
     if (geometry.active && geometry.drawable_height > 0) display_height = geometry.drawable_height;
     else if (viewport.drawable_height > 0) display_height = viewport.drawable_height;
-    char resolution[48];
     std::snprintf(resolution, sizeof(resolution), "%dp / %dp", internal.height, display_height);
+#endif
 
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= next_memory_sample_) {
-      memory_ = ReadMemoryUsage();
-      next_memory_sample_ = now + std::chrono::seconds(1);
-    }
     char used[24], total[24], memory[52];
     FormatMemory(used, sizeof(used), memory_.first);
     FormatMemory(total, sizeof(total), memory_.second);
@@ -174,8 +187,11 @@ class FpsOverlay final : public rex::ui::DialogBase {
   }
 
  private:
-  std::chrono::steady_clock::time_point next_memory_sample_{};
+  std::chrono::steady_clock::time_point next_sample_{};
   std::pair<uint64_t, uint64_t> memory_{};
+#if defined(RB_BLITZ_XBOX_UWP)
+  int hdmi_height_ = 0;
+#endif
 };
 }  // namespace
 

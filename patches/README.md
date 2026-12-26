@@ -402,6 +402,13 @@ fence-based retirement. The allocation ceiling counts buffers awaiting
 retirement. A rejected range signals graphics recovery. Patch 0105
 continues to own the CoreWindow and WindowsStore integration.
 
+[0166 Xbox D3D12 render target allocation retry](rexglue-sdk-v0.11/0166-xbox-d3d12-render-target-allocation-retry.patch)
+handles memory exhaustion while creating color and depth targets. It shares
+the normal texture eviction path and retries the same resource after reclaiming
+completed, unpinned textures. Patch 0123 still owns resolve buffer allocation
+and retirement. Only Xbox D3D12 takes the retry path. Desktop D3D12 and Vulkan
+use their existing texture eviction thresholds.
+
 The [0104 outer-edge fill patch](rexglue-sdk-v0.11/0104-scaled-resolve-outer-edge-fill.patch)
 adds independent left and top half-pixel fill control to scaled Xenos resolves.
 It owns shader sampling at resolve boundaries. The 0102 backing-allocation

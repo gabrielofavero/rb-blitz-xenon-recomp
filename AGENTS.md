@@ -82,6 +82,27 @@
 
 # End-to-end testing
 
+- Run authorized Windows live tests on a separate, inactive Win32 desktop by
+  default. Use `scripts/diagnostics/run_background_windows.py` with an isolated
+  test profile, cache, and log path. Keep one below-normal-priority game session
+  at a time and mute only that process. Keep the user's desktop, focus, keyboard,
+  mouse, and audio settings available throughout the run.
+- Drive background sessions through `RBBLITZ_PROBE_PAD_FILE` and capture guest
+  frames through `RBBLITZ_PROBE_CAPTURE_FILE`. Read the per-run log and capture
+  files without switching desktops. Do not use foreground input injection,
+  window activation, or desktop screenshots for background runs. Verify the
+  isolation, input, and guest capture on a short run before starting a batch.
+  If a route requires a visible interactive window, get explicit approval for
+  that route before using the user's desktop.
+- Run background batches under a bounded launcher and stop the whole batch and
+  its test processes when asked to stop. Retain relevant captures and timing
+  receipts according to the scratch cleanup rules. If the workstation stays
+  busy and the below-normal test repeatedly fails to initialize, keep its
+  priority, record the blocked cases, and stop the batch.
+- Use `D:\Games\Rock Band DLCs` as the large Windows DLC stress fixture. Keep the
+  source files and directory untouched. If the scanner writes reports, stage
+  same-volume hard links in an ignored fixture directory and keep all report
+  writes there. Apply add, edit, and remove cases to independent scratch copies.
 - For every feature or bugfix, review the affected player journeys, settings,
   input paths, and target-specific behavior against the
   [E2E plan](docs/plans/todo/2026-12-13-end-to-end-testing-plan.md) and the coverage

@@ -14,6 +14,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/types.h>
 
+#include "diag/dlc_timing.h"
 #include "hooks/dlc.h"
 #include "graphics/preparation_loading.h"
 #include "library/song_management.h"
@@ -25,9 +26,11 @@ REX_EXTERN(__imp__sub_824B5F68);
 
 namespace {
 using rb_blitz::store::PendingDownload;
+namespace timing = rb_blitz::diag::dlc_timing;
 
 std::atomic<bool> g_seen_discovery{false};
 thread_local bool g_state28_started = false;
+thread_local std::optional<timing::Clock::time_point> g_gate_start;
 thread_local std::optional<std::vector<PendingDownload>> g_download_intent;
 thread_local std::vector<PendingDownload> g_discovery_candidates;
 thread_local std::uint64_t g_enumerating_deletion = 0;
@@ -39,6 +42,7 @@ uint32_t Be32(const uint8_t* p) {
 
 void ClearDiscoveryStart() {
   g_state28_started = false;
+  g_gate_start.reset();
   g_discovery_candidates.clear();
 }
 
@@ -49,6 +53,10 @@ void ObserveDiscoveryStart(bool enumerating) {
   }
   if (g_state28_started) return;
   g_state28_started = true;
+  if (timing::Enabled()) {
+    g_gate_start = timing::Clock::now();
+    REXLOG_INFO("dlc_timing: gate_started");
+  }
   g_enumerating_deletion = 0;
   g_enumerating_downloads.clear();
   g_discovery_candidates = g_download_intent ? std::move(*g_download_intent) :
@@ -72,6 +80,14 @@ void CaptureEnumeration() {
     if (!published.contains(job.path.lexically_normal())) continue;
     const auto package = rb_blitz::library::FindCataloguedPackage(job.path);
     if (package && !package->songs.empty()) g_enumerating_downloads.push_back(job.id);
+  }
+}
+
+void StartEnumeration() {
+  CaptureEnumeration();
+  if (const auto started = std::exchange(g_gate_start, std::nullopt)) {
+    REXLOG_INFO("dlc_timing: gate_ready elapsed_ms={:.3f}",
+                timing::Milliseconds(timing::Clock::now() - *started));
   }
 }
 }  // namespace
@@ -99,7 +115,7 @@ extern "C" REX_FUNC(sub_822CA460) {
     REXLOG_INFO("dlc: discovery is waiting for the library scan; yielding to the next frame");
     return;
   }
-  if (enumerating) CaptureEnumeration();
+  if (enumerating) StartEnumeration();
   __imp__sub_822CA460(ctx, base);
 }
 extern "C" REX_FUNC(sub_822CB618) {
@@ -115,7 +131,7 @@ extern "C" REX_FUNC(sub_822CB618) {
     // and LR must not enter this native continuation or its callbacks. Returning
     // here also avoids polling the state we just entered in the same frame.
     REXLOG_INFO("dlc: the fresh library is ready; resuming native discovery");
-    CaptureEnumeration();
+    StartEnumeration();
     __imp__sub_822CA460(ctx, base);
     return;
   }

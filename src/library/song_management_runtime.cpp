@@ -19,6 +19,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/string/text.h>
 
+#include "diag/dlc_timing.h"
 #include "fs/dlc_song_metadata.h"
 #include "util/sha256.h"
 
@@ -52,7 +53,7 @@ void AddStfsHeader(util::Sha256& hash, const std::filesystem::path& path, std::s
   hash.Update(top_hash, sizeof(top_hash));
 }
 
-bool AddMembers(util::Sha256& hash, fs::PackageView& package) {
+bool AddMembers(util::Sha256& hash, fs::PackageView& package, PackageReadTiming* timing) {
   std::map<std::string, const rex::filesystem::MountValidationNode*, std::less<>> members;
   for (const auto& node : package.Nodes()) {
     if (rex::HasFlags(node.info.attributes, rex::filesystem::FileAttributes::kDirectory)) continue;
@@ -67,6 +68,8 @@ bool AddMembers(util::Sha256& hash, fs::PackageView& package) {
     AddField(hash, std::to_string(node->info.size));
     if (!name.ends_with(".mid") && !name.ends_with(".mid.edat")) continue;
     if (!node->info.size || node->info.size > kMaxChartBytes) return false;
+    const diag::dlc_timing::Timer chart(timing ? &timing->charts : nullptr);
+    if (timing) ++timing->chart_opens;
     auto file = package.Files().Open(package.Path(node->info.path), {});
     if (!file) return false;
     for (uint64_t offset = 0; offset < node->info.size;) {
@@ -74,6 +77,7 @@ bool AddMembers(util::Sha256& hash, fs::PackageView& package) {
           std::min<uint64_t>(buffer.size(), node->info.size - offset)));
       const auto read = file->file->Read(chunk, offset);
       if (!read || *read != chunk.size()) return false;
+      if (timing) timing->chart_bytes += *read;
       hash.Update(chunk.data(), chunk.size());
       offset += chunk.size();
     }
@@ -83,12 +87,20 @@ bool AddMembers(util::Sha256& hash, fs::PackageView& package) {
 
 }  // namespace
 
-std::optional<Package> ReadPackage(const std::filesystem::path& path) {
+std::optional<Package> ReadPackage(const std::filesystem::path& path, PackageReadTiming* timing) {
   std::error_code ec;
-  auto view = fs::MountPackage("\\Device\\BlitzSongManagement", path, ec);
+  auto view = [&] {
+    const diag::dlc_timing::Timer mount(timing ? &timing->mount : nullptr);
+    if (timing) ++timing->package_opens;
+    return fs::MountPackage("\\Device\\BlitzSongManagement", path, ec);
+  }();
   if (!view) return std::nullopt;
   std::vector<uint8_t> source_bytes;
-  const auto metadata = fs::ReadDeviceSongMetadata(*view, &source_bytes);
+  const auto metadata = [&] {
+    const diag::dlc_timing::Timer metadata_read(timing ? &timing->metadata : nullptr);
+    if (timing) ++timing->metadata_reads;
+    return fs::ReadDeviceSongMetadata(*view, &source_bytes);
+  }();
   if (metadata.empty()) return std::nullopt;
 
   Package package;
@@ -101,9 +113,12 @@ std::optional<Package> ReadPackage(const std::filesystem::path& path) {
   const bool stfs = view->Mount().type == rex::filesystem::ProviderType::kSTFS;
   package.extracted = !stfs;
   AddField(hash, stfs ? "stfs-1" : "extracted-1");
-  if (stfs) AddStfsHeader(hash, path, package.name);
+  if (stfs) {
+    if (timing) ++timing->header_reopens;
+    AddStfsHeader(hash, path, package.name);
+  }
   AddField(hash, std::string_view(reinterpret_cast<const char*>(source_bytes.data()), source_bytes.size()));
-  if (!AddMembers(hash, *view)) return std::nullopt;
+  if (!AddMembers(hash, *view, timing)) return std::nullopt;
   package.identity = util::ToHex(hash.Final());
   if (package.name.empty()) package.name = rex::string::PathToUTF8(path.filename());
   for (char& c : package.name) {

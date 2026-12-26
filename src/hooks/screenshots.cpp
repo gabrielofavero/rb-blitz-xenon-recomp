@@ -12,6 +12,16 @@
 #include <rex/memory/endian.h>
 #include <rex/memory/mapped_ptr.h>
 
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+#include "fs/atomic_file.h"
+
+#include <charconv>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <string_view>
+#endif
+
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
 #include "localization/catalog.h"
 #include "platform/screenshot_library.h"
@@ -63,6 +73,49 @@ void Configure(rex::kernel::TitleRuntime* runtime) {
   REXLOG_INFO("screenshots: results captures use 24-bit BMP in {}", g_directory.string());
 #endif
 }
+
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+void PollCaptureProbe() {
+  static const auto request = []() -> std::filesystem::path {
+    wchar_t* environment = nullptr;
+    size_t length = 0;
+    if (_wdupenv_s(&environment, &length, L"RBBLITZ_PROBE_CAPTURE_FILE") != 0 || !environment)
+      return {};
+    const std::unique_ptr<wchar_t, decltype(&std::free)> value(environment, std::free);
+    const std::filesystem::path path(value.get());
+    return path.is_absolute() && path.has_filename() ? path : std::filesystem::path{};
+  }();
+  if (request.empty() || !g_runtime || !g_runtime->IsLoaded()) return;
+
+  // The test driver owns the request path. Limit each poll to a single serial
+  // and publish the PNG atomically so readers never see a partial capture.
+  static uint64_t completed_serial = 0;
+  std::ifstream input(request);
+  char command[24]{};
+  if (!input.getline(command, sizeof(command))) return;
+  input.close();
+  const std::string_view text(command);
+  uint64_t serial = 0;
+  const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), serial);
+  if (ec != std::errc{} || end != text.data() + text.size() || serial <= completed_serial) return;
+
+  auto* presentation = REX_INTERFACE(rex::gpu::IGraphicsPresentation);
+  rex::gpu::CaptureImage image;
+  if (!presentation || !presentation->CaptureGuestOutput(image)) return;
+
+  completed_serial = serial;
+  std::string error;
+  const auto png = EncodeScreenshotPng(image.width, image.height, image.stride, image.data, error);
+  const auto output = request.parent_path() / ("frame-" + std::to_string(serial) + ".png");
+  if (png.empty() || !fs::WriteAtomic(output,
+          std::string(reinterpret_cast<const char*>(png.data()), png.size()), &error)) {
+    REXLOG_WARN("diagnostic_capture: serial={} failed: {}", serial, error);
+    return;
+  }
+  REXLOG_INFO("diagnostic_capture: serial={} saved {}x{} to {}", serial, image.width,
+              image.height, output.string());
+}
+#endif
 
 void Capture(PPCContext& ctx, uint8_t* base) {
   if (!g_runtime) { __imp__sub_82205C88(ctx, base); return; }

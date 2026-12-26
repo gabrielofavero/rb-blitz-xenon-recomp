@@ -97,6 +97,7 @@
 #include <rex/platform/file.h>
 #include "settings/runtime_values.h"
 
+#include "diag/dlc_timing.h"
 #include "fs/dlc_layout.h"
 #include "fs/dlc_library.h"
 #include "fs/dlc_song_metadata.h"
@@ -374,6 +375,15 @@ std::mutex g_initial_scan_mutex;
 bool g_initial_scan_pending = false;
 unsigned g_initial_scan_failures = 0;
 
+void LogLibraryTiming(std::string_view route, const fs::LibraryScanResult& library,
+                      const fs::LibraryScanCacheStats& stats) {
+  if (!diag::dlc_timing::Enabled()) return;
+  REXLOG_INFO("dlc_timing: library_scan route={} files={} cache_hits={} header_lookups={} "
+              "walk_ms={:.3f} header_ms={:.3f}",
+              route, library.files_seen, stats.reused, library.files_seen - stats.reused,
+              stats.walk_ms, stats.header_ms);
+}
+
 std::future<BootScanResult> StartBootScan(const std::vector<std::filesystem::path>& roots,
                                           const std::filesystem::path& extracted_root,
                                           const std::filesystem::path& cache_path,
@@ -391,7 +401,8 @@ std::future<BootScanResult> StartBootScan(const std::vector<std::filesystem::pat
       fs::LibraryScanCacheStats cache;
       auto library = use_cache
           ? fs::ScanDlcLibrariesCached(roots, cache_path, content_type, threads, &cache, extracted_root)
-          : fs::ScanDlcLibraries(roots, content_type, threads, extracted_root);
+          : fs::ScanDlcLibraries(roots, content_type, threads, extracted_root, &cache);
+      LogLibraryTiming("boot", library, cache);
       ScanNativeFolders(native_folders, library, false, stop);
       const double scan_ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - started).count();
@@ -492,8 +503,10 @@ fs::LibraryScanResult ScanLibrary(const std::vector<std::filesystem::path>& root
                                   const NativeFolderScan& native_folders, std::stop_token stop,
                                   const char* when, bool deep_refresh) {
   const auto start = std::chrono::steady_clock::now();
+  fs::LibraryScanCacheStats stats;
   fs::LibraryScanResult result = fs::ScanDlcLibraries(roots, force_content_type, scan_threads,
-                                                     extracted_root);
+                                                     extracted_root, &stats);
+  LogLibraryTiming(when, result, stats);
   ScanNativeFolders(native_folders, result, true, stop, deep_refresh);
   REXLOG_INFO("dlc: {} scanned roots='{}' content_type={:08X} packages={} files={} scan_ms={:.3f}",
               when, JoinLibraryRoots(roots), force_content_type, result.items.size(),
@@ -973,6 +986,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     fs::LibraryScanCacheStats cache;
     library = fs::ScanDlcLibrariesCached(library_roots, identity_cache_path,
                                          force_content_type, g_scan_threads, &cache, g_extracted_root);
+    LogLibraryTiming("boot", library, cache);
     REXLOG_INFO("dlc: this boot scan_ms={:.3f} cache_loaded={} reused={} read={} saved={}",
                 std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - started).count(),
@@ -989,7 +1003,14 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     g_structured_paths.push_back(package.host_path);
 
   if (scan_deferred) {
+    const bool measure = diag::dlc_timing::Enabled();
+    const auto candidates_started = measure ? std::chrono::steady_clock::now()
+                                            : std::chrono::steady_clock::time_point{};
     const auto candidates = WalkLibraryCandidates(library_roots, g_extracted_root);
+    if (measure) {
+      REXLOG_INFO("dlc_timing: boot_candidates files={} walk_ms={:.3f}", candidates.size(),
+                  diag::dlc_timing::Milliseconds(std::chrono::steady_clock::now() - candidates_started));
+    }
     {
       const std::lock_guard<std::mutex> lock(g_package_paths_mutex);
       g_package_paths = g_structured_paths;

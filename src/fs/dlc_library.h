@@ -53,6 +53,7 @@
 #include <windows.h>
 #endif
 
+#include "diag/dlc_timing.h"
 #include "fs/dlc_layout.h"
 
 namespace rb_blitz::fs {
@@ -287,6 +288,8 @@ struct LibraryScanCacheStats {
   std::size_t read = 0;
   bool loaded = false;
   bool saved = false;
+  double walk_ms = 0;
+  double header_ms = 0;
 };
 
 // Splits a ';'-separated cvar value into trimmed, non-empty entries. Paths may
@@ -696,6 +699,10 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
   LibraryScanCacheStats stats;
   detail::IdentityCache cached;
   if (!cache_path.empty()) stats.loaded = detail::LoadIdentityCache(cache_path, &cached);
+  using diag::dlc_timing::Clock;
+  using diag::dlc_timing::Milliseconds;
+  const bool measure = cache_stats && diag::dlc_timing::Enabled();
+  const auto walk_started = measure ? Clock::now() : Clock::time_point{};
 
   // The walk first, on this thread: it is directory reads and the sizes the directory
   // entries already carry (measured 2 ms for 1,402 packages), and it is what fixes the
@@ -826,6 +833,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
 
   // Then the headers, on a pool when there is one. Every job writes only its own
   // outcome, so the workers share nothing but the queue.
+  const auto headers_started = measure ? Clock::now() : Clock::time_point{};
   std::vector<detail::LibraryJobOutcome> outcomes(jobs.size());
   const detail::IdentityCache& reusable = cached;
   const auto read_one = [&](const std::size_t index) {
@@ -879,6 +887,10 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
     }
   }
 
+  if (measure) {
+    stats.walk_ms = Milliseconds(headers_started - walk_started);
+    stats.header_ms = Milliseconds(Clock::now() - headers_started);
+  }
   if (!cache_path.empty()) {
     detail::IdentityCache current;
     for (std::size_t i = 0; i < jobs.size(); ++i) {
@@ -952,8 +964,9 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
 inline LibraryScanResult ScanDlcLibraries(const std::vector<std::filesystem::path>& roots,
                                           const uint32_t force_content_type = 0,
                                           const uint32_t scan_threads = 0,
-                                          const std::filesystem::path& structured_root = {}) {
-  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, {}, nullptr, structured_root);
+                                          const std::filesystem::path& structured_root = {},
+                                          LibraryScanCacheStats* stats = nullptr) {
+  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, {}, stats, structured_root);
 }
 
 // A boot scan reuses raw header identities for files whose path, size and mtime have

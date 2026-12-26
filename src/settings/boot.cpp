@@ -24,7 +24,6 @@
 #include <windows.h>
 #include <GamingDeviceInformation.h>
 #include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Graphics.Display.Core.h>
 #include <winrt/Windows.Graphics.Display.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
@@ -239,21 +238,6 @@ XboxModel DetectXboxModel() {
     case GAMING_DEVICE_DEVICE_ID_XBOX_ONE_X_DEVKIT: return XboxModel::kOneX;
     default: return XboxModel::kOther;
   }
-}
-
-DisplayMode XboxHdmiDisplaySize() {
-  try {
-    const auto display =
-        winrt::Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
-    const auto mode = display ? display.GetCurrentDisplayMode() : nullptr;
-    if (mode) {
-      return {static_cast<int32_t>(mode.ResolutionWidthInRawPixels()),
-              static_cast<int32_t>(mode.ResolutionHeightInRawPixels())};
-    }
-  } catch (const winrt::hresult_error& error) {
-    REXLOG_WARN("Xbox HDMI mode is unavailable: {}", winrt::to_string(error.message()));
-  }
-  return {};
 }
 #endif
 
@@ -1067,7 +1051,19 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       diagnostics_.push_back(
           "the saved graphics request failed to present before; this boot retries it once");
     }
-    if (graphics_boot_.recovered() || forced_safe || profile_recovery) {
+    const bool startup_recovered = graphics_boot_.recovered();
+    if (startup_recovered || forced_safe || profile_recovery) {
+#if defined(RB_BLITZ_XBOX_UWP)
+      if (!forced_safe && MobileRenderScaleAutomatic()) {
+        error.clear();
+        SelectXboxPerformancePlusRecovery(*service_, graphics_boot_, resolution_profile_state_,
+                                         wanted, selected, &error);
+        if (!error.empty()) diagnostics_.push_back(error);
+        mobile_automatic_recovery_request_ = wanted;
+        mobile_render_scale_mode_ = MobileRenderScaleMode::kPerformancePlus;
+        diagnostics_.push_back("Xbox graphics recovery selected Performance+");
+      }
+#endif
       ApplyReleaseGraphicsRules(selected, schema::CurrentReleaseSettings());
       std::map<SettingId, Value> recovered_layout;
       for (const auto id : {SettingId::kForce16By9, SettingId::kInterfaceOrientation,
@@ -1123,13 +1119,15 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
           pixels.height = recovered.guest_size.height * recovered.draw_scale;
         }
       }
-      if (!forced_safe && (profile_failed || (graphics_boot_.recovered() && !profile_recovery))) {
+      if (!forced_safe && (profile_failed || (startup_recovered && !profile_recovery))) {
         for (const auto id : {SettingId::kResolution, SettingId::kInterfaceResolution,
                               SettingId::kGameplayResolution, SettingId::kInterfaceRenderScale,
-                              SettingId::kGameplayRenderScale, SettingId::kRenderScale,
+                              SettingId::kGameplayRenderScale, SettingId::kMobileRenderScaleMode,
+                              SettingId::kRenderScale,
                               SettingId::kAntiAliasing, SettingId::kFiltering}) {
           const auto row = selected.find(id);
-          if (row != selected.end() && !ValueEquals(row->second, attempt.at(id))) {
+          const auto original = attempt.find(id);
+          if (row != selected.end() && original != attempt.end() && !ValueEquals(row->second, original->second)) {
             graphics_recovered_ = true;
             break;
           }
@@ -1141,7 +1139,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       }
       if (MobileRenderScaleAutomatic()) selected.erase(SettingId::kMobileRenderScaleMode);
       service_->SetBootValues(std::move(selected), "settings.graphics.recovered_from_failure");
-      diagnostics_.push_back("safe graphics selected; requested preferences are retained and editable");
+      diagnostics_.push_back("safe graphics selected");
     }
   }
 

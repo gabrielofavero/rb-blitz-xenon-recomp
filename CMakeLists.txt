@@ -655,7 +655,7 @@ target_link_libraries(rb_blitz PRIVATE xxhash ${RBBLITZ_SONG_CRYPTO} rb_blitz_na
 if(NOT RBBLITZ_XBOX_UWP)
     target_link_libraries(rb_blitz PRIVATE SDL3::SDL3)
 endif()
-if(RBBLITZ_IOS OR ANDROID)
+if(RBBLITZ_IOS OR ANDROID OR (WIN32 AND NOT RBBLITZ_XBOX_UWP))
     target_sources(rb_blitz PRIVATE src/fs/screenshot_png.cpp)
 endif()
 if(RBBLITZ_XBOX_UWP)

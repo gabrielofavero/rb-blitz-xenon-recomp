@@ -22,6 +22,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/string/text.h>
 
+#include "diag/dlc_timing.h"
 #include "fs/dlc_layout.h"
 #include "hooks/dlc.h"
 #include "library/song_management_runtime.h"
@@ -92,10 +93,12 @@ Discovery Build() {
     }
   }
   const Clock::time_point started = Clock::now();
+  library::PackageReadTiming read_timing;
+  const bool measure = diag::dlc_timing::Enabled();
   std::size_t mounted = 0;
   std::size_t failed = 0;
   for (const auto& [path, source] : packages) {
-    auto package = library::ReadPackage(path);
+    auto package = library::ReadPackage(path, measure ? &read_timing : nullptr);
     if (!package) {
       ++failed;
       continue;
@@ -124,6 +127,17 @@ Discovery Build() {
   REXLOG_INFO("store_library: the loaded DLC library declares {} song(s) across {} package(s) "
               "({} could not be indexed) in {} ms ({})",
               discovery.ownership->size(), mounted, failed, elapsed.count(), reason);
+  if (measure) {
+    using diag::dlc_timing::Milliseconds;
+    REXLOG_INFO("dlc_timing: store_index packages={} accepted={} songs={} mount_ms={:.3f} "
+                "metadata_calls={} metadata_ms={:.3f} header_reopens={} chart_opens={} "
+                "chart_bytes={} chart_ms={:.3f} total_ms={:.3f}",
+                read_timing.package_opens, mounted, discovery.ownership->size(),
+                Milliseconds(read_timing.mount), read_timing.metadata_reads,
+                Milliseconds(read_timing.metadata), read_timing.header_reopens,
+                read_timing.chart_opens, read_timing.chart_bytes, Milliseconds(read_timing.charts),
+                Milliseconds(Clock::now() - started));
+  }
   return discovery;
 }
 

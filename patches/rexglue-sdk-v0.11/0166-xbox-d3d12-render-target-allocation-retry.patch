@@ -1,0 +1,113 @@
+diff --git a/src/gpu/xenos/d3d12/render_target_cache.cpp b/src/gpu/xenos/d3d12/render_target_cache.cpp
+--- a/src/gpu/xenos/d3d12/render_target_cache.cpp
++++ b/src/gpu/xenos/d3d12/render_target_cache.cpp
+@@ -1605,9 +1605,32 @@
+   }
+   // Created zeroed for determinism with compression and float24 / float32 depth mirroring.
+   Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+-  if (FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesDefault,
+-                                             D3D12_HEAP_FLAG_NONE, &resource_desc, resource_state,
+-                                             &optimized_clear_value, IID_PPV_ARGS(&resource)))) {
++  const auto allocate = [&] {
++    return device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesDefault,
++                                           D3D12_HEAP_FLAG_NONE, &resource_desc, resource_state,
++                                           &optimized_clear_value, IID_PPV_ARGS(&resource));
++  };
++  HRESULT result = allocate();
++#if REX_PLATFORM_XBOX_UWP
++  if (result == E_OUTOFMEMORY || result == HRESULT_FROM_WIN32(ERROR_COMMITMENT_LIMIT)) {
++    const u64 bytes = device->GetResourceAllocationInfo(0, 1, &resource_desc).SizeInBytes;
++    if (bytes != UINT64_MAX) {
++      const u64 reclaimed = command_processor_.texture_cache_->ReclaimCompletedTextureMemory(
++          command_processor_.GetCompletedSubmission(), bytes);
++      if (reclaimed) {
++        result = allocate();
++        REXGPU_INFO("Xbox D3D12 render target retry: requested={} reclaimed={} HRESULT={:08X}",
++                    bytes, reclaimed, u32(result));
++      }
++    }
++  }
++#endif
++  if (FAILED(result)) {
++#if REX_PLATFORM_XBOX_UWP
++    REXGPU_ERROR("Xbox D3D12 render target allocation: {}x{} samples={} HRESULT={:08X} device={:08X}",
++                 resource_desc.Width, resource_desc.Height, resource_desc.SampleDesc.Count,
++                 u32(result), u32(device->GetDeviceRemovedReason()));
++#endif
+     return nullptr;
+   }
+   {
+diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/texture/cache.cpp
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -87,19 +87,32 @@
+ }
+ 
+ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
+-  u64 current_time = rex::Clock::QueryHostUptimeMillis();
+   // The render to texture limit is included in the soft and hard limits at 1x.
+   u32 limit_scaled_resolve_add_mb = settings_.texture_cache_memory_limit_render_to_texture.Get() *
+                                     (GetDrawResolutionScaleX() * GetDrawResolutionScaleY() - 1);
+   u32 limit_soft_mb = settings_.texture_cache_memory_limit_soft.Get() + limit_scaled_resolve_add_mb;
+   u32 limit_hard_mb = settings_.texture_cache_memory_limit_hard.Get() + limit_scaled_resolve_add_mb;
+   u32 limit_soft_lifetime = settings_.texture_cache_memory_limit_soft_lifetime.Get() * 1000;
++  EvictCompletedTextures(completed_submission_index, u64{limit_soft_mb} << 20,
++                         u64{limit_hard_mb} << 20, limit_soft_lifetime);
++}
++
++#if REX_PLATFORM_XBOX_UWP
++u64 TextureCache::ReclaimCompletedTextureMemory(u64 completed_submission_index, u64 bytes) {
++  const u64 before = textures_total_host_memory_usage_;
++  const u64 target = before - std::min(before, bytes);
++  EvictCompletedTextures(completed_submission_index, target, target, 0);
++  return before - textures_total_host_memory_usage_;
++}
++#endif
++
++void TextureCache::EvictCompletedTextures(u64 completed_submission_index, u64 limit_soft_bytes,
++                                          u64 limit_hard_bytes, u64 limit_soft_lifetime) {
++  const u64 current_time = rex::Clock::QueryHostUptimeMillis();
+   bool destroyed_any = false;
+   for (Texture* texture = texture_used_first_; texture != nullptr;) {
+-    u64 total_host_memory_usage_mb =
+-        (textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20;
+-    bool limit_hard_exceeded = total_host_memory_usage_mb > limit_hard_mb;
+-    if (total_host_memory_usage_mb <= limit_soft_mb && !limit_hard_exceeded) {
++    const bool limit_hard_exceeded = textures_total_host_memory_usage_ > limit_hard_bytes;
++    if (textures_total_host_memory_usage_ <= limit_soft_bytes && !limit_hard_exceeded) {
+       break;
+     }
+     if (texture->GetLastUsageSubmissionIndex() > completed_submission_index) {
+diff --git a/src/gpu/xenos/pipeline/texture/cache.h b/src/gpu/xenos/pipeline/texture/cache.h
+--- a/src/gpu/xenos/pipeline/texture/cache.h
++++ b/src/gpu/xenos/pipeline/texture/cache.h
+@@ -22,6 +22,7 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/gpu/texture_override.h>
++#include <rex/platform.h>
+ #include <rex/utility.h>
+ #include <rex/xenos/texture.h>
+ #include <rex/xenos/register.h>
+@@ -79,6 +80,11 @@
+   virtual void ClearCache();
+ 
+   virtual void CompletedSubmissionUpdated(u64 completed_submission_index);
++#if REX_PLATFORM_XBOX_UWP
++  // For a failed render target allocation, evict completed textures up to the
++  // requested size. Pinned resolve backing and in-flight textures stay alive.
++  u64 ReclaimCompletedTextureMemory(u64 completed_submission_index, u64 bytes);
++#endif
+   virtual void BeginSubmission(u64 new_submission_index);
+   virtual void BeginFrame();
+ 
+@@ -479,6 +485,9 @@
+   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
+ 
+  private:
++  void EvictCompletedTextures(u64 completed_submission_index, u64 limit_soft_bytes,
++                              u64 limit_hard_bytes, u64 limit_soft_lifetime);
++
+   struct PendingTextureLoad {
+     Texture* texture = nullptr;
+     bool load_base = false;

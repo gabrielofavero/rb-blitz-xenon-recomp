@@ -11,6 +11,7 @@
 namespace rb_blitz::settings {
 using GraphicsValues = std::map<SettingId, Value>;
 namespace schema { struct ReleaseSettings; }
+class Service;
 // A recovery journal may contain settings from a different platform/release.
 void ApplyReleaseGraphicsRules(GraphicsValues& values, const schema::ReleaseSettings& release);
 
@@ -79,4 +80,10 @@ class ResolutionProfileState {
   std::string request_, failed_;
   std::map<SettingId, std::string> pending_;
 };
+
+// Adopt the Xbox fallback as the saved mode so choosing an adaptive mode
+// again creates a new request, including when it is the mode that failed.
+void SelectXboxPerformancePlusRecovery(Service& service, GraphicsBootState& startup,
+                                      ResolutionProfileState& profiles, GraphicsValues& requested,
+                                      GraphicsValues& effective, std::string* error);
 }  // namespace rb_blitz::settings

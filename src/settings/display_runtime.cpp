@@ -6,7 +6,10 @@
 
 #include "settings/runtime_settings.h"
 #include <rex/ui/ui_system.h>
-#if !defined(RB_BLITZ_XBOX_UWP)
+#if defined(RB_BLITZ_XBOX_UWP)
+#include <winrt/Windows.Graphics.Display.Core.h>
+#include "settings/capabilities.h"
+#else
 #include <rex/ui/native_window_host.h>
 #include <SDL3/SDL.h>
 #endif
@@ -38,6 +41,20 @@ bool WriteMarker(const std::filesystem::path& settings_file, std::string_view pr
 }  // namespace
 
 #if defined(RB_BLITZ_XBOX_UWP)
+DisplayMode XboxHdmiDisplaySize() {
+  try {
+    const auto display =
+        winrt::Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
+    const auto mode = display ? display.GetCurrentDisplayMode() : nullptr;
+    if (mode) {
+      return {static_cast<int32_t>(mode.ResolutionWidthInRawPixels()),
+              static_cast<int32_t>(mode.ResolutionHeightInRawPixels())};
+    }
+  } catch (const winrt::hresult_error&) {
+  }
+  return {};
+}
+
 std::string RuntimeDisplayMode(rex::ui::IUISystem& context) {
   return context.HasWindow() ? "fullscreen" : "";
 }

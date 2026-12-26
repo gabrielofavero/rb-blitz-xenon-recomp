@@ -72,6 +72,7 @@
 
 #include "hooks/dlc.h"
 #include "hooks/content_progress.h"
+#include "diag/dlc_timing.h"
 #include "fs/dlc_song_metadata.h"
 #include "settings/menu_compat.h"
 #include "settings/boot.h"
@@ -1722,12 +1723,24 @@ void StartQueuedPool() {
   const auto preload = g_boot_catalog_job && g_boot_catalog_job->path == g_catalog_path
       ? g_boot_catalog_job->result : std::shared_future<PrevalidatedCatalog>{};
   g_queue.Start([packages = g_packages, catalog = g_catalog_pending,
-                 catalog_path = g_catalog_path, catalog_cursor = size_t{0}, preload]
+                 catalog_path = g_catalog_path, catalog_cursor = size_t{0}, preload,
+                 measure = diag::dlc_timing::Enabled(), catalog_reads = size_t{0},
+                 catalog_ms = 0.0, demand_reads = size_t{0}, demand_ms = 0.0]
                 (size_t index) mutable -> std::optional<PreparedPackage> {
     if (index == kPreloadJob) {
       PreparedPackage completed;
+      const auto started = measure ? std::chrono::steady_clock::now()
+                                   : std::chrono::steady_clock::time_point{};
       completed.catalog = std::make_shared<MusicCatalog>(
           LoadBootCatalogOnWorker(catalog_path, packages, preload));
+      if (measure) {
+        const auto hits = std::ranges::count_if(*completed.catalog, [](const auto& record) {
+          return record.identity.has_value();
+        });
+        REXLOG_INFO("dlc_timing: menu_music_preload packages={} cache_hits={} elapsed_ms={:.3f}",
+                    completed.catalog->size(), hits,
+                    diag::dlc_timing::Milliseconds(std::chrono::steady_clock::now() - started));
+      }
       completed.catalog_preload = true;
       return completed;
     }
@@ -1754,6 +1767,17 @@ void StartQueuedPool() {
       PreparedPackage completed;
       completed.catalog = catalog;
       completed.catalog_complete = catalog_cursor == catalog->size();
+      if (measure) {
+        const size_t previous_reads = catalog_reads;
+        catalog_reads += reads;
+        catalog_ms += diag::dlc_timing::Milliseconds(std::chrono::steady_clock::now() - started);
+        if (completed.catalog_complete || (reads && previous_reads == 0) ||
+            catalog_reads / 64 > previous_reads / 64) {
+          REXLOG_INFO("dlc_timing: menu_music_catalog packages={} visited={} reads={} "
+                      "work_ms={:.3f} complete={}", catalog->size(), catalog_cursor,
+                      catalog_reads, catalog_ms, completed.catalog_complete);
+        }
+      }
       if (completed.catalog_complete) {
         std::string why;
         const bool saved = rb_blitz::shell_music::catalog::Save(catalog_path, *catalog, &why);
@@ -1775,7 +1799,14 @@ void StartQueuedPool() {
     }
     const bool fingerprint = catalog && index < catalog->size() && !(*catalog)[index].identity &&
                              (*catalog)[index].songs.empty();
+    const auto started = measure ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point{};
     auto prepared = PreparePackage(path, index, fingerprint);
+    if (measure) {
+      demand_ms += diag::dlc_timing::Milliseconds(std::chrono::steady_clock::now() - started);
+      REXLOG_INFO("dlc_timing: menu_music_demand reads={} work_ms={:.3f} accepted={}",
+                  ++demand_reads, demand_ms, prepared.has_value());
+    }
     if (prepared) return prepared;
     PreparedPackage failed;
     failed.index = index;

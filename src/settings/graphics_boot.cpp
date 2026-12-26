@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "settings/graphics_boot.h"
+#include "settings/mobile_render_scale_policy.h"
 #include "settings/schema.h"
+#include "settings/service.h"
 #include "settings/store.h"
 
 #include <algorithm>
@@ -293,5 +295,31 @@ bool ResolutionProfileState::Save(std::string* error) {
   for (const auto& [id, value] : pending_)
     doc.Set("pending", SettingIdToken(id), toml::RenderBasic(value));
   return WriteFileAtomic(file_, doc.Render(), error);
+}
+
+void SelectXboxPerformancePlusRecovery(Service& service, GraphicsBootState& startup,
+                                      ResolutionProfileState& profiles, GraphicsValues& requested,
+                                      GraphicsValues& effective, std::string* error) {
+  constexpr auto mode_id = SettingId::kMobileRenderScaleMode;
+  const Value fallback{.kind = ValueKind::kEnum,
+                       .text = std::string(MobileRenderScaleModeToken(MobileRenderScaleMode::kPerformancePlus))};
+  effective[mode_id] = fallback;
+  for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
+    effective[id] = Value{.kind = ValueKind::kInt, .integer = 720};
+
+  const auto saved = service.SelectMobilePerformancePlus();
+  if (saved.status != CommitStatus::kSaved && saved.status != CommitStatus::kNoChanges) {
+    service.SetBootValues({{mode_id, fallback}}, "settings.graphics.recovered_from_failure");
+    if (error)
+      *error = saved.errors.empty() ? "could not save the Performance+ recovery mode" : saved.errors.front();
+    return;
+  }
+
+  for (const auto id : {mode_id, SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
+    requested[id] = effective.at(id);
+  // Record the recovery mode before the player can select the failed mode again.
+  // Begin writes this startup selection with the frame that actually ran.
+  startup.Select(requested, effective, effective, true);
+  if (profiles.active()) profiles.Recover(requested, error);
 }
 }  // namespace rb_blitz::settings
