@@ -17,9 +17,9 @@ sh scripts/ios/build.sh --source '/path/to/your/package-or-extracted-folder'
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-sh scripts/ios/build-importer.sh
+sh scripts/ios/build.sh
 # On a fresh developer checkout, supply --source for build-time code generation:
-# sh scripts/ios/build-importer.sh --source '/path/to/your/game-package'
+# sh scripts/ios/build.sh --source '/path/to/your/game-package'
 ```
 
 This builds the separate `ios-arm64-importer-release` preset and writes
@@ -96,8 +96,7 @@ reopen and preserves saves and DLC.
 
 ## Bundled-assets IPA
 
-The original `sh scripts/ios/build.sh` flow is unchanged. The paragraphs below
-refer to this private, bundled-assets route unless stated otherwise.
+Use `sh scripts/ios/build.sh --bundled` for the private IPA with game assets.
 
 Later builds can omit `--source` to verify and reuse the private `game/` input.
 If Ultimate is missing, the native importer downloads the pinned upstream release.
@@ -153,7 +152,7 @@ Alternatively, provide an existing signing identity and an iOS development or
 ad hoc provisioning profile covering your device and bundle identifier:
 
 ```sh
-sh scripts/ios/build.sh --source '/path/to/your/game-package' \
+sh scripts/ios/build.sh --bundled --source '/path/to/your/game-package' \
   --bundle-id com.example.rbblitz \
   --sign-identity 'Apple Development: Your Name (TEAMID)' \
   --provisioning-profile '/path/to/profile.mobileprovision'

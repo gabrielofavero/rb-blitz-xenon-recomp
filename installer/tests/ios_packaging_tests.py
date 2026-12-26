@@ -57,7 +57,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(info["RBBlitzAssetMode"], "importer")
             self.assertEqual(info["CFBundleIdentifier"], "example.blitz.importer")
 
-    def test_importer_cli_has_separate_filename_and_honest_audit(self):
+    def test_default_cli_builds_importer_with_separate_filename_and_audit(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             build = root / "build"
@@ -67,7 +67,7 @@ class PackagingTests(unittest.TestCase):
             def resources(app, build, game, validator, mode):
                 self.assertEqual(mode, "importer")
                 package.stage_game_resources(app, game, mode)
-            arguments = ["package.py", "--mode", "importer", "--build-dir", str(build),
+            arguments = ["package.py", "--build-dir", str(build),
                          "--game-dir", str(root / "absent"), "--controller-validator", "unused",
                          "--output", str(output)]
             with patch.object(sys, "argv", arguments), \

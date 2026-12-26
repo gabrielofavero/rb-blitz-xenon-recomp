@@ -313,9 +313,9 @@ choices for Ultimate. Subsequent launches reuse verified imported assets.
 **Bundled assets:** build a private IPA that skips on-device asset import:
 
 ```sh
-sh scripts/ios/build.sh --source '/path/to/your/game-package-or-folder'
+sh scripts/ios/build.sh --bundled --source '/path/to/your/game-package-or-folder'
 # To provide Ultimate locally instead of downloading it when missing:
-sh scripts/ios/build.sh --ultimate-source '/path/to/Ultimate.zip'
+sh scripts/ios/build.sh --bundled --ultimate-source '/path/to/Ultimate.zip'
 ```
 
 This selects `ios-arm64-release` and embeds verified retail data and Ultimate.
@@ -393,9 +393,9 @@ APK. The commands are also available as `./dev.ps1 build-xbox` and
 `bash ./dev.sh build-android`. See the [development commands](../../scripts/dev/README.md)
 for tool discovery, package options, and output locations.
 
-On a Mac, run `./dev.sh build-ios` to build the bundled IPA with assets, or use
-`build-ios` after `source ./dev.sh`. Add `--importer` for the first-launch importer
-or `--help` for the builder options. The IPA goes to `out/ios/packages/`.
+On a Mac, run `./dev.sh build-ios` for the first-launch importer IPA, or use
+`build-ios` after `source ./dev.sh`. Add `--bundled` to include game assets.
+Use `--help` for builder options. The IPA goes to `out/ios/packages/`.
 
 To reuse machine-specific tool paths, create the gitignored `dev.ios.local.sh`
 in the repository root. Adjust these example paths to match your Mac. The
@@ -583,7 +583,7 @@ Build the latest game before packaging. Package version comes from
 | Windows x86-64 | `./dev.ps1 build-installer` | Builds the game, then the Windows setup pipeline. Requires Inno Setup; outputs `installer/out/dist/RockBandBlitz-<version>-amd64-windows.exe`. |
 | macOS | `sh installer/macos/build.sh --development --source '/path/to/game'` | Builds/stages a matching native `.app` and local development `.pkg` under `out/macos/`. Omit `--source` to reuse verified input; `--stage-only` creates only the app. Release acceptance is pending. |
 | Linux | `python3 installer/linux/package.py --build-dir out/build/linux-amd64-release --stage-only` | Staging/audit route after a native build. Package generation remains gated by dependency inventory and release audit; the later `.deb`/`.rpm` route needs the pinned nFPM archive. No validated ARM64 package route. |
-| iOS | `sh scripts/ios/build.sh [--importer] [signing/source arguments]` | Builds and audits the selected IPA under `out/ios/packages/`. Both routes are described above. |
+| iOS | `sh scripts/ios/build.sh [--bundled] [signing/source arguments]` | Builds and audits the importer IPA by default under `out/ios/packages/`. |
 
 `build-installer` dispatches to these existing packagers; it does not bypass their
 gates. Windows and Linux helpers build first; the Mac helper invokes the native
