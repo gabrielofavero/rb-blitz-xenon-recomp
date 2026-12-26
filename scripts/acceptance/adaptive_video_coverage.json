@@ -57,10 +57,20 @@
       "scenario": "On a device with headroom above 720p, open Video from the menu and select Performance+. Wait for 720p, then select Quality and leave the menu stable until the render height rises. Repeat with Performance. From Pause, select Performance+, resume a pinned song until gameplay reaches 720p, then switch back from Pause and resume. Repeat both modes in portrait and landscape with touch and a controller. Verify the overlay and the applied resize in each context. Include a relaunch in Performance+ after graphics recovery.",
       "targets": ["ios-arm64-moltenvk"],
       "automation": {
-        "logs": "python3 scripts/acceptance/check_ios_adaptive_resume.py GAME_LOG interface quality (repeat with gameplay and performance)"
+        "logs": "python3 scripts/acceptance/check_adaptive_resume.py GAME_LOG interface quality (repeat with gameplay and performance)"
       },
       "host_checks": ["mobile_render_scale_policy"],
       "pending": "Physical iPhone and iPad input, recovery and visual verification require a signed build and a qualified device adapter."
+    },
+    {
+      "id": "XBOX-MODE-01",
+      "scenario": "In the main menu, switch between Performance, Performance+ and Quality without quitting. Wait for 720p in Performance+ and for promotion above 720p when adaptive headroom permits. Repeat from Pause in a pinned song and confirm that the HDMI output is stable. Quit with Performance+ selected, relaunch and switch back to an adaptive mode in the same process.",
+      "targets": ["xbox-series-s-d3d12", "xbox-series-x-d3d12"],
+      "automation": {
+        "logs": "python3 scripts/acceptance/check_adaptive_resume.py GAME_LOG interface quality (repeat with gameplay and performance)"
+      },
+      "host_checks": ["settings_graphics", "mobile_render_scale_policy"],
+      "pending": "Run the console controller route with the FPS overlay and capture 1080p and 4K output on both models."
     },
     {
       "id": "XBOX-RENDER-01",
@@ -77,13 +87,14 @@
     },
     {
       "id": "XBOX-RENDER-02",
-      "scenario": "Play a named song through repeated adaptive increases and decreases, Pause, Video settings, resume and Results in Quality and Performance. Pair a frame recording with resize timestamps and check for corrupt geometry, textures and bands. Confirm the logged internal dimensions and per-mode cadence target.",
+      "scenario": "Play a named song through repeated adaptive increases and decreases, Pause, Video settings, resume and Results in Quality and Performance. Pair a frame recording with resize timestamps and check for corrupt geometry, textures and bands. Confirm internal dimensions and per-mode cadence, and compare the active replacement estimate with 75 percent of shared headroom on deferred promotions.",
       "targets": [
         "xbox-series-s-d3d12",
         "xbox-series-x-d3d12"
       ],
       "automation": {},
-      "pending": "The Series S log shows successful 1080p-to-1440p increases and later near-59 FPS cadence at the ceiling. It cannot prove visual integrity. A synchronized recording and qualified device input/capture adapter are needed; the reported graphical corruption remains unresolved."
+      "host_checks": ["mobile_render_scale_policy"],
+      "pending": "The Series S log shows successful 1080p-to-1440p increases and later near-59 FPS cadence at the ceiling. A Series X log from importer 1.0.13.0 shows a 1530p proposal deferred at 803 MiB despite sustained gameplay headroom in FPS. Retest the active replacement admission on Series X and Series S with controller input and synchronized captures."
     },
     {
       "id": "DESKTOP-ADAPTIVE-01",
@@ -112,8 +123,11 @@
     },
     {
       "id": "XBOX-RENDER-03",
-      "scenario": "With the importer configured for Game mode and a 2160p HDMI signal, warm a large library and let the menu adapt above 1440p. Enter a pinned song using native AA and verify the first gameplay frames, full song, Results, and a second song. Repeat in Quality and Performance. If a D3D12 render target allocation needs a retry, verify that the same dimensions and sample count render after completed textures are reclaimed.",
+      "scenario": "With the importer configured for Game mode and a 2160p HDMI signal, warm a large library and let the menu adapt toward the model ceiling. On Series X, exercise promotions above 1440p and record a 2160p result if steady cadence and headroom allow it. Enter a pinned song using native AA and verify the first gameplay frames, full song, Results, and a second song. Repeat in Quality and Performance. If a D3D12 render target allocation needs a retry, verify that the same dimensions and sample count render after completed textures are reclaimed.",
       "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
+      "automation": {
+        "logs": "On a Series X run with enough headroom, resume Quality from Performance+ in the menu and run check_adaptive_resume.py GAME_LOG interface quality --minimum-height 1530. Use 2160 for a qualified UHD run."
+      },
       "pending": "The Series X log shows depth allocation failures on song entry before resolve and upload allocations failed. The installed runtime did not log the first HRESULT. A qualified console input and capture adapter is pending."
     },
     {

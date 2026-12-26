@@ -17,6 +17,8 @@ decisions behind code that is running today, and the per-prompt tables are how a
 
 | Plan | Delivered |
 | --- | --- |
+| [Xbox live resize and graphics preparation](2026-12-26-xbox-resize-and-preparation.md) | Importer 1.0.15.0 installed. Active-frame resize admission and pipeline preparation during native DLC loading. Physical measurements remain open. |
+| [Xbox Dev Mode startup and settings](2026-12-26-xbox-dev-mode-startup-and-settings.md) | Live Video Mode, persistent DLC catalogs, and shell logo. Importer 1.0.14.0 installed. Console journeys remain open. |
 | [Gameplay settings without a game restart](2026-12-13-gameplay-settings-live-apply.md) | Delivered 2026-12-13. All eight settings apply on the next song or retry. Windows Release and focused suites passed. Live gameplay acceptance remains open. |
 | [`2026-12-13-live-achievements-and-unlocks.md`](2026-12-13-live-achievements-and-unlocks.md) | Delivered 2026-12-13. Achievements and unlock settings apply in the current session. The Windows release build and 19 focused suites passed. Game acceptance remains open. |
 | [Android runtime optimization](2026-12-12-android-runtime-optimization-plan.md) | Delivered 2026-12-12. ARM64 importer APK audited, Windows Release built, and the two existing host test failures reproduced on the baseline. Device performance remains unverified. |

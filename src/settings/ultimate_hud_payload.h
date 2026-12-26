@@ -21,6 +21,7 @@ inline bool InstallLiveHud(const RecordReader& read, MenuRecords& records, std::
   constexpr char kEnter[] = "ulti/gen/ulti_game_enter.dtb";
   constexpr char kBeat[] = "ulti/gen/beatmatcher_callbacks.dtb";
   constexpr char kSelect[] = "ui/song_select/gen/song_select.dtb";
+  constexpr char kRefreshVisibility[] = "rbbz_refresh_ultimate_hud_visibility";
   struct Record {
     std::vector<Node> roots;
     dtb::RootHeader header;
@@ -89,12 +90,21 @@ inline bool InstallLiveHud(const RecordReader& read, MenuRecords& records, std::
   auto* gold = find(find, *tick, [&](const Node& node) {
     return starts(node, dtb::kCommand, "if", "goldprogress");
   });
-  auto* gold_textures = gold ? find(find, *gold, [](const Node& node) {
-    return node.tag == dtb::kCommand && node.kids.size() == 3 &&
-           node.kids[0].text == "with" && node.kids[1].text == "pers_tex";
-  }) : nullptr;
-  if (!gold_textures) return fail("Ultimate Gold Star Progress renderer changed");
-  auto& paint = gold_textures->kids[2];
+  if (!gold || gold->kids.size() != 3)
+    return fail("Ultimate Gold Star Progress callback changed");
+  const auto& update = gold->kids[2];
+  if (update.tag != dtb::kCommand || update.kids.size() != 3 ||
+      update.kids[0].text != "do" || update.kids[1].tag != dtb::kArray ||
+      update.kids[1].kids.size() != 2 || update.kids[1].kids[0].tag != dtb::kVar ||
+      update.kids[1].kids[0].text != "stars" ||
+      update.kids[2].tag != dtb::kCommand || update.kids[2].kids.size() != 3 ||
+      update.kids[2].kids[0].text != "if")
+    return fail("Ultimate Gold Star Progress score guard changed");
+  const auto& score_gate = update.kids[2];
+  const auto& gold_textures = score_gate.kids[2];
+  if (!starts(gold_textures, dtb::kCommand, "with", "pers_tex") || gold_textures.kids.size() != 3)
+    return fail("Ultimate Gold Star Progress renderer changed");
+  const auto& paint = gold_textures.kids[2];
   if (paint.tag != dtb::kCommand || paint.kids.size() != 5 ||
       paint.kids[1].text != "iterate" || paint.kids[2].text != "RndDir")
     return fail("Ultimate Gold Star Progress directory changed");
@@ -105,53 +115,21 @@ inline bool InstallLiveHud(const RecordReader& read, MenuRecords& records, std::
       assignment.kids[3].kids[0].text != "cond")
     return fail("Ultimate Gold Star Progress texture selection changed");
 
-  // Capture the native material textures before the provider paints a partial gold star.
-  // Restore them while the score is still below the actual gold-star threshold.
   const auto hud = c({s("get_hud")});
-  const auto star_board = c({hud, s("find"), s("star_board")});
-  const auto frames = v("rbbz_gold_frames");
-  const auto material = v("rbbz_star_material");
-  const auto star_dir = v("rbbz_star_dir");
-  const auto star_name = v("rbbz_star_name");
-  const auto star_names = a({s("star0"), s("star1"), s("star2"), s("star3"), s("star4")});
-  const auto portrait = c({s("read_file"), Node::String("rbbz-mobile-layout/gameplay/portrait")});
-  const auto find_frame = c({star_dir, s("find"), s("star_frame.mat"), Node::Int(0)});
-  const auto for_each_star = [&](Node action) {
-    return c({s("foreach"), star_name, star_names,
-        c({s("do"), a({star_dir, c({star_board, s("find"), star_name, Node::Int(0)})}),
-            c({s("if"), star_dir, std::move(action)})})});
-  };
-  const auto save_frame = c({s("do"), a({material, find_frame}),
-      c({s("if"), material, c({s("push_back"), frames, c({s("`"), a({c({s(","), material}),
-          c({s(","), c({material, s("get"), s("diffuse_tex")})})})})})})});
-  const auto capture_gold = c({s("unless"), frames,
-      c({s("set"), frames, c({s("array"), a({})})}),
-      c({s("if_else"), portrait, for_each_star(save_frame),
-          c({star_board, s("iterate"), s("RndDir"), star_dir, save_frame})})});
-
-  // The portrait row draws the five named stars in reverse order. Resolve the
-  // frame on each visible mesh inside pers_tex, using the provider's own score
-  // bands. The native flow takes over the gold material at six stars.
-  const auto texture = v("rbbz_gold_texture");
-  const auto mesh = v("rbbz_star_mesh");
-  const auto paint_portrait = c({s("do"), a({texture, assignment.kids[3]}),
-      for_each_star(c({s("do"), a({material, find_frame}),
-          a({mesh, c({star_dir, s("find"), s("star_frame.mesh"), Node::Int(0)})}),
-          c({s("if"), c({s("&&"), material, mesh}),
-              c({material, s("set"), s("diffuse_tex"), texture}),
-              c({s("if"), c({s("!="), c({mesh, s("get"), s("mat")}), material}),
-                  c({mesh, s("set"), s("mat"), material})})})}))});
-  paint = c({s("if_else"), portrait, paint_portrait, std::move(paint)});
-  *gold_textures = c({s("do"), capture_gold, std::move(*gold_textures)});
-  const auto stars = c({s("player_state.ep"), s("get"), s("stars")});
-  const auto frame = v("rbbz_gold_frame");
-  const auto refresh_gold = c({s("if_else"), v("goldprogress"),
-      c({s("if"), v("wtd"), c({s("with"), v("wtd"), *gold})}),
-      c({s("if"), frames,
-          c({s("if"), c({s("<"), stars, Node::Int(6)}),
-              c({s("foreach"), frame, frames, c({c({s("elem"), frame, Node::Int(0)}),
-                  s("set"), s("diffuse_tex"), c({s("elem"), frame, Node::Int(1)})})})}),
-          c({s("set"), frames, s("FALSE")})})});
+  // Both layouts draw the same guest star board. Keep the provider's directory
+  // traversal and texture bands on the native frame materials in either layout.
+  const auto painted = v("rbbz_gold_progress_painted");
+  auto restore_frames = paint;
+  restore_frames.kids[4].kids[3] = c({paint.kids[3], s("find"), s("score_star_frame.tex")});
+  const auto reset_gold = c({s("do"), std::move(restore_frames),
+      c({s("set"), painted, s("FALSE")})});
+  const auto update_frames = c({s("if_else"), c({s("&&"), v("goldprogress"), score_gate.kids[1]}),
+      c({s("do"), gold_textures, c({s("set"), painted, s("TRUE")})}),
+      c({s("if"), c({s("&&"), painted, c({s("<"), v("stars"), Node::Int(6)})}), reset_gold})});
+  const auto update_gold = c({s("if"), c({s("||"), v("goldprogress"), painted}),
+      c({s("do"), update.kids[1], update_frames})});
+  *gold = update_gold;
+  const auto refresh_gold = c({s("if"), v("wtd"), c({s("with"), v("wtd"), update_gold})});
 
   // Keep the score target when its HUD preference is off, including for Random Song.
   // Ultimate can then construct its existing offline widgets once and mask their drawables.
@@ -213,12 +191,14 @@ inline bool InstallLiveHud(const RecordReader& read, MenuRecords& records, std::
       visible(s("pb.lbl"), show_pb),
       c({s("with"), s("dynamic_leaderboard"), visible(s("competitor_board_0"), show_pb),
           visible(s("draw.grp"), show_pb)})}));
-  refresh.push_back(refresh_gold);
   refresh.push_back(c({s("set"), refreshed, s("TRUE")}));
-  game_screen->kids.push_back(a({s(kHudRefreshMethod),
+  game_screen->kids.push_back(a({s(kRefreshVisibility),
       c({s("do"), a({refreshed, s("FALSE")}),
           c({s("if"), hud, c({s("with"), hud, c(std::move(refresh))})}),
           refreshed})}));
+  game_screen->kids.push_back(a({s(kHudRefreshMethod),
+      c({s("do"), a({refreshed, c({s("game_screen"), s(kRefreshVisibility)})}),
+          c({s("if"), refreshed, refresh_gold}), refreshed})}));
 
   // All four records are published together. The master switches visibility on the existing
   // objects, so restoring the HUD never recreates labels, animations, or score callbacks.
@@ -226,8 +206,10 @@ inline bool InstallLiveHud(const RecordReader& read, MenuRecords& records, std::
   // so the live visibility handler can keep the widgets available for restoration.
   hide->kids[1] = Node::Int(0);
   entry.roots.push_back(c({s("set"), hidden, s("FALSE")}));
-  entry.roots.push_back(c({s("set"), frames, s("FALSE")}));
-  entry.roots.push_back(c({s("game_screen"), s(kHudRefreshMethod)}));
+  // The HUD can be reused across runs. Restore its authored frame texture
+  // before the first score callback, even when Gold Star Progress is hidden.
+  entry.roots.push_back(reset_gold);
+  entry.roots.push_back(c({s("game_screen"), s(kRefreshVisibility)}));
   records[kGame] = dtb::Compile(game.roots, game.header);
   records[kEnter] = dtb::Compile(entry.roots, entry.header);
   records[kBeat] = dtb::Compile(beat.roots, beat.header);

@@ -1757,8 +1757,8 @@ void StartQueuedPool() {
         auto prepared = PreparePackage(record.path, catalog_cursor, true);
         ++reads;
         if (prepared) {
-          // Xbox picker-backed packages can mount through the SDK even when
-          // standard filesystem APIs cannot stat them for the disk cache.
+          // Keep songs usable in this session even if their source cannot be
+          // fingerprinted for the next launch.
           record.identity = prepared->catalog_identity;
           record.songs = std::move(prepared->songs);
         }

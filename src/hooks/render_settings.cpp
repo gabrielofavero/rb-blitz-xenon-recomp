@@ -629,16 +629,14 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
     const auto extents = PlanMobileRenderExtents(g_native, interface_portrait, gameplay_portrait,
                                                  interface_tier, gameplay_tier, g_profile_scale);
     const bool supported = extents.capacity == g_profile_scale;
+#if defined(RB_BLITZ_XBOX_UWP)
+    auto risk = *proposal > tier
+        ? AssessXboxD3D12Resize(game ? extents.gameplay_pixels : extents.interface_pixels,
+                               g_mobile_native_msaa, g_profile_scale, budget)
+        : MobileRenderRisk{.high = false, .reason = MobileRenderRiskReason::kNone};
+#else
     auto risk = AssessMobileRenderRisk(extents.interface_pixels, extents.gameplay_pixels,
         g_mobile_native_msaa, g_profile_scale, budget, dimensions);
-#if defined(RB_BLITZ_XBOX_UWP)
-    // D3D12 uses committed resolve ranges on Xbox. Its GPU allocations share
-    // the app's memory limit, with no MoltenVK resolve cap.
-    const bool fits = risk.app_peak_bytes != 0 &&
-        risk.app_peak_bytes <= mobile_render_budget::Percent(
-            budget.app_headroom_bytes, mobile_render_budget::kMemoryUsePercent);
-    risk.high = *proposal > tier && !fits;
-    risk.reason = risk.high ? MobileRenderRiskReason::kAppHeadroom : MobileRenderRiskReason::kNone;
 #endif
 #endif
     if (supported && !risk.high) {
@@ -665,6 +663,12 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
                   context, *proposal, reason,
                   budget.app_headroom_bytes >> 20, budget.gpu_headroom_bytes >> 20,
                   risk.app_peak_bytes >> 20, risk.gpu_peak_bytes >> 20, risk.scaled_resolve_peak_bytes >> 20);
+#if defined(RB_BLITZ_XBOX_UWP)
+      REXLOG_INFO("render: Xbox promotion budget context={} tier={}p next={}p "
+                  "additional_mib={} allowed_mib={}", context, tier, *proposal, risk.app_peak_bytes >> 20,
+                  mobile_render_budget::Percent(budget.app_headroom_bytes,
+                                                mobile_render_budget::kMemoryUsePercent) >> 20);
+#endif
 #if defined(RB_BLITZ_IOS)
       rex::log::Flush();
 #endif

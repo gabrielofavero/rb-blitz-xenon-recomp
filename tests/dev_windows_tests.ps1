@@ -15,6 +15,13 @@ foreach ($name in @('REX_DLC_ROOT', 'REX_DLC_LIBRARY', 'REX_BLITZ_RUNTIME_DLC_RO
 }
 try {
     $Global:RbBlitzRoot = $scratch
+    function Get-CimInstance {
+        param($ClassName, $Filter, $ErrorAction)
+        [pscustomobject]@{ ProcessId = 100; CommandLine = 'ninja.exe -C C:\\unrelated' }
+        [pscustomobject]@{ ProcessId = 101; CommandLine = "ninja.exe -C `"$scratch\xbox tree`"" }
+    }
+    $owner = Get-BuildTreeUser -Preset 'xbox-uwp-amd64-release' -BuildDir (Join-Path $scratch 'xbox tree')
+    if ($owner.ProcessId -ne 101) { throw 'A Ninja build with a native Windows path was missed.' }
     $env:LOCALAPPDATA = $scratch
     $env:APPDATA = $scratch
     $env:RBBLITZ_CONTROLLER_SETTINGS_PROFILE = $null

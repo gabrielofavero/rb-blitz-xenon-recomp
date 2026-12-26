@@ -107,11 +107,16 @@ unverified. Build/package and platform details are in the
 
 ## Mobile performance modes (2026-12-04)
 
-[tree] Native iOS and Android use Quality, Performance, and Performance+ in
+[tree] Native iOS, Android, and Xbox use Quality, Performance, and Performance+ in
 Video. See [graphics](graphics.md) for frame targets, mode changes and the
 Overlay. The
 [earlier scale plan](../plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md)
 preserves the original iPhone 16 Pro measurements.
+
+[tree, 2026-12-26] Xbox admits adaptive capacity during a normal Performance+
+boot. All three modes can switch in the same process. Graphics recovery still
+uses reduced capacity and can require a reopen to restore the adaptive ceiling.
+Controller, HDMI, and frame captures remain pending under XBOX-MODE-01.
 
 [tree] iOS adaptive resize trials use Vulkan allocation totals, guest swap
 cadence and successful UI presents. The next thermal trial waits for the new

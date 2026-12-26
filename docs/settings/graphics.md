@@ -162,13 +162,21 @@ reports the footprint plus available app memory. The memory sample updates
 once per second. The manual wheel remains available in the desktop `--mobile`
 preview.
 
-Backend capacity remains fixed for a process. Native mobile admits a
+Backend capacity remains fixed for a process. Native mobile and Xbox admit a
 memory-bounded ceiling for both contexts at startup, including a startup in
-Performance+. On iOS the ceiling uses device memory limits. Live memory and
+Performance+. Xbox uses the console model, HDMI mode, and available Game
+budget. A recovery session with reduced Xbox capacity requires a reopen to
+restore the normal adaptive ceiling. On iOS the ceiling uses device memory limits. Live memory and
 thermal conditions govern individual increases, so heat at launch cannot lock
 the process to 720p. Switching between Quality and Performance keeps the
 current tiers and starts a new cadence sample. Performance+ returns each active
 context to 720p at a render boundary.
+
+Xbox checks the additional D3D12 allocation for the active resize against 75%
+of live app headroom. The headroom already reflects resident and retiring
+resources. A stable frame rate can propose an increase up to the model and
+output ceiling. The proposed size also needs memory for replacement targets,
+resolve backing, and staging.
 
 Quality and Performance on iOS select an interface tier of up to 1440p for
 the startup screens using the available memory and thermal state. The main

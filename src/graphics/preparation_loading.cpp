@@ -55,7 +55,9 @@ std::atomic<bool> closing{false};
 std::atomic<int> extraction_state{0}; // 0 idle, 1 working, 2 complete, 3 failed
 std::atomic<uint64_t> content_epoch{0}; // bumped by DLC/store refreshes (P7)
 bool seeded = false; // UI owner thread
-bool content_ready = false, pending = false, released = false, failed = false, recorded = false;
+enum class ContentPhase { kInactive, kWaitingForMount, kMounting, kReady };
+ContentPhase content_phase = ContentPhase::kInactive;
+bool pending = false, released = false, failed = false, recorded = false;
 bool ignored = false; // explicit fallback for this process, never graphics readiness
 uint64_t retries = 0;
 uint64_t attempt = 0, generation = 0;
@@ -67,6 +69,8 @@ bool cache_writable = true; // pre-flight probe of the cache root
 GraphicsFailure failure_reason = GraphicsFailure::kNone;
 uint64_t settings_fingerprint = 0;
 rex::gpu::GraphicsPreparationProgress progress;
+
+bool ContentReady() { return content_phase == ContentPhase::kReady; }
 
 Bytes Read(const std::string& path, uint64_t offset = 0, size_t size = 0) {
   rex::filesystem::OpenOptions options;
@@ -238,7 +242,7 @@ void StartExtraction() {
 void RecordAttempt(bool cancelled);
 void Cancel() {
   pending = false;
-  content_ready = false;
+  content_phase = ContentPhase::kInactive;
   {
     std::lock_guard lock(extraction_mutex);
     if (extraction.joinable()) { extraction.request_stop(); extraction.join(); }
@@ -299,7 +303,8 @@ void ConfigureLoading(rex::kernel::TitleRuntime* value) {
   closing.store(false);
   extraction_state.store(0);
   content_epoch.store(0);
-  seeded = content_ready = pending = released = failed = recorded = ignored = false;
+  content_phase = ContentPhase::kInactive;
+  seeded = pending = released = failed = recorded = ignored = false;
   attempt = generation = retries = 0;
   progress = {};
   failure_reason = GraphicsFailure::kNone;
@@ -337,15 +342,16 @@ void BeginLoadingAttempt() {
   }
   const bool ready = generation && progress.generation == generation && progress.ready();
   if (!ready && !ignored) Cancel();
-  content_ready = pending = released = failed = recorded = false;
+  content_phase = ContentPhase::kWaitingForMount;
+  pending = released = failed = recorded = false;
   failure_reason = GraphicsFailure::kNone;
   ++attempt;
   retries = 0;
   REXLOG_INFO("graphics_loading: attempt {} started (live generation ready={}, ignored={}, content epoch={})",attempt,ready,ignored,content_epoch.load());
 }
 void ContentLoadingReady() {
-  if (content_ready) return;
-  content_ready = true;
+  if (ContentReady()) return;
+  content_phase = ContentPhase::kReady;
   REXLOG_INFO("graphics_loading: attempt {} passed the native content-ready boundary",attempt);
   PollLoading();
 }
@@ -353,12 +359,20 @@ void ObserveContentLoading(uint8_t* base, uint32_t panel) {
   if (!runtime || closing.load()) return;
   const auto u32 = [&](uint32_t p) { return rex::memory::load_and_swap<uint32_t>(base+p); };
   if (u32(panel+56) != 29) return;
+#if defined(RB_BLITZ_XBOX_UWP)
+  // The host DLC catalogue is published before this native mount state. The
+  // Xbox backend can create portable PSOs on its existing background workers
+  // while the title mounts songs. Menu release still needs native content ready.
+  if (content_phase == ContentPhase::kWaitingForMount) content_phase = ContentPhase::kMounting;
+#endif
   const auto content = u32(0x8280A64C);
   if (content && u32(content+44) == 1) ContentLoadingReady();
 }
 void PollLoading() {
   rb_blitz::shell_music::PublishQueuedPool(true);
-  if (closing.load() || !runtime || !content_ready || failed || ignored) return;
+  if (closing.load() || !runtime || failed || ignored) return;
+  const bool mounting = content_phase == ContentPhase::kMounting;
+  if (!mounting && !ContentReady()) return;
   auto* gpu = PreparationService();
   if (!gpu) { FailAttempt(GraphicsFailure::kPreparation); return; }
   if (!generation) {
@@ -375,15 +389,24 @@ void PollLoading() {
     seeded = true;
     const uint64_t configuration = CurrentConfiguration();
     if (!gpu->BeginShaderStoragePreparation(cache_root,0x5841122D,configuration)) {
+      if (mounting) {
+        REXLOG_INFO("graphics_loading: attempt {} will retry shader preparation after native content loading",attempt);
+        content_phase = ContentPhase::kInactive;
+        return;
+      }
       REXLOG_ERROR("graphics_loading: renderer refused preparation; the menu remains gated");
       FailAttempt(cache_writable ? GraphicsFailure::kPreparation : GraphicsFailure::kCacheNotWritable);
       return;
     }
     progress = gpu->QueryShaderStoragePreparation();
     generation = progress.generation;
-    REXLOG_INFO("graphics_loading: attempt {} owns generation {} for configuration {:016X}",attempt,generation,configuration);
+    REXLOG_INFO("graphics_loading: attempt {} owns generation {} for configuration {:016X} (content={})",
+                attempt,generation,configuration,mounting?"mounting":"ready");
   } else progress = gpu->QueryShaderStoragePreparation();
 
+  // Re-check terminal preparation against the final settings at the native
+  // boundary. A terminal result cannot release the menu during mounting.
+  if (mounting && progress.finished) return;
   if (progress.generation == generation && progress.key.configuration != CurrentConfiguration()) {
     // The content or settings moved under this generation (a DLC/store refresh,
     // a setting committed at the gate). Retire it and prepare again with the new
@@ -414,7 +437,7 @@ bool LoadingQuery(std::string_view path, uint32_t* answer) {
   if (path == "cancel") {
     if (!released) Cancel();
   } else if (path == "retry") {
-    if (pending && content_ready && failed && !released) {
+    if (pending && ContentReady() && failed && !released) {
       // Stay in this connect attempt: its completed settings/DLC work survives.
       // Only the failed graphics generation is retired and restarted.
       {
@@ -436,7 +459,7 @@ bool LoadingQuery(std::string_view path, uint32_t* answer) {
       *answer = 1;
     }
   } else if (path == "skip") {
-    if (pending && content_ready && !released) {
+    if (pending && ContentReady() && !released) {
       // Skip is a forward continuation, not the connect panel's native Back.
       // Retire optional preparation without joining its worker on the guest
       // thread; normal content/save loading has already completed here.
@@ -462,7 +485,7 @@ bool LoadingQuery(std::string_view path, uint32_t* answer) {
       REXLOG_WARN("graphics_loading: attempt {} skipped; continuing to the main menu with normal demand compilation/caching, readiness not certified", attempt);
     }
   } else if (path == "ignore") {
-    if (pending && content_ready && failed && !released) {
+    if (pending && ContentReady() && failed && !released) {
       // A failed generation is terminal. If local extraction failed before the
       // renderer opened storage, open the existing learned records asynchronously
       // so ordinary demand-created pipelines continue to be captured.
@@ -485,7 +508,7 @@ bool LoadingQuery(std::string_view path, uint32_t* answer) {
   } else {
     PollLoading();
     if (path == "ready") {
-      if (pending && content_ready && (ignored || (!failed && generation && progress.generation == generation && progress.ready()))) {
+      if (pending && ContentReady() && (ignored || (!failed && generation && progress.generation == generation && progress.ready()))) {
         released = true; pending = false; *answer = 1;
         if (!ignored) RecordAttempt(false);
         REXLOG_INFO("graphics_loading: attempt {} released generation {} exactly once ({} ms, {} pipelines, ignored={})",

@@ -727,8 +727,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
 #if defined(RB_BLITZ_XBOX_UWP)
     auto output = XboxHdmiDisplaySize();
     if (output.height <= 0) output = capability_snapshot_.primary_display_size;
-    const auto xbox_policy = XboxAdaptiveRenderPolicy(DetectXboxModel(), output,
-                                                       cap_inputs.system_memory_mb);
+    xbox_render_policy_ = XboxAdaptiveRenderPolicy(DetectXboxModel(), output,
+                                                  cap_inputs.system_memory_mb);
 #elif !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID)
     MobileRenderBudget budget;
     if (device_render_scale) {
@@ -863,13 +863,11 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       mobile_render_scale_mode_ = MobileRenderScaleMode::kPerformance;
 #endif
 #if defined(RB_BLITZ_XBOX_UWP)
-    if (IsAdaptiveMobileMode(mobile_render_scale_mode_)) {
-      const int start = xbox_policy.recommended_height;
-      const int ceiling = xbox_policy.adaptive_ceiling;
-      const auto extent = DeviceRenderScalePixels(service_->ResolutionProfileDisplay(), false, ceiling);
-      mobile_mode_ceiling_ = {ceiling, ceiling, SelectedResolutionProfileDrawScale(extent, extent)};
-      mobile_presets = {start, start, start};
-    }
+    // The D3D12 multiplier is chosen once at startup. Admit the adaptive ceiling
+    // even when the initial guest frame is the fixed Performance+ tier.
+    const int start = XboxRenderModeStartupTier(xbox_render_policy_, mobile_render_scale_mode_);
+    mobile_mode_ceiling_ = XboxMobileModeCeiling(xbox_render_policy_);
+    mobile_presets = {start, start, start};
     REXLOG_INFO("render: Xbox startup={}p ceiling={}p capacity={}x expected memory={} MiB",
                 mobile_presets.interface_tier, mobile_mode_ceiling_.interface_tier,
                 mobile_mode_ceiling_.capacity, cap_inputs.system_memory_mb);
@@ -2530,8 +2528,15 @@ bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value,
   if (resolution_active_context_ == id && resolution_active_frame_ == dimensions &&
       resolution_active_mode_ == running_mode) return true;
   GraphicsValues requested = mobile_automatic_recovery_request_;
-  if (!requested.empty() && running_mode != MobileRenderScaleMode::kInactive)
+  if (!requested.empty() && running_mode != MobileRenderScaleMode::kInactive) {
     requested[SettingId::kMobileRenderScaleMode].text = MobileRenderScaleModeToken(running_mode);
+#if defined(RB_BLITZ_XBOX_UWP)
+    // Attribute a live refusal to the same request a cold start would try.
+    const int startup_tier = XboxRenderModeStartupTier(xbox_render_policy_, running_mode);
+    for (const auto profile : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
+      requested.at(profile).integer = startup_tier;
+#endif
+  }
   if (requested.empty()) {
     for (const auto setting : {SettingId::kRenderer, SettingId::kResolution,
                             SettingId::kInterfaceResolution, SettingId::kGameplayResolution,

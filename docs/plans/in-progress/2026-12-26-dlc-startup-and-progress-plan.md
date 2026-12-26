@@ -281,6 +281,26 @@ deleted or replaced sources cannot reappear through an older generation.
 
 ### Stage 4. Reuse a persistent index across consumers
 
+#### Xbox catalog reuse, 2026-12-26
+
+The Xbox store and song-management worker persists validated STFS package
+records. The next process reuses metadata and chart-derived song identities
+when path, size, and write time still match. Explicit deep refresh bypasses the
+cache. Unverifiable, unsupported, and prepared inputs use the existing parser.
+The menu-music catalog now gets file fingerprints through the Xbox storage
+provider, including folders granted through the picker. That catalog retains
+its own serialization and worker.
+
+Device Portal logs from importer 1.0.13.0 show 1,926 reused header identities,
+549.136 s for the uncached store index, and 1,926 persisted menu-music entries
+with no file fingerprints. That session reached the usable menu in 715.947 s
+from discovery start, including 132.332 s after the last native enumeration.
+The revised catalog reports `cache_hits` and
+`package_reads` before the native discovery pass. XBOX-DLC-01 tracks the new
+cold and warm console measurements. Shared cross-consumer indexing and native
+discovery timing remain open. The [Xbox delivery record](../finished/2026-12-26-xbox-dev-mode-startup-and-settings.md)
+includes the focused tests and importer 1.0.14.0 deployment receipt.
+
 Implement D3 using bounded workers and reuse the existing parser results where
 their contracts agree. Share package metadata across song management, store,
 and menu music. Read chart bytes only when an identity must be established or

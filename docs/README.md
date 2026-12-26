@@ -167,6 +167,8 @@ IPA build; the original bundled-assets route remains available.
 
 | Document | Status |
 | --- | --- |
+| [Xbox live resize and graphics preparation](plans/finished/2026-12-26-xbox-resize-and-preparation.md) | Delivered. Importer 1.0.15.0 installed. Console promotion, overlap, and post-content timings remain open. |
+| [Xbox Dev Mode startup and settings](plans/finished/2026-12-26-xbox-dev-mode-startup-and-settings.md) | Delivered. Importer 1.0.14.0 installed. Console mode switching, DLC timings, and startup appearance remain open. |
 | [Live Achievements & Unlocks](plans/finished/2026-12-13-live-achievements-and-unlocks.md) | Delivered. Same-session settings in Retail and Ultimate, Windows release and 19 focused host suites. Game acceptance remains open. |
 | [Gameplay settings without a game restart](plans/finished/2026-12-13-gameplay-settings-live-apply.md) | Delivered. Timing, camera, track and scenery settings apply on the next song or retry. Windows Release and focused suites passed. |
 | [Graphics and display settings without a game restart](plans/in-progress/2026-12-13-graphics-display-live-apply.md) | Active. Renderer options, Force 16:9 and desktop orientation. |

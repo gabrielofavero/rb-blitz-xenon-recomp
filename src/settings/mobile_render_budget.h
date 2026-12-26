@@ -84,6 +84,16 @@ struct MobileModeCeiling {
   int capacity = 1;
 };
 
+constexpr int XboxRenderModeStartupTier(XboxResolutionPolicy policy, MobileRenderScaleMode mode) {
+  return IsAdaptiveMobileMode(mode) ? policy.recommended_height : 720;
+}
+
+inline MobileModeCeiling XboxMobileModeCeiling(XboxResolutionPolicy policy) {
+  const auto extent = DeviceRenderScalePixels(kXboxRenderScaleBasis, false, policy.adaptive_ceiling);
+  return {policy.adaptive_ceiling, policy.adaptive_ceiling,
+          SelectedResolutionProfileDrawScale(extent, extent)};
+}
+
 // Sample available host memory for the adaptive controller.
 MobileRenderBudget CurrentMobileRenderBudget();
 
@@ -295,6 +305,40 @@ inline MobileRenderRisk AssessMobileRenderRisk(DisplayMode interface_pixels, Dis
   const uint64_t per_pixel_traffic = (native_msaa ? 224 : 128) + 16 * (capacity - 1);
   risk.gpu_bytes_per_second = work_area * per_pixel_traffic * 60;
   return CheckLimits(risk, budget);
+}
+
+inline MobileRenderRisk AssessXboxD3D12Resize(DisplayMode next_pixels, bool native_msaa,
+                                              int capacity, MobileRenderBudget budget) {
+  using namespace mobile_render_budget;
+  MobileRenderRisk risk;
+  if (capacity < 1 || capacity > 3) return risk;
+  const uint64_t next_area = AlignedPixelCount(next_pixels, capacity);
+  if (!next_area) return risk;
+
+  // The app's free headroom already excludes resident and fence-retired resources.
+  // A live promotion can add a color/depth pair at the new pitch. Bound each
+  // target by one scaled EDRAM period plus final-row padding, at up to 64 bpp.
+  // Native 2x AA can use a 4x host attachment on this backend.
+  constexpr uint64_t edram_tiles_with_padding = 2048 + 128;
+  constexpr uint64_t tile_samples = 80 * 16;
+  constexpr uint64_t color_and_depth_bytes = 8 + 8;
+  const uint64_t attachments = edram_tiles_with_padding * tile_samples * capacity * capacity *
+      color_and_depth_bytes * (native_msaa ? 2 : 1);
+
+  // Charge the new resolve range at a five-plane estimate. Previous ranges
+  // remain charged to the app and the backend enforces its own committed limit.
+  if (capacity > 1) risk.scaled_resolve_peak_bytes = Align(next_area * 20, 64 * 1024);
+  risk.gpu_peak_bytes = attachments + risk.scaled_resolve_peak_bytes + next_area * 16;
+  risk.app_peak_bytes = risk.gpu_peak_bytes + 64 * kMiB;
+  if (!budget.app_headroom_bytes) {
+    risk.reason = MobileRenderRiskReason::kMemoryUnavailable;
+  } else if (risk.app_peak_bytes > Percent(budget.app_headroom_bytes, kMemoryUsePercent)) {
+    risk.reason = MobileRenderRiskReason::kAppHeadroom;
+  } else {
+    risk.reason = MobileRenderRiskReason::kNone;
+  }
+  risk.high = risk.reason != MobileRenderRiskReason::kNone;
+  return risk;
 }
 
 inline MobileRenderRisk AssessMeasuredMobileResize(DisplayMode current_pixels, DisplayMode next_pixels,

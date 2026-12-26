@@ -214,17 +214,6 @@ try {
         } finally {
             $logo.Dispose()
         }
-        $artworkPath = Get-PackageSource $checkout 'assets/logo/splashscreen-with-logo.png'
-        $artwork = [System.Drawing.Image]::FromFile($artworkPath)
-        try {
-            if ($artwork.Width -ne 3840 -or $artwork.Height -ne 2160) {
-                throw 'The Xbox startup artwork must be a 3840x2160 image.'
-            }
-            Save-PackageImage $artwork (Join-Path $assetDirectory 'StartupArtwork.png') 1920 1080
-        } finally {
-            $artwork.Dispose()
-        }
-        Copy-Item -LiteralPath $artworkPath -Destination (Join-Path $assetDirectory 'StartupArtwork.scale-200.png')
     }
 
     $package = Join-Path $work $packageName

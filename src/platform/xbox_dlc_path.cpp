@@ -120,9 +120,10 @@ IStorageItem FindPickedItem(const SelectedFolder& selection, const fs::path& rel
   return item;
 }
 
-std::optional<XboxFileInfo> StatFromApp(const fs::path& path) {
+std::optional<XboxFileInfo> StatFromApp(const fs::path& path, bool* reparse_point = nullptr) {
   WIN32_FILE_ATTRIBUTE_DATA data{};
   if (!GetFileAttributesExFromAppW(path.c_str(), GetFileExInfoStandard, &data)) return std::nullopt;
+  if (reparse_point) *reparse_point = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
   const bool directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
   return XboxFileInfo{.name = path.filename(),
       .size = (static_cast<rex::u64>(data.nFileSizeHigh) << 32) | data.nFileSizeLow,
@@ -352,6 +353,20 @@ bool SaveDlcDirectory(const std::filesystem::path& local_state,
 }
 
 #if defined(RB_BLITZ_XBOX_UWP)
+std::optional<std::vector<XboxFileInfo>> ListXboxDlcFiles(const fs::path& path) {
+  if (auto files = ListFromApp(path)) return files;
+  return ListPickedFiles(path);
+}
+
+std::optional<XboxFileInfo> StatXboxDlcFile(const fs::path& path) {
+  bool reparse_point = false;
+  if (const auto info = StatFromApp(path, &reparse_point)) {
+    // The link's timestamp cannot validate the contents of its target.
+    return reparse_point ? std::nullopt : info;
+  }
+  return StatPickedFile(path);
+}
+
 std::optional<std::vector<fs::path>> ListXboxDlcFolders(const fs::path& path) {
   std::vector<fs::path> folders;
   auto entries = ListFromApp(path);

@@ -352,7 +352,26 @@ build-android --abi x86_64 --sdk 'SDK with spaces'
         (scripts / "dev-windows.ps1").write_text('''
 $Global:RbBlitzRoot = (Resolve-Path "$PSScriptRoot/../..").Path
 $Global:RbBlitzPreset = 'win-amd64-release'
-function Get-BuildTreeUser { param($Preset, $BuildDir) }
+if ($env:TEST_XBOX_BUSY -eq '1') {
+    $lockPath = Join-Path $Global:RbBlitzRoot 'out/build/xbox-uwp-amd64-release.lock'
+    $script:heldBuildLock = [IO.File]::Open($lockPath, 'Open', 'ReadWrite', 'None')
+    $script:activeBuild = $true
+}
+function Get-BuildTreeUser {
+    param($Preset, $BuildDir)
+    if ($script:activeBuild) { [pscustomobject]@{ Name = 'cmake.exe'; ProcessId = 123 } }
+}
+function Start-Sleep {
+    param($Seconds)
+    if ($script:heldBuildLock) {
+        $script:heldBuildLock.Dispose()
+        $script:heldBuildLock = $null
+    } elseif ($script:activeBuild) {
+        $script:activeBuild = $false
+    } else {
+        throw 'Unexpected wait after both build owners released the tree.'
+    }
+}
 function Build-Blitz {
     [CmdletBinding()]
     param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Extra)
@@ -373,7 +392,7 @@ Write-Output "package: $Mode $SdkVersion $GameDir"
         vcvars = vs / "VC/Auxiliary/Build/vcvarsall.bat"
         vcvars.parent.mkdir(parents=True)
         vcvars.touch()
-        env = dict(SHELL_ENV, VSINSTALLDIR=str(vs), TEST_STORE_EXIT="0")
+        env = dict(SHELL_ENV, VSINSTALLDIR=str(vs), TEST_STORE_EXIT="0", TEST_XBOX_BUSY="0")
         command = [PWSH, "-NoProfile", "-File", str(builder)]
         success = subprocess.run(command, env=env, text=True, capture_output=True)
         self.assertEqual(success.returncode, 0, success.stderr)
@@ -388,6 +407,13 @@ Write-Output "package: $Mode $SdkVersion $GameDir"
         failed = subprocess.run(bundled, env=dict(env, TEST_STORE_EXIT="17"), text=True, capture_output=True)
         self.assertNotEqual(failed.returncode, 0)
         self.assertNotIn("package:", failed.stdout)
+        queued = subprocess.run(command, env=dict(env, TEST_XBOX_BUSY="1"), text=True, capture_output=True, timeout=30)
+        self.assertEqual(queued.returncode, 0, queued.stderr)
+        lines = queued.stdout.splitlines()
+        self.assertIn("Waiting for another build-xbox invocation", lines[0])
+        self.assertIn("Waiting for cmake.exe (pid 123)", lines[1])
+        self.assertTrue(lines[2].startswith("host: "), queued.stdout)
+        self.assertEqual(lines[-1].strip(), "package: Importer 10.0.26100.0")
 
 
 if __name__ == "__main__":

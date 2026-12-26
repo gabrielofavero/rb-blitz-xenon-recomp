@@ -3,18 +3,18 @@
   "cases": [
     {
       "id": "ULT-GOLD-01",
-      "scenario": "Play a pinned Ultimate song in portrait with Gold Star Progress visible and Hide HUD off. Capture the row at five stars, near 5.2 and 5.8 stars, and at earned gold. Repeat with Song Progress Bar visible. Pause between five and six stars, hide and restore Gold Star Progress, then retry the song. Rotate during the partial fill and repeat in landscape.",
+      "scenario": "Play a pinned Ultimate song in portrait and landscape with Gold Star Progress visible and Hide HUD off. Capture the row at five stars, near 5.2 and 5.8 stars, and at earned gold. Repeat with Song Progress Bar visible. Pause between five and six stars, hide and restore Gold Star Progress, and rotate while the row is partially filled. Retry after a partial fill and start a different song in the same process after a partial or earned gold run. Capture both new runs at two stars and compare with clean runs of the same songs at the same star count.",
       "targets": [
         "ios-arm64-moltenvk", "android-arm64-vulkan",
         "macos-arm64-moltenvk", "macos-x86_64-moltenvk",
         "windows-x86_64-d3d12", "windows-x86_64-vulkan",
         "windows-arm64-d3d12", "windows-arm64-vulkan",
-        "linux-x86_64-vulkan", "linux-arm64-vulkan"
+        "linux-x86_64-vulkan", "linux-arm64-vulkan", "xbox-dev-mode"
       ],
-      "expected": "The portrait row fills from right to left as stars are earned. All five frames gain gold together after five stars. Hiding progress restores the normal five-star textures until gold is earned. Rotation, retry and the progress bar preserve the native animation and the earned gold state.",
-      "automation": {"captures": "python3 scripts/acceptance/check_ultimate_gold.py five.png early.png late.png gold.png"},
+      "expected": "The portrait row fills from right to left as stars are earned. All five frames gain gold together after five stars in either orientation. Hiding progress restores the normal five-star textures until gold is earned. Rotation and the progress bar preserve the current run's fill. A retry and a different song each begin with normal star frames.",
+      "automation": {"captures": "python3 scripts/acceptance/check_ultimate_gold.py five.png early.png late.png gold.png --reset clean_retry.png retry.png --reset clean_next.png next.png", "landscape": "Pass --region LEFT TOP RIGHT BOTTOM to isolate the full star row in the landscape frames."},
       "host_checks": ["song_management_records", "hud_layout_runtime", "touch_hud_runtime"],
-      "pending": "Use unannotated portrait frames from the same run with the FPS display hidden. The Pillow checker measures the fill against the earned row. Live runs need a scored fixture and input and capture adapters for touch, controller and keyboard where supported."
+      "pending": "Use unannotated captures with the FPS display hidden. Match orientation, screen size, HUD preferences and framing across each set. Live runs need a scored fixture and input and capture adapters for touch, controller and keyboard where supported."
     }
   ]
 }

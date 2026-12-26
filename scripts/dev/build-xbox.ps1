@@ -61,17 +61,52 @@ if (-not (Get-Command clang.exe -ErrorAction SilentlyContinue)) {
 }
 $preset = 'xbox-uwp-amd64-release'
 $buildDir = Join-Path $Global:RbBlitzRoot "out/build/$preset"
-$busy = Get-BuildTreeUser -Preset $preset -BuildDir $buildDir
-if ($busy) { throw "The Xbox build tree is already in use (pid $($busy.ProcessId))." }
 
-Push-Location $Global:RbBlitzRoot
+function Wait-XboxBuildTree {
+    $previousOwner = $null
+    while ($busy = Get-BuildTreeUser -Preset $preset -BuildDir $buildDir) {
+        if ($busy.ProcessId -ne $previousOwner) {
+            Write-Host "Waiting for $($busy.Name) (pid $($busy.ProcessId)) to release the Xbox build tree. Press Ctrl+C to cancel this wait."
+            $previousOwner = $busy.ProcessId
+        }
+        Start-Sleep -Seconds 2
+    }
+}
+
+# Serialize build-xbox invocations through packaging. Closing the file handle
+# releases the lock even if PowerShell exits during the build.
+$lockPath = "$buildDir.lock"
+[IO.Directory]::CreateDirectory((Split-Path -Parent $lockPath)) | Out-Null
+$buildLock = $null
 try {
-    # Build desktop generators before initializing the Store toolchain in a child shell.
-    Build-Blitz -ErrorAction Stop --target rexglue rb_blitz_fingerprint rb_blitz_toolchain rb_blitz_controller_schemes rb_blitz_native_embed_config
-    & cmd.exe /d /c ('call "{0}" x64 store {1} && cmake --preset {2} && cmake --build --preset {2} --target rb_blitz' -f $vcvars, $SdkVersion, $preset)
-    if ($LASTEXITCODE -ne 0) { throw "Xbox UWP build failed (exit $LASTEXITCODE)." }
+    $waitingForLock = $false
+    while (-not $buildLock) {
+        try {
+            $buildLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch [IO.IOException] {
+            # Retry only ERROR_SHARING_VIOLATION, which indicates an open handle.
+            if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+            if (-not $waitingForLock) {
+                Write-Host 'Waiting for another build-xbox invocation to finish. Press Ctrl+C to cancel this wait.'
+                $waitingForLock = $true
+            }
+            Start-Sleep -Seconds 2
+        }
+    }
 
-    & (Join-Path $Global:RbBlitzRoot 'installer/xbox/package.ps1') @packageArgs
+    Push-Location $Global:RbBlitzRoot
+    try {
+        Wait-XboxBuildTree
+        # Build desktop generators before initializing the Store toolchain in a child shell.
+        Build-Blitz -ErrorAction Stop --target rexglue rb_blitz_fingerprint rb_blitz_toolchain rb_blitz_controller_schemes rb_blitz_native_embed_config
+        Wait-XboxBuildTree
+        & cmd.exe /d /c ('call "{0}" x64 store {1} && cmake --preset {2} && cmake --build --preset {2} --target rb_blitz' -f $vcvars, $SdkVersion, $preset)
+        if ($LASTEXITCODE -ne 0) { throw "Xbox UWP build failed (exit $LASTEXITCODE)." }
+
+        & (Join-Path $Global:RbBlitzRoot 'installer/xbox/package.ps1') @packageArgs
+    } finally {
+        Pop-Location
+    }
 } finally {
-    Pop-Location
+    if ($buildLock) { $buildLock.Dispose() }
 }

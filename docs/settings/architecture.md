@@ -1124,11 +1124,11 @@ payload inventory), `interface.letterbox`←`letterbox`, `interface.hide_hud`←
 The seven Ultimate slots under **Gameplay → HUD** apply after saving. A pause-menu
 edit assigns the durable value to the guest variable and refreshes the current
 song’s HUD before the settings bridge acknowledges the change. The master
-toggle restores the guest drawables’ previous visibility. Gold Star Progress
-restores the underlying star-frame textures while the score is still below gold.
-In portrait, Ultimate applies its nine progress textures to the five named
-star frames using the same score thresholds as landscape. The row keeps its
-right-to-left animation and the native gold material takes over at six stars.
+toggle restores the guest drawables’ previous visibility. Both orientations use
+Ultimate’s nine progress textures on the native star board between five and six
+stars. Hiding progress during the fill or entering a new song restores each
+normal frame texture. The native star board controls the row animation and
+switches to its earned-gold material at six stars.
 Personal Best retains the offline score target so the same widgets can be shown
 or hidden during a song.
 

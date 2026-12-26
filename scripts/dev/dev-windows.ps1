@@ -37,8 +37,9 @@ function Get-BuildTreeUser {
         Where-Object {
             $proc = $_
             if (-not $proc.CommandLine) { return $false }
+            $commandLine = $proc.CommandLine.Replace('\', '/')
             foreach ($needle in $needles) {
-                if ($proc.CommandLine.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                if ($commandLine.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
                     return $true
                 }
             }

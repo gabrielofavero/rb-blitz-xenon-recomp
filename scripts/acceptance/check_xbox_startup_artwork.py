@@ -1,4 +1,4 @@
-"""Check Xbox launch assets and, optionally, the startup handoff in a cold-boot log."""
+"""Check that the Xbox package uses only the shell logo at launch."""
 
 import argparse
 import struct
@@ -12,11 +12,12 @@ def check_package(package):
         splash = manifest.find(".//{http://schemas.microsoft.com/appx/manifest/uap/windows10}SplashScreen")
         if splash is None or splash.attrib.get("Image") != r"Assets\SplashScreen.png":
             raise ValueError("the game manifest does not reference the shell splash")
+        if any(name.replace("\\", "/").lower().startswith("assets/startupartwork")
+               for name in archive.namelist()):
+            raise ValueError("the package still contains the extended startup artwork")
         for name, size in {
             "SplashScreen.png": (620, 300),
             "SplashScreen.scale-200.png": (1240, 600),
-            "StartupArtwork.png": (1920, 1080),
-            "StartupArtwork.scale-200.png": (3840, 2160),
         }.items():
             with archive.open("Assets/" + name) as image:
                 header = image.read(24)
@@ -36,9 +37,10 @@ def main():
         if args.log:
             with args.log as log:
                 lines = log.read()
-            start = lines.find("xbox_startup_artwork: prepared ")
-            if start < 0 or lines.find("xbox_startup_artwork: handed off to guest output", start) < 0:
-                raise ValueError("the log does not record splash preparation followed by guest handoff")
+            if "xbox_startup_artwork:" in lines:
+                raise ValueError("the runtime still registered the extended startup artwork")
+            if "startup: native UI splash_screen/splash_panel/stable" not in lines:
+                raise ValueError("the log does not reach the native title screen")
     except (KeyError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     print("Xbox startup artwork checks passed")

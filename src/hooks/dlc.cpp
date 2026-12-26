@@ -616,6 +616,7 @@ std::vector<std::filesystem::path> g_refresh_paths;
 std::map<std::filesystem::path, LibraryPackageSource> g_refresh_sources;
 std::size_t g_refresh_count = 0;
 std::uint64_t g_scanned_deletion = 0;
+bool g_refresh_deep = false;
 std::atomic<std::uint64_t> g_published_deletion{0};
 // True from the instant a publisher takes the finished payload until the list is really
 // handed to the content manager (see PublishPendingRefresh). Waiters must not resume on the
@@ -713,6 +714,7 @@ void StartRefreshWorker(const char* why, bool deep_refresh) {
       g_refresh_sources = std::move(scan.sources);
       g_refresh_count = count;
       g_scanned_deletion = scan.deletion;
+      g_refresh_deep = deep_refresh;
     }
     REXLOG_INFO("dlc: the refresh finished ({} package(s)); the running title's library is "
                 "handed over on the next menu frame",
@@ -1198,6 +1200,7 @@ void PublishPendingRefresh() {
   std::map<std::filesystem::path, LibraryPackageSource> sources;
   std::size_t count = 0;
   std::uint64_t deletion = 0;
+  bool deep_refresh = false;
   {
     std::lock_guard<std::mutex> lock(g_refresh_payload_mutex);
     // Take() is the gate, not the check above it: two guest threads arriving together
@@ -1218,6 +1221,7 @@ void PublishPendingRefresh() {
     sources = std::move(g_refresh_sources);
     count = g_refresh_count;
     deletion = g_scanned_deletion;
+    deep_refresh = g_refresh_deep;
   }
   if (deletion != store::PendingDeletionRefresh()) {
     g_refresh_publishing.store(false);
@@ -1257,7 +1261,7 @@ void PublishPendingRefresh() {
   if (content_changed || deletion) PublishNativeMusicPaths();
   // The list just changed, so the store's Downloaded index (Ã‚Â§3.2) is stale: drop it rather than
   // letting a page keep marking songs the library no longer (or newly) holds.
-  rb_blitz::store::InvalidateLibrary();
+  rb_blitz::store::InvalidateLibrary(deep_refresh);
   g_published_deletion.store(deletion);
   // After the list is in place, never before: everything that waits on a refresh waits for
   // this to clear.

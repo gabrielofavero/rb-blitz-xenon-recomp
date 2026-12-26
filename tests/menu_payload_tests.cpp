@@ -1440,42 +1440,64 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
                  statement.kids[1].scalar == 0 && Has(statement.kids[2], "blitz_points.lbl");
         }), 1);
       }
-      BeginCase("Ultimate portrait gold progress targets all five frames with native score bands");
-      const auto beats = parse(live_records, "ulti/gen/beatmatcher_callbacks.dtb");
-      const auto tick = std::ranges::find_if(beats, [](const Node& node) {
+      BeginCase("Ultimate gold progress uses the native renderer in both layouts and clears on song entry");
+      constexpr char kBeats[] = "ulti/gen/beatmatcher_callbacks.dtb";
+      MenuRecords native_beats;
+      CHECK_TRUE(read(kBeats, &native_beats[kBeats], &why));
+      const auto original = parse(native_beats, kBeats);
+      const auto beats = parse(live_records, kBeats);
+      const auto find_command = [](auto&& self, const Node& node, const auto& match) -> const Node* {
+        if (node.tag == dtb::kCommand && match(node)) return &node;
+        for (const auto& child : node.kids)
+          if (const auto* found = self(self, child, match)) return found;
+        return nullptr;
+      };
+      const auto sixteenth = [](const Node& node) {
         return node.tag == dtb::kArray && !node.kids.empty() && node.kids[0].text == "sixteenth_note";
-      });
-      CHECK_TRUE(tick != beats.end());
-      if (tick != beats.end()) {
-        const auto find_paint = [](auto&& self, const Node& node) -> const Node* {
-          if (node.tag == dtb::kCommand && node.kids.size() == 4 &&
-              node.kids[0].text == "if_else" && Has(node.kids[2], "star_frame.mesh")) return &node;
-          for (const auto& child : node.kids)
-            if (const auto* found = self(self, child)) return found;
-          return nullptr;
+      };
+      const auto original_tick = std::ranges::find_if(original, sixteenth);
+      const auto tick = std::ranges::find_if(beats, sixteenth);
+      CHECK_TRUE(original_tick != original.end() && tick != beats.end());
+      if (original_tick != original.end() && tick != beats.end()) {
+        const auto native_gate = [](const Node& node) {
+          return node.kids.size() == 3 && node.kids[0].text == "if" &&
+                 node.kids[1].text == "goldprogress";
         };
-        const auto* branch = find_paint(find_paint, *tick);
-        CHECK_TRUE(branch && branch->kids.size() == 4 &&
-                   Has(branch->kids[1], "rbbz-mobile-layout/gameplay/portrait"));
-        if (branch && branch->kids.size() == 4) {
-          const auto& portrait = branch->kids[2];
-          const auto& landscape = branch->kids[3];
-          CHECK_TRUE(Has(portrait, "star_frame.mesh") && Has(portrait, "star_frame.mat") &&
-                     Has(portrait, "diffuse_tex") && Has(portrait, "mat"));
-          for (const auto* star : {"star0", "star1", "star2", "star3", "star4"})
-            CHECK_TRUE(Has(portrait, star));
-          CHECK_TRUE(Has(landscape, "iterate") && Has(landscape, "RndDir") &&
-                     !Has(landscape, "star_frame.mesh"));
-          const auto* portrait_bands = Find(portrait, dtb::kCommand, "cond");
-          const auto* landscape_bands = Find(landscape, dtb::kCommand, "cond");
-          CHECK_TRUE(portrait_bands && landscape_bands && portrait_bands->kids.size() == 10);
-          if (portrait_bands && landscape_bands)
-            CHECK_TRUE(dtb::Compile({*portrait_bands}) == dtb::Compile({*landscape_bands}));
+        const auto live_gate = [](const Node& node) {
+          return node.kids.size() == 4 && node.kids[0].text == "if_else" &&
+                 Has(node.kids[1], "goldprogress");
+        };
+        const auto* old = find_command(find_command, *original_tick, native_gate);
+        const auto* live = find_command(find_command, *tick, live_gate);
+        const bool has_update = old && live && live->kids[1].kids.size() == 3 &&
+                                live->kids[2].kids.size() == 3 && live->kids[3].kids.size() == 3;
+        CHECK_TRUE(has_update && !Has(*tick, "rbbz-mobile-layout/gameplay/portrait") &&
+                   !Has(*tick, "star_frame.mesh"));
+        if (has_update) {
+          const auto& native_score_gate = old->kids[2].kids[2];
+          CHECK_TRUE(dtb::Compile({live->kids[1].kids.back()}) ==
+                     dtb::Compile({native_score_gate.kids[1]}));
+          CHECK_TRUE(dtb::Compile({live->kids[2].kids[1]}) ==
+                     dtb::Compile({native_score_gate.kids[2]}));
+          CHECK_TRUE(Has(live->kids[3], "score_star_frame.tex") &&
+                     Has(live->kids[3], "rbbz_gold_progress_painted"));
+          const auto& reset = live->kids[3].kids.back();
+          CHECK_TRUE(song_entry.size() >= 2 && dtb::Compile({reset}) ==
+                     dtb::Compile({song_entry[song_entry.size() - 2]}));
+          auto expected_restore = native_score_gate.kids[2].kids[2];
+          expected_restore.kids[4].kids[3] = Node::Command({
+              expected_restore.kids[3], Node::Symbol("find"), Node::Symbol("score_star_frame.tex")});
+          CHECK_TRUE(reset.kids.size() == 3 &&
+                     dtb::Compile({reset.kids[1]}) == dtb::Compile({expected_restore}));
         }
       }
       const auto gameplay = parse(live_records, "ui/gen/game.dtb");
       const auto* refresh = Method(gameplay, "game_screen", settings::ultimate_runtime::kHudRefreshMethod);
-      CHECK_TRUE(refresh && Has(*refresh, "set_showing") && Has(*refresh, "diffuse_tex"));
+      const auto* visibility = Method(gameplay, "game_screen", "rbbz_refresh_ultimate_hud_visibility");
+      CHECK_TRUE(refresh && Has(*refresh, "rbbz_refresh_ultimate_hud_visibility") &&
+                 Has(*refresh, "diffuse_tex"));
+      CHECK_TRUE(visibility && Has(*visibility, "set_showing") && !Has(*visibility, "diffuse_tex"));
+      CHECK_TRUE(!song_entry.empty() && Has(song_entry.back(), "rbbz_refresh_ultimate_hud_visibility"));
       const auto shared_locale = parse(portrait_records, shared_locale_path);
       const auto shared_sources = parse(portrait_records, shared_sources_path);
       CHECK_TRUE(!shared_locale.empty() && shared_locale.front().text == "locale_sources.dta");

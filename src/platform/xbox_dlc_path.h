@@ -10,6 +10,8 @@
 #include <optional>
 #include <vector>
 
+#include <rex/platform/xbox_file_access.h>
+
 namespace winrt::Windows::Storage { struct StorageFolder; }
 #endif
 
@@ -26,6 +28,9 @@ bool SavePickedDlcDirectory(const std::filesystem::path& local_state,
                             const winrt::Windows::Storage::StorageFolder& source,
                             std::string* error);
 std::optional<std::vector<std::filesystem::path>> ListXboxDlcFolders(const std::filesystem::path& path);
+std::optional<std::vector<rex::platform::XboxFileInfo>> ListXboxDlcFiles(
+    const std::filesystem::path& path);
+std::optional<rex::platform::XboxFileInfo> StatXboxDlcFile(const std::filesystem::path& path);
 bool ReadXboxDlcPrefix(const std::filesystem::path& path, std::span<char> prefix,
                        std::size_t& read, std::uintmax_t& size);
 #endif

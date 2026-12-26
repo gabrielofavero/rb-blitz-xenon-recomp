@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "library/song_management.h"
 
+#include "library/song_catalog_cache.h"
+
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -55,6 +57,43 @@ int main() {
   library::Package pack{digest, "Package", root / "pack", {first, second}, "flat_alias"};
   library::Package different{alternate, "Alternate", root / "alternate", {conflicting}, "alternate"};
   std::string error;
+
+  const auto catalog_path = root / "xbox-song-catalog.cache";
+  const library::PackageFileStamp stamp{1024, 0x01DC000000123456};
+  library::SongCatalogCache catalog;
+  Check(!catalog.Load(catalog_path), "an absent catalog is cold");
+  auto legacy_metadata = pack;
+  legacy_metadata.songs.back().title = "Caf\xE9";
+  catalog.Add(stamp, legacy_metadata);
+  auto prepared = different;
+  prepared.original_folder = root / "source";
+  catalog.Add(stamp, prepared);
+  Check(catalog.Size() == 1 && catalog.Save(catalog_path, &error),
+        "write only validated regular STFS package records");
+  library::SongCatalogCache next_launch;
+  Check(next_launch.Load(catalog_path), "an independent launch loads the written catalog");
+  const auto reused = next_launch.Find(pack.path, stamp);
+  Check(reused && reused->path == pack.path && reused->identity == digest &&
+        reused->name == pack.name && reused->native_name.empty() && reused->songs.size() == 2 &&
+        reused->songs.front().identity == first.identity && reused->songs.front().key == first.key &&
+        reused->songs.front().title == first.title && reused->songs.front().artist == first.artist &&
+        reused->songs.front().stream == first.stream &&
+        reused->songs.back().guest_id == second.guest_id &&
+        reused->songs.back().title == legacy_metadata.songs.back().title,
+        "warm STFS records retain identities and metadata and source their alias from live discovery");
+  Check(!next_launch.Find(pack.path, {stamp.size + 1, stamp.write_time}) &&
+        !next_launch.Find(pack.path, {stamp.size, stamp.write_time + 1}) &&
+        !next_launch.Find(root / "moved", stamp) && !next_launch.Find(prepared.path, stamp),
+        "size, write time, source path and supported source layout bound cache reuse");
+  {
+    auto damaged = Read(catalog_path);
+    if (!damaged.empty()) damaged.back() = ' ';
+    std::ofstream out(catalog_path, std::ios::binary | std::ios::trunc);
+    out << damaged;
+  }
+  Check(!next_launch.Load(catalog_path) && !next_launch.Find(pack.path, stamp),
+        "failed integrity validation clears previously loaded records");
+  error.clear();
 
   Check(library::InitializeState(root, &error), "load defaults before any writes");
   Check(library::HiddenCount() == 0 && !fs::exists(state), "missing state stays absent until a mutation");

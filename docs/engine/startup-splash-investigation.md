@@ -1,5 +1,14 @@
 # Startup splash investigation (2026-11-07)
 
+## Xbox UWP launch (2026-12-26)
+
+The importer and bundled manifests keep the standalone shell logo. The Xbox
+runtime no longer draws the full-screen Marketplace artwork between the shell
+and normal startup. UWP centers its launch asset, so the shell logo uses the
+prescribed dimensions. The regular guest startup sequence and importer setup
+remain separate from the shell image. Console appearance requires a cold-boot
+capture.
+
 ## Live autosave and Ready layouts (2026-12-05)
 
 The mobile autosave warning wraps the native message in portrait and restores

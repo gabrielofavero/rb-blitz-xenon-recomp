@@ -197,6 +197,65 @@ void IOSResumeAdaptiveMode() {
   }
 }
 
+void XboxLiveModeChanges() {
+  BeginCase("Xbox Performance+ starts at 720p with capacity for the same-session adaptive ladder");
+  const auto policy = XboxAdaptiveRenderPolicy(XboxModel::kSeriesX, {3840, 2160}, 5120);
+  const auto ceiling = XboxMobileModeCeiling(policy);
+  CHECK_EQ(ceiling.interface_tier, 2160);
+  CHECK_EQ(ceiling.gameplay_tier, 2160);
+  CHECK_EQ(ceiling.capacity, 3);
+  CHECK_EQ(XboxRenderModeStartupTier(policy, kQuality), 1440);
+  CHECK_EQ(XboxRenderModeStartupTier(policy, kPerformance), 1440);
+
+  const auto startup = XboxRenderModeStartupTier(policy, kPerformancePlus);
+  const auto pixels = DeviceRenderScalePixels(kXboxRenderScaleBasis, false, startup);
+  const auto frame = ProfileGuestFrame(pixels, ceiling.capacity);
+  CHECK_TRUE(frame.supported);
+  CHECK_EQ(frame.guest_size.height * frame.draw_scale, 720);
+  MobileScaleController controller;
+  controller.Reset(kPerformancePlus, MobileModeTiers(kXboxRenderScaleBasis, false, ceiling.interface_tier), startup);
+  CHECK_EQ(controller.tier(), 720);
+  CHECK_FALSE(controller.EnforceFixedTier());
+  for (const auto mode : {kQuality, kPerformance}) {
+    controller.SetMode(mode);
+    const int fps = MobileModeFrameTarget(mode);
+    for (int i = 0; i < 2; ++i) CHECK_FALSE(controller.Observe(fps, false));
+    CHECK_EQ(controller.Observe(fps, false).value_or(0), 810);
+    controller.Acknowledge(810, true);
+    controller.SetMode(kPerformancePlus);
+    CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
+    controller.Acknowledge(720, true);
+    CHECK_EQ(controller.tier(), 720);
+  }
+
+  const auto limited = XboxMobileModeCeiling(XboxAdaptiveRenderPolicy(XboxModel::kSeriesS, {3840, 2160}, 2048));
+  CHECK_EQ(limited.interface_tier, 720);
+  CHECK_EQ(limited.capacity, 1);
+}
+
+void XboxD3D12LiveResizeBudget() {
+  BeginCase("Xbox live admission charges the replacement against sampled shared headroom");
+  constexpr auto mib = mobile_render_budget::kMiB;
+  const MobileRenderBudget gameplay_budget{803 * mib, 803 * mib};
+  const auto gameplay = AssessXboxD3D12Resize({2721, 1530}, false, 3, gameplay_budget);
+  CHECK_FALSE(gameplay.high);
+  CHECK_TRUE(gameplay.app_peak_bytes > 550 * mib);
+  CHECK_TRUE(gameplay.app_peak_bytes < 603 * mib);
+  CHECK_EQ(AssessXboxD3D12Resize({2721, 1530}, true, 3, gameplay_budget).reason,
+           MobileRenderRiskReason::kAppHeadroom);
+  CHECK_EQ(AssessXboxD3D12Resize({2721, 1530}, false, 3, {}).reason,
+           MobileRenderRiskReason::kMemoryUnavailable);
+
+  const MobileRenderBudget interface_budget{1633 * mib, 1633 * mib};
+  CHECK_FALSE(AssessXboxD3D12Resize({3840, 2160}, false, 3, interface_budget).high);
+  CHECK_FALSE(AssessXboxD3D12Resize({3840, 2160}, true, 3, interface_budget).high);
+  CHECK_EQ(AssessXboxD3D12Resize({3840, 2160}, false, 3, gameplay_budget).reason,
+           MobileRenderRiskReason::kAppHeadroom);
+  CHECK_EQ(AssessXboxD3D12Resize({3840, 2160}, false, 2, interface_budget).reason,
+           MobileRenderRiskReason::kInvalidTarget);
+  CHECK_EQ(AssessXboxD3D12Resize({1280, 720}, false, 1, gameplay_budget).scaled_resolve_peak_bytes, 0);
+}
+
 void ThermalReduction() {
   BeginCase("thermal relief lowers an adaptive tier even while it meets its FPS target");
   MobileScaleController controller;
@@ -903,6 +962,8 @@ int main() {
   AdaptiveSafety();
   LiveModeChanges();
   IOSResumeAdaptiveMode();
+  XboxLiveModeChanges();
+  XboxD3D12LiveResizeBudget();
   ThermalReduction();
   IOSInterfaceReturn();
   SongPauseAndCompletion();

@@ -4,7 +4,7 @@ The x64 UWP probe reports process memory, sparse guest mappings, D3D12
 capability, presentation, controller input and audio on a retail Xbox in
 Developer Mode. It builds independently of ReXGlue and needs no game files.
 The [Xbox port record](../../docs/plans/finished/2026-11-25-xbox-dev-mode-release-plan.md)
-covers the probe and bundled build. The [first-launch importer plan](../../docs/plans/in-progress/2026-12-03-xbox-first-launch-importer-plan.md)
+covers the probe and bundled build. The [first-launch importer plan](../../docs/plans/finished/2026-12-03-xbox-first-launch-importer-plan.md)
 tracks the importer and its console acceptance.
 
 ## Build the game
@@ -40,10 +40,9 @@ Build the AppX with the Xbox binaries and project resources from a prepared
 checkout. The package audit checks the AppX inventory for game input before
 signing.
 
-The Xbox shell displays the standalone logo during launch. Once the game
-presenter is ready, it shows the full-screen Marketplace artwork at 1080p or
-4K, depending on the drawable size, until guest output takes over. Both game
-package modes use the same artwork.
+The Xbox shell displays the standalone logo during launch. Both game package
+modes continue into their regular startup screens without an extended artwork
+screen. UWP centers the shell image at its prescribed size.
 
 ```powershell
 pwsh -NoProfile -File installer/xbox/package.ps1 -Mode Importer -SdkVersion 10.0.26100.0
@@ -165,11 +164,11 @@ when the selected FPS limit is lower. The console model, HDMI mode, and Game
 memory budget determine the available resolution range. The presentation surface
 stays at its boot size as the render resolution changes.
 
-**Performance+** renders at 1280×720. Reopen the game when switching to or from
-Performance+ so it can allocate the render targets and presentation surface for
-the new mode.
-Graphics recovery selects Performance+. To return to adaptive resolution, select
-Quality or Performance in Video → Mode and reopen the game.
+**Performance+** uses the 720p tier. During normal play, changes between all
+three modes apply in the current session. The renderer admits adaptive capacity
+at startup even if Performance+ is selected. When recovery boots with reduced
+capacity, select Quality or Performance and reopen the game to restore the
+normal capacity.
 
 **Video → Display** contains **FPS Limit**, **Overlay**, **V-Sync**, and
 **Overscan**. The optional overlay shows FPS, the current internal render

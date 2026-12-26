@@ -29,6 +29,11 @@
 #include "store/store_serve.h"
 #include "store/store_settings.h"
 
+#if defined(RB_BLITZ_XBOX_UWP)
+#include "library/song_catalog_cache.h"
+#include "platform/xbox_dlc_path.h"
+#endif
+
 namespace rb_blitz::store {
 namespace {
 
@@ -48,6 +53,10 @@ bool g_stale = true;  // no build published, or the library changed since the la
 std::uint64_t g_revision = 0;
 std::string g_reason;  // why the last build ran
 std::filesystem::path g_user_data_root;  // immutable after installation
+#if defined(RB_BLITZ_XBOX_UWP)
+std::filesystem::path g_cache_path;
+bool g_deep_refresh = false;
+#endif
 
 class Worker {
  public:
@@ -76,10 +85,50 @@ Worker& TheWorker() {
 struct Discovery {
   std::shared_ptr<LoadedSongIndex> ownership = std::make_shared<LoadedSongIndex>();
   std::vector<library::Package> packages;
+#if defined(RB_BLITZ_XBOX_UWP)
+  library::SongCatalogCache cache;
+  std::size_t cache_hits = 0;
+  std::size_t package_reads = 0;
+  bool save_cache = false;
+#endif
 };
 
+#if defined(RB_BLITZ_XBOX_UWP)
+std::optional<library::PackageFileStamp> Stamp(
+    const std::optional<rex::platform::XboxFileInfo>& file) {
+  if (!file || file->directory || !file->size || !file->write_time) return std::nullopt;
+  return library::PackageFileStamp{file->size, file->write_time};
+}
+
+// Native directory results carry the stamp for all siblings in one read.
+// Picker-only folders may need the broker to supply those same properties.
+std::map<std::filesystem::path, library::PackageFileStamp> PackageStamps(
+    const std::map<std::filesystem::path, dlc::LibraryPackageSource>& packages) {
+  std::set<std::filesystem::path> directories;
+  std::map<std::filesystem::path, library::PackageFileStamp> stamps;
+  for (const auto& [path, source] : packages) {
+    if (!source.original_folder.empty()) continue;
+    const auto directory = path.parent_path();
+    if (directories.insert(directory).second) {
+      if (const auto entries = platform::xbox::ListXboxDlcFiles(directory)) {
+        for (const auto& entry : *entries) {
+          const auto sibling = directory / entry.name;
+          if (const auto stamp = Stamp(entry); stamp && packages.contains(sibling)) {
+            stamps.emplace(sibling, *stamp);
+          }
+        }
+      }
+    }
+    if (!stamps.contains(path)) {
+      if (const auto stamp = Stamp(platform::xbox::StatXboxDlcFile(path))) stamps.emplace(path, *stamp);
+    }
+  }
+  return stamps;
+}
+#endif
+
 // One pass over every package the boot enumerated. Runs on the worker thread only.
-Discovery Build() {
+Discovery Build([[maybe_unused]] bool deep_refresh) {
   Discovery discovery;
   auto packages = rb_blitz::dlc::LibraryPackageSources();
   // XAM also enumerates common marketplace content from the writable content root. Those
@@ -97,12 +146,32 @@ Discovery Build() {
   const bool measure = diag::dlc_timing::Enabled();
   std::size_t mounted = 0;
   std::size_t failed = 0;
+#if defined(RB_BLITZ_XBOX_UWP)
+  library::SongCatalogCache saved_cache;
+  const bool loaded = !g_cache_path.empty() && !deep_refresh && saved_cache.Load(g_cache_path);
+  const auto stamps = g_cache_path.empty()
+      ? std::map<std::filesystem::path, library::PackageFileStamp>{} : PackageStamps(packages);
+#endif
   for (const auto& [path, source] : packages) {
-    auto package = library::ReadPackage(path, measure ? &read_timing : nullptr);
+    std::optional<library::Package> package;
+#if defined(RB_BLITZ_XBOX_UWP)
+    const auto stamp = stamps.find(path);
+    if (stamp != stamps.end()) package = saved_cache.Find(path, stamp->second);
+    const bool hit = package.has_value();
+    if (hit) ++discovery.cache_hits;
+    else ++discovery.package_reads;
+#endif
+    if (!package) package = library::ReadPackage(path, measure ? &read_timing : nullptr);
     if (!package) {
       ++failed;
       continue;
     }
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (stamp != stamps.end() && !package->extracted &&
+        (hit || Stamp(platform::xbox::StatXboxDlcFile(path)) == stamp->second)) {
+      discovery.cache.Add(stamp->second, *package);
+    }
+#endif
     package->native_name = source.native_name;
     package->original_folder = source.original_folder;
     if (!source.original_folder.empty()) {
@@ -116,6 +185,11 @@ Discovery Build() {
     }
     discovery.packages.push_back(std::move(*package));
   }
+#if defined(RB_BLITZ_XBOX_UWP)
+  discovery.save_cache = !g_cache_path.empty() &&
+      (!loaded || discovery.cache_hits != saved_cache.Size() ||
+       discovery.cache_hits != discovery.cache.Size());
+#endif
   std::string date_error;
   if (!library::ObservePackages(discovery.packages, &date_error))
     REXLOG_WARN("song_management: cannot record discovery dates: {}", date_error);
@@ -144,6 +218,7 @@ Discovery Build() {
 void Run() {
   for (;;) {
     std::uint64_t revision;
+    bool deep_refresh = false;
     {
       std::unique_lock<std::mutex> lock(g_mutex);
       g_wake.wait(lock, [] { return g_quit || g_pending; });
@@ -153,31 +228,80 @@ void Run() {
       g_pending = false;
       g_building = true;
       revision = g_revision;
+#if defined(RB_BLITZ_XBOX_UWP)
+      deep_refresh = std::exchange(g_deep_refresh, false);
+#endif
     }
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (deep_refresh && !g_cache_path.empty()) {
+      // A deep refresh can find edits with an unchanged size and write time.
+      // Discard the older generation before reading so an interrupted rebuild
+      // cannot leave those records eligible for reuse on the next launch.
+      std::error_code error;
+      std::filesystem::remove(g_cache_path, error);
+      if (error) REXLOG_WARN("store_library: cannot discard the Xbox song catalog: {}", error.message());
+    }
+#endif
     Discovery discovery;
+    [[maybe_unused]] bool built = false;
     try {
-      discovery = Build();
+      discovery = Build(deep_refresh);
+      built = true;
     } catch (const std::exception& error) {
       REXLOG_ERROR("song_management: package discovery failed: {}", error.what());
     }
+    [[maybe_unused]] bool accepted = false;
+#if defined(RB_BLITZ_XBOX_UWP)
+    const auto indexed = discovery.packages.size();
+    auto staged_cache = g_cache_path;
+    staged_cache += ".pending";
+    std::string cache_error;
+    const bool staged = built && discovery.save_cache && discovery.cache.Save(staged_cache, &cache_error);
+    bool saved = false;
+#endif
     {
       const std::lock_guard<std::mutex> lock(g_mutex);
       if (revision == g_revision) {
+#if defined(RB_BLITZ_XBOX_UWP)
+        if (staged) {
+          std::error_code error;
+          std::filesystem::rename(staged_cache, g_cache_path, error);
+          saved = !error;
+          if (error) cache_error = error.message();
+        }
+#endif
         library::PublishPackages(std::move(discovery.packages));
         g_index = std::move(discovery.ownership);
         g_stale = false;
         ++g_generation;
+        accepted = true;
       } else {
         g_pending = true;  // invalidation during a scan must not publish its old snapshot
+#if defined(RB_BLITZ_XBOX_UWP)
+        g_deep_refresh |= deep_refresh;
+#endif
       }
       g_building = false;
     }
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (staged && !saved) {
+      std::error_code ignored;
+      std::filesystem::remove(staged_cache, ignored);
+    }
+    if (!cache_error.empty()) REXLOG_WARN("store_library: cannot save Xbox song catalog: {}", cache_error);
+    if (accepted && built && !g_cache_path.empty()) {
+      REXLOG_INFO("store_library: Xbox song catalog packages={} cache_hits={} package_reads={} "
+                  "indexed={} saved={}", discovery.cache_hits + discovery.package_reads,
+                  discovery.cache_hits, discovery.package_reads, indexed, saved);
+    }
+#endif
   }
 }
 
 }  // namespace
 
-void InstallStoreLibrary(const std::filesystem::path& user_data_root) {
+void InstallStoreLibrary(const std::filesystem::path& user_data_root,
+                         [[maybe_unused]] const std::filesystem::path& cache_root) {
   {
     const std::lock_guard<std::mutex> lock(g_mutex);
     if (g_installed) {
@@ -185,6 +309,9 @@ void InstallStoreLibrary(const std::filesystem::path& user_data_root) {
     }
     g_installed = true;
     g_user_data_root = user_data_root;
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (!cache_root.empty()) g_cache_path = cache_root / "xbox-song-catalog.cache";
+#endif
   }
   // The serving policy asks this once per offer when a page is written (store_serve.h). Reading the
   // published snapshot is a mutex plus a set lookup - cheap enough for the guest thread, and it
@@ -211,12 +338,15 @@ void RequestLibraryRefresh(std::string_view why) {
   REXLOG_INFO("store_library: indexing the loaded library ({})", why);
 }
 
-void InvalidateLibrary() {
+void InvalidateLibrary([[maybe_unused]] bool deep_refresh) {
   std::uint64_t dropped = 0;
   {
     const std::lock_guard<std::mutex> lock(g_mutex);
     g_stale = true;
     ++g_revision;
+#if defined(RB_BLITZ_XBOX_UWP)
+    g_deep_refresh |= deep_refresh;
+#endif
     library::InvalidateCatalog();
     if (g_index) {
       dropped = g_index->size();

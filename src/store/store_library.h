@@ -59,7 +59,8 @@ class LoadedSongIndex {
 };
 
 // Installs the Downloaded predicate and starts the shared song-metadata worker.
-void InstallStoreLibrary(const std::filesystem::path& user_data_root = {});
+void InstallStoreLibrary(const std::filesystem::path& user_data_root = {},
+                         const std::filesystem::path& cache_root = {});
 
 // Asks for the index to be (re)built. Never blocks: one build at a time, and a build already in
 // flight is not queued twice (single flight, like the catalogue). A no-op before
@@ -68,7 +69,7 @@ void RequestLibraryRefresh(std::string_view why);
 
 // Drops the published index and schedules a rebuild. Called when the library changed
 // under us: the refresh row's scan, or a verified store install.
-void InvalidateLibrary();
+void InvalidateLibrary(bool deep_refresh = false);
 
 // True when a build has completed at least once since the last invalidation.
 bool LibraryReady();

@@ -4,6 +4,9 @@
 #include "hooks/menu_music_pool.h"
 #include "fs/tree_fingerprint.h"
 #include "fs/atomic_file.h"
+#if defined(RB_BLITZ_XBOX_UWP)
+#include "platform/xbox_dlc_path.h"
+#endif
 #include <iomanip>
 #include <optional>
 #include <sstream>
@@ -18,7 +21,19 @@ struct Package {
   std::vector<PoolEntry> songs;
 };
 
+#if defined(RB_BLITZ_XBOX_UWP)
+inline std::optional<fs::TreeFingerprint> XboxFileIdentity(const rex::platform::XboxFileInfo& file) {
+  if (!file.write_time || !file.size) return {};
+  // Xbox file properties and the MSVC filesystem clock use Windows file time.
+  return fs::TreeFingerprint{file.write_time, 1, file.size};
+}
+#endif
+
 inline std::optional<fs::TreeFingerprint> Identity(const std::filesystem::path& path) {
+#if defined(RB_BLITZ_XBOX_UWP)
+  if (const auto file = platform::xbox::StatXboxDlcFile(path); file && !file->directory)
+    return XboxFileIdentity(*file);
+#endif
   std::error_code ec;
   if (std::filesystem::is_directory(path, ec)) {
     fs::TreeFingerprint result;
@@ -42,6 +57,17 @@ inline std::vector<std::optional<fs::TreeFingerprint>> Identities(
   for (size_t i = 0; i < paths.size(); ++i)
     directories[paths[i].parent_path()][paths[i].filename()] = i;
   for (const auto& [directory, wanted] : directories) {
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (const auto entries = platform::xbox::ListXboxDlcFiles(directory)) {
+      for (const auto& entry : *entries) {
+        const auto found = wanted.find(entry.name);
+        if (found == wanted.end()) continue;
+        result[found->second] = entry.directory ? Identity(directory / entry.name) : XboxFileIdentity(entry);
+      }
+    } else {
+      for (const auto& [name, index] : wanted) result[index] = Identity(directory / name);
+    }
+#else
     std::error_code ec;
     std::filesystem::directory_iterator it(directory, ec), end;
     while (!ec && it != end) {
@@ -60,6 +86,7 @@ inline std::vector<std::optional<fs::TreeFingerprint>> Identities(
       }
       it.increment(ec);
     }
+#endif
   }
   return result;
 }
