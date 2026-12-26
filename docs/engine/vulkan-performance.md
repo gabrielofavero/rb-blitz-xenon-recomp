@@ -772,7 +772,7 @@ contains exact builds, tests, patch replay and remaining device checks.
 two 1080p launches. Patch 0102 now skips earlier retired resolve segments
 when recording barriers. The retirement submission keeps its buffers through
 fence completion. Three corrected 1080p tests reached gameplay and exited
-cleanly. [Apple captures](../plans/in-progress/2026-11-26-apple-performance-plan.md#8-implementation-record)
+cleanly. [Apple captures](../plans/finished/2026-11-26-apple-performance-plan.md#8-implementation-record)
 
 
 ## Compact portrait gameplay (2026-11-26)

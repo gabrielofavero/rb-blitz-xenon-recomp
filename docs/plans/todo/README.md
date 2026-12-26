@@ -4,6 +4,7 @@ Plans awaiting work, including plans paused after an initial investigation. Each
 
 | Plan | What it covers |
 | --- | --- |
+| [iOS and iPadOS performance and thermal optimization](2026-12-26-ios-performance-thermal-plan.md) | Matched thermal and cadence captures, GPU ring waits, adaptive resize work, Vulkan copies, audio contention and Metal profiling. |
 | [`2026-12-13-end-to-end-testing-plan.md`](2026-12-13-end-to-end-testing-plan.md) | Automated gameplay, settings, input, and release qualification on every supported target. |
 | [`2026-12-05-portable-desktop-plan.md`](2026-12-05-portable-desktop-plan.md) | Windows ZIP, Linux tarball, and macOS DMG with portable data, first-launch import, and an Advanced launcher. |
 | [`2026-10-31-engine-compatibility-closeout-plan.md`](2026-10-31-engine-compatibility-closeout-plan.md) | Ultimate scripted acceptance, shader preparation, compile-trace counts, selective RB3 porting and first-release evidence. Planning only (E1–E6, with E3/E5 split into prompts). |
