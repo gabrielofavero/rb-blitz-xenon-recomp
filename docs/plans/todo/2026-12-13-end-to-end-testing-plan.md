@@ -51,6 +51,7 @@ and qualification.
 | --- | --- | --- | --- |
 | STARTUP-01 | Open Help & Options → Game → Startup → Game Version and return to the root. | All platforms, Retail and Ultimate | `acceptance_controls.ps1` (Windows Retail keyboard/mouse); Ultimate and other platform adapters pending. |
 | STARTUP-02 | Repeat the Startup route from a paused song. | All platforms, Retail and Ultimate | `acceptance_controls_in_song.ps1` (Windows Retail keyboard/mouse); Ultimate and other platform adapters pending. |
+| XBOX-STARTUP-01 | Cold-launch from Dev Home. Check the shell logo, the full-screen artwork, and the handoff to the first guest frame. For a fresh importer, verify that setup remains reachable with a controller. | Xbox Dev Mode, importer and private bundle, 1080p and 4K | `check_xbox_startup_artwork.py APPX --log GAME_LOG` checks the package and runtime handoff. Shell and artwork appearance require a device capture. |
 | SETUP-01 | Choose Ultimate in setup, boot Ultimate on the first launch, switch to Retail in Game Version, and retain that choice on a subsequent update. Repeat with Retail setup. | Windows x86-64 and ARM64 | Installer helper tests cover the persisted game version and legacy install manifest. Packaged wizard and live launch/update coverage require a qualified installer and game fixture. |
 
 ## Test design

@@ -36,6 +36,28 @@ function Copy-PackageSource([string]$Root, [string]$RelativePath, [string]$Desti
     Copy-Item -LiteralPath $source -Destination $Destination
 }
 
+function Save-PackageImage([System.Drawing.Image]$Source, [string]$Destination,
+                           [int]$Width, [int]$Height) {
+    $bitmap = [System.Drawing.Bitmap]::new($Width, $Height)
+    try {
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $graphics.InterpolationMode = 'HighQualityBicubic'
+            $scale = [Math]::Min($Width / $Source.Width, $Height / $Source.Height)
+            $drawWidth = [int]($Source.Width * $scale)
+            $drawHeight = [int]($Source.Height * $scale)
+            $graphics.DrawImage($Source, [System.Drawing.Rectangle]::new(
+                [int](($Width - $drawWidth) / 2), [int](($Height - $drawHeight) / 2),
+                $drawWidth, $drawHeight))
+        } finally {
+            $graphics.Dispose()
+        }
+        $bitmap.Save($Destination, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $bitmap.Dispose()
+    }
+}
+
 function Assert-ImporterPackage([string]$Path) {
     $archive = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
@@ -178,26 +200,31 @@ try {
             'Square150x150Logo.png' = 150
         }.GetEnumerator()) {
             $size = $logo.Value
-            $bitmap = [System.Drawing.Bitmap]::new($size, $size)
-            try {
-                $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-                try {
-                    $graphics.InterpolationMode = 'HighQualityBicubic'
-                    $scale = [Math]::Min($size / $source.Width, $size / $source.Height)
-                    $width = [int]($source.Width * $scale)
-                    $height = [int]($source.Height * $scale)
-                    $graphics.DrawImage($source, [System.Drawing.Rectangle]::new(
-                        [int](($size - $width) / 2), [int](($size - $height) / 2), $width, $height))
-                } finally {
-                    $graphics.Dispose()
-                }
-                $bitmap.Save((Join-Path $assetDirectory.FullName $logo.Key), [System.Drawing.Imaging.ImageFormat]::Png)
-            } finally {
-                $bitmap.Dispose()
-            }
+            Save-PackageImage $source (Join-Path $assetDirectory $logo.Key) $size $size
         }
     } finally {
         $source.Dispose()
+    }
+
+    if ($isGame) {
+        $logo = [System.Drawing.Image]::FromFile((Get-PackageSource $checkout 'assets/logo/logo.png'))
+        try {
+            Save-PackageImage $logo (Join-Path $assetDirectory 'SplashScreen.png') 620 300
+            Save-PackageImage $logo (Join-Path $assetDirectory 'SplashScreen.scale-200.png') 1240 600
+        } finally {
+            $logo.Dispose()
+        }
+        $artworkPath = Get-PackageSource $checkout 'assets/logo/splashscreen-with-logo.png'
+        $artwork = [System.Drawing.Image]::FromFile($artworkPath)
+        try {
+            if ($artwork.Width -ne 3840 -or $artwork.Height -ne 2160) {
+                throw 'The Xbox startup artwork must be a 3840x2160 image.'
+            }
+            Save-PackageImage $artwork (Join-Path $assetDirectory 'StartupArtwork.png') 1920 1080
+        } finally {
+            $artwork.Dispose()
+        }
+        Copy-Item -LiteralPath $artworkPath -Destination (Join-Path $assetDirectory 'StartupArtwork.scale-200.png')
     }
 
     $package = Join-Path $work $packageName

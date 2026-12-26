@@ -40,6 +40,11 @@ Build the AppX with the Xbox binaries and project resources from a prepared
 checkout. The package audit checks the AppX inventory for game input before
 signing.
 
+The Xbox shell displays the standalone logo during launch. Once the game
+presenter is ready, it shows the full-screen Marketplace artwork at 1080p or
+4K, depending on the drawable size, until guest output takes over. Both game
+package modes use the same artwork.
+
 ```powershell
 pwsh -NoProfile -File installer/xbox/package.ps1 -Mode Importer -SdkVersion 10.0.26100.0
 ```

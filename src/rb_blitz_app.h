@@ -103,6 +103,9 @@
 #include "ui/notifications.h"
 #include "ui/boot_loading_art.h"
 #include "ui/boot_loading_icon.h"
+#if defined(RB_BLITZ_XBOX_UWP)
+#include "ui/xbox_startup_artwork.h"
+#endif
 #include "hooks/startup_splasher.h"
 #include "ui/menu_music_player.h"
 #include "ui/keyboard_theme.h"
@@ -515,6 +518,10 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #endif
     bool initialized = false;
     rex::ScopeGuard rollback([&] { if (!initialized) OnShutdown(); });
+#if defined(RB_BLITZ_XBOX_UWP)
+    startup_dialogs_.push_back(GetUI().AddDialog(xbox_startup_artwork_));
+    PumpStartupWindow();
+#endif
     selected_backend_ = GetGraphics().GetDriverName();
     REXLOG_INFO("host_system: renderer_selected={}", selected_backend_);
 #if (defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))) || defined(RB_BLITZ_ANDROID)
@@ -1217,6 +1224,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   bool boot_icon_art_loaded_ = false;
   rb_blitz::ui::boot_loading_art::BootLoadingFrames boot_loading_frames_;
   std::unique_ptr<rb_blitz::ui::BootLoadingIcon> boot_loading_icon_;
+#if defined(RB_BLITZ_XBOX_UWP)
+  rb_blitz::ui::XboxStartupArtwork xbox_startup_artwork_;
+#endif
   std::unique_ptr<rex::ui::IDialog> probe_overlay_, mouse_cursor_, touch_controls_;
   std::unique_ptr<rex::ui::IDialog> gameplay_presentation_, help_overlay_, notification_overlay_;
   std::unique_ptr<rex::ui::IDialog> fps_overlay_;
