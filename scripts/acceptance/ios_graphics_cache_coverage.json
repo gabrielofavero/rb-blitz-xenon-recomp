@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "IOS-CACHE-01",
+      "scenario": "Launch the importer through the title screen to the menu with a fresh install and repeat with an in-place upgrade containing legacy shaders. Close the app, clear only Library/Caches in the test container, then repeat the same route with identical build, content, graphics settings and native caching enabled.",
+      "targets": ["ios-arm64-moltenvk"],
+      "expected": "The upgrade moves the shader tree into the backup-excluded Graphics directory. Both relaunches reuse the shader extraction, four recipe sets and native cache and reach the menu. Record preparation times for both sessions.",
+      "automation": {"logs": "python3 scripts/acceptance/check_ios_graphics_cache.py previous.log game.log"},
+      "host_checks": ["ios_graphics_cache", "preparation_assets", "preparation_state"],
+      "pending": "Physical iPhone and iPad launch, sandbox inspection and input require an opt-in device session."
+    }
+  ]
+}

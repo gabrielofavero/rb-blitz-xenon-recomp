@@ -193,6 +193,12 @@ song imports use the file picker.
   state, frame rates, process CPU usage, and memory. For detailed profiling,
   launch with `--diagnostics.shader_compile_trace=true`.
 
+Graphics preparation keeps shaders, pipeline recipes and the native Vulkan cache
+in `Library/Application Support/rb_blitz/Graphics/shaders`. Blitz excludes
+the Graphics directory from backups and moves the previous `Library/Caches/rb_blitz/shaders`
+directory on first launch when it still exists. If iOS already cleared those
+files, the first launch rebuilds them. Other caches use `Library/Caches`.
+
 Settings, saves and caches use the app's writable sandbox under `Library`;
 the game mount remains read-only (bundled or imported). Restart-required settings currently require
 closing and reopening the app; spawning a replacement process is unavailable on

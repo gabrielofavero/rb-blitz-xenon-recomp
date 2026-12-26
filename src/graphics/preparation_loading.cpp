@@ -7,6 +7,9 @@
 #include "graphics/preparation_assets.h"
 #include "graphics/preparation_archive.h"
 #include "graphics/preparation_settings.h"
+#if defined(RB_BLITZ_IOS)
+#include "platform/ios_graphics_cache.h"
+#endif
 #include "generated/fingerprint_expected.h"
 #include "generated/preparation_catalogue.h"
 #include "hooks/ultimate.h"
@@ -308,6 +311,10 @@ void ConfigureLoading(rex::kernel::TitleRuntime* value) {
     persisted = true;
   }
   cache_root = REX_PATHS().cache_root.Get();
+#if defined(RB_BLITZ_IOS)
+  cache_root = platform::PrepareIOSGraphicsCache(REX_PATHS().user_root.Get(), cache_root);
+  REXLOG_INFO("graphics_loading: iOS shader storage root={}", rex::string::PathToUTF8(cache_root));
+#endif
   const auto* graphics = REX_INTERFACE(rex::gpu::IGraphicsSystem);
   shader_storage_version = graphics && graphics->GetDriverName() == "vulkan"
       ? kVulkanShaderStorageVersion : kD3D12ShaderStorageVersion;

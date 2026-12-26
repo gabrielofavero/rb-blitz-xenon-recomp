@@ -102,6 +102,7 @@ touch and a controller. Exercise Continue and Save Screenshot where offered.
 
 | Case | Route and expected evidence | Targets and status |
 | --- | --- | --- |
+| IOS-CACHE-01 | Check fresh install and upgrade through the first menu. With the app closed, clear the test container's Library/Caches and relaunch with the same settings. Verify reuse and record both preparation times. | Physical ARM64 iPhone and iPad through MoltenVK. The [coverage entry](../../../scripts/acceptance/ios_graphics_cache_coverage.json) includes the two-session log checker. Device navigation and sandbox inspection are pending. |
 | IOS-DISPLAY-01 | On a warmed game in an adaptive graphics mode, interrupt the app with a call or switch to another app. Resume, rotate through portrait and both landscape directions, then pause and resume the same song. The log must show matching guest/drawable ratios followed by presentation for both orientations. Inspect the rotating frames and check the active touch or controller targets when the new layout appears. | Physical ARM64 iPhone and iPad through MoltenVK. Use `swift scripts/acceptance/check_ios_rotation.swift GAME_LOG RECORDING --after-interruption` to validate captured evidence. Device input and capture automation are pending. |
 | IOS-DISPLAY-02 | Rotate between portrait and both landscape directions during continuous use, with time for each result to settle. Capture at the device recording rate and check every encoded frame for solid magenta bands. Repeat in menus and in Pause with an adaptive mode and a user-selected fixed mode. | Physical ARM64 iPhone and iPad through MoltenVK. Use the same checker without `--after-interruption`. Keep each menu or Pause fixture in a separate log and recording. The checker is opt-in and consumes captures from a signed build. |
 | IOS-DISPLAY-03 | In Quality and Performance, rotate from warmed landscape to portrait and back on the same route. Repeat in menus, gameplay and Pause at native and subnative render scales. Check that the overlay display height follows the drawable and the first matching presented render height keeps the previous render scale, within guest pixel rounding. At native scale on a 2622×1206 iPhone, both values become 2622p in portrait. Verify layout and hit regions with touch and a controller. | Physical ARM64 iPhone and iPad through MoltenVK. Use `swift scripts/acceptance/check_ios_rotation.swift GAME_LOG RECORDING --preserve-scale` on the log and recording from each run. Device input and capture automation are pending. |
@@ -116,7 +117,8 @@ Use explicit portrait window dimensions at launch to cover initial layout.
 The [adaptive video cases](../../../scripts/acceptance/adaptive_video_coverage.json)
 track fresh Performance defaults, upgrades from automatic Quality, preserved
 manual choices, Xbox startup stalls and visual integrity during resolution
-changes. DESKTOP-ADAPTIVE-01 covers the Auto ceilings, desktop mode selection
+changes. IOS-ADAPTIVE-01 checks the return from fixed 720p to Quality and
+Performance in menus and gameplay. DESKTOP-ADAPTIVE-01 covers the Auto ceilings, desktop mode selection
 and the 720p-only route. OVERLAY-01 covers the shared Display route and three
 telemetry lines. The Windows opt-in settings runner has mode, floor and
 overlay cases. Full cadence and visual verification requires a pinned game

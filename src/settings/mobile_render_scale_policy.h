@@ -98,6 +98,14 @@ class MobileScaleController {
     ClearCadence();
   }
 
+  void SetIOSMode(MobileRenderScaleMode mode) {
+    // Performance+ can retire the allocations that blocked a previous trial.
+    // Recheck the ladder through normal cadence and live memory admission.
+    if (mode_ == MobileRenderScaleMode::kPerformancePlus && IsAdaptiveMobileMode(mode))
+      std::fill(refused_.begin(), refused_.end(), false);
+    SetMode(mode);
+  }
+
   // Seed an inactive context from the frame it will replace. Keep known
   // allocation refusals and let normal cadence govern future increases.
   int LimitForContextEntry(int ceiling) {

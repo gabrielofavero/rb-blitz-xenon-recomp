@@ -53,6 +53,16 @@
       "pending": "The migration and persistence are covered by host fixtures. Device upgrade, effective rendering, menu selection and relaunch still need qualified adapters and an opt-in live run."
     },
     {
+      "id": "IOS-ADAPTIVE-01",
+      "scenario": "On a device with headroom above 720p, open Video from the menu and select Performance+. Wait for 720p, then select Quality and leave the menu stable until the render height rises. Repeat with Performance. From Pause, select Performance+, resume a pinned song until gameplay reaches 720p, then switch back from Pause and resume. Repeat both modes in portrait and landscape with touch and a controller. Verify the overlay and the applied resize in each context. Include a relaunch in Performance+ after graphics recovery.",
+      "targets": ["ios-arm64-moltenvk"],
+      "automation": {
+        "logs": "python3 scripts/acceptance/check_ios_adaptive_resume.py GAME_LOG interface quality (repeat with gameplay and performance)"
+      },
+      "host_checks": ["mobile_render_scale_policy"],
+      "pending": "Physical iPhone and iPad input, recovery and visual verification require a signed build and a qualified device adapter."
+    },
+    {
       "id": "XBOX-RENDER-01",
       "scenario": "Capture cold and warm launch through the logo, content discovery and graphics preparation. Verify the first UI-only paint presents without device removal and the title/menu checkpoint is reached. Correlate frozen animation with guest-frame, submission-fence and presenter traces. Compare the same package and profile in Quality and Performance. Confirm private virtual heap receipts for views 0 and 1 and no host commitment failure.",
       "targets": [

@@ -431,10 +431,10 @@ else()
     if(RBBLITZ_IOS)
         list(APPEND RBBLITZ_SOURCES src/store/store_apple.mm src/platform/ios_runtime.mm
             src/platform/ios_display.mm src/platform/ios_render_budget.mm src/platform/ios_startup.mm
-            src/platform/ios_screenshot_library.mm)
+            src/platform/ios_screenshot_library.mm src/platform/ios_graphics_cache.mm)
         set_source_files_properties(src/store/store_apple.mm src/platform/ios_runtime.mm
             src/platform/ios_display.mm src/platform/ios_render_budget.mm src/platform/ios_startup.mm
-            src/platform/ios_screenshot_library.mm
+            src/platform/ios_screenshot_library.mm src/platform/ios_graphics_cache.mm
             PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     elseif(ANDROID)
         list(APPEND RBBLITZ_SOURCES src/platform/android_lifecycle.cpp
@@ -2370,6 +2370,15 @@ if(BUILD_TESTING)
     add_test(NAME store_catalogue_status COMMAND rb_blitz_store_catalogue_status_tests)
 
     if(APPLE AND NOT RBBLITZ_IOS)
+        add_executable(rb_blitz_ios_graphics_cache_tests
+            tests/ios_graphics_cache_tests.mm src/platform/ios_graphics_cache.mm)
+        target_include_directories(rb_blitz_ios_graphics_cache_tests PRIVATE src tests)
+        set_target_properties(rb_blitz_ios_graphics_cache_tests PROPERTIES
+            OBJCXX_STANDARD 23 OBJCXX_STANDARD_REQUIRED ON)
+        target_compile_options(rb_blitz_ios_graphics_cache_tests PRIVATE -fobjc-arc)
+        target_link_libraries(rb_blitz_ios_graphics_cache_tests PRIVATE "-framework Foundation")
+        add_test(NAME ios_graphics_cache COMMAND rb_blitz_ios_graphics_cache_tests)
+
         # Exercise the iOS Foundation transport on macOS without a device or network.
         add_executable(rb_blitz_store_apple_tests
             tests/store_apple_tests.mm

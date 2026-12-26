@@ -176,6 +176,27 @@ void LiveModeChanges() {
   CHECK_EQ(controller.Observe(60, false).value_or(0), 810);
 }
 
+void IOSResumeAdaptiveMode() {
+  BeginCase("iOS retries a refused promotion after Performance+ with fresh cadence in both contexts");
+  for (const auto mode : {kQuality, kPerformance}) {
+    const int fps = MobileModeFrameTarget(mode);
+    for (const auto drawable : {DisplayMode{2622, 1206}, DisplayMode{1206, 2622}}) {
+      MobileScaleController controller;
+      controller.Reset(mode, IOSWindowAdaptiveTiers(drawable, 2, 1206, 720));
+      for (int i = 0; i < 2; ++i) CHECK_FALSE(controller.Observe(fps, false));
+      CHECK_EQ(controller.Observe(fps, false).value_or(0), 810);
+      controller.Acknowledge(810, false);
+      controller.SetIOSMode(kPerformancePlus);
+      CHECK_FALSE(controller.Observe(fps, false));
+      controller.SetIOSMode(mode);
+      for (int i = 0; i < 2; ++i) CHECK_FALSE(controller.Observe(fps, false));
+      CHECK_EQ(controller.Observe(fps, false).value_or(0), 810);
+      controller.Acknowledge(810, true);
+      CHECK_EQ(controller.tier(), 810);
+    }
+  }
+}
+
 void ThermalReduction() {
   BeginCase("thermal relief lowers an adaptive tier even while it meets its FPS target");
   MobileScaleController controller;
@@ -881,6 +902,7 @@ int main() {
   AdaptiveCadence();
   AdaptiveSafety();
   LiveModeChanges();
+  IOSResumeAdaptiveMode();
   ThermalReduction();
   IOSInterfaceReturn();
   SongPauseAndCompletion();

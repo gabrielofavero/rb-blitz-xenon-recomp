@@ -376,7 +376,11 @@ void SetRunningMobileMode(MobileRenderScaleMode mode) {
   else g_ios_resize_settling = {};
 #endif
   for (auto& window : g_mobile_windows) {
+#if defined(RB_BLITZ_IOS)
+    window.controller.SetIOSMode(mode);
+#else
     window.controller.SetMode(mode);
+#endif
     window.started = {};
     window.report_after = {};
     window.deferred_resize.reset();

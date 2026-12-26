@@ -1038,20 +1038,22 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
     if (!profile_journal_ready && !error.empty()) diagnostics_.push_back(error);
     const bool profile_failed = profile_journal_ready && resolution_profile_state_.Recover(wanted, &error);
     const bool profile_recovery = profile_failed || !profile_journal_ready || !error.empty();
-    bool recover_adaptively = false;
+    bool recover_automatic_profiles = false;
 #if defined(RB_BLITZ_IOS)
-    recover_adaptively = !forced_safe && IsAdaptiveMobileMode(mobile_render_scale_mode_);
-    if (recover_adaptively) {
+    // Performance+ starts at 720p but can switch to adaptive rendering without
+    // restarting. Keep the admitted capacity for that transition after recovery.
+    recover_automatic_profiles = !forced_safe && MobileRenderScaleAutomatic();
+    if (recover_automatic_profiles) {
       for (const auto& [id, value] : mobile_automatic_profiles_) safe_values[id] = value;
     }
 #endif
     if (profile_failed)
-      diagnostics_.push_back(recover_adaptively
-          ? "a render allocation was rejected; recalculating adaptive startup tiers"
+      diagnostics_.push_back(recover_automatic_profiles
+          ? "a render allocation was rejected; recalculating startup tiers for the selected mode"
           : "a render allocation was rejected; using the safe graphics profile");
     else if (profile_recovery)
-      diagnostics_.push_back(recover_adaptively
-          ? "render profile recovery storage is unavailable; keeping adaptive startup tiers"
+      diagnostics_.push_back(recover_automatic_profiles
+          ? "render profile recovery storage is unavailable; keeping the selected mode's startup tiers"
           : "render profile recovery storage is unavailable; using the safe graphics profile");
     if (profile_recovery && !forced_safe) {
       // A failed quality allocation does not require rotating or reshaping the
@@ -1096,7 +1098,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
                                 service_->ResolutionProfileDisplay());
         profile_draw_scale_ = SelectedResolutionProfileDrawScale(pixels, gameplay_pixels);
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
-        if (recover_adaptively)
+        if (recover_automatic_profiles)
           profile_draw_scale_ = std::max(profile_draw_scale_, mobile_mode_ceiling_.capacity);
         else
           mobile_mode_ceiling_ = {720, 720, profile_draw_scale_};
