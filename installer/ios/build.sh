@@ -9,7 +9,7 @@ output=out/ios/packages
 bundle_id=io.github.gabrielofavero.rbblitz
 sign_identity=
 profile=
-mode=bundled
+mode=importer
 bundle_id_explicit=
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -25,15 +25,20 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2 ;;
     --importer) mode=importer; shift ;;
+    --bundled) mode=bundled; shift ;;
     --help|-h)
-      echo 'Usage: sh scripts/ios/build.sh [--source PACKAGE_OR_FOLDER] [--ultimate-source ZIP_OR_FOLDER] [--output DIR] [--bundle-id ID] [--sign-identity ID --provisioning-profile FILE]'
-      echo 'Add --importer (or use scripts/ios/build-importer.sh) for first-launch on-device import.'
+      echo 'Usage: sh scripts/ios/build.sh [--bundled | --importer] [--source PACKAGE_OR_FOLDER] [--ultimate-source ZIP_OR_FOLDER] [--output DIR] [--bundle-id ID] [--sign-identity ID --provisioning-profile FILE]'
+      echo 'Default: first-launch importer IPA. Use --bundled to include the game and Ultimate.'
       echo 'Without signing options, creates an unsigned IPA for re-signing.'
       echo 'Select full Xcode with DEVELOPER_DIR; requires CMake, Ninja and Python 3.11+.'
       exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+if [ "$mode" = importer ] && [ -n "$ultimate_source" ]; then
+  echo 'Select Ultimate on device or pass --bundled with --ultimate-source.' >&2
+  exit 2
+fi
 test "$(uname -s)" = Darwin || { echo 'Build an IPA on macOS with full Xcode' >&2; exit 1; }
 if { [ -n "$sign_identity" ] && [ -z "$profile" ]; } ||
    { [ -z "$sign_identity" ] && [ -n "$profile" ]; }; then
@@ -45,7 +50,6 @@ for command in cmake ninja python3 git xcrun codesign security; do
 done
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else "Python 3.11+ is required")'
 if [ "$mode" = importer ]; then
-  test -z "$ultimate_source" || { echo 'Select Ultimate on device; --ultimate-source applies to bundled builds only' >&2; exit 2; }
   if [ -z "$bundle_id_explicit" ]; then bundle_id=io.github.gabrielofavero.rbblitz.importer; fi
   device_preset=ios-arm64-importer-release
 else

@@ -445,7 +445,7 @@ def archive_ipa(payload: Path, output: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("bundled", "importer"), default="bundled")
+    parser.add_argument("--mode", choices=("bundled", "importer"), default="importer")
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--game-dir", type=Path, default=ROOT / "game")
     parser.add_argument("--output", type=Path, default=ROOT / "out/ios/packages")

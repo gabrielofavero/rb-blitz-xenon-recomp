@@ -1440,7 +1440,39 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
                  statement.kids[1].scalar == 0 && Has(statement.kids[2], "blitz_points.lbl");
         }), 1);
       }
-      CHECK_TRUE(live_records.contains("ulti/gen/beatmatcher_callbacks.dtb"));
+      BeginCase("Ultimate portrait gold progress targets all five frames with native score bands");
+      const auto beats = parse(live_records, "ulti/gen/beatmatcher_callbacks.dtb");
+      const auto tick = std::ranges::find_if(beats, [](const Node& node) {
+        return node.tag == dtb::kArray && !node.kids.empty() && node.kids[0].text == "sixteenth_note";
+      });
+      CHECK_TRUE(tick != beats.end());
+      if (tick != beats.end()) {
+        const auto find_paint = [](auto&& self, const Node& node) -> const Node* {
+          if (node.tag == dtb::kCommand && node.kids.size() == 4 &&
+              node.kids[0].text == "if_else" && Has(node.kids[2], "star_frame.mesh")) return &node;
+          for (const auto& child : node.kids)
+            if (const auto* found = self(self, child)) return found;
+          return nullptr;
+        };
+        const auto* branch = find_paint(find_paint, *tick);
+        CHECK_TRUE(branch && branch->kids.size() == 4 &&
+                   Has(branch->kids[1], "rbbz-mobile-layout/gameplay/portrait"));
+        if (branch && branch->kids.size() == 4) {
+          const auto& portrait = branch->kids[2];
+          const auto& landscape = branch->kids[3];
+          CHECK_TRUE(Has(portrait, "star_frame.mesh") && Has(portrait, "star_frame.mat") &&
+                     Has(portrait, "diffuse_tex") && Has(portrait, "mat"));
+          for (const auto* star : {"star0", "star1", "star2", "star3", "star4"})
+            CHECK_TRUE(Has(portrait, star));
+          CHECK_TRUE(Has(landscape, "iterate") && Has(landscape, "RndDir") &&
+                     !Has(landscape, "star_frame.mesh"));
+          const auto* portrait_bands = Find(portrait, dtb::kCommand, "cond");
+          const auto* landscape_bands = Find(landscape, dtb::kCommand, "cond");
+          CHECK_TRUE(portrait_bands && landscape_bands && portrait_bands->kids.size() == 10);
+          if (portrait_bands && landscape_bands)
+            CHECK_TRUE(dtb::Compile({*portrait_bands}) == dtb::Compile({*landscape_bands}));
+        }
+      }
       const auto gameplay = parse(live_records, "ui/gen/game.dtb");
       const auto* refresh = Method(gameplay, "game_screen", settings::ultimate_runtime::kHudRefreshMethod);
       CHECK_TRUE(refresh && Has(*refresh, "set_showing") && Has(*refresh, "diffuse_tex"));

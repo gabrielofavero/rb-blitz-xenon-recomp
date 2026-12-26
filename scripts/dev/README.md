@@ -258,12 +258,12 @@ Select iOS explicitly; an ordinary Mac session selects the desktop Mac workflow:
 
 ```sh
 bash ./dev.sh --platform ios build --source '/path/to/game-package-or-folder'
-# Separate asset-free importer IPA:
-bash ./dev.sh --platform ios build --importer --source '/path/to/game-package-or-folder'
+# Private IPA with the game and Ultimate:
+bash ./dev.sh --platform ios build --bundled --source '/path/to/game-package-or-folder'
 ```
 
-These call `scripts/ios/build.sh`. The default route bundles private retail and
-Ultimate data; `--importer` packages a first-launch importer without those assets.
+These call `scripts/ios/build.sh`. The default IPA prompts for game files on
+first launch. Use `--bundled` to include private retail and Ultimate data.
 Both require verified local game input for developer-side code generation.
 `--sign-identity` and `--provisioning-profile` must be supplied together to sign;
 otherwise the IPA is unsigned and needs signing before installation.
@@ -288,7 +288,7 @@ For loaded iOS commands, select the platform before sourcing:
 ```sh
 export RBBLITZ_DEV_PLATFORM=ios
 source ./dev.sh
-build-game --importer
+build-game
 run-game --device DEVICE_ID --bundle-id io.github.gabrielofavero.rbblitz.importer
 ```
 

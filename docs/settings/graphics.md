@@ -1741,12 +1741,17 @@ selected orientation to SDL before window creation. The
 tracks the current window policy and device rotation and touch checks.
 
 The mobile portrait score, stars, song progress bar, Blitz meter and animated
-Blitz message follow the window's reported top safe area. The Blitz meter and message have space
-below the score and star row. Safe-area changes invalidate cached HUD transforms
+Blitz message follow the window's reported top safe area. With the progress bar
+hidden, the score and stars use up to 10 HUD units of the top inset to clear
+the animated Blitz logo. Safe-area changes invalidate cached HUD transforms
 while preserving the native animation keys. Fresh mobile profiles start with
 Personal Best, Song Progress Bar and Timer hidden, including Ultimate installs.
 These defaults are persisted through the provider transaction before launch;
 existing profiles and explicit overrides retain their choices.
+
+At the end of a portrait song, the venue camera eases out over 0.6 seconds
+to 1.78 times the landscape magnification, capped at the gameplay magnification
+for wider views. The HUD keeps its gameplay projection throughout the transition.
 
 Portrait rendering cutoff (SDK patch 0085) now intersects the main-frame draw
 scissor with the visible crop, plus a 32-source-pixel filtering apron on each

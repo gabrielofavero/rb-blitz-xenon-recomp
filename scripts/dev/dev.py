@@ -16,7 +16,7 @@ HELP = """Usage: bash ./dev.sh [--platform linux|mac|ios|windows] ACTION [argume
 Or load commands in Bash/zsh: source ./dev.sh
 
   build-game [--configure] [build arguments]
-  build-ios [builder arguments]    Bundled iOS IPA on a Mac; --importer for the importer
+  build-ios [builder arguments]    Importer IPA on a Mac. Use --bundled to include game assets.
   run-game [--mobile | --mobile-rotation] [--touch] [--window] [--normal] [--no-dlc] [engine arguments]
   run-game-quick                 Windowed, empty DLC, skip offline dialogs
   build-installer [packager arguments]

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "ULT-GOLD-01",
+      "scenario": "Play a pinned Ultimate song in portrait with Gold Star Progress visible and Hide HUD off. Capture the row at five stars, near 5.2 and 5.8 stars, and at earned gold. Repeat with Song Progress Bar visible. Pause between five and six stars, hide and restore Gold Star Progress, then retry the song. Rotate during the partial fill and repeat in landscape.",
+      "targets": [
+        "ios-arm64-moltenvk", "android-arm64-vulkan",
+        "macos-arm64-moltenvk", "macos-x86_64-moltenvk",
+        "windows-x86_64-d3d12", "windows-x86_64-vulkan",
+        "windows-arm64-d3d12", "windows-arm64-vulkan",
+        "linux-x86_64-vulkan", "linux-arm64-vulkan"
+      ],
+      "expected": "The portrait row fills from right to left as stars are earned. All five frames gain gold together after five stars. Hiding progress restores the normal five-star textures until gold is earned. Rotation, retry and the progress bar preserve the native animation and the earned gold state.",
+      "automation": {"captures": "python3 scripts/acceptance/check_ultimate_gold.py five.png early.png late.png gold.png"},
+      "host_checks": ["song_management_records", "hud_layout_runtime", "touch_hud_runtime"],
+      "pending": "Use unannotated portrait frames from the same run with the FPS display hidden. The Pillow checker measures the fill against the earned row. Live runs need a scored fixture and input and capture adapters for touch, controller and keyboard where supported."
+    }
+  ]
+}

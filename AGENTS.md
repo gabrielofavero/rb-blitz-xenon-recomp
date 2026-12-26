@@ -1,5 +1,8 @@
 # User preferences
 
+- For every game and target, build and package versions without bundled game
+  assets by default. Include game assets only when the user explicitly requests
+  a bundled build for that game and target.
 - Preserve dynamic resolution on iOS when fixing rendering crashes. Never force
   a 720p fallback as a crash fix. A user-selected fixed mode remains valid.
 - Before making a change that would constrain game performance, resolution,
@@ -31,7 +34,7 @@
   connection, use the available network escalation. Portal operations may
   require sign-in.
 - For iOS builds, reuse the same build and packaging directories on every run.
-  Build the importer IPA by default. Only build the bundled IPA when explicitly requested.
+  Build the importer IPA by default.
   Write IPA artifacts directly to `out/ios/packages/` using the established
   filename for the package mode, overwriting the previous IPA. Do not create
   timestamped, feature-specific, or numbered directories or IPA copies under

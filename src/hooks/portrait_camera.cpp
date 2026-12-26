@@ -38,6 +38,7 @@ struct FinaleZoom {
 };
 constexpr uint32_t kTaskManager = 0x8298C1C0;
 constexpr float kFinaleZoomSeconds = .6f;
+constexpr float kFinaleMagnification = 1.78f;
 std::mutex camera_mutex;
 std::unordered_map<uint32_t, ProjectionFit> camera_fits;
 thread_local uint32_t startup_logo_camera = 0;
@@ -97,9 +98,10 @@ ProjectionFit CameraFit(uint8_t* base, uint32_t camera) {
     return {zoom, zoom / crop};
   }
   if (venue_zoom_progress > 0.f && crop > 1.f && number(712) > 0.f) {
-    // Ease the relative magnification on both axes until the landscape width
-    // fits. Use the current crop so a target resize preserves the zoom phase.
-    const float x = std::pow(crop, 1.f - venue_zoom_progress);
+    // Keep the finish marquee prominent while easing out from gameplay.
+    // Wide portrait views can start closer to the final framing.
+    const float finish = std::min(crop, kFinaleMagnification);
+    const float x = finish * std::pow(crop / finish, 1.f - venue_zoom_progress);
     return {x, x / crop};
   }
   return {crop, 1.f};

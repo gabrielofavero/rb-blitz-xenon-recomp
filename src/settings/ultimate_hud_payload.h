@@ -94,6 +94,16 @@ inline bool InstallLiveHud(const RecordReader& read, MenuRecords& records, std::
            node.kids[0].text == "with" && node.kids[1].text == "pers_tex";
   }) : nullptr;
   if (!gold_textures) return fail("Ultimate Gold Star Progress renderer changed");
+  auto& paint = gold_textures->kids[2];
+  if (paint.tag != dtb::kCommand || paint.kids.size() != 5 ||
+      paint.kids[1].text != "iterate" || paint.kids[2].text != "RndDir")
+    return fail("Ultimate Gold Star Progress directory changed");
+  const auto& assignment = paint.kids[4];
+  if (assignment.tag != dtb::kCommand || assignment.kids.size() != 4 ||
+      assignment.kids[1].text != "set" || assignment.kids[2].text != "diffuse_tex" ||
+      assignment.kids[3].tag != dtb::kCommand || assignment.kids[3].kids.empty() ||
+      assignment.kids[3].kids[0].text != "cond")
+    return fail("Ultimate Gold Star Progress texture selection changed");
 
   // Capture the native material textures before the provider paints a partial gold star.
   // Restore them while the score is still below the actual gold-star threshold.
@@ -101,16 +111,42 @@ inline bool InstallLiveHud(const RecordReader& read, MenuRecords& records, std::
   const auto star_board = c({hud, s("find"), s("star_board")});
   const auto frames = v("rbbz_gold_frames");
   const auto material = v("rbbz_star_material");
+  const auto star_dir = v("rbbz_star_dir");
+  const auto star_name = v("rbbz_star_name");
+  const auto star_names = a({s("star0"), s("star1"), s("star2"), s("star3"), s("star4")});
+  const auto portrait = c({s("read_file"), Node::String("rbbz-mobile-layout/gameplay/portrait")});
+  const auto find_frame = c({star_dir, s("find"), s("star_frame.mat"), Node::Int(0)});
+  const auto for_each_star = [&](Node action) {
+    return c({s("foreach"), star_name, star_names,
+        c({s("do"), a({star_dir, c({star_board, s("find"), star_name, Node::Int(0)})}),
+            c({s("if"), star_dir, std::move(action)})})});
+  };
+  const auto save_frame = c({s("do"), a({material, find_frame}),
+      c({s("if"), material, c({s("push_back"), frames, c({s("`"), a({c({s(","), material}),
+          c({s(","), c({material, s("get"), s("diffuse_tex")})})})})})})});
   const auto capture_gold = c({s("unless"), frames,
       c({s("set"), frames, c({s("array"), a({})})}),
-      c({star_board, s("iterate"), s("RndDir"), v("rbbz_star_dir"),
-          c({s("do"), a({material, c({v("rbbz_star_dir"), s("find"), s("star_frame.mat")})}),
-              c({s("push_back"), frames, c({s("`"), a({c({s(","), material}),
-                  c({s(","), c({material, s("get"), s("diffuse_tex")})})})})})})})});
+      c({s("if_else"), portrait, for_each_star(save_frame),
+          c({star_board, s("iterate"), s("RndDir"), star_dir, save_frame})})});
+
+  // The portrait row draws the five named stars in reverse order. Resolve the
+  // frame on each visible mesh inside pers_tex, using the provider's own score
+  // bands. The native flow takes over the gold material at six stars.
+  const auto texture = v("rbbz_gold_texture");
+  const auto mesh = v("rbbz_star_mesh");
+  const auto paint_portrait = c({s("do"), a({texture, assignment.kids[3]}),
+      for_each_star(c({s("do"), a({material, find_frame}),
+          a({mesh, c({star_dir, s("find"), s("star_frame.mesh"), Node::Int(0)})}),
+          c({s("if"), c({s("&&"), material, mesh}),
+              c({material, s("set"), s("diffuse_tex"), texture}),
+              c({s("if"), c({s("!="), c({mesh, s("get"), s("mat")}), material}),
+                  c({mesh, s("set"), s("mat"), material})})})}))});
+  paint = c({s("if_else"), portrait, paint_portrait, std::move(paint)});
   *gold_textures = c({s("do"), capture_gold, std::move(*gold_textures)});
   const auto stars = c({s("player_state.ep"), s("get"), s("stars")});
   const auto frame = v("rbbz_gold_frame");
-  const auto refresh_gold = c({s("if_else"), v("goldprogress"), *gold,
+  const auto refresh_gold = c({s("if_else"), v("goldprogress"),
+      c({s("if"), v("wtd"), c({s("with"), v("wtd"), *gold})}),
       c({s("if"), frames,
           c({s("if"), c({s("<"), stars, Node::Int(6)}),
               c({s("foreach"), frame, frames, c({c({s("elem"), frame, Node::Int(0)}),
