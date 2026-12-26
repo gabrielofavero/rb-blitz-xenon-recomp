@@ -543,7 +543,7 @@ Usage:
 In Bash, load with: source ./dev.sh
   run-game [options] [engine arguments]
   build-pc [-Configure] [cmake arguments]
-  build-xbox [-Mode Importer|Bundled] [-SigningThumbprint THUMBPRINT]
+  build-xbox [--bundled] [-SigningThumbprint THUMBPRINT]
   build-android [--abi arm64-v8a|x86_64] [--mode importer|bundled]
   build-installer [installer arguments]
   build-portable [--output DIR]
@@ -599,7 +599,11 @@ Set-Alias -Name run-game-no-dlc -Value Run-BlitzNoDlc -Force
 Set-Alias -Name run-game-mobile -Value Run-BlitzMobile -Force
 Set-Alias -Name build-installer -Value Invoke-InstallerBuild -Force
 function build-xbox {
-    $forward = @($args | ForEach-Object { if ($_ -in @('--help', '-h')) { '-Help' } else { $_ } })
+    $forward = @(switch ($args) {
+        { $_ -in @('--help', '-h') } { '-Help' }
+        '--bundled' { '-Bundled' }
+        default { $_ }
+    })
     & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Global:RbBlitzRoot 'scripts/dev/build-xbox.ps1') @forward
     if ($LASTEXITCODE -ne 0) { throw "Xbox build failed (exit $LASTEXITCODE)." }
 }

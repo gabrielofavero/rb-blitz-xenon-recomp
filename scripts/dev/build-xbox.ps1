@@ -3,6 +3,7 @@
 param(
     [ValidateSet('Importer', 'Bundled')]
     [string]$Mode = 'Importer',
+    [switch]$Bundled,
     [ValidatePattern('^10\.0\.\d+\.\d+$')]
     [string]$SdkVersion = '10.0.26100.0',
     [string]$VCLibs,
@@ -14,10 +15,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($Help) {
-    Write-Output 'build-xbox [-Mode Importer|Bundled] [-SdkVersion VERSION] [-VCLibs PATH] [-SigningThumbprint THUMBPRINT] [-GameDir PATH]'
+    Write-Output 'build-xbox [--bundled] [-Mode Importer|Bundled] [-SdkVersion VERSION] [-VCLibs PATH] [-SigningThumbprint THUMBPRINT] [-GameDir PATH]'
     return
 }
-if ($GameDir -and $Mode -ne 'Bundled') { throw 'Specify -Mode Bundled to supply -GameDir.' }
+if ($Bundled) {
+    if ($PSBoundParameters.ContainsKey('Mode') -and $Mode -ne 'Bundled') {
+        throw 'Bundled conflicts with -Mode Importer.'
+    }
+    $Mode = 'Bundled'
+}
+if ($GameDir -and $Mode -ne 'Bundled') { throw 'Specify --bundled or -Mode Bundled to supply -GameDir.' }
 $packageArgs = @{ Mode = $Mode; SdkVersion = $SdkVersion }
 foreach ($name in @('VCLibs', 'SigningThumbprint', 'GameDir')) {
     if ($PSBoundParameters.ContainsKey($name)) { $packageArgs[$name] = $PSBoundParameters[$name] }

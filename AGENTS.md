@@ -3,6 +3,8 @@
 - For every game and target, build and package versions without bundled game
   assets by default. Include game assets only when the user explicitly requests
   a bundled build for that game and target.
+- For Xbox Dev Mode, use the importer by default. Pass `--bundled` to
+  `build-xbox` only for an explicitly requested bundled build.
 - Preserve dynamic resolution on iOS when fixing rendering crashes. Never force
   a 720p fallback as a crash fix. A user-selected fixed mode remains valid.
 - Before making a change that would constrain game performance, resolution,

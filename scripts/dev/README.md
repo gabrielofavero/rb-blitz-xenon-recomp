@@ -119,7 +119,7 @@ All three commands work from a dot-sourced PowerShell session, Git Bash after
 Xbox requires PowerShell 7.4+, LLVM Clang 20+, Visual Studio x64 Store build
 tools, and the Windows SDK. The shortcut adds LLVM's `bin` directory to `PATH`
 when `clang` is not already on it, and initializes the Store environment for the
-Xbox build in a child shell. Use `-Mode Bundled` for the private bundle or
+Xbox build in a child shell. Use `build-xbox --bundled` for the private bundle or
 `-SigningThumbprint` to reuse a signing certificate. See the
 [Xbox guide](../../installer/xbox/README.md) for package and deployment options.
 
