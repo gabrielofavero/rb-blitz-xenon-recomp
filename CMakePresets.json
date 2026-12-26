@@ -215,6 +215,7 @@
                 "REXSDK_DIR": "${sourceDir}/rexglue-sdk",
                 "REXGLUE_HOST_EXECUTABLE": "${sourceDir}/rexglue-sdk/out/win-amd64/rexglue.exe",
                 "RBBLITZ_HOST_BUILD_DIR": "${sourceDir}/out/build/win-amd64-release",
+                "RBBLITZ_USE_INSTALLED_SDK": "OFF",
                 "BUILD_TESTING": "OFF"
             }
         },
