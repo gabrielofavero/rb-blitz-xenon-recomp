@@ -179,6 +179,7 @@ bool TouchHudEnabled() {
 
 bool PortraitHud();
 constexpr float kPortraitScoreZ = 228;
+constexpr float kPortraitScoreLift = 10.f;
 constexpr float kProgressBarScale = .54f;
 constexpr float kProgressBarHalfWidth = 100.f;
 constexpr float kProgressBarFrameCenterZ = -8.37249f;  // slider.mesh local translation
@@ -368,9 +369,11 @@ void PlacePortraitHud(PPCContext& ctx, uint8_t* base, uint32_t transformable,
         : -half_width + kScoreEdgePadding * width_factor;
     const float top_inset = PortraitTopInset();
     const float bar_scale = kProgressBarScale * width_factor;
+    // Use the padding below the cutout to clear the animated Blitz logo.
+    // Keep the full row on screen when the top inset is small or absent.
     z = progress_showing
         ? PortraitProgressBarZ(bar_scale, top_inset) + kProgressBarFrameCenterZ * bar_scale
-        : kPortraitScoreZ - top_inset;
+        : kPortraitScoreZ - top_inset + std::min(kPortraitScoreLift, top_inset);
   }
   else if (anchor.name == "band_meter_hud") {
     // The backing mesh reaches 103 authored units left of the pivot, past

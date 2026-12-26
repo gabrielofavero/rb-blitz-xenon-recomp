@@ -476,7 +476,7 @@ int main() {
   Draw(safe_stars, shapes[0]);
   Draw(safe_meter, shapes[1]);
   Close(Float(safe_stars + 0x78), 135 - 17 * .5 - 4);
-  Close(Float(safe_stars + 0x80), 228 - 48 * 480.0 / 800);
+  Close(Float(safe_stars + 0x80), 238 - 48 * 480.0 / 800);
   rb_blitz::ui::PublishPortraitViewport({800, 450, 0, 0, 764, 450, 4});
   width = 1280;
   Draw(safe_stars, shapes[0]);
@@ -683,7 +683,7 @@ int main() {
   const float first_inset = 62.f / 874 * 480;
   Close(Float(top + 0x80), 16 - first_inset);
   Close(Float(top_bar + 0x80), 201 - first_inset);
-  Close(Float(top_score + 0x80), 228 - first_inset);
+  Close(Float(top_score + 0x80), 238 - first_inset);
   Close(Float(top + 72), 1); // native Blitz animation size is preserved
   Draw(top, top_shape, true);
   rb_blitz::ui::PublishPortraitViewport({402, 874, 0, 80, 402, 760});
@@ -700,7 +700,7 @@ int main() {
   using_touch = true;
   Resolve(mobile_stars); Resolve(mobile_pause);
   const float second_inset = 80.f / 874 * 480;
-  Close(Float(mobile_stars + 0x80), 228 - second_inset);
+  Close(Float(mobile_stars + 0x80), 238 - second_inset);
   Close(Float(mobile_stars + 72), .5);
   Close(Float(mobile_stars + 0x78), 122.5);
   CHECK_TRUE(Float(mobile_pause + 0x80) < Float(mobile_stars + 0x80));
@@ -708,7 +708,12 @@ int main() {
   touch_layout.pause.y += 10;
   Draw(mobile_stars, shapes[0], true);
   Resolve(mobile_pause);
-  Close(Float(mobile_stars + 0x80), 228 - second_inset);
+  Close(Float(mobile_stars + 0x80), 238 - second_inset);
+  rb_blitz::ui::PublishPortraitViewport({402, 874, 0, 10, 402, 830});
+  Resolve(top_score); Resolve(mobile_stars);
+  Close(Float(top_score + 0x80), 228);
+  Close(Float(mobile_stars + 0x80), 228);
+  rb_blitz::ui::PublishPortraitViewport({402, 874, 0, 80, 402, 760});
   touch_layout = previous_layout;
   using_touch = false;
   BeginCase("the centered timer updates when only the bottom inset changes");

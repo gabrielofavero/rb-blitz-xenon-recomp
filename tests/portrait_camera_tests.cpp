@@ -396,7 +396,7 @@ int main() {
   rb_blitz::hooks::startup_splasher::ultimate_logo_playlist_installed = false;
   rb_blitz::ui::PublishPortraitViewport({});
 
-  BeginCase("the portrait finale eases from gameplay framing to landscape width");
+  BeginCase("the portrait finale eases from gameplay framing to a 1.78x close-up");
   ResetCamera(base, kCamera);
   ResetCamera(base, kHudCamera);
   Put(base, kCamera + 712, 45.f);
@@ -406,21 +406,22 @@ int main() {
     ctx.r3.u32 = kGame;
     sub_8238A258(ctx, base);
   };
-  const auto draw_frame = [&](DisplayMode drawable, int tier, float seconds, float crop_exponent) {
+  const auto draw_frame = [&](DisplayMode drawable, int tier, float seconds, float progress) {
     const auto frame = PlanMobileWindowFrame(drawable, tier, 4);
     CHECK_TRUE(frame.target.supported);
     target_scale = PortraitTargetProjectionScale(
         frame.projection_source_width, frame.target.guest_size.width);
-    expected_venue_scale = std::pow(target_scale, crop_exponent);
+    const float finish = std::min(target_scale, 1.78f);
+    expected_venue_scale = std::pow(target_scale, 1.f - progress) * std::pow(finish, progress);
     song_seconds = seconds;
     draw_game();
   };
   constexpr DisplayMode phone_portrait{1206, 2622};
   constexpr DisplayMode tablet_portrait{2048, 2732};
-  draw_frame(phone_portrait, 900, 19.9f, 1.f);
+  draw_frame(phone_portrait, 900, 19.9f, 0.f);
   base[kPlayer + 289] = 1;
-  draw_frame(phone_portrait, 900, 20.f, 1.f);
-  draw_frame(phone_portrait, 900, 20.15f, .84375f);
+  draw_frame(phone_portrait, 900, 20.f, 0.f);
+  draw_frame(phone_portrait, 900, 20.15f, .15625f);
   draw_frame(phone_portrait, 900, 20.3f, .5f);
   const auto paused_calls = projection_calls;
   draw_frame(phone_portrait, 900, 20.3f, .5f);
@@ -428,23 +429,25 @@ int main() {
 
   BeginCase("the finale zoom follows live target size and rotation without restarting");
   draw_frame(phone_portrait, 1200, 20.3f, .5f);
-  draw_frame({2622, 1206}, 1200, 20.45f, .15625f);
-  draw_frame(tablet_portrait, 1200, 20.45f, .15625f);
-  draw_frame(tablet_portrait, 1200, 20.65f, 0.f);
-  draw_frame(tablet_portrait, 1200, 22.f, 0.f);
+  draw_frame({2622, 1206}, 1200, 20.45f, .84375f);
+  draw_frame(tablet_portrait, 1200, 20.45f, .84375f);
+  draw_frame(phone_portrait, 1200, 20.65f, 1.f);
+  draw_frame(phone_portrait, 900, 21.f, 1.f);
+  draw_frame({900, 1000}, 900, 21.f, 1.f);
+  draw_frame(tablet_portrait, 1200, 22.f, 1.f);
   // Orthographic venue passes, including fullscreen effects, keep their fit.
   expected_venue_scale = target_scale;
   Put(base, kCamera + 712, 0.f);
   draw_game();
   Put(base, kCamera + 712, 45.f);
-  draw_frame(tablet_portrait, 1200, 22.f, 0.f);
+  draw_frame(tablet_portrait, 1200, 22.f, 1.f);
   // A venue draw outside Game::Draw, and a restarted song, use the crop again.
   expected_venue_scale = target_scale;
   sub_82392318(ctx, base);
   base[kPlayer + 289] = 0;
-  draw_frame(tablet_portrait, 1200, 0.f, 1.f);
+  draw_frame(tablet_portrait, 1200, 0.f, 0.f);
   base[kPlayer + 289] = 1;
-  draw_frame(tablet_portrait, 1200, 20.f, 1.f);
+  draw_frame(tablet_portrait, 1200, 20.f, 0.f);
   draw_frame(tablet_portrait, 1200, 20.3f, .5f);
 
   BeginCase("offscreen and partial-viewport cameras retain their own projections");

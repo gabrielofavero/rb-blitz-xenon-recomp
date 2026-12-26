@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "PORTRAIT-FINALE-01",
+      "scenario": "Play a pinned five-lane song in portrait with Score Goals visible and Song Progress Bar hidden. Finish once with the Blitz logo fully visible and once with Blitz inactive. Capture the full screen after the 0.6-second camera transition and before Results. Retry the song. Repeat with Song Progress Bar visible in Ultimate.",
+      "targets": [
+        "ios-arm64-moltenvk", "android-arm64-vulkan",
+        "macos-arm64-moltenvk", "macos-x86_64-moltenvk",
+        "windows-x86_64-d3d12", "windows-x86_64-vulkan",
+        "windows-arm64-d3d12", "windows-arm64-vulkan",
+        "linux-x86_64-vulkan", "linux-arm64-vulkan"
+      ],
+      "expected": "On a 414 by 900 phone the sign spans about 61% of the screen in both captures. The score and stars stay at the same height with and without Blitz, clear the I in BLITZ and align with the progress bar when visible. On wider portrait displays check the entire sign and row visually. The HUD stays steady during the zoom and retry restores the gameplay view.",
+      "automation": {"captures": "python3 scripts/acceptance/check_portrait_finale.py blitz.png regular.png"},
+      "host_checks": ["portrait_camera", "hud_layout_runtime", "touch_hud_runtime"],
+      "pending": "The Pillow checker accepts unannotated phone captures with the progress bar and FPS display hidden. Live runs need a pinned song and input and capture adapters for touch, controller and keyboard where supported. Include adaptive and fixed graphics modes, a landscape control run and a tablet with a smaller top inset."
+    }
+  ]
+}
