@@ -35,6 +35,23 @@ if (-not $vs) {
     if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'Visual Studio x64 C++ Build Tools were not found.' }
 }
 $vcvars = (Get-Item -LiteralPath (Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat')).FullName
+
+# LLVM supplies clang, clang++, lld-link and llvm-readobj; vcvarsall does not
+# add it, so a shell that has not put LLVM on PATH would fail to configure.
+if (-not (Get-Command clang.exe -ErrorAction SilentlyContinue)) {
+    $llvmRoots = @(
+        $(if ($env:LLVM_HOME) { $env:LLVM_HOME }),
+        $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\LLVM' }),
+        $(if (${env:ProgramFiles}) { Join-Path ${env:ProgramFiles} 'LLVM' }),
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'LLVM' })
+    ) | Where-Object { $_ }
+    $llvmBin = $llvmRoots | ForEach-Object { Join-Path $_ 'bin' } |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_ 'clang.exe') } | Select-Object -First 1
+    if (-not $llvmBin) {
+        throw 'LLVM (clang, clang++, lld-link) was not found on PATH or in a standard install directory.'
+    }
+    $env:PATH = "$llvmBin;$env:PATH"
+}
 $preset = 'xbox-uwp-amd64-release'
 $buildDir = Join-Path $Global:RbBlitzRoot "out/build/$preset"
 $busy = Get-BuildTreeUser -Preset $preset -BuildDir $buildDir

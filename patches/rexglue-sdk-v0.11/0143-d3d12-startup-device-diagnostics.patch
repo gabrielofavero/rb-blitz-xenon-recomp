@@ -114,7 +114,25 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d
      return removal_reason == DXGI_ERROR_DEVICE_REMOVED ||
                     (SUCCEEDED(removal_reason) && result == DXGI_ERROR_DEVICE_REMOVED)
                 ? PaintResult::kGPULostExternally
-@@ -462,6 +466,12 @@
+@@ -419,6 +423,17 @@
+ 
+   UINT64 current_paint_submission = paint_context_.paint_submission_tracker.GetCurrentSubmission();
+   UINT64 command_allocator_count = static_cast<UINT64>(paint_context_.command_allocators.size());
++#if REX_PLATFORM_XBOX_UWP
++  const bool trace_initial_paint =
++      provider_.GetSettings().device_lost_diagnostics.Get() && current_paint_submission <= 4;
++  const auto trace_device_status = [&](const char* stage) {
++    if (trace_initial_paint) {
++      REXUI_INFO("gpu_fault: paint submission={} stage={} device status=0x{:08X}",
++                 current_paint_submission, stage, static_cast<u32>(device->GetDeviceRemovedReason()));
++    }
++  };
++  trace_device_status("begin");
++#endif
+   if (current_paint_submission >= command_allocator_count) {
+     const bool allocator_ready = paint_context_.paint_submission_tracker.AwaitSubmissionCompletion(
+         current_paint_submission - command_allocator_count);
+@@ -462,6 +477,12 @@
      }
    }
  
@@ -127,7 +145,35 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d
    if (guest_output_resource) {
      GuestOutputPaintFlow guest_output_flow = GetGuestOutputPaintFlow(
          guest_output_properties, paint_context_.swap_chain_width, paint_context_.swap_chain_height,
-@@ -737,6 +747,7 @@
+@@ -684,7 +705,13 @@
+                                             paint_context_.swap_chain_height, command_list,
+                                             ui_submission_tracker_.GetCurrentSubmission(),
+                                             ui_submission_tracker_.GetCompletedSubmission());
++#if REX_PLATFORM_XBOX_UWP
++    trace_device_status("before UI recording");
++#endif
+     ExecuteOverlayLayersFromUIThread(ui_draw_context);
++#if REX_PLATFORM_XBOX_UWP
++    trace_device_status("after UI recording");
++#endif
+   }
+ 
+   D3D12_RESOURCE_BARRIER barrier_rtv_to_present;
+@@ -700,7 +727,13 @@
+     return fail_paint("closing the paint command list", result, device->GetDeviceRemovedReason());
+   }
+   ID3D12CommandList* execute_command_list = command_list;
++#if REX_PLATFORM_XBOX_UWP
++  trace_device_status("before ExecuteCommandLists");
++#endif
+   provider_.GetDirectQueue()->ExecuteCommandLists(1, &execute_command_list);
++#if REX_PLATFORM_XBOX_UWP
++  trace_device_status("after ExecuteCommandLists");
++#endif
+   if (execute_ui_drawers && !ui_submission_tracker_.NextSubmission() && check_paint_errors) {
+     return fail_paint("signaling the UI submission fence", E_FAIL, device->GetDeviceRemovedReason());
+   }
+@@ -737,6 +770,7 @@
        return fail_paint("signaling the present fence", E_FAIL, removal_reason);
      }
    }
@@ -135,7 +181,7 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d
    if (present_result == DXGI_STATUS_MODE_CHANGED)
      REXUI_INFO("D3D12Presenter: Display mode changed; refreshing swap chain");
    return detail::ClassifyPresentResult<PaintResult>(present_result);
-@@ -904,6 +915,12 @@
+@@ -904,6 +938,12 @@
                 "D3D12Presenter: Failed to create the command list for drawing to a "
                 "swap chain");
    }
@@ -148,6 +194,40 @@ diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d
    // Command lists are created open, so close it before the first Reset.
    paint_context_.command_list->Close();
  
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_upload_buffer_pool.cpp b/src/gpu/xenos/host/d3d12/d3d12_upload_buffer_pool.cpp
+--- a/src/gpu/xenos/host/d3d12/d3d12_upload_buffer_pool.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_upload_buffer_pool.cpp
+@@ -80,10 +80,26 @@
+   D3D12_RESOURCE_DESC buffer_desc;
+   objects::FillBufferResourceDesc(buffer_desc, page_size_, D3D12_RESOURCE_FLAG_NONE);
+   Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+-  if (FAILED(provider_.GetDevice()->CreateCommittedResource(
+-          &objects::kHeapPropertiesUpload, provider_.GetHeapFlagCreateNotZeroed(), &buffer_desc,
+-          D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer)))) {
+-    REXUI_FAIL(nullptr, "Failed to create a D3D upload buffer with {} bytes", page_size_);
++  ID3D12Device* device = provider_.GetDevice();
++  const D3D12_HEAP_FLAGS heap_flags = provider_.GetHeapFlagCreateNotZeroed();
++#if REX_PLATFORM_XBOX_UWP
++  const bool trace_allocation = provider_.GetSettings().device_lost_diagnostics.Get();
++  const HRESULT status_before = trace_allocation ? device->GetDeviceRemovedReason() : S_OK;
++#endif
++  const HRESULT result = device->CreateCommittedResource(
++      &objects::kHeapPropertiesUpload, heap_flags, &buffer_desc, D3D12_RESOURCE_STATE_GENERIC_READ,
++      nullptr, IID_PPV_ARGS(&buffer));
++  if (FAILED(result)) {
++#if REX_PLATFORM_XBOX_UWP
++    if (trace_allocation) {
++      REXUI_ERROR("gpu_fault: upload allocation bytes={} heap flags=0x{:08X} "
++                  "HRESULT=0x{:08X} device status before=0x{:08X} after=0x{:08X}",
++                  page_size_, static_cast<u32>(heap_flags), static_cast<u32>(result),
++                  static_cast<u32>(status_before), static_cast<u32>(device->GetDeviceRemovedReason()));
++    }
++#endif
++    REXUI_FAIL(nullptr, "Failed to create a D3D upload buffer with {} bytes (HRESULT=0x{:08X})",
++               page_size_, static_cast<u32>(result));
+   }
+   D3D12_RANGE read_range;
+   read_range.Begin = 0;
 diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
 --- a/src/gpu/xenos/d3d12/command_processor.cpp
 +++ b/src/gpu/xenos/d3d12/command_processor.cpp

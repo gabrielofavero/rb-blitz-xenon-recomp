@@ -91,9 +91,19 @@ function Build-Blitz {
         return
     }
 
+    # A configure that stopped during compiler detection leaves a fresh cache
+    # behind but deletes the generated Ninja files, so ninja fails on a missing
+    # include. Re-run configure instead of building the half-written tree.
+    $hasCache = Test-Path -LiteralPath $cache
+    $ninjaFile = Join-Path $buildDir 'build.ninja'
+    $incomplete = $hasCache -and (
+        -not (Test-Path -LiteralPath $ninjaFile) -or
+        -not (Test-Path -LiteralPath (Join-Path $buildDir 'CMakeFiles/rules.ninja')) -or
+        ((Get-Item -LiteralPath $ninjaFile).LastWriteTimeUtc -lt (Get-Item -LiteralPath $cache).LastWriteTimeUtc))
+
     Push-Location $root
     try {
-        if ($Configure -or -not (Test-Path $cache)) {
+        if ($Configure -or -not $hasCache -or $incomplete) {
             & cmake --preset $Global:RbBlitzPreset
             if ($LASTEXITCODE -ne 0) {
                 Write-Error ("configuring the release tree failed (cmake --preset exited {0})." -f $LASTEXITCODE)

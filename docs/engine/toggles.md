@@ -341,10 +341,18 @@ measurements are in the [Mac performance follow-up](vulkan-performance.md#root-c
 dependency-checked upload batching on MoltenVK and Android Vulkan. The SDK
 default is true on Apple and false on Android. Normal Android Blitz startup
 enables it. Android graphics recovery and explicit opt-out retain immediate
-ordered transfers. Other native Vulkan drivers retain their existing path.
+ordered transfers. Windows integrated Vulkan also requires the startup opt-in
+below.
 SDK patch 0070 and
 the same [performance study](vulkan-performance.md#root-cause-follow-up-rendering-cost-and-audio-rewind-2026-11-15)
 record its barriers, alias checks and measured limits.
+
+`gpu.vulkan.shared_memory_upload_batching_windows_integrated` (Windows desktop,
+default false, startup-only) admits a Vulkan framebuffer path on a selected
+integrated adapter to the same upload batching. It requires the master setting
+above. The regular path applies when the device, renderer or draw is ineligible.
+The startup log records adapter, framebuffer and enablement checks for an
+explicit trial. [SDK patch 0070](../../patches/rexglue-sdk-v0.11/0070-moltenvk-upload-batching.patch).
 
 The menu-return refresh is part of every boot and has no diagnostic toggle. After a durable
 settings commit, the guest rebuilds the splash rows and authored library header using current

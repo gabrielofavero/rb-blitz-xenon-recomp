@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "scope": "Opt-in Windows desktop renderer, attachment and scheduling qualification on integrated graphics.",
+  "cases": [
+    {
+      "id": "WIN-UMA-01",
+      "scenario": "Launch the same Windows release through D3D12 Auto, explicit D3D12 RTV and Vulkan FBO. Complete a pinned song in Retail and Ultimate. Compare the timed window with the same effective extent, AA, filtering, FPS/V-Sync, input route and cache warmth.",
+      "targets": ["windows-x86_64-intel-iris-xe", "windows-x86_64-amd-rog-ally"],
+      "expected": "Effective backend, attachment path and adapter receipts match the scheduled arm. Frame tails, audio and residency observations are associated with the matching route. The game reaches Results with the expected scene and score.",
+      "automation": {},
+      "host_checks": ["matched_performance_tools_tests.py"],
+      "pending": "Owner-driven render path comparison with matching profiles and independently captured display observations. The AMD arm needs an accessible ROG Ally."
+    },
+    {
+      "id": "WIN-UMA-02",
+      "scenario": "For eligible host attachment routes, compare native two-sample attachment backing with the generic backing at the same selected AA and extent. On a Windows integrated Vulkan adapter, compare opt-in upload batching against its standard path. Repeat at one adaptive resize and through pause, resume and Results.",
+      "targets": ["windows-x86_64-intel-iris-xe", "windows-x86_64-amd-rog-ally"],
+      "expected": "The attachment and capability receipts identify effective native backing. Unsupported formats retain compatible backing. Upload batching preserves guest reads, writes and image output across ordering hazards. The selected AA and dynamic rendering remain available and statistics attribute any memory and upload reduction to the tested path.",
+      "automation": {},
+      "pending": "Headless checks exercise supported mechanisms and their fallback. Live recorded visual and cadence comparisons remain pending for both GPUs."
+    },
+    {
+      "id": "WIN-UMA-03",
+      "scenario": "Capture cold and repeated warm launch through graphics preparation to a named song, Pause, resume and Results. Compare AC and battery on the laptop and a recorded power profile on the handheld. Include one idle frame-limited interval and a session with background download activity.",
+      "targets": ["windows-x86_64-intel-iris-xe", "windows-x86_64-amd-rog-ally"],
+      "expected": "Guest and display timing, pacing waits and audio underruns can be attributed independently. An idle download queue stays dormant, and queued downloads still respond to menu and settings transitions.",
+      "automation": {},
+      "host_checks": ["matched_performance_tools_tests.py", "store_download", "audio_stability"],
+      "pending": "Cold/warm and sustained on-device traces with owner-driven gameplay, matched power mode and direct display observations."
+    }
+  ]
+}

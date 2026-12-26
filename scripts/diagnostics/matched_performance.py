@@ -67,6 +67,18 @@ THREAD_ROLES = {
 SDK_THREAD_HANDLE_SUFFIX = re.compile(r" \([0-9a-f]{8}\)$")
 SDK_GUEST_WORKER_NAME = re.compile(r"xthread[0-9a-f]{4,8}")
 SDL_AUDIO_THREAD_NAME = re.compile(r"sdlaudio[cp][0-9]+")
+WINDOWS_RENDER_ARMS = {
+    "d3d12-auto": ("d3d12", "", ("rtv", "rov")),
+    "d3d12-rtv": ("d3d12", "rtv", ("rtv",)),
+    "vulkan-fbo": ("vulkan", "fbo", ("fbo",)),
+}
+WINDOWS_RENDER_PATH = re.compile(
+    r"\brender_path: backend=(\w+) path=(\w+) native_2x_attachments=([01])\b")
+WINDOWS_RENDER_BACKEND = re.compile(r"\bhost_system: renderer_selected=(\w+)\b")
+WINDOWS_ADAPTER_LOGS = {
+    "d3d12": re.compile(r"\bDXGI adapter: (.+) \(vendor 0x([\da-fA-F]+), device 0x([\da-fA-F]+)\)"),
+    "vulkan": re.compile(r"\bVulkan device '(.+)': API [\d.]+, vendor 0x([\da-fA-F]+), device 0x([\da-fA-F]+)"),
+}
 
 
 def sha256(path):
@@ -793,6 +805,38 @@ def read_guest_frame_capture(path):
     return rows, dict(unix_us=anchor_utc, steady_us=anchor_steady)
 
 
+def summarize_windows_pacing(draws):
+    timing_fields = ("pace_sleep_requested_us", "pace_wait_elapsed_us")
+    if not draws or not {"fps_limit", "pace_mode", *timing_fields}.issubset(draws[0]):
+        return dict(status="unavailable", reason="Windows draw pacing receipts are absent")
+    modes, fps_limits = Counter(), Counter()
+    requested, elapsed = [], []
+    invalid = 0
+    for row in draws:
+        mode = row["pace_mode"]
+        try:
+            fps_limit = int(row["fps_limit"])
+            request_us, elapsed_us = (int(row[field]) for field in timing_fields)
+        except (TypeError, ValueError):
+            invalid += 1
+            continue
+        if (mode not in ("uncapped", "discovery", "no_wait", "sleep") or
+                fps_limit < 0 or (fps_limit == 0) != (mode == "uncapped") or
+                request_us < 0 or elapsed_us < 0 or (mode != "sleep" and (request_us or elapsed_us))):
+            invalid += 1
+            continue
+        modes[mode] += 1
+        fps_limits[str(fps_limit)] += 1
+        if mode == "sleep":
+            requested.append(request_us / 1000)
+            elapsed.append(elapsed_us / 1000)
+    return dict(status="partial" if invalid else "complete", invalid_draws=invalid,
+                mode_counts=dict(modes), fps_limit_counts=dict(fps_limits),
+                sleep_requested_ms=summarize_values(requested), wait_elapsed_ms=summarize_values(elapsed),
+                wait_over_requested_ms=summarize_values([actual - target for actual, target in zip(elapsed, requested)]),
+                scope="Wall time around the FPS-cap wait. Thread CPU time is measured separately.")
+
+
 def analyze_guest_frame_window(path, window):
     rows, anchor = read_guest_frame_capture(path)
     anchor_utc, anchor_steady = anchor["unix_us"], anchor["steady_us"]
@@ -809,7 +853,7 @@ def analyze_guest_frame_window(path, window):
     draw_starts = sorted(int(row["begin_us"]) for row in draws)
     swaps = sorted(int(row["end_us"]) for row in samples if row["event"] == "swap")
     return dict(source_sha256=sha256(path), attempt=attempts.pop(), draw_count=len(draws),
-                clock_anchor=anchor, swap_count=len(swaps),
+                clock_anchor=anchor, swap_count=len(swaps), windows_pacing=summarize_windows_pacing(draws),
                 draw_wall_ms=summarize_values([(int(row["end_us"]) - int(row["begin_us"])) / 1000
                                                for row in draws]),
                 draw_interval_ms=summarize_values([(b - a) / 1000
@@ -1588,6 +1632,64 @@ def schedule(pairs, backends):
                                        status="pending"))
     return dict(schema=1, created_utc=utc_now(), pairs=pairs, runs=result,
                 requirement="same-build cold cache seeds its warm run only after a valid completed route")
+
+
+def windows_render_schedule(blocks, window, fps_limit):
+    begin, end = window
+    if blocks < 1:
+        raise ValueError("the renderer comparison needs at least one block")
+    if not (math.isfinite(begin) and math.isfinite(end) and 0 <= begin < end):
+        raise ValueError("song window requires increasing nonnegative seconds")
+    arms = {name: dict(cache_id=name, arguments=[f"--gpu.driver={backend}",
+                f"--gpu.{backend}.render_target_path={path}"])
+            for name, (backend, path, _) in WINDOWS_RENDER_ARMS.items()}
+    order = list(arms)
+    runs = []
+    for block in range(blocks):
+        for offset in range(len(order)):
+            arm = order[(block + offset) % len(order)]
+            runs.append(dict(name=f"block{block + 1:02d}-{arm}", arm=arm, block=block + 1))
+    return dict(schema=1, song_window_seconds=[begin, end], cache_state="warm", arms=arms, runs=runs,
+                common_arguments=[f"--blitz.gpu.fps_limit={fps_limit}",
+                                  "--blitz.diagnostics.probe_framerate=true",
+                                  "--blitz.diagnostics.probe_frame_timing=true"])
+
+
+def windows_renderer_receipt(log, arm):
+    """Check the actual selected Windows adapter and render path after manual capture."""
+    expected_backend, _, accepted_paths = WINDOWS_RENDER_ARMS[arm]
+    backends, paths, adapters = set(), set(), set()
+    with Path(log).open(encoding="utf-8-sig", errors="replace") as stream:
+        for line in stream:
+            if match := WINDOWS_RENDER_BACKEND.search(line):
+                backends.add(match[1])
+            if match := WINDOWS_RENDER_PATH.search(line):
+                paths.add((match[1], match[2], match[3] == "1"))
+            if match := WINDOWS_ADAPTER_LOGS[expected_backend].search(line):
+                adapters.add((match[1], int(match[2], 16), int(match[3], 16)))
+
+    observed_backend = next(iter(backends)) if len(backends) == 1 else None
+    path = next(iter(paths)) if len(paths) == 1 else None
+    adapter = next(iter(adapters)) if len(adapters) == 1 else None
+    missing, conflicts = [], []
+    if not backends:
+        missing.append("selected backend receipt is absent")
+    elif backends != {expected_backend}:
+        conflicts.append("selected backend differs from the planned arm")
+    if not paths:
+        missing.append("actual render path receipt is absent")
+    elif not path or path[0] != expected_backend or path[1] not in accepted_paths:
+        conflicts.append("actual render path differs from the planned arm or changed during the log")
+    if not adapters:
+        missing.append("selected adapter receipt is absent")
+    elif not adapter:
+        conflicts.append("more than one adapter was logged for the planned backend")
+    return dict(arm=arm, status="mismatch" if conflicts else "unverified" if missing else "verified",
+                backend=observed_backend, render_path=path[1] if path else None,
+                native_2x_attachments=path[2] if path else None,
+                adapter=dict(name=adapter[0], vendor_id=f"0x{adapter[1]:04x}",
+                             device_id=f"0x{adapter[2]:04x}") if adapter else None,
+                issues=conflicts + missing)
 
 
 def android_adb(explicit):
@@ -2540,6 +2642,8 @@ def main():
     song.add_argument("--gpu-timing", action="store_true", help="report native GPU timestamp receipts")
     song.add_argument("--full-song-checkpoints", type=Path,
                       help="also report the verified uninterrupted route using checkpoints.jsonl")
+    song.add_argument("--windows-render-arm", choices=WINDOWS_RENDER_ARMS,
+                      help="validate the selected Windows backend, render path and adapter in the game log")
     song.add_argument("--output", type=Path, required=True)
     guest_song = commands.add_parser("guest-song", help="analyze guest timing without a host sampler")
     guest_song.add_argument("--log", type=Path, required=True)
@@ -2557,6 +2661,12 @@ def main():
     plan.add_argument("--pairs", type=int, default=5)
     plan.add_argument("--backend", action="append", choices=("d3d12", "vulkan"))
     plan.add_argument("--output", type=Path, required=True)
+    render_plan = commands.add_parser("windows-render-schedule",
+                                      help="write an inert, rotating three-arm Windows renderer comparison")
+    render_plan.add_argument("--blocks", type=int, default=3)
+    render_plan.add_argument("--window", type=float, nargs=2, metavar=("BEGIN", "END"), default=(15, 30))
+    render_plan.add_argument("--fps-limit", type=int, choices=(30, 60, 120), default=60)
+    render_plan.add_argument("--output", type=Path, required=True)
     idle = commands.add_parser("idle", help="sample host CPU only and record a bounded idle preflight")
     idle.add_argument("--output", type=Path, required=True)
     idle.add_argument("--duration", type=float, default=15)
@@ -2592,10 +2702,21 @@ def main():
             raise SystemExit(2)
     elif args.command == "schedule":
         write_json(args.output, schedule(args.pairs, list(dict.fromkeys(args.backend or ["d3d12", "vulkan"]))))
+    elif args.command == "windows-render-schedule":
+        try:
+            result = windows_render_schedule(args.blocks, args.window, args.fps_limit)
+        except ValueError as error:
+            parser.error(str(error))
+        write_json(args.output, result)
     elif args.command == "song":
-        write_json(args.output, analyze_song(args.capture, args.log, *args.window, swapchain=args.swapchain,
-                                            guest_frames=args.guest_frames, gpu_timing=args.gpu_timing,
-                                            full_song_checkpoints=args.full_song_checkpoints))
+        result = analyze_song(args.capture, args.log, *args.window, swapchain=args.swapchain,
+                              guest_frames=args.guest_frames, gpu_timing=args.gpu_timing,
+                              full_song_checkpoints=args.full_song_checkpoints)
+        if args.windows_render_arm:
+            result["windows_renderer"] = windows_renderer_receipt(args.log, args.windows_render_arm)
+        write_json(args.output, result)
+        if args.windows_render_arm and result["windows_renderer"]["status"] != "verified":
+            raise SystemExit(2)
     elif args.command == "guest-song":
         write_json(args.output, analyze_guest_song(args.log, args.guest_frames, *args.window,
                                                     gpu_timing=args.gpu_timing,

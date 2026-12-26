@@ -3,8 +3,8 @@
 Current status: the repeated guest-heap startup crash was isolated to shared
 mapped commitment. Importer 1.0.10.0 uses private reservations for unaliased
 virtual heaps and is deployed for console verification. Its headless regression
-test passes 85 checks. The earlier GPU-reset failure has not been reproduced
-in the subsequent captures; full console boot acceptance is still pending.
+test passes 85 checks. The December 25 runtime reproduced the GPU reset during
+the first UI-only paint. Full console boot acceptance is still pending.
 
 Read-only Device Portal collection on 2026-12-20 captured two startup crashes
 from importer package `RBBlitz.DevModeImporter_1.0.6.0_x64__z3p2k8zyxrehm`, build
@@ -255,3 +255,21 @@ iOS and Android native builds were not run. The existing `XBOX-RENDER-01`
 cold/warm launch case now includes the private-view receipt and host regression.
 Its device adapter and synchronized recording remain unavailable; manual console
 boot verification is pending. `ADAPTIVE-01` and full-song acceptance remain open.
+
+## December 25 Series S session
+
+Device Portal confirmed importer 1.0.10.0 and runtime build
+`rexglue-v0.11.0-xbox-uwp-amd64-Release@20261225_1942`. Both virtual heap views
+used private backing. On paint submission 1, the UI geometry pool could not
+create its 2 MiB upload buffer. That failure occurred while recording the
+command list, before its submission. Presentation then reported
+`DXGI_ERROR_DEVICE_REMOVED` with reason `DXGI_ERROR_DEVICE_RESET`. DRED returned
+no breadcrumb nodes or page-fault address.
+
+The December 20 1.0.9.0 diagnostic session had presented the same 2560x1440
+UI-only surface successfully before the later guest heap failure. The
+December 25 upload error could reflect a device already lost or a failure
+during resource creation. Patch 0143 now records the upload HRESULT and samples
+device status before and after a failed upload allocation. The first four Xbox
+paints also sample device status around UI recording and queue submission.
+These samples use the existing opt-in device-loss diagnostics.

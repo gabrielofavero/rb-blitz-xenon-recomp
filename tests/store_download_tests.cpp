@@ -36,6 +36,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -764,6 +765,36 @@ void TestServiceInstall() {
   CHECK_EQ(f.refresh_calls, 2);
 }
 
+void TestQueuedDownloadWaitsForStoreSetting() {
+  BeginCase("queued work wakes after the store setting is enabled without a queue command");
+  using namespace std::chrono_literals;
+  std::promise<void> transfer_started;
+  auto started = transfer_started.get_future();
+  ServiceFixture fixture;
+  SetDownloadMenuSafe(false);
+  const std::string url = "https://rhythmverse.co/download_file/enable-wake";
+  ScriptedResponse response;
+  response.body = StfsBody();
+  response.after_first_chunk = [&] { transfer_started.set_value(); };
+  fixture.server.Add(url, std::move(response));
+  const auto token = RegisterOffer({"enable-wake", url, {}});
+  CHECK_TRUE(token.has_value());
+  if (!token) return;
+  HandleDownloadWrite("rbbz-store/download/start/" + *token);
+
+  PublishEnabled(false);
+  SetDownloadMenuSafe(true);
+  CHECK_TRUE(started.wait_for(75ms) == std::future_status::timeout);
+  PublishEnabled(true);
+
+  const bool woke = started.wait_for(5s) == std::future_status::ready;
+  CHECK_TRUE(woke);
+  if (!woke) return;
+  WaitForDownloadsIdle();
+  const auto status = QueryJob(*token);
+  CHECK_TRUE(status && status->state == JobState::kInstalled);
+}
+
 void TestServiceProgress() {
   BeginCase("live progress answers whole percentages and distinguishes unknown file sizes");
   for (const bool unknown_size : {false, true}) {
@@ -1470,6 +1501,7 @@ int main() {
   TestTransferLengths();
   TestTransferStatusAndCancel();
   TestServiceInstall();
+  TestQueuedDownloadWaitsForStoreSetting();
   TestServiceProgress();
   TestServiceCancelAndOff();
   TestPausedProgress();

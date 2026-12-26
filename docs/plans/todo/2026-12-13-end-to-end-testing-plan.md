@@ -143,6 +143,11 @@ shader interfaces, signed/unsupported fallback and exact gameplay appearance.
 The existing ADB capture/analysis path is available, while the native Android device
 adapter and live display cadence qualification remain pending.
 
+The [Windows integrated performance cases](../../../scripts/acceptance/windows_integrated_performance_coverage.json)
+cover matched D3D12 and Vulkan renderer paths, native attachment backing and upload
+batching, and cold/warm frame pacing and audio continuity. Owner-driven captures
+remain opt-in and track Iris Xe and the ROG Ally separately.
+
 The [song scrollbar cases](../../../scripts/acceptance/song_rail_coverage.json)
 exercise narrow groups, native star and difficulty glyphs, and the Scrollbar
 Shortcuts toggle with the Windows mouse driver. Capture the preview while held

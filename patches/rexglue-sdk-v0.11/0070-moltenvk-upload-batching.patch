@@ -271,6 +271,17 @@ diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vu
    REX_SETTING(bool, texture_descriptor_cache, true,
                "Reuse identical texture/sampler descriptor sets within a submission");
    REX_SETTING(bool, dynamic_rendering, true,
+@@ -42,6 +44,10 @@
+               "Number of pipeline creation threads for async pipeline creation, -1 for auto",
+               Range{-1, 32}, kRestart);
+   REX_SETTING(bool, tessellation_wireframe, false, "Render tessellation as wireframe");
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++  REX_SETTING(bool, shared_memory_upload_batching_windows_integrated, false,
++              "Allow upload batching on Windows integrated Vulkan framebuffer paths", kRestart);
++#endif
+   REX_SETTING(bool, force_expand_point_sprites_in_vs, false,
+               "Force point sprite expansion in the vertex shader, even when geometry shaders are "
+               "available",
 diff --git a/include/rex/gpu/shared_memory_upload_hazards.h b/include/rex/gpu/shared_memory_upload_hazards.h
 new file mode 100644
 --- /dev/null
@@ -377,14 +388,43 @@ new file mode 100644
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -3934,6 +3936,25 @@
+@@ -895,6 +895,23 @@
+     REXGPU_FAIL(false, "Failed to initialize the render target cache");
+   }
+ 
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++  windows_integrated_upload_batching_ = false;
++  if (GetVulkanSettings().shared_memory_upload_batching_windows_integrated.Get()) {
++    VkPhysicalDeviceProperties properties;
++    vulkan_device->GetVulkanInstance()->GetFunctions().vkGetPhysicalDeviceProperties(
++        vulkan_device->GetPhysicalDevice(), &properties);
++    const bool integrated_gpu = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
++    const bool framebuffer_path =
++        render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
++    windows_integrated_upload_batching_ = integrated_gpu && framebuffer_path;
++    REXGPU_INFO("Vulkan Windows upload batching: integrated_gpu={} framebuffer_path={} enabled={}",
++                integrated_gpu, framebuffer_path,
++                windows_integrated_upload_batching_ &&
++                    GetVulkanSettings().shared_memory_upload_batching.Get());
++  }
++#endif
++
+   bool edram_fragment_shader_interlock =
+       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+   VkDescriptorSetLayoutBinding shared_memory_and_edram_descriptor_set_layout_bindings[2];
+@@ -3934,6 +3951,30 @@
        render_target_cache_->GetLastUpdateRenderPass(),
        render_target_cache_->GetLastUpdateFramebuffer());
  
 +  // Every draw contributes its reads, including vertex/index cache hits. Later
 +  // uploads may move before this pass only if they cannot change those reads.
-+  const bool hoist_reads = !memexport_writes_possible &&
-+      (device_properties.driverID == VK_DRIVER_ID_MOLTENVK || REX_PLATFORM_ANDROID) && GetVulkanSettings().shared_memory_upload_batching.Get();
++  bool upload_batching_device =
++      device_properties.driverID == VK_DRIVER_ID_MOLTENVK || REX_PLATFORM_ANDROID;
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++  upload_batching_device |= windows_integrated_upload_batching_;
++#endif
++  const bool hoist_reads = !memexport_writes_possible && upload_batching_device &&
++                           GetVulkanSettings().shared_memory_upload_batching.Get();
 +  deferred_command_buffer_.SetSharedMemoryReadOnlyPass(hoist_reads);
 +  if (hoist_reads) {
 +    for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {
@@ -403,3 +443,16 @@ diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/c
    if (primitive_processing_result.index_buffer_type ==
            PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
        shader_32bit_index_dma) {
+diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
+--- a/src/gpu/xenos/vulkan/command_processor.h
++++ b/src/gpu/xenos/vulkan/command_processor.h
+@@ -531,6 +531,9 @@
+ 
+   VkPipelineStageFlags guest_shader_pipeline_stages_ = 0;
+   VkShaderStageFlags guest_shader_vertex_stages_ = 0;
++#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
++  bool windows_integrated_upload_batching_ = false;
++#endif
+ 
+   std::vector<VkFence> fences_free_;
+   std::vector<VkSemaphore> semaphores_free_;

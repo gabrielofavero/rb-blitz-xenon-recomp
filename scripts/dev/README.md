@@ -74,7 +74,7 @@ Platform acceptance limits still apply; see the main guide's platform table.
 
 | Loaded command | One-action spelling | Behavior |
 | --- | --- | --- |
-| `build-pc` (Windows), `build-game` (Linux/Mac) | `build-pc` (Windows) or `build` | Configure if no cache exists, then build the unpackaged native Release preset. Extra arguments go to `cmake --build`. On Mac, stage validated direct-build resources after success. |
+| `build-pc` (Windows), `build-game` (Linux/Mac) | `build-pc` (Windows) or `build` | Configure if no cache exists or the tree is incomplete, then build the unpackaged native Release preset. Extra arguments go to `cmake --build`. On Mac, stage validated direct-build resources after success. |
 | `build-xbox` (Windows) | `build-xbox` | Build native host tools and the Xbox UWP runtime, then sign an importer AppX. |
 | `build-android` (Windows) | `build-android` | Build native host tools and the Android runtime, then package an ARM64 importer debug APK. |
 | `run-game [flags] [engine arguments]` | `run` or `run-game` | Launch the existing build; does not rebuild. |
@@ -116,9 +116,10 @@ All three commands work from a dot-sourced PowerShell session, Git Bash after
 | `build-xbox` | Signed `out/xbox-dev-mode/RBBlitz.DevModeImporter.x64.appx` and its certificate. |
 | `build-android` | ARM64 debug-signed importer APK in `out/android/packages/`. |
 
-Xbox requires PowerShell 7.4+, Visual Studio x64 Store build tools, and the
-Windows SDK. The shortcut initializes the Store environment for the Xbox build
-in a child shell. Use `-Mode Bundled` for the private bundle or
+Xbox requires PowerShell 7.4+, LLVM Clang 20+, Visual Studio x64 Store build
+tools, and the Windows SDK. The shortcut adds LLVM's `bin` directory to `PATH`
+when `clang` is not already on it, and initializes the Store environment for the
+Xbox build in a child shell. Use `-Mode Bundled` for the private bundle or
 `-SigningThumbprint` to reuse a signing certificate. See the
 [Xbox guide](../../installer/xbox/README.md) for package and deployment options.
 

@@ -31,6 +31,7 @@ documents under [`settings/`](settings).
 | work on the settings screen, the store, or a resolution | [`settings/`](settings) |
 | ship a build | [`guides/distributable.md`](tech-guides/distributable.md) |
 | know why the toolchain is pinned | [`guides/toolchain.md`](tech-guides/toolchain.md) |
+| find a platform optimization and its validation evidence | [Platform-specific optimizations](performance/platform-optimizations.md) |
 
 ## Conventions
 
@@ -172,6 +173,7 @@ IPA build; the original bundled-assets route remains available.
 | [End-to-end testing](plans/todo/2026-12-13-end-to-end-testing-plan.md) | Planning. Automated full-song, settings, and input coverage for every target, with opt-in execution. |
 | [Portable desktop packages](plans/todo/2026-12-05-portable-desktop-plan.md) | Planning. Windows ZIP, Linux tarball, macOS DMG, portable data, first-launch import, and Advanced recovery. |
 | [Windows x64 performance](plans/finished/2026-12-02-windows-performance-plan.md) | Delivered. Automatic upload cache and stencil settings, matched D3D12 and Vulkan measurements, rollback, and Retail validation. |
+| [Windows integrated graphics performance](plans/in-progress/2026-12-25-windows-integrated-performance-plan.md) | Active. Integrated GPU renderer comparison, memory use and Windows scheduling. |
 | [Core game performance](plans/in-progress/2026-11-29-cross-platform-performance-plan.md) | Shared Vulkan/D3D12 refactors, renderer experiments, and remaining platform qualification. |
 | [RhythmVerse download queue](plans/in-progress/2026-12-03-rhythmverse-download-queue-plan.md) | Planned concurrent downloads, persistent queue and history, deferred song refresh, and gameplay scheduling. |
 | [Mobile installer parity](plans/finished/2026-12-04-mobile-installer-parity-plan.md) | Mobile Ultimate menus, Android setup, and launcher recovery. Device acceptance is pending. |

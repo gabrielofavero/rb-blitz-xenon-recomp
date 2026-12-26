@@ -54,13 +54,13 @@
     },
     {
       "id": "XBOX-RENDER-01",
-      "scenario": "Capture cold and warm launch through the logo, content discovery and graphics preparation. Correlate frozen animation with guest-frame, submission-fence and presenter trace spans. Compare the same package and profile in Quality and Performance. Confirm private virtual heap receipts for views 0 and 1 and no host commitment failure before the stable title/menu checkpoint.",
+      "scenario": "Capture cold and warm launch through the logo, content discovery and graphics preparation. Verify the first UI-only paint presents without device removal and the title/menu checkpoint is reached. Correlate frozen animation with guest-frame, submission-fence and presenter traces. Compare the same package and profile in Quality and Performance. Confirm private virtual heap receipts for views 0 and 1 and no host commitment failure.",
       "targets": [
         "xbox-series-s-d3d12",
         "xbox-series-x-d3d12"
       ],
       "automation": {},
-      "pending": "Diagnostic 1.0.9.0 isolated a mapped commitment failure despite successful equivalent private allocation. Fix importer 1.0.10.0 is deployed with private unaliased virtual heaps and shared executable/physical aliases. The headless 85-check backing/lifetime test passes. Manual console verification is pending; the prior GPU-reset failure has not recurred in these captures. Device input/capture automation and a matched recording remain unavailable.",
+      "pending": "The December 25 Series S session confirmed private virtual heap views and reproduced the D3D12 reset on the first UI-only paint. A build with device-status checkpoints is needed to place the reset relative to upload allocation and queue submission. Cold and warm verification remain pending on Series S and Series X. Device input and capture automation are unavailable.",
       "host_checks": [
         "xbox_guest_view_backing"
       ]

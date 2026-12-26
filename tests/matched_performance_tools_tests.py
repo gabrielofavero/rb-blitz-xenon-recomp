@@ -350,6 +350,33 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual((result["attempt"], result["draw_count"], result["swap_count"]), (2, 2, 1))
             self.assertAlmostEqual(result["draw_wall_ms"]["p95"], .3)
             self.assertAlmostEqual(result["draw_interval_ms"]["p95"], .45)
+            self.assertEqual(result["windows_pacing"]["status"], "unavailable")
+
+    def test_windows_pacing_inspects_only_draws_inside_the_selected_song_window(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "guest.csv"
+            self.make_csv(path, [dict(anchor_unix_us=10_000_000, anchor_steady_us=2000,
+                begin_us=begin, end_us=end, event=event, begin_route="active_song", end_route="active_song",
+                begin_attempt=2, end_attempt=2, fps_limit=fps_limit, pace_mode=mode,
+                pace_sleep_requested_us=request, pace_wait_elapsed_us=elapsed)
+                for begin, end, event, fps_limit, mode, request, elapsed in (
+                    (2100, 3001, "draw", 60, "sleep", 3000, 100_000),
+                    (3100, 3200, "draw", 60, "sleep", 2000, 3000),
+                    (3250, 3250, "swap", "", "", "", ""),
+                    (3300, 3400, "draw", 60, "no_wait", 0, 0),
+                    (3550, 3750, "draw", 0, "uncapped", 0, 0),
+                    (3770, 3850, "draw", 60, "sleep", 4000, 4050),
+                    (3880, 3900, "draw", 60, "sleep", -1, 0),
+                    (3900, 4020, "draw", 60, "sleep", 3000, 100_000))])
+            result = perf.analyze_guest_frame_window(path, {"utc_begin": 10.001, "utc_end": 10.002})
+            pacing = result["windows_pacing"]
+            self.assertEqual(pacing["status"], "partial")
+            self.assertEqual(pacing["invalid_draws"], 1)
+            self.assertEqual(pacing["mode_counts"], {"sleep": 2, "no_wait": 1, "uncapped": 1})
+            self.assertEqual(pacing["fps_limit_counts"], {"60": 3, "0": 1})
+            self.assertEqual(pacing["sleep_requested_ms"]["p95"], 4)
+            self.assertEqual(pacing["wait_elapsed_ms"]["p95"], 4.05)
+            self.assertEqual(pacing["wait_over_requested_ms"]["p95"], 1)
 
     def test_guest_song_cli_reports_guest_and_gpu_domains_without_sampler(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -888,6 +915,56 @@ class PerformanceTests(unittest.TestCase):
                                  (row["backend"], row["build"], row["pair"]))
         with self.assertRaisesRegex(ValueError, "five"):
             perf.schedule(4, ["d3d12"])
+
+    def test_windows_render_schedule_rotates_arms_and_isolates_their_warm_caches(self):
+        result = perf.windows_render_schedule(3, (15, 30), 60)
+        auto, rtv, fbo = "d3d12-auto", "d3d12-rtv", "vulkan-fbo"
+        self.assertEqual([row["arm"] for row in result["runs"]],
+                         [auto, rtv, fbo, rtv, fbo, auto, fbo, auto, rtv])
+        self.assertEqual(result["song_window_seconds"], [15, 30])
+        self.assertEqual(result["cache_state"], "warm")
+        self.assertEqual({entry["cache_id"] for entry in result["arms"].values()}, {auto, rtv, fbo})
+        self.assertEqual(result["arms"][auto]["arguments"],
+                         ["--gpu.driver=d3d12", "--gpu.d3d12.render_target_path="])
+        self.assertEqual(result["arms"][rtv]["arguments"],
+                         ["--gpu.driver=d3d12", "--gpu.d3d12.render_target_path=rtv"])
+        self.assertEqual(result["arms"][fbo]["arguments"],
+                         ["--gpu.driver=vulkan", "--gpu.vulkan.render_target_path=fbo"])
+        self.assertIn("--blitz.gpu.fps_limit=60", result["common_arguments"])
+        with self.assertRaisesRegex(ValueError, "one block"):
+            perf.windows_render_schedule(0, (15, 30), 60)
+        with self.assertRaisesRegex(ValueError, "song window"):
+            perf.windows_render_schedule(3, (30, 15), 60)
+
+    def test_windows_renderer_receipt_distinguishes_selected_paths_and_adapters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            dx_backend = "host_system: renderer_selected=d3d12\n"
+            dx_adapter = "DXGI adapter: Intel(R) Iris(R) Xe Graphics (vendor 0x8086, device 0x9A49)\n"
+            dx_path = "render_path: backend=d3d12 path=rov native_2x_attachments=0\n"
+            log.write_text(dx_backend + dx_adapter + dx_path, encoding="utf-8")
+            auto = perf.windows_renderer_receipt(log, "d3d12-auto")
+            self.assertEqual(auto, dict(arm="d3d12-auto", status="verified", backend="d3d12",
+                render_path="rov", native_2x_attachments=False, adapter=dict(
+                    name="Intel(R) Iris(R) Xe Graphics", vendor_id="0x8086", device_id="0x9a49"), issues=[]))
+            self.assertEqual(perf.windows_renderer_receipt(log, "d3d12-rtv")["status"], "mismatch")
+            log.write_text(dx_backend + dx_adapter, encoding="utf-8")
+            missing = perf.windows_renderer_receipt(log, "d3d12-auto")
+            self.assertEqual(missing["status"], "unverified")
+            self.assertEqual(missing["issues"], ["actual render path receipt is absent"])
+
+            vk_backend = "host_system: renderer_selected=vulkan\n"
+            vk_adapter = ("Vulkan device 'Intel(R) Iris(R) Xe Graphics': API 1.4.0, "
+                          "vendor 0x8086, device 0x9A49, driver version 0x123\n")
+            vk_path = "render_path: backend=vulkan path=fbo native_2x_attachments=1\n"
+            log.write_text(vk_adapter + vk_backend + vk_path + vk_path, encoding="utf-8")
+            vulkan = perf.windows_renderer_receipt(log, "vulkan-fbo")
+            self.assertEqual(vulkan["status"], "verified")
+            self.assertEqual(vulkan["adapter"], auto["adapter"])
+            self.assertTrue(vulkan["native_2x_attachments"])
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write("Vulkan device 'Other adapter': API 1.3.0, vendor 0x1002, device 0x10\n")
+            self.assertEqual(perf.windows_renderer_receipt(log, "vulkan-fbo")["status"], "mismatch")
 
     def test_etw_lost_events_or_missing_frame_csv_prevent_acceptance(self):
         with tempfile.TemporaryDirectory() as folder:

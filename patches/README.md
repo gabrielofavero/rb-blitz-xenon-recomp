@@ -21,6 +21,10 @@ loading screens before guest graphics initialization. This is separate from
 defaults off, and does not change Vulkan, MoltenVK, render quality or pacing.
 The existing guest-processor diagnostics remain active when the option is off.
 CPU validation can be disabled independently while retaining DRED tracking.
+With diagnostics enabled, Xbox also samples device removal status around the
+first four paints and records the upload allocation HRESULT and device status
+on both sides of a failed allocation. The allocation error includes its
+HRESULT on desktop D3D12 as well.
 Patch 0105's Xbox allocation-failure receipt also records current/expected
 commitment limits and actual commitment, preserving the failing Win32 error.
 
@@ -47,7 +51,13 @@ and surface admission and 0068's stall attribution; no earlier patch is supersed
 identity/status receipts and Android Vulkan 1.3 preparation feedback and worker totals.
 It retains 0028's native pipeline cache policy and existing preparation requirements.
 
-On Android, the existing 0070 dependency-checked shared-memory upload hoist is admitted by the title setting following a Quest capture with a median of 351 upload-related pass exits per frame. 0070 remains the owner and later 0098, 0101 and 0107 contexts follow the widened platform scope. Android recovery retains the original ordered path; prior non-Android admission is unchanged.
+On Android, patch 0070's dependency-checked shared-memory upload hoist is admitted by the title setting following a Quest capture with a median of 351 upload-related pass exits per frame. Later 0098, 0101 and 0107 contexts follow the widened scope. Android recovery retains the original ordered path.
+
+[0070](rexglue-sdk-v0.11/0070-moltenvk-upload-batching.patch) also admits explicit
+Windows desktop opt-in on a selected integrated Vulkan adapter using host
+framebuffer attachments. 0107 retains the dependent draw context and vertex
+residency batching. The new setting defaults off, and the existing MoltenVK
+and Android policies and dependency checks still apply.
 
 [0147](rexglue-sdk-v0.11/0147-android-vulkan-display-timing.patch) extends the bounded surface timing capture owned by 0126 to opt-in Android surfaces, preserving Apple format and settings. It requests the driver timing extension only for a capture and chains timing information with 0145 present fences.
 
@@ -294,7 +304,9 @@ transfer render areas.
 owns native execution timestamps on Vulkan and D3D12, shared frame work
 counters, attachment work by destination EDRAM owner, and bounded PM4 capture.
 It also links guest output to QPC-bracketed Vulkan present calls on Windows
-desktop. Compilation timing remains in 0020. Review
+desktop. Windows desktop D3D12 and Vulkan also log the effective attachment
+path and native two-sample capability at initialization, independently of
+GPU timestamp collection. Compilation timing remains in 0020. Review
 the [core performance plan](../docs/plans/finished/2026-11-29-cross-platform-performance-plan.md)
 for measured validation and platform coverage.
 

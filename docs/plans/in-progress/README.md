@@ -4,6 +4,9 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [Windows integrated graphics performance plan](2026-12-25-windows-integrated-performance-plan.md)
+tracks renderer comparison, equivalent-output memory work and Windows frame and audio scheduling.
+
 The [Android and Quest performance plan](2026-12-21-android-quest-performance-plan.md) tracks
 physical-device frame pacing, Vulkan queue contention, shader preparation and sustainable gameplay.
 

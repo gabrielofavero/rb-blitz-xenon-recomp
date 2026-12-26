@@ -116,6 +116,32 @@ For a capture attached independently to a running game, use
 `matched_performance.py capture --pid <rendering-child> --gpu-engines` and
 `matched_performance.py song --window 15 30` with the capture and game log.
 
+For an owner-driven integrated GPU comparison, generate a rotated schedule.
+
+```powershell
+python scripts/diagnostics/matched_performance.py windows-render-schedule --output out/_scratch/windows-render-arms.json
+```
+
+The schedule gives launch arguments for D3D12 Auto, D3D12 RTV and Vulkan FBO.
+Keep a separate warmed cache for each arm. Use matching profiles, game version,
+song, extent, AA, filtering, FPS Limit, V-Sync, power mode and display refresh.
+Attach to the rendering process near the title screen for cold/warm attribution
+or before the song for a lightly instrumented warm comparison. The title's
+`blitz.diagnostics.probe_frame_timing` writes the guest draw CSV at exit.
+Change output paths for each run. An example for the Auto arm follows.
+
+```powershell
+python scripts/diagnostics/matched_performance.py capture --pid <rendering-child> --gpu-engines --output <capture-directory>
+python scripts/diagnostics/matched_performance.py song --capture <capture-directory> --log <session-log> --guest-frames <frame-timing.csv> --window 15 30 --windows-render-arm d3d12-auto --output <report.json>
+```
+
+The report checks the selected adapter, backend and effective render target
+path. Auto can resolve to RTV or ROV. Use the reported path when comparing
+instead of assuming the driver took the requested path. The capture and
+analysis commands leave input with the player. The Windows guest frame CSV
+also records requested frame sleep and elapsed wait, allowing the report to
+compare paced CPU work with independent display timing and audio receipts.
+
 For example, regenerate the Steam Deck pad diagrams with
 `python scripts/controllers/generate_steam_deck_pads.py`.
 Regenerate both Switch Pro generations with

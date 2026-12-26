@@ -100,8 +100,8 @@ rex::Setting<bool> probe_frame_timing{
     "Save bounded guest draw and swap timing at background entry on iOS and on title stop.",
     rex::kRestart};
 
-// Two records per frame at 60 FPS retain about nine minutes in 4 MiB. Overwrite
-// the oldest entries so a capture can include the end of a longer session.
+// At two records per frame and 60 FPS, the ring retains about nine minutes.
+// Overwrite the oldest entries so a capture includes the end of a longer session.
 constexpr size_t kFrameTimingCapacity = 65536;
 struct FrameTimingPoint {
   uint64_t timestamp_us = 0;
@@ -109,12 +109,36 @@ struct FrameTimingPoint {
   trace::Phase phase = trace::Phase::kUnknown;
 };
 
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+enum class PacingMode { kUncapped, kDiscovery, kNoWait, kSleep };
+
+struct PacingTiming {
+  int fps_limit = 0;
+  PacingMode mode = PacingMode::kUncapped;
+  int64_t sleep_requested_us = 0;
+  int64_t wait_elapsed_us = 0;
+};
+
+const char* PacingModeName(PacingMode mode) {
+  switch (mode) {
+    case PacingMode::kUncapped: return "uncapped";
+    case PacingMode::kDiscovery: return "discovery";
+    case PacingMode::kNoWait: return "no_wait";
+    case PacingMode::kSleep: return "sleep";
+  }
+  return "";
+}
+#endif
+
 struct FrameTimingRecord {
   enum class Kind { kDraw, kSwap };
   Kind kind;
   uint64_t draw_id;
   FrameTimingPoint begin;
   FrameTimingPoint end;
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  PacingTiming pacing{};
+#endif
 };
 
 struct FrameTimingCapture {
@@ -199,16 +223,33 @@ class ScopedDrawTiming {
     if (generation_) g_current_draw = previous_draw_;
   }
 
-  void Complete() const {
+  void Complete() {
     if (!generation_) return;
-    RecordFrameTiming(generation_, {FrameTimingRecord::Kind::kDraw, g_current_draw.id,
-                                    begin_, CaptureTimingPoint()});
+    const FrameTimingRecord record{FrameTimingRecord::Kind::kDraw, g_current_draw.id,
+                                   begin_, CaptureTimingPoint()};
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+    // Close the draw span here. Attach the subsequent cap wait before publishing
+    // the record so the capture buffer is locked only once per completed draw.
+    record_ = record;
+#else
+    RecordFrameTiming(generation_, record);
+#endif
   }
+
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  PacingTiming* Pacing() { return generation_ ? &record_.pacing : nullptr; }
+  void RecordAfterPacing() const {
+    if (generation_) RecordFrameTiming(generation_, record_);
+  }
+#endif
 
  private:
   uint64_t generation_;
   FrameTimingPoint begin_;
   DrawContext previous_draw_;
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  FrameTimingRecord record_{};
+#endif
 };
 
 // The draw runs on the main guest thread. The present routine may also be reached
@@ -237,7 +278,11 @@ void WriteFrameCapture(const FrameTimingCapture& capture) {
   }
   out << "event_id,event,draw_id,begin_us,end_us,begin_phase,end_phase,"
          "begin_route,end_route,begin_attempt,end_attempt,"
-         "anchor_steady_us,anchor_unix_us\n";
+         "anchor_steady_us,anchor_unix_us";
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  out << ",fps_limit,pace_mode,pace_sleep_requested_us,pace_wait_elapsed_us";
+#endif
+  out << '\n';
   const uint64_t first = capture.total - capture.records.size();
   for (uint64_t index = first; index < capture.total; ++index) {
     const auto& record = capture.records[index % kFrameTimingCapacity];
@@ -248,7 +293,17 @@ void WriteFrameCapture(const FrameTimingCapture& capture) {
         << ',' << RouteName(record.end.route_and_attempt)
         << ',' << (record.begin.route_and_attempt >> kRouteBits)
         << ',' << (record.end.route_and_attempt >> kRouteBits)
-        << ',' << capture.anchor_steady_us << ',' << capture.anchor_unix_us << '\n';
+        << ',' << capture.anchor_steady_us << ',' << capture.anchor_unix_us;
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+    if (record.kind == FrameTimingRecord::Kind::kDraw) {
+      const auto& pacing = record.pacing;
+      out << ',' << pacing.fps_limit << ',' << PacingModeName(pacing.mode) << ','
+          << pacing.sleep_requested_us << ',' << pacing.wait_elapsed_us;
+    } else {
+      out << ",,,,";
+    }
+#endif
+    out << '\n';
   }
   out.close();
   if (out) {
@@ -399,7 +454,13 @@ void CompleteIteration() {
 
 namespace {
 
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+using rb_blitz::diag::framerate_probe::PacingMode;
+using rb_blitz::diag::framerate_probe::PacingTiming;
+void PaceGuestFrame(int fps, PacingTiming* timing) {
+#else
 void PaceGuestFrame(int fps) {
+#endif
   using Clock = std::chrono::steady_clock;
   thread_local auto last_frame = Clock::time_point::min();
 #if defined(RB_BLITZ_IOS)
@@ -413,14 +474,35 @@ void PaceGuestFrame(int fps) {
       || rb_blitz::content_progress::IsFramerateUncapped()
 #endif
   ) {
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+    if (timing) {
+      timing->fps_limit = fps;
+      timing->mode = fps ? PacingMode::kDiscovery : PacingMode::kUncapped;
+    }
+#endif
     last_frame = now;
     return;
   }
   const auto period = std::chrono::ceil<std::chrono::microseconds>(
       std::chrono::duration<double>(1.0 / fps));
   const auto deadline = last_frame + period;
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  auto wait_start = now;
+  if (timing) {
+    timing->fps_limit = fps;
+    timing->mode = PacingMode::kNoWait;
+  }
+#endif
   if (now < deadline) {
-    rex::platform::SleepFor(std::chrono::ceil<std::chrono::microseconds>(deadline - now));
+    const auto delay = std::chrono::ceil<std::chrono::microseconds>(deadline - now);
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+    if (timing) {
+      timing->mode = PacingMode::kSleep;
+      timing->sleep_requested_us = delay.count();
+      wait_start = Clock::now();
+    }
+#endif
+    rex::platform::SleepFor(delay);
   }
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
   // Preserve the selected cadence across small timer overshoots.
@@ -429,6 +511,12 @@ void PaceGuestFrame(int fps) {
 #else
   // Rebase after stalls and sleep overshoot so later frames do not bunch up.
   last_frame = Clock::now();
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  if (timing && timing->mode == PacingMode::kSleep) {
+    timing->wait_elapsed_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(last_frame - wait_start).count();
+  }
+#endif
 #endif
 }
 
@@ -446,8 +534,13 @@ REX_HOOK_RAW(sub_82190218) {
 #if defined(RB_BLITZ_ANDROID)
   const auto android_work = rb_blitz::platform::BeginAndroidFrameWork();
 #endif
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  rb_blitz::diag::framerate_probe::ScopedDrawTiming frame_timing;
+#endif
   {
-    const rb_blitz::diag::framerate_probe::ScopedDrawTiming frame_timing;
+#if !defined(_WIN32) || defined(RB_BLITZ_XBOX_UWP)
+    rb_blitz::diag::framerate_probe::ScopedDrawTiming frame_timing;
+#endif
     rex::diagnostics::compile_trace::Scope trace_draw(
         rex::diagnostics::compile_trace::Event::kGuestWork, "guest.main_loop_draw", 0x82190218);
     __imp__sub_82190218(ctx, base);
@@ -458,7 +551,12 @@ REX_HOOK_RAW(sub_82190218) {
 #if defined(RB_BLITZ_ANDROID)
   rb_blitz::platform::CompleteAndroidFrameWork(android_work, fps);
 #endif
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  PaceGuestFrame(fps, frame_timing.Pacing());
+  frame_timing.RecordAfterPacing();
+#else
   PaceGuestFrame(fps);
+#endif
   rb_blitz::diag::framerate_probe::CompleteIteration();
 }
 

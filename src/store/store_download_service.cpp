@@ -638,7 +638,7 @@ bool QueueCanRunLocked() {
 }
 
 auto NextTransferLocked() {
-  if (!QueueCanRunLocked()) return S().queue.end();
+  if (S().queue.empty() || !QueueCanRunLocked()) return S().queue.end();
   return std::ranges::find_if(S().queue, [](const auto& token) {
     const auto& entry = S().entries.at(token);
     return !entry.paused && !entry.cancelled && !S().active.contains(token);
@@ -652,11 +652,19 @@ void WorkerLoop() {
     std::shared_ptr<TransferControl> control;
     {
       std::unique_lock lock(S().mutex);
-      S().wake_workers.wait_for(lock, std::chrono::milliseconds(250), [] {
+      const auto can_work = [] {
         return S().stopping || (S().menu_safe && !S().deletions.empty() &&
                                 !S().active_deleting) ||
                NextTransferLocked() != S().queue.end();
-      });
+      };
+      while (!can_work()) {
+        if (S().queue.empty()) {
+          S().wake_workers.wait(lock);
+        } else {
+          // Store settings can enable queued downloads without a queue notification.
+          S().wake_workers.wait_for(lock, std::chrono::milliseconds(250));
+        }
+      }
       if (S().stopping) return;
       if (S().menu_safe && !S().active_deleting && !S().deletions.empty()) {
         auto operation = S().deletions.extract(S().deletions.begin());
