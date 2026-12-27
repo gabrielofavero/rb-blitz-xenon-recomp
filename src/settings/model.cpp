@@ -180,6 +180,8 @@ std::string_view SettingIdToken(SettingId id) {
       return "show_currency";
     case SettingId::kHiddenSongsInSearch:
       return "hidden_songs_in_search";
+    case SettingId::kGroupSongVersions:
+      return "group_song_versions";
     case SettingId::kAutoHideFailedSongs:
       return "auto_hide_failed_songs";
     case SettingId::kUnhideAllSongs:

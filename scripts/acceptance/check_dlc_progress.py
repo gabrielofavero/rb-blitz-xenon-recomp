@@ -1,0 +1,72 @@
+"""Check native discovery progress receipts in a game log from an opt-in live run."""
+
+import argparse
+import re
+from pathlib import Path
+
+
+START = re.compile(r"content_pipeline: attempt (\d+) started\b")
+FILL = re.compile(r"content_pipeline: progress attempt=(\d+) phase=(\w+) percent=(-?\d+)\b")
+END = re.compile(r"content_pipeline: (usable menu|abandoned) attempt=(\d+)\b.*\bprogress=(-?\d+)\b")
+
+
+def verify(log, expected, require_mount=False):
+    outcomes = []
+    last_attempt = 0
+    active = None
+    percent = -1
+    samples = 0
+    mounted = False
+    for line in log.splitlines():
+        if match := START.search(line):
+            attempt = int(match[1])
+            if active is not None or attempt != last_attempt + 1:
+                raise ValueError(f"unexpected start for attempt {attempt}")
+            active = last_attempt = attempt
+            percent = -1
+            samples = 0
+        elif match := FILL.search(line):
+            attempt, value = int(match[1]), int(match[3])
+            if attempt != active or not percent <= value < 100:
+                raise ValueError(f"attempt {attempt} changed from {percent}% to {value}% before the menu")
+            percent = value
+            samples += 1
+            mounted |= match[2] == "mounting" and value > 45
+        elif match := END.search(line):
+            attempt, value = int(match[2]), int(match[3])
+            outcome = "menu" if match[1] == "usable menu" else "abandoned"
+            if attempt != active or not samples:
+                raise ValueError(f"attempt {attempt} ended without panel progress receipts")
+            if (outcome == "menu" and value != 100) or (
+                outcome == "abandoned" and not percent <= value < 100
+            ):
+                raise ValueError(f"attempt {attempt} ended as {outcome} at {value}%")
+            outcomes.append(outcome)
+            active = None
+    if active is not None:
+        raise ValueError(f"attempt {active} has no terminal receipt")
+    if outcomes != expected:
+        raise ValueError(f"expected {', '.join(expected)}; got {', '.join(outcomes) or 'no attempts'}")
+    if require_mount and not mounted:
+        raise ValueError("no mounting-phase receipts in the recorded attempts")
+    return len(outcomes)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("log", type=Path)
+    parser.add_argument("--expect", nargs="+", choices=("menu", "abandoned"), default=["menu"],
+                        help="ordered outcomes, one for each attempt in the log")
+    parser.add_argument("--require-mount", action="store_true",
+                        help="require at least one measured native mounting phase")
+    args = parser.parse_args()
+    try:
+        count = verify(args.log.read_text(encoding="utf-8", errors="replace"),
+                       args.expect, args.require_mount)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    print(f"Verified monotonic discovery progress for {count} attempt(s).")
+
+
+if __name__ == "__main__":
+    main()

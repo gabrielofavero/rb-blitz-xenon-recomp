@@ -42,9 +42,49 @@ std::string Read(const fs::path& path) {
   return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
+void TestSongVersions() {
+  std::vector<library::Song> songs;
+  const auto add = [&](const char* title, const char* artist) {
+    const auto key = std::to_string(songs.size());
+    songs.push_back({key, key, title, artist, {}});
+  };
+  add("Two Faced (RB3 Version)", "LINKIN PARK");
+  add("Two Faced", "Linkin Park");
+  add("Two Faced - Live", "Linkin Park");
+  add("Two Faced", "Different Band");
+  add("Long Fom Style", "Another Artist");
+  add("Long Form Style", "Another Artist");
+  add("Long Form Style Part II", "Another Artist");
+  add("Long Form Style Part IV", "Another Artist");
+  add("Same Song [Acoustic]", "A & B feat. Alice");
+  add("Same Song", "A and B");
+  add("Same Song (feat. Bob)", "A and B");
+  add("Caf\xc3\xa9", "Fran\xc3\xa7ois");
+  add("CAFE", "Francois");
+  add("Only Here", "Unknown Artist");
+  add("Only Here (Live)", "Unknown Artist");
+  std::vector<const library::Song*> input;
+  for (const auto& song : songs) input.push_back(&song);
+  const auto index = library::IndexSongVersions(input);
+  const auto grouped = [&](size_t a, size_t b) {
+    const auto first = index.find(songs[a].identity);
+    const auto second = index.find(songs[b].identity);
+    return first != index.end() && second != index.end() && first->second.group == second->second.group;
+  };
+  Check(grouped(0, 1) && grouped(1, 2), "release suffixes and case join the base song");
+  Check(index.contains("1") && index.at("1").preference == 0, "the unsuffixed title leads the group");
+  Check(!index.contains("3"), "same titles by different artists stay separate");
+  Check(grouped(4, 5), "long titles allow a single missing character");
+  Check(!index.contains("6") && !index.contains("7"), "different numbered parts stay separate");
+  Check(!grouped(8, 10), "missing credits cannot bridge distinct featured artists");
+  Check(grouped(11, 12), "accented metadata matches the equivalent spelling");
+  Check(!index.contains("13") && !index.contains("14"), "unknown artists are ignored");
+}
+
 }  // namespace
 
 int main() {
+  TestSongVersions();
   const auto root = fs::temp_directory_path() / ("rbbz-song-management-" + std::to_string(
       std::chrono::steady_clock::now().time_since_epoch().count()));
   const auto state = root / "song_management.json";

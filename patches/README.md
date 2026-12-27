@@ -421,13 +421,23 @@ backend-independent range bookkeeping with committed D3D12 buffers and
 fence-based retirement. The allocation ceiling counts buffers awaiting
 retirement. When a request runs out of memory, it reclaims segments after
 their last GPU fence if the guest has invalidated all covered resolve pages.
-  If the merged allocation still exceeds the resolve quota, Xbox allocates
-  the requested range alone, copies the overlapping data, and retains the
-  original backing for live outer slices. Other backends keep the merged policy.
-The resolve destination also uses 0166's completed, unpinned texture
-reclamation for driver allocation failures. It retries the same range and
-reports the allocation size and HRESULT if graphics recovery is needed. Patch 0105
-continues to own the CoreWindow and WindowsStore integration.
+Xbox adaptive promotions can request the same cleanup at the next graphics
+frame boundary when app headroom is insufficient. The next promotion trial
+uses fresh app headroom and the existing 75% admission rule.
+When the merged allocation exceeds the resolve quota or the driver runs out
+of memory, Xbox retries a smaller request before evicting sampled textures.
+It copies the overlapping data and retains the original backing for live outer
+slices. The resolve destination also uses 0166's completed, unpinned texture
+reclamation and reports the allocation size and HRESULT if recovery is needed.
+Patch 0105 continues to own the CoreWindow and WindowsStore integration.
+
+[0170 Xbox D3D12 unused target reclamation](rexglue-sdk-v0.11/0170-xbox-d3d12-reclaim-unused-targets.patch)
+extends the 0123 frame-boundary reclaim request to attachments. If an adaptive
+promotion lacks memory or a target allocation runs out of memory, the next
+frame releases older targets with no live EDRAM ownership after their last
+submission fence. Keeping the previous frame's targets avoids reallocating
+attachments in normal frame-to-frame use. Patch 0167 continues to own resize
+retirement. Desktop D3D12 and Vulkan keep their existing cleanup paths.
 
 [0166 Xbox D3D12 render target allocation retry](rexglue-sdk-v0.11/0166-xbox-d3d12-render-target-allocation-retry.patch)
 handles memory exhaustion while creating color and depth targets. It shares
@@ -435,6 +445,14 @@ the normal texture eviction path and retries the same resource after reclaiming
 completed, unpinned textures. Patch 0123 still owns resolve buffer allocation
 and retirement. Only Xbox D3D12 takes the retry path. Desktop D3D12 and Vulkan
 use their existing texture eviction thresholds.
+
+[0171 Xbox D3D12 frame allocation recovery](rexglue-sdk-v0.11/0171-xbox-d3d12-frame-allocation-recovery.patch)
+uses the bound-texture protection from 0168 during the 0166 attachment retry.
+If an allocation still runs out of memory, the frame keeps the last complete
+image and requests 0170 reclamation. The failed target can be created on a
+later frame after memory is released. The same patch checks Xbox command-list
+reset and close results before replay or submission so a recording failure
+enters graphics-loss handling.
 
 The [0104 outer-edge fill patch](rexglue-sdk-v0.11/0104-scaled-resolve-outer-edge-fill.patch)
 adds independent left and top half-pixel fill control to scaled Xenos resolves.

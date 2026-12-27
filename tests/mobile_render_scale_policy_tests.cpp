@@ -638,8 +638,8 @@ void IOSInitialDrawable() {
   CHECK_EQ(fixed.guest_size.height * fixed.draw_scale, 720);
 }
 
-void IOSResizePreparation() {
-  BeginCase("iOS prepares one operation per guest swap and commits on a later frame");
+void ResizePreparation() {
+  BeginCase("iOS and D3D12 prepare one operation per guest frame before committing");
   ProfileFramePreparation preparation;
   using Result = ProfileFramePreparation::Result;
   size_t steps = 0;
@@ -659,6 +659,20 @@ void IOSResizePreparation() {
   BeginCase("a failed preparation operation reports failure before any commit");
   ProfileFramePreparation refused;
   CHECK_EQ(refused.Advance(100, [](size_t) { return false; }), Result::kFailed);
+
+  BeginCase("Xbox retires guest resources after the ring consumes their reference");
+  CHECK_FALSE(GuestRenderResourceInFlight(0, 10, 7));
+  CHECK_FALSE(GuestRenderResourceInFlight(6, 10, 7));
+  CHECK_FALSE(GuestRenderResourceInFlight(7, 10, 7));
+  CHECK_TRUE(GuestRenderResourceInFlight(8, 10, 7));
+  CHECK_TRUE(GuestRenderResourceInFlight(10, 10, 7));
+  CHECK_FALSE(GuestRenderResourceInFlight(10, 10, 10));
+
+  BeginCase("Xbox guest resource retirement handles a wrapped issue cursor");
+  CHECK_FALSE(GuestRenderResourceInFlight(0xFFFFFFFDu, 3, 0xFFFFFFFEu));
+  CHECK_TRUE(GuestRenderResourceInFlight(0xFFFFFFFFu, 3, 0xFFFFFFFEu));
+  CHECK_TRUE(GuestRenderResourceInFlight(2, 3, 0xFFFFFFFEu));
+  CHECK_FALSE(GuestRenderResourceInFlight(2, 3, 2));
 }
 
 void IOSPromotionCadence() {
@@ -980,7 +994,7 @@ int main() {
   IOSWindowTiers();
   IOSStartupTier();
   IOSInitialDrawable();
-  IOSResizePreparation();
+  ResizePreparation();
   IOSPromotionCadence();
   BudgetPlansSourceAndVisibleExtents();
   BudgetMemoryAndResolveRisk();

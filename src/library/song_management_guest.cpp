@@ -8,6 +8,7 @@
 #include <cstring>
 #include <format>
 #include <optional>
+#include <unordered_map>
 
 #include <rex/memory/endian.h>
 #include <rex/memory/mapped_ptr.h>
@@ -65,8 +66,19 @@ struct CardSource {
 // through the download service.
 thread_local std::vector<View> g_stack;
 thread_local std::optional<std::string> g_delete_job;
-thread_local bool g_search_provider;
-thread_local bool g_package_provider;
+enum class ProviderView { kOrdinary, kSearch, kVersions, kPackage };
+thread_local ProviderView g_provider;
+thread_local bool g_version_routes;
+thread_local bool g_versions_from_search;
+thread_local bool g_view_group_versions;
+thread_local uint64_t g_provider_catalog;
+thread_local uint64_t g_provider_visibility;
+thread_local bool g_provider_group_setting;
+thread_local bool g_provider_search_inclusion;
+thread_local bool g_provider_is_ordinary;
+thread_local std::unordered_map<int32_t, int32_t> g_representatives;
+thread_local std::unordered_map<int32_t, std::vector<int32_t>> g_version_groups;
+thread_local std::vector<int32_t> g_versions;
 thread_local bool g_package_from_store;
 thread_local bool g_return_to_store;
 thread_local bool g_changed;
@@ -455,15 +467,45 @@ std::optional<NativeSong> ReadNativeSong(PPCContext& ctx, uint8_t* base, int32_t
   return NativeSong{key, metadata[56] != 0};
 }
 
-bool ExcludeSong(PPCContext& ctx, uint8_t* base, int32_t id, bool filter_hidden, bool filter_deleted) {
-  const auto native = ReadNativeSong(ctx, base, id);
-  if (!native) return false;
-  const bool may_be_deleted = filter_deleted && !native->on_disc &&
-      IsDeletedSong(native->key, id, {});
+bool ExcludeSong(PPCContext& ctx, uint8_t* base, int32_t id, const NativeSong& native,
+                 bool filter_hidden, bool filter_deleted) {
+  const bool may_be_deleted = filter_deleted && !native.on_disc && IsDeletedSong(native.key, id, {});
   if (!filter_hidden && !may_be_deleted) return false;
-  const auto alias = native->on_disc ? std::string_view{} : NativeContentName(ctx, base, id);
-  return (may_be_deleted && (alias.empty() || IsDeletedSong(native->key, id, alias))) ||
-         (filter_hidden && IsSongHidden(native->key, id, native->on_disc, alias));
+  const auto alias = native.on_disc ? std::string_view{} : NativeContentName(ctx, base, id);
+  return (may_be_deleted && (alias.empty() || IsDeletedSong(native.key, id, alias))) ||
+         (filter_hidden && IsSongHidden(native.key, id, native.on_disc, alias));
+}
+
+int32_t Representative(int32_t id) {
+  const auto found = g_representatives.find(id);
+  return found == g_representatives.end() ? id : found->second;
+}
+
+using VersionMembers = std::unordered_map<size_t, std::vector<std::pair<size_t, int32_t>>>;
+
+void CollectVersions(VersionMembers groups) {
+  g_representatives.clear();
+  g_version_groups.clear();
+  for (auto& [key, members] : groups) {
+    if (members.size() < 2) continue;
+    std::ranges::sort(members);
+    const auto representative = members.front().second;
+    auto& ids = g_version_groups[representative];
+    ids.reserve(members.size());
+    for (auto [preference, id] : members) {
+      if (g_representatives.emplace(id, representative).second) ids.push_back(id);
+    }
+    if (ids.size() < 2) g_version_groups.erase(representative);
+  }
+  if (g_provider != ProviderView::kVersions) return;
+  for (int32_t id : g_versions) {
+    const auto it = g_version_groups.find(Representative(id));
+    if (it != g_version_groups.end()) {
+      g_versions = it->second;
+      return;
+    }
+  }
+  g_versions.clear();
 }
 
 bool CardMatches(PPCContext& ctx, uint8_t* base, std::string_view request) {
@@ -503,10 +545,21 @@ bool Query(PPCContext& ctx, uint8_t* base, std::string_view path, bool* result) 
   else if (path == "package-return-store") *result = g_return_to_store;
   else if (path.starts_with("card-match/")) *result = CardMatches(ctx, base, path.substr(11));
   else if (path == "ordinary-empty") *result = !g_ordinary_count;
+  else if (path == "versions-available") *result = !g_version_groups.empty();
+  else if (path.starts_with("has-versions/")) {
+    const auto id = ParseInt(path.substr(13));
+    *result = id && g_version_groups.contains(Representative(*id));
+  }
   else if (path == "launch-blocked") *result = store::LibraryLaunchBlocked();
+  else if (path == "rebuild-ordinary") {
+    *result = !g_provider_is_ordinary || g_provider_catalog != CatalogGeneration() ||
+        g_provider_visibility != VisibilityGeneration() ||
+        g_provider_group_setting != settings::title::group_song_versions.Get();
+  }
   else if (path == "refresh-view") {
     *result = g_view_visibility != VisibilityGeneration() || g_view_catalog != CatalogGeneration() ||
-              g_view_search_inclusion != settings::SongManagementSearchIncludesHidden();
+              g_view_search_inclusion != settings::SongManagementSearchIncludesHidden() ||
+              g_view_group_versions != settings::title::group_song_versions.Get();
   } else if (path.starts_with("disabled/") && !g_stack.empty()) {
     const auto i = ParseInt(path.substr(9));
     const auto rows = Rows(g_stack.back());
@@ -524,6 +577,15 @@ bool Read(std::string_view path, std::vector<std::string>* result) {
     for (const auto& row : Rows(g_stack.back())) result->push_back(row.text);
   return true;
 }
+
+std::optional<int32_t> VersionRepresentative(std::string_view path) {
+  constexpr std::string_view prefix = "rbbz-manage/version-representative/";
+  if (!path.starts_with(prefix)) return {};
+  const auto id = ParseInt(path.substr(prefix.size()));
+  return id ? Representative(*id) : 0;
+}
+
+std::span<const int32_t> VersionRows() { return g_versions; }
 
 unsigned FocusIndex() { return g_stack.empty() ? 0 : static_cast<unsigned>(g_stack.back().focus); }
 
@@ -554,18 +616,33 @@ bool Write(PPCContext& ctx, uint8_t* base, std::string_view path) {
   if (path.starts_with("locale/")) {
     const auto locale = std::ranges::find(localization::kLocales, path.substr(7));
     g_manage_locale = locale == localization::kLocales.end() ? std::string_view{} : *locale;
-  } else if (path == "search" || path == "ordinary" || path == "package-provider") {
-    g_search_provider = path == "search";
-    g_package_provider = path == "package-provider";
+  } else if (path == "version-routes") g_version_routes = true;
+  else if (path == "search") g_provider = ProviderView::kSearch;
+  else if (path == "ordinary") {
+    g_provider = ProviderView::kOrdinary;
+    g_versions.clear();
+  } else if (path == "package-provider") g_provider = ProviderView::kPackage;
+  else if (path == "versions-provider") g_provider = ProviderView::kVersions;
+  else if (path.starts_with("open-versions/")) {
+    const auto id = ParseInt(path.substr(14));
+    if (id) {
+      const auto group = g_version_groups.find(Representative(*id));
+      if (group != g_version_groups.end()) {
+        g_versions = group->second;
+        g_versions_from_search = g_provider == ProviderView::kSearch;
+        g_provider = ProviderView::kVersions;
+      }
+    }
   } else if (path == "package-from-store") g_package_from_store = true;
   else if (path == "package-return-store") {
     g_package_from_store = false;
     g_return_to_store = true;
   } else if (path == "package-returned") g_return_to_store = false;
   else if (path == "view-current") {
-    g_view_visibility = VisibilityGeneration();
-    g_view_catalog = CatalogGeneration();
-    g_view_search_inclusion = settings::SongManagementSearchIncludesHidden();
+    g_view_visibility = g_provider_visibility;
+    g_view_catalog = g_provider_catalog;
+    g_view_search_inclusion = g_provider_search_inclusion;
+    g_view_group_versions = g_provider_group_setting;
   } else if (path == "back") Back();
   else if ((path == "previous-action" || path == "next-action" ||
             path == "action-above" || path == "action-below") && !g_stack.empty()) {
@@ -625,25 +702,65 @@ REX_HOOK_RAW(sub_821D2958) {
   auto begin = rex::memory::load_and_swap<uint32_t>(range);
   auto end = rex::memory::load_and_swap<uint32_t>(range + 4);
   if (end < begin || (end - begin) % 4 || end - begin > 4 * 100000) return;
-  const bool include_hidden = grouping && (g_package_provider ||
-      (g_search_provider && settings::SongManagementSearchIncludesHidden()));
+  const auto catalog = CatalogGeneration();
+  const auto visibility = VisibilityGeneration();
+  const bool group_setting = settings::title::group_song_versions.Get();
+  const bool search_inclusion = settings::SongManagementSearchIncludesHidden();
+  const bool ordinary = g_provider == ProviderView::kOrdinary;
+  const bool project = grouping && g_provider != ProviderView::kPackage;
+  const bool group_versions = project && g_version_routes && group_setting &&
+      HasSongVersions();
+  const bool include_hidden = grouping && (g_provider == ProviderView::kPackage ||
+      ((g_provider == ProviderView::kSearch ||
+        (g_provider == ProviderView::kVersions && g_versions_from_search)) &&
+       search_inclusion));
   const bool filter_hidden = !include_hidden && HiddenCount();
   const bool filter_deleted = HasDeletedSongs();
-  if (begin != end && (filter_hidden || filter_deleted)) {
-    auto* data = rex::memory::GuestPtr<uint8_t*>(base, begin);
+  VersionMembers members;
+  auto* data = rex::memory::GuestPtr<uint8_t*>(base, begin);
+  if (begin != end && (filter_hidden || filter_deleted || group_versions)) {
     if (!platform::GuestRangeReadable(data, end - begin)) return;
     size_t accepted = 0;
     for (size_t offset = 0; offset < end - begin; offset += 4) {
       const auto id = rex::memory::load_and_swap<int32_t>(data + offset);
-      if (!ExcludeSong(ctx, base, id, filter_hidden, filter_deleted)) {
-        rex::memory::store_and_swap<int32_t>(data + accepted, id);
-        accepted += 4;
+      if (const auto native = ReadNativeSong(ctx, base, id)) {
+        if (ExcludeSong(ctx, base, id, *native, filter_hidden, filter_deleted)) continue;
+        if (group_versions) {
+          bool ambiguous = false;
+          auto version = FindSongVersion(native->key, id, native->on_disc, {}, &ambiguous);
+          if (ambiguous && !native->on_disc)
+            version = FindSongVersion(native->key, id, false, NativeContentName(ctx, base, id));
+          if (version) members[version->group].emplace_back(version->preference, id);
+        }
       }
+      rex::memory::store_and_swap<int32_t>(data + accepted, id);
+      accepted += 4;
     }
     end = begin + static_cast<uint32_t>(accepted);
     rex::memory::store_and_swap<uint32_t>(range + 4, end);
   }
-  if (grouping && !g_search_provider && !g_package_provider) g_ordinary_count = (end - begin) / 4;
+  if (project) {
+    // A publication during collection invalidates group numbers from the old snapshot.
+    if (catalog != CatalogGeneration()) members.clear();
+    CollectVersions(std::move(members));
+    if (ordinary && !g_version_groups.empty()) {
+      size_t accepted = 0;
+      for (size_t offset = 0; offset < end - begin; offset += 4) {
+        const auto id = rex::memory::load_and_swap<int32_t>(data + offset);
+        if (Representative(id) != id) continue;
+        rex::memory::store_and_swap<int32_t>(data + accepted, id);
+        accepted += 4;
+      }
+      end = begin + static_cast<uint32_t>(accepted);
+      rex::memory::store_and_swap<uint32_t>(range + 4, end);
+    }
+    g_provider_catalog = catalog;
+    g_provider_visibility = visibility;
+    g_provider_group_setting = group_setting;
+    g_provider_search_inclusion = search_inclusion;
+    g_provider_is_ordinary = ordinary;
+    if (ordinary) g_ordinary_count = (end - begin) / 4;
+  }
 }
 
 REX_HOOK_RAW(sub_822CD5D8) {

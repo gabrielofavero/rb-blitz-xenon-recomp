@@ -610,7 +610,7 @@ void Context(PPCContext& ctx, uint8_t* base, uint32_t manager) {
           !name.starts_with("settings_") && name != ui::screen::kDownloadRefreshScreen &&
           !SystemUIActive() && !ui::achievements::Active());
   rb_blitz::loading::ObserveRecoveryScreen(name, allowed);
-  rb_blitz::content_progress::ObserveScreen(name, panel_name, allowed);
+  rb_blitz::content_progress::ObserveScreen(name, panel_name, focus_name, allowed);
   rb_blitz::diag::shader_trace::ObserveScreen(name, panel_name, focus_name,
                                              U32(base, manager + 16) != 0);
   const bool changed_context = screen != current_screen || focus != current_focus || panel != current_panel ||
@@ -5188,7 +5188,6 @@ REX_HOOK_RAW(sub_824B2958) {
   const auto manager = ctx.r3.u32;
   rb_blitz::input::PollMouse(ctx, base, manager);
   __imp__sub_824B2958(ctx, base);
-  rb_blitz::content_progress::Tick(ctx, base);
   rb_blitz::loading::ObserveLoadFrame(base, manager);
   rb_blitz::input::Context(ctx, base, manager);
   if (auto* boot = rb_blitz::settings::boot::SettingsBoot::Current()) boot->ObserveAntiAliasingReceipt();

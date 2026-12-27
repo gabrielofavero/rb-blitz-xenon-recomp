@@ -487,6 +487,10 @@ std::vector<SchemaRow> BuildTable() {
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "hidden_songs_in_search"}, "hidden_songs",
                      "Hidden Songs in Search", "Include hidden songs in music library search results."));
+  rows.push_back(Row(Make(SettingId::kGroupSongVersions, Category::kInterface,
+                          Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
+                     {"interface", "group_song_versions"}, "music_library_store",
+                     "Group Song Versions", "Group versions under one song title."));
   rows.push_back(Row(Make(SettingId::kAutoHideFailedSongs, Category::kInterface,
                           Provider::kNative, WidgetKind::kBoolean, ValueKind::kBool, BoolValue(true)),
                      {"interface", "auto_hide_failed_songs"}, "hidden_songs",
@@ -717,6 +721,8 @@ constexpr StrategyEntry kStrategies[] = {
      "The power-up chooser and song results read the committed currency visibility predicate."},
     {SettingId::kHiddenSongsInSearch, ApplicationStrategy::kHot,
      "SongManagementSearchIncludesHidden reads the applied value when building library results"},
+    {SettingId::kGroupSongVersions, ApplicationStrategy::kHot,
+     "The library rebuilds its native song provider when the grouping preference changes"},
     {SettingId::kAutoHideFailedSongs, ApplicationStrategy::kHot,
      "The monitor replacement boot reads the effective value before consuming its failed attempt"},
     {SettingId::kHideOfflinePrompts, ApplicationStrategy::kRestart, ""},

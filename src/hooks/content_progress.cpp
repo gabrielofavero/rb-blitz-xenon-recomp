@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// P6: each aggregate enumerator is one measured phase, never an estimate of
-// overall loading. The guest still mounts, parses and persists after enumeration.
-//
-// The phase is shown by the title's own UI (owner request, 2026-10-15): the connect panel
-// carries `progress_bar.grp` / `content_percent.lbl` and a Flow that reads the panel's
-// `current_content` / `total_content` properties, so this file drives *those* through the
-// engine's own push (`sub_82759190`) instead of drawing a host overlay over the frame. The
-// words on the screen are the title's own (its locale entries and its own saveload states);
-// the host supplies numbers only. The numbers are the actual enumerators' item counts, summed
-// over every batch of the attempt. The host stops pushing at the guest's own end-of-enumeration
-// call (`SetTotal`): the engine then resets the same bar for its mounting phase and refills it
-// with its own `Increment` calls (measured, out/_swap/dlc-native-bar/bar-2, 2026-10-15).
+// Track the native work across the connect panel's entire discovery attempt.
+// The authored panel feeds the result into its existing progress Flow.
 #include "settings/runtime_values.h"
 #include "hooks/content_progress.h"
 #include "diag/boot_heartbeat.h"
@@ -28,9 +18,7 @@
 #include <rex/kernel/object/file_object.h>
 #include <rex/filesystem/file.h>
 #include <rex/xam/enumeration_info.h>
-#include <rex/ppc/call.h>
 #include <rex/memory/endian.h>
-#include <rex/memory/mapped_ptr.h>
 #include <rex/types.h>
 
 
@@ -48,10 +36,11 @@ Model g_model;
 // total). Written once, on the guest thread that builds the panel; read on the thread that
 // enumerates. Zero until then.
 std::atomic<uint32_t> g_object{0};
-// The last whole percent handed to the title's bar, under g_mutex; -1 = nothing pushed.
-int g_pushed_percent = -1;
-int g_delivered_percent = -1;
-bool g_guest_owns_panel = false;
+int g_delivered_percent = -2;
+Phase g_delivered_phase = Phase::kIdle;
+bool g_authored_view = false;
+bool g_view_open = false;
+bool g_return_requested = false;
 uint64_t g_native_increments = 0;
 int64_t g_start_us = 0;
 int64_t g_last_enum_us = 0;
@@ -65,28 +54,8 @@ int64_t NowMicros() {
 uint32_t Be32(const uint8_t* p) {
   return rex::memory::load_and_swap<uint32_t>(p);
 }
-// The guest is big-endian, and these fields are plain ints in its own image.
-void StoreBe32(uint8_t* p, int32_t value) {
-  const uint32_t v = static_cast<uint32_t>(value);
-  p[0] = static_cast<uint8_t>(v >> 24);
-  p[1] = static_cast<uint8_t>(v >> 16);
-  p[2] = static_cast<uint8_t>(v >> 8);
-  p[3] = static_cast<uint8_t>(v);
-}
-
-// Update the authored Flow properties and call its push through an isolated ABI frame.
-void PushProgress(PPCContext& ctx, uint8_t* base, uint32_t current, uint32_t total) {
-  const uint32_t object = g_object.load(std::memory_order_relaxed);
-  if (object == 0) {
-    return;
-  }
-  uint8_t* memory = rex::memory::GuestPtr<uint8_t*>(base, object);
-  if (memory == nullptr) {
-    return;
-  }
-  StoreBe32(memory + 8, static_cast<int32_t>(current));
-  StoreBe32(memory + 12, static_cast<int32_t>(total));
-  rex::ppc::Call<void>(ctx, base, __imp__sub_82759190, object);
+bool OwnsDisplay(uint32_t object) {  // g_mutex held
+  return g_view_open && object == g_object.load(std::memory_order_relaxed);
 }
 using ImportFunc = void (*)(PPCContext&, uint8_t*);
 ImportFunc ResolveImport(const char* symbol) {
@@ -237,13 +206,33 @@ void BeginAttempt() { // g_mutex held
   g_native_increments = 0;
   g_metadata_reads = g_cache_reads = g_cache_writes = 0;
   g_metadata_us = g_cache_read_us = g_cache_write_us = 0;
-  g_pushed_percent = -1;
-  g_delivered_percent = -1;
-  g_guest_owns_panel = false;
+  g_delivered_percent = -2;
+  g_delivered_phase = Phase::kIdle;
+  g_authored_view = g_view_open = g_return_requested = false;
   REXLOG_INFO("content_pipeline: attempt {} started", g_model.Get().attempt);
   REXLOG_INFO("dlc_load: begin attempt={} pacing={}", g_model.Get().attempt,
               g_uncap_enabled.load());
   if (g_uncap_enabled) RequestFrameRateFree("content discovery started");
+}
+
+void AbandonAttempt() {  // g_mutex held
+  if (!g_model.Abandon()) return;
+  const auto& p = g_model.Get();
+  REXLOG_INFO("content_pipeline: abandoned attempt={} progress={}", p.attempt, p.percent);
+  RequestFrameRateRestore("the connect panel left without opening a menu");
+}
+
+std::string_view PhaseName(Phase phase) {
+  switch (phase) {
+    case Phase::kScanning: return "scanning";
+    case Phase::kIndexing: return "indexing";
+    case Phase::kLoadingCache: return "cache";
+    case Phase::kEnumerating: return "enumerating";
+    case Phase::kMounting: return "mounting";
+    case Phase::kFinalizing: return "finalizing";
+    case Phase::kGraphics: return "graphics";
+    default: return "inactive";
+  }
 }
 
 void WatchXmsg(PPCContext& ctx, uint8_t* base, const char* symbol, bool overlapped_call) {
@@ -251,7 +240,12 @@ void WatchXmsg(PPCContext& ctx, uint8_t* base, const char* symbol, bool overlapp
   const uint32_t data = overlapped_call ? ctx.r6.u32 : ctx.r5.u32;
   const uint32_t overlapped = overlapped_call ? ctx.r5.u32 : 0;
   uint32_t handle = 0, total = 0;
-  if (enumerate && data) {
+  uint32_t attempt = 0;
+  if (enumerate && g_active.load()) {
+    std::lock_guard lock(g_mutex);
+    if (g_model.Get().active()) attempt = g_model.Get().attempt;
+  }
+  if (attempt && data) {
     const uint32_t extra = Be32(base + data + 8);
     if (extra) {
       handle = Be32(base + extra + 4);
@@ -262,7 +256,7 @@ void WatchXmsg(PPCContext& ctx, uint8_t* base, const char* symbol, bool overlapp
     }
   }
   Forward(symbol, ctx, base);
-  if (!enumerate || !g_active.load()) return;
+  if (!attempt || !g_active.load()) return;
   // This SDK dispatches the app synchronously even through the Async entry.
   // StartIORequestEx then returns IO_PENDING but stores the actual HRESULT in
   // XAM_OVERLAPPED.result (xam_msg.cpp / AppManager::DispatchMessageAsync).
@@ -270,23 +264,17 @@ void WatchXmsg(PPCContext& ctx, uint8_t* base, const char* symbol, bool overlapp
   if (overlapped && result == kPending) result = Be32(base + overlapped);
   {
     std::lock_guard lock(g_mutex);
-    if (!g_model.Get().active()) BeginAttempt();
+    if (!g_model.Get().active() || g_model.Get().attempt != attempt) return;
     const auto before = g_model.Get();
     g_model.Enumerated(handle, total, result);
     g_last_enum_us = NowMicros();
     const auto& progress = g_model.Get();
-    if (progress.batch != before.batch || result != kSuccess || !progress.determinate()) {
+    if (progress.batch != before.batch || result != kSuccess ||
+        (progress.total && progress.current == progress.total)) {
       REXLOG_INFO("content_pipeline: enumeration attempt={} batch={} handle={:08X} "
                   "completed={}/{} result={:08X} elapsed_ms={:.3f}",
                   progress.attempt, progress.batch, handle, progress.current, progress.total,
                   result, (NowMicros() - g_start_us) / 1000.0);
-    }
-    // The title's bar: the Flow asks the panel for these two numbers, summed over every
-    // batch of the attempt, so parallel walks read as one monotonic count.
-    const auto counted = g_model.ItemsCounted();
-    const auto expected = g_model.ItemsExpected();
-    if (expected != 0) {
-      g_pushed_percent = static_cast<int>((static_cast<uint64_t>(counted) * 100) / expected);
     }
   }
 }
@@ -324,8 +312,7 @@ void Close() {
   g_object.store(0);
   std::lock_guard lock(g_mutex);
   g_model = Model{};
-  g_pushed_percent = g_delivered_percent = -1;
-  g_guest_owns_panel = false;
+  g_authored_view = g_view_open = g_return_requested = false;
 }
 
 void Configure() {
@@ -338,49 +325,73 @@ void Configure() {
     g_active.store(true);
   }
   g_uncap_enabled.store(ui && rb_blitz::settings::title::enhancements_dlc_uncap_enumeration.Get());
-  REXLOG_INFO("content_pipeline: the title's own discovery bar follows the actual aggregate "
-              "batches; pacing={}", g_uncap_enabled.load());
-}
-void Tick(PPCContext& ctx, uint8_t* base) {
-  if (!g_active.load()) return;
-  uint32_t counted = 0, expected = 0;
-  int percent = -1;
-  {
-    std::lock_guard lock(g_mutex);
-    if (g_guest_owns_panel || g_pushed_percent < 0 ||
-        g_pushed_percent == g_delivered_percent) {
-      return;
-    }
-    counted = g_model.ItemsCounted();
-    expected = g_model.ItemsExpected();
-    percent = g_pushed_percent;
-    g_delivered_percent = percent;
-  }
-  // The enumeration callbacks run on workers. Only the main guest poll may
-  // update the title's Flow object while its UI is being traversed.
-  PushProgress(ctx, base, counted, expected);
-  if (percent == 0 || percent == 25 || percent == 50 || percent == 75 || percent == 100) {
-    REXLOG_INFO("content_pipeline: the title's own bar is at {} of {} item(s) ({}%)", counted,
-                expected, percent);
-  }
+  REXLOG_INFO("content_pipeline: native discovery progress configured; pacing={}",
+              g_uncap_enabled.load());
 }
 
-void ObserveScreen(std::string_view screen, std::string_view panel, bool available) {
+void ObserveDiscoveryGate(Phase phase) {
   if (!g_active.load()) return;
   std::lock_guard lock(g_mutex);
-  const bool discovery = panel == "server_connect_panel";
-  if (discovery && !g_model.Get().active()) BeginAttempt();
-  if (available && screen == "splash_screen" && panel == "splash_panel" &&
-      g_model.MenuReady()) {
+  if (!g_model.Get().active()) BeginAttempt();
+  if (phase == Phase::kEnumerating) g_model.StartEnumeration();
+  else g_model.WaitingForSources(phase == Phase::kIndexing);
+}
+
+void ObserveGraphics(uint64_t current, uint64_t total) {
+  std::lock_guard lock(g_mutex);
+  if (g_view_open) g_model.Graphics(current, total);
+}
+
+bool ViewQuery(std::string_view path, uint32_t* answer) {
+  constexpr std::string_view prefix = "rbbz-discovery/";
+  if (!path.starts_with(prefix)) return false;
+  path.remove_prefix(prefix.size());
+  *answer = path == "fill" ? uint32_t(-1) : 0;
+  if (!g_active.load()) return true;
+  std::lock_guard lock(g_mutex);
+  if (path == "enter") {
+    if (g_authored_view && g_model.Get().active()) AbandonAttempt();
+    if (!g_model.Get().active()) BeginAttempt();
+    g_authored_view = g_view_open = true;
+  } else if (path == "return") {
+    g_return_requested = g_view_open && g_model.Get().active();
+  } else if (path == "leave") {
+    g_view_open = false;
+    if (!g_return_requested) AbandonAttempt();
+  } else if (path == "phase") {
+    if (g_view_open) *answer = static_cast<uint32_t>(g_model.Get().phase);
+  } else if (path == "fill" && g_view_open) {
+    const auto& p = g_model.Get();
+    *answer = static_cast<uint32_t>(p.percent);
+    if (p.percent != g_delivered_percent || p.phase != g_delivered_phase) {
+      REXLOG_INFO("content_pipeline: progress attempt={} phase={} percent={}",
+                  p.attempt, PhaseName(p.phase), p.percent);
+      g_delivered_percent = p.percent;
+      g_delivered_phase = p.phase;
+    }
+  }
+  return true;
+}
+
+void ObserveScreen(std::string_view screen, std::string_view panel, std::string_view focus,
+                   bool available) {
+  if (!g_active.load()) return;
+  std::lock_guard lock(g_mutex);
+  const bool discovery = screen == "server_connect_screen";
+  const bool main_menu = screen == "splash_screen" && panel == "splash_panel" && focus == "start.lst";
+  const bool return_menu = screen != "splash_screen" && !discovery && !panel.empty();
+  const bool returned = g_authored_view ? g_return_requested && (main_menu || return_menu) : main_menu;
+  if (available && returned && g_model.MenuReady()) {
     const auto& p = g_model.Get();
     REXLOG_INFO("content_pipeline: usable menu attempt={} total_ms={:.3f} "
                 "after_last_enumeration_ms={:.3f} last_batch={} successful={} failures={} "
                 "metadata_reads={} metadata_io_ms={:.3f} songcache_reads={} read_ms={:.3f} "
-                "songcache_writes={} write_ms={:.3f}",
+                "songcache_writes={} write_ms={:.3f} progress={}",
                 p.attempt, (NowMicros() - g_start_us) / 1000.0,
                 g_last_enum_us ? (NowMicros() - g_last_enum_us) / 1000.0 : 0.0,
                 p.batch, p.successful, p.failures, g_metadata_reads, g_metadata_us / 1000.0,
-                g_cache_reads, g_cache_read_us / 1000.0, g_cache_writes, g_cache_write_us / 1000.0);
+                g_cache_reads, g_cache_read_us / 1000.0, g_cache_writes, g_cache_write_us / 1000.0,
+                p.percent);
     REXLOG_INFO("dlc_load: end attempt={} total_ms={:.3f} "
                 "after_last_enumeration_ms={:.3f} successful={} failures={}",
                 p.attempt, (NowMicros() - g_start_us) / 1000.0,
@@ -408,16 +419,17 @@ IoObservation BeginIo(uint32_t handle, bool write) {
   if (!kind) return {};
   std::lock_guard lock(g_mutex);
   if (!g_model.Get().active()) {
-    if (kind != 2) return {};
+    if (kind != 2 || g_authored_view) return {};
     BeginAttempt();
   }
-  g_model.Finalizing();
-  return {kind, NowMicros()};
+  if (kind == 2) g_model.LoadingCache();
+  return {kind, NowMicros(), g_model.Get().attempt};
 }
 void EndIo(IoObservation io, uint32_t status) {
   if (!io.kind) return;
   const auto elapsed = NowMicros() - io.start_us;
   std::lock_guard lock(g_mutex);
+  if (!g_model.Get().active() || g_model.Get().attempt != io.attempt) return;
   if (status == 0) {
     if (io.kind == 1) { ++g_metadata_reads; g_metadata_us += elapsed; }
     if (io.kind == 2) { ++g_cache_reads; g_cache_read_us += elapsed; }
@@ -437,48 +449,49 @@ extern "C" REX_FUNC(sub_82759308) {
   }
 }
 
-// 0x827593A8 (SetTotal): the engine announcing a phase's total. It also zeroes the current
-// count and pushes, so the Flow draws the bar from 0 again. This build calls it once, after the
-// enumeration: measured with a total of 0 (2026-10-10, docs/plans/finished/
-// 2026-10-10-song-cache-plan.md Ã‚Â§9.4) and with 3546 - the enumeration's own count - on
-// 2026-10-15. The Flow reads a non-positive total as "not enumerating ... -1", so only such an
-// announcement is rewritten to -1; a positive one runs as the title wrote it. The host never
-// re-pushes after it: the engine's own `Increment` calls refill the bar for the mounting phase.
-extern "C" REX_FUNC(sub_827593A8) {
-  uint32_t counted = 0, expected = 0;
+// SetTotal, Increment and Complete still update the native object's counters.
+// Only its write to the authored connect panel's display is replaced.
+extern "C" REX_FUNC(sub_82759190) {
   {
     std::lock_guard lock(g_mutex);
-    g_guest_owns_panel = true;
-    counted = g_model.ItemsCounted();
-    expected = g_model.ItemsExpected();
+    if (OwnsDisplay(ctx.r3.u32)) return;
   }
-  REXLOG_INFO("content_pipeline: the title announced a total of {} item(s) to enumerate (the "
-              "host counted {} of {}); the bar returns to the title's own numbers",
-              ctx.r4.s32, counted, expected);
-  if (ctx.r4.s32 <= 0) {
-    ctx.r4.s32 = -1;  // the Flow's own 'not enumerating' value
+  __imp__sub_82759190(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_827593A8) {
+  {
+    std::lock_guard lock(g_mutex);
+    if (OwnsDisplay(ctx.r3.u32)) {
+      g_model.SetMountTotal(ctx.r4.s32);
+      REXLOG_INFO("content_pipeline: guest mount total={} after enumeration={}/{}",
+                  ctx.r4.s32, g_model.ItemsCounted(), g_model.ItemsExpected());
+    } else if (ctx.r4.s32 <= 0) {
+      ctx.r4.s32 = -1;  // The stock Flow's hidden state.
+    }
   }
   __imp__sub_827593A8(ctx, base);
 }
 
-// 0x827593B8 (Increment): one more item, in the engine's own bookkeeping. This build never
-// calls it (same measurement), which is why the host counts the XAM messages itself; hooked
-// so a build that does call it is still counted.
 extern "C" REX_FUNC(sub_827593B8) {
-  { std::lock_guard lock(g_mutex); ++g_native_increments; }
+  {
+    std::lock_guard lock(g_mutex);
+    if (OwnsDisplay(ctx.r3.u32)) {
+      ++g_native_increments;
+      g_model.Mounted();
+    }
+  }
   __imp__sub_827593B8(ctx, base);
 }
 
-// 0x827593C8 (Complete): the engine says the enumeration is over. No push from here: this
-// call sets current = total on the object, and with the -1 above the bar is hidden - the
-// title's own calls own the panel until the next attempt.
 extern "C" REX_FUNC(sub_827593C8) {
   {
     std::lock_guard lock(g_mutex);
-    g_guest_owns_panel = true;
-    REXLOG_INFO("content_pipeline: guest subphase complete native_increments={}; the title "
-                "owns the panel from here",
-                g_native_increments);
+    if (OwnsDisplay(ctx.r3.u32)) {
+      g_model.Finalizing();
+      REXLOG_INFO("content_pipeline: guest subphase complete native_increments={}",
+                  g_native_increments);
+    }
   }
   __imp__sub_827593C8(ctx, base);
 }

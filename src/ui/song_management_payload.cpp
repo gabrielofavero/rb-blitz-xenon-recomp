@@ -351,6 +351,14 @@ Node ListPos(std::string_view list) {
   return C({S("&&"), C({S(">="), Pos(list), I(0)}), C({S("<"), Pos(list), Count(list)})});
 }
 
+Node VersionPath(std::string_view action, Node id) {
+  return C({S("sprintf"), T("rbbz-manage/" + std::string(action) + "/%i"), std::move(id)});
+}
+
+Node VersionRepresentative(Node id) {
+  return C({S("read_file"), VersionPath("version-representative", std::move(id))});
+}
+
 Node BuildProvider() {
   return C({Provider(), S("build_list"), C({S("find"), V("syscfg"), S("song_sort"),
       S("groupings"), This("get_current_sort")})});
@@ -361,7 +369,8 @@ Node SelectionAtCurrentId() {
       A({V("manage_previous_pos"), Pos("songs.lst")}), BuildProvider(),
       C({S("songs.lst"), S("refresh")}),
       C({S("if"), Count("songs.lst"), C({S("do"),
-          A({V("manage_return_pos"), C({Provider(), S("get_position"), V("manage_previous_id")})}),
+          A({V("manage_return_pos"), C({Provider(), S("get_position"),
+              VersionRepresentative(V("manage_previous_id"))})}),
           C({S("songs.lst"), S("set_selected"), C({S("if_else"),
               C({S("&&"), C({S(">"), V("manage_previous_id"), I(0)}),
                           C({S(">"), V("manage_return_pos"), I(0)})}),
@@ -493,6 +502,135 @@ bool PatchSearch(Node& panel) {
   return true;
 }
 
+bool AddVersionResults(Node& panel, Node& screen, bool management) {
+  auto* select = Method(panel, "SELECT_MSG");
+  auto* buttons = Method(panel, "BUTTON_DOWN_MSG");
+  auto* scroll = Method(panel, "SCROLL_MSG");
+  auto* enter = Method(panel, "enter");
+  auto* exit = Method(screen, "exit");
+  auto* search = Method(panel, "search_for");
+  if (!select || !buttons || !scroll || !enter || !exit || !search) return false;
+
+  const Node mode = P("rbbz_version_mode");
+  const Node manage = P("rbbz_version_manage");
+  const Node from_search = P("rbbz_version_from_search");
+  const Node parent_id = P("rbbz_version_parent_id");
+  const Node parent_pos = P("rbbz_version_parent_pos");
+  const Node result_pos = Pos("song_search.lst");
+  const Node result_selected = ListPos("song_search.lst");
+  const Node results = P("results");
+  const Node search_mode = P("search_mode");
+  const Node current_id = This("get_current_song_id");
+  const auto set = [](Node prop, Node value) { return C({S("set"), std::move(prop), std::move(value)}); };
+  const auto position = [](Node id) { return C({Provider(), S("get_position"), std::move(id)}); };
+  const auto data = [](Node titles) { return C({S("song_search.lst"), S("set_data"), std::move(titles)}); };
+  const auto selected = [](Node pos) { return C({S("song_search.lst"), S("set_selected"), std::move(pos)}); };
+  const auto footer = [](std::string_view action, std::string_view token = {}) {
+    if (token.empty()) return C({S("InlineHelp.ihp"), S("clear_action_token"), S(action)});
+    return C({S("InlineHelp.ihp"), S("set_action_token"), S(action), S(token)});
+  };
+  const auto wrap = [](Node& method, Node condition, Node action) {
+    std::vector<Node> original{S("do")};
+    for (size_t i = 1; i < method.kids.size(); ++i) original.push_back(std::move(method.kids[i]));
+    method.kids.resize(1);
+    method.kids.push_back(C({S("if_else"), std::move(condition), std::move(action), C(std::move(original))}));
+  };
+  const Node has_versions = C({S("file_exists"), VersionPath("has-versions", current_id)});
+  const Node show_versions = C({S("&&"), C({S("!"), mode}), C({S("!"), Q("refresh-view")}),
+      C({S("!"), C({S("ui"), S("in_transition")})}), has_versions});
+  const auto is_action = [](std::string_view action) { return C({S("=="), V("action"), S(action)}); };
+  if (management) {
+    auto* manage_selected = Method(panel, "rbbz_manage_selected");
+    if (!manage_selected) return false;
+    wrap(*manage_selected, C({S("&&"), mode, manage}), I(1));
+    wrap(*manage_selected, show_versions, This("rbbz_open_versions", {S("TRUE")}));
+    wrap(*select, C({S("&&"), mode, manage, C({S("=="), V("component"), S("song_search.lst")})}),
+         C({S("do"), This("rbbz_manage_song_version"), I(1)}));
+  }
+  const Node result_component = C({S("=="), V("component"), S("song_search.lst")});
+  wrap(*select, C({S("&&"), show_versions, C({S("||"), result_component,
+      C({S("=="), V("component"), S("songs.lst")})})}), This("rbbz_open_versions", {S("FALSE")}));
+  wrap(*buttons, C({S("&&"), mode, is_action("kAction_Cancel")}), This("rbbz_close_versions"));
+  wrap(*buttons, C({S("&&"), mode, is_action("kAction_Start")}), I(1));
+  wrap(*scroll, mode, This("rbbz_scroll_version"));
+  enter->kids.insert(enter->kids.begin() + 1, W("version-routes"));
+  enter->kids.insert(enter->kids.end() - 1, C({S("if"), Q("rebuild-ordinary"), SelectionAtCurrentId()}));
+  exit->kids.insert(exit->kids.begin() + 1, {
+      C({S("song_select_panel"), S("rbbz_leave_versions")})});
+
+  const Node labels = V("version_labels");
+  const Node id = V("version_id");
+  const Node song = V("version_song");
+  const Node entries = V("version_entries");
+  const Node index = V("version_index");
+  const Node empty_array = C({S("array"), I(0)});
+  const Node build_labels = C({S("do"), A({V("label_ids"), results}), set(results, empty_array),
+      C({S("foreach"), id, V("label_ids"), C({S("do"), A({song, This("rbbz_song_for_version_id", {id})}),
+          C({S("if"), song, C({S("push_back"), labels, C({song, S("title")})}),
+              C({S("push_back"), results, id})})})})});
+  const auto restore_result = [&](Node old_id, Node fallback) {
+    return C({S("do"), selected(C({S("min"), std::move(fallback),
+        C({S("-"), C({S("size"), results}), I(1)})})),
+        C({S("foreach_int"), index, I(0), C({S("size"), results}),
+            C({S("if"), C({S("=="), std::move(old_id), C({S("elem"), results, index})}), selected(index)})})});
+  };
+  search->kids.insert(search->kids.end() - 1, C({S("if"), C({S("&&"), search_mode, Q("versions-available")}),
+      This("rbbz_group_search")}));
+  panel.kids.insert(panel.kids.end(), {
+      A({S("rbbz_version_mode"), S("FALSE")}), A({S("rbbz_version_manage"), S("FALSE")}),
+      A({S("rbbz_version_from_search"), S("FALSE")}), A({S("rbbz_version_parent_id"), I(0)}),
+      A({S("rbbz_version_parent_pos"), I(0)}),
+      Member("rbbz_song_for_version_id", {A({V("requested_version")}),
+          C({S("do"), A({V("requested_position"), position(V("requested_version"))}),
+              A({V("requested_song"), C({S("if_else"), C({S(">="), V("requested_position"), I(0)}),
+                  C({Provider(), S("get_metadata"), V("requested_position")}), I(0)})}),
+              C({S("if_else"), C({S("&&"), V("requested_song"),
+                  C({S("=="), C({V("requested_song"), S("id")}), V("requested_version")})}),
+                  V("requested_song"), I(0)})})}),
+      Member("rbbz_group_search", {
+          C({S("do"), A({entries, results}), A({labels, empty_array}), set(results, empty_array),
+              C({S("foreach"), V("match_id"), entries, C({S("do"),
+                  A({id, VersionRepresentative(V("match_id"))}),
+                  C({S("unless"), C({S("find_elem"), results, id}), C({S("push_back"), results, id})})})}),
+              build_labels, data(labels)})}),
+      Member("rbbz_open_versions", {A({V("manage_versions")}),
+          set(from_search, search_mode), set(manage, V("manage_versions")), set(parent_id, current_id),
+          set(parent_pos, C({S("if_else"), from_search, result_pos, Pos("songs.lst")})),
+          C({S("write_file"), VersionPath("open-versions", parent_id), I(0)}),
+          set(mode, S("TRUE")), This("rbbz_refresh_versions", {I(0), I(0)}), W("view-current"), I(1)}),
+      Member("rbbz_refresh_versions", {A({V("old_version_id"), V("old_version_pos")}),
+          W("versions-provider"), BuildProvider(), C({S("songs.lst"), S("refresh")}),
+          set(results, R("version-ids")),
+          C({S("do"), A({labels, empty_array}), build_labels,
+              C({S("if_else"), C({S(">"), C({S("size"), results}), I(1)}),
+                  C({S("do"), data(labels), restore_result(V("old_version_id"), V("old_version_pos")),
+                      This("update_search_mode", {S("TRUE")}), This("rbbz_scroll_version")}),
+                  This("rbbz_close_versions")})})}),
+      Member("rbbz_scroll_version", {
+          C({S("if"), result_selected, C({S("songs.lst"), S("set_selected"),
+              position(C({S("elem"), results, result_pos}))}), This("update_current_song")}),
+          footer("kAction_Start"), footer("kAction_Option")}),
+      Member("rbbz_close_versions", {
+          set(mode, S("FALSE")), set(P("rbbz_search_built"), S("FALSE")),
+          This("update_search_mode", {S("FALSE")}), W("ordinary"),
+          footer("kAction_Start", "search"), footer("kAction_Option", "shortcuts"),
+          C({S("if_else"), from_search,
+              C({S("do"), This("search_for", {P("rbbz_query")}),
+                  C({S("if"), search_mode, restore_result(VersionRepresentative(parent_id), parent_pos),
+                      This("component_scroll", {I(0), I(0), I(0)})})}),
+              C({S("do"), BuildProvider(), C({S("songs.lst"), S("refresh")}),
+                  C({S("if"), Count("songs.lst"), C({S("do"),
+                      A({id, VersionRepresentative(parent_id)}),
+                      C({S("songs.lst"), S("set_selected"), C({S("if_else"),
+                          This("rbbz_song_for_version_id", {id}), position(id),
+                          C({S("min"), parent_pos, C({S("-"), Count("songs.lst"), I(1)})})})})})}),
+                  This("update_current_song")})}), W("view-current"), I(1)}),
+      Member("rbbz_leave_versions", {
+          set(mode, S("FALSE")),
+          footer("kAction_Start", "search"), footer("kAction_Option", "shortcuts")})});
+  return true;
+}
+
 // Package browsing uses the same list and detail widgets as Search. Its rows
 // come from the captured package membership, including explicitly hidden songs.
 bool AddPackageResults(Node& panel, Node& screen, bool portrait, const Node& compact) {
@@ -577,12 +715,15 @@ bool AddPackageResults(Node& panel, Node& screen, bool portrait, const Node& com
       Member("rbbz_close_package", {
           W("back"), This("stop_preview_audio"), C({S("set"), mode, S("FALSE")}),
           C({S("set"), P("rbbz_search_built"), S("FALSE")}),
-          This("update_search_mode", {S("FALSE")}), W("ordinary"),
+          This("update_search_mode", {S("FALSE")}),
+          C({S("unless"), P("rbbz_version_mode"), W("ordinary")}),
           footer("kAction_ShellOption", ""), footer("kAction_Start", "search"),
           footer("kAction_Option", "shortcuts"),
           C({S("if_else"), C({S("&&"), Q("package-from-store"), C({S("!"), Q("deleted")})}),
               C({S("do"), W("package-return-store"), C({S("ui"), S("pop_screen")})}),
-              C({S("do"), C({S("if_else"), old_search, C({S("do"), This("search_for", {P("rbbz_query")}),
+              C({S("do"), C({S("if_else"), P("rbbz_version_mode"),
+                  This("rbbz_refresh_versions", {old_id, old_result}),
+                  C({S("if_else"), old_search, C({S("do"), This("search_for", {P("rbbz_query")}),
                       C({S("if"), P("search_mode"),
                           C({S("song_search.lst"), S("set_selected"), old_result}),
                           This("component_scroll", {I(0), I(0), I(0)})})}),
@@ -590,7 +731,7 @@ bool AddPackageResults(Node& panel, Node& screen, bool portrait, const Node& com
                           C({S("if"), Count("songs.lst"), C({S("songs.lst"), S("set_selected"),
                               C({S("if_else"), old_id, C({Provider(), S("get_position"), old_id}),
                                   C({S("min"), old_pos, C({S("-"), Count("songs.lst"), I(1)})})})})}),
-                          This("update_current_song")})}), manage})}), I(1)})});
+                          This("update_current_song")})})}), manage})}), I(1)})});
   if (portrait) {
     auto& open = Method(panel, "rbbz_show_package")->kids;
     open.insert(open.end(), {Show("sorting.lbl", false), Show("portrait_search.lbl", false),
@@ -688,9 +829,10 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
     // Use the existing selected-song branch for drawing and the panel's native
     // getter for the press, so no statement result is interpreted as metadata.
     auto* selection_branch = SelectedSongBranch(*update);
+    const Node version_manage = C({S("&&"), P("rbbz_version_mode"), P("rbbz_version_manage")});
     if (!selection_branch ||
         !ReplaceShellOptionHint(selection_branch->kids[2],
-            C({S("if_else"), restricted(V("selected_song")), clear_hint, manage_hint})) ||
+            C({S("if_else"), C({S("||"), version_manage, restricted(V("selected_song"))}), clear_hint, manage_hint})) ||
         !ReplaceShellOptionHint(selection_branch->kids[3],
             C({S("if_else"), Q("refresh-needed"), manage_hint, clear_hint})))
       return Refuse(error, "native selected-song footer changed");
@@ -738,13 +880,16 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
       *option = A({S("kAction_Option"), C({S("if_else"), compact,
           This("rbbz_manage_selected"), C(std::move(original))})});
     }
-    panel->kids.push_back(Member("rbbz_manage_selected", {run_manage, I(1)}));
+    panel->kids.push_back(Member("rbbz_manage_song_version", {run_manage, I(1)}));
+    panel->kids.push_back(Member("rbbz_manage_selected", {This("rbbz_manage_song_version")}));
     panel->kids.push_back(Member("rbbz_return_from_manage", {
         C({S("if_else"), C({S("&&"), Q("deleted"), P("rbbz_package_mode")}),
             C({S("do"), This("rbbz_close_package"), W("view-current")}),
             C({S("if_else"), Q("changed"), This("rbbz_refresh_visibility"), This("update_current_song")})})}));
   }
   if (search && !PatchSearch(*panel)) return Refuse(error, "song search lifecycle changed");
+  if (search && !AddVersionResults(*panel, *screen, management))
+    return Refuse(error, "song versions could not reuse the song search view");
   if (management && !AddPackageResults(*panel, *screen, mobile || portrait.has_value(), compact))
     return Refuse(error, "package results could not reuse the song search view");
   if (management) {
@@ -754,11 +899,14 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
       return C({S("InlineHelp.ihp"), S("set_action_token"), S("kAction_ShellOption"), S(name)});
     };
     panel->kids.push_back(A({S("rbbz_manage_available"), S("FALSE")}));
+    const Node hide_manage = C({S("&&"), P("rbbz_version_mode"), P("rbbz_version_manage"),
+        C({S("!"), P("rbbz_package_mode")})});
+    const Node clear_manage = C({S("InlineHelp.ihp"), S("clear_action_token"), S("kAction_ShellOption")});
     panel->kids.push_back(Member("rbbz_manage_hint", {A({V("manage_available")}),
         set(available, V("manage_available")),
-        C({S("if_else"), available, token("rbbz_manage"), C({S("if_else"), compact,
-            token("rbbz_manage_unavailable"),
-            C({S("InlineHelp.ihp"), S("clear_action_token"), S("kAction_ShellOption")})})})}));
+        C({S("if_else"), hide_manage, clear_manage,
+            C({S("if_else"), available, token("rbbz_manage"), C({S("if_else"), compact,
+                token("rbbz_manage_unavailable"), clear_manage})})})}));
     if (mobile) {
       const Node previous = P("rbbz_manage_compact");
       panel->kids.push_back(A({S("rbbz_manage_compact"), I(uint32_t(-1))}));
@@ -773,7 +921,9 @@ bool AddLibraryRoutes(std::vector<Node>* roots, bool management, std::string* er
   panel->kids.push_back(A({S("rbbz_previous_result"), I(0)}));
   panel->kids.push_back(A({S("rbbz_previous_result_pos"), I(0)}));
   const Node refresh_search = search
-      ? C({S("if_else"), P("search_mode"), This("search_for", {P("rbbz_query")}), SelectionAtCurrentId()})
+      ? C({S("if_else"), P("rbbz_version_mode"),
+          This("rbbz_refresh_versions", {This("get_current_song_id"), Pos("song_search.lst")}),
+          C({S("if_else"), P("search_mode"), This("search_for", {P("rbbz_query")}), SelectionAtCurrentId()})})
       : SelectionAtCurrentId();
   panel->kids.push_back(Member("rbbz_refresh_visibility", {refresh_search, W("view-current")}));
   const auto poll = C({S("if"), C({S("&&"), Q("refresh-view"), C({S("!"), Q("active")}),

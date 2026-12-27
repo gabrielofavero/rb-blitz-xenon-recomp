@@ -586,6 +586,14 @@ void TestStaticSongMetadataGate() {
   BeginCase("external song metadata permits data and inert quoted/comment text");
   check_text("(song (name \"{not code} $name #autorun\") (artist 'AC/DC'))", true);
   check_text("; {ignored}\n/* $ignored */ (song (name \"safe\"))", true);
+  BeginCase("older DLC can compare the song version in its fake field");
+  check_text("(song (version 3) (fake {== $SONG_VERSION 0}))", true);
+  check_text("(song (fake\r\n {==\t$SONG_VERSION  0 } ))", true);
+  check_text("(song (name {== $SONG_VERSION 0}))", false);
+  check_text("(song (fake {== $OTHER_VERSION 0}))", false);
+  check_text("(song (fake {== $SONG_VERSION0}))", false);
+  check_text("(song (fake {== $SONG_VERSION 0 1}))", false);
+  check_text("(song (fake {== $SONG_VERSION 0}) (name {computed}))", false);
   BeginCase("external song metadata rejects executable or malformed text");
   check_text("(song (name {run exploit}))", false);
   check_text("#autorun {run exploit}", false);

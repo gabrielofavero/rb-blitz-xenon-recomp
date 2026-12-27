@@ -111,10 +111,26 @@ int32_t SongId(const Node& record) {
   return error == std::errc{} && next == end && id > 0 ? id : 0;
 }
 
+// Older official DLC marks the song fake with this one comparison against the
+// title's song version. Recognize the whole field so no other expression,
+// variable, or extra argument can pass through the exception.
+size_t LegacyFakeFieldSize(std::string_view text) {
+  constexpr std::string_view tokens[] = {"(", "fake", "{", "==", "$SONG_VERSION", "0", "}", ")"};
+  auto remaining = text;
+  for (const auto token : tokens) {
+    const auto whitespace = remaining.find_first_not_of(" \t\r\n");
+    if (whitespace == std::string_view::npos) return 0;
+    if ((token == "$SONG_VERSION" || token == "0") && whitespace == 0) return 0;
+    remaining.remove_prefix(whitespace);
+    if (!remaining.starts_with(token)) return 0;
+    remaining.remove_prefix(token.size());
+  }
+  return text.size() - remaining.size();
+}
+
 bool StaticText(std::string_view text) {
-  // Treat comments and quoted values as inert. Every unquoted scripting token
-  // is refused, including directives/variables that can cause evaluation
-  // without a command block. The structural parser below checks the rest.
+  // Treat comments and quoted values as inert. Apart from the legacy fake
+  // field, refuse scripting tokens. The structural parser checks the rest.
   for (size_t i = 0; i < text.size();) {
     const char c = text[i];
     if (c == ';') {
@@ -138,6 +154,12 @@ bool StaticText(std::string_view text) {
       }
       if (!closed) return false;
       continue;
+    }
+    if (c == '(') {
+      if (const auto legacy_field = LegacyFakeFieldSize(text.substr(i))) {
+        i += legacy_field;
+        continue;
+      }
     }
     if (c == '{' || c == '}' || c == '[' || c == ']' ||
         c == '$' || c == '#' || c == '@' || c == '\0' ||

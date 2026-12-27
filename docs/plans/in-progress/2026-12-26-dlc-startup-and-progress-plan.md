@@ -1,10 +1,10 @@
 # Faster DLC discovery and one progress bar
 
-**Status (2026-12-26)** — Stage 1 recorded. Windows D3D12 and Vulkan passed
+**Status (2026-12-27)** — Stage 1 recorded. Windows D3D12 and Vulkan passed
 the empty, mixed, root-change, and live refresh baselines. Vulkan completed
 the 1,925-package cold and warm runs. D3D12 completed a warm retry at normal
-process priority. A complete cold D3D12 timing remains unavailable. Stages
-2–6 are pending.
+process priority. A complete cold D3D12 timing remains unavailable. Stage 2
+is implemented and awaits live capture. Stages 3–6 remain open.
 
 ## Requirements
 
@@ -59,6 +59,10 @@ in the Device Portal game log, with an excerpt at
   store ownership and the complete menu-music catalog finish in the background
   wherever those contracts allow it. Keep the existing wait for any case whose
   smaller dependency cannot yet be satisfied.
+  Group Song Versions derives its index from the published artist and title
+  metadata without opening source files. If publication moves after native
+  discovery, measure the first grouped library frame and check that an open
+  library and its selection update when a fresh catalog replaces the earlier one.
 - **D3. Keep stable identities and validate reuse per source.** Persist reusable
   package and song records in a versioned index. Respect source revisions,
   active roots, preparation versions, and the platform's file metadata. A
@@ -83,6 +87,9 @@ as the baseline. Exercise single-source and mixed libraries, duplicate IDs and
 names, multi-song packs, and malformed neighbors. Compare the accepted and
 rejected sets, guest-visible names and IDs, metadata, and preview and gameplay
 behavior against the same fixtures on the existing path.
+Include both editions with Group Song Versions enabled and disabled. Verify
+that refresh updates the visible group and that each available version opens
+its own native song ID for playback and management.
 
 | Source family | Required parity |
 | --- | --- |
@@ -265,6 +272,46 @@ screen transitions are captured.
 no 100%-to-0% reset. Logged progress stays monotonic within one attempt and
 reaches 100% at the usable-menu event. The warm, empty, and failure paths
 honor their actual completion states.
+
+#### Implementation and console baseline, 2026-12-27
+
+Importer 1.0.15.0 on Xbox Series X completed 3,852 native enumeration items
+and reached the old bar's 100% 12 ms before the guest set a new total of 364.
+Those 364 mounting increments took 87.5 s. There were no timed guest metadata
+reads in that mounting pass. The earlier importer 1.0.13.0 trace also waited
+45.5 s for graphics after mounting. Both logs are under
+`out/_scratch/xbox-play-crash-1.0.15/` (`game.log` and `previous.log`).
+
+The [progress model](../../../src/ui/content_progress.h) reserves 0–45% for
+native enumeration, 45–90% for native mounting, and up to 99% for measured
+graphics preparation. Unknown totals keep the previous fill. The connect
+panel reads this state through its existing Flow and keeps the native counters
+available to the guest. The panel exit distinguishes Back from a continuation
+to the main menu or the store-install return destination. The usable-menu
+receipt closes a successful attempt at 100%.
+
+The Windows x64 Release build and all 14 focused CTest cases passed, including
+`content_progress`, `refresh_discovery`, `menu_payload`, and `store_payload`.
+The Windows payload runner passed `check-offline-records` against the local
+Retail and Ultimate fixtures in `out/bug-analysis/records/` with 177 checks
+per edition, covering portrait and landscape with both offline prompt modes.
+Synthetic log sequences passed the progress checker and rejected decreases,
+early completion, false completion on Back, and mismatched attempts. All
+links in the changed documents resolve. The repository-wide documentation
+check still reports 66 existing errors elsewhere.
+
+[DLC-PROGRESS-01](../todo/2026-12-13-end-to-end-testing-plan.md#startup-and-setup-choice-coverage)
+records the live cases. Capture from Start or Refresh Songs through the usable
+menu, including the enumeration-to-mount handoff. Repeat on warm and empty
+libraries, through Back and a second attempt, and after a store install. For a
+large fixture, run `python scripts/acceptance/check_dlc_progress.py GAME_LOG --require-mount`.
+Add ordered `--expect` outcomes when a log covers multiple attempts. The log
+checker verifies the fill and completion boundary. Recordings verify the
+single native bar, text layout, and controls.
+
+Live checks remain unverified on Xbox Dev Mode, Windows D3D12 and Vulkan,
+Linux, macOS, Android, and iOS. The next console check uses a manual Xbox
+importer build. There is no post-change startup timing or live capture yet.
 
 ### Stage 3. Shorten the discovery gate
 

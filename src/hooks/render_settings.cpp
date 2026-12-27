@@ -7,6 +7,7 @@
 #include <array>
 #include <mutex>
 #include <utility>
+#include <vector>
 #include "settings/resolution_profiles.h"
 #include "settings/render_profile_resources.h"
 #include "settings/portrait_render_target.h"
@@ -16,6 +17,9 @@
 #include "ui/portrait_viewport.h"
 #include "platform/mobile_window_geometry.h"
 #include <rex/gpu/graphics_presentation.h>
+#if defined(RB_BLITZ_XBOX_UWP)
+#include <rex/gpu/graphics_resolve_reclaim.h>
+#endif
 #include <rex/kernel/xboxkrnl.h>
 #include "input/native_menu.h"
 #if defined(_WIN32)
@@ -123,6 +127,16 @@ struct PendingProfileResize {
 
 #if defined(_WIN32)
 std::optional<PendingProfileResize> g_d3d12_pending_resize;
+#endif
+
+#if defined(RB_BLITZ_XBOX_UWP)
+struct XboxProfileRetirement {
+  uint64_t generation = 0;
+  uint8_t* base = nullptr;
+  uint32_t device = 0;
+  std::vector<uint32_t> resources;
+};
+XboxProfileRetirement g_xbox_profile_retirement;
 #endif
 
 #if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
@@ -664,6 +678,16 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
     if (supported && !risk.high) {
       if (proposal != initial_proposal)
         REXLOG_INFO("render: mobile {} downshift {}p -> {}p within resize budget", context, tier, *proposal);
+#if defined(RB_BLITZ_XBOX_UWP)
+      if (window.deferred_resize == std::pair{*proposal,
+              MobileRenderRiskReasonToken(MobileRenderRiskReason::kAppHeadroom)}) {
+        REXLOG_INFO("render: Xbox promotion budget accepted context={} tier={}p next={}p "
+                    "app_bytes={} additional_bytes={} allowed_bytes={}",
+                    context, tier, *proposal, budget.app_headroom_bytes, risk.app_peak_bytes,
+                    mobile_render_budget::Percent(budget.app_headroom_bytes,
+                                                  mobile_render_budget::kMemoryUsePercent));
+      }
+#endif
       window.deferred_resize.reset();
 #if defined(RB_BLITZ_IOS)
       REXLOG_INFO("render: iOS resize budget accepted context={} route={} tier={}p next={}p "
@@ -699,6 +723,14 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
     proposal = *proposal > tier ? window.controller.RetryAdjacentPromotion()
                                 : window.controller.TryLowerTierAfterDeferral();
 #else
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (supported && risk.reason == MobileRenderRiskReason::kAppHeadroom) {
+      // The graphics worker reclaims completed backing. The next trial reads
+      // live headroom again before admitting the replacement targets.
+      if (auto* reclaim = REX_INTERFACE(rex::gpu::IGraphicsResolveReclaim))
+        reclaim->RequestUnusedResolveReclaim();
+    }
+#endif
     proposal.reset();
 #endif
   }
@@ -1029,13 +1061,62 @@ REX_EXTERN(sub_825087A8); // D3D device SetTexture, including raw sampler pointe
 REX_EXTERN(__imp__sub_82203260); // lazy frame begin, before native tiling captures its rectangles
 
 namespace {
-void ReleaseProfileResources(PPCContext& ctx, uint8_t* base, const std::array<uint32_t, 9>& resources) {
-  for (const uint32_t resource : resources) {
-    if (!resource) continue;
-    ctx.r3.u32 = resource;
-    sub_8250EC88(ctx, base);
-  }
+void ReleaseProfileResource(PPCContext& ctx, uint8_t* base, uint32_t resource) {
+  ctx.r3.u32 = resource;
+  sub_8250EC88(ctx, base);
 }
+
+void ReleaseProfileResources(PPCContext& ctx, uint8_t* base, const std::array<uint32_t, 9>& resources) {
+  for (const uint32_t resource : resources)
+    if (resource) ReleaseProfileResource(ctx, base, resource);
+}
+
+#if defined(RB_BLITZ_XBOX_UWP)
+size_t RetireXboxProfileResources(const PPCContext& caller, uint8_t* base, uint32_t device,
+                                  uint64_t generation,
+                                  const std::array<uint32_t, 9>* replaced = nullptr) {
+  auto& retirement = g_xbox_profile_retirement;
+  if (retirement.generation != generation || retirement.base != base || retirement.device != device) {
+    // A destroyed device or guest image owns its own resource teardown.
+    retirement.resources.clear();
+    retirement.generation = generation;
+    retirement.base = base;
+    retirement.device = device;
+  }
+  if (!replaced && retirement.resources.empty()) return 0;
+
+  // D3DResource::Release waits in sub_8251E390 if the command ring has
+  // not consumed the resource's last reference. Read the same cursor that
+  // the native wait uses, but leave in-flight resources for a later frame.
+  constexpr uint32_t kResourceCursorOffset = 8;
+  constexpr uint32_t kCompletedCursorPointerOffset = 11024;
+  constexpr uint32_t kIssuedCursorOffset = 11036;
+  const uint32_t completed_address = LoadGuestBe32(base + device + kCompletedCursorPointerOffset);
+  PPCContext release = caller;
+  rex::ppc::OpenCallFrame(release, base, 768);
+  if (!completed_address) {
+    if (replaced) ReleaseProfileResources(release, base, *replaced);
+    return 0;
+  }
+  const uint32_t issued = LoadGuestBe32(base + device + kIssuedCursorOffset);
+  const auto* completed_word = rex::memory::GuestPtr<const rex::be_u32*>(base, completed_address);
+  const uint32_t completed = completed_word->Load(std::memory_order_acquire);
+  const auto try_release = [&](uint32_t resource) {
+    if (rb_blitz::settings::GuestRenderResourceInFlight(
+            LoadGuestBe32(base + resource + kResourceCursorOffset), issued, completed)) {
+      return false;
+    }
+    ReleaseProfileResource(release, base, resource);
+    return true;
+  };
+  std::erase_if(retirement.resources, try_release);
+  const size_t previously_retired = retirement.resources.size();
+  if (replaced)
+    for (uint32_t resource : *replaced)
+      if (resource && !try_release(resource)) retirement.resources.push_back(resource);
+  return retirement.resources.size() - previously_retired;
+}
+#endif
 
 #if defined(RB_BLITZ_IOS)
 void DiscardIOSResize(const PPCContext& caller, const ProfileResizeKey& current, bool cancel_trial,
@@ -1508,7 +1589,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #if defined(_WIN32)
   const bool d3d12_trial = g_d3d12_resize_enabled.load(std::memory_order_relaxed) &&
 #if defined(RB_BLITZ_XBOX_UWP)
-      adaptive && mobile_trial.has_value();
+      mobile_trial.has_value();
 #else
       desktop_trial.has_value();
 #endif
@@ -1852,7 +1933,12 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #if defined(RB_BLITZ_IOS)
   LogIOSResizePhase(resize_attempt, "commit", "release_previous_targets");
 #endif
+#if defined(RB_BLITZ_XBOX_UWP)
+  const size_t deferred_guest_releases =
+      RetireXboxProfileResources(caller, base, device, profile_generation, &old);
+#else
   ReleaseProfileResources(ctx, base, old);
+#endif
   PublishPortraitTarget(ctx, base, source_plan.guest_size.width, w, compact);
   { std::lock_guard lock(g_profiles_mutex); g_profile_first_frame = false; }
   failed = {};
@@ -1871,8 +1957,9 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   if (staged) {
     const double commit_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - d3d12_commit_start).count();
-    REXLOG_INFO("render: D3D12 adaptive resize context={} tier={}p guest={}x{} boundary=frame_reset "
+    REXLOG_INFO("render: D3D12 {} resize context={} tier={}p guest={}x{} boundary=frame_reset "
                 "steps={} max_guest_prepare_ms={:.2f} guest_commit_ms={:.2f} prepare_us={} commit_us={}",
+                IsAdaptiveMobileMode(resize_mode) ? "adaptive" : "fixed",
                 game ? "gameplay" : "interface", *g_d3d12_pending_resize->tier, w, h,
                 ProfileFramePreparation::kStepCount, g_d3d12_pending_resize->max_prepare_ms, commit_ms,
                 g_d3d12_pending_resize->prepare_started_us, rex::diagnostics::compile_trace::Now());
@@ -1880,6 +1967,11 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   }
 #endif
   caller.fpscr = ctx.fpscr;
+#if defined(RB_BLITZ_XBOX_UWP)
+  if (deferred_guest_releases)
+    REXLOG_INFO("render: Xbox resize deferred {} guest resource releases behind the command cursor",
+                deferred_guest_releases);
+#endif
   REXLOG_INFO("render: {} profile {}x{} -> guest {}x{} at {}x{}", game ? "gameplay" : "interface",
               pixels.width, pixels.height, w, h, scale, compact ? " (portrait target)" : "");
 }
@@ -1907,6 +1999,10 @@ REX_HOOK_RAW(sub_82207DA8) {
 #else
     g_d3d12_frame_reset_renderer = {g_d3d12_profile_generation.load(std::memory_order_relaxed), renderer};
     ++g_d3d12_frame_reset_sequence;
+#endif
+#if defined(RB_BLITZ_XBOX_UWP)
+    RetireXboxProfileResources(ctx, base, LoadGuestBe32(base + renderer + 452),
+                              g_d3d12_frame_reset_renderer.first);
 #endif
     PPCContext resize = ctx;
     rb_blitz::settings::UpdateResolutionProfile(resize, base, renderer);

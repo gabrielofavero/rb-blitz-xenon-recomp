@@ -1052,7 +1052,7 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
       SubmenuRow("settings_gameplay", "settings_gameplay_screen", "Gameplay", "Set HUD, camera, and scenery effects"),
       SubmenuRow("settings_interface", "settings_interface_screen", "Menus & Prompts", "Customize the main menu and how it behaves"),
       SubmenuRow("settings_rhythmverse_menu", "settings_rhythmverse_screen", "Library & Store",
-                 "Manage hidden songs and RhythmVerse"),
+                 "Manage song versions, hidden songs, and RhythmVerse"),
       SubmenuRow("settings_restore_defaults", "settings_restore_defaults_screen", "Restore Settings", "Quick setting presets for restoring default behaviors")
   }});
 
@@ -1098,6 +1098,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
                                          "Choose which instrument charts songs must have to appear in results"),
                               SubmenuRow("settings_hidden_songs", kHiddenSongsScreen,
                                          "Hidden Songs", "Choose how to hide and restore songs"),
+                              BoolRow("settings_group_song_versions", "interface.group_song_versions",
+                                      "Group Song Versions", "Group versions under one song title"),
                           }});
 
   Row unhide = StateActionRow("settings_unhide_songs", "song_management.has_hidden", "",

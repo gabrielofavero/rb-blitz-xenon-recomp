@@ -1618,7 +1618,10 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
     const auto* portrait_confirm = Method(portrait_song, manage::kLibraryPanel, "redraw");
     CHECK_TRUE(portrait_update && Has(*portrait_update, "rbbz_manage_hint"));
     const auto* manage_selected = Method(portrait_song, "song_select_panel", "rbbz_manage_selected");
-    CHECK_TRUE(manage_selected && Has(*manage_selected, "rbbz-manage/song/%i/%i/%s"));
+    const auto* manage_version = Method(portrait_song, "song_select_panel", "rbbz_manage_song_version");
+    CHECK_TRUE(manage_selected && Has(*manage_selected, "rbbz_open_versions") &&
+               Has(*manage_selected, "rbbz_manage_song_version"));
+    CHECK_TRUE(manage_version && Has(*manage_version, "rbbz-manage/song/%i/%i/%s"));
     CHECK_TRUE(portrait_buttons && Has(*portrait_buttons, "rbbz_manage_selected") &&
                Has(*portrait_buttons, "rbbz_manage_package_member"));
     CHECK_TRUE(portrait_actions && Has(*portrait_actions, "portrait_action") &&
@@ -1725,8 +1728,11 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       const auto* manage_selected = Method(song, "song_select_panel", "rbbz_manage_selected");
       CHECK_TRUE(buttons && Has(*buttons, "kAction_ShellOption") &&
                  Has(*buttons, "rbbz_manage_selected"));
-      CHECK_TRUE(manage_selected && Has(*manage_selected, "get_current_song") &&
-                 Has(*manage_selected, "rbbz-manage/song/%i/%i/%s"));
+      CHECK_TRUE(manage_selected && Has(*manage_selected, "rbbz_open_versions") &&
+                 Has(*manage_selected, "rbbz_manage_song_version"));
+      const auto* manage_version = Method(song, "song_select_panel", "rbbz_manage_song_version");
+      CHECK_TRUE(manage_version && Has(*manage_version, "get_current_song") &&
+                 Has(*manage_version, "rbbz-manage/song/%i/%i/%s"));
       const auto* shortcuts = Method(song, "song_select_panel", "show_shortcuts");
       CHECK_TRUE(shortcuts && Has(*shortcuts, "get_shortcut_array"));
       CHECK_TRUE(refresh && Has(*refresh, "rbbz-manage/view-current"));
@@ -1739,6 +1745,16 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
                  Has(*package, "rbbz-manage/package-provider") && Has(*package, "rbbz-manage/rows"));
       CHECK_TRUE(package_back && Has(*package_back, "search_for") && Has(*package_back, "pop_screen"));
       CHECK_TRUE(package_select && Has(*package_select, "rbbz_manage_package_member"));
+      CHECK_TRUE(package_select && Has(*package_select, "rbbz_open_versions") &&
+                 Has(*package_select, "rbbz_manage_song_version"));
+      const auto* group_picker = Method(song, "song_select_panel", "rbbz_open_versions");
+      const auto* version_rows = Method(song, "song_select_panel", "rbbz_refresh_versions");
+      const auto* close_versions = Method(song, "song_select_panel", "rbbz_close_versions");
+      CHECK_TRUE(group_picker && Has(*group_picker, "rbbz-manage/open-versions/%i"));
+      CHECK_TRUE(version_rows && Has(*version_rows, "rbbz-manage/version-ids") &&
+                 Has(*version_rows, "song_search.lst"));
+      CHECK_TRUE(close_versions && Has(*close_versions, "search_for"));
+      CHECK_TRUE(search && Has(*search, "rbbz_group_search"));
       const auto* manage_buttons = Method(song, manage::kLibraryPanel, "BUTTON_DOWN_MSG");
       const auto* library_refresh = Method(song, manage::kLibraryPanel, "activate");
       const auto* library_show = Method(song, manage::kLibraryPanel, "show_manage");
@@ -1838,6 +1854,19 @@ int CheckInstalledRuntimeHeaderRecords(const char* asset_root, bool offline_only
       CHECK_TRUE(Has(*update, "rbbz_begin_graphics") == skip_offline);
       CHECK_FALSE(Has(*update, "goto_screen"));
     }
+    for (const auto& [method, query] : {
+             std::pair{"enter", "rbbz-discovery/enter"},
+             std::pair{"exit", "rbbz-discovery/leave"},
+             std::pair{"rbbz_finish_graphics", "rbbz-discovery/return"},
+             std::pair{"poll", "rbbz_discovery_poll"}}) {
+      const auto* authored = Method(roots, "server_connect_panel", method);
+      CHECK_TRUE(authored && Has(*authored, query));
+    }
+    const auto* bar = Method(roots, "server_connect_panel", "rbbz_discovery_poll");
+    CHECK_TRUE(bar && Has(*bar, "rbbz-discovery/fill") && Has(*bar, "current_content") &&
+               Has(*bar, "total_content") && Has(*bar, "rbbz_discovery_mounting"));
+    const auto* graphics = Method(roots, "server_connect_panel", "rbbz_graphics_poll");
+    CHECK_TRUE(graphics && !Has(*graphics, "current_content") && !Has(*graphics, "total_content"));
     // The packed bytes already contain the transitions; read alignment can no
     // longer decide whether the skip reaches the guest. A later filter is a no-op.
     auto copy = found->second;
@@ -2367,7 +2396,7 @@ void TestDiscoveryWaitingLabel() {
     CHECK_EQ(choices.kids.size(), 5);
     CHECK_EQ(choices.kids[3].kids[0].tag, dtb::kInt);
     CHECK_EQ(choices.kids[3].kids[0].scalar, 28);
-    CHECK_TRUE(choices.kids[3].kids[1].text == menu_options::kEnumeratingContentKey);
+    CHECK_TRUE(choices.kids[3].kids[1].text == "rbbz_discovery_scanning");
     CHECK_TRUE(choices.kids.back().text == "server_connect_connecting");
     const auto bytes = dtb::Compile(roots);
     CHECK_TRUE(settings::SetDiscoveryStartLabel(&roots));
@@ -2392,7 +2421,7 @@ void TestGraphicsRecovery(const std::vector<rb_blitz::ui::dtb::Node>& roots, boo
   struct Machine {
     const std::vector<Node>& roots;
     bool pending = true, failed = true;
-    int retries = 0, ignores = 0, skips = 0, menus = 0, discoveries = 0, cancels = 0;
+    int retries = 0, ignores = 0, skips = 0, menus = 0, discoveries = 0, cancels = 0, returns = 0;
     std::string action, splash_state;
     std::map<std::string,std::string> hints;
     std::map<std::string,bool> showing;
@@ -2416,6 +2445,7 @@ void TestGraphicsRecovery(const std::vector<rb_blitz::ui::dtb::Node>& roots, boo
         if (path == "rbbz-graphics/ignore") { ++ignores; return Node::Int(1); }
         if (path == "rbbz-graphics/skip") { ++skips; return Node::Int(1); }
         if (path == "rbbz-graphics/cancel") { ++cancels; return Node::Int(0); }
+        if (path == "rbbz-discovery/return") { ++returns; return Node::Int(0); }
         if (path == "rbbz-graphics/checking") return Node::Int(1);
         return Node::Int(0);
       }
@@ -2462,6 +2492,7 @@ void TestGraphicsRecovery(const std::vector<rb_blitz::ui::dtb::Node>& roots, boo
   retry.action="kAction_Confirm";
   retry.Method("BUTTON_DOWN_MSG");
   CHECK_EQ(retry.retries,1); CHECK_EQ(retry.discoveries,0); CHECK_EQ(retry.menus,0);
+  CHECK_EQ(retry.returns,0);
   CHECK_TRUE(retry.pending);
   retry.Method("BUTTON_DOWN_MSG");
   CHECK_EQ(retry.retries,1);
@@ -2469,6 +2500,7 @@ void TestGraphicsRecovery(const std::vector<rb_blitz::ui::dtb::Node>& roots, boo
   Machine ignore{roots}; ignore.action="kAction_Cancel";
   ignore.Method("BUTTON_DOWN_MSG");
   CHECK_EQ(ignore.ignores,1); CHECK_EQ(ignore.discoveries,0); CHECK_EQ(ignore.menus,1);
+  CHECK_EQ(ignore.returns,1);
   CHECK_FALSE(ignore.pending);
   ignore.Method("rbbz_graphics_poll");
   CHECK_EQ(ignore.menus,1);
@@ -4265,8 +4297,8 @@ int main(int argc, char** argv) {
     const auto* screen_panels = header_test::Method(roots, "error_screen", "panels");
     CHECK_TRUE(screen_panels != nullptr);
     if (screen_panels) {
-      CHECK_EQ(screen_panels->kids.size(), size_t{4});
-      CHECK_TRUE(screen_panels->kids[2].text == "splash_panel");
+      CHECK_EQ(screen_panels->kids.size(), size_t{3});
+      CHECK_TRUE(screen_panels->kids[2].text == "error_panel");
     }
     const auto* method = header_test::Method(roots, "error_screen", "enter");
     CHECK_TRUE(method != nullptr);

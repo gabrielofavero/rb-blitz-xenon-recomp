@@ -4,7 +4,7 @@ This project supports multiple formats, including Xbox 360 DLC, PlayStation 3 DL
 
 In terms of organization, you have many options. You can put all packages directly into the dir or organize them into multiple folders and subfolders. We search up to 32 folders deep, so go nuts.
 
-Blitz looks for compatible songs at startup and when you  refresh songs (by either going back from main menu to loading screen or pressing the Refresh Songs shortcut). The first scan of new songs can take longer. Blitz saves the prepared files in its cache for later scans.
+Blitz looks for compatible songs at startup, when you use **Refresh Songs**, and when you refresh after a store download. The loading panel names the current work and uses one progress bar as songs are discovered and mounted. The first scan of new songs can take longer. Blitz saves the prepared files in its cache for later scans.
 
 If a song fails to import, look for its path and reason in `badsongs.txt` in the DLC folder. Blitz updates this report at startup and after Refresh Songs. If Blitz cannot write the report, it records the failure in the game log. If the format is unsupported, try converting it into a Rock Band 3 Xbox 360 `CON` with [Onyx](https://github.com/mtolly/onyx).
 
@@ -45,3 +45,17 @@ Audio can be WAV, MP3, FLAC, Ogg Vorbis, Opus, or mono/stereo PCM AIFF at 44.1 o
 ## Sharing the DLC folder with other games
 
 The easiest way to share songs is to point both games at the same folder, as long as both read its layout. Use real subfolders for your songs. Blitz skips linked folders during discovery.
+
+## Group Song Versions
+
+Your Songs groups likely versions of the same song when the artist and title match after
+normalizing spelling, punctuation, featured credits, and edition labels such as “RB3 Version”
+and “Live.” The list prefers the original title. Search can still find a group by one of its
+version titles.
+
+- **Select** the group to open its versions. Select a version to continue to play, or use
+  **Manage** on that version.
+- **Manage** the group to open the same list. Select a version to manage it.
+
+Each version keeps its own scores and song management options. Change **Group Song Versions**
+under **Help & Options → Game → Library & Store** to show each version as its own row.

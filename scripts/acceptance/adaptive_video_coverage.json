@@ -92,9 +92,11 @@
         "xbox-series-s-d3d12",
         "xbox-series-x-d3d12"
       ],
-      "automation": {},
+      "automation": {
+        "logs": "Run python scripts/acceptance/check_d3d12_resize.py GAME_LOG --xbox-reclaim-context gameplay after a memory-deferred promotion. The check requires unused resolve or attachment reclamation, fresh admission within 75 percent of live headroom, and a published frame at the new tier. Repeat with interface for a deferred menu promotion."
+      },
       "host_checks": ["mobile_render_scale_policy"],
-      "pending": "The Series S log shows successful 1080p-to-1440p increases and later near-59 FPS cadence at the ceiling. A Series X log from importer 1.0.13.0 shows a 1530p proposal deferred at 803 MiB despite sustained gameplay headroom in FPS. Retest the active replacement admission on Series X and Series S with controller input and synchronized captures."
+      "pending": "Series X importer 1.0.19.0 repeatedly deferred 1710p gameplay despite sufficient cadence. A song-entry resolve allocation retry reclaimed 265 MiB. Exercise a deferred promotion on Series X and Series S and verify both the reclaim and the following budget sample. Check 2160p on Series X when cadence and headroom permit. Full-song cadence, pause, Results, and visual integrity still require console qualification."
     },
     {
       "id": "DESKTOP-ADAPTIVE-01",
@@ -150,6 +152,16 @@
       },
       "host_checks": ["scaled_resolve_segments"],
       "pending": "Importer 1.0.15.0 on Series X reached 2160p in the menu with 1080p HDMI and shut down after refusing scaled resolve ranges on the first 1440p gameplay frames. Physical input, same-tier retries and visual checks require the updated importer. Console input and capture automation are unavailable."
+    },
+    {
+      "id": "XBOX-RENDER-06",
+      "scenario": "With native AA and a warm library, play two songs through Results in Performance in one process. On Series X exercise the 1440p to 1530p in-song change. On Series S use an admitted in-song change within its ceiling. Repeat in Quality and from Pause when switching out of Performance+. Check the first complete frame, HDMI cadence, and memory headroom through the tier change.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
+      "automation": {
+        "logs": "With shader compile tracing enabled, run python scripts/acceptance/check_xbox_song_entry.py GAME_LOG --menu-height 1620 --gameplay-height 1530 on Series X. Use the corresponding tested tiers on Series S. Include rotated logs in chronological order. Pair the log check with synchronized HDMI capture for display cadence."
+      },
+      "host_checks": ["mobile_render_scale_policy", "gpu_memory_retention", "d3d12_fence_sync", "present_resize"],
+      "pending": "Importer 1.0.20.0 failed 4-sample D3D12 allocations during song entry and faulted on the GPU command thread after applying 1530p. Matched performance and memory captures need a newly packaged build on both console models."
     },
     {
       "id": "D3D12-ADAPTIVE-01",

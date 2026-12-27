@@ -484,6 +484,18 @@ endif()
 
 include(cmake/TranslationCatalog.cmake)
 target_link_libraries(rb_blitz PRIVATE rb_blitz_localization)
+set(RBBLITZ_SONG_VERSION_UNICODE "${CMAKE_CURRENT_BINARY_DIR}/library/song_version_unicode.inc")
+add_custom_command(OUTPUT "${RBBLITZ_SONG_VERSION_UNICODE}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/scripts/assets/song_version_unicode.py"
+        "${RBBLITZ_SONG_VERSION_UNICODE}"
+    DEPENDS scripts/assets/song_version_unicode.py
+    VERBATIM)
+add_library(rb_blitz_song_versions STATIC
+    src/library/song_versions.cpp "${RBBLITZ_SONG_VERSION_UNICODE}")
+target_compile_features(rb_blitz_song_versions PRIVATE cxx_std_20)
+set_target_properties(rb_blitz_song_versions PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(rb_blitz_song_versions PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/library")
+target_link_libraries(rb_blitz PRIVATE rb_blitz_song_versions)
 add_custom_target(rb_blitz_translation_policy
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/scripts/assets/translation_catalog.py"
         --catalog-dir "${CMAKE_CURRENT_SOURCE_DIR}/assets/translations"
@@ -1827,7 +1839,7 @@ if(BUILD_TESTING)
         src/store/store_library_index.cpp src/store/rhythmverse_client.cpp src/util/sha256.cpp)
     target_include_directories(rb_blitz_song_content_safety_tests PRIVATE src
         "${REXSDK_DIR}/thirdparty/inja/third_party/include")
-    target_link_libraries(rb_blitz_song_content_safety_tests PRIVATE rex::sdk)
+    target_link_libraries(rb_blitz_song_content_safety_tests PRIVATE rex::sdk rb_blitz_song_versions)
     rexglue_configure_target(rb_blitz_song_content_safety_tests)
     add_test(NAME song_content_safety COMMAND rb_blitz_song_content_safety_tests)
 
@@ -1845,7 +1857,7 @@ if(BUILD_TESTING)
         src/hooks/menu_music_metadata.cpp src/ui/dtb_author.cpp src/ui/menu_options.cpp)
     target_include_directories(rb_blitz_menu_music_runtime_tests PRIVATE src
         "${REXSDK_DIR}/thirdparty/inja/third_party/include")
-    target_link_libraries(rb_blitz_menu_music_runtime_tests PRIVATE rex::sdk)
+    target_link_libraries(rb_blitz_menu_music_runtime_tests PRIVATE rex::sdk rb_blitz_song_versions)
     rexglue_configure_target(rb_blitz_menu_music_runtime_tests)
     add_test(NAME menu_music_runtime COMMAND rb_blitz_menu_music_runtime_tests)
     add_executable(rb_blitz_startup_splasher_tests tests/startup_splasher_tests.cpp)
@@ -2308,6 +2320,7 @@ if(BUILD_TESTING)
     )
     target_include_directories(rb_blitz_song_management_tests PRIVATE src
         "${REXSDK_DIR}/thirdparty/inja/third_party/include")
+    target_link_libraries(rb_blitz_song_management_tests PRIVATE rb_blitz_song_versions)
     add_test(NAME song_management COMMAND rb_blitz_song_management_tests)
 
     # P5 of the RhythmVerse store plan: the download pipeline. SDK-free and hermetic - the

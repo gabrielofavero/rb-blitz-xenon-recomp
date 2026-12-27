@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "settings/menu_payload.h"
+#include "ui/content_progress.h"
 #include "hooks/offline_powerups.h"
 #include "input/touch_controls.h"
 #include "loading/hidden_tips.h"
@@ -1794,6 +1795,7 @@ bool SetDiscoveryStartLabel(std::vector<Node>* roots) {
           // Numeric on purpose: the byte-neutral offline-prompt edit removes the
           // unused StartEnumeratingContent definition to pay for its transitions.
           waiting.kids[0] = Node::Int(28);
+          waiting.kids[1] = Node::Symbol("rbbz_discovery_scanning");
           node.kids.insert(node.kids.end() - 1, std::move(waiting));
           return true;
         }
@@ -1822,6 +1824,9 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool por
   const auto query = [&](const char* name) {
     return cmd({sym("file_exists"),Node::String(std::string("rbbz-graphics/")+name)});
   };
+  const auto discovery = [&](const char* name) {
+    return cmd({sym("file_exists"), Node::String(std::string("rbbz-discovery/") + name)});
+  };
   const auto call = [&](const char* method) { return cmd({Node::Var("this"),sym(method)}); };
   const auto pending = Node::Property({sym("rbbz_graphics_pending")});
   const auto set_pending = [&](bool v) { return cmd({sym("set"),pending,sym(v?"TRUE":"FALSE")}); };
@@ -1837,7 +1842,7 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool por
       const bool jump = b.tag == kCommand && b.kids.size() == 3 && b.kids[0].text == "ui" &&
           b.kids[1].text == "goto_screen" && b.kids[2].text == "splash_screen";
       if (!state || !jump) continue;
-      continuation = cmd({sym("do"),set_pending(false),a,b});
+      continuation = cmd({sym("do"),set_pending(false),discovery("return"),a,b});
       n.kids[i] = call("rbbz_begin_graphics");
       n.kids.erase(n.kids.begin()+i+1);
       ++replaced;
@@ -1878,6 +1883,57 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool por
   const auto directory_set = [&](const char* property, Node value) {
     return cmd({cmd({Node::Var("this"),sym("loaded_dir")}),sym("set"),sym(property),std::move(value)});
   };
+  const auto set = [&](const Node& target, Node value) {
+    return cmd({sym("set"), target, std::move(value)});
+  };
+  const auto is = [&](const Node& value, int number) {
+    return cmd({sym("=="), value, Node::Int(number)});
+  };
+  const auto content_status = Node::Property({sym("rbbz_discovery_status")});
+  const auto last_phase = Node::Property({sym("rbbz_discovery_last_phase")});
+  const auto last_fill = Node::Property({sym("rbbz_discovery_last_fill")});
+  auto* enter = PanelMethod(&staged, "server_connect_panel", "enter");
+  auto* update = PanelMethod(&staged, "server_connect_panel", "update_state");
+  if (!enter || !update || update->kids.size() < 3 ||
+      update->kids[1].tag != kArray || update->kids[1].kids.empty() ||
+      update->kids[1].kids[0].text != "state") {
+    if (why) *why = "missing connect progress lifecycle";
+    return false;
+  }
+  enter->kids.insert(enter->kids.begin() + 1, {
+      discovery("enter"), set(content_status, Node::Int(0)),
+      set(last_fill, Node::Int(-1)),
+      directory_set("current_content", Node::Int(-1)),
+      directory_set("total_content", Node::Int(-1)), call("rbbz_discovery_poll")});
+  update->kids.insert(update->kids.begin() + 2, {
+      set(content_status, cmd({sym("||"), is(Node::Var("state"), 28), is(Node::Var("state"), 29)})),
+      set(last_phase, Node::Int(-1))});
+  panel->kids.push_back(Node::Array({sym("rbbz_discovery_status"), Node::Int(0)}));
+  panel->kids.push_back(Node::Array({sym("rbbz_discovery_last_phase"), Node::Int(-1)}));
+  panel->kids.push_back(Node::Array({sym("rbbz_discovery_last_fill"), Node::Int(-1)}));
+  const auto phase = Node::Var("rbbz_discovery_phase");
+  const auto fill = Node::Var("rbbz_discovery_fill");
+  const auto phase_label = [&](content_progress::Phase p, const char* token) {
+    return Node::Array({Node::Int(static_cast<int>(p)), sym(token)});
+  };
+  panel->kids.push_back(Node::Array({sym("rbbz_discovery_poll"),
+      cmd({sym("do"), Node::Array({fill, discovery("fill")}),
+      cmd({sym("unless"), cmd({sym("=="), fill, last_fill}),
+          set(last_fill, fill), directory_set("current_content", fill),
+          directory_set("total_content", cmd({sym("if_else"), is(fill, -1), Node::Int(-1), Node::Int(100)}))}),
+      cmd({sym("if"), cmd({sym("&&"), content_status, cmd({sym("!"), pending})}),
+          cmd({sym("do"),
+              Node::Array({phase, discovery("phase")}),
+              cmd({sym("unless"), cmd({sym("=="), phase, last_phase}),
+                  set(last_phase, phase),
+                  cmd({sym("status.lbl"), sym("set"), sym("text_token"),
+                      cmd({sym("switch"), phase,
+                          phase_label(content_progress::Phase::kScanning, "rbbz_discovery_scanning"),
+                          phase_label(content_progress::Phase::kIndexing, "rbbz_discovery_indexing"),
+                          phase_label(content_progress::Phase::kEnumerating, "rbbz_discovery_enumerating"),
+                          phase_label(content_progress::Phase::kMounting, "rbbz_discovery_mounting"),
+                          phase_label(content_progress::Phase::kFinalizing, "rbbz_discovery_finalizing"),
+                          sym(menu_options::kEnumeratingContentKey)})})})})})})}));
   panel->kids.push_back(Node::Array({sym("rbbz_graphics_pending"),sym("FALSE")}));
   panel->kids.push_back(Node::Array({sym("rbbz_finish_graphics"),continuation}));
   panel->kids.push_back(Node::Array({sym("rbbz_begin_graphics"),cmd({sym("unless"),pending,
@@ -1895,12 +1951,14 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool por
               cmd({sym("continue.ihp"),sym("set_showing"),portrait ? sym("TRUE") : failed}),
               cmd({sym("back.ihp"),sym("set_showing"),portrait ? failed : sym("TRUE")}),
               showing("skip.ihp",false),
-              showing("enter_name.grp",false),showing("enter_password.grp",false),
-              directory_set("current_content",query("current")),directory_set("total_content",query("total"))})})})}));
-  panel->kids.push_back(Node::Array({sym("poll"),call("rbbz_graphics_poll")}));
+              showing("enter_name.grp",false),showing("enter_password.grp",false)})})})}));
+  panel->kids.push_back(Node::Array({sym("poll"),call("rbbz_graphics_poll"),
+                                    call("rbbz_discovery_poll")}));
   if (auto* exit = PanelMethod(&staged,"server_connect_panel","exit")) {
+    exit->kids.push_back(discovery("leave"));
     exit->kids.push_back(query("cancel")); exit->kids.push_back(set_pending(false));
-  } else panel->kids.push_back(Node::Array({sym("exit"),query("cancel"),set_pending(false)}));
+  } else panel->kids.push_back(Node::Array({sym("exit"),discovery("leave"),
+                                          query("cancel"),set_pending(false)}));
   *roots = std::move(staged);
   return true;
 }
@@ -1983,13 +2041,9 @@ bool BypassAutomaticUnlockError(std::vector<Node>* roots, std::string* why) {
   }
   const auto sym = [](const char* s) { return Node::Symbol(s); };
   const auto cmd = [](std::vector<Node> kids) { return Node::Command(std::move(kids)); };
-  // The automatic error transition occupies several rendered frames. Keep
-  // the title's own scene behind its hidden error panel until discovery takes
-  // over; the opaque error panel still covers it for every other token.
-  panels->kids.insert(panels->kids.begin() + 2, sym("splash_panel"));
-  // The screen transition can present its panel before error_screen.enter runs.
-  // Hide the guest's panel when it loads, then reveal it on the original error
-  // branch. This keeps every other error visible without a host overlay.
+  // Keep the native screen's panel ownership. Sharing the title panel here
+  // draws its menu through the error scene and also activates it before the
+  // native Continue transition returns to it.
   visual->kids.push_back(Node::Array({sym("load"),
       cmd({Node::Var("this"), sym("set_showing"), sym("FALSE")})}));
   std::vector<Node> original{sym("do")};
@@ -5380,6 +5434,11 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
         }
       }
       for (const auto& [token, key] : {
+               std::pair{"rbbz_discovery_scanning", "recomp.discovery.scanning"},
+               std::pair{"rbbz_discovery_indexing", "recomp.discovery.indexing"},
+               std::pair{"rbbz_discovery_enumerating", "recomp.discovery.enumerating"},
+               std::pair{"rbbz_discovery_mounting", "recomp.discovery.mounting"},
+               std::pair{"rbbz_discovery_finalizing", "recomp.discovery.finalizing"},
                std::pair{"rbbz_graphics_checking", "recomp.graphics.checking"},
                std::pair{"rbbz_graphics_preparing", "recomp.graphics.preparing"},
                std::pair{"rbbz_graphics_failed", "recomp.graphics.failed"},

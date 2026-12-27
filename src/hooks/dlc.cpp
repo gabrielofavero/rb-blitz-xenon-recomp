@@ -62,6 +62,7 @@
 // needs a runtime.
 
 #include "hooks/dlc.h"
+#include "hooks/content_progress.h"
 
 #include "localization/catalog.h"
 #include "ui/notifications.h"
@@ -597,7 +598,7 @@ void RebuildPackagePaths(const std::vector<fs::LibraryItem>& library) {
   for (const auto& item : library) {
     g_package_paths.push_back(item.host_path);
     g_package_sources.emplace(item.host_path.lexically_normal(),
-                              LibraryPackageSource{item.file_name, item.original_folder});
+                              LibraryPackageSource{item.GuestFileName(), item.original_folder});
   }
 }
 
@@ -669,7 +670,7 @@ RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
   scan.deletion = store::PendingDeletionRefresh();
   scan.items.reserve(library.items.size());
   for (const auto& item : library.items) {
-    scan.items.push_back({item.host_path, item.file_name, item.title_id,
+    scan.items.push_back({item.host_path, item.GuestFileName(), item.title_id,
                           rex::kernel::XContentType(item.content_type)});
   }
   // The same order RebuildPackagePaths() produces, built locally: the worker must not
@@ -685,7 +686,7 @@ RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
   for (const auto& item : library.items) {
     scan.paths.push_back(item.host_path);
     scan.sources.emplace(item.host_path.lexically_normal(),
-                         LibraryPackageSource{item.file_name, item.original_folder});
+                         LibraryPackageSource{item.GuestFileName(), item.original_folder});
   }
   return scan;
 }
@@ -1097,7 +1098,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     std::vector<rex::xam::ContentSourceItem> items;
     items.reserve(library.items.size());
     for (const auto& item : library.items) {
-      items.push_back({item.host_path, item.file_name, item.title_id,
+      items.push_back({item.host_path, item.GuestFileName(), item.title_id,
                        rex::kernel::XContentType(item.content_type)});
     }
     if (!PublishSources(content_manager, std::move(items))) return false;
@@ -1163,7 +1164,7 @@ bool PublishInitialScanIfReady() {
     std::vector<rex::xam::ContentSourceItem> items;
     items.reserve(completed.library.items.size());
     for (const auto& item : completed.library.items) {
-      items.push_back({item.host_path, item.file_name, item.title_id,
+      items.push_back({item.host_path, item.GuestFileName(), item.title_id,
                        rex::kernel::XContentType(item.content_type)});
     }
     published = PublishSources(content_manager, std::move(items));
@@ -1273,23 +1274,30 @@ void PublishPendingRefresh() {
 }
 
 bool RefreshReadyForDiscovery() {
-  if (store::PackageDeletionInProgress()) return false;
-  if (!PublishInitialScanIfReady()) return false;
+  using content_progress::Phase;
+  const auto scanning = [] {
+    content_progress::ObserveDiscoveryGate(Phase::kScanning);
+    return false;
+  };
+  if (store::PackageDeletionInProgress()) return scanning();
+  if (!PublishInitialScanIfReady()) return scanning();
   // Check running first: Finish() publishes pending before clearing running.
   // A scan that finishes during this check is picked up on the next frame.
-  if (g_refresh_state.Running()) return false;
+  if (g_refresh_state.Running()) return scanning();
   PublishPendingRefresh();
   if (g_refresh_state.Running() || g_refresh_state.Pending() || g_refresh_publishing.load())
-    return false;
+    return scanning();
   const auto deletion = store::PendingDeletionRefresh();
   if (deletion && g_published_deletion.load() != deletion) {
     RefreshConfigured();
-    return false;
+    return scanning();
   }
   if (!library::CatalogReady()) {
+    content_progress::ObserveDiscoveryGate(Phase::kIndexing);
     store::RequestLibraryRefresh("native song discovery");
     return false;
   }
+  content_progress::ObserveDiscoveryGate(Phase::kEnumerating);
   return true;
 }
 

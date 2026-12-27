@@ -18,6 +18,13 @@ struct ProfileRenderResources {
   std::array<uint32_t, 2> tile_layout{};
 };
 
+// The guest compares unsigned distances from the current issue cursor. An
+// untagged resource and a resource at the completed cursor can be released.
+constexpr bool GuestRenderResourceInFlight(uint32_t resource_cursor, uint32_t issued_cursor,
+                                          uint32_t completed_cursor) {
+  return resource_cursor && issued_cursor - resource_cursor < issued_cursor - completed_cursor;
+}
+
 // Keep the current frame bound through preparation. A later guest swap
 // boundary separates the last preparation step from the actual replacement.
 class ProfileFramePreparation {

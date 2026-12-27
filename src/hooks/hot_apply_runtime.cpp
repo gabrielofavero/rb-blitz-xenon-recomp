@@ -52,6 +52,7 @@ constexpr HotRow kHotRows[] = {
     {SettingId::kShowRunComparison, "interface.show_run_comparison", "show_run_comparison"},
     {SettingId::kLoadGuard, "general.load_guard", "song_load_guard"},
     {SettingId::kHiddenSongsInSearch, "interface.hidden_songs_in_search", "hidden_songs_in_search"},
+    {SettingId::kGroupSongVersions, "interface.group_song_versions", "group_song_versions"},
     {SettingId::kAutoHideFailedSongs, "interface.auto_hide_failed_songs", "auto_hide_failed_songs"},
     {SettingId::kVsync, "graphics.vsync", "vsync"},
     {SettingId::kFiltering, "graphics.filtering", "anisotropic_override"},

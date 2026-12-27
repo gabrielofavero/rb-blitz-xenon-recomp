@@ -1115,7 +1115,7 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
   std::set<std::string> package_names;
   for (const auto& item : library.items) {
     if (item.title_id == kIdentity.title_id && item.content_type == kIdentity.content_type)
-      package_names.insert(LowerAscii(item.file_name));
+      package_names.insert(LowerAscii(item.GuestFileName()));
   }
   const auto append = [&](const fs::path& path, const std::string& generation, bool archive,
                           auto hash_source, auto prepare, std::vector<std::string>* pack_rejected = nullptr,

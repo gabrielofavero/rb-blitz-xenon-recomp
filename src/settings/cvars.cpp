@@ -109,6 +109,8 @@ std::string_view CvarForSetting(SettingId id) {
       return "song_load_guard";
     case SettingId::kHiddenSongsInSearch:
       return "hidden_songs_in_search";
+    case SettingId::kGroupSongVersions:
+      return "group_song_versions";
     case SettingId::kAutoHideFailedSongs:
       return "auto_hide_failed_songs";
     case SettingId::kStartup:

@@ -593,8 +593,40 @@ int main() {
     CHECK_EQ(warm_stats.reused, kMinParallelScanFiles + 4);
     CHECK_EQ(warm_stats.read, 0);
     CHECK_EQ(warm.items.size(), cold.items.size());
-    for (const LibraryItem& item : cold.items)
-      CHECK_TRUE(FindItem(warm, item.title_id, item.content_type, item.file_name) != nullptr);
+    for (const LibraryItem& item : cold.items) {
+      const auto* warm_item = FindItem(warm, item.title_id, item.content_type, item.file_name);
+      CHECK_TRUE(warm_item != nullptr);
+      if (warm_item) CHECK_TRUE(warm_item->GuestFileName() == item.GuestFileName());
+    }
+  }
+
+  BeginCase("replacing a flat package changes only its guest song-cache key");
+  {
+    Scratch s;
+    const auto library = s.base / "library";
+    const auto replaced = library / "A replacement with the same package filename";
+    const auto unchanged = library / "Unchanged song";
+    const auto cache = s.base / "identities.cache";
+    WritePackage(replaced, "CON ", kRb3TitleId, kSavedGame);
+    WritePackage(unchanged, "CON ", kRb3TitleId, kSavedGame);
+    const auto initial = ScanDlcLibrariesCached({library}, cache, 0, 1);
+    const auto before = fs::last_write_time(replaced);
+    WritePackage(replaced, "CON ", kRb3TitleId, kSavedGame);
+    fs::last_write_time(replaced, before + std::chrono::seconds(4));
+    const auto refresh = ScanDlcLibraries({library}, 0, 1);
+    LibraryScanCacheStats boot_stats;
+    const auto reboot = ScanDlcLibrariesCached({library}, cache, 0, 1, &boot_stats);
+    CHECK_EQ(boot_stats.read, size_t{1});
+    CHECK_EQ(boot_stats.reused, size_t{1});
+    for (const auto& item : initial.items) {
+      const auto* after_refresh = FindItem(refresh, item.title_id, item.content_type, item.file_name);
+      const auto* after_reboot = FindItem(reboot, item.title_id, item.content_type, item.file_name);
+      CHECK_TRUE(after_refresh && after_reboot);
+      if (!after_refresh || !after_reboot) continue;
+      CHECK_TRUE(after_refresh->GuestFileName() == after_reboot->GuestFileName());
+      CHECK_TRUE(after_reboot->GuestFileName().size() <= 30);
+      CHECK_EQ(after_reboot->GuestFileName() != item.GuestFileName(), item.host_path == replaced);
+    }
   }
 
   return Finish();

@@ -170,10 +170,13 @@ void TestSongManagementSettings() {
   });
   const std::string search = "interface.hidden_songs_in_search";
   const std::string auto_hide = "interface.auto_hide_failed_songs";
+  const std::string versions = "interface.group_song_versions";
   CHECK_TRUE(h.Holds(search, WireValue::Bool(true)));
   CHECK_TRUE(h.Holds(auto_hide, WireValue::Bool(true)));
+  CHECK_TRUE(h.Holds(versions, WireValue::Bool(true)));
   CHECK_TRUE(h.Send("rbbz-settings/set/" + search + "/b:0").status == Status::kOk);
   CHECK_TRUE(h.Send("rbbz-settings/set/" + auto_hide + "/b:0").status == Status::kOk);
+  CHECK_TRUE(h.Send("rbbz-settings/set/" + versions + "/b:0").status == Status::kOk);
   CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
   CHECK_FALSE(h.sink.last_commit_requires_restart());
 
@@ -182,6 +185,7 @@ void TestSongManagementSettings() {
   again.Boot(nullptr, PathEntry{}, &migration, true);
   CHECK_FALSE(again.EffectiveValue(SettingId::kHiddenSongsInSearch).boolean);
   CHECK_FALSE(again.EffectiveValue(SettingId::kAutoHideFailedSongs).boolean);
+  CHECK_FALSE(again.EffectiveValue(SettingId::kGroupSongVersions).boolean);
   Value on;
   on.kind = ValueKind::kBool;
   on.boolean = true;
@@ -194,6 +198,7 @@ void TestSongManagementSettings() {
   CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
   CHECK_TRUE(h.Holds(search, WireValue::Bool(true)));
   CHECK_TRUE(h.Holds(auto_hide, WireValue::Bool(true)));
+  CHECK_TRUE(h.Holds(versions, WireValue::Bool(true)));
   CHECK_EQ(count, 2u);
 
   CHECK_TRUE(h.Holds("song_management.has_hidden", WireValue::Bool(true)));

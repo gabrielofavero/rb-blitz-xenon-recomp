@@ -33,6 +33,13 @@ XBOX_MENU_SAMPLE = re.compile(
     r"render: mobile scale mode=(quality|performance) context=interface route=\d+ "
     r"tier=(\d+)p ceiling=\d+p size=\d+x(\d+) guest_fps=[\d.]+ ui_present_fps=([\d.]+)"
 )
+XBOX_HEADROOM_DEFERRED = re.compile(r"render: mobile (interface|gameplay) deferred (\d+)p \(app_headroom;")
+XBOX_RECLAIM = re.compile(r"Xbox D3D12 adaptive resolve reclaim: reclaimed=(\d+) bytes")
+XBOX_TARGET_RECLAIM = re.compile(r"Xbox D3D12 render target reclaim: released=(\d+) safe_submission=(\d+)")
+XBOX_BUDGET_ACCEPTED = re.compile(
+    r"render: Xbox promotion budget accepted context=(interface|gameplay) tier=(\d+)p next=(\d+)p "
+    r"app_bytes=(\d+) additional_bytes=(\d+) allowed_bytes=(\d+)"
+)
 
 
 def check(log, *, require_gameplay_trial=False, frame_timing=None, max_frame_ms=None):
@@ -120,11 +127,39 @@ def check_xbox_compact(log, minimum_height):
         raise ValueError(f"no presented adaptive menu cadence after a compact retry at {minimum_height}p or higher")
 
 
+def check_xbox_reclaim(log, context):
+    reclaim_count = 0
+    deferred = {}
+    admitted = set()
+    extent = None
+    for number, line in enumerate(log, 1):
+        if (match := XBOX_HEADROOM_DEFERRED.search(line)) and match[1] == context:
+            deferred[int(match[2])] = reclaim_count
+        if (match := XBOX_RECLAIM.search(line)) and int(match[1]) > 0:
+            reclaim_count += 1
+        if (match := XBOX_TARGET_RECLAIM.search(line)) and int(match[1]) > 0 and int(match[2]) > 0:
+            reclaim_count += 1
+        if (match := XBOX_BUDGET_ACCEPTED.search(line)) and match[1] == context:
+            tier, next_tier, headroom, additional, allowed = map(int, match.groups()[1:])
+            if not (tier < next_tier and 0 < additional <= allowed == headroom * 75 // 100):
+                raise ValueError(f"line {number}: promotion exceeds the 75% app headroom rule")
+            if next_tier in deferred and deferred.pop(next_tier) < reclaim_count:
+                admitted.add(next_tier)
+        if match := STAGED.search(line):
+            extent = (match[3], match[4]) if match[1] == context and int(match[2]) in admitted else None
+        if extent and (match := RESIZE.search(line)) and (match[3], match[4]) == extent and match[5] == "true":
+            return
+    raise ValueError(f"no {context} promotion published after graphics reclaim and renewed memory admission")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
-    parser.add_argument("--xbox-compact-minimum-height", type=int, metavar="HEIGHT",
-                        help="check a menu capture for a successful compact resolve retry at this tier or higher")
+    xbox_checks = parser.add_mutually_exclusive_group()
+    xbox_checks.add_argument("--xbox-compact-minimum-height", type=int, metavar="HEIGHT",
+                             help="check a menu capture for a successful compact resolve retry at this tier or higher")
+    xbox_checks.add_argument("--xbox-reclaim-context", choices=("interface", "gameplay"),
+                             help="verify a deferred promotion publishes after unused graphics memory is reclaimed")
     parser.add_argument("--require-gameplay-trial", action="store_true",
                         help="require a staged adaptive change during the song")
     parser.add_argument("--frame-timing", type=Path, help="guest-frame-timing.csv from this run")
@@ -140,6 +175,10 @@ def main():
             if args.xbox_compact_minimum_height is not None:
                 check_xbox_compact(log, args.xbox_compact_minimum_height)
                 print("Xbox adaptive menu continued presenting after a compact resolve retry.")
+                return
+            if args.xbox_reclaim_context:
+                check_xbox_reclaim(log, args.xbox_reclaim_context)
+                print(f"Xbox {args.xbox_reclaim_context} promotion published after graphics reclamation.")
                 return
             if args.frame_timing:
                 with args.frame_timing.open(encoding="utf-8-sig", newline="") as timing:

@@ -4,6 +4,7 @@
 // See docs/engine/shader-cache.md (part 6, post-A preparation; part 7,
 // invalidation, new content and interrupted preparation).
 #include "graphics/preparation_loading.h"
+#include "hooks/content_progress.h"
 #include "graphics/preparation_assets.h"
 #include "graphics/preparation_archive.h"
 #include "graphics/preparation_settings.h"
@@ -508,6 +509,12 @@ bool LoadingQuery(std::string_view path, uint32_t* answer) {
   } else {
     PollLoading();
     if (path == "ready") {
+      if (pending && ContentReady()) {
+        const bool measured = !failed && generation && progress.generation == generation &&
+                              progress.has_catalogue;
+        rb_blitz::content_progress::ObserveGraphics(
+            progress.completed_entries(), measured ? progress.required_entries() : 0);
+      }
       if (pending && ContentReady() && (ignored || (!failed && generation && progress.generation == generation && progress.ready()))) {
         released = true; pending = false; *answer = 1;
         if (!ignored) RecordAttempt(false);

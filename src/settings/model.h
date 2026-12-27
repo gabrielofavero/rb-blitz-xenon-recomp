@@ -129,6 +129,7 @@ enum class SettingId : uint16_t {
   kScrollbarShortcuts = 108,
   kButtonLayoutMode = 109,
   kInvertFaceButtons = 110,
+  kGroupSongVersions = 111,
 };
 
 constexpr bool IsControllerLayoutSetting(SettingId id) {

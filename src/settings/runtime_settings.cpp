@@ -559,6 +559,10 @@ rex::Setting<bool> rb_blitz::settings::title::hidden_songs_in_search{
     &rb_blitz::settings::TitleSettingOwner("blitz.settings"), "hidden_songs_in_search",
     true, "Include hidden songs when searching the music library."};
 
+rex::Setting<bool> rb_blitz::settings::title::group_song_versions{
+    &rb_blitz::settings::TitleSettingOwner("blitz.settings"), "group_song_versions",
+    true, "Group matching versions into one music library row."};
+
 rex::Setting<bool> rb_blitz::settings::title::auto_hide_failed_songs{
     &rb_blitz::settings::TitleSettingOwner("blitz.settings"), "auto_hide_failed_songs",
     true, "Hide the identified song after a fatal load recovery."};

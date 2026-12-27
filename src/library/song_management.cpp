@@ -59,6 +59,7 @@ struct Catalog {
   std::map<std::string, std::vector<SongRef>, std::less<>> by_key;
   std::map<int32_t, std::vector<SongRef>> by_guest_id;
   std::map<std::filesystem::path, std::size_t> by_path;
+  SongVersionIndex versions;
   // Keep enough source information to filter old guest rows until native discovery completes.
   std::map<std::string, std::vector<DeletedSong>, std::less<>> deleted_by_key;
 
@@ -70,16 +71,19 @@ struct Catalog {
     by_key.clear();
     by_guest_id.clear();
     by_path.clear();
-    const auto add = [this](SongRef ref) {
+    std::vector<const Song*> songs;
+    const auto add = [this, &songs](SongRef ref) {
       const auto& song = At(ref);
       by_key[song.key].push_back(ref);
       if (song.guest_id > 0) by_guest_id[song.guest_id].push_back(ref);
+      if (!song.identity.empty()) songs.push_back(&song);
     };
     for (std::size_t i = 0; i < built_in.size(); ++i) add({kBuiltIn, i});
     for (std::size_t p = 0; p < packages.size(); ++p) {
       by_path.try_emplace(packages[p].path, p);
       for (std::size_t i = 0; i < packages[p].songs.size(); ++i) add({p, i});
     }
+    versions = IndexSongVersions(songs);
   }
 
   std::span<const SongRef> Candidates(std::string_view key, int32_t guest_id) const {
@@ -451,6 +455,29 @@ std::shared_ptr<const Package> FindCataloguedPackage(const std::filesystem::path
   return {catalog, &catalog->packages[found->second]};
 }
 uint64_t CatalogGeneration() { return std::atomic_load(&Shared().catalog)->generation; }
+
+bool HasSongVersions() { return !std::atomic_load(&Shared().catalog)->versions.empty(); }
+
+std::optional<SongVersion> FindSongVersion(std::string_view key, int32_t guest_id, bool on_disc,
+                                          std::string_view native_name, bool* ambiguous) {
+  if (ambiguous) *ambiguous = false;
+  const auto catalog = std::atomic_load(&Shared().catalog);
+  const auto refs = catalog->Candidates(key, guest_id);
+  const auto name = catalog->KnownContentName(refs, guest_id, on_disc, native_name);
+  const Song* resolved = nullptr;
+  for (auto ref : refs) {
+    if (!catalog->Matches(ref, guest_id, on_disc, name)) continue;
+    const auto& song = catalog->At(ref);
+    if (resolved && resolved->identity != song.identity) {
+      if (ambiguous) *ambiguous = true;
+      return {};
+    }
+    resolved = &song;
+  }
+  if (!resolved) return {};
+  const auto version = catalog->versions.find(resolved->identity);
+  return version == catalog->versions.end() ? std::nullopt : std::optional(version->second);
+}
 uint64_t VisibilityGeneration() { return std::atomic_load(&Shared().state)->visibility_generation; }
 
 std::vector<SongSource> ResolveSong(std::string_view key, int32_t guest_id,

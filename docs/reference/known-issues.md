@@ -221,6 +221,13 @@ the recommended baseline.
 See the [framerate expansion plan](../plans/finished/2026-10-25-framerate-expansion-plan.md)
 for conditions and raw log paths.
 
+**Xbox adaptive resize qualification (2026-12-27).** Series X importer
+1.0.20.0 faulted on the GPU thread after D3D12 rejected a 236 MiB MSAA depth
+allocation during a 1440p to 1530p gameplay promotion. The revised allocation
+recovery and deferred guest release need full-song console verification of
+crash recovery, visible cadence, and sustained resolution. See the
+[Xbox render memory and resize investigation](../plans/finished/2026-12-27-xbox-render-memory-and-resize.md).
+
 **Messages update route (2026-11-06):** The guest-authored UPDATE GAME hint and
 confirmation, dynamic version text, Later route, browser success/close and browser failure
 text pass code/build and host checks, but the owner reserved the final game UI test. The

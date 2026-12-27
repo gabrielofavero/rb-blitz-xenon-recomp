@@ -4968,7 +4968,7 @@ void TestRhythmVerseRows() {
 
   const std::vector<std::string> expected_store = {
       "settings_rhythmverse", "settings_mm_rhythmverse", "settings_rhythmverse_filter",
-      "settings_hidden_songs"};
+      "settings_hidden_songs", "settings_group_song_versions"};
   CHECK_TRUE(PanelRowSymbols("settings_rhythmverse_panel") == expected_store);
   const std::vector<std::string> hidden_songs = {
       "settings_hidden_songs_search", "settings_auto_hide_failed_songs", "settings_unhide_songs"};

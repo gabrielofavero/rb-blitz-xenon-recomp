@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "runner": "acceptance_song_versions.py",
+  "cases": [
+    {
+      "id": "LIBRARY-VERSIONS-01",
+      "edition": ["Retail", "Ultimate"],
+      "fixture": "Stage both Linkin Park Two Faced packages in an isolated DLC root.",
+      "expected": "A fresh profile shows one Two Faced row. Manage opens both versions without an X shortcut. Select on the RB3 version manages that edition. Back restores the group and the library row.",
+      "windows": "Run --edition retail or --edition ultimate. Guest capture and diagnostic pad on an inactive desktop."
+    },
+    {
+      "id": "LIBRARY-VERSIONS-02",
+      "edition": ["Retail", "Ultimate"],
+      "fixture": "Use the same two-version library.",
+      "expected": "Select on the group opens the versions with the X shortcut. X manages the highlighted version. Select proceeds to the ordinary play flow.",
+      "windows": "Same route as LIBRARY-VERSIONS-01."
+    },
+    {
+      "id": "LIBRARY-VERSIONS-03",
+      "edition": ["Retail", "Ultimate"],
+      "fixture": "Use the same two-version library with grouping disabled.",
+      "expected": "Both versions have separate library rows. Manage opens the selected song directly.",
+      "windows": "Use --toggle-in-game to switch the setting off in Help & Options and reopen the library in the same process. Use --ungrouped to exercise the disabled state at launch. The settings bridge tests check persistence."
+    },
+    {
+      "id": "LIBRARY-VERSIONS-04",
+      "edition": ["Retail", "Ultimate"],
+      "fixture": "Use the same two-version library and the native search prompt.",
+      "expected": "A query matching either version yields the group. Back from its version list restores the query and selection.",
+      "remaining": "The inactive-desktop pad runner needs a keyboard-text adapter. Use an authorized live session to qualify keyboard, mouse, and touch routes."
+    }
+  ],
+  "remaining": "Qualify both editions on applicable architectures and renderers, including portrait. Check group updates after Hide, Unhide, install, package deletion, and DLC Refresh."
+}

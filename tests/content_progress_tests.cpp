@@ -9,24 +9,28 @@ int main() {
   BeginCase("empty, single, structured, mixed and large enumerators use their actual sizes");
   for (uint32_t total : {0u, 1u, 21u, 1423u, 100000u}) {
     Model model;
+    model.Begin();
+    model.StartEnumeration();
     for (uint32_t i = 0; i < total; ++i) {
       model.Enumerated(4, total, kSuccess);
       CHECK_EQ(model.Get().current, i + 1);
       CHECK_EQ(model.Get().total, total);
-      CHECK_EQ(model.Get().determinate(), i + 1 < total);
     }
     model.Enumerated(4, total, kNoMoreFiles);
     CHECK_EQ(model.Get().successful, total);
     CHECK_TRUE(model.Get().active());
-    CHECK_FALSE(model.Get().determinate());
+    CHECK_EQ(model.Get().percent, total ? 45 : -1);
     model.Finalizing(); // metadata parsing/cache persistence are still pending
     CHECK_TRUE(model.Get().active());
     CHECK_TRUE(model.MenuReady());
+    CHECK_EQ(model.Get().percent, 100);
     CHECK_FALSE(model.MenuReady());
     CHECK_FALSE(model.Get().active());
   }
   BeginCase("failed and pending calls never count as successful packages");
   Model model;
+  model.Begin();
+  model.StartEnumeration();
   model.Enumerated(4, 3, kPending);
   model.Enumerated(4, 3, 0x80070057);
   CHECK_EQ(model.Get().current, 0);
@@ -36,7 +40,7 @@ int main() {
   CHECK_EQ(model.Get().current, 1);
   model.Enumerated(4, 3, kNoMoreFiles);
   CHECK_EQ(model.Get().current, 1);
-  CHECK_FALSE(model.Get().determinate());
+  CHECK_EQ(model.Get().percent, 15);
   BeginCase("each enumerator is a separate phase, including a reused handle");
   model.Enumerated(4, 2, kSuccess);
   CHECK_EQ(model.Get().batch, 2);
@@ -59,11 +63,13 @@ int main() {
   CHECK_EQ(model.Get().successful, 0);
   CHECK_EQ(model.Get().failures, 0);
   BeginCase("unknown totals never invent a percentage");
+  model.StartEnumeration();
   model.Enumerated(6, 0, kSuccess);
   CHECK_EQ(model.Get().successful, 1);
-  CHECK_FALSE(model.Get().determinate());
+  CHECK_EQ(model.Get().percent, -1);
   BeginCase("the bar's two numbers sum every batch, so parallel walks read as one count");
   model.Begin();
+  model.StartEnumeration();
   model.Enumerated(4, 1402, kSuccess);
   model.Enumerated(5, 1402, kSuccess);
   model.Enumerated(4, 1402, kSuccess);
@@ -79,5 +85,60 @@ int main() {
   model.Begin();
   CHECK_EQ(model.ItemsCounted(), 0u);
   CHECK_EQ(model.ItemsExpected(), 0u);
+
+  BeginCase("a late enumerator cannot lower the display and unknown sizes can become known");
+  model.StartEnumeration();
+  model.Enumerated(4, 1, kSuccess);
+  CHECK_EQ(model.Get().percent, 45);
+  model.Enumerated(5, 0, kSuccess);
+  model.Enumerated(5, 99, kSuccess);
+  CHECK_EQ(model.ItemsCounted(), 3u);
+  CHECK_EQ(model.ItemsExpected(), 100u);
+  CHECK_EQ(model.Get().percent, 45);
+
+  BeginCase("mounting has its own measured span, then finalization and graphics keep the fill");
+  model.SetMountTotal(4);
+  CHECK_EQ(model.Get().phase, Phase::kMounting);
+  CHECK_EQ(model.Get().percent, 45);
+  model.Mounted();
+  model.Mounted();
+  CHECK_EQ(model.Get().percent, 67);
+  model.Enumerated(5, 99, kSuccess);
+  CHECK_EQ(model.Get().phase, Phase::kMounting);
+  CHECK_EQ(model.Get().percent, 67);
+  model.SetMountTotal(2);
+  CHECK_EQ(model.Get().percent, 67);
+  model.Mounted();
+  model.Mounted();
+  model.Mounted();
+  CHECK_EQ(model.Get().percent, 90);
+  model.Finalizing();
+  model.Graphics(0, 0);
+  CHECK_EQ(model.Get().percent, 90);
+  model.Graphics(10, 10);
+  CHECK_EQ(model.Get().percent, 99);
+  model.Graphics(0, 0);  // A failed/retried graphics generation has no new total.
+  CHECK_EQ(model.Get().percent, 99);
+  CHECK_TRUE(model.MenuReady());
+  CHECK_EQ(model.Get().percent, 100);
+
+  BeginCase("Back ends the attempt; a cached or empty retry can finish without a measured total");
+  model.Begin();
+  model.WaitingForSources(true);
+  CHECK_EQ(model.Get().phase, Phase::kIndexing);
+  model.StartEnumeration();
+  model.Enumerated(2, 2, kSuccess);
+  CHECK_TRUE(model.Abandon());
+  model.Enumerated(2, 2, kSuccess);
+  CHECK_FALSE(model.MenuReady());
+  CHECK_EQ(model.Get().percent, 22);
+  model.Begin();
+  model.LoadingCache();
+  CHECK_EQ(model.Get().phase, Phase::kLoadingCache);
+  model.SetMountTotal(0);
+  model.Graphics(0, 0);
+  CHECK_EQ(model.Get().percent, -1);
+  CHECK_TRUE(model.MenuReady());
+  CHECK_EQ(model.Get().percent, 100);
   return Finish();
 }

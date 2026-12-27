@@ -295,12 +295,20 @@ that directory nor its write access.
 
 ## 4.1 Current library scan and Refresh Songs
 
-Every boot scans configured flat library roots and reads package headers using
-`dlc_scan_threads`. The host does not persist or consult a flat-library cache.
+Every boot scans configured flat library roots. The host reuses cached header
+identities for files with the same path, size, and modification time. It reads
+new and changed package headers using `dlc_scan_threads`.
 Refresh Songs is an optional main-menu shortcut, Off by default. When visible,
 it sends the title to `server_connect_screen`; a later native discovery pass
 starts a host worker scan, waits for the fresh list, and then creates guest
-enumerators. The title's own `songcache` remains separate and authoritative.
+enumerators. Flat STFS packages expose a short guest filename derived from the
+source path, size, and modification time. The guest keys its song metadata by
+that filename, so replacing a container at the same path triggers a metadata reread.
+The short name fits the title's playback reopen as well as its enumeration.
+Existing flat STFS entries are reread once when upgrading from the old filenames.
+Older official DLC can include the fixed `(fake {== $SONG_VERSION 0})` comparison
+in text metadata. The package validator recognizes that field and continues to
+reject other executable metadata.
 The retail Download Content row remains independently available through its
 main-menu visibility setting. See [main-menu.md](../engine/main-menu.md) §7.1.
 
@@ -620,7 +628,17 @@ and the boot log carries `relabelled the downloadable-content row "Download Cont
 315592934` — and a boot whose enumeration came out of the cache draws `Loading Song Cache` on
 the discovery screen instead of `Discovering Downloadable Content`.
 
-**The progress bar.** The discovery screen also has a progress bar — on PS3 and on the
+**The current progress bar.** Startup, Refresh Songs, and discovery after a
+store install share the connect panel's native bar. The panel shows a status
+while scanning or indexing and keeps the last measured fill while a total is
+unavailable. Aggregate enumeration occupies the first 45%, native mounting
+occupies the next 45%, and counted graphics preparation can advance the fill to
+99%. The usable-menu receipt closes the attempt at 100%. Leaving discovery
+with Back ends the attempt at its current progress. Native phase counters and
+the panel's offline, retry, and failure actions retain their own state.
+[Run and verify DLC-PROGRESS-01](../plans/todo/2026-12-13-end-to-end-testing-plan.md#startup-and-setup-choice-coverage).
+
+**Historical progress implementation, October 2026.** The discovery screen also has a progress bar — on PS3 and on the
 360 build alike, it is the same asset: `ui/net/gen/server_connect.milo_xbox` carries
 `progress_bar.grp` and `content_percent.lbl`, and a Flow whose own comments read *"How
 much content we've enumerated so far"* / *"How much content we need to enumerate, -1 if

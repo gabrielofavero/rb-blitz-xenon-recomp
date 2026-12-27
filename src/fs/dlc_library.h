@@ -253,6 +253,29 @@ inline std::string UniqueLibraryFileName(const std::string_view original,
   }
 }
 
+// SongMgr keys its cached chart paths by the guest content filename. A new
+// container at the same host path must be a cache miss even if its name fits.
+inline std::string VersionedLibraryFileName(const std::filesystem::path& path,
+                                            const PackageIdentity& identity,
+                                            std::uintmax_t size, int64_t mtime,
+                                            std::set<std::string>* used) {
+  // Keep the identifier short enough for the title's playback reopen. A full
+  // 42-byte filename can enumerate and populate the cache but fail to reopen.
+  constexpr std::size_t kGuestCacheNameBytes = 30;
+  constexpr std::size_t kSuffixBytes = 17;
+  const std::string prefix = TruncateUtf8(Utf8FileName(path), kGuestCacheNameBytes - kSuffixBytes);
+  const auto revision = path.generic_u8string();
+  std::string key(revision.begin(), revision.end());
+  key += '\n' + std::to_string(size) + '\n' + std::to_string(mtime);
+  for (uint32_t attempt = 0;; ++attempt) {
+    char suffix[kSuffixBytes + 1];
+    std::snprintf(suffix, sizeof(suffix), "~%016llX",
+                  static_cast<unsigned long long>(HashFileName(key, identity, attempt)));
+    std::string candidate = prefix + suffix;
+    if (used->insert(candidate).second) return candidate;
+  }
+}
+
 // One package the content manager can list and open.
 struct LibraryItem {
   std::filesystem::path host_path;
@@ -260,6 +283,11 @@ struct LibraryItem {
   uint32_t title_id = 0;
   uint32_t content_type = 0;
   std::filesystem::path original_folder;  // for a prepared package backed by a loose song folder
+  std::string versioned_file_name;
+
+  const std::string& GuestFileName() const {
+    return versioned_file_name.empty() ? file_name : versioned_file_name;
+  }
 };
 
 struct LibraryScanResult {
@@ -809,12 +837,12 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       detail::LibraryJob job;
       job.path = entry.path();
       job.size = size_ec ? kSizeUnknown : size;
-      if (!cache_path.empty() && !size_ec) {
+      if (!size_ec) {
         std::error_code time_ec;
         const auto time = entry.last_write_time(time_ec);
-        if (!time_ec) {
+        if (!time_ec) job.mtime = static_cast<int64_t>(time.time_since_epoch().count());
+        if (!time_ec && !cache_path.empty()) {
           job.cacheable = true;
-          job.mtime = static_cast<int64_t>(time.time_since_epoch().count());
           job.cache_key = detail::CacheKey(job.path);
           if (job.cache_key.size() > detail::kMaxIdentityCacheKeyBytes) {
             job.cacheable = false;
@@ -916,6 +944,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
   // list and the name a package is filed under are all order-dependent, so replaying
   // the events is what makes the answer the one the sequential scan produced.
   std::map<uint64_t, std::set<std::string>> used_names;
+  std::map<uint64_t, std::set<std::string>> used_guest_names;
   for (const detail::LibraryWalkEvent& event : events) {
     if (!event.has_job) {
       result.rejected.push_back({event.entry, "cannot be read"});
@@ -951,8 +980,10 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       source_name = id;
     }
     std::string name = UniqueLibraryFileName(source_name, identity, &used_names[group]);
+    std::string guest_name = job.extracted ? std::string{} : VersionedLibraryFileName(
+        job.path, identity, job.size, job.mtime, &used_guest_names[group]);
     result.items.push_back(
-        {job.path, std::move(name), identity.title_id, content_type});
+        {job.path, std::move(name), identity.title_id, content_type, {}, std::move(guest_name)});
   }
 
   if (cache_stats) *cache_stats = stats;

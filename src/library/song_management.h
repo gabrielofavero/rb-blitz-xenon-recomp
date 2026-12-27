@@ -2,6 +2,7 @@
 #pragma once
 
 #include "fs/dlc_folder_snapshot.h"
+#include "library/song_versions.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -74,6 +75,11 @@ bool IsCataloguedPackage(const std::filesystem::path& path, std::string_view ide
 std::shared_ptr<const Package> FindCataloguedPackage(const std::filesystem::path& path);
 uint64_t CatalogGeneration();
 uint64_t VisibilityGeneration();
+
+// A colliding short name can require the guest's mounted-content name.
+bool HasSongVersions();
+std::optional<SongVersion> FindSongVersion(std::string_view key, int32_t guest_id, bool on_disc,
+                                          std::string_view native_name = {}, bool* ambiguous = nullptr);
 
 std::vector<SongSource> ResolveSong(std::string_view key, int32_t guest_id = 0,
                                    std::optional<bool> on_disc = std::nullopt,
