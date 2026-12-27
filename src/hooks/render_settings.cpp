@@ -6,6 +6,7 @@
 #include <cstring>
 #include <array>
 #include <mutex>
+#include <utility>
 #include "settings/resolution_profiles.h"
 #include "settings/render_profile_resources.h"
 #include "settings/portrait_render_target.h"
@@ -17,6 +18,9 @@
 #include <rex/gpu/graphics_presentation.h>
 #include <rex/kernel/xboxkrnl.h>
 #include "input/native_menu.h"
+#if defined(_WIN32)
+#include <rex/diagnostics/compile_trace.h>
+#endif
 #if defined(RB_BLITZ_IOS)
 #include "diag/framerate_probe.h"
 #include "settings/ios_resize_settling.h"
@@ -74,6 +78,52 @@ struct DesktopDisplayChange {
 DesktopDisplayChange g_desktop_display_change;
 uint64_t g_desktop_display_generation = 0;
 std::atomic<bool> g_desktop_display_pending{false};
+#if defined(_WIN32)
+std::atomic<bool> g_d3d12_resize_enabled{false};
+std::atomic<uint64_t> g_d3d12_profile_generation{0};
+std::atomic<uint64_t> g_d3d12_profile_revision{0};
+thread_local std::pair<uint64_t, uint32_t> g_d3d12_frame_reset_renderer;
+thread_local uint64_t g_d3d12_frame_reset_sequence = 0;
+#endif
+
+#if defined(RB_BLITZ_IOS) || defined(_WIN32)
+struct ProfileResizeKey {
+  uint64_t generation;
+  uint64_t route;
+  uint64_t geometry_version;
+  uint64_t surface;
+  uint8_t* base;
+  uint32_t renderer;
+  uint32_t device;
+  uint32_t current_color;
+  uint32_t current_depth;
+  uint32_t flags;
+  rb_blitz::settings::MobileRenderScaleMode mode;
+  bool gameplay;
+  bool compact;
+  uint64_t display_change = 0;
+  uint64_t profile_revision = 0;
+
+  bool operator==(const ProfileResizeKey&) const = default;
+};
+
+struct PendingProfileResize {
+  ProfileResizeKey key;
+  std::optional<int> tier;
+  uint32_t attempt;
+  rb_blitz::settings::DisplayMode guest_size;
+  rb_blitz::settings::ProfileFramePreparation preparation;
+  rb_blitz::settings::ProfileRenderResources resources;
+  double max_prepare_ms = 0;
+#if defined(_WIN32)
+  uint64_t prepare_started_us = 0;
+#endif
+};
+#endif
+
+#if defined(_WIN32)
+std::optional<PendingProfileResize> g_d3d12_pending_resize;
+#endif
 
 #if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
 using namespace rb_blitz::settings;
@@ -170,36 +220,8 @@ bool g_ios_gameplay_entered = false;
 DisplayMode g_ios_adaptive_drawable;
 thread_local std::pair<uint64_t, uint32_t> g_ios_frame_reset_renderer;
 
-struct IOSResizeKey {
-  uint64_t generation;
-  uint64_t route;
-  uint64_t geometry_version;
-  uint64_t surface;
-  uint8_t* base;
-  uint32_t renderer;
-  uint32_t device;
-  uint32_t current_color;
-  uint32_t current_depth;
-  uint32_t flags;
-  MobileRenderScaleMode mode;
-  bool gameplay;
-  bool compact;
-
-  bool operator==(const IOSResizeKey&) const = default;
-};
-
-struct IOSPendingResize {
-  IOSResizeKey key;
-  std::optional<int> tier;
-  uint32_t attempt;
-  DisplayMode guest_size;
-  ProfileFramePreparation preparation;
-  ProfileRenderResources resources;
-  double max_prepare_ms = 0;
-};
-
 struct IOSDeferredFrameResize {
-  IOSResizeKey key;
+  ProfileResizeKey key;
   DisplayMode output;
   MobileClock::time_point started, retry_after;
   bool reported_blocker = false;
@@ -207,7 +229,7 @@ struct IOSDeferredFrameResize {
 
 std::mutex g_ios_resize_mutex;
 std::atomic<uint64_t> g_ios_profile_generation{0};
-std::optional<IOSPendingResize> g_ios_pending_resize;
+std::optional<PendingProfileResize> g_ios_pending_resize;
 std::optional<IOSDeferredFrameResize> g_ios_deferred_frame_resize;
 uint32_t g_ios_resize_attempt = 0;
 uint64_t g_ios_settling_profile_generation = 0;
@@ -250,7 +272,7 @@ void LogIOSResizeMemory(const rex::gpu::ResizeMemoryState& memory) {
 
 // Called with both the profile and resize locks held. The gameplay tier lives
 // across pauses, so restoring it can increase memory without an adaptive trial.
-bool DeferIOSFrameResize(const IOSResizeKey& key, int tier, const GuestScreenPlan& plan,
+bool DeferIOSFrameResize(const ProfileResizeKey& key, int tier, const GuestScreenPlan& plan,
                          DisplayMode drawable, bool geometry_change) {
   const auto current = CurrentInternalRenderSize();
   const DisplayMode next{plan.guest_size.width * plan.draw_scale,
@@ -693,7 +715,7 @@ rb_blitz::settings::DisplayMode MobileProfilePixels(
 
 void rb_blitz::settings::ConfigureResolutionProfiles(DisplayMode native, int draw_scale, bool mobile,
     const std::map<SettingId, Value>& values, bool device, MobileRenderScaleMode mode,
-    MobileModeCeiling ceiling, bool native_msaa) {
+    MobileModeCeiling ceiling, bool native_msaa, [[maybe_unused]] bool d3d12) {
   std::lock_guard lock(g_profiles_mutex);
   g_native = native.width > 0 && native.height > 0 ? native : DisplayMode{1280,720};
   g_profile_scale = draw_scale;
@@ -706,6 +728,9 @@ void rb_blitz::settings::ConfigureResolutionProfiles(DisplayMode native, int dra
   g_desktop_display_pending.store(false, std::memory_order_release);
 #if defined(RB_BLITZ_IOS)
   g_ios_profile_generation.fetch_add(1, std::memory_order_relaxed);
+#elif defined(_WIN32)
+  g_d3d12_profile_generation.fetch_add(1, std::memory_order_relaxed);
+  g_d3d12_resize_enabled = d3d12;
 #endif
   g_portrait_target_widths = 0;
   g_internal_render_size = 0;
@@ -776,6 +801,9 @@ bool rb_blitz::settings::QueueResolutionProfile(SettingId id, const Value& value
     return false;
   }
   g_profiles[id] = value;
+#if defined(_WIN32)
+  g_d3d12_profile_revision.fetch_add(1, std::memory_order_relaxed);
+#endif
   if (g_desktop_display_change.profiles.contains(id)) {
     g_desktop_display_change.profiles[id] = value;
     g_desktop_display_change.generation = ++g_desktop_display_generation;
@@ -1010,7 +1038,7 @@ void ReleaseProfileResources(PPCContext& ctx, uint8_t* base, const std::array<ui
 }
 
 #if defined(RB_BLITZ_IOS)
-void DiscardIOSResize(const PPCContext& caller, const IOSResizeKey& current, bool cancel_trial,
+void DiscardIOSResize(const PPCContext& caller, const ProfileResizeKey& current, bool cancel_trial,
                       std::string_view reason) {
   if (!g_ios_pending_resize) return;
   const auto discarded = std::exchange(g_ios_pending_resize, std::nullopt);
@@ -1029,6 +1057,27 @@ void DiscardIOSResize(const PPCContext& caller, const IOSResizeKey& current, boo
   rex::ppc::OpenCallFrame(ctx, current.base, 768);
   ReleaseProfileResources(ctx, current.base, discarded->resources.handles);
   LogIOSResizePhase(discarded->attempt, "discarded", reason);
+}
+#endif
+
+#if defined(_WIN32)
+void DiscardD3D12Resize(const PPCContext& caller, const ProfileResizeKey& current) {
+  const auto discarded = std::exchange(g_d3d12_pending_resize, std::nullopt);
+  if (discarded->key.generation != current.generation || discarded->key.base != current.base)
+    return;
+  {
+    std::lock_guard lock(g_profiles_mutex);
+#if defined(RB_BLITZ_XBOX_UWP)
+    g_mobile_windows[discarded->key.gameplay ? 1 : 0].controller.Defer();
+#else
+    auto& window = g_desktop_windows[discarded->key.gameplay ? 1 : 0];
+    window.controller.Defer();
+    window.started = {};
+#endif
+  }
+  PPCContext ctx = caller;
+  rex::ppc::OpenCallFrame(ctx, current.base, 768);
+  ReleaseProfileResources(ctx, current.base, discarded->resources.handles);
 }
 #endif
 
@@ -1171,13 +1220,30 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     g_ios_resize_settling = {};
     g_ios_settling_profile_generation = profile_generation;
   }
-  const IOSResizeKey resize_key{profile_generation, route, geometry.version, geometry.surface,
+  const ProfileResizeKey resize_key{profile_generation, route, geometry.version, geometry.surface,
       base, renderer, read(452), read(800), read(808), read(796), requested_mode, game, compact};
   if (g_ios_deferred_frame_resize && g_ios_deferred_frame_resize->key != resize_key)
     g_ios_deferred_frame_resize.reset();
   if (g_ios_pending_resize && (g_ios_pending_resize->key != resize_key ||
       (g_ios_pending_resize->tier && !gate.empty())))
     DiscardIOSResize(caller, resize_key, true, "render_context_changed");
+#elif defined(_WIN32)
+#if defined(RB_BLITZ_XBOX_UWP)
+  const auto resize_mode = requested_mode;
+  const auto resize_route = route;
+  const bool resize_route_stable = gate.empty() && !awaiting_geometry;
+#else
+  const auto resize_mode = desktop_mode;
+  const auto resize_route = desktop_route;
+  const bool resize_route_stable = desktop_stable && desktop.settings.empty() && !geometry_change;
+#endif
+  const auto profile_generation = g_d3d12_profile_generation.load(std::memory_order_relaxed);
+  const ProfileResizeKey resize_key{profile_generation, resize_route, geometry.version, geometry.surface,
+      base, renderer, read(452), read(800), read(808), flags, resize_mode, game, compact,
+      desktop.generation, g_d3d12_profile_revision.load(std::memory_order_relaxed)};
+  if (g_d3d12_pending_resize &&
+      (g_d3d12_pending_resize->key != resize_key || !resize_route_stable))
+    DiscardD3D12Resize(caller, resize_key);
 #endif
   {
     std::lock_guard lock(g_profiles_mutex);
@@ -1194,6 +1260,9 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       auto& window = g_mobile_windows[game ? 1 : 0];
 #if defined(RB_BLITZ_IOS)
       if (g_ios_pending_resize) mobile_trial = g_ios_pending_resize->tier;
+      else
+#elif defined(RB_BLITZ_XBOX_UWP)
+      if (g_d3d12_pending_resize) mobile_trial = g_d3d12_pending_resize->tier;
       else
 #endif
       if (awaiting_geometry) {
@@ -1249,7 +1318,11 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       }
       if (IsAdaptiveMobileMode(mode) && pixels.height > 720) {
         const bool stable = !first_frame && !geometry_change && desktop.settings.empty() && desktop_stable;
-        desktop_trial = SampleDesktopTier(window, game, stable, desktop_route);
+#if defined(_WIN32)
+        if (g_d3d12_pending_resize) desktop_trial = g_d3d12_pending_resize->tier;
+        else
+#endif
+          desktop_trial = SampleDesktopTier(window, game, stable, desktop_route);
         pixels = DesktopResolutionAtTier(pixels, desktop_trial.value_or(window.controller.tier()));
       }
     }
@@ -1364,6 +1437,12 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       runtime->AcknowledgeResolutionProfile(active, requested_profile, applied, error);
   };
   const auto defer = [&]([[maybe_unused]] std::string_view reason) {
+#if defined(_WIN32)
+    if (g_d3d12_pending_resize) {
+      DiscardD3D12Resize(caller, resize_key);
+      return;
+    }
+#endif
 #if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
     if (desktop_trial) {
       std::lock_guard lock(g_profiles_mutex);
@@ -1406,6 +1485,12 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     DiscardIOSResize(caller, resize_key, true, "replacement_extent_changed");
     return;
   }
+#elif defined(_WIN32)
+  if (g_d3d12_pending_resize && (g_d3d12_pending_resize->guest_size.width != int(w) ||
+      g_d3d12_pending_resize->guest_size.height != int(h))) {
+    DiscardD3D12Resize(caller, resize_key);
+    return;
+  }
 #endif
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   if (awaiting_geometry && !geometry_change && (read(64) != w || read(68) != h)) return;
@@ -1420,8 +1505,21 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     return;
   }
 #endif
+#if defined(_WIN32)
+  const bool d3d12_trial = g_d3d12_resize_enabled.load(std::memory_order_relaxed) &&
+#if defined(RB_BLITZ_XBOX_UWP)
+      adaptive && mobile_trial.has_value();
+#else
+      desktop_trial.has_value();
+#endif
+  const bool staged = d3d12_trial &&
+      g_d3d12_frame_reset_renderer == std::pair{profile_generation, renderer};
+#else
+  constexpr bool d3d12_trial = false;
+#endif
   if (auto* runtime = boot::SettingsBoot::Current();
-      runtime && !geometry_change && !runtime->BeginResolutionProfileFrame(active, selected, pixels, plan)) {
+      runtime && !geometry_change &&
+      !runtime->BeginResolutionProfileFrame(active, selected, pixels, plan, d3d12_trial)) {
     defer("profile_frame_refused");
     if (!desktop.settings.empty()) acknowledge(false, "desktop layout frame was refused");
     return;
@@ -1441,6 +1539,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #if defined(RB_BLITZ_IOS)
     DiscardIOSResize(caller, resize_key, false, "targets_already_match");
     if (geometry_change) g_ios_resize_settling.Retag(w, h, geometry.version);
+#elif defined(_WIN32)
+    if (g_d3d12_pending_resize) DiscardD3D12Resize(caller, resize_key);
 #endif
     accept_geometry(w, h);
     publish_desktop();
@@ -1527,10 +1627,23 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   ProfileRenderResources immediate_resources;
 #if defined(RB_BLITZ_IOS)
   if (staged && !g_ios_pending_resize)
-    g_ios_pending_resize.emplace(IOSPendingResize{
+    g_ios_pending_resize.emplace(PendingProfileResize{
         .key = resize_key, .tier = mobile_trial, .attempt = resize_attempt,
         .guest_size = plan.guest_size});
   auto& resources = staged ? g_ios_pending_resize->resources : immediate_resources;
+#elif defined(_WIN32)
+  if (staged && !g_d3d12_pending_resize) {
+    g_d3d12_pending_resize.emplace(PendingProfileResize{
+        .key = resize_key,
+#if defined(RB_BLITZ_XBOX_UWP)
+        .tier = mobile_trial,
+#else
+        .tier = desktop_trial,
+#endif
+        .attempt = 0, .guest_size = plan.guest_size,
+        .prepare_started_us = rex::diagnostics::compile_trace::Now()});
+  }
+  auto& resources = staged ? g_d3d12_pending_resize->resources : immediate_resources;
 #else
   auto& resources = immediate_resources;
 #endif
@@ -1604,6 +1717,21 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     if (result == ProfileFramePreparation::Result::kWaiting) return;
     ready = result == ProfileFramePreparation::Result::kReady;
   } else
+#elif defined(_WIN32)
+  const auto& prepare_step = prepare;
+  if (staged) {
+    auto& pending = *g_d3d12_pending_resize;
+    const auto result = pending.preparation.Advance(g_d3d12_frame_reset_sequence, [&](size_t step) {
+      const auto start = std::chrono::steady_clock::now();
+      const bool prepared = prepare(step);
+      const auto elapsed = std::chrono::steady_clock::now() - start;
+      pending.max_prepare_ms = std::max(pending.max_prepare_ms,
+          std::chrono::duration<double, std::milli>(elapsed).count());
+      return prepared;
+    });
+    if (result == ProfileFramePreparation::Result::kWaiting) return;
+    ready = result == ProfileFramePreparation::Result::kReady;
+  } else
 #else
   const auto& prepare_step = prepare;
 #endif
@@ -1622,6 +1750,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     ReleaseProfileResources(ctx, base, fresh);
 #if defined(RB_BLITZ_IOS)
     g_ios_pending_resize.reset();
+#elif defined(_WIN32)
+    g_d3d12_pending_resize.reset();
 #endif
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
     if (geometry_change) {
@@ -1648,6 +1778,8 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       ReleaseProfileResources(ctx, base, fresh);
 #if defined(RB_BLITZ_IOS)
       g_ios_pending_resize.reset();
+#elif defined(_WIN32)
+      g_d3d12_pending_resize.reset();
 #endif
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
       if (mobile_trial) {
@@ -1667,6 +1799,9 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       g_ios_resize_settling.Commit(w, h, memory.frontbuffer_size_submission, geometry.version);
   }
   LogIOSResizePhase(resize_attempt, "commit", "publish_guest_targets");
+#endif
+#if defined(_WIN32)
+  const auto d3d12_commit_start = std::chrono::steady_clock::now();
 #endif
   std::array<uint32_t, 9> old{};
   for (size_t i = 0; i < fields.size(); ++i) old[i] = read(fields[i]);
@@ -1732,27 +1867,53 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   }
   if (resize_attempt && selected.integer > 0)
     rb_blitz::diag::framerate_probe::CaptureIOSResizeSwaps(resize_attempt, selected.integer, game);
+#elif defined(_WIN32)
+  if (staged) {
+    const double commit_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - d3d12_commit_start).count();
+    REXLOG_INFO("render: D3D12 adaptive resize context={} tier={}p guest={}x{} boundary=frame_reset "
+                "steps={} max_guest_prepare_ms={:.2f} guest_commit_ms={:.2f} prepare_us={} commit_us={}",
+                game ? "gameplay" : "interface", *g_d3d12_pending_resize->tier, w, h,
+                ProfileFramePreparation::kStepCount, g_d3d12_pending_resize->max_prepare_ms, commit_ms,
+                g_d3d12_pending_resize->prepare_started_us, rex::diagnostics::compile_trace::Now());
+    g_d3d12_pending_resize.reset();
+  }
 #endif
   caller.fpscr = ctx.fpscr;
   REXLOG_INFO("render: {} profile {}x{} -> guest {}x{} at {}x{}", game ? "gameplay" : "interface",
               pixels.width, pixels.height, w, h, scale, compact ? " (portrait target)" : "");
 }
 
-#if defined(RB_BLITZ_IOS)
+#if defined(RB_BLITZ_IOS) || defined(_WIN32)
 REX_EXTERN(__imp__sub_82207DA8);
 
 REX_HOOK_RAW(sub_82207DA8) {
   const uint32_t renderer = ctx.r3.u32;
-  if (base && renderer && (IsAdaptiveMobileMode(g_requested_mobile_mode.load()) ||
-      rb_blitz::settings::schema::CurrentReleaseUsesMobileWindowOrientation()) &&
+#if defined(RB_BLITZ_IOS)
+  const bool update = IsAdaptiveMobileMode(g_requested_mobile_mode.load()) ||
+      rb_blitz::settings::schema::CurrentReleaseUsesMobileWindowOrientation();
+#else
+  // Returning to a fixed profile is also a live resize.
+  const bool update = g_d3d12_resize_enabled.load(std::memory_order_relaxed);
+#endif
+  if (base && renderer && update &&
       LoadGuestBe32(base + renderer + 452)) {
     // Xbox BeginFrame has already handed off the previous backbuffer. Its
     // first stores reset the lazy draw flag, before draw setup reads the sizes.
     // Make that same state visible to the native rebind routine during resize.
     base[renderer + 247] = 0;
+#if defined(RB_BLITZ_IOS)
     g_ios_frame_reset_renderer = {g_ios_profile_generation.load(std::memory_order_relaxed), renderer};
+#else
+    g_d3d12_frame_reset_renderer = {g_d3d12_profile_generation.load(std::memory_order_relaxed), renderer};
+    ++g_d3d12_frame_reset_sequence;
+#endif
     PPCContext resize = ctx;
     rb_blitz::settings::UpdateResolutionProfile(resize, base, renderer);
+#if defined(_WIN32)
+  } else {
+    g_d3d12_frame_reset_renderer = {};
+#endif
   }
   __imp__sub_82207DA8(ctx, base);
 }
@@ -1766,6 +1927,9 @@ REX_HOOK_RAW(sub_82203260) {
   const bool updated_at_frame_reset = (IsAdaptiveMobileMode(g_requested_mobile_mode.load()) ||
       rb_blitz::settings::schema::CurrentReleaseUsesMobileWindowOrientation()) &&
       g_ios_frame_reset_renderer == std::pair{g_ios_profile_generation.load(std::memory_order_relaxed), ctx.r3.u32};
+#elif defined(_WIN32)
+  const bool updated_at_frame_reset = g_d3d12_frame_reset_renderer ==
+      std::pair{g_d3d12_profile_generation.load(std::memory_order_relaxed), ctx.r3.u32};
 #else
   constexpr bool updated_at_frame_reset = false;
 #endif

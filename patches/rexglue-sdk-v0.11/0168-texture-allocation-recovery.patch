@@ -1,0 +1,226 @@
+# Retry guest texture allocation with completed unbound resources reclaimed.
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+index 7b07a1d..dd89cfb 100644
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -2125,6 +2125,15 @@ void D3D12CommandProcessor::IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width
+                        (frontbuffer_width != previous_width || frontbuffer_height != previous_height);
+   GpuTimingScope present_timing(*this, GpuTimingKind::kPresent);
+ 
++  if (texture_cache_->HasTextureAllocationFailure()) {
++    // Some draws may have sampled null textures. Keep the last complete image.
++    REXGPU_DEBUG("D3D12 kept the last complete frame after texture allocation failure");
++    if (resized) resize_targets_pending_ = true;
++    present_timing.Finish();
++    EndSubmission(true);
++    return;
++  }
++
+   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
+   xenos::TextureFormat frontbuffer_format;
+   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
+diff --git a/src/gpu/xenos/d3d12/texture_cache.cpp b/src/gpu/xenos/d3d12/texture_cache.cpp
+index c693d45..6e9dc8f 100644
+--- a/src/gpu/xenos/d3d12/texture_cache.cpp
++++ b/src/gpu/xenos/d3d12/texture_cache.cpp
+@@ -1766,7 +1766,21 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
+     desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+     result = create_resource();
+   }
++  const auto out_of_memory = [](HRESULT status) {
++    return status == E_OUTOFMEMORY || status == HRESULT_FROM_WIN32(ERROR_COMMITMENT_LIMIT);
++  };
++  if (out_of_memory(result)) {
++    const u64 bytes = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
++    const u64 reclaimed = ReclaimCompletedTextureMemory(
++        command_processor_.GetCompletedSubmission(), bytes, /*keep_bound=*/true);
++    if (reclaimed) {
++      result = create_resource();
++      REXGPU_INFO("D3D12 texture allocation retry: requested={} reclaimed={} HRESULT={:08X}",
++                  bytes, reclaimed, u32(result));
++    }
++  }
+   if (FAILED(result)) {
++    if (out_of_memory(result)) MarkTextureAllocationFailed();
+     REXGPU_ERROR("D3D12 texture allocation: {}x{} format={} HRESULT={:08X} device={:08X}",
+                  desc.Width, desc.Height, u32(desc.Format), u32(result),
+                  u32(device->GetDeviceRemovedReason()));
+diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/texture/cache.cpp
+index 9f39852..649c8c1 100644
+--- a/src/gpu/xenos/pipeline/texture/cache.cpp
++++ b/src/gpu/xenos/pipeline/texture/cache.cpp
+@@ -97,17 +97,17 @@ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
+                          u64{limit_hard_mb} << 20, limit_soft_lifetime);
+ }
+ 
+-#if REX_PLATFORM_XBOX_UWP
+-u64 TextureCache::ReclaimCompletedTextureMemory(u64 completed_submission_index, u64 bytes) {
++u64 TextureCache::ReclaimCompletedTextureMemory(u64 completed_submission_index, u64 bytes,
++                                               bool keep_bound) {
+   const u64 before = textures_total_host_memory_usage_;
+   const u64 target = before - std::min(before, bytes);
+-  EvictCompletedTextures(completed_submission_index, target, target, 0);
++  EvictCompletedTextures(completed_submission_index, target, target, 0, keep_bound);
+   return before - textures_total_host_memory_usage_;
+ }
+-#endif
+ 
+ void TextureCache::EvictCompletedTextures(u64 completed_submission_index, u64 limit_soft_bytes,
+-                                          u64 limit_hard_bytes, u64 limit_soft_lifetime) {
++                                          u64 limit_hard_bytes, u64 limit_soft_lifetime,
++                                          bool keep_bound) {
+   const u64 current_time = rex::Clock::QueryHostUptimeMillis();
+   bool destroyed_any = false;
+   for (Texture* texture = texture_used_first_; texture != nullptr;) {
+@@ -123,15 +123,18 @@ void TextureCache::EvictCompletedTextures(u64 completed_submission_index, u64 li
+       break;
+     }
+     Texture* next = texture->used_next_;
+-    if (texture->resolve_backing_pinned_) {
++    if (texture->resolve_backing_pinned_ ||
++        (keep_bound && std::ranges::any_of(texture_bindings_, [&](const TextureBinding& binding) {
++           return binding.texture == texture || binding.texture_signed == texture;
++         }))) {
+       texture = next;
+       continue;
+     }
+-    if (!destroyed_any) {
+-      destroyed_any = true;
++    if (!destroyed_any && !keep_bound) {
+       // Bindings may reference the destroyed texture, so reset them.
+       ResetTextureBindings();
+     }
++    destroyed_any = true;
+     auto found_texture_it = textures_.find(texture->GetKey());
+     REX_ASSERT(found_texture_it != textures_.end());
+     if (found_texture_it != textures_.end()) {
+@@ -152,6 +155,7 @@ void TextureCache::BeginSubmission(u64 new_submission_index) {
+ }
+ 
+ void TextureCache::BeginFrame() {
++  frame_texture_allocation_failed_ = false;
+   if (texture_overrides_) texture_overrides_->Poll();
+   ResetTextureBindings();
+ }
+diff --git a/src/gpu/xenos/pipeline/texture/cache.h b/src/gpu/xenos/pipeline/texture/cache.h
+index 820b28e..51a87ec 100644
+--- a/src/gpu/xenos/pipeline/texture/cache.h
++++ b/src/gpu/xenos/pipeline/texture/cache.h
+@@ -80,11 +80,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+   virtual void ClearCache();
+ 
+   virtual void CompletedSubmissionUpdated(u64 completed_submission_index);
+-#if REX_PLATFORM_XBOX_UWP
+-  // For a failed render target allocation, evict completed textures up to the
+-  // requested size. Pinned resolve backing and in-flight textures stay alive.
+-  u64 ReclaimCompletedTextureMemory(u64 completed_submission_index, u64 bytes);
+-#endif
++  // Evict completed textures up to the requested size, preserving pinned resolve backing.
++  // When allocating a texture, preserve live bindings and their pending batched uploads.
++  u64 ReclaimCompletedTextureMemory(u64 completed_submission_index, u64 bytes,
++                                   bool keep_bound = false);
++  bool HasTextureAllocationFailure() const { return frame_texture_allocation_failed_; }
+   virtual void BeginSubmission(u64 new_submission_index);
+   virtual void BeginFrame();
+ 
+@@ -431,6 +431,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+    * @return New texture, or null if the key is unsupported or creation fails.
+    */
+   virtual std::unique_ptr<Texture> CreateTexture(TextureKey key) = 0;
++  void MarkTextureAllocationFailed() { frame_texture_allocation_failed_ = true; }
+ 
+   /**
+    * Finds or creates the texture for the key. Recreation after a failure should be attempted
+@@ -488,7 +489,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+ 
+  private:
+   void EvictCompletedTextures(u64 completed_submission_index, u64 limit_soft_bytes,
+-                              u64 limit_hard_bytes, u64 limit_soft_lifetime);
++                              u64 limit_hard_bytes, u64 limit_soft_lifetime,
++                              bool keep_bound = false);
+ 
+   struct PendingTextureLoad {
+     Texture* texture = nullptr;
+@@ -563,6 +565,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+ 
+   /** Set by a memory watch, forcing a recheck of textures regardless of fetch constant changes. */
+   std::atomic<bool> texture_became_outdated_{false};
++  bool frame_texture_allocation_failed_ = false;
+ 
+   std::array<TextureBinding, xenos::kTextureFetchConstantCount> texture_bindings_;
+   u32 texture_bindings_in_sync_ = 0;
+diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
+index c500684..4335a61 100644
+--- a/src/gpu/xenos/vulkan/command_processor.cpp
++++ b/src/gpu/xenos/vulkan/command_processor.cpp
+@@ -3168,6 +3168,13 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+     timing->height = frontbuffer_height;
+   }
+ 
++  if (texture_cache_->HasTextureAllocationFailure()) {
++    // Some draws may have sampled null textures. Keep the last complete image.
++    REXGPU_DEBUG("Vulkan kept the last complete frame after texture allocation failure");
++    EndSubmission(true);
++    return;
++  }
++
+   bool skip_present_due_async_placeholder =
+       GetXenosSettings().async_shader_compilation.Get() &&
+       GetVulkanSettings().async_skip_incomplete_frames.Get() &&
+@@ -3199,6 +3206,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+   }
+   if (swap_texture_view == VK_NULL_HANDLE) {
+     REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
++    EndSubmission(true);
+     return;
+   }
+ #if REX_PLATFORM_IOS
+diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/texture_cache.cpp
+index 786304c..689f4ce 100644
+--- a/src/gpu/xenos/vulkan/texture_cache.cpp
++++ b/src/gpu/xenos/vulkan/texture_cache.cpp
+@@ -1275,8 +1275,42 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
+     }
+     image_create_info.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+   }
+-  if (vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
+-                     &allocation, nullptr)) {
++  const auto create_image = [&] {
++    return vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
++                          &allocation, nullptr);
++  };
++  const auto out_of_memory = [](VkResult status) {
++    return status == VK_ERROR_OUT_OF_DEVICE_MEMORY || status == VK_ERROR_OUT_OF_HOST_MEMORY;
++  };
++  VkResult result = create_image();
++  if (out_of_memory(result)) {
++    const auto& dfn = vulkan_device->GetFunctions();
++    const VkDevice device = vulkan_device->GetDevice();
++    // Query the actual memory requirement using an image without backing.
++    VkMemoryRequirements requirements = {};
++    requirements.size = VK_WHOLE_SIZE;
++    VkImage probe;
++    if (dfn.vkCreateImage(device, &image_create_info, nullptr, &probe) == VK_SUCCESS) {
++      dfn.vkGetImageMemoryRequirements(device, probe, &requirements);
++      dfn.vkDestroyImage(device, probe, nullptr);
++    }
++    const u64 reclaimed = ReclaimCompletedTextureMemory(
++        command_processor_.GetCompletedSubmission(), requirements.size, /*keep_bound=*/true);
++    if (reclaimed) {
++      result = create_image();
++      REXGPU_INFO("Vulkan texture allocation retry: requested={} reclaimed={} VkResult={}",
++                  requirements.size, reclaimed, int(result));
++    }
++  }
++  if (result != VK_SUCCESS) {
++    if (out_of_memory(result)) {
++      if (!HasTextureAllocationFailure()) {
++        REXGPU_WARN("Vulkan texture allocation failed: {}x{} format={} VkResult={}",
++                    image_create_info.extent.width, image_create_info.extent.height,
++                    int(image_create_info.format), int(result));
++      }
++      MarkTextureAllocationFailed();
++    }
+     if (key.scaled_resolve) command_processor_.ReportResolutionAllocationFailure();
+     return nullptr;
+   }

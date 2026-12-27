@@ -15,6 +15,15 @@
       "automation": {"captures": "python3 scripts/acceptance/check_portrait_finale.py blitz.png regular.png"},
       "host_checks": ["portrait_camera", "hud_layout_runtime", "touch_hud_runtime"],
       "pending": "The Pillow checker accepts unannotated phone captures with the progress bar and FPS display hidden. Live runs need a pinned song and input and capture adapters for touch, controller and keyboard where supported. Include adaptive and fixed graphics modes, a landscape control run and a tablet with a smaller top inset."
+    },
+    {
+      "id": "FINALE-BACKGROUND-01",
+      "scenario": "Play a pinned song through its finale into Results with adaptive resolution in Quality and Performance. Include a run with a tier change near the finale and another at a fixed tier. Record every frame from the last playable notes through the score animation. On iOS repeat in portrait and landscape.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12", "ios-arm64-moltenvk", "windows-x86_64-d3d12", "windows-x86_64-vulkan"],
+      "expected": "The venue continues behind the scoring HUD until Results. A texture allocation under pressure can recover with completed, unbound textures reclaimed. If allocation still fails, the last complete image remains visible until a complete frame can be submitted.",
+      "automation": {"captures": "Extract the entire finale interval before Results to numbered PNGs and run python scripts/acceptance/check_finale_background.py FRAMES. Inspect matching texture allocation retry receipts when present."},
+      "host_checks": ["present_resize", "d3d12_fence_sync", "gpu_memory_retention"],
+      "pending": "The Xbox Series X log recorded an out-of-memory burst at a 2070p finale resize. The updated capture check requires live Windows, Xbox and iOS qualification."
     }
   ]
 }

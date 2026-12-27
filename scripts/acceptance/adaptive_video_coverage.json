@@ -153,13 +153,13 @@
     },
     {
       "id": "D3D12-ADAPTIVE-01",
-      "scenario": "With dynamic resolution enabled and enough headroom, warm the song library above the active gameplay tier. Play a pinned song through a gameplay promotion, open Pause, resume, and return to the library. Repeat to exercise both directions. Check that the first resized frame presents, that later frames keep rendering without allocation failures, and that the capture has no partially updated frame, visible stall or stretched output.",
+      "scenario": "With dynamic resolution enabled and enough headroom, warm the song library above the active gameplay tier. Play a pinned song through at least one in-song tier change. Open Pause, resume, and return to the library, repeating to exercise both directions. Verify that preparation spans separate frames, the commit occurs at native frame reset, and a complete frame publishes at the new extent. Review all captured frames around each transition for tiled strips, repeated frames or stretching.",
       "targets": ["windows-x86_64-d3d12", "windows-arm64-d3d12", "xbox-series-s-d3d12", "xbox-series-x-d3d12"],
       "automation": {
-        "logs": "Run python scripts/acceptance/check_d3d12_resize.py GAME_LOG. Pair the log with synchronized guest or HDMI capture for visual integrity and pacing."
+        "logs": "Run python scripts/acceptance/check_d3d12_resize.py GAME_LOG --require-gameplay-trial. With the guest frame timing probe enabled, add --frame-timing guest-frame-timing.csv --max-frame-ms BUDGET_MS using the selected FPS limit and test fixture's cadence budget. Pair the log with synchronized guest or HDMI capture for visual integrity and display cadence."
       },
       "host_checks": ["present_resize", "d3d12_fence_sync", "gpu_memory_retention", "scaled_resolve_segments"],
-      "pending": "Windows x86-64 recorded successful adaptive downshifts in Performance and Quality with fence retirement. The isolated gameplay route timed out under workstation load, so increases, Pause, and the full-song transition still need live qualification. Windows ARM64 and both Xbox models remain pending."
+      "pending": "The Xbox recording showed tiled frames at the 720p to 810p and 810p to 900p gameplay promotions. The updated Windows AMD64 Release build passed focused tests and loaded the D3D12 module. Two below-normal Windows launches timed out during startup before gameplay, so the first resized image, in-song cadence and Pause/Results route still need live validation on Windows AMD64, Windows ARM64 and both Xbox models."
     },
     {
       "id": "OVERLAY-01",

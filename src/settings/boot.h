@@ -119,7 +119,7 @@ class SettingsBoot {
   void SetResolutionFailureHandler(std::function<void()> handler) { resolution_failure_handler_ = std::move(handler); }
   void NoteGraphicsStartupFailure();
   bool BeginResolutionProfileFrame(SettingId id, const Value& value, DisplayMode source_pixels,
-                                   const GuestScreenPlan& frame);
+                                   const GuestScreenPlan& frame, bool automatic_trial = false);
   bool MobileRenderScaleAutomatic() const {
     return mobile_render_scale_mode_ != MobileRenderScaleMode::kInactive;
   }

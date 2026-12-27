@@ -1784,7 +1784,8 @@ bool SettingsBoot::BeforeGraphicsSetup(const std::string& active_renderer) {
           device_scale, profiles,
           mobile_window_orientation || schema::UsesAdaptiveVideoModes(schema::CurrentReleaseSettings().platform),
           mode,
-          mobile_mode_ceiling_, service_->EffectiveValue(SettingId::kAntiAliasing).text == "native");
+          mobile_mode_ceiling_, service_->EffectiveValue(SettingId::kAntiAliasing).text == "native",
+          active_renderer_ == "d3d12");
       WriteRuntimeSetting("gpu.xenos.present_source_aspect", "true", rex::SettingLayer::kTitle);
       WriteRuntimeSetting("gpu.xenos.clear_caches_on_present_resize", "true", rex::SettingLayer::kTitle);
 #if defined(RB_BLITZ_IOS)
@@ -2517,7 +2518,7 @@ bool SettingsBoot::ObserveResolutionAllocationFailure() {
 }
 
 bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value, DisplayMode pixels,
-                                              const GuestScreenPlan& frame) {
+                                              const GuestScreenPlan& frame, bool automatic_trial) {
   if (!service_ || !IsResolutionProfile(id)) return false;
   const std::array dimensions{pixels.width, pixels.height, frame.guest_size.width,
                               frame.guest_size.height, frame.draw_scale};
@@ -2581,7 +2582,8 @@ bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value,
   if (!resolution_profile_state_.active()) {
     if (pixels.height > 720) return false;
   } else if (!resolution_profile_state_.Begin(requested, id, fingerprint, &error,
-                                             running_mode == MobileRenderScaleMode::kInactive)) {
+                                             running_mode == MobileRenderScaleMode::kInactive &&
+                                                 !automatic_trial)) {
     REXLOG_WARN("settings_boot: render profile attempt could not be recorded: {}", error);
     if (pixels.height > 720 || frame.draw_scale > 1) return false;
   }

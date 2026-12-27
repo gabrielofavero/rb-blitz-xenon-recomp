@@ -2,6 +2,8 @@
 """Check a D3D12 render-scale run recorded after graphics preparation."""
 
 import argparse
+from bisect import bisect_left
+import csv
 from pathlib import Path
 import re
 
@@ -14,7 +16,13 @@ FAILURE = re.compile(
     r"GPU cache cleanup queued|RequestSwapTexture failed|"
     r"D3D12 texture allocation:|Xbox D3D12 render target allocation:|"
     r"Xbox scaled resolve range refused|Failed to create a D3D upload buffer|"
-    r"D3D12 device removed|PM4_DRAW_INDX.*failed in the driver"
+    r"D3D12 device removed|PM4_DRAW_INDX.*failed in the driver|"
+    r"D3D12 resize waiting for complete source|guest output resize waiting for retirement"
+)
+STAGED = re.compile(
+    r"D3D12 adaptive resize context=(interface|gameplay) tier=(\d+)p guest=(\d+)x(\d+) "
+    r"boundary=frame_reset steps=(\d+) max_guest_prepare_ms=([\d.]+) "
+    r"guest_commit_ms=([\d.]+) prepare_us=(\d+) commit_us=(\d+)"
 )
 XBOX_COMPACT = re.compile(r"Xbox D3D12 scaled resolve compact retry: merged=(\d+) compact=(\d+) bytes")
 XBOX_MENU_RESIZE = re.compile(
@@ -27,14 +35,23 @@ XBOX_MENU_SAMPLE = re.compile(
 )
 
 
-def check(log):
+def check(log, *, require_gameplay_trial=False, frame_timing=None, max_frame_ms=None):
     increases = decreases = retirements = 0
     previous = None
+    pending = []
+    gameplay_trials = []
     for number, line in enumerate(log, 1):
         if FAILURE.search(line):
             raise ValueError(f"line {number}: {line.rstrip()}")
         if RETIREMENT in line and increases + decreases:
             retirements += 1
+        if trial := STAGED.search(line):
+            context, tier, width, height, steps, _, _, begin, end = trial.groups()
+            if int(steps) < 2 or int(begin) >= int(end):
+                raise ValueError(f"line {number}: invalid staged resize timing")
+            pending.append((number, (int(width), int(height))))
+            if context == "gameplay":
+                gameplay_trials.append((int(tier), int(begin), int(end)))
         if not (resize := RESIZE.search(line)):
             continue
         old_width, old_height, width, height = map(int, resize.groups()[:4])
@@ -43,6 +60,8 @@ def check(log):
         if previous and previous != (old_width, old_height):
             raise ValueError(f"line {number}: resize sequence has a gap")
         previous = width, height
+        if pending and pending[0][1] == previous:
+            pending.pop(0)
         increases += height > old_height
         decreases += height < old_height
     if not (increases and decreases and retirements):
@@ -50,7 +69,33 @@ def check(log):
             f"expected increases, decreases and fence retirement, saw "
             f"{increases} increases, {decreases} decreases and {retirements} follow-ups"
         )
+    if pending:
+        raise ValueError(f"line {pending[0][0]}: staged resize never published at {pending[0][1]}")
+    if require_gameplay_trial and not gameplay_trials:
+        raise ValueError("no staged adaptive resize during gameplay")
+    if frame_timing is not None:
+        check_gameplay_cadence(frame_timing, gameplay_trials, max_frame_ms)
     return increases, decreases, retirements
+
+
+def check_gameplay_cadence(frame_timing, trials, max_frame_ms):
+    if not trials:
+        raise ValueError("no staged gameplay resize in the timing window")
+    swaps = sorted(int(row["end_us"]) for row in csv.DictReader(frame_timing)
+                   if row["event"] == "swap" and int(row["draw_id"]) > 0 and
+                   row["begin_phase"] == row["end_phase"] == "active_song")
+    for tier, begin, end in trials:
+        first = bisect_left(swaps, begin)
+        after_commit = bisect_left(swaps, end)
+        # Include the interval containing the first preparation step and
+        # three completed swaps at or after commit, including first-use work.
+        if first == 0 or after_commit + 3 > len(swaps):
+            raise ValueError(f"capture does not bracket the {tier}p gameplay resize")
+        window = swaps[first - 1:after_commit + 3]
+        peak_ms = max(b - a for a, b in zip(window, window[1:])) / 1000
+        if peak_ms > max_frame_ms:
+            raise ValueError(f"{tier}p gameplay resize peaked at {peak_ms:.2f} ms "
+                             f"(budget {max_frame_ms:.2f} ms)")
 
 
 def check_xbox_compact(log, minimum_height):
@@ -80,15 +125,31 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("--xbox-compact-minimum-height", type=int, metavar="HEIGHT",
                         help="check a menu capture for a successful compact resolve retry at this tier or higher")
+    parser.add_argument("--require-gameplay-trial", action="store_true",
+                        help="require a staged adaptive change during the song")
+    parser.add_argument("--frame-timing", type=Path, help="guest-frame-timing.csv from this run")
+    parser.add_argument("--max-frame-ms", type=float,
+                        help="maximum guest swap interval during preparation and the first three swaps after commit")
     args = parser.parse_args()
+    if (args.frame_timing is None) != (args.max_frame_ms is None):
+        parser.error("--frame-timing and --max-frame-ms must be supplied together")
+    if args.max_frame_ms is not None and not args.max_frame_ms > 0:
+        parser.error("--max-frame-ms must be positive")
     try:
         with args.log.open(encoding="utf-8-sig", errors="replace") as log:
             if args.xbox_compact_minimum_height is not None:
                 check_xbox_compact(log, args.xbox_compact_minimum_height)
                 print("Xbox adaptive menu continued presenting after a compact resolve retry.")
                 return
-            increases, decreases, retirements = check(log)
-    except (OSError, ValueError) as error:
+            if args.frame_timing:
+                with args.frame_timing.open(encoding="utf-8-sig", newline="") as timing:
+                    increases, decreases, retirements = check(
+                        log, require_gameplay_trial=True, frame_timing=timing,
+                        max_frame_ms=args.max_frame_ms)
+            else:
+                increases, decreases, retirements = check(
+                    log, require_gameplay_trial=args.require_gameplay_trial)
+    except (KeyError, OSError, ValueError) as error:
         parser.exit(1, f"D3D12 resize check failed: {error}\n")
     print(f"D3D12 resize: {increases} increases, {decreases} decreases, "
           f"{retirements} retirement follow-ups")

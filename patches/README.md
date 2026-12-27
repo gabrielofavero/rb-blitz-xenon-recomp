@@ -401,7 +401,19 @@ retirement introduced by 0128. Windows and Xbox D3D12 keep EDRAM owners
 and attachments reused by the new frame, and release unused attachments after
 their submission fences. Explicit D3D12 cache clears still use the full cleanup.
 A failed swap texture load closes its frame, and the presenter publishes an
-image only after successful submission.
+image only after successful submission. The D3D12 resize guard retains the
+last published image if the swap source does not cover the new active
+rectangle. The mailbox retires replaced textures behind their write fences
+instead of waiting for each replaced slot on the refresh thread. Paint and
+capture continue to hold their own references until they finish using the image.
+
+[0168 texture allocation recovery](rexglue-sdk-v0.11/0168-texture-allocation-recovery.patch)
+handles sampled and swap texture allocation failures on D3D12 and Vulkan.
+It reuses 0166's completed-texture eviction and keeps bound textures alive
+while the cache assembles a draw's upload batch. If the retry still fails,
+the command processor closes the frame and preserves the last complete
+output. Patch 0166 continues to own Xbox render target allocation retries.
+The Android, Apple, Linux and Windows Vulkan paths share the texture retry.
 
 [0123 Xbox committed scaled resolves](rexglue-sdk-v0.11/0123-xbox-committed-scaled-resolves.patch)
 owns scaled GPU memory on the Xbox D3D12 provider. It reuses 0102's

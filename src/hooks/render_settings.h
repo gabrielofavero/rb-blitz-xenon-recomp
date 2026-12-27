@@ -69,7 +69,7 @@ void WriteGuestLayoutAspect(uint8_t* base);
 void ConfigureResolutionProfiles(DisplayMode native, int draw_scale, bool mobile,
                                  const std::map<SettingId, Value>& values, bool device,
                                  MobileRenderScaleMode mode, MobileModeCeiling ceiling,
-                                 bool native_msaa);
+                                 bool native_msaa, bool d3d12);
 DisplayMode CurrentInternalRenderSize();
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
 bool ApplyMobileGraphicsMode(MobileRenderScaleMode mode, std::string* error);
