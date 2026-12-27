@@ -21,6 +21,15 @@ if ($Help) {
     Write-Output 'build-xbox [--bundled] [-Mode Importer|Bundled] [-ConsoleIp HOST] [-DeployOnly | -NoDeploy] [-SdkVersion VERSION] [-VCLibs PATH] [-SigningThumbprint THUMBPRINT] [-GameDir PATH]'
     return
 }
+$notify = Join-Path $PSScriptRoot '../send-ntfy.ps1'
+$rbBlitzBuildInProgress = -not $DeployOnly
+trap {
+    if ($rbBlitzBuildInProgress) {
+        & $notify -Title 'Xbox build failed' `
+            -Message 'Rock Band Blitz Xbox build failed. See the build output for details.'
+    }
+    break
+}
 if ($Bundled) {
     if ($PSBoundParameters.ContainsKey('Mode') -and $Mode -ne 'Bundled') {
         throw 'Bundled conflicts with -Mode Importer.'
@@ -35,7 +44,8 @@ if ($DeployOnly -and ($GameDir -or $SigningThumbprint)) {
 $xboxInstaller = Join-Path $PSScriptRoot '../../installer/xbox'
 $deployArgs = @{ Mode = $Mode; ConsoleIp = $ConsoleIp }
 if ($DeployOnly -and $VCLibs) { $deployArgs.VCLibs = $VCLibs }
-$packageArgs = @{ Mode = $Mode; SdkVersion = $SdkVersion }
+$packageResult = @{}
+$packageArgs = @{ Mode = $Mode; SdkVersion = $SdkVersion; Result = $packageResult }
 if (-not $NoDeploy) { $packageArgs.DevelopmentConsole = $ConsoleIp }
 foreach ($name in @('VCLibs', 'SigningThumbprint', 'GameDir')) {
     if ($PSBoundParameters.ContainsKey($name)) { $packageArgs[$name] = $PSBoundParameters[$name] }
@@ -122,6 +132,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Xbox UWP build failed (exit $LASTEXITCODE)." }
 
         & (Join-Path $xboxInstaller 'package.ps1') @packageArgs
+        $rbBlitzBuildInProgress = $false
+        & $notify -Title 'Xbox build completed' `
+            -Message "Built Rock Band Blitz version $($packageResult.Version) for Xbox. Package: $($packageResult.Path)"
         if (-not $NoDeploy) {
             & (Join-Path $xboxInstaller 'deploy-portal.ps1') @deployArgs
         }

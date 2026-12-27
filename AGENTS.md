@@ -1,3 +1,19 @@
+# Agent notifications
+
+- When `NTFY_URL` is set in the environment or the repository's ignored
+  `.env`, run `scripts/send-ntfy.ps1 -Title '<short outcome>' -Message '<handoff>'`
+  immediately before the final chat reply. Use a short, action-oriented title
+  and a body that conveys the same outcome, verification, and blockers as the
+  chat handoff. Summarize to fit ntfy's 4,096-byte UTF-8 body limit and keep the
+  title below 1 KB. Leave credentials and private data out of the notification.
+- When `NTFY_URL` is configured, run `scripts/send-ntfy.ps1` immediately
+  before asking the user a question in chat or through an input tool. Use
+  the title `Reply needed in Codex` and include the actual question, any
+  answer options, and a prompt to return to the PC to reply. If publishing
+  fails, still ask the question in Codex.
+- For code changes, include a suggested Conventional Commit title in the final
+  chat reply, such as `feat: add build notifications`. Keep it out of ntfy.
+
 # User preferences
 
 - For every game and target, build and package versions without bundled game

@@ -22,9 +22,11 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "installer/config/platform-packaging.json"
 sys.path.insert(0, str(ROOT / "installer/tools"))
+sys.path.insert(0, str(ROOT / "scripts"))
 from runtime_inventory import target_filename, manifest_entries, vulkan_source
 from native_assets import controller_entries
 from portable_zip import DESKTOP, MARKER, README, portable_path, write_zip
+from send_ntfy import notify_build
 
 
 def fail(message: str) -> None:
@@ -175,6 +177,15 @@ def main() -> None:
     parser.add_argument("--portable", choices=("amd64", "arm64"), metavar="ARCH")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    result = 1
+    try:
+        build_package(args, parser)
+        result = 0
+    finally:
+        notify_build("Linux package build", result)
+
+
+def build_package(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if sys.platform != "linux":
         fail("stage and package generation require a native Linux host")
     data = json.loads(CONFIG.read_text(encoding="utf-8"))

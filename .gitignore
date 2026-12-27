@@ -52,6 +52,9 @@
 # Local Windows development entry point.
 /dev.ps1
 
+# Local notification configuration.
+/.env
+
 # Local iOS toolchain settings.
 /dev.ios.local.sh
 

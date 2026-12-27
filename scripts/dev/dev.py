@@ -12,6 +12,10 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from send_ntfy import notify_build
+
+
 HELP = """Usage: bash ./dev.sh [--platform linux|mac|ios|windows] ACTION [arguments]
 Or load commands in Bash/zsh: source ./dev.sh
 
@@ -165,6 +169,32 @@ def build_game(target: str, args: list[str]) -> int:
     return result
 
 
+def build_desktop(target: str, args: list[str]) -> int:
+    result = 1
+    try:
+        result = build_game(target, args)
+        return result
+    finally:
+        label = "macOS build" if target == "mac" else "Linux build"
+        notify_build(label, result)
+
+
+def build_linux_package(args: list[str], portable: bool = False) -> int:
+    result = 1
+    try:
+        targets = ["--target", "rb_blitz", "rb_blitz_controller_schemes"] if portable else []
+        result = build_game("linux", targets)
+        if result:
+            return result
+    finally:
+        if result:
+            notify_build("Linux package build", result)
+    name = preset("linux")
+    package_args = ["--portable", name.split("-")[1]] if portable else []
+    return execute([sys.executable, str(ROOT / "installer/linux/package.py"),
+                    "--build-dir", str(ROOT / "out/build" / name), *package_args, *args])
+
+
 def run_game(target: str, args: list[str]) -> int:
     tags = {"--mobile", "--mobile-rotation", "--touch", "--window", "--windowed", "--normal", "--no-dlc", "--quick"}
     selected = set(args) & tags
@@ -234,7 +264,9 @@ def main(argv: list[str]) -> int:
         argv.insert(0, shortcuts[action])
         action = "run"
     if action == "build":
-        return build_game(target, argv)
+        if target == "ios":
+            return build_game(target, argv)
+        return build_desktop(target, argv)
     if action in ("run", "run-game"):
         if argv[:1] == ["game"]:
             argv.pop(0)
@@ -244,19 +276,13 @@ def main(argv: list[str]) -> int:
             raise ValueError("build-portable is for Windows, Linux and macOS. Use build-ios for an IPA.")
         if target == "mac":
             return execute(["sh", str(ROOT / "installer/macos/build.sh"), "--portable", *argv])
-        name = preset(target)
-        result = build_game(target, ["--target", "rb_blitz", "rb_blitz_controller_schemes"])
-        return result or execute([sys.executable, str(ROOT / "installer/linux/package.py"),
-                                  "--build-dir", str(ROOT / "out/build" / name),
-                                  "--portable", name.split("-")[1], *argv])
+        return build_linux_package(argv, portable=True)
     if action in ("installer", "build-installer"):
         if target == "ios":
             return build_game(target, argv)
         if target == "mac":
             return execute(["sh", str(ROOT / "installer/macos/build.sh"), "--development", *argv])
-        result = build_game(target, [])
-        return result or execute([sys.executable, str(ROOT / "installer/linux/package.py"),
-                                  "--build-dir", str(ROOT / "out/build" / preset(target)), *argv])
+        return build_linux_package(argv)
     raise ValueError(f"Unknown action: {action}. Run dev-help for commands.")
 
 

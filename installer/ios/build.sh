@@ -35,6 +35,16 @@ while [ "$#" -gt 0 ]; do
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+notify_outcome() {
+  status=$?
+  outcome=completed
+  if [ "$status" -ne 0 ]; then outcome=failed; fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 scripts/send_ntfy.py "iOS build $outcome" "Rock Band Blitz iOS $mode build $outcome. See the build output for details." || :
+  fi
+  exit "$status"
+}
+trap notify_outcome EXIT
 if [ "$mode" = importer ] && [ -n "$ultimate_source" ]; then
   echo 'Select Ultimate on device or pass --bundled with --ultimate-source.' >&2
   exit 2

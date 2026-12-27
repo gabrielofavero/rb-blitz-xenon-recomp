@@ -9,11 +9,21 @@ param(
     [ValidateSet('Probe', 'Bundled', 'Importer')]
     [string]$Mode = 'Probe',
     [string]$GameDir,
-    [string]$DevelopmentConsole
+    [string]$DevelopmentConsole,
+    [hashtable]$Result
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+$notifyBuild = -not (Get-Variable -Name rbBlitzBuildInProgress -ValueOnly -ErrorAction Ignore)
+$notify = Join-Path $PSScriptRoot '../../scripts/send-ntfy.ps1'
+trap {
+    if ($notifyBuild) {
+        & $notify -Title 'Xbox package build failed' `
+            -Message 'Rock Band Blitz Xbox package build failed. See the build output for details.'
+    }
+    break
+}
 $checkout = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $output = Join-Path $checkout 'out/xbox-dev-mode'
 $sdkBin = Join-Path ${env:ProgramFiles(x86)} "Windows Kits/10/bin/$SdkVersion/x64"
@@ -294,4 +304,14 @@ try {
     }
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+}
+$packagePath = Join-Path $output $packageName
+$packageVersion = $appx.Package.Identity.Version
+if ($null -ne $Result) {
+    $Result.Path = $packagePath
+    $Result.Version = $packageVersion
+}
+if ($notifyBuild) {
+    & $notify -Title 'Xbox package build completed' `
+        -Message "Built Rock Band Blitz Xbox package $packageVersion. Package: $packagePath"
 }

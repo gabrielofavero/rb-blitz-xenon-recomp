@@ -14,6 +14,24 @@ Platform instructions: [Windows](#windows), [Linux](#linux),
 The [Xbox Dev Mode build guide](../../installer/xbox/README.md) covers the x64
 UWP first-launch importer, private bundle, and standalone console probe.
 
+## Completion notifications
+
+Set `NTFY_URL=/your-topic` in the ignored repository-root `.env` to receive
+ntfy notifications. A slash-prefixed topic uses ntfy.sh. You can also use a full
+HTTP or HTTPS topic URL. The process environment overrides the file. Omit the
+setting or leave it empty to disable notifications.
+
+Development build and package scripts report completion or failure. A combined
+build reports once for the package, including when it builds host tools first.
+Xbox Device Portal deployment reports separately after verifying the installed
+version. Notification failures are warnings and preserve the command result.
+Direct CMake commands do not send notifications.
+
+To send a handoff manually from PowerShell, run
+`./scripts/send-ntfy.ps1 -Title 'Short outcome' -Message 'Handoff details'`.
+On other hosts, use `python3 scripts/send_ntfy.py 'Short outcome' 'Handoff details'`.
+Keep the body within 4,096 UTF-8 bytes and the title within 1 KB.
+
 ## Platforms and current limits
 
 These are the routes implemented in this repository. A preset or package builder

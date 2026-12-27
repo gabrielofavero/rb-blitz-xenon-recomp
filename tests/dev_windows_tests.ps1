@@ -7,6 +7,7 @@ New-Item -ItemType Directory -Path $scratch | Out-Null
 $originalLocal = $env:LOCALAPPDATA
 $originalAppData = $env:APPDATA
 $originalProfile = $env:RBBLITZ_CONTROLLER_SETTINGS_PROFILE
+$originalNtfy = $env:NTFY_URL
 $dlcEnvironment = @{}
 foreach ($name in @('REX_DLC_ROOT', 'REX_DLC_LIBRARY', 'REX_BLITZ_RUNTIME_DLC_ROOT', 'REX_BLITZ_RUNTIME_DLC_LIBRARY',
                     'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_NDK_HOME', 'GRADLE_HOME')) {
@@ -14,6 +15,16 @@ foreach ($name in @('REX_DLC_ROOT', 'REX_DLC_LIBRARY', 'REX_BLITZ_RUNTIME_DLC_RO
     [Environment]::SetEnvironmentVariable($name, $null)
 }
 try {
+    $env:NTFY_URL = 'http://127.0.0.1/test-builds'
+    $notifications = [System.Collections.Generic.List[string]]::new()
+    function Invoke-RestMethod {
+        param($Uri, $Method, $ContentType, $Body, $TimeoutSec, $MaximumRedirection, $ErrorAction)
+        $payload = [Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json
+        if ($Uri -ne 'http://127.0.0.1' -or $Method -ne 'Post' -or $payload.topic -ne 'test-builds') {
+            throw 'Unexpected notification destination or payload.'
+        }
+        $notifications.Add($payload.title)
+    }
     $Global:RbBlitzRoot = $scratch
     function Get-CimInstance {
         param($ClassName, $Filter, $ErrorAction)
@@ -91,6 +102,24 @@ assert '# retain this comment' in file.with_name('settings.toml').read_text()
         throw 'Ordinary launches enabled touch emulation.'
     }
 
+    function Get-Process { param($Name, $ErrorAction) }
+    $script:mockBuildExit = 0
+    function cmake {
+        $global:LASTEXITCODE = if ('--build' -in $args) { $script:mockBuildExit } else { 0 }
+    }
+    Build-Blitz
+    $script:mockBuildExit = 17
+    try {
+        Build-Blitz -ErrorAction Stop
+        throw 'A failed build returned successfully.'
+    } catch {
+        if ($_.Exception.Message -notlike '*cmake --build exited 17*') { throw }
+    }
+    if (($notifications -join ',') -ne 'Windows build completed,Windows build failed') {
+        throw "Unexpected native build notifications: $($notifications -join ', ')"
+    }
+    $notifications.Clear()
+
     function Build-Blitz { $script:builtPortable = $true }
     build-pc
     if (-not $script:builtPortable -or (Get-Alias build-pc).Definition -ne 'Build-Blitz') {
@@ -109,6 +138,9 @@ assert '# retain this comment' in file.with_name('settings.toml').read_text()
         $script:portableArgs[4] -ne $Global:RbBlitzPreset.Split('-')[1] -or
         $script:portableArgs[6] -ne $dist) {
         throw 'Portable packaging lost the build, architecture, or output path.'
+    }
+    if (($notifications -join ',') -ne 'Windows portable build completed') {
+        throw "Unexpected portable build notifications: $($notifications -join ', ')"
     }
     function python { $script:androidArgs = @($args); $global:LASTEXITCODE = 0 }
     build-android
@@ -144,6 +176,7 @@ assert '# retain this comment' in file.with_name('settings.toml').read_text()
     $env:LOCALAPPDATA = $originalLocal
     $env:APPDATA = $originalAppData
     $env:RBBLITZ_CONTROLLER_SETTINGS_PROFILE = $originalProfile
+    $env:NTFY_URL = $originalNtfy
     foreach ($name in $dlcEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $dlcEnvironment[$name]) }
     $resolvedScratch = [IO.Path]::GetFullPath($scratch)
     $scratchParent = [IO.Path]::GetFullPath((Join-Path $repository 'out/dev-command-tests'))

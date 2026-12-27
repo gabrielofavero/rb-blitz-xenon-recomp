@@ -21,7 +21,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 GIT_BASH = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
 BASH = str(GIT_BASH) if GIT_BASH.is_file() else shutil.which("bash")
 PWSH = shutil.which("pwsh")
-SHELL_ENV = dict(os.environ)
+SHELL_ENV = dict(os.environ, NTFY_URL="")
 
 
 class DevCommandsTests(unittest.TestCase):
@@ -35,6 +35,9 @@ class DevCommandsTests(unittest.TestCase):
         self.env_patch = patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "config")}, clear=True)
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
+        notifications = patch.object(dev, "notify_build")
+        self.notify_build = notifications.start()
+        self.addCleanup(notifications.stop)
         home = patch.object(Path, "home", return_value=self.root)
         home.start()
         self.addCleanup(home.stop)
@@ -169,6 +172,7 @@ class DevCommandsTests(unittest.TestCase):
         with patch.object(dev.platform, "system", return_value="Linux"), patch.object(dev, "build_game", return_value=17), patch.object(dev, "execute") as execute:
             self.assertEqual(dev.main(["linux", "build-installer", "--version", "1.0.0"]), 17)
             execute.assert_not_called()
+            self.notify_build.assert_called_once_with("Linux package build", 17)
 
     def test_build_portable_uses_native_architecture_and_packager(self):
         with patch.object(dev.platform, "system", return_value="Linux"), \
@@ -180,6 +184,7 @@ class DevCommandsTests(unittest.TestCase):
             self.assertEqual(execute.call_args.args[0][2:], [
                 "--build-dir", str(self.root / "out/build/linux-arm64-release"),
                 "--portable", "arm64", "--output", "out/with spaces"])
+            self.notify_build.assert_not_called()
             build.return_value = 17
             execute.reset_mock()
             self.assertEqual(dev.main(["linux", "build-portable"]), 17)
@@ -350,6 +355,11 @@ build-android --abi x86_64 --sdk 'SDK with spaces'
         scripts.mkdir(parents=True)
         builder = scripts / "build-xbox.ps1"
         shutil.copy2(REPOSITORY / "scripts/dev/build-xbox.ps1", builder)
+        receipt = self.root / "notifications.txt"
+        (scripts.parent / "send-ntfy.ps1").write_text('''
+param($Title, $Message)
+Add-Content -LiteralPath $env:TEST_NTFY_RECEIPT -Value $Title
+''')
         (scripts / "dev-windows.ps1").write_text('''
 $Global:RbBlitzRoot = (Resolve-Path "$PSScriptRoot/../..").Path
 $Global:RbBlitzPreset = 'win-amd64-release'
@@ -386,8 +396,10 @@ function cmd.exe {
         packager = self.root / "installer/xbox/package.ps1"
         packager.parent.mkdir(parents=True)
         packager.write_text('''
-param($Mode, $SdkVersion, $GameDir, $DevelopmentConsole)
+param($Mode, $SdkVersion, $GameDir, $DevelopmentConsole, $Result)
 if ($env:TEST_PACKAGE_FAIL -eq '1') { throw 'Signing failed.' }
+$Result.Version = '1.0.21.0'
+$Result.Path = "out/xbox-dev-mode/RBBlitz.DevMode$Mode.x64.appx"
 Write-Output "package: $Mode $SdkVersion $GameDir"
 if ($DevelopmentConsole) { Write-Output "development version for: $DevelopmentConsole" }
 ''')
@@ -399,7 +411,8 @@ Write-Output "deploy: $Mode $ConsoleIp"
         vcvars = vs / "VC/Auxiliary/Build/vcvarsall.bat"
         vcvars.parent.mkdir(parents=True)
         vcvars.touch()
-        env = dict(SHELL_ENV, VSINSTALLDIR=str(vs), TEST_STORE_EXIT="0", TEST_XBOX_BUSY="0")
+        env = dict(SHELL_ENV, VSINSTALLDIR=str(vs), TEST_STORE_EXIT="0", TEST_XBOX_BUSY="0",
+                   TEST_NTFY_RECEIPT=str(receipt))
         command = [PWSH, "-NoProfile", "-File", str(builder)]
         success = subprocess.run(command, env=env, text=True, capture_output=True)
         self.assertEqual(success.returncode, 0, success.stderr)
@@ -408,6 +421,7 @@ Write-Output "deploy: $Mode $ConsoleIp"
         self.assertIn("x64 store 10.0.26100.0 && cmake --preset xbox-uwp-amd64-release && cmake --build --preset xbox-uwp-amd64-release --target rb_blitz", lines[1])
         self.assertEqual(lines[2].strip(), "package: Importer 10.0.26100.0")
         self.assertEqual(lines[3:], ["development version for: xbox", "deploy: Importer xbox"])
+        self.assertEqual(receipt.read_text().splitlines(), ["Xbox build completed"])
         bundled = [*command, "-Mode", "Bundled", "-GameDir", "game with spaces"]
         success = subprocess.run(bundled, env=env, text=True, capture_output=True)
         self.assertEqual(success.returncode, 0, success.stderr)
@@ -418,17 +432,21 @@ Write-Output "deploy: $Mode $ConsoleIp"
         self.assertIn("package: Importer", local.stdout)
         self.assertNotIn("development version for:", local.stdout)
         self.assertNotIn("deploy:", local.stdout)
+        receipt.unlink()
         deploy_only = subprocess.run([*command, "-DeployOnly", "-ConsoleIp", "test-console"],
                                      env=dict(env, VSINSTALLDIR="missing"), text=True, capture_output=True)
         self.assertEqual(deploy_only.returncode, 0, deploy_only.stderr)
         self.assertEqual(deploy_only.stdout.splitlines(), ["deploy: Importer test-console"])
+        self.assertFalse(receipt.exists())
         failed = subprocess.run(bundled, env=dict(env, TEST_STORE_EXIT="17"), text=True, capture_output=True)
         self.assertNotEqual(failed.returncode, 0)
         self.assertNotIn("package:", failed.stdout)
         self.assertNotIn("deploy:", failed.stdout)
+        self.assertEqual(receipt.read_text().splitlines(), ["Xbox build failed"])
         failed = subprocess.run(command, env=dict(env, TEST_PACKAGE_FAIL="1"), text=True, capture_output=True)
         self.assertNotEqual(failed.returncode, 0)
         self.assertNotIn("deploy:", failed.stdout)
+        self.assertEqual(receipt.read_text().splitlines(), ["Xbox build failed", "Xbox build failed"])
         queued = subprocess.run(command, env=dict(env, TEST_XBOX_BUSY="1"), text=True, capture_output=True, timeout=30)
         self.assertEqual(queued.returncode, 0, queued.stderr)
         lines = queued.stdout.splitlines()
@@ -436,6 +454,48 @@ Write-Output "deploy: $Mode $ConsoleIp"
         self.assertIn("Waiting for cmake.exe (pid 123)", lines[1])
         self.assertTrue(lines[2].startswith("host: "), queued.stdout)
         self.assertEqual(lines[-1], "deploy: Importer xbox")
+
+    @unittest.skipUnless(sys.platform == "win32" and PWSH, "PowerShell 7 on Windows is unavailable")
+    def test_xbox_deployment_reports_only_the_verified_version(self):
+        installer = self.root / "installer/xbox"
+        installer.mkdir(parents=True)
+        deploy = installer / "deploy-portal.ps1"
+        shutil.copy2(REPOSITORY / "installer/xbox/deploy-portal.ps1", deploy)
+        (installer / "device-portal.ps1").write_text('''
+function Get-XboxPackageManifest {
+    [xml]'<Package><Identity Name="RBBlitz.DevModeImporter" Version="1.0.21.0" ProcessorArchitecture="x64" /></Package>'
+}
+function Invoke-DevicePortal {
+    param([int]$Timeout, [string[]]$Arguments)
+    if ($Arguments[-1].EndsWith('/os/info')) { 'Set-Cookie: CSRF-Token=mock;' }
+    if ($Arguments[-1].EndsWith('/state')) { '{"Success": true}' }
+}
+function Get-XboxInstalledPackages {
+    [pscustomobject]@{ PackageFullName = "RBBlitz.DevModeImporter_$($env:TEST_XBOX_VERSION)_x64__mock" }
+}
+''')
+        packages = self.root / "out/xbox-dev-mode"
+        packages.mkdir(parents=True)
+        (packages / "RBBlitz.DevModeImporter.x64.appx").touch()
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        receipt = self.root / "deploy-notification.txt"
+        (scripts / "send-ntfy.ps1").write_text('''
+param($Title, $Message)
+Set-Content -LiteralPath $env:TEST_NTFY_RECEIPT -Value @($Title, $Message)
+''')
+        command = [PWSH, "-NoProfile", "-File", str(deploy)]
+        env = dict(SHELL_ENV, TEST_NTFY_RECEIPT=str(receipt))
+        failed = subprocess.run(command, env=dict(env, TEST_XBOX_VERSION="1.0.20.0"),
+                                text=True, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("did not list", failed.stderr)
+        self.assertEqual(receipt.read_text().splitlines()[0], "Xbox deployment failed")
+        verified = subprocess.run(command, env=dict(env, TEST_XBOX_VERSION="1.0.21.0"),
+                                  text=True, capture_output=True)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertEqual(receipt.read_text().splitlines(), [
+            "Xbox deployment verified", "Verified Rock Band Blitz version 1.0.21.0 on Xbox."])
 
     @unittest.skipUnless(sys.platform == "win32" and PWSH, "PowerShell 7 on Windows is unavailable")
     def test_xbox_development_version_uses_matching_installed_and_cached_packages(self):

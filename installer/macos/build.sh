@@ -4,11 +4,6 @@ set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$repo"
-if [ "$(uname -s)" != Darwin ]; then
-  echo 'macOS is required for the native .app/.pkg build' >&2
-  exit 1
-fi
-
 arch=$(uname -m)
 direct=false
 source_path=
@@ -41,6 +36,20 @@ while [ "$#" -gt 0 ]; do
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+notify_outcome() {
+  status=$?
+  outcome=completed
+  if [ "$status" -ne 0 ]; then outcome=failed; fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 scripts/send_ntfy.py "macOS build $outcome" "Rock Band Blitz macOS build $outcome. See the build output for details." || :
+  fi
+  exit "$status"
+}
+trap notify_outcome EXIT
+if [ "$(uname -s)" != Darwin ]; then
+  echo 'macOS is required for the native .app/.pkg build' >&2
+  exit 1
+fi
 if [ "$direct" = true ] && [ -n "$mode" ]; then
   echo '--direct cannot be combined with a packaging mode' >&2
   exit 2

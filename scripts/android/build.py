@@ -27,8 +27,10 @@ WINDOWS_CREATIONFLAGS = (
 ABIS = {"arm64-v8a": ("arm64", "aarch64-linux-android"),
         "x86_64": ("amd64", "x86_64-linux-android")}
 sys.path.insert(0, str(ROOT / "installer/tools"))
+sys.path.insert(0, str(ROOT / "scripts"))
 from native_assets import controller_entries
 from runtime_inventory import vulkan_source
+from send_ntfy import notify_build
 
 
 def run(*command, env=None, capture=False):
@@ -238,6 +240,7 @@ def package(args, sdk, ndk, build, validator):
     copy_to(candidates[0], working)
     os.replace(working, output)
     print(output)
+    return output
 
 
 def main():
@@ -262,9 +265,11 @@ def main():
     try:
         sdk, ndk = sdk_paths(args)
         build, validator = configure_and_build(args, ndk)
-        package(args, sdk, ndk, build, validator)
+        artifact = package(args, sdk, ndk, build, validator)
     except (OSError, ValueError, subprocess.CalledProcessError) as failure:
+        notify_build("Android build", 1)
         parser.exit(1, f"Android build failed: {failure}\n")
+    notify_build("Android build", 0, f"Package: {artifact}")
 
 
 if __name__ == "__main__":

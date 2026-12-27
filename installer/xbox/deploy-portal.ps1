@@ -8,6 +8,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$notify = Join-Path $PSScriptRoot '../../scripts/send-ntfy.ps1'
+trap {
+    & $notify -Title 'Xbox deployment failed' `
+        -Message 'Rock Band Blitz Xbox deployment failed. See the deployment output for details.'
+    break
+}
 . (Join-Path $PSScriptRoot 'device-portal.ps1')
 $output = Join-Path $PSScriptRoot '../../out/xbox-dev-mode'
 $packageName = "RBBlitz.DevMode$Mode.x64.appx"
@@ -60,3 +66,5 @@ try {
 } catch {
     throw "Xbox deployment failed. Signed AppX available at $($package.FullName). $($_.Exception.Message)"
 }
+& $notify -Title 'Xbox deployment verified' `
+    -Message "Verified Rock Band Blitz version $($identity.Version) on Xbox."

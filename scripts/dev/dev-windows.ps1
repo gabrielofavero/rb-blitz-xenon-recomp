@@ -70,54 +70,69 @@ function Build-Blitz {
         [string[]]$Extra
     )
 
-    $root = $Global:RbBlitzRoot
-    $buildDir = Join-Path $root ("out/build/" + $Global:RbBlitzPreset)
-    $cache = Join-Path $buildDir 'CMakeCache.txt'
-
-    # Two processes on one build tree are what turns a build into the opaque
-    # "ninja: error: failed recompaction: Permission denied": cmake ends a
-    # generate with `ninja -t recompact`, and the running build's ninja keeps
-    # .ninja_log mapped, so the rewrite is refused and the configure dies.
-    # VS Code's CMake Tools configures this same folder, so refuse up front
-    # instead of letting one front-end break the other.
-    $busy = Get-BuildTreeUser -BuildDir $buildDir
-    if ($busy) {
-        Write-Error ("the release tree is already in use by {0} (pid {1}: {2}). Wait for it to finish, then retry." -f $busy.Name, $busy.ProcessId, $busy.CommandLine)
-        return
-    }
-
-    $game = Get-Process rb_blitz -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($game) {
-        Write-Error ("rb_blitz.exe is running (pid {0}); the link would fail because the executable is locked. Close the game, then retry." -f $game.Id)
-        return
-    }
-
-    # A configure that stopped during compiler detection leaves a fresh cache
-    # behind but deletes the generated Ninja files, so ninja fails on a missing
-    # include. Re-run configure instead of building the half-written tree.
-    $hasCache = Test-Path -LiteralPath $cache
-    $ninjaFile = Join-Path $buildDir 'build.ninja'
-    $incomplete = $hasCache -and (
-        -not (Test-Path -LiteralPath $ninjaFile) -or
-        -not (Test-Path -LiteralPath (Join-Path $buildDir 'CMakeFiles/rules.ninja')) -or
-        ((Get-Item -LiteralPath $ninjaFile).LastWriteTimeUtc -lt (Get-Item -LiteralPath $cache).LastWriteTimeUtc))
-
-    Push-Location $root
+    $notifyBuild = -not (Get-Variable -Name rbBlitzBuildInProgress -ValueOnly -ErrorAction Ignore)
+    $buildStatus = 'failed'
     try {
-        if ($Configure -or -not $hasCache -or $incomplete) {
-            & cmake --preset $Global:RbBlitzPreset
+        $root = $Global:RbBlitzRoot
+        $buildDir = Join-Path $root ("out/build/" + $Global:RbBlitzPreset)
+        $cache = Join-Path $buildDir 'CMakeCache.txt'
+
+        # Two processes on one build tree are what turns a build into the opaque
+        # "ninja: error: failed recompaction: Permission denied": cmake ends a
+        # generate with `ninja -t recompact`, and the running build's ninja keeps
+        # .ninja_log mapped, so the rewrite is refused and the configure dies.
+        # VS Code's CMake Tools configures this same folder, so refuse up front
+        # instead of letting one front-end break the other.
+        $busy = Get-BuildTreeUser -BuildDir $buildDir
+        if ($busy) {
+            Write-Error ("the release tree is already in use by {0} (pid {1}: {2}). Wait for it to finish, then retry." -f $busy.Name, $busy.ProcessId, $busy.CommandLine)
+            return
+        }
+
+        $game = Get-Process rb_blitz -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($game) {
+            Write-Error ("rb_blitz.exe is running (pid {0}); the link would fail because the executable is locked. Close the game, then retry." -f $game.Id)
+            return
+        }
+
+        # A configure that stopped during compiler detection leaves a fresh cache
+        # behind but deletes the generated Ninja files, so ninja fails on a missing
+        # include. Re-run configure instead of building the half-written tree.
+        $hasCache = Test-Path -LiteralPath $cache
+        $ninjaFile = Join-Path $buildDir 'build.ninja'
+        $incomplete = $hasCache -and (
+            -not (Test-Path -LiteralPath $ninjaFile) -or
+            -not (Test-Path -LiteralPath (Join-Path $buildDir 'CMakeFiles/rules.ninja')) -or
+            ((Get-Item -LiteralPath $ninjaFile).LastWriteTimeUtc -lt (Get-Item -LiteralPath $cache).LastWriteTimeUtc))
+
+        Push-Location $root
+        try {
+            if ($Configure -or -not $hasCache -or $incomplete) {
+                & cmake --preset $Global:RbBlitzPreset
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Error ("configuring the release tree failed (cmake --preset exited {0})." -f $LASTEXITCODE)
+                    return
+                }
+            }
+            & cmake --build --preset $Global:RbBlitzPreset @Extra
             if ($LASTEXITCODE -ne 0) {
-                Write-Error ("configuring the release tree failed (cmake --preset exited {0})." -f $LASTEXITCODE)
+                Write-Error ("the build failed (cmake --build exited {0})." -f $LASTEXITCODE)
                 return
             }
+            $buildStatus = 'completed'
         }
-        & cmake --build --preset $Global:RbBlitzPreset @Extra
-        if ($LASTEXITCODE -ne 0) {
-            Write-Error ("the build failed (cmake --build exited {0})." -f $LASTEXITCODE)
+        finally {
+            Pop-Location
         }
-    }
-    finally {
-        Pop-Location
+    } finally {
+        if ($notifyBuild) {
+            $message = if ($buildStatus -eq 'completed') {
+                "Built Rock Band Blitz for Windows using $Global:RbBlitzPreset."
+            } else {
+                'Rock Band Blitz Windows build failed. See the build output for details.'
+            }
+            & (Join-Path $PSScriptRoot '../send-ntfy.ps1') -Title "Windows build $buildStatus" -Message $message
+        }
     }
 }
 
@@ -516,10 +531,17 @@ function Invoke-InstallerBuild {
     )
 
     $script = Join-Path $Global:RbBlitzRoot 'installer\build.ps1'
+    $rbBlitzBuildInProgress = $true
 
     Push-Location $Global:RbBlitzRoot
     try {
-        Build-Blitz -ErrorAction Stop
+        try {
+            Build-Blitz -ErrorAction Stop
+        } catch {
+            & (Join-Path $PSScriptRoot '../send-ntfy.ps1') -Title 'Windows installer build failed' `
+                -Message 'Rock Band Blitz Windows installer build failed while building the game. See the build output for details.'
+            throw
+        }
         & powershell -ExecutionPolicy Bypass -NoProfile -File $script @Extra
         if ($LASTEXITCODE -ne 0) {
             throw ("the installer build failed (installer\\build.ps1 exited {0})." -f $LASTEXITCODE)
@@ -634,13 +656,26 @@ function build-android {
     if ($LASTEXITCODE -ne 0) { throw "Android build failed (exit $LASTEXITCODE)." }
 }
 function build-portable {
-    if ('--help' -notin $args -and '-h' -notin $args) {
+    $showHelp = '--help' -in $args -or '-h' -in $args
+    $notify = Join-Path $PSScriptRoot '../send-ntfy.ps1'
+    $rbBlitzBuildInProgress = $true
+    trap {
+        if (-not $showHelp) {
+            & $notify -Title 'Windows portable build failed' `
+                -Message 'Rock Band Blitz Windows portable build failed. See the build output for details.'
+        }
+        break
+    }
+    if (-not $showHelp) {
         Build-Blitz -ErrorAction Stop
     }
     $arch = $Global:RbBlitzPreset.Split('-')[1]
     $build = Join-Path $Global:RbBlitzRoot "out/build/$Global:RbBlitzPreset"
     & python (Join-Path $Global:RbBlitzRoot 'installer/tools/portable_zip.py') --build-dir $build --arch $arch @args
     if ($LASTEXITCODE -ne 0) { throw "Portable packaging failed (exit $LASTEXITCODE)." }
+    if (-not $showHelp) {
+        & $notify -Title 'Windows portable build completed' -Message 'Built the Rock Band Blitz Windows portable package.'
+    }
 }
 Set-Alias -Name dev-help -Value Get-BlitzHelp -Force
 

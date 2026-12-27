@@ -68,6 +68,12 @@ $ErrorActionPreference = 'Stop'
 
 $installerDir = $PSScriptRoot
 $repoRoot = Split-Path -Parent $installerDir
+$notify = Join-Path $repoRoot 'scripts/send-ntfy.ps1'
+trap {
+    & $notify -Title 'Windows installer build failed' `
+        -Message 'Rock Band Blitz Windows installer build failed. See the build output for details.'
+    break
+}
 
 # The payload-snapshot provenance checks (Get-PayloadBackends, Read-PayloadManifest,
 # Test-PayloadSnapshotCurrent) are shared with tools\make_payload.ps1, which writes the
@@ -277,6 +283,8 @@ if (-not $appVersion) { throw 'could not read AppVersion from the generated pins
 if ($SkipSetup) {
     Write-Host ''
     Write-Host 'Skipped the setup executable (-SkipSetup).' -ForegroundColor Yellow
+    & $notify -Title 'Windows installer preparation completed' `
+        -Message "Prepared the Rock Band Blitz $appVersion installer payload. Setup executable skipped."
     exit 0
 }
 
@@ -350,3 +358,5 @@ Write-Host 'Installer build complete' -ForegroundColor Green
 Write-Host ('  File:    {0}' -f $setupInfo.FullName)
 Write-Host ('  Size:    {0}' -f (Get-SizeText $setupInfo.Length))
 Write-Host ('  SHA-256: {0}' -f $setupHash)
+& $notify -Title 'Windows installer build completed' `
+    -Message "Built the Rock Band Blitz $appVersion Windows installer. Package: $($setupInfo.FullName)"
