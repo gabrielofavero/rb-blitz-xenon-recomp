@@ -4,10 +4,17 @@ import re
 from pathlib import Path
 
 
-def check(log: str, context: str, mode: str, minimum_height: int = 721) -> None:
+def check(log: str, context: str, mode: str, minimum_height: int = 721,
+          *, from_recovery: bool = False) -> None:
+    startup = re.compile(r"render: mobile active mode=(\w+) startup_interface=(\d+)p "
+                         r"startup_gameplay=(\d+)p")
     if log.count("render: mobile active mode=") > 1:
         raise ValueError("the capture contains more than one startup")
+    if from_recovery and "Xbox graphics recovery selected Performance+" not in log:
+        raise ValueError("missing the Xbox Performance+ graphics recovery")
     switch = re.compile(r"render: mobile mode (\w+) at interface=(\d+)p gameplay=(\d+)p")
+    restart = re.compile(r"settings_apply: request mobile_render_scale_mode .*?"
+                         rf"boundary=process_restart .*?new='{mode}'")
     resize = re.compile(rf"render: mobile resize mode=(\w+) context={context} tier=(\d+)p "
                         r"size=\d+x(\d+) status=applied")
     active = ""
@@ -15,7 +22,13 @@ def check(log: str, context: str, mode: str, minimum_height: int = 721) -> None:
     resumed = False
     last_hold = ""
     for line in log.splitlines():
-        if change := switch.search(line):
+        if restart.search(line):
+            raise ValueError(f"switching to {mode} requested a process restart")
+        if started := startup.search(line):
+            active = started[1]
+            tier = int(started[2 if context == "interface" else 3])
+            fixed = active == "performance_plus" and tier == 720
+        elif change := switch.search(line):
             active = change[1]
             tier = int(change[2 if context == "interface" else 3])
             resumed = active == mode and fixed and tier == 720
@@ -45,11 +58,13 @@ if __name__ == "__main__":
     parser.add_argument("mode", choices=["quality", "performance"])
     parser.add_argument("--minimum-height", type=int, default=721,
                         help="require this applied height after adaptive mode resumes")
+    parser.add_argument("--from-recovery", action="store_true",
+                        help="require an Xbox graphics recovery session")
     args = parser.parse_args()
     if args.minimum_height <= 720:
         parser.error("minimum height must be above the fixed 720p tier")
     try:
         check(args.log.read_text(encoding="utf-8", errors="replace"), args.context,
-              args.mode, args.minimum_height)
+              args.mode, args.minimum_height, from_recovery=args.from_recovery)
     except (OSError, ValueError) as error:
         parser.error(str(error))

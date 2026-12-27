@@ -84,6 +84,13 @@ struct MobileModeCeiling {
   int capacity = 1;
 };
 
+constexpr MobileModeCeiling XboxRecoveryModeCeiling(
+    MobileModeCeiling admitted, int recovery_draw_scale, bool keep_admitted_capacity) {
+  if (!keep_admitted_capacity) return {720, 720, recovery_draw_scale};
+  admitted.capacity = std::max(admitted.capacity, recovery_draw_scale);
+  return admitted;
+}
+
 constexpr int XboxRenderModeStartupTier(XboxResolutionPolicy policy, MobileRenderScaleMode mode) {
   return IsAdaptiveMobileMode(mode) ? policy.recommended_height : 720;
 }

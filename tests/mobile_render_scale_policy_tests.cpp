@@ -198,9 +198,10 @@ void IOSResumeAdaptiveMode() {
 }
 
 void XboxLiveModeChanges() {
-  BeginCase("Xbox Performance+ starts at 720p with capacity for the same-session adaptive ladder");
+  BeginCase("Xbox Performance+ recovery starts at 720p with the same-session adaptive ladder");
   const auto policy = XboxAdaptiveRenderPolicy(XboxModel::kSeriesX, {3840, 2160}, 5120);
-  const auto ceiling = XboxMobileModeCeiling(policy);
+  const auto admitted = XboxMobileModeCeiling(policy);
+  const auto ceiling = XboxRecoveryModeCeiling(admitted, 1, true);
   CHECK_EQ(ceiling.interface_tier, 2160);
   CHECK_EQ(ceiling.gameplay_tier, 2160);
   CHECK_EQ(ceiling.capacity, 3);
@@ -228,9 +229,14 @@ void XboxLiveModeChanges() {
     CHECK_EQ(controller.tier(), 720);
   }
 
-  const auto limited = XboxMobileModeCeiling(XboxAdaptiveRenderPolicy(XboxModel::kSeriesS, {3840, 2160}, 2048));
+  const auto low_budget = XboxAdaptiveRenderPolicy(XboxModel::kSeriesS, {3840, 2160}, 2048);
+  const auto limited = XboxRecoveryModeCeiling(XboxMobileModeCeiling(low_budget), 1, true);
   CHECK_EQ(limited.interface_tier, 720);
   CHECK_EQ(limited.capacity, 1);
+  const auto forced_safe = XboxRecoveryModeCeiling(admitted, 1, false);
+  CHECK_EQ(forced_safe.interface_tier, 720);
+  CHECK_EQ(forced_safe.gameplay_tier, 720);
+  CHECK_EQ(forced_safe.capacity, 1);
 }
 
 void XboxD3D12LiveResizeBudget() {

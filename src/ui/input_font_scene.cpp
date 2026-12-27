@@ -4264,6 +4264,37 @@ bool PrepareCalibrationLayout(const std::vector<uint8_t>& source, std::vector<ui
   }
   return PackStored(bytes, scene, error);
 }
+
+bool PrepareCalibrationFadeScene(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
+                                 std::string* error) {
+  std::vector<uint8_t> bytes;
+  if (!DecodeStream(source, &bytes, error)) return false;
+  // Match the native MatAnim's alpha and texture keys together. Keep the
+  // pressed image from frame 1 until the prompt reaches zero opacity at 4.
+  for (const auto& [anim, released, pressed] : {
+      std::tuple{"button_press_xbox_fade_out.mnm", "button_press1_xbox.tex", "button_press2_xbox.tex"},
+      std::tuple{"button_press_ps3_fade_out.mnm", "button_press_ps3.tex", "button_press_ps3_2.tex"}}) {
+    auto keys = std::vector<uint8_t>{};
+    SceneString(keys, anim);
+    for (const uint32_t value : {0u, 2u, 0x3f800000u, 0u, 0u, 0x40800000u, 0u, 0u, 0u, 3u}) {
+      const auto offset = keys.size();
+      keys.resize(offset + 4);
+      PutBe32(keys.data() + offset, value);
+    }
+    SceneString(keys, released);
+    keys.insert(keys.end(), {0, 0, 0, 0});
+    SceneString(keys, pressed);
+    keys.insert(keys.end(), {0x3f, 0x80, 0, 0});
+    SceneString(keys, released);
+    keys.insert(keys.end(), {0x40, 0, 0, 0, 0xad, 0xde, 0xad, 0xde});
+    const auto at = std::search(bytes.begin(), bytes.end(), keys.begin(), keys.end());
+    if (at == bytes.end()) return Fail(error, "calibration fade animation keys changed");
+    const size_t last_frame = size_t(at - bytes.begin()) + keys.size() - 8;
+    PutFloat(bytes.data() + last_frame, 4.f);
+  }
+  return PackStored(bytes, scene, error);
+}
+
 bool PrepareCalibration(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                         std::string* error) {
   std::vector<uint8_t> bytes;

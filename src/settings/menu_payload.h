@@ -74,7 +74,7 @@ bool SetFirstBootScreen(std::vector<ui::dtb::Node>* roots, bool fast, std::strin
 bool ConfigurePowerupCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
 bool ConfigureResultsCurrency(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Start the native button fade when calibration's countdown releases input sampling.
-bool FadeCalibrationButtonAfterCountdown(std::vector<ui::dtb::Node>* roots, std::string* why);
+bool PrepareCalibrationPrompt(std::vector<ui::dtb::Node>* roots, std::string* why);
 // Separate the result toast from portrait calibration art, restoring art on retry.
 bool PreparePortraitCalibrationFlow(std::vector<ui::dtb::Node>* roots, std::string* why);
 // The formerly transient state 28 can now span frames while a refresh scans.

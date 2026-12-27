@@ -8,7 +8,8 @@ param(
     [string]$SigningThumbprint,
     [ValidateSet('Probe', 'Bundled', 'Importer')]
     [string]$Mode = 'Probe',
-    [string]$GameDir
+    [string]$GameDir,
+    [string]$DevelopmentConsole
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,6 +104,11 @@ $packageName = "$packageIdentity.x64.appx"
 $certificateName = "$packageIdentity.cer"
 $dependenciesPath = Join-Path $output 'dependencies'
 $frameworkName = 'Microsoft.VCLibs.x64.14.00.appx'
+if ($DevelopmentConsole) {
+    . (Join-Path $PSScriptRoot 'device-portal.ps1')
+    $identity = $appx.Package.Identity
+    $identity.Version = (Get-XboxDevelopmentVersion $DevelopmentConsole $identity (Join-Path $output $packageName)).ToString()
+}
 if (-not $VCLibs) {
     $defaultFramework = Join-Path ${env:ProgramFiles(x86)} (
         "Microsoft SDKs/Windows Kits/10/ExtensionSDKs/Microsoft.VCLibs/14.0/AppX/Retail/x64/$frameworkName")
@@ -116,7 +122,9 @@ if ([IO.Path]::GetDirectoryName($work) -ne $output) { throw 'Invalid package sta
 try {
     $layout = Join-Path $work 'layout'
     $assetDirectory = New-Item -ItemType Directory -Path (Join-Path $layout 'Assets') -Force
-    Copy-Item -LiteralPath $manifest -Destination (Join-Path $layout 'AppxManifest.xml')
+    $layoutManifest = Join-Path $layout 'AppxManifest.xml'
+    if ($DevelopmentConsole) { $appx.Save($layoutManifest) }
+    else { Copy-Item -LiteralPath $manifest -Destination $layoutManifest }
     Copy-Item -LiteralPath $binaries -Destination $layout
 
     if ($isGame) {

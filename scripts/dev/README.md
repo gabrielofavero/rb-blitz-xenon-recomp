@@ -113,16 +113,19 @@ All three commands work from a dot-sourced PowerShell session, Git Bash after
 | Command | Output |
 | --- | --- |
 | `build-pc` | Unpackaged files in `out/build/win-amd64-release/` (or `win-arm64-release/`). The old `build-game` shortcut still works. |
-| `build-xbox` | Signed `out/xbox-dev-mode/RBBlitz.DevModeImporter.x64.appx` and its certificate. |
+| `build-xbox` | Signed `out/xbox-dev-mode/RBBlitz.DevModeImporter.x64.appx` and its certificate. Installs the AppX and verifies its version on the console. |
 | `build-android` | ARM64 debug-signed importer APK in `out/android/packages/`. |
 
 Xbox requires PowerShell 7.4+, LLVM Clang 20+, Visual Studio x64 Store build
 tools, and the Windows SDK. The shortcut adds LLVM's `bin` directory to `PATH`
 when `clang` is not already on it, and initializes the Store environment for the
 Xbox build in a child shell. If the Xbox build tree is busy, `build-xbox` waits
-and continues automatically. Press Ctrl+C to cancel the wait. Use
-`build-xbox --bundled` for the private bundle or
-`-SigningThumbprint` to reuse a signing certificate. See the
+and continues automatically. Press Ctrl+C to cancel the wait. Deployment uses
+`https://xbox:11443/` by default. Use `-ConsoleIp HOST` for another console,
+`-DeployOnly` to install the existing signed AppX, or `-NoDeploy` to package
+locally at the source manifest version. Deploying builds advance the AppX
+version when needed for in-place updates. Use `build-xbox --bundled` for the
+private bundle or `-SigningThumbprint` to reuse a signing certificate. See the
 [Xbox guide](../../installer/xbox/README.md) for package and deployment options.
 
 Android uses `scripts/android/build.py` and accepts its options. SDK discovery

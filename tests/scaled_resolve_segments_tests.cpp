@@ -21,7 +21,9 @@ class QueuedGPU {
   explicit QueuedGPU(size_t logical_size) : expected_(logical_size) {}
 
   bool Acquire(ScaledResolveSegments& segments, uint64_t start, uint64_t size,
-               Binding& binding) {
+               Binding& binding,
+               ScaledResolveSegments::Allocation allocation =
+                   ScaledResolveSegments::Allocation::kMergeOverlaps) {
     return segments.Acquire(start, size,
         [&](uint64_t allocation_size) -> uint64_t {
           ++allocation_attempts;
@@ -39,7 +41,7 @@ class QueuedGPU {
                                destination_offset, size, {}});
           ++copies;
         },
-        [&](uint64_t handle) { retired.push_back({handle, submission}); }, binding);
+        [&](uint64_t handle) { retired.push_back({handle, submission}); }, binding, allocation);
   }
 
   void Write(const Binding& binding, uint64_t logical_start, uint8_t value) {
@@ -211,6 +213,85 @@ int main() {
   bridge_gpu.Read(alias, 3 * kBlock + 272);
   bridge_gpu.Execute();
   bridge_gpu.Complete(1);
+
+  BeginCase("reclaiming completed invalid spans lets the same range retry under the budget");
+  ScaledResolveSegments pressure(12 * kBlock);
+  QueuedGPU pressure_gpu(12 * kBlock);
+  Binding stale, live, in_flight, replacement;
+  CHECK_TRUE(pressure_gpu.Acquire(pressure, 2 * kBlock, 3 * kBlock, stale));
+  CHECK_TRUE(pressure_gpu.Acquire(pressure, 6 * kBlock, kBlock, live));
+  pressure_gpu.Write(live, 6 * kBlock, 0xB5);
+  pressure_gpu.Execute();
+  pressure_gpu.Complete(1);
+  pressure_gpu.submission = 2;
+  CHECK_TRUE(pressure_gpu.Acquire(pressure, 9 * kBlock, kBlock, in_flight));
+  pressure_gpu.Write(in_flight, 9 * kBlock, 0xEF);
+  pressure_gpu.budget = 6 * kBlock;
+  CHECK_FALSE(pressure_gpu.Acquire(pressure, kBlock, 2 * kBlock, replacement));
+  pressure.DiscardIf(
+      [&](const auto& span) { return span.handle == stale.handle; },
+      [&](uint64_t handle) { CHECK_EQ(pressure_gpu.buffers.erase(handle), 1); });
+  CHECK_FALSE(pressure.Find(3 * kBlock, 1, alias));
+  CHECK_TRUE(pressure.Find(6 * kBlock, kBlock, alias));
+  CHECK_EQ(alias.handle, live.handle);
+  CHECK_TRUE(pressure.Find(9 * kBlock, kBlock, alias));
+  CHECK_EQ(alias.handle, in_flight.handle);
+  CHECK_TRUE(pressure_gpu.Acquire(pressure, kBlock, 2 * kBlock, replacement));
+  CHECK_EQ(replacement.length, 2 * kBlock);
+  CHECK_EQ(pressure_gpu.copies, 0);
+  pressure_gpu.Read(in_flight, 9 * kBlock);
+  pressure_gpu.Read(live, 6 * kBlock);
+  pressure_gpu.Execute();
+  pressure_gpu.Complete(2);
+
+  BeginCase("a quota-limited resolve copies only the overlap and retains both outer slices");
+  ScaledResolveSegments compact(16 * kBlock);
+  QueuedGPU compact_gpu(16 * kBlock);
+  Binding compact_left, compact_right, compact_middle;
+  CHECK_TRUE(compact_gpu.Acquire(compact, 2 * kBlock, 5 * kBlock, compact_left));
+  CHECK_TRUE(compact_gpu.Acquire(compact, 8 * kBlock, 6 * kBlock, compact_right));
+  compact_gpu.Write(compact_left, 2 * kBlock, 0x35);
+  compact_gpu.Write(compact_right, 8 * kBlock, 0x71);
+  compact_gpu.Execute();
+  compact_gpu.Complete(1);
+  compact_gpu.submission = 2;
+  const auto requested_range = ScaledResolveSegments::Allocation::kRequestedRange;
+  compact_gpu.budget = 14 * kBlock;
+  CHECK_FALSE(compact_gpu.Acquire(compact, 6 * kBlock, 4 * kBlock, compact_middle));
+  CHECK_FALSE(compact_gpu.Acquire(compact, 6 * kBlock, 4 * kBlock, compact_middle, requested_range));
+  CHECK_EQ(compact_gpu.copies, 0);
+  CHECK_EQ(compact.spans().size(), 2);
+  compact_gpu.budget = 15 * kBlock;
+  CHECK_TRUE(compact_gpu.Acquire(compact, 6 * kBlock, 4 * kBlock, compact_middle, requested_range));
+  CHECK_EQ(compact_gpu.buffers.at(compact_middle.handle).size(), 4 * kBlock);
+  CHECK_EQ(compact_gpu.copies, 2);
+  CHECK_EQ(compact_gpu.retired.size(), 0);
+  CHECK_EQ(compact.spans().size(), 3);
+  CHECK_TRUE(compact.Find(2 * kBlock, 4 * kBlock, alias));
+  CHECK_EQ(alias.handle, compact_left.handle);
+  compact_gpu.Read(alias, 2 * kBlock);
+  compact_gpu.Read(compact_middle, 6 * kBlock);
+  CHECK_TRUE(compact.Find(10 * kBlock, 4 * kBlock, alias));
+  CHECK_EQ(alias.handle, compact_right.handle);
+  CHECK_EQ(alias.offset, 2 * kBlock);
+  compact_gpu.Read(alias, 10 * kBlock);
+  compact_gpu.Write(compact_middle, 6 * kBlock, 0xC2);
+
+  // A later merge reads from each slice's actual resource offset and retires
+  // its old buffers only after the copy submission has completed.
+  compact_gpu.submission = 3;
+  compact_gpu.budget = 23 * kBlock;
+  CHECK_TRUE(compact_gpu.Acquire(compact, 9 * kBlock, 3 * kBlock, replacement));
+  CHECK_EQ(compact_gpu.retired.size(), 2);
+  CHECK_TRUE(compact.Find(6 * kBlock, 8 * kBlock, alias));
+  compact_gpu.Read(alias, 6 * kBlock);
+  compact_gpu.Execute();
+  compact_gpu.Complete(2);
+  CHECK_TRUE(compact_gpu.buffers.contains(compact_right.handle));
+  compact_gpu.Complete(3);
+  CHECK_FALSE(compact_gpu.buffers.contains(compact_right.handle));
+  CHECK_FALSE(compact_gpu.buffers.contains(compact_middle.handle));
+  CHECK_TRUE(compact_gpu.buffers.contains(compact_left.handle));
 
   BeginCase("end bounds, overflow, empty requests and configuration are explicit");
   const auto before_attempts = gpu.allocation_attempts;

@@ -260,6 +260,8 @@ inline constexpr char kPortraitSongSearchRecord[] = "ui/resource/lists/gen/portr
 // Center the resting speaker artwork on the calibration countdown's axis.
 bool PrepareCalibrationLayout(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                               std::string* error);
+bool PrepareCalibrationFadeScene(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
+                                 std::string* error);
 bool PrepareCalibration(const std::vector<uint8_t>& source, std::vector<uint8_t>* scene,
                         std::string* error);
 // The four calibration button textures, in Xbox released/pressed, PS3

@@ -395,11 +395,26 @@ checks are scoped to Xbox UWP x64. All 107 production SDK patches replayed.
 The changed sources passed x64 WindowsStore and desktop Windows syntax checks.
 Series S startup remains unverified on hardware.
 
+[0167 D3D12 live resize retirement](rexglue-sdk-v0.11/0167-d3d12-live-resize-retirement.patch)
+replaces 0095's D3D12 resize-triggered queue drain with the attachment
+retirement introduced by 0128. Windows and Xbox D3D12 keep EDRAM owners
+and attachments reused by the new frame, and release unused attachments after
+their submission fences. Explicit D3D12 cache clears still use the full cleanup.
+A failed swap texture load closes its frame, and the presenter publishes an
+image only after successful submission.
+
 [0123 Xbox committed scaled resolves](rexglue-sdk-v0.11/0123-xbox-committed-scaled-resolves.patch)
 owns scaled GPU memory on the Xbox D3D12 provider. It reuses 0102's
 backend-independent range bookkeeping with committed D3D12 buffers and
 fence-based retirement. The allocation ceiling counts buffers awaiting
-retirement. A rejected range signals graphics recovery. Patch 0105
+retirement. When a request runs out of memory, it reclaims segments after
+their last GPU fence if the guest has invalidated all covered resolve pages.
+  If the merged allocation still exceeds the resolve quota, Xbox allocates
+  the requested range alone, copies the overlapping data, and retains the
+  original backing for live outer slices. Other backends keep the merged policy.
+The resolve destination also uses 0166's completed, unpinned texture
+reclamation for driver allocation failures. It retries the same range and
+reports the allocation size and HRESULT if graphics recovery is needed. Patch 0105
 continues to own the CoreWindow and WindowsStore integration.
 
 [0166 Xbox D3D12 render target allocation retry](rexglue-sdk-v0.11/0166-xbox-d3d12-render-target-allocation-retry.patch)

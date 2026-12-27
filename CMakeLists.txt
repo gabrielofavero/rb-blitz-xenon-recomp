@@ -1767,6 +1767,8 @@ if(BUILD_TESTING)
     target_include_directories(rb_blitz_menu_payload_tests PRIVATE src)
     add_payload_test(menu_payload rb_blitz_menu_payload_tests)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game/gen/main_xbox.hdr")
+        add_payload_test(calibration_records rb_blitz_menu_payload_tests
+            check-calibration-archive "${CMAKE_CURRENT_SOURCE_DIR}/game")
         add_payload_test(offline_powerup_records rb_blitz_menu_payload_tests
             check-offline-powerups "${CMAKE_CURRENT_SOURCE_DIR}/game")
         add_payload_test(song_management_records rb_blitz_menu_payload_tests

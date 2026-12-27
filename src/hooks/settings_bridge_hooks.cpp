@@ -984,18 +984,6 @@ void ApplyHotRows(PPCContext* ctx, uint8_t* base, bool force_restart,
   ::rb_blitz::settings::HotApplyPlan plan = service
       ? ::rb_blitz::settings::PlanHotApply(changed, service->descriptors())
       : ::rb_blitz::settings::PlanHotApply(changed, {});
-#if defined(RB_BLITZ_XBOX_UWP)
-  // Recovery can initialize a smaller renderer after a confirmed refusal.
-  // A fresh startup is required to restore its normal adaptive capacity.
-  constexpr auto mode_id = SettingId::kMobileRenderScaleMode;
-  if (const auto mode = plan.live.find(mode_id); mode != plan.live.end() &&
-      boot && boot->XboxAdaptiveModeNeedsRestart() &&
-      IsAdaptiveMobileMode(ParseMobileRenderScaleMode(mode->second.text)) &&
-      !IsAdaptiveMobileMode(CurrentMobileGraphicsMode())) {
-    plan.live.erase(mode);
-    plan.pending_restart.push_back(mode_id);
-  }
-#endif
   if (boot && boot->MobileRenderScaleAutomatic()) {
     using ::rb_blitz::settings::SettingId;
     // Manual requests can be edited while a switch to Manual awaits reopen.

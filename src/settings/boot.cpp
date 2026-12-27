@@ -1091,7 +1091,13 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
             : ProfileResolution(selected.at(SettingId::kGameplayResolution).text,
                                 service_->ResolutionProfileDisplay());
         profile_draw_scale_ = SelectedResolutionProfileDrawScale(pixels, gameplay_pixels);
-#if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
+#if defined(RB_BLITZ_XBOX_UWP)
+        // Resolve backing follows the active frame. Keep the admitted multiplier
+        // so the 720p recovery frame can resume adaptive modes live.
+        mobile_mode_ceiling_ = XboxRecoveryModeCeiling(
+            mobile_mode_ceiling_, profile_draw_scale_, !forced_safe && MobileRenderScaleAutomatic());
+        profile_draw_scale_ = mobile_mode_ceiling_.capacity;
+#elif defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID)
         if (recover_automatic_profiles)
           profile_draw_scale_ = std::max(profile_draw_scale_, mobile_mode_ceiling_.capacity);
         else

@@ -1,0 +1,260 @@
+# Keep D3D12 caches warm during live guest resize and close failed swap frames.
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
+--- a/src/gpu/xenos/pipeline/render_target/cache.h
++++ b/src/gpu/xenos/pipeline/render_target/cache.h
+@@ -125,7 +125,7 @@
+   /** Fence-retire unowned attachments at the end of a live resize frame. */
+   void RetireUnusedRenderTargets();
+ 
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+   // Start tracking targets looked up by draws and clears in the next guest frame.
+   void BeginResizeTrackingFrame() { ++resize_tracking_frame_; }
+   void RetireResizeFrameTargets();
+@@ -287,7 +287,7 @@
+    private:
+     RenderTargetKey key_;
+     u32 physical_height_;
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+     friend class RenderTargetCache;
+     u64 last_resize_tracking_frame_ = 0;
+ #endif
+@@ -641,7 +641,7 @@
+ 
+   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key, u32 required_height) {
+     RenderTarget* target = FindOrCreateRenderTarget(key, required_height);
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+     if (target) target->last_resize_tracking_frame_ = resize_tracking_frame_;
+ #endif
+     return target;
+@@ -687,7 +687,7 @@
+   // Proof applies to complete tiles of their current depth owner only.
+   std::bitset<xenos::kEDRAMTileCount> known_zero_stencil_tiles_;
+   bool track_known_zero_stencil_ = false;
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+   u64 resize_tracking_frame_ = 0;
+   u64 retained_resize_frame_ = 0;
+ #endif
+diff --git a/src/gpu/xenos/pipeline/render_target/cache.cpp b/src/gpu/xenos/pipeline/render_target/cache.cpp
+--- a/src/gpu/xenos/pipeline/render_target/cache.cpp
++++ b/src/gpu/xenos/pipeline/render_target/cache.cpp
+@@ -318,13 +318,13 @@
+   std::ranges::fill(last_update_used_render_targets_, nullptr);
+   std::ranges::fill(last_update_accumulated_render_targets_, nullptr);
+   ResetAccumulatedRenderTargets();
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+   retained_resize_frame_ = resize_tracking_frame_;
+ #endif
+   RemoveUnusedRenderTargets(TargetCleanup::kResize);
+ }
+ 
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+ void RenderTargetCache::RetireResizeFrameTargets() {
+   if (!retained_resize_frame_) return;
+   std::ranges::fill(last_update_used_render_targets_, nullptr);
+@@ -336,7 +336,7 @@
+ #endif
+ 
+ void RenderTargetCache::RemoveUnusedRenderTargets(TargetCleanup cleanup) {
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+   size_t frame_targets_kept = 0;
+ #endif
+   const size_t previous_count = render_targets_.size();
+@@ -363,7 +363,7 @@
+           continue;
+         }
+         if (used_render_targets.contains(it->first)) continue;
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+         // Ownership records the last writer of each tile. A later pass can
+         // take all the tiles from an attachment that the next frame still uses.
+         // Keep attachments looked up in the published frame to avoid allocating
+@@ -383,7 +383,7 @@
+       }
+     }
+   }
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+   if (cleanup == TargetCleanup::kResizeFollowup) {
+     REXGPU_INFO("Render target cache cleanup: retired {} targets used only by the resize frame",
+                 previous_count - render_targets_.size());
+@@ -392,7 +392,7 @@
+ #endif
+   REXGPU_INFO("Render target cache cleanup: {} -> {} targets; owned EDRAM targets preserved",
+               previous_count, render_targets_.size());
+-#if REX_PLATFORM_IOS
++#if REX_PLATFORM_IOS || REX_PLATFORM_WIN32
+   if (cleanup == TargetCleanup::kResize && retained_resize_frame_) {
+     REXGPU_INFO("Render target cache cleanup: kept {} unowned attachments used in the published frame",
+                 frame_targets_kept);
+diff --git a/src/gpu/xenos/d3d12/command_processor.h b/src/gpu/xenos/d3d12/command_processor.h
+--- a/src/gpu/xenos/d3d12/command_processor.h
++++ b/src/gpu/xenos/d3d12/command_processor.h
+@@ -452,6 +452,8 @@
+   bool device_removed_ = false;
+ 
+   bool cache_clear_requested_ = false;
++  bool resize_targets_pending_ = false;
++  u64 resize_followup_frame_ = 0;
+ 
+   HANDLE fence_completion_event_ = nullptr;
+ 
+diff --git a/src/gpu/xenos/d3d12/command_processor.cpp b/src/gpu/xenos/d3d12/command_processor.cpp
+--- a/src/gpu/xenos/d3d12/command_processor.cpp
++++ b/src/gpu/xenos/d3d12/command_processor.cpp
+@@ -1933,6 +1933,9 @@
+   frame_open_ = false;
+   frame_current_ = 1;
+   frame_completed_ = 0;
++  resize_targets_pending_ = false;
++  resize_followup_frame_ = 0;
++  present_resize_tracker_ = {};
+   std::memset(closed_frame_submissions_, 0, sizeof(closed_frame_submissions_));
+ 
+   // Release the fences first, as they may reference fence_completion_event_.
+@@ -2095,7 +2098,6 @@
+ 
+ void D3D12CommandProcessor::IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width,
+                                       u32 frontbuffer_height) {
+-  CheckPresentResize(frontbuffer_width, frontbuffer_height);
+   visible_region_ = draw_state::ReadVisibleRegion(GetXenosSettings());
+   REX_PROFILE_SCOPE("gpu");
+   vertex_buffers_in_sync_[0] = 0;
+@@ -2115,6 +2117,11 @@
+     REXGPU_ERROR("IssueSwap: BeginSubmission failed");
+     return;
+   }
++  const u32 previous_width = present_resize_tracker_.width();
++  const u32 previous_height = present_resize_tracker_.height();
++  const bool resized = present_resize_tracker_.Observe(
++      frontbuffer_width, frontbuffer_height, GetXenosSettings().clear_caches_on_present_resize.Get());
++  if (resized) resize_targets_pending_ = true;
+   GpuTimingScope present_timing(*this, GpuTimingKind::kPresent);
+ 
+   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
+@@ -2129,6 +2136,9 @@
+     REXGPU_ERROR(
+         "IssueSwap: RequestSwapTexture failed, fetch0: {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
+         fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
++    // Keep the last published image and recycle this frame's upload and descriptor pages.
++    present_timing.Finish();
++    EndSubmission(true);
+     return;
+   }
+   D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
+@@ -2219,7 +2229,7 @@
+     gpu_timing_->frame.width = guest_output_width;
+     gpu_timing_->frame.height = guest_output_height;
+   }
+-  presenter->RefreshGuestOutput(
++  const bool published = presenter->RefreshGuestOutput(
+       guest_output_width, guest_output_height, display_width, display_height,
+       [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
+        guest_output_height,
+@@ -2466,16 +2476,21 @@
+         SubmitBarriers();
+         present_timing.Finish();
+         const u64 submission = GetCurrentSubmission();
+-        if (EndSubmission(true) && GetCurrentSubmission() > submission) {
+-          CompleteSwapPostEffect(swap_post_effect);
++        if (!EndSubmission(true) || GetCurrentSubmission() == submission) {
++          return false;
+         }
++        CompleteSwapPostEffect(swap_post_effect);
+         return true;
+       });
+ 
+   // End the frame even without presenting, to prevent leaking per frame resources.
+   present_timing.Finish();
+-  EndSubmission(true);
+-  trace_swap.Success();
++  if (!device_removed_) EndSubmission(true);
++  if (resized) {
++    REXGPU_INFO("D3D12 frontbuffer resized {}x{} -> {}x{}; published={}",
++                previous_width, previous_height, frontbuffer_width, frontbuffer_height, published);
++  }
++  if (published) trace_swap.Success();
+ }
+ 
+ void D3D12CommandProcessor::OnPrimaryBufferEnd() {
+@@ -3562,8 +3577,10 @@
+     primitive_processor_->BeginFrame();
+ 
+     texture_cache_->BeginFrame();
+-  }
+-
++    if (GetXenosSettings().clear_caches_on_present_resize.Get()) {
++      render_target_cache_->BeginResizeTrackingFrame();
++    }
++  }
+   return true;
+ }
+ 
+@@ -3679,6 +3696,17 @@
+     }
+     frame_open_ = false;
+     closed_frame_submissions_[(frame_current_++) % kQueueFrames] = submission_current_ - 1;
++
++    if (resize_targets_pending_) {
++      resize_targets_pending_ = false;
++      render_target_cache_->RetireUnusedRenderTargets();
++      // Later draws may take ownership of more EDRAM or reuse attachments from
++      // the resize frame. Leave them time to establish the new working set.
++      resize_followup_frame_ = frame_current_ + kQueueFrames - 1;
++    } else if (resize_followup_frame_ && frame_current_ >= resize_followup_frame_) {
++      render_target_cache_->RetireResizeFrameTargets();
++      resize_followup_frame_ = 0;
++    }
+ 
+     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
+       cache_clear_requested_ = false;
+diff --git a/src/gpu/xenos/d3d12/texture_cache.cpp b/src/gpu/xenos/d3d12/texture_cache.cpp
+--- a/src/gpu/xenos/d3d12/texture_cache.cpp
++++ b/src/gpu/xenos/d3d12/texture_cache.cpp
+@@ -1505,10 +1505,14 @@
+     return nullptr;
+   }
+   D3D12Texture* texture = static_cast<D3D12Texture*>(FindOrCreateTexture(key));
+-  if (texture == nullptr || !LoadTextureData(*texture)) {
++  if (!texture) {
+     return nullptr;
+   }
++  // A failed load can still have recorded barriers or copies for this resource.
+   texture->MarkAsUsed();
++  if (!LoadTextureData(*texture)) {
++    return nullptr;
++  }
+   // Presentation reads the swap texture in compute, so only NON_PIXEL_SHADER_RESOURCE is needed.
+   ID3D12Resource* texture_resource = texture->GetResource();
+   command_processor_.PushTransitionBarrier(
+@@ -1738,15 +1742,17 @@
+               IID_PPV_ARGS(&resource));
+         }, u64(desc.Format));
+   };
+-  if (FAILED(create_resource())) {
+-    if (!writable) {
+-      return nullptr;
+-    }
++  HRESULT result = create_resource();
++  if (FAILED(result) && writable) {
+     // Keep ordinary textures available if a writable allocation is rejected.
+     desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+-    if (FAILED(create_resource())) {
+-      return nullptr;
+-    }
++    result = create_resource();
++  }
++  if (FAILED(result)) {
++    REXGPU_ERROR("D3D12 texture allocation: {}x{} format={} HRESULT={:08X} device={:08X}",
++                 desc.Width, desc.Height, u32(desc.Format), u32(result),
++                 u32(device->GetDeviceRemovedReason()));
++    return nullptr;
+   }
+   return std::make_unique<D3D12Texture>(*this, key, resource.Get(), resource_state);
+ }

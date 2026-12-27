@@ -10,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -344,7 +345,7 @@ build-android --abi x86_64 --sdk 'SDK with spaces'
         run.assert_called_once_with(ninja.as_posix(), "-C", build, "-j", "4", "rb_blitz", "blitz_setup", env=env)
 
     @unittest.skipUnless(sys.platform == "win32" and PWSH, "PowerShell 7 on Windows is unavailable")
-    def test_xbox_build_packages_only_after_success(self):
+    def test_xbox_build_packages_and_deploys_only_after_success(self):
         scripts = self.root / "scripts/dev"
         scripts.mkdir(parents=True)
         builder = scripts / "build-xbox.ps1"
@@ -385,8 +386,14 @@ function cmd.exe {
         packager = self.root / "installer/xbox/package.ps1"
         packager.parent.mkdir(parents=True)
         packager.write_text('''
-param($Mode, $SdkVersion, $GameDir)
+param($Mode, $SdkVersion, $GameDir, $DevelopmentConsole)
+if ($env:TEST_PACKAGE_FAIL -eq '1') { throw 'Signing failed.' }
 Write-Output "package: $Mode $SdkVersion $GameDir"
+if ($DevelopmentConsole) { Write-Output "development version for: $DevelopmentConsole" }
+''')
+        (packager.parent / "deploy-portal.ps1").write_text('''
+param($Mode, $ConsoleIp)
+Write-Output "deploy: $Mode $ConsoleIp"
 ''')
         vs = self.root / "Visual Studio"
         vcvars = vs / "VC/Auxiliary/Build/vcvarsall.bat"
@@ -400,20 +407,67 @@ Write-Output "package: $Mode $SdkVersion $GameDir"
         self.assertEqual(lines[0], "host: --target rexglue rb_blitz_fingerprint rb_blitz_toolchain rb_blitz_controller_schemes rb_blitz_native_embed_config")
         self.assertIn("x64 store 10.0.26100.0 && cmake --preset xbox-uwp-amd64-release && cmake --build --preset xbox-uwp-amd64-release --target rb_blitz", lines[1])
         self.assertEqual(lines[2].strip(), "package: Importer 10.0.26100.0")
+        self.assertEqual(lines[3:], ["development version for: xbox", "deploy: Importer xbox"])
         bundled = [*command, "-Mode", "Bundled", "-GameDir", "game with spaces"]
         success = subprocess.run(bundled, env=env, text=True, capture_output=True)
         self.assertEqual(success.returncode, 0, success.stderr)
         self.assertIn("package: Bundled 10.0.26100.0 game with spaces", success.stdout)
+        self.assertIn("deploy: Bundled xbox", success.stdout)
+        local = subprocess.run([*command, "-NoDeploy"], env=env, text=True, capture_output=True)
+        self.assertEqual(local.returncode, 0, local.stderr)
+        self.assertIn("package: Importer", local.stdout)
+        self.assertNotIn("development version for:", local.stdout)
+        self.assertNotIn("deploy:", local.stdout)
+        deploy_only = subprocess.run([*command, "-DeployOnly", "-ConsoleIp", "test-console"],
+                                     env=dict(env, VSINSTALLDIR="missing"), text=True, capture_output=True)
+        self.assertEqual(deploy_only.returncode, 0, deploy_only.stderr)
+        self.assertEqual(deploy_only.stdout.splitlines(), ["deploy: Importer test-console"])
         failed = subprocess.run(bundled, env=dict(env, TEST_STORE_EXIT="17"), text=True, capture_output=True)
         self.assertNotEqual(failed.returncode, 0)
         self.assertNotIn("package:", failed.stdout)
+        self.assertNotIn("deploy:", failed.stdout)
+        failed = subprocess.run(command, env=dict(env, TEST_PACKAGE_FAIL="1"), text=True, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("deploy:", failed.stdout)
         queued = subprocess.run(command, env=dict(env, TEST_XBOX_BUSY="1"), text=True, capture_output=True, timeout=30)
         self.assertEqual(queued.returncode, 0, queued.stderr)
         lines = queued.stdout.splitlines()
         self.assertIn("Waiting for another build-xbox invocation", lines[0])
         self.assertIn("Waiting for cmake.exe (pid 123)", lines[1])
         self.assertTrue(lines[2].startswith("host: "), queued.stdout)
-        self.assertEqual(lines[-1].strip(), "package: Importer 10.0.26100.0")
+        self.assertEqual(lines[-1], "deploy: Importer xbox")
+
+    @unittest.skipUnless(sys.platform == "win32" and PWSH, "PowerShell 7 on Windows is unavailable")
+    def test_xbox_development_version_uses_matching_installed_and_cached_packages(self):
+        package = self.root / "cached.appx"
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr("AppxManifest.xml", '<Package><Identity Version="1.0.18.0" /></Package>')
+        probe = self.root / "version.ps1"
+        probe.write_text('''
+param($Helpers, $Previous)
+$ErrorActionPreference = 'Stop'
+. $Helpers
+function curl.exe {
+    $global:LASTEXITCODE = 0
+    @'
+{"InstalledPackages":[
+  {"PackageFullName":"RBBlitz.DevModeImporter_1.0.21.0_x64__mock","Publisher":"CN=RB Blitz Dev Mode Importer"},
+  {"PackageFullName":"RBBlitz.DevModeImporter_1.0.99.0_x64__other","Publisher":"CN=Another Publisher"},
+  {"PackageFullName":"RBBlitz.DevModeBundled_1.0.23.0_x64__mock","Publisher":"CN=RB Blitz Dev Mode Bundled"}
+]}
+'@
+}
+$identity = @{ Name = 'RBBlitz.DevModeImporter'; Publisher = 'CN=RB Blitz Dev Mode Importer'; Version = '1.0.17.0' }
+(Get-XboxDevelopmentVersion 'test-console' $identity $Previous).ToString()
+function curl.exe { $global:LASTEXITCODE = 7 }
+$WarningPreference = 'SilentlyContinue'
+(Get-XboxDevelopmentVersion 'test-console' $identity $Previous).ToString()
+''')
+        helpers = REPOSITORY / "installer/xbox/device-portal.ps1"
+        result = subprocess.run([PWSH, "-NoProfile", "-File", str(probe), str(helpers), str(package)],
+                                env=SHELL_ENV, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["1.0.22.0", "1.0.19.0"])
 
 
 if __name__ == "__main__":

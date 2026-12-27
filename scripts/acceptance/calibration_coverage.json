@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "CALIBRATION-PROMPT-01",
+      "scenario": "Open Help & Options, Calibration, Calibrate Manually. Use the default Xbox Series A prompt. Capture consecutive frames at 60 fps from immediately before Confirm until the first countdown number is visible. Check the audio and video steps separately. Retry each step and capture the idle prompt again.",
+      "targets": ["xbox-series-s-d3d12", "xbox-series-x-d3d12", "windows-x86_64-d3d12", "windows-x86_64-vulkan"],
+      "expected": "The center cue is released before Confirm, switches to the pressed artwork while fading as the timer starts, and stays absent during sampling. Retry restores the released cue. The two side cues and the progress bar remain available during video sampling.",
+      "automation": {
+        "captures": "python scripts/acceptance/check_calibration_prompt.py --box LEFT TOP RIGHT BOTTOM --retry retry.png frame001.png frame002.png ...",
+        "capture_requirements": "Use unannotated frames at one resolution and crop to the full texture bounds, including transparent padding. End before the progress bar moves behind the prompt position. Separately inspect a settled sampling frame for the side cues and progress bar."
+      },
+      "host_checks": ["calibration_records", "offline_powerup_records"],
+      "pending": "Acquire post-fix game captures on Xbox and Windows. Repeat the visual sequence with keyboard and remapped controller input on desktop and touch in both mobile orientations. The capture checker is calibrated for the Xbox Series A artwork."
+    }
+  ]
+}

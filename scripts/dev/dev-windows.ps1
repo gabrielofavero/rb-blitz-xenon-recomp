@@ -544,7 +544,7 @@ Usage:
 In Bash, load with: source ./dev.sh
   run-game [options] [engine arguments]
   build-pc [-Configure] [cmake arguments]
-  build-xbox [--bundled] [-SigningThumbprint THUMBPRINT]
+  build-xbox [--bundled] [-DeployOnly | -NoDeploy] [-ConsoleIp HOST]
   build-android [--abi arm64-v8a|x86_64] [--mode importer|bundled]
   build-installer [installer arguments]
   build-portable [--output DIR]
@@ -569,7 +569,8 @@ DLC uses the checkout paths.toml, falling back to installed paths.toml or the le
 profile when no checkout DLC root is configured. Explicit DLC arguments take priority.
 Builds refuse to run while another build or the game uses the release tree.
 build-pc leaves unpackaged files in out/build/<native release preset>.
-build-xbox creates a signed importer AppX in out/xbox-dev-mode by default.
+build-xbox signs an importer AppX in out/xbox-dev-mode and installs it on xbox by default.
+Use -DeployOnly to install the existing package, or -NoDeploy to build and sign only.
 build-android creates an ARM64 importer debug APK in out/android/packages by default.
 Use build-xbox --help or build-android --help for package options.
 
@@ -603,6 +604,8 @@ function build-xbox {
     $forward = @(switch ($args) {
         { $_ -in @('--help', '-h') } { '-Help' }
         '--bundled' { '-Bundled' }
+        '--deploy-only' { '-DeployOnly' }
+        '--no-deploy' { '-NoDeploy' }
         default { $_ }
     })
     & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Global:RbBlitzRoot 'scripts/dev/build-xbox.ps1') @forward

@@ -123,11 +123,6 @@ class SettingsBoot {
   bool MobileRenderScaleAutomatic() const {
     return mobile_render_scale_mode_ != MobileRenderScaleMode::kInactive;
   }
-#if defined(RB_BLITZ_XBOX_UWP)
-  bool XboxAdaptiveModeNeedsRestart() const {
-    return mobile_mode_ceiling_.interface_tier < xbox_render_policy_.adaptive_ceiling;
-  }
-#endif
   void MenuFrame();
   // Restore the player's shader compilation preference after the native
   // startup and content discovery have reached the usable menu.

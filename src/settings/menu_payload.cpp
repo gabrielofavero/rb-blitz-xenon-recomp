@@ -750,6 +750,11 @@ bool RewriteHeaderTransition(Node& node, LibraryHeader destination, int directio
 }
 
 namespace {
+bool SameDtbShape(const Node& a, const Node& b) {
+  return a.tag == b.tag && a.text == b.text && a.scalar == b.scalar &&
+         std::ranges::equal(a.kids, b.kids, SameDtbShape);
+}
+
 Node* FindNode(Node& node, uint32_t tag, std::string_view first, std::string_view second = {}) {
   if (node.tag == tag && !node.kids.empty() && node.kids[0].text == first &&
       (second.empty() || (node.kids.size() > 1 && node.kids[1].text == second))) return &node;
@@ -2489,38 +2494,62 @@ bool PreparePortraitCalibrationFlow(std::vector<ui::dtb::Node>* roots, std::stri
   return false;
 }
 
-bool FadeCalibrationButtonAfterCountdown(std::vector<ui::dtb::Node>* roots, std::string* why) {
+bool PrepareCalibrationPrompt(std::vector<ui::dtb::Node>* roots, std::string* why) {
   if (!roots) return false;
   for (auto& root : *roots) {
     auto* countdown = FindNode(root, ui::dtb::kArray, "start_countdown");
     auto* script = countdown ? FindNode(*countdown, ui::dtb::kArray, "script") : nullptr;
     if (!script) continue;
-    // Input processing starts after the native 3-2-1 sequence. Run the scene's
-    // own alpha fade explicitly at this handoff, independently of the looping
-    // pressed/released texture animation and live texture replacements.
-    for (size_t i = 1; i < script->kids.size(); ++i) {
-      const auto& wait = script->kids[i];
-      if (wait.tag != ui::dtb::kCommand || wait.kids.size() != 3 ||
-          wait.kids[0].tag != ui::dtb::kVar || wait.kids[0].text != "task" ||
-          wait.kids[1].text != "wait" || wait.kids[2].tag != ui::dtb::kCommand ||
-          wait.kids[2].kids.size() != 2 ||
-          wait.kids[2].kids[0].tag != ui::dtb::kVar || wait.kids[2].kids[0].text != "this" ||
-          wait.kids[2].kids[1].text != "is_processing_input") continue;
-      const auto fade = [](const char* name) {
-        return Node::Command({Node::Symbol(name), Node::Symbol("animate"),
-            Node::Array({Node::Symbol("range"), Node::Int(0), Node::Int(4)})});
-      };
-      const auto statement = Node::Command({Node::Symbol("if"),
-          Node::Property({Node::Symbol("is_video")}),
-          fade("button_press_xbox_fade_out.mnm"), fade("button_press_ps3_fade_out.mnm")});
-      if (i + 1 == script->kids.size() ||
-          ui::dtb::SerializeNodes({script->kids[i + 1]}) != ui::dtb::SerializeNodes({statement}))
-        script->kids.insert(script->kids.begin() + i + 1, statement);
-      return true;
+    auto* set_state = FindNode(root, ui::dtb::kArray, "set_state");
+    auto* states = set_state ? FindNode(*set_state, ui::dtb::kCommand, "switch") : nullptr;
+    auto* init = states ? FindNode(*states, ui::dtb::kArray, "init") : nullptr;
+    if (!init) break;
+
+    const auto command = [](const char* object, const char* method) {
+      return Node::Command({Node::Symbol(object), Node::Symbol(method)});
+    };
+    constexpr auto xbox = "button_press_xbox_fade_out.mnm";
+    constexpr auto ps3 = "button_press_ps3_fade_out.mnm";
+    const auto frame = [&](const char* anim, int value) {
+      auto set = command(anim, "set_frame");
+      set.kids.push_back(Node::Int(value));
+      return set;
+    };
+    const auto animate = [&](const char* anim) {
+      auto play = command(anim, "animate");
+      play.kids.push_back(Node::Array({Node::Symbol("range"), Node::Int(0), Node::Int(4)}));
+      return play;
+    };
+    const auto start = Node::Command({Node::Var("this"), Node::Symbol("start_test"), Node::Var("user")});
+    const auto sampling = Node::Command({Node::Var("task"), Node::Symbol("wait"),
+        Node::Command({Node::Var("this"), Node::Symbol("is_processing_input")})});
+    const std::vector<Node> reset{
+        command(xbox, "stop_animation"), command(ps3, "stop_animation"),
+        frame(xbox, 0), frame(ps3, 0)};
+    // The native task waits while the test is processing input. Start the fade
+    // at start_test, before that wait. The one-shot ends at zero opacity.
+    // Both materials are independent. Native mesh visibility selects the prompt.
+    const std::vector<Node> fade{
+        command("button_press_xbox.mnm", "stop_animation"),
+        command("button_press_ps3.mnm", "stop_animation"), animate(xbox), animate(ps3)};
+    const auto start_test = std::find_if(script->kids.begin(), script->kids.end(),
+        [&](const Node& child) { return SameDtbShape(child, start); });
+    if (start_test == script->kids.end()) break;
+    const auto after_start = start_test + 1;
+    const auto wait_for_samples = std::find_if(after_start, script->kids.end(),
+        [&](const Node& child) { return SameDtbShape(child, sampling); });
+    if (wait_for_samples == script->kids.end()) break;
+    const bool installed = std::ranges::equal(after_start, wait_for_samples,
+                                               fade.begin(), fade.end(), SameDtbShape);
+    if (!installed && after_start != wait_for_samples) break;
+    if (!installed) script->kids.insert(after_start, fade.begin(), fade.end());
+    if (std::search(init->kids.begin(), init->kids.end(), reset.begin(), reset.end(), SameDtbShape) ==
+        init->kids.end()) {
+      init->kids.insert(init->kids.end(), reset.begin(), reset.end());
     }
-    break;
+    return true;
   }
-  if (why) *why = "calibration countdown input handoff changed";
+  if (why) *why = "calibration prompt start or reset route changed";
   return false;
 }
 
@@ -4540,13 +4569,8 @@ Node PowerupCommand(std::initializer_list<Node> nodes) { return Node::Command(no
 constexpr char kOfflineLaunchStarted[] = "rbbz_offline_launch_started";
 constexpr char kRunUsedOfflineSelector[] = "rbbz_run_used_offline_selector";
 
-bool SamePowerupShape(const Node& a, const Node& b) {
-  return a.tag == b.tag && a.text == b.text && a.scalar == b.scalar &&
-         std::ranges::equal(a.kids, b.kids, SamePowerupShape);
-}
-
 bool ContainsPowerupShape(const Node& root, const Node& target) {
-  return SamePowerupShape(root, target) || std::ranges::any_of(root.kids,
+  return SameDtbShape(root, target) || std::ranges::any_of(root.kids,
       [&](const Node& child) { return ContainsPowerupShape(child, target); });
 }
 
@@ -4571,8 +4595,8 @@ Node GuardedSongLaunch(Node launch) {
 }
 
 bool SameSongLaunchShape(const Node& command, const Node& launch) {
-  return SamePowerupShape(command, launch) ||
-      SamePowerupShape(command, GuardedSongLaunch(launch));
+  return SameDtbShape(command, launch) ||
+      SameDtbShape(command, GuardedSongLaunch(launch));
 }
 
 bool ExtendRetailPowerupGate(Node& condition, Node offline) {
@@ -4580,8 +4604,8 @@ bool ExtendRetailPowerupGate(Node& condition, Node offline) {
   const auto original = PowerupCommand({s("||"),
       PowerupCommand({s("rock_central"), s("is_login_blocked")}), RetailUserOnline()});
   auto replacement = PowerupCommand({s("||"), original, std::move(offline)});
-  if (SamePowerupShape(condition, replacement)) return true;
-  if (!SamePowerupShape(condition, original)) return false;
+  if (SameDtbShape(condition, replacement)) return true;
+  if (!SameDtbShape(condition, original)) return false;
   condition = std::move(replacement);
   return true;
 }
@@ -4606,7 +4630,7 @@ bool EditOfflineRestart(std::vector<Node>& roots) {
   const auto bypass = PowerupCommand({s("||"), v("is_tutorial"),
                                      PowerupCommand({s("!"), v("can_select_powerup")})});
   return can_select && can_select->kids.size() == 2 && can_select->kids[0].tag == ui::dtb::kVar &&
-      branch && branch->kids.size() == 4 && SamePowerupShape(branch->kids[1], bypass) &&
+      branch && branch->kids.size() == 4 && SameDtbShape(branch->kids[1], bypass) &&
       FindNode(branch->kids[2], ui::dtb::kCommand, "pause_to_new_game_screen", "quick_start_song") &&
       SameSongLaunchShape(branch->kids[3], PowerupCommand({s("ui"), s("goto_screen"), s("powerup_select_screen")})) &&
       ExtendRetailPowerupGate(can_select->kids[1], OfflinePowerupQuery());
@@ -4634,7 +4658,7 @@ bool EditOfflineLoading(std::vector<Node>& roots) {
   if (loading == roots.end()) return false;
   auto* enter = PanelMethod(&roots, "loading_screen", "enter");
   const auto original = PowerupCommand({Node::Var("this"), s("set"), s("is_load_done"), s("FALSE")});
-  if (!enter || enter->kids.size() < 2 || !SamePowerupShape(enter->kids[1], original)) return false;
+  if (!enter || enter->kids.size() < 2 || !SameDtbShape(enter->kids[1], original)) return false;
 
   // Results must follow the actual launch when settings change during the song.
   const auto field = Node::Array({s(kRunUsedOfflineSelector), s("FALSE")});
@@ -4643,8 +4667,8 @@ bool EditOfflineLoading(std::vector<Node>& roots) {
   const auto reset = PowerupCommand({s("powerup_select_panel"), s("set"),
       s(kOfflineLaunchStarted), s("FALSE")});
   if (const auto* installed = FindNode(*loading, ui::dtb::kArray, kRunUsedOfflineSelector)) {
-    return SamePowerupShape(*installed, field) && enter->kids.size() >= 4 &&
-        SamePowerupShape(enter->kids[2], remember) && SamePowerupShape(enter->kids[3], reset);
+    return SameDtbShape(*installed, field) && enter->kids.size() >= 4 &&
+        SameDtbShape(enter->kids[2], remember) && SameDtbShape(enter->kids[3], reset);
   }
   enter->kids.insert(enter->kids.begin() + 2, {remember, reset});
   loading->kids.push_back(field);
@@ -4664,7 +4688,7 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
   auto* handoff = exit ? FindNode(*exit, ui::dtb::kCommand, "loading_screen", "set_equipped_powerups") : nullptr;
   if (!enter || !chosen || chosen->kids.size() != 2 || !afford || afford->kids.size() != 3 ||
       !selection || !buttons ||
-      !handoff || !SamePowerupShape(*handoff, PowerupCommand({s("loading_screen"),
+      !handoff || !SameDtbShape(*handoff, PowerupCommand({s("loading_screen"),
           s("set_equipped_powerups"), PowerupCommand({v("this"), s("get_equipped_powerups")})})))
     return false;
 
@@ -4693,14 +4717,14 @@ bool EditOfflineConfirmation(std::vector<Node>& roots) {
   }
   auto continuation = PowerupCommand({s("unless"), flag,
       PowerupCommand({s("if_else"), local, std::move(local_launch), purchase})});
-  if (SamePowerupShape(chosen->kids[1], continuation)) {
-    return enter->kids.size() > 1 && SamePowerupShape(enter->kids[1], reset) &&
+  if (SameDtbShape(chosen->kids[1], continuation)) {
+    return enter->kids.size() > 1 && SameDtbShape(enter->kids[1], reset) &&
            ContainsPowerupShape(afford->kids[2], free_afford) &&
            ContainsPowerupShape(*selection, afford_check) && ContainsPowerupShape(*buttons, afford_check);
   }
   auto* selection_afford = FindNode(*selection, ui::dtb::kProperty, "can_afford");
   auto* button_afford = FindNode(*buttons, ui::dtb::kProperty, "can_afford");
-  if (!SamePowerupShape(chosen->kids[1], purchase) ||
+  if (!SameDtbShape(chosen->kids[1], purchase) ||
       !selection_afford || !button_afford ||
       !FindNode(afford->kids[2], ui::dtb::kCommand, "this", "get_current_coin_display")) return false;
   const auto panel = std::ranges::find_if(roots, [](const Node& root) {
@@ -4745,7 +4769,7 @@ bool ValidateRetailPowerups(std::vector<Node>& roots) {
 bool ValidateOfflineResults(std::vector<Node>& roots) {
   auto* enter = PanelMethod(&roots, "submit_results_screen", "enter");
   auto* branch = enter ? FindNode(*enter, ui::dtb::kCommand, "if_else") : nullptr;
-  return branch && branch->kids.size() == 4 && SamePowerupShape(branch->kids[1], RetailUserOnline()) &&
+  return branch && branch->kids.size() == 4 && SameDtbShape(branch->kids[1], RetailUserOnline()) &&
       FindNode(branch->kids[2], ui::dtb::kCommand, "submit_results_panel", "upload_score") &&
       FindNode(branch->kids[3], ui::dtb::kCommand, "submit_results_panel", "check_for_accomplishments") &&
       !FindNode(branch->kids[3], ui::dtb::kCommand, "submit_results_panel", "upload_score") &&
@@ -4943,7 +4967,7 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
     }
   }
   if (!edit("ui/calibration/gen/calibration.dtb", [&](auto& roots) {
-        return FadeCalibrationButtonAfterCountdown(&roots, error) &&
+        return PrepareCalibrationPrompt(&roots, error) &&
             (!(portrait_interface || mobile_splash) || PreparePortraitCalibrationFlow(&roots, error));
       })) return false;
   if (screen::CurrentMenuConfiguration().controller_layout_enabled &&
@@ -6639,6 +6663,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       built.insert_or_assign(path, ui::dtb::Compile(roots, header));
     }
   }
+  auto& calibration_scene = built.at(font::kCalibrationRecord);
+  if (!font::PrepareCalibrationFadeScene(calibration_scene, &calibration_scene, error)) return false;
   *records = std::move(built);
   if (refresh_routes) *refresh_routes = installed_routes;
   return true;

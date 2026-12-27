@@ -3540,42 +3540,85 @@ int main(int argc, char** argv) {
     }
     return Finish();
   }
-  if (argc == 4 && std::string(argv[1]) == "check-calibration-source") {
+  const bool calibration_archive = argc == 3 && std::string_view(argv[1]) == "check-calibration-archive";
+  if (calibration_archive || (argc == 4 && std::string_view(argv[1]) == "check-calibration-source")) {
     namespace settings = rb_blitz::settings;
     namespace font = rb_blitz::ui::input_font;
     namespace dtb = rb_blitz::ui::dtb;
+    std::string why;
+    ArkIndex archive;
+    const auto game = std::filesystem::path(argv[2]);
+    if (calibration_archive) {
+      std::vector<uint8_t> index;
+      if (!settings::ultimate_adapter::ReadFileBytes(game / "gen/main_xbox.hdr", &index, &why) ||
+          !ReadArkIndex(index.data(), index.size(), &archive, &why)) {
+        std::printf("calibration archive refused: %s\n", why.c_str());
+        return 1;
+      }
+    }
     const auto read = [&](const char* path) {
+      if (calibration_archive) {
+        std::vector<uint8_t> bytes;
+        CHECK_TRUE(ReadInstalledRecord(game, archive, path, &bytes));
+        return bytes;
+      }
       std::ifstream file(std::filesystem::path(argv[2]) / path, std::ios::binary);
       return std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {});
     };
-    std::string why;
+    BeginCase("calibration material fades from released to pressed to transparent");
     const auto source = read(font::kCalibrationRecord);
-    std::vector<uint8_t> layout, hinted;
+    std::vector<uint8_t> layout, hinted, faded;
     CHECK_TRUE(font::PrepareCalibrationLayout(source, &layout, &why));
     CHECK_TRUE(font::PrepareCalibration(layout, &hinted, &why));
+    CHECK_TRUE(font::PrepareCalibrationFadeScene(hinted, &faded, &why));
+    if (!faded.empty()) {
+      const auto materials = StoredPortraitObjects(faded);
+      for (const char* name : {"button_press_xbox_fade_out.mnm", "button_press_ps3_fade_out.mnm"}) {
+        const auto found = materials.find(name);
+        CHECK_TRUE(found != materials.end() && found->second.size() >= 8);
+        if (found != materials.end() && found->second.size() >= 8)
+          CHECK_EQ(PortraitSceneWord(found->second.data() + found->second.size() - 8), 0x40800000u);
+      }
+    }
     std::vector<uint8_t> refused;
     CHECK_FALSE(font::PrepareCalibrationLayout(layout, &refused, &why));
     const auto record = read("ui/calibration/gen/calibration.dtb");
     std::vector<dtb::Node> roots;
     dtb::RootHeader header;
+    BeginCase("calibration fades at start_test and resets when the wizard returns to init");
     CHECK_TRUE(dtb::Parse(record.data(), record.size(), &roots, &header, &why));
-    CHECK_TRUE(settings::FadeCalibrationButtonAfterCountdown(&roots, &why));
+    CHECK_TRUE(settings::PrepareCalibrationPrompt(&roots, &why));
     const auto compiled = dtb::Compile(roots, header);
-    CHECK_TRUE(settings::FadeCalibrationButtonAfterCountdown(&roots, &why));
+    CHECK_TRUE(settings::PrepareCalibrationPrompt(&roots, &why));
     CHECK_TRUE(dtb::Compile(roots, header) == compiled);
+    size_t resets = 0;
     const auto check = [&](auto&& self, const dtb::Node& n) -> size_t {
       size_t found = 0;
+      if (n.tag == dtb::kArray && n.kids.size() >= 5 && n.kids[0].text == "init") {
+        for (const auto& statement : n.kids) {
+          if (statement.kids.size() == 3 && statement.kids[1].text == "set_frame" &&
+              statement.kids[2].tag == dtb::kInt && statement.kids[2].scalar == 0 &&
+              (statement.kids[0].text == "button_press_xbox_fade_out.mnm" ||
+               statement.kids[0].text == "button_press_ps3_fade_out.mnm")) ++resets;
+        }
+      }
       if (n.tag == dtb::kArray && !n.kids.empty() && n.kids[0].text == "script") {
-        for (size_t i = 1; i + 1 < n.kids.size(); ++i) {
-          const auto& wait = n.kids[i];
-          const auto& fade = n.kids[i + 1];
-          if (wait.kids.size() != 3 || wait.kids[0].text != "task" ||
-              wait.kids[1].text != "wait") continue;
-          CHECK_TRUE(fade.kids.size() == 4 && fade.kids[0].text == "if" &&
-              fade.kids[1].kids[0].text == "is_video");
-          CHECK_TRUE(fade.kids[2].kids[0].text == "button_press_xbox_fade_out.mnm");
-          CHECK_TRUE(fade.kids[3].kids[0].text == "button_press_ps3_fade_out.mnm");
-          CHECK_TRUE(n.kids[i + 2].kids[0].text == "if_else");
+        for (size_t i = 1; i + 6 < n.kids.size(); ++i) {
+          const auto& start = n.kids[i];
+          if (start.kids.size() != 3 || start.kids[0].text != "this" ||
+              start.kids[1].text != "start_test") continue;
+          const auto call = [&](size_t step, std::string_view object, std::string_view method) {
+            const auto& node = n.kids[i + step];
+            CHECK_TRUE(node.kids.size() >= 2 && node.kids[0].text == object &&
+                       node.kids[1].text == method);
+          };
+          call(1, "button_press_xbox.mnm", "stop_animation");
+          call(2, "button_press_ps3.mnm", "stop_animation");
+          call(3, "button_press_xbox_fade_out.mnm", "animate");
+          call(4, "button_press_ps3_fade_out.mnm", "animate");
+          call(5, "task", "wait");
+          CHECK_TRUE(header_test::Has(n.kids[i + 5], "is_processing_input"));
+          CHECK_TRUE(header_test::Has(n.kids[i + 6], "get_test_quality"));
           ++found;
         }
       }
@@ -3585,14 +3628,16 @@ int main(int argc, char** argv) {
     size_t handoffs = 0;
     for (const auto& root : roots) handoffs += check(check, root);
     CHECK_EQ(handoffs, size_t{1});
+    CHECK_EQ(resets, size_t{2});
     CHECK_TRUE(settings::PreparePortraitCalibrationFlow(&roots, &why));
     const auto portrait_flow = dtb::Compile(roots, header);
     CHECK_TRUE(settings::PreparePortraitCalibrationFlow(&roots, &why));
     CHECK_TRUE(dtb::Compile(roots, header) == portrait_flow);
+    if (calibration_archive) return Finish();
     const auto output = std::filesystem::path(argv[3]);
     std::filesystem::create_directories(output);
     for (const auto& [name, bytes] : std::array<std::pair<const char*, const std::vector<uint8_t>*>, 3>{{
-        {"cal_auto-layout.milo_xbox", &layout}, {"cal_auto-hints.milo_xbox", &hinted},
+        {"cal_auto-layout.milo_xbox", &layout}, {"cal_auto-hints.milo_xbox", &faded},
         {"calibration.dtb", &compiled}}}) {
       std::ofstream file(output / name, std::ios::binary);
       file.write(reinterpret_cast<const char*>(bytes->data()), bytes->size());

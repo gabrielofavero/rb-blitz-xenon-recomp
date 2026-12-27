@@ -165,8 +165,8 @@ preview.
 Backend capacity remains fixed for a process. Native mobile and Xbox admit a
 memory-bounded ceiling for both contexts at startup, including a startup in
 Performance+. Xbox uses the console model, HDMI mode, and available Game
-budget. A recovery session with reduced Xbox capacity requires a reopen to
-restore the normal adaptive ceiling. On iOS the ceiling uses device memory limits. Live memory and
+budget. Xbox graphics recovery starts in Performance+ at 720p and retains the
+admitted ceiling for live mode changes. On iOS the ceiling uses device memory limits. Live memory and
 thermal conditions govern individual increases, so heat at launch cannot lock
 the process to 720p. Switching between Quality and Performance keeps the
 current tiers and starts a new cadence sample. Performance+ returns each active

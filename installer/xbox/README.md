@@ -9,6 +9,13 @@ tracks the importer and its console acceptance.
 
 ## Build the game
 
+On Windows, `./dev.ps1 build-xbox` builds and signs the importer, installs it
+through Xbox Device Portal at `https://xbox:11443/`, and verifies the installed
+AppX version. Use `./dev.ps1 build-xbox -DeployOnly` to install the existing
+signed AppX, or `./dev.ps1 build-xbox -NoDeploy` to build and sign locally.
+Add `--bundled` to select the private bundle or `-ConsoleIp HOST` to target
+another console.
+
 Use the tools listed below and the LLVM `clang` and `clang++` drivers. Prepare
 the SDK patch stack and the verified local base game using the Windows
 [build guide](../../docs/tech-guides/build-and-run.md). Build the native desktop
@@ -166,9 +173,8 @@ stays at its boot size as the render resolution changes.
 
 **Performance+** uses the 720p tier. During normal play, changes between all
 three modes apply in the current session. The renderer admits adaptive capacity
-at startup even if Performance+ is selected. When recovery boots with reduced
-capacity, select Quality or Performance and reopen the game to restore the
-normal capacity.
+at startup even if Performance+ is selected by graphics recovery. Select
+Quality or Performance to resume adaptive rendering in the same session.
 
 **Video → Display** contains **FPS Limit**, **Overlay**, **V-Sync**, and
 **Overscan**. The optional overlay shows FPS, the current internal render

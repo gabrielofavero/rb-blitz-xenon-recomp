@@ -123,19 +123,43 @@
     },
     {
       "id": "XBOX-RENDER-03",
-      "scenario": "With the importer configured for Game mode and a 2160p HDMI signal, warm a large library and let the menu adapt toward the model ceiling. On Series X, exercise promotions above 1440p and record a 2160p result if steady cadence and headroom allow it. Enter a pinned song using native AA and verify the first gameplay frames, full song, Results, and a second song. Repeat in Quality and Performance. If a D3D12 render target allocation needs a retry, verify that the same dimensions and sample count render after completed textures are reclaimed.",
+      "scenario": "With the importer configured for Game mode and a 2160p HDMI signal, warm a large library and let the menu adapt toward the model ceiling. On Series X, exercise promotions above 1440p and record a 2160p result if steady cadence and headroom allow it. Include the 1980p to 2070p menu trial on Series X. When merging a scaled resolve exceeds its quota, verify the compact allocation succeeds and the same or higher tier continues to present without corruption or graphics recovery. Enter a pinned song using native AA and verify the first gameplay frames, full song, Results, and a second song. Repeat in Quality and Performance. If a D3D12 render target allocation needs a retry, verify that the same dimensions and sample count render after completed textures are reclaimed.",
       "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
       "automation": {
-        "logs": "On a Series X run with enough headroom, resume Quality from Performance+ in the menu and run check_adaptive_resume.py GAME_LOG interface quality --minimum-height 1530. Use 2160 for a qualified UHD run."
+        "logs": "Check a Series X menu capture with python scripts/acceptance/check_d3d12_resize.py GAME_LOG --xbox-compact-minimum-height 2070. A run that never hits the resolve quota does not qualify the retry. Use a reached adaptive tier at or below 1440 on Series S. On a Series X run with enough headroom, resume Quality from Performance+ in the menu and run check_adaptive_resume.py GAME_LOG interface quality --minimum-height 1530. Use 2160 for a qualified UHD run."
       },
-      "pending": "The Series X log shows depth allocation failures on song entry before resolve and upload allocations failed. The installed runtime did not log the first HRESULT. A qualified console input and capture adapter is pending."
+      "host_checks": ["mobile_render_scale_policy", "scaled_resolve_segments"],
+      "pending": "Series X importer 1.0.17.0 shut down after a 2070p menu trial caused a 29 MiB scaled resolve to request a 398 MiB merged allocation above its quota. A previous Series X capture showed allocation failures on song entry. Compact retry, continued presentation, and full-song play remain pending on both consoles. A qualified console input and capture adapter is pending."
     },
     {
       "id": "XBOX-RENDER-04",
-      "scenario": "With an adaptive render allocation rejection recorded, reopen the Xbox importer and verify the recovery notice, saved Performance+ mode and exact 720p rendering. In separate runs, select Quality or Performance, exit Settings and reopen the game. Confirm the selected mode and the model and HDMI startup tier and ceiling in both the menu and a pinned song. Include reselecting the same mode that failed before recovery.",
+      "scenario": "With an adaptive render allocation rejection recorded, open the Xbox importer and verify the recovery notice, saved Performance+ mode and 720p rendering. Select Quality and confirm that the Settings screen closes without a restart prompt and the menu can promote above 720p. Repeat for Performance and from Pause in a pinned song. Include reselecting the mode that failed before recovery, and verify that the last choice persists on the next launch.",
       "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
-      "host_checks": ["settings_graphics"],
-      "pending": "Physical Series X and Series S checks need console input and overlay captures."
+      "automation": {
+        "logs": "Run python3 scripts/acceptance/check_adaptive_resume.py GAME_LOG interface quality --from-recovery. Repeat with gameplay and performance on each console."
+      },
+      "host_checks": ["settings_graphics", "mobile_render_scale_policy"],
+      "pending": "Series X importer 1.0.16.0 recorded boundary=process_restart when leaving recovery Performance+ for Quality. The corrected build needs physical Series X and Series S controller runs and overlay captures."
+    },
+    {
+      "id": "XBOX-RENDER-05",
+      "scenario": "Choose Quality and wait in the song library until Series X reaches 2160p or Series S reaches 1440p. Play a pinned song through Results, return to the library and play a second song through Results in the same process. Confirm that the menu-to-gameplay transition keeps rendering at the active gameplay tier and does not trigger graphics recovery. Repeat on available 1080p and 2160p outputs.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
+      "automation": {
+        "logs": "With shader compile tracing enabled, run python3 scripts/acceptance/check_xbox_song_entry.py GAME_LOG --menu-height 2160 on Series X (1440 on Series S)."
+      },
+      "host_checks": ["scaled_resolve_segments"],
+      "pending": "Importer 1.0.15.0 on Series X reached 2160p in the menu with 1080p HDMI and shut down after refusing scaled resolve ranges on the first 1440p gameplay frames. Physical input, same-tier retries and visual checks require the updated importer. Console input and capture automation are unavailable."
+    },
+    {
+      "id": "D3D12-ADAPTIVE-01",
+      "scenario": "With dynamic resolution enabled and enough headroom, warm the song library above the active gameplay tier. Play a pinned song through a gameplay promotion, open Pause, resume, and return to the library. Repeat to exercise both directions. Check that the first resized frame presents, that later frames keep rendering without allocation failures, and that the capture has no partially updated frame, visible stall or stretched output.",
+      "targets": ["windows-x86_64-d3d12", "windows-arm64-d3d12", "xbox-series-s-d3d12", "xbox-series-x-d3d12"],
+      "automation": {
+        "logs": "Run python scripts/acceptance/check_d3d12_resize.py GAME_LOG. Pair the log with synchronized guest or HDMI capture for visual integrity and pacing."
+      },
+      "host_checks": ["present_resize", "d3d12_fence_sync", "gpu_memory_retention", "scaled_resolve_segments"],
+      "pending": "Windows x86-64 recorded successful adaptive downshifts in Performance and Quality with fence retirement. The isolated gameplay route timed out under workstation load, so increases, Pause, and the full-song transition still need live qualification. Windows ARM64 and both Xbox models remain pending."
     },
     {
       "id": "OVERLAY-01",

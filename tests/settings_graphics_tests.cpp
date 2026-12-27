@@ -25,6 +25,7 @@
 #include "settings/graphics_policy.h"
 #include "settings/graphics_boot.h"
 #include "loading/crash_dialog_state.h"
+#include "settings/mobile_render_budget.h"
 #include "settings/resolution_profiles.h"
 #include "settings/portrait_render_target.h"
 #include "settings/render_profile_resources.h"
@@ -1313,7 +1314,7 @@ void TestResolutionProfileCrashRecovery() {
 }
 
 void TestXboxPerformancePlusRecovery() {
-  BeginCase("Xbox recovery saves Performance+ and allows either adaptive mode on reopen");
+  BeginCase("Xbox recovery keeps adaptive capacity and saves either live mode");
   std::error_code code;
   const auto base = fs::temp_directory_path(code) / "rb_blitz-xbox-performance-plus-recovery";
   fs::remove_all(base, code);
@@ -1367,18 +1368,23 @@ void TestXboxPerformancePlusRecovery() {
       CHECK_TRUE(IsToken(requested.at(mode_id), "performance_plus"));
       CHECK_TRUE(effective.at(interface).integer == 720);
       CHECK_TRUE(effective.at(gameplay).integer == 720);
+      const auto policy = XboxAdaptiveRenderPolicy(XboxModel::kSeriesX, {3840, 2160}, 5120);
+      const auto pixels = service.RenderScalePixels(interface, effective.at(interface).integer);
+      const auto recovered = XboxRecoveryModeCeiling(
+          XboxMobileModeCeiling(policy), SelectedResolutionProfileDrawScale(pixels, pixels), true);
+      CHECK_EQ(recovered.interface_tier, 2160);
+      CHECK_EQ(recovered.gameplay_tier, 2160);
+      CHECK_EQ(recovered.capacity, 3);
+      const auto frame = ProfileGuestFrame(pixels, recovered.capacity);
+      CHECK_TRUE(frame.supported);
+      CHECK_EQ(frame.guest_size.height * frame.draw_scale, 720);
       CHECK_TRUE(startup.Begin(effective, &error));
       CHECK_TRUE(startup.Presented(&error));
-      CHECK_TRUE(profiles.Begin(requested, interface, "720p@1", &error));
-      CHECK_TRUE(profiles.Closed(&error));
-    }
-    // Reopening the store verifies the fallback was written, while writing
-    // the new selection models the settings commit before the Xbox reopen.
-    {
-      Service service({.settings_file = file}, xbox);
-      CHECK_TRUE(service.Boot(nullptr, {}, nullptr) == DocumentStatus::kOk);
-      CHECK_TRUE(IsToken(service.RequestedValue(mode_id), "performance_plus"));
+      CHECK_TRUE(profiles.Begin(requested, interface, "720p@3", &error));
+      CHECK_TRUE(service.DescriptorFor(mode_id)->strategy == ApplicationStrategy::kHot);
       set_mode(service, mode);
+      CHECK_TRUE(IsToken(service.EffectiveValue(mode_id), mode));
+      CHECK_TRUE(profiles.Closed(&error));
     }
     {
       Service service({.settings_file = file}, xbox);
