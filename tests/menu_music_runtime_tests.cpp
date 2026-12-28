@@ -221,6 +221,8 @@ void TestNativeStartReplacesLoadingStream() {
   ctx.r31.u64 = 0xABCDEF;
   MountedPackage ready{"\\Device\\ReadyMusic"};
   g_music = kMusic;
+  QueueMusicSettings(true, false, false);
+  g_navigation_enabled = false;
   g_enabled = g_menu_music_enabled = g_waiting_for_pool = true;
   g_watch = g_watch_title = false;
   g_buffers = {kPath};
@@ -287,7 +289,9 @@ void TestLoadingPreservesBootSong() {
   ctx.r31.u64 = 0xABCDEF;
   std::strcpy(reinterpret_cast<char*>(base + ctx.r4.u32), "sfx/shell/samples/shellmusic_1");
   MountedPackage ready{"\\Device\\ReadyMusic"};
-  g_enabled = true;
+  QueueMusicSettings(true, false, false);
+  g_enabled = g_menu_music_enabled = true;
+  g_navigation_enabled = false;
   g_buffers = {kPath};
   g_session.Discover(0, {{"menumusic0", "songs/startup/audio", "BootSong"}});
   CHECK_TRUE(g_cache.Insert(0, &ready));
@@ -381,7 +385,9 @@ void TestNavigatorRuntime() {
   PPCContext ctx{};
   ctx.r1.u32 = 0xF000; ctx.r3.u32 = kMusic; ctx.r31.u64 = 0xABCDEF;
   MountedPackage ready{"\\Device\\ReadyMusic"};
-  g_navigation_enabled = g_enabled = true;
+  QueueMusicSettings(true, true, false);
+  g_navigation_enabled = g_enabled = g_menu_music_enabled = true;
+  g_shell_source_loaded = true;
   g_closing = false;
   g_nav_epoch = NowPlaying().Reset();
   g_buffers = {kPath}; g_music = kMusic;
@@ -496,53 +502,49 @@ void TestNavigatorRuntime() {
   CHECK_TRUE(AnswerPlayQuery("rbbz-play/pause", &answer)); CHECK_TRUE(answer);
   sub_827586D8(ctx, base);
   CHECK_TRUE(NowPlaying().ReadSnapshot().playback.state == TransportState::kPaused);
-  g_navigation_enabled = false;
+  QueueMusicSettings(true, false, false);
   CHECK_TRUE(AnswerPlayQuery("rbbz-play/next", &answer)); CHECK_FALSE(answer);
-  g_navigation_enabled = true;
+  sub_827586D8(ctx, base);
+  CHECK_FALSE(g_navigation_enabled);
+  CHECK_EQ(LoadBe32(base, kNewStream + 20), 3u);
   ForgetMenuMusic(kMusic);
   CHECK_FALSE(NowPlaying().ReadSnapshot().available);
   CHECK_TRUE(NowPlaying().ReadSnapshot().playback.track.key.empty());
 
-  rb_blitz::test::BeginCase("navigator with R9 off adopts and navigates the native title source");
-  g_enabled = false;
-  g_menu_music_enabled = false;
+  rb_blitz::test::BeginCase("Default soundtrack keeps native playback and disables Library navigation");
+  QueueMusicSettings(false, false, false);
   g_session = MusicSession{};
-  g_watch = g_watch_title = false;
-  g_playback.Stop();
+  g_music = 0;
+  base[kMusic + 60] = 1;
   Store(base, kMusic + kStreamOffset, 0);
-  ctx.r4.u32 = 0x2000;
+  constexpr uint32_t kTitlePath = 0x2000;
+  ctx.r4.u32 = kTitlePath;
   ctx.r7.u64 = 1;
   std::strcpy(reinterpret_cast<char*>(base + ctx.r4.u32), kTitleTracks[1]);
+  const auto loads_before_default = loads;
+  const auto starts_before_default = starts;
+  const auto polls_before_default = polls;
+  native_start_offset_ms = 0;
   sub_82757F50(ctx, base);
-  CHECK_EQ(g_title_index, 1);
-  CHECK_EQ(g_session.SongAt(g_session.Cursor()), 1u);
-  sub_827586D8(ctx, base); // staged native Load must survive the deferred Start
-  CHECK_TRUE(g_watch_title);
+  CHECK_EQ(loads, loads_before_default + 1);
+  CHECK_TRUE(loaded == kTitleTracks[1]);
+  CHECK_EQ(LoadBe32(base, kMusic + 68), kTitlePath);
+  CHECK_EQ(base[kMusic + 60], 1u);
+  CHECK_EQ(g_default_title_index, 1);
+  sub_827586D8(ctx, base);
+  CHECK_EQ(starts, starts_before_default);
   sub_82758B98(ctx, base);
   sub_827586D8(ctx, base);
-  CHECK_TRUE(NowPlaying().ReadSnapshot().playback.track.source == MusicSource::kTitle);
-  CHECK_FALSE(HasPool()); CHECK_TRUE(SelectedSongKey().empty());
-  CHECK_TRUE(AnswerPlayQuery("rbbz-play/next", &answer)); CHECK_TRUE(answer);
-  sub_827586D8(ctx, base);
-  CHECK_EQ(g_session.Cursor(), 1u);
-  CHECK_TRUE(loaded.starts_with("sfx/shell/"));
-  CHECK_TRUE(NowPlaying().ReadSnapshot().result->status == nav::CompletionStatus::kApplied);
-  CHECK_TRUE(AnswerPlayQuery("rbbz-play/previous", &answer)); CHECK_TRUE(answer);
-  sub_827586D8(ctx, base);
-  CHECK_TRUE(loaded == kTitleTracks[1]);
-  native_start_state = 6; native_start_position = 0;
-  CHECK_TRUE(AnswerPlayQuery("rbbz-play/next", &answer)); CHECK_TRUE(answer);
-  sub_827586D8(ctx, base);
+  CHECK_EQ(starts, starts_before_default + 1);
+  CHECK_EQ(polls, polls_before_default + 2);
+  CHECK_EQ(LoadBe32(base, kMusic + kStreamOffset), kNewStream);
+  CHECK_FALSE(HasPool());
+  CHECK_TRUE(SelectedSongKey().empty());
+  CHECK_FALSE(NowPlaying().ReadSnapshot().available);
+  CHECK_TRUE(AnswerPlayQuery("rbbz-play/next", &answer)); CHECK_FALSE(answer);
   CHECK_FALSE(NowPlaying().ReadSnapshot().pending);
-  CHECK_TRUE(NowPlaying().ReadSnapshot().result->status == nav::CompletionStatus::kFailed);
-  CHECK_EQ(g_nav_target, kNoIndex);
-  CHECK_FALSE(g_nav_request);
-  native_start_state = 3; native_start_position = 100; native_start_offset_ms = 0;
   ForgetMenuMusic(kMusic);
-  g_navigation_enabled = false;
-  g_session = MusicSession{};
   g_cache = MusicMountCache<MountedPackage>{};
-  g_stream_song = kNoIndex;
   loads = starts = stops = destroys = polls = pause_calls = resume_calls = 0;
 }
 
@@ -554,7 +556,8 @@ void TestRapidPreviousDuringRestart() {
   PPCContext ctx{};
   ctx.r1.u32 = 0xF000; ctx.r3.u32 = kMusic; ctx.r31.u64 = 0xABCDEF;
   MountedPackage ready{"\\Device\\ReadyMusic"};
-  g_navigation_enabled = g_enabled = true;
+  QueueMusicSettings(true, true, false);
+  g_navigation_enabled = g_enabled = g_menu_music_enabled = true;
   g_nav_epoch = NowPlaying().Reset();
   g_session = MusicSession{};
   g_session.Discover(0, {{"menumusic0", "songs/boot/audio", "Boot"},
@@ -629,6 +632,8 @@ void TestRapidPreviousDuringRestart() {
 void TestNativePauseRuntime() {
   using namespace rb_blitz::shell_music;
   rb_blitz::test::BeginCase("native pause: poll ownership, watchdog, same-position resume and skip");
+  QueueMusicSettings(true, true, false);
+  g_menu_music_enabled = true;
   for (bool title : {false, true}) {
     std::array<uint8_t, 65536> memory{};
     auto* base = memory.data();
@@ -1029,6 +1034,7 @@ void TestColdOpeningPublication() {
   PPCContext ctx{};
   ctx.r1.u32 = 0xF000; ctx.r3.u32 = kMusic; ctx.r31.u64 = 0xABCDEF;
   g_music = kMusic;
+  QueueMusicSettings(true, true, false);
   g_navigation_enabled = g_watch = true;
   g_watch_title = g_waiting_for_pool = false;
   g_nav_target = kNoIndex;
@@ -1388,6 +1394,8 @@ int main(int argc, char** argv) {
   ctx.r3.u32 = kMusic;
   ctx.r31.u64 = 0xABCDEF;
   g_music = kMusic;
+  QueueMusicSettings(true, false, false);
+  g_navigation_enabled = false;
   g_enabled = g_menu_music_enabled = g_waiting_for_pool = true;
   // Retail shell tracks preload from memory. A deferred DLC opener must
   // switch to file streaming before its Load call, as an immediate opener does.

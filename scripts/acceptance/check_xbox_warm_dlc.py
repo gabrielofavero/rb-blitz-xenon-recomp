@@ -10,7 +10,7 @@ CATALOG = re.compile(r"store_library: (Xbox )?song catalog packages=(\d+) cache_
                      r"package_reads=(\d+) indexed=(\d+) saved=(true|false)")
 MENU = re.compile(r"content_pipeline: usable menu attempt=1 total_ms=([\d.]+)")
 CATALOG_WAIT = re.compile(r"dlc: song catalog ready after native content; wait_ms=([\d.]+)")
-MUSIC_SAVED = re.compile(r"shell_music: background catalog complete; \d+ packages; saved=true")
+MUSIC_SAVED = re.compile(r"shell_music: background catalog complete; (\d+) packages; saved=true")
 MUSIC_REUSED = re.compile(r"shell_music: (?:catalog reused|early catalog published) "
                           r"(\d+)/(\d+) (?:validated )?packages")
 MUSIC_SHARED = re.compile(r"dlc_timing: menu_music_catalog packages=(\d+) visited=(\d+) "
@@ -58,15 +58,22 @@ def main():
                         help="known rejected STFS packages to reread on warm startup")
     parser.add_argument("--menu-music", action="store_true",
                         help="also verify DLC menu-music cache reuse")
+    parser.add_argument("--expected-music-retries", type=int, default=0,
+                        help="known packages the menu-music catalog must inspect again")
     parser.add_argument("--require-shared-music", action="store_true",
                         help="require cold menu-music reads reused from the store scan (DLC timing enabled)")
     args = parser.parse_args()
     if args.expected_retries < 0:
         parser.error("--expected-retries cannot be negative")
+    if args.expected_music_retries < 0:
+        parser.error("--expected-music-retries cannot be negative")
+    if args.expected_music_retries and not args.menu_music:
+        parser.error("--expected-music-retries requires --menu-music")
     if args.menu_music and not args.warm_log:
         parser.error("--menu-music requires a warm log")
     shared_hits = 0
     warm_result = None
+    warm_music = None
     try:
         cold = args.cold_log.read_text(encoding="utf-8", errors="replace")
         cold_result = discovery(args.cold_log, cold)
@@ -86,10 +93,16 @@ def main():
                 raise ValueError("the warm run must reuse all indexed packages and reread only "
                                  f"the {args.expected_retries} expected retries")
             if args.menu_music:
-                complete = any(cached == total and int(total) > 0
-                               for cached, total in MUSIC_REUSED.findall(warm))
-                if not MUSIC_SAVED.search(cold) or not complete:
-                    raise ValueError("DLC menu music must save the cold catalog and reuse it on the warm launch")
+                saved_counts = MUSIC_SAVED.findall(cold)
+                cold_hits = sum(int(cached) for cached, _ in MUSIC_REUSED.findall(cold))
+                if len(saved_counts) != 1 or cold_hits:
+                    raise ValueError("DLC menu music must save one catalog from a cold start")
+                music_total = int(saved_counts[0])
+                music_hits = music_total - args.expected_music_retries
+                if music_hits <= 0 or (str(music_hits), str(music_total)) not in MUSIC_REUSED.findall(warm):
+                    raise ValueError("DLC menu music must reuse the cold catalog with "
+                                     f"{args.expected_music_retries} expected metadata retries")
+                warm_music = (music_hits, music_total)
         if args.require_shared_music:
             completions = MUSIC_SHARED.findall(cold)
             if len(completions) != 1:
@@ -104,6 +117,8 @@ def main():
     if warm_result:
         print(f"Warm catalog reused {warm_result.hits} packages and retried {warm_result.reads}.")
         print_timing("Warm", warm_result)
+    if warm_music:
+        print(f"Warm menu music reused {warm_music[0]}/{warm_music[1]} package records.")
     if args.require_shared_music:
         print(f"Cold menu music reused {shared_hits} store package inspections.")
 

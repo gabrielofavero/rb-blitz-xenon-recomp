@@ -35,7 +35,7 @@ namespace fs = std::filesystem;
 // fixture is built by writing them at their documented offsets into a prefix, then
 // padding the file out to the smallest container the SDK will mount.
 void WritePackage(const fs::path& path, const char* magic, uint32_t title_id,
-                  uint32_t content_type) {
+                  uint32_t content_type, char payload_revision = 0) {
   std::error_code ec;
   fs::create_directories(path.parent_path(), ec);
 
@@ -49,6 +49,7 @@ void WritePackage(const fs::path& path, const char* magic, uint32_t title_id,
   };
   store_be(kStfsContentTypeOffset, content_type);
   store_be(kStfsTitleIdOffset, title_id);
+  bytes[0x385] = payload_revision;  // inside the STFS top hash
 
   std::ofstream file(path, std::ios::binary);
   file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
@@ -626,6 +627,98 @@ int main() {
       CHECK_TRUE(after_refresh->GuestFileName() == after_reboot->GuestFileName());
       CHECK_TRUE(after_reboot->GuestFileName().size() <= 30);
       CHECK_EQ(after_reboot->GuestFileName() != item.GuestFileName(), item.host_path == replaced);
+    }
+  }
+
+  BeginCase("deep refresh changes a same-stamp guest key and persists it across scans");
+  {
+    Scratch s;
+    const auto library = s.base / "library";
+    const auto replaced = library / "replacement";
+    const auto unchanged = library / "unchanged";
+    const auto cache = s.base / "identities.cache";
+    WritePackage(replaced, "CON ", kRb3TitleId, kSavedGame, 'a');
+    WritePackage(unchanged, "CON ", kRb3TitleId, kSavedGame);
+    const auto initial = ScanDlcLibrariesCached({library}, cache, 0, 1);
+    const auto write_time = fs::last_write_time(replaced);
+    const auto size = fs::file_size(replaced);
+    WritePackage(replaced, "CON ", kRb3TitleId, kSavedGame, 'b');
+    fs::last_write_time(replaced, write_time);
+    CHECK_EQ(fs::file_size(replaced), size);
+    CHECK_TRUE(fs::last_write_time(replaced) == write_time);
+
+    const auto find = [](const LibraryScanResult& scan, const fs::path& path) {
+      return FindItem(scan, kRb3TitleId, kMarketplace, Utf8FileName(path));
+    };
+    int legacy_checks = 0;
+    const auto rescan = [&] {
+      return RescanDlcLibraries({library}, cache, 0, 1, nullptr, {},
+                                [&](const fs::path&) { ++legacy_checks; return false; });
+    };
+    LibraryScanCacheStats before_stats;
+    const auto before = ScanDlcLibrariesCached({library}, cache, 0, 1, &before_stats);
+    CHECK_EQ(before_stats.read, size_t{0});
+    CHECK_TRUE(find(initial, replaced) && find(before, replaced));
+    if (!find(initial, replaced) || !find(before, replaced)) return Finish();
+    CHECK_TRUE(find(initial, replaced)->GuestFileName() == find(before, replaced)->GuestFileName());
+
+    const auto refreshed = rescan();
+    LibraryScanCacheStats warm_stats;
+    const auto warm = ScanDlcLibrariesCached({library}, cache, 0, 1, &warm_stats);
+    const auto again = rescan();
+    CHECK_EQ(warm_stats.read, size_t{0});
+    CHECK_EQ(legacy_checks, 0);
+    for (const auto& item : initial.items) {
+      const auto* newer = find(refreshed, item.host_path);
+      const auto* reused = find(warm, item.host_path);
+      const auto* repeated = find(again, item.host_path);
+      CHECK_TRUE(newer && reused && repeated);
+      if (!newer || !reused || !repeated) continue;
+      CHECK_TRUE(newer->file_name == item.file_name);
+      CHECK_TRUE(newer->GuestFileName() == reused->GuestFileName());
+      CHECK_TRUE(newer->GuestFileName() == repeated->GuestFileName());
+      CHECK_TRUE(newer->GuestFileName().size() <= 30);
+      CHECK_EQ(newer->GuestFileName() != item.GuestFileName(), item.host_path == replaced);
+    }
+  }
+
+  BeginCase("a legacy snapshot keeps its warm keys and migrates only verified unchanged keys");
+  {
+    Scratch s;
+    const auto library = s.base / "library";
+    const auto first = library / "first";
+    const auto second = library / "second";
+    const auto cache = s.base / "identities.cache";
+    WritePackage(first, "CON ", kRb3TitleId, kSavedGame);
+    WritePackage(second, "CON ", kRb3TitleId, kSavedGame);
+    std::string legacy(detail::kLegacyIdentityCacheMagic);
+    detail::AppendU32(&legacy, 2);
+    for (const auto& path : {first, second}) {
+      const auto key = detail::CacheKey(path);
+      detail::AppendU32(&legacy, static_cast<uint32_t>(key.size()));
+      legacy += key;
+      detail::AppendU64(&legacy, fs::file_size(path));
+      detail::AppendU64(&legacy, fs::last_write_time(path).time_since_epoch().count());
+      detail::AppendU32(&legacy, static_cast<uint32_t>(PackageIdentityResult::kRead));
+      detail::AppendU32(&legacy, kRb3TitleId);
+      detail::AppendU32(&legacy, kSavedGame);
+    }
+    detail::AppendU64(&legacy, CacheChecksum(legacy));
+    WriteFile(cache, legacy);
+
+    LibraryScanCacheStats stats;
+    const auto warm = ScanDlcLibrariesCached({library}, cache, 0, 1, &stats);
+    CHECK_EQ(stats.reused, size_t{2});
+    CHECK_TRUE(!stats.saved);
+    int confirmed = 0;
+    const auto fresh = RescanDlcLibraries({library}, cache, 0, 1, &stats, {},
+        [&](const fs::path& path) { ++confirmed; return path == first; });
+    CHECK_EQ(confirmed, 2);
+    CHECK_TRUE(stats.saved);
+    for (const auto& item : warm.items) {
+      const auto* migrated = FindItem(fresh, item.title_id, item.content_type, item.file_name);
+      CHECK_TRUE(migrated != nullptr);
+      if (migrated) CHECK_EQ(migrated->GuestFileName() == item.GuestFileName(), item.host_path == first);
     }
   }
 

@@ -18,7 +18,7 @@ def check_in_order(log, checkpoints):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
-    parser.add_argument("route", choices=("replacement", "missing-chart"))
+    parser.add_argument("route", choices=("replacement", "same-stamp-refresh", "missing-chart"))
     args = parser.parse_args()
     log = args.log.read_text(encoding="utf-8", errors="replace")
     select = ("song selection", r"ui_context=song_select_screen/[^\n]+/stable")
@@ -37,6 +37,14 @@ def main():
         checkpoints = [load, ("gameplay", r"phase=active_song previous="),
                        ("results", r"ui_context=results_breakdown_screen/[^\n]+/stable")]
         failure = r"NtCreateFile failed [^\n]*theemptmachjim|ui_context=error_screen/"
+    elif args.route == "same-stamp-refresh":
+        checkpoints = [
+            ("warm menu", r"usable menu attempt=1 [^\n]*\bmetadata_reads=0\b"),
+            ("deep refresh", r"content_pipeline: attempt 2 started"),
+            ("refreshed guest metadata", r"usable menu attempt=2 [^\n]*\bmetadata_reads=[1-9]\d*\b"),
+            select,
+        ]
+        failure = r"==== rb_blitz crash report"
     else:
         checkpoints = [select, load, ("missing chart", r"NtCreateFile failed [^\n]+\.mid'"),
                        ("content error", r"ui_context=error_screen/[^\n]+/stable"),

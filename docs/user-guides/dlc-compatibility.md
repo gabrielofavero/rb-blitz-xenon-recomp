@@ -8,7 +8,9 @@ Blitz looks for compatible songs at startup, when you use **Refresh Songs**, and
 
 Blitz also caches song details for unchanged Xbox 360 packages when it can
 verify their file information. Use **Refresh Songs** after editing or replacing
-packages, including edits that preserve the file size and modification time.
+a package. A repacked Xbox 360 DLC file in a flat library can be refreshed even
+when it keeps the same name, size, and modification time. Keep the new
+modification time when editing a file without repacking it.
 
 If a song fails to import, look for its path and reason in `badsongs.txt` in the DLC folder. Blitz updates this report at startup and after Refresh Songs. If Blitz cannot write the report, it records the failure in the game log. If the format is unsupported, try converting it into a Rock Band 3 Xbox 360 `CON` with [Onyx](https://github.com/mtolly/onyx).
 

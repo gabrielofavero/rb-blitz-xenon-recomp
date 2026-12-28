@@ -70,4 +70,35 @@ class RefreshState {
   std::atomic<bool> pending_{false};
 };
 
+// Guarded by the refresh worker mutex. The active depth still applies after
+// scanning, until the guest has published that worker's payload.
+class RefreshDepth {
+ public:
+  void Join(bool deep) {
+    if (deep && !active_) Queue(true);
+  }
+
+  void Queue(bool deep) {
+    queued_ = true;
+    queued_deep_ |= deep;
+  }
+
+  bool Queued() const { return queued_; }
+  bool DeepQueued() const { return queued_deep_; }
+
+  bool Start(bool deep) {
+    active_ = deep || queued_deep_;
+    queued_ = false;
+    queued_deep_ = false;
+    return active_;
+  }
+
+  bool ActiveIsDeep() const { return active_; }
+
+ private:
+  bool active_ = false;
+  bool queued_ = false;
+  bool queued_deep_ = false;
+};
+
 }  // namespace rb_blitz::fs

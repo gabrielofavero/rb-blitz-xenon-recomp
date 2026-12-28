@@ -391,6 +391,23 @@ void InvalidateLibrary(bool deep_refresh) {
   }
 }
 
+std::function<bool(const std::filesystem::path&)> LegacyPackageCheck() {
+  struct Snapshot {
+    std::once_flag loaded;
+    library::SongCatalogCache catalog;
+  };
+  return [snapshot = std::make_shared<Snapshot>()](const std::filesystem::path& path) {
+    std::call_once(snapshot->loaded, [&] {
+      if (!g_cache_path.empty()) snapshot->catalog.Load(g_cache_path);
+    });
+    const auto stamp = ReadPackageStamp(path);
+    const auto previous = stamp ? snapshot->catalog.Find(path, *stamp) : std::nullopt;
+    if (!previous) return false;
+    const auto current = library::ReadPackage(path);
+    return current && current->identity == previous->identity;
+  };
+}
+
 bool LibraryReady() {
   const std::lock_guard<std::mutex> lock(g_mutex);
   return g_index != nullptr;

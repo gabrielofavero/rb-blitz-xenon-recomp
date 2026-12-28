@@ -54,10 +54,10 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
 // (measured 31 s on a 1,402-package library, docs/plans/cancelled/2026-10-10-song-cache-plan.md §9.5), so it
 // runs on a worker thread and the frame that asked for it keeps drawing; the result is
 // handed to the content manager by PublishPendingRefresh() on a later guest thread.
-// Only one refresh runs at a time: a second ask while the scan is in flight is logged and
-// ignored, so a trigger that fires more than once cannot queue a second scan.
-void RefreshConfigured();
-// A verified store install asks for the same host scan as Refresh Songs.
+// One refresh runs at a time. A deep request joins a deep scan or queues one
+// successor to an incremental scan so changed packages are reread.
+void RefreshConfigured(bool deep_refresh = true);
+// A verified store install automatically requests an incremental host scan.
 // It returns before the worker scans the configured roots or publishes the result.
 void RefreshAfterStoreInstall();
 // Serializes the restart barrier with refresh worker creation.

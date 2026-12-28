@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -51,6 +52,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 #include "diag/dlc_timing.h"
@@ -84,8 +87,18 @@ inline constexpr std::size_t kStfsHeaderSize = 0x971A;
 inline constexpr std::size_t kStfsContentTypeOffset = 0x344;
 inline constexpr std::size_t kStfsTitleIdOffset = 0x360;
 
-// Everything the scanner needs to read: the title id's last byte.
-inline constexpr std::size_t kStfsIdentitySize = kStfsTitleIdOffset + 4;
+// End of the STFS volume descriptor. This prefix includes the content ID and
+// the top hash table hash, which distinguish different packaged payloads.
+inline constexpr std::size_t kStfsIdentitySize = 0x39D;
+
+inline uint64_t CacheChecksum(const std::string_view bytes) {
+  uint64_t hash = 0xCBF29CE484222325ull;
+  for (const char c : bytes) {
+    hash ^= static_cast<uint8_t>(c);
+    hash *= 0x100000001B3ull;
+  }
+  return hash;
+}
 
 // A package's own idea of what it is. Not the folder it sits in - a library has no
 // such folder.
@@ -116,7 +129,8 @@ inline constexpr std::uintmax_t kSizeUnknown = static_cast<std::uintmax_t>(-1);
 // mounted is reported instead. `reason` is only written for kUnreadable.
 inline PackageIdentityResult ReadPackageIdentity(const std::filesystem::path& path,
                                                  const std::uintmax_t known_size,
-                                                 PackageIdentity* identity, std::string* reason) {
+                                                 PackageIdentity* identity, std::string* reason,
+                                                 uint64_t* header_fingerprint = nullptr) {
   std::ifstream file(path, std::ios::binary);
   char prefix[kStfsIdentitySize] = {};
   std::size_t read = 0;
@@ -162,6 +176,10 @@ inline PackageIdentityResult ReadPackageIdentity(const std::filesystem::path& pa
   if (identity->title_id == 0) {
     *reason = "its header names no title id";
     return PackageIdentityResult::kUnreadable;
+  }
+  if (header_fingerprint) {
+    const auto fingerprint = CacheChecksum(std::string_view(prefix, sizeof(prefix)));
+    *header_fingerprint = fingerprint ? fingerprint : 1;
   }
   return PackageIdentityResult::kRead;
 }
@@ -258,6 +276,7 @@ inline std::string UniqueLibraryFileName(const std::string_view original,
 inline std::string VersionedLibraryFileName(const std::filesystem::path& path,
                                             const PackageIdentity& identity,
                                             std::uintmax_t size, int64_t mtime,
+                                            uint64_t guest_revision,
                                             std::set<std::string>* used) {
   // Keep the identifier short enough for the title's playback reopen. A full
   // 42-byte filename can enumerate and populate the cache but fail to reopen.
@@ -267,6 +286,7 @@ inline std::string VersionedLibraryFileName(const std::filesystem::path& path,
   const auto revision = path.generic_u8string();
   std::string key(revision.begin(), revision.end());
   key += '\n' + std::to_string(size) + '\n' + std::to_string(mtime);
+  if (guest_revision) key += '\n' + std::to_string(guest_revision);
   for (uint32_t attempt = 0;; ++attempt) {
     char suffix[kSuffixBytes + 1];
     std::snprintf(suffix, sizeof(suffix), "~%016llX",
@@ -550,6 +570,8 @@ struct LibraryJobOutcome {
   PackageIdentityResult result = PackageIdentityResult::kNotPackage;
   PackageIdentity identity;
   std::string reason;
+  uint64_t header_fingerprint = 0;
+  uint64_t guest_revision = 0;
   bool reused = false;
 };
 
@@ -558,13 +580,51 @@ struct IdentityCacheRecord {
   int64_t mtime = 0;
   PackageIdentityResult result = PackageIdentityResult::kNotPackage;
   PackageIdentity identity;
+  uint64_t header_fingerprint = 0;
+  uint64_t guest_revision = 0;
 };
 
 using IdentityCache = std::map<std::string, IdentityCacheRecord>;
-inline constexpr std::string_view kIdentityCacheMagic = "RBDLIC01";
+inline constexpr std::string_view kIdentityCacheMagic = "RBDLIC02";
+inline constexpr std::string_view kLegacyIdentityCacheMagic = "RBDLIC01";
 inline constexpr std::size_t kMaxIdentityCacheBytes = 64 * 1024 * 1024;
 inline constexpr uint32_t kMaxIdentityCacheEntries = 1000000;
 inline constexpr uint32_t kMaxIdentityCacheKeyBytes = 32768;
+
+// A legacy header snapshot can predate a replacement with a restored write time.
+// The store catalog may already have indexed that replacement while the guest
+// kept its old row. A later file change makes that catalog an unsafe baseline.
+inline bool ChangedSinceIdentityCache(const std::filesystem::path& path,
+                                      const std::filesystem::path& cache_path) {
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  WIN32_FILE_ATTRIBUTE_DATA cache_info{};
+  if (!GetFileAttributesExW(cache_path.c_str(), GetFileExInfoStandard, &cache_info)) return false;
+  const auto file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  FILE_BASIC_INFO info{};
+  const bool read = GetFileInformationByHandleEx(file, FileBasicInfo, &info, sizeof(info));
+  CloseHandle(file);
+  const uint64_t cached_at = (uint64_t(cache_info.ftLastWriteTime.dwHighDateTime) << 32) |
+                              cache_info.ftLastWriteTime.dwLowDateTime;
+  return read && info.ChangeTime.QuadPart > 0 && uint64_t(info.ChangeTime.QuadPart) > cached_at;
+#elif !defined(_WIN32)
+  struct stat file_info{}, cache_info{};
+  if (stat(path.c_str(), &file_info) != 0 || stat(cache_path.c_str(), &cache_info) != 0) return false;
+#if defined(__APPLE__)
+  const auto changed = file_info.st_ctimespec;
+  const auto cached = cache_info.st_mtimespec;
+#else
+  const auto changed = file_info.st_ctim;
+  const auto cached = cache_info.st_mtim;
+#endif
+  return changed.tv_sec > cached.tv_sec ||
+         (changed.tv_sec == cached.tv_sec && changed.tv_nsec > cached.tv_nsec);
+#else
+  return false;
+#endif
+}
 
 inline std::string CacheKey(const std::filesystem::path& path) {
   const std::u8string utf8 = path.generic_u8string();
@@ -595,15 +655,6 @@ inline bool TakeU64(const std::string_view bytes, std::size_t* offset, uint64_t*
   return true;
 }
 
-inline uint64_t CacheChecksum(const std::string_view bytes) {
-  uint64_t hash = 0xCBF29CE484222325ull;
-  for (const char c : bytes) {
-    hash ^= static_cast<uint8_t>(c);
-    hash *= 0x100000001B3ull;
-  }
-  return hash;
-}
-
 // Corruption, truncation, or an unknown version makes the cache a miss. The walker
 // only looks up files it just saw, so cache contents cannot add an arbitrary package.
 inline bool LoadIdentityCache(const std::filesystem::path& path, IdentityCache* out) {
@@ -617,11 +668,13 @@ inline bool LoadIdentityCache(const std::filesystem::path& path, IdentityCache* 
   file.seekg(0);
   if (!file.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) return false;
   const std::string_view body(bytes.data(), bytes.size() - 8);
+  const auto magic = body.substr(0, kIdentityCacheMagic.size());
+  const bool legacy = magic == kLegacyIdentityCacheMagic;
   std::size_t checksum_offset = body.size();
   uint64_t stored_checksum = 0;
   if (!TakeU64(bytes, &checksum_offset, &stored_checksum) ||
       stored_checksum != CacheChecksum(body) ||
-      body.substr(0, kIdentityCacheMagic.size()) != kIdentityCacheMagic)
+      (!legacy && magic != kIdentityCacheMagic))
     return false;
 
   std::size_t offset = kIdentityCacheMagic.size();
@@ -648,6 +701,8 @@ inline bool LoadIdentityCache(const std::filesystem::path& path, IdentityCache* 
     IdentityCacheRecord record{size, static_cast<int64_t>(mtime),
                                static_cast<PackageIdentityResult>(result),
                                {title_id, content_type}};
+    if (!legacy && (!TakeU64(body, &offset, &record.header_fingerprint) ||
+                    !TakeU64(body, &offset, &record.guest_revision))) return false;
     if (!loaded.emplace(std::move(key), record).second) return false;
   }
   if (offset != body.size()) return false;
@@ -668,6 +723,8 @@ inline bool SaveIdentityCache(const std::filesystem::path& path, const IdentityC
     AppendU32(&bytes, static_cast<uint32_t>(entry.result));
     AppendU32(&bytes, entry.identity.title_id);
     AppendU32(&bytes, entry.identity.content_type);
+    AppendU64(&bytes, entry.header_fingerprint);
+    AppendU64(&bytes, entry.guest_revision);
     if (bytes.size() > kMaxIdentityCacheBytes - 8) return false;
   }
   AppendU64(&bytes, CacheChecksum(bytes));
@@ -707,6 +764,10 @@ inline bool SaveIdentityCache(const std::filesystem::path& path, const IdentityC
 
 }  // namespace detail
 
+// Old snapshots have no header fingerprint. A fresh scan can use the saved
+// song catalog to prove that a legacy package may keep its guest filename.
+using ConfirmLegacyDlcPackage = std::function<bool(const std::filesystem::path&)>;
+
 // Walks real directories in each root up to kMaxDlcFolderDepth, skipping directory
 // symlinks, and returns one item per mountable container. A missing root is reported.
 //
@@ -723,7 +784,8 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
                                               const uint32_t scan_threads,
                                               const std::filesystem::path& cache_path,
                                               LibraryScanCacheStats* cache_stats,
-                                              const std::filesystem::path& structured_root) {
+                                              const std::filesystem::path& structured_root,
+                                              const ConfirmLegacyDlcPackage* revalidate = nullptr) {
   LibraryScanCacheStats stats;
   detail::IdentityCache cached;
   if (!cache_path.empty()) stats.loaded = detail::LoadIdentityCache(cache_path, &cached);
@@ -872,18 +934,28 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       outcome.identity = {detail::kExtractedXboxDlcTitle, kMarketplaceContentType};
       return;
     }
+    const detail::IdentityCacheRecord* previous = nullptr;
     if (job.cacheable && stats.loaded) {
-      const auto cached_item = reusable.find(job.cache_key);
-      if (cached_item != reusable.end() && cached_item->second.size == job.size &&
-          cached_item->second.mtime == job.mtime) {
-        outcome.result = cached_item->second.result;
-        outcome.identity = cached_item->second.identity;
+      const auto found = reusable.find(job.cache_key);
+      if (found != reusable.end() && found->second.size == job.size &&
+          found->second.mtime == job.mtime) previous = &found->second;
+      if (previous && !revalidate) {
+        outcome.result = previous->result;
+        outcome.identity = previous->identity;
+        outcome.header_fingerprint = previous->header_fingerprint;
+        outcome.guest_revision = previous->guest_revision;
         outcome.reused = true;
         return;
       }
     }
-    outcome.result = ReadPackageIdentity(jobs[index].path, jobs[index].size, &outcome.identity,
-                                         &outcome.reason);
+    outcome.result = ReadPackageIdentity(job.path, job.size, &outcome.identity,
+                                         &outcome.reason, &outcome.header_fingerprint);
+    if (!previous || previous->result != PackageIdentityResult::kRead ||
+        outcome.result != PackageIdentityResult::kRead) return;
+    const bool unchanged = previous->header_fingerprint
+        ? outcome.header_fingerprint == previous->header_fingerprint
+        : !detail::ChangedSinceIdentityCache(job.path, cache_path) && (*revalidate)(job.path);
+    outcome.guest_revision = unchanged ? previous->guest_revision : outcome.header_fingerprint;
   };
 
   uint32_t threads = scan_threads == 0 ? DefaultDlcScanThreads() : scan_threads;
@@ -932,7 +1004,9 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       current.emplace(jobs[i].cache_key,
                       detail::IdentityCacheRecord{static_cast<uint64_t>(jobs[i].size),
                                                   jobs[i].mtime, outcomes[i].result,
-                                                  outcomes[i].identity});
+                                                  outcomes[i].identity,
+                                                  outcomes[i].header_fingerprint,
+                                                  outcomes[i].guest_revision});
     }
     // A clean hit needs no write. Added, removed, or changed files publish one
     // complete snapshot after all header readers have joined.
@@ -981,7 +1055,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
     }
     std::string name = UniqueLibraryFileName(source_name, identity, &used_names[group]);
     std::string guest_name = job.extracted ? std::string{} : VersionedLibraryFileName(
-        job.path, identity, job.size, job.mtime, &used_guest_names[group]);
+        job.path, identity, job.size, job.mtime, outcome.guest_revision, &used_guest_names[group]);
     result.items.push_back(
         {job.path, std::move(name), identity.title_id, content_type, {}, std::move(guest_name)});
   }
@@ -990,8 +1064,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
   return result;
 }
 
-// The original no-cache path remains for callers that need a fresh read, including
-// the in-game Refresh Songs route.
+// The no-cache path remains for callers that only need a fresh package listing.
 inline LibraryScanResult ScanDlcLibraries(const std::vector<std::filesystem::path>& roots,
                                           const uint32_t force_content_type = 0,
                                           const uint32_t scan_threads = 0,
@@ -1009,6 +1082,16 @@ inline LibraryScanResult ScanDlcLibrariesCached(const std::vector<std::filesyste
                                                 LibraryScanCacheStats* stats = nullptr,
                                                 const std::filesystem::path& structured_root = {}) {
   return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, cache_path, stats, structured_root);
+}
+
+inline LibraryScanResult RescanDlcLibraries(const std::vector<std::filesystem::path>& roots,
+                                           const std::filesystem::path& cache_path,
+                                           uint32_t force_content_type, uint32_t scan_threads,
+                                           LibraryScanCacheStats* stats,
+                                           const std::filesystem::path& structured_root,
+                                           const ConfirmLegacyDlcPackage& confirm_legacy) {
+  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, cache_path, stats,
+                             structured_root, &confirm_legacy);
 }
 
 }  // namespace rb_blitz::fs

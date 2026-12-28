@@ -1523,6 +1523,15 @@ int CheckInstalledSongManagement(const std::filesystem::path& game) {
       CHECK_EQ(count(localized, "rbbz_graphics_preparing", text("recomp.graphics.preparing")), 1);
       CHECK_EQ(count(localized, "rbbz_store_search_description",
                      text("recomp.search.keyboard_description")), 1);
+      const auto search_title = text(provider ? "ultimate.search.title"
+                                             : "recomp.search.keyboard_title");
+      const auto store_search_title = text("recomp.search.keyboard_title");
+      CHECK_EQ(count(localized, "search_for_song", search_title), 1);
+      CHECK_EQ(count(localized, "rbbz_store_search_title", store_search_title), 1);
+      if (locale == "eng") {
+        CHECK_TRUE(search_title == "Search");
+        CHECK_TRUE(store_search_title == "Search");
+      }
       CHECK_EQ(count(localized, "search_for_song_desc",
                      text(provider ? "ultimate.search.description"
                                    : "recomp.search.keyboard_description")), 1);

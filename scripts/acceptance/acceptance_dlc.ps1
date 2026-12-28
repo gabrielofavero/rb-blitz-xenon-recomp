@@ -38,10 +38,12 @@
 #   .\scripts\acceptance\acceptance_dlc.ps1 -DlcLibrary "D:\Songs" -ExpectedSong "HERE WITHOUT YOU"
 #   .\scripts\acceptance\acceptance_dlc.ps1 -SkipControl
 #   .\scripts\acceptance\acceptance_dlc.ps1 -ProgressLog GAME_LOG -RequireMount -RequireCatalogOverlap
+#   .\scripts\acceptance\acceptance_dlc.ps1 -ColdCatalogLog COLD_LOG -WarmCatalogLog WARM_LOG
 #
 # The live route writes out/m7-dlc/<leg>-*.png, a copy of each run's log and
-# summary.json. -ProgressLog checks an existing Windows or device log without
-# starting the game. Use -ExpectedProgressOutcomes menu,abandoned,menu for a retry.
+# summary.json. The progress and catalog checks read saved Windows or device logs.
+# Use -ExpectedProgressOutcomes menu,abandoned,menu for a retry.
+[CmdletBinding(DefaultParameterSetName = 'Live')]
 param(
     [string]$BuildDir = "out/build/win-amd64-release",
     [string]$OutDir = "out/m7-dlc",
@@ -65,25 +67,48 @@ param(
     #   -Extra "--enhancements_dlc_uncap_enumeration=true"
     # Discovery pacing can be selected independently of the library scan.
     [string]$Extra = "",
-    [string]$ProgressLog,
-    [switch]$RequireMount,
-    [switch]$RequireCatalogOverlap,
-    [ValidateSet("menu", "abandoned")][string[]]$ExpectedProgressOutcomes = @("menu")
+    [Parameter(Mandatory, ParameterSetName = 'Progress')][string]$ProgressLog,
+    [Parameter(ParameterSetName = 'Progress')][switch]$RequireMount,
+    [Parameter(ParameterSetName = 'Progress')][switch]$RequireCatalogOverlap,
+    [Parameter(ParameterSetName = 'Progress')][switch]$RequireEarlyDlcMusic,
+    [Parameter(ParameterSetName = 'Progress')]
+    [ValidateSet("menu", "abandoned")][string[]]$ExpectedProgressOutcomes = @("menu"),
+    [Parameter(Mandatory, ParameterSetName = 'Catalog')][string]$ColdCatalogLog,
+    [Parameter(ParameterSetName = 'Catalog')][string]$WarmCatalogLog,
+    [Parameter(ParameterSetName = 'Catalog')][ValidateRange(0, [int]::MaxValue)][int]$ExpectedCatalogRetries,
+    [Parameter(ParameterSetName = 'Catalog')][ValidateRange(0, [int]::MaxValue)][int]$ExpectedMusicRetries,
+    [Parameter(ParameterSetName = 'Catalog')][switch]$RequireSharedMusic,
+    [Parameter(ParameterSetName = 'Catalog')][switch]$RequireMenuMusicReuse
 )
 
 $ErrorActionPreference = "Stop"
-if ($PSBoundParameters.ContainsKey("ProgressLog")) {
+if ($PSCmdlet.ParameterSetName -eq 'Progress') {
     if ([string]::IsNullOrWhiteSpace($ProgressLog)) { throw "-ProgressLog requires a log path" }
     $checker = Join-Path $PSScriptRoot "check_dlc_progress.py"
     $checkerArgs = @("--expect") + $ExpectedProgressOutcomes
     if ($RequireMount) { $checkerArgs += "--require-mount" }
     if ($RequireCatalogOverlap) { $checkerArgs += "--require-catalog-overlap" }
+    if ($RequireEarlyDlcMusic) { $checkerArgs += "--require-early-dlc-music" }
     $checkerArgs += @("--", $ProgressLog)
     & python $checker @checkerArgs
     exit $LASTEXITCODE
 }
-if ($RequireMount -or $RequireCatalogOverlap -or $PSBoundParameters.ContainsKey("ExpectedProgressOutcomes")) {
-    throw "Progress verification options require -ProgressLog"
+if ($PSCmdlet.ParameterSetName -eq 'Catalog') {
+    if ([string]::IsNullOrWhiteSpace($ColdCatalogLog)) { throw "-ColdCatalogLog requires a log path" }
+    if ($PSBoundParameters.ContainsKey('WarmCatalogLog') -and [string]::IsNullOrWhiteSpace($WarmCatalogLog)) {
+        throw "-WarmCatalogLog requires a log path"
+    }
+    $checker = Join-Path $PSScriptRoot 'check_xbox_warm_dlc.py'
+    $checkerArgs = @('--expected-retries', $ExpectedCatalogRetries)
+    if ($RequireSharedMusic) { $checkerArgs += '--require-shared-music' }
+    if ($RequireMenuMusicReuse) { $checkerArgs += '--menu-music' }
+    if ($PSBoundParameters.ContainsKey('ExpectedMusicRetries')) {
+        $checkerArgs += @('--expected-music-retries', $ExpectedMusicRetries)
+    }
+    $checkerArgs += @('--', $ColdCatalogLog)
+    if ($WarmCatalogLog) { $checkerArgs += $WarmCatalogLog }
+    & python $checker @checkerArgs
+    exit $LASTEXITCODE
 }
 
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

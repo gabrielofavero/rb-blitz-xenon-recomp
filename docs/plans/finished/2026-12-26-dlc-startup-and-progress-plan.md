@@ -3,11 +3,14 @@
 **Status (2026-12-28)** — The latest Windows D3D12 Ultimate run reached the
 menu in 330.743 s with 1,939 packages. It reused all DLC headers and the native
 song cache, then spent 275.657 s waiting for its first persistent ownership
-catalog after mounting. The catalog saved 1,917 accepted packages. Xbox
-Series X importer 1.0.23.0 reached the menu in 49.412 s with a warm
-1,926-package library. Both logs show monotonic progress through mounting.
-Same-build warm catalog reuse, matched timings, and live presentation remain
-open.
+catalog after mounting. The catalog saved 1,917 accepted packages. The rebuilt
+Windows release verified zero ownership and menu-music rereads on a paired
+24-package relaunch and showed a single progress bar during discovery and
+mounting. Xbox Series X importer 1.0.23.0 reached the menu in 49.412 s with a
+warm 1,926-package library. A matched Xbox pair and a completed large-library
+Windows pair remain open. The focused Windows follow-up verified that Refresh
+Songs updates the guest listing for a repacked STFS file at the same path,
+size, and modification time. The remaining qualification is deferred.
 
 ## Requirements
 
@@ -306,6 +309,28 @@ worker should reuse 1,917 records and retry the 22 inputs it could not index.
 Evidence is in
 `out/_swap/dlc-startup-2026-12-26/windows-d3d12-2026-12-28-first-song-catalog.log`.
 
+#### Windows qualification controls, 2026-12-28
+
+The Windows release binary dated 11:46 booted isolated Retail profiles on an
+inactive desktop at below-normal priority with game audio muted. The launcher
+confirmed the input desktop stayed `Default`, the diagnostic pad presses were
+delivered, guest PNG capture worked, and all five completed control sessions
+exited with code 0. The mixed fixture used the same local corpus and short drive
+alias as the baseline. Times measure discovery attempt start to usable menu.
+
+| Fixture | Renderer | Cold | Warm | Receipt |
+| --- | --- | ---: | ---: | --- |
+| Empty | D3D12 | 10.187 s | — | Initial isolation and capture check. |
+| Empty | Vulkan | 14.123 s | 1.071 s | The first run spent 13.632 s after enumeration. |
+| Mixed | D3D12 | 44.355 s | 3.115 s | 12 prepared packages and 13 indexed packages on both launches. |
+
+The mixed warm run is inside the earlier D3D12 warm control range. The Vulkan
+warm run is inside its earlier warm range. Both empty cold observations were
+slower than the initial controls. The sampled time after enumeration includes
+first-time graphics work. Use matched cold repetitions before assigning that
+difference to a subsystem. Filtered logs and desktop receipts are under
+`out/_swap/dlc-startup-2026-12-26/qualification/`.
+
 ### Stage 2. Unify the native progress display
 
 Implement D4 using the current connect panel. Show a truthful initial status
@@ -394,10 +419,22 @@ reported zero guest metadata reads. The log passed `--require-mount` with
 enumeration through 45%, mounting through 90%, and the usable menu at 100%.
 Evidence is in `out/_swap/dlc-startup-2026-12-26/xbox-1.0.23-warm-summary.log`.
 
-Screen presentation, empty and failed attempts, Back and retry, Refresh
-Songs and the post-install pass still need live qualification. Startup logs
-cover Windows D3D12 and Xbox Dev Mode. Windows Vulkan, Linux, macOS, Android
-and iOS still need startup evidence for the current progress hooks.
+These receipts cover starting discovery and mounting on Windows D3D12 and
+Xbox Dev Mode. The later Windows qualification controls also cover an empty
+Vulkan startup. Failed attempts, Back and retry, and the post-install pass
+still need live qualification. Linux, macOS, Android and iOS still need startup
+evidence for the current progress hooks.
+
+#### Inactive-desktop Windows presentation, 2026-12-28
+
+The Retail D3D12 cold stress run showed a single native bar with
+“Discovering songs…” and then “Mounting songs…”. Guest captures
+`large-d3d12-discovery.png` and `large-d3d12-mounting.png` show the same bar
+and layout at enumeration 0% and mounting 45%. The progress log advanced
+to 55% before the test session was stopped. The launcher confirmed the
+desktop stayed inactive. Back input reached the game during mounting in this
+skip-offline startup, with no abandonment receipt before the session stopped.
+Refresh, Back and retry remain separate live cases.
 
 ### Stage 3. Shorten the discovery gate
 
@@ -514,6 +551,55 @@ rejections. The local release test binaries passed package-stamp and revision
 checks. The matching warm launch, same-stamp edit and damaged-catalog routes
 remain open.
 
+#### Refresh requests during an install scan, 2026-12-28
+
+The native discovery hook uses the captured store intent to keep the post-install
+scan incremental. A Refresh Songs request arriving during an incremental scan
+keeps its deep-read requirement. It consumes the pending shallow result before
+publication where possible, or waits for one deep successor after a publisher
+that is already active. The next native enumerator waits for the requested
+scan. A store commit arriving after a scan has finished queues another scan
+so its package can reach the published source list.
+
+The `refresh_discovery` and `refresh_state` tests cover the request ordering,
+including a store visit with no pending receipt, a deep request joining shallow
+work, and a deep request joining a deep scan. Both passed on the rebuilt
+Windows release configuration. The change still needs an Xbox build and live
+overlap qualification.
+
+#### Same-stamp replacement leaves a stale guest entry, 2026-12-28
+
+The rebuilt Windows Retail D3D12 test replaced a scratch STFS package while
+its session was closed, preserving the exact path, length and modification
+time. The first launch reused the old host record. Refresh Songs read one
+package, replaced that record, and reached the menu in 1.616 s. The guest
+reported zero metadata reads and Your Songs still listed the old title. The
+guest filename currently incorporates path, size and modification time, which
+keeps the same guest cache key for this replacement. The refreshed host catalog
+contains the replacement title. The screenshot and the size and time receipt
+are under `out/_swap/dlc-startup-2026-12-26/qualification/`.
+
+Refresh Songs now compares the current STFS header fingerprint with the saved
+header and publishes a new guest filename only when that package needs a fresh
+native lookup. A versioned identity snapshot keeps the filename across boots
+and subsequent scans. Older snapshots keep their warm filenames and are
+validated on the first explicit refresh using the previous package identity
+and available filesystem change times. Custom edits that preserve the whole
+STFS header remain outside the new header check.
+
+The rebuilt Windows Retail D3D12 release opened a copy of the already-stale
+profile. Warm startup performed zero guest metadata reads. Refresh Songs
+finished in 2.021 s, performed two guest metadata reads, and displayed the
+replacement in Your Songs. A relaunch displayed the same replacement with zero
+header and guest metadata rereads. Five focused CTest entries passed. The first
+live attempt encountered a separate startup crash when DLC menu music tried
+the old cached stream. The successful checks used the Default soundtrack.
+The before, after, and relaunch captures and log excerpts are available under
+`out/_swap/dlc-startup-2026-12-26/qualification/same-stamp-fix-*`.
+
+The focused follow-up covers this regression in DLC-CACHE-01. The large-library
+benchmarks, remaining live routes, and other targets are deferred.
+
 #### Shared cold package inspection, 2026-12-28
 
 During ordinary boot the menu-music catalog can consume stream and artwork
@@ -545,6 +631,43 @@ and logged zero shared inspections. Its music catalog was already warm for all
 `RBBLITZ_DLC_TIMING=1` to measure sharing. The rebuilt content-safety and
 focused music runtime cases passed on Windows.
 
+The isolated 1,939-package Retail D3D12 stress run started with zero host
+header and music cache hits. Native enumeration started with the ownership
+catalog pending. The last music timing line visited 963 packages and reused
+64 store inspections, with 897 separate reads and two packages already
+handled before the background cursor reached them. The bounded run stopped
+11m 18s after discovery began at
+55% of the native bar, before the music worker or discovery attempt finished.
+The child logged title shutdown. The launcher had to stop the remaining
+process tree at its close deadline. The partial receipt and inventory are under
+`out/_swap/dlc-startup-2026-12-26/qualification/`.
+
+The 240-package STFS control completed both cold host catalogs. Ownership
+accepted and saved 240 records after 240 reads. The music worker completed
+its pass with 234 standalone reads, two shared inspections and four entries
+already supplied through demand playback. Native enumeration began with the
+ownership catalog pending. The guest mount was at 68% when the 290 s discovery
+limit ended, so the trace has no cold time-to-menu receipt. The warm leg was
+skipped for this fixture.
+
+On the rebuilt Windows release, a paired 24-package Retail D3D12 fixture
+started with empty application caches and a sequentially warmed filesystem
+cache. The cold launch saved both host catalogs and reached the menu in
+32.102 s. The unchanged warm launch reached it in 15.589 s, reused all 24
+ownership records with zero package reads, and reused all 24 menu-music
+records with zero metadata retries. Both logs passed progress verification,
+including the native mounting phase. The cold log also passed the catalog
+overlap check. These timings include first-run graphics and native cache work.
+They are measurements of the full attempt, with no isolated estimate of the
+catalog's contribution to the time difference.
+
+The same Windows release rebuilt a corrupt one-package ownership catalog with
+one package read and reached the menu in 3.276 s. A separate run replaced the
+package while the game was closed and preserved its size and modification time.
+Both discovery attempts passed the progress checker. The explicit refresh
+reopened the package and saved the corrected ownership record. The guest list
+remained stale as recorded above.
+
 Implement D3 using bounded workers and reuse the existing parser results where
 their contracts agree. Share package metadata across song management, store,
 and menu music. Read chart bytes only when an identity must be established or
@@ -569,8 +692,12 @@ The December 27 Xbox warm run with 1.0.23.0 again spent almost all of its
 discovery attempt in enumeration. The first December 28 Windows run spent
 about 95% in native mounting. In the later Windows run the header scan took
 0.327 s before Start and the post-mount catalog wait took 275.657 s. Keep the
-current scanner for the next measurement. Matched cold, warm, and incremental
-runs still determine whether walking and classification merit a prototype.
+current scanner. Source walking took 7.253 ms in the later 1,939-package
+Retail trace and 0.849 ms in the 240-package control. The 240-package header
+pass took 4.397 s. The same trace spent 196.132 s in store package mounting
+and validation, with another 57.700 s reading charts. Neither Windows sample
+supports replacing walking and classification as a startup optimization.
+Matched Xbox cold and incremental runs still need measurement.
 
 Rebenchmark after stages 3 and 4. If source walking or classification still
 accounts for a material share of time to menu, prototype a YARG-style walker
@@ -608,9 +735,46 @@ current DLC guide explains the shipped scan and cache behavior.
 Windows or device log without launching the game. Add `-RequireMount` for a
 trace with measurable mounting, `-RequireCatalogOverlap` for a cold overlap
 case, and `-ExpectedProgressOutcomes menu,abandoned,menu` for a logged Back
-and retry sequence. The Windows cold receipt passed both required checks.
+and retry sequence. `-RequireEarlyDlcMusic` checks for a DLC opener during
+startup. The Windows cold receipt passed both required progress checks.
 The Xbox warm receipt passed the mounting check. UI and format parity still
 require the live routes above.
+
+`acceptance_dlc.ps1 -ColdCatalogLog COLD_LOG -WarmCatalogLog WARM_LOG` checks
+the catalog pair without launching a game. `-ExpectedCatalogRetries` is the
+ownership catalog's expected reread count. `-RequireMenuMusicReuse` checks the
+startup music catalog with its own `-ExpectedMusicRetries` count.
+`-RequireSharedMusic` requires a positive shared inspection count from the
+timed cold pass.
+
+The 15 pre-build Windows test binaries passed the native format adapters,
+progress, refresh, catalog, content safety, store payload and transfer, and
+song-management cases. The nine Python acceptance log tests also passed,
+including independent ownership and music retry counts on the PowerShell
+route.
+
+The Windows release preset built `rb_blitz.exe` and the focused test targets.
+All 12 post-build CTest cases passed. The revised menu-music runtime suite
+passed 791 assertions, including the Default soundtrack and live navigation
+settings. The refresh state suite passed 49 assertions. The executable and its
+runtime libraries are in `out/build/win-amd64-release/`.
+
+The rebuilt Windows release reached the native loadout and song-loading phase
+for a prepared loose-chart fixture. The run ended before active gameplay and
+Results. A separate run opened song management for a regular STFS package.
+The captured frame lagged behind the guest's management-panel receipt, so the
+test did not proceed with hiding or deleting the package. Those live checks,
+first-view grouped visibility, and the post-install progress route remain
+open. Host transfer and receipt-ordering tests passed.
+
+Xbox Device Portal reports importer 1.0.24.0 x64 installed. The accessible
+diagnostics contain the already recorded 1.0.23.0 startup, so the installed
+version has no startup receipt for this plan. There is no current Linux
+binary or configured macOS/iOS runner. The December 22 Android package
+predates the host catalog changes, and no Android device or emulator was
+connected for qualification.
+
+#### Earlier validation before rebuilding Windows
 
 Eight existing Windows test binaries passed for DLC layout, library discovery,
 progress, refresh, menu-music catalog, content safety, store ownership, and
@@ -628,7 +792,5 @@ the same failure class as the baseline. The failing case writes the guest's
 navigation flag directly while the file query reads the queued settings.
 The subsequent case expects navigation on the Default soundtrack, which does
 not enable those controls. The documentation checker reports 71 existing
-errors and none introduced by these updates. The checker and evidence updates
-use the already-built Windows binaries. Matched live starts, visible progress
-captures, refresh, installs and deletes, the first library view, gameplay
-through Results, and other targets remain open.
+errors at that point and none introduced by those updates. The later rebuilt
+release supersedes this test result.

@@ -501,13 +501,17 @@ void LogLibraryScanWarnings(const fs::LibraryScanResult& library) {
 // the worker never reads the cvar registry.
 fs::LibraryScanResult ScanLibrary(const std::vector<std::filesystem::path>& roots,
                                   const std::filesystem::path& extracted_root,
+                                  const std::filesystem::path& identity_cache,
                                   uint32_t force_content_type, uint32_t scan_threads,
                                   const NativeFolderScan& native_folders, std::stop_token stop,
                                   const char* when, bool deep_refresh) {
   const auto start = std::chrono::steady_clock::now();
   fs::LibraryScanCacheStats stats;
-  fs::LibraryScanResult result = fs::ScanDlcLibraries(roots, force_content_type, scan_threads,
-                                                     extracted_root, &stats);
+  fs::LibraryScanResult result = deep_refresh
+      ? fs::RescanDlcLibraries(roots, identity_cache, force_content_type, scan_threads, &stats,
+                               extracted_root, store::LegacyPackageCheck())
+      : fs::ScanDlcLibrariesCached(roots, identity_cache, force_content_type, scan_threads, &stats,
+                                   extracted_root);
   LogLibraryTiming(when, result, stats);
   ScanNativeFolders(native_folders, result, true, stop, deep_refresh);
   REXLOG_INFO("dlc: {} scanned roots='{}' content_type={:08X} packages={} files={} scan_ms={:.3f}",
@@ -561,6 +565,7 @@ bool PublishSources(rex::xam::IContentSources* service, std::vector<rex::xam::Co
 std::vector<std::filesystem::path> g_library_roots;
 std::vector<std::filesystem::path> g_optional_library_roots;
 std::filesystem::path g_extracted_root;
+std::filesystem::path g_identity_cache_path;
 NativeFolderScan g_native_folders;
 uint32_t g_force_content_type = 0;
 uint32_t g_scan_threads = 1;
@@ -618,7 +623,6 @@ std::vector<std::filesystem::path> g_refresh_paths;
 std::map<std::filesystem::path, LibraryPackageSource> g_refresh_sources;
 std::size_t g_refresh_count = 0;
 std::uint64_t g_scanned_deletion = 0;
-bool g_refresh_deep = false;
 std::atomic<std::uint64_t> g_published_deletion{0};
 // True from the instant a publisher takes the finished payload until the list is really
 // handed to the content manager (see PublishPendingRefresh). Waiters must not resume on the
@@ -640,6 +644,7 @@ struct RefreshWorker {
 };
 RefreshWorker g_refresh_worker;
 std::mutex g_refresh_worker_mutex;
+fs::RefreshDepth g_refresh_depth;
 bool g_restarting = false;
 
 // The scan half of a refresh: reads the configuration Configure() captured, scans the
@@ -664,7 +669,7 @@ RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
     native_folders.roots = fs::UniqueLibraryRoots(native_folders.roots);
   }
   const fs::LibraryScanResult library =
-      ScanLibrary(roots, g_extracted_root, g_force_content_type, g_scan_threads,
+      ScanLibrary(roots, g_extracted_root, g_identity_cache_path, g_force_content_type, g_scan_threads,
                   native_folders, stop, "the refresh", deep_refresh);
 
   RefreshScan scan;
@@ -717,13 +722,34 @@ void StartRefreshWorker(const char* why, bool deep_refresh) {
       g_refresh_sources = std::move(scan.sources);
       g_refresh_count = count;
       g_scanned_deletion = scan.deletion;
-      g_refresh_deep = deep_refresh;
     }
     REXLOG_INFO("dlc: the refresh finished ({} package(s)); the running title's library is "
                 "handed over on the next menu frame",
                 count);
     g_refresh_state.Finish();
   });
+}
+
+// The caller holds g_refresh_worker_mutex. Check running first because Finish()
+// sets pending before it clears running.
+bool RefreshInFlight() {
+  return g_refresh_state.Running() || g_refresh_state.Pending() || g_refresh_publishing.load();
+}
+
+bool TryStartRefresh(const char* why, bool deep) {
+  if (RefreshInFlight() || !g_refresh_state.Begin()) {
+    g_refresh_depth.Join(deep);
+    return false;
+  }
+  StartRefreshWorker(why, g_refresh_depth.Start(deep));
+  return true;
+}
+
+void FinishRefreshPublication() {
+  const std::lock_guard worker_lock(g_refresh_worker_mutex);
+  g_refresh_publishing.store(false);
+  if (!g_restarting && g_refresh_depth.Queued())
+    TryStartRefresh("a queued library refresh", false);
 }
 
 }  // namespace
@@ -770,10 +796,11 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     std::lock_guard lock(g_refresh_worker_mutex);
     g_refresh_worker.stop.request_stop();
     if (g_refresh_worker.thread.joinable()) g_refresh_worker.thread.join();
+    g_refresh_state.Reset();
+    g_refresh_depth = {};
+    g_refresh_publishing = false;
     g_restarting = false;
   }
-  g_refresh_state.Reset();
-  g_refresh_publishing = false;
   g_structured_root.clear();
   g_content_count = 0;
   g_runtime = runtime;
@@ -955,6 +982,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   bool scan_deferred = false;
   bool early_scan_failed = false;
   const auto identity_cache_path = REX_PATHS().cache_root.Get() / "dlc-library-identities.cache";
+  g_identity_cache_path = identity_cache_path;
   if (g_boot_scan && g_boot_scan->roots == library_roots &&
       g_boot_scan->extracted_root == g_extracted_root &&
       g_boot_scan->cache_path == identity_cache_path &&
@@ -1205,6 +1233,14 @@ void PublishPendingRefresh() {
   std::uint64_t deletion = 0;
   bool deep_refresh = false;
   {
+    const std::lock_guard worker_lock(g_refresh_worker_mutex);
+    if (g_restarting || g_refresh_state.Running()) return;
+    if (g_refresh_depth.DeepQueued()) {
+      // A deep scan can publish everything this incremental payload saw and
+      // bypass stale caches. Discard this payload before starting the successor.
+      if (g_refresh_state.Take()) TryStartRefresh("native song discovery", true);
+      return;
+    }
     std::lock_guard<std::mutex> lock(g_refresh_payload_mutex);
     // Take() is the gate, not the check above it: two guest threads arriving together
     // must publish one result once, and the payload behind it is only moved by the
@@ -1224,10 +1260,10 @@ void PublishPendingRefresh() {
     sources = std::move(g_refresh_sources);
     count = g_refresh_count;
     deletion = g_scanned_deletion;
-    deep_refresh = g_refresh_deep;
+    deep_refresh = g_refresh_depth.ActiveIsDeep();
   }
   if (deletion != store::PendingDeletionRefresh()) {
-    g_refresh_publishing.store(false);
+    FinishRefreshPublication();
     return;
   }
 
@@ -1236,11 +1272,11 @@ void PublishPendingRefresh() {
     REXLOG_WARN("dlc: the refresh found {} package(s) but there is no content manager to "
                 "update",
                 count);
-    g_refresh_publishing.store(false);
+    FinishRefreshPublication();
     return;
   }
   if (!PublishSources(content_manager, std::move(items))) {
-    g_refresh_publishing.store(false);
+    FinishRefreshPublication();
     ui::notifications::Post("dlc.discovery", ui::notifications::Level::kError,
         std::string(localization::Text("recomp.library.refresh.title")), std::string(localization::Text("recomp.library.refresh.retry")));
     return;
@@ -1268,7 +1304,7 @@ void PublishPendingRefresh() {
   g_published_deletion.store(deletion);
   // After the list is in place, never before: everything that waits on a refresh waits for
   // this to clear.
-  g_refresh_publishing.store(false);
+  FinishRefreshPublication();
   if (content_changed)
     rb_blitz::graphics::NoteContentChanged("the DLC library changed");
   REXLOG_INFO("dlc: refreshed the running title's DLC library: {} package(s) in {}", count,
@@ -1294,8 +1330,10 @@ bool RefreshReadyForDiscovery(bool needs_install_catalog) {
   // A scan that finishes during this check is picked up on the next frame.
   if (g_refresh_state.Running()) return scanning();
   PublishPendingRefresh();
-  if (g_refresh_state.Running() || g_refresh_state.Pending() || g_refresh_publishing.load())
-    return scanning();
+  {
+    const std::lock_guard worker_lock(g_refresh_worker_mutex);
+    if (RefreshInFlight()) return scanning();
+  }
   const auto deletion = store::PendingDeletionRefresh();
   if (deletion && g_published_deletion.load() != deletion) {
     RefreshConfigured();
@@ -1382,7 +1420,7 @@ void CompleteDeletionDiscovery(std::uint64_t revision) {
     library::ClearDeletedSongs(revision);
 }
 
-void RefreshConfigured() {
+void RefreshConfigured(bool deep_refresh) {
   if (store::PackageDeletionInProgress()) return;
   if (DeletionRevisionForDiscovery()) return;
   {
@@ -1403,15 +1441,8 @@ void RefreshConfigured() {
       REXLOG_WARN("dlc: a refresh was asked for but no DLC library is configured, nothing to scan");
       return;
     }
-    if (g_refresh_state.Pending() || g_refresh_publishing.load()) {
-      REXLOG_INFO("dlc: a completed refresh is awaiting publication; native discovery uses it");
-      return;
-    }
-    if (!g_refresh_state.Begin()) {
-      REXLOG_INFO("dlc: a refresh is already running; this ask rides it");
-    } else {
-      StartRefreshWorker("native song discovery", true);
-    }
+    if (!TryStartRefresh("native song discovery", deep_refresh))
+      REXLOG_INFO("dlc: a library refresh is active; native discovery waits for the requested depth");
   }
   // Return to the frame immediately. ServerConnectPanel defers its enumeration
   // until RefreshReadyForDiscovery() succeeds; it never enumerates a stale list.
@@ -1429,11 +1460,17 @@ void RefreshAfterStoreInstall() {
     REXLOG_INFO("dlc: the store installed a package outside the sources configured at boot");
     return;
   }
-  if (!g_refresh_state.Begin()) {
+  if (g_refresh_state.Running()) {
     REXLOG_INFO("dlc: a refresh is already running; the store's install rides it");
     return;
   }
-  StartRefreshWorker("the store's install", false);
+  if (g_refresh_state.Pending() || g_refresh_publishing.load()) {
+    // This install may postdate an already finished scan. Keep a successor
+    // for it, and let the guest publish or supersede the existing payload first.
+    g_refresh_depth.Queue(false);
+    return;
+  }
+  TryStartRefresh("the store's install", false);
 }
 
 void DrainRefreshForRestart() {

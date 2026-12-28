@@ -303,7 +303,14 @@ it sends the title to `server_connect_screen`; a later native discovery pass
 starts a host worker scan, waits for the fresh list, and then creates guest
 enumerators. Flat STFS packages expose a short guest filename derived from the
 source path, size, and modification time. The guest keys its song metadata by
-that filename, so replacing a container at the same path triggers a metadata reread.
+that filename. Refresh Songs rereads the STFS content header, including the top
+hash table hash. A replacement header at the same path, size, and time changes
+only that package's guest filename. The header cache preserves the new filename
+on subsequent boots while unchanged packages retain their filenames. On the
+first explicit refresh of an older header cache, existing filenames are reused
+where the saved song catalog confirms the package and the source has not changed
+since the snapshot. Custom payload edits that retain the STFS header can still
+require a new file modification time for guest cache invalidation.
 The short name fits the title's playback reopen as well as its enumeration.
 Existing flat STFS entries are reread once when upgrading from the old filenames.
 Older official DLC can include the fixed `(fake {== $SONG_VERSION 0})` comparison
@@ -552,7 +559,8 @@ packages whose path, size, and modification time still match. Xbox uses its
 storage provider to obtain those values. Other platforms use regular-file
 metadata. The live source list supplies current package paths and guest names.
 Explicit Refresh Songs reads packages again to catch edits that retain their
-size and modification time. Missing, damaged or unverifiable records go through
+size and modification time, including when an incremental store scan is already
+in flight. Missing, damaged or unverifiable records go through
 the existing package reader, as do extracted and prepared folder songs. The
 menu-music catalog continues to track its own stream and artwork eligibility.
 During cold boot it can use those facts from a completed store inspection of
@@ -566,6 +574,8 @@ zero packages. For a stress fixture with known rejections, pass
 `--expected-retries N` to require reuse of all accepted packages and retries
 for the recorded number of rejected packages. The checker reports discovery
 time to menu and any catalog wait after native content is ready.
+Use `--menu-music --expected-music-retries N` to verify the independently
+measured music cache retries when both catalogs were cold on the first launch.
 
 The deferred advance runs on the poll's live guest context and returns directly;
 the newly entered enumeration state is first polled on the following frame. The

@@ -27,8 +27,8 @@
       "id": "LIBRARY-VERSIONS-04",
       "edition": ["Retail", "Ultimate"],
       "fixture": "Use the same two-version library and the native search prompt.",
-      "expected": "A query matching either version yields the group. Back from its version list restores the query and selection.",
-      "remaining": "The inactive-desktop pad runner needs a keyboard-text adapter. Use an authorized live session to qualify keyboard, mouse, and touch routes."
+      "expected": "In English, the dialog is titled Search. The shortcut footer is absent with or without a controller. Enter submits, B or Esc cancels, and Done and Cancel remain available. A query matching either version yields the group. Back from its version list restores the query and selection.",
+      "remaining": "The inactive-desktop pad runner needs a keyboard-text adapter and a capture of the host dialog. Verify the library and store dialogs on applicable desktop, console, and mobile targets, in portrait and landscape where supported."
     }
   ],
   "remaining": "Qualify both editions on applicable architectures and renderers, including portrait. Check group updates after Hide, Unhide, install, package deletion, and DLC Refresh."

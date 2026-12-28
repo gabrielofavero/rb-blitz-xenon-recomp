@@ -125,7 +125,7 @@ inline constexpr char kSearchKeyboardResultMethod[] = "virtual_keyboard_result_m
 // passes `search_for_song` / `search_for_song_desc`, but retail's locale carries neither, so both
 // are added by `menu_payload.cpp` while the store is on.
 inline constexpr char kSearchKeyboardTitleToken[] = "rbbz_store_search_title";
-inline constexpr char kSearchKeyboardTitleText[] = "SEARCH";
+inline constexpr char kSearchKeyboardTitleText[] = "Search";
 inline constexpr char kSearchKeyboardDescToken[] = "rbbz_store_search_description";
 inline constexpr char kSearchKeyboardDescText[] =
     "Search by artist or song title, one at a time.";

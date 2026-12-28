@@ -91,11 +91,59 @@ void TestFinishOrdering() {
   CHECK_FALSE(state.Pending());
 }
 
+void TestRefreshDepth() {
+  BeginCase("a deep request upgrades an active incremental refresh once");
+
+  RefreshDepth depth;
+  CHECK_FALSE(depth.Start(false));
+  depth.Join(false);
+  CHECK_FALSE(depth.Queued());
+  depth.Join(true);
+  depth.Join(true);
+  depth.Queue(false);  // A store install cannot downgrade an already-queued deep scan.
+  CHECK_TRUE(depth.Queued());
+  CHECK_TRUE(depth.DeepQueued());
+  CHECK_TRUE(depth.Start(false));
+  CHECK_TRUE(depth.ActiveIsDeep());
+  depth.Join(true);
+  CHECK_FALSE(depth.Queued());
+  CHECK_FALSE(depth.DeepQueued());
+
+  BeginCase("a store install after a completed scan queues a fresh incremental scan");
+  depth.Queue(false);
+  CHECK_TRUE(depth.Queued());
+  CHECK_FALSE(depth.DeepQueued());
+  CHECK_FALSE(depth.Start(false));
+  CHECK_FALSE(depth.Queued());
+}
+
+void TestDeepRefreshOvertakesPendingResult() {
+  BeginCase("a deep successor can consume an unpublished incremental result");
+
+  RefreshState state;
+  RefreshDepth depth;
+  CHECK_TRUE(state.Begin());
+  CHECK_FALSE(depth.Start(false));
+  state.Finish();
+  depth.Join(true);
+  CHECK_TRUE(depth.DeepQueued());
+  CHECK_TRUE(state.Take());
+  CHECK_TRUE(state.Begin());
+  CHECK_TRUE(depth.Start(false));
+  CHECK_FALSE(state.Pending());
+  state.Finish();
+  CHECK_TRUE(state.Take());
+  CHECK_TRUE(depth.ActiveIsDeep());
+  CHECK_FALSE(depth.Queued());
+}
+
 }  // namespace
 
 int main() {
   TestOneAtATime();
   TestPublishExactlyOnce();
   TestFinishOrdering();
+  TestRefreshDepth();
+  TestDeepRefreshOvertakesPendingResult();
   return Finish();
 }

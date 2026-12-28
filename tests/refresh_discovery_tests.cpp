@@ -25,6 +25,7 @@ uint64_t deletion_revision = 0;
 uint64_t completed_deletion = 0;
 unsigned advances = 0, polls = 0, readiness_checks = 0, rescans = 0;
 unsigned authored_polls = 0;
+bool last_rescan_deep = false;
 std::vector<rb_blitz::store::PendingDownload> pending_downloads;
 std::vector<std::filesystem::path> published_downloads;
 std::vector<uint64_t> acknowledged_downloads;
@@ -36,7 +37,10 @@ void State(uint8_t* base, uint32_t state) {
 
 namespace rb_blitz::dlc {
 bool RefreshArmed() { return false; }
-void RefreshConfigured() { ++rescans; }
+void RefreshConfigured(bool deep) {
+  ++rescans;
+  last_rescan_deep = deep;
+}
 void PublishPendingRefresh() {}
 bool RefreshReadyForDiscovery(bool needs_install_catalog) {
   ++readiness_checks;
@@ -160,6 +164,7 @@ int main() {
   ready = false;
   sub_822CA460(ctx, memory.data());
   CHECK_EQ(rescans, 1);
+  CHECK_TRUE(last_rescan_deep);
   CHECK_EQ(advances, 1);
   sub_822CB618(ctx, memory.data());
   CHECK_EQ(rescans, 1);
@@ -214,6 +219,7 @@ int main() {
   State(memory.data(), 28);
   ctx.r3.u32 = kPanel;
   sub_822CA460(ctx, memory.data());
+  CHECK_FALSE(last_rescan_deep);
   pending_downloads.push_back({11, "dlc/during-scan.con"});
   published_downloads.emplace_back("dlc/during-scan.con");
   ready = true;
@@ -242,11 +248,16 @@ int main() {
   rb_blitz::dlc::CaptureDownloadDiscoveryIntent();
   ready = false;
   State(memory.data(), 28);
+  const auto before_abandoned = rescans;
   sub_822CA460(ctx, memory.data());
+  CHECK_EQ(rescans, before_abandoned + 1);
+  CHECK_FALSE(last_rescan_deep);
   rb_blitz::dlc::ClearDownloadDiscoveryIntent();
   pending_downloads.push_back({13, "dlc/second.con"});
   advance_after_poll = false;
   sub_822CB618(ctx, memory.data());
+  CHECK_EQ(rescans, before_abandoned + 2);
+  CHECK_TRUE(last_rescan_deep);
   pending_downloads.push_back({14, "dlc/third.con"});
   ready = true;
   sub_822CB618(ctx, memory.data());
@@ -255,5 +266,15 @@ int main() {
   advance_after_poll = true;
   sub_822CB618(ctx, memory.data());
   CHECK_TRUE((acknowledged_downloads == std::vector<uint64_t>{12, 13}));
+
+  BeginCase("a captured store intent asks for incremental refresh even without a receipt");
+  pending_downloads.clear();
+  rb_blitz::dlc::CaptureDownloadDiscoveryIntent();
+  State(memory.data(), 28);
+  ready = false;
+  const auto before_empty = rescans;
+  sub_822CA460(ctx, memory.data());
+  CHECK_EQ(rescans, before_empty + 1);
+  CHECK_FALSE(last_rescan_deep);
   return Finish();
 }

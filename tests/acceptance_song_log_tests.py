@@ -272,6 +272,37 @@ class AcceptanceSongLogTests(unittest.TestCase):
                 self.assertTrue(self.invoke("syntax", source=source,
                                             runner_text=HARNESS_RUNNER, functions=[]))
 
+    def test_dlc_catalog_log_verifier_checks_independent_store_and_music_retries(self):
+        cold = ("store_library: song catalog packages=4 cache_hits=0 package_reads=4 indexed=3 saved=true\n"
+                "shell_music: catalog reused 0/4 packages; 4 need background metadata reads\n"
+                "dlc_timing: menu_music_catalog packages=4 visited=4 reads=2 shared_hits=2 work_ms=80 complete=true\n"
+                "shell_music: background catalog complete; 4 packages; saved=true\n"
+                "dlc: song catalog ready after native content; wait_ms=2000.000\n"
+                "content_pipeline: usable menu attempt=1 total_ms=5000.000\n")
+        warm = ("store_library: song catalog packages=4 cache_hits=3 package_reads=1 indexed=3 saved=false\n"
+                "shell_music: early catalog published 2/4 validated packages; 3 song(s)\n"
+                "content_pipeline: usable menu attempt=1 total_ms=1000.000\n")
+        with tempfile.TemporaryDirectory(prefix="dlc catalog logs ") as folder:
+            cold_log = Path(folder) / "cold.log"
+            warm_log = Path(folder) / "warm.log"
+            warm_log.write_text(warm, encoding="utf-8")
+            script = ROOT / "scripts/acceptance/acceptance_dlc.ps1"
+            command = [SHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                       "-File", str(script), "-ColdCatalogLog", str(cold_log),
+                       "-WarmCatalogLog", str(warm_log), "-ExpectedCatalogRetries", "1",
+                       "-RequireMenuMusicReuse", "-RequireSharedMusic"]
+            cases = [(cold, "2", 0, "Catalog wait after native content: 2000 ms"),
+                     (cold, "1", 2, "expected metadata retries"),
+                     (cold.replace("reused 0/4", "reused 1/4"), "2", 2, "from a cold start")]
+            for cold_text, retries, exit_code, message in cases:
+                with self.subTest(cold_text=cold_text, retries=retries):
+                    cold_log.write_text(cold_text, encoding="utf-8")
+                    result = subprocess.run(command + ["-ExpectedMusicRetries", retries],
+                                            capture_output=True, text=True, errors="replace", timeout=20)
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, exit_code, output)
+                    self.assertIn(message, output)
+
     def test_actual_envelope_skips_preview_and_preserves_replay_and_midnight(self):
         text = "\n".join([
             f"[2026-11-17 23:59:30.000] [debug] [krnl] [t516] {START}",

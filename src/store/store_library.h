@@ -32,6 +32,7 @@
 #include <string_view>
 #include <utility>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -70,6 +71,10 @@ void RequestLibraryRefresh(std::string_view why);
 // Drops the published index and schedules a rebuild. Called when the library changed
 // under us: the refresh row's scan, or a verified store install.
 void InvalidateLibrary(bool deep_refresh = false);
+
+// Compares a pre-fingerprint package against one saved catalog snapshot. The
+// returned check can be used by parallel header readers during explicit refresh.
+std::function<bool(const std::filesystem::path&)> LegacyPackageCheck();
 
 // True when a build has completed at least once since the last invalidation.
 bool LibraryReady();

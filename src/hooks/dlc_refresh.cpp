@@ -69,13 +69,14 @@ void ObserveDiscoveryStart(bool enumerating) {
   }
   g_enumerating_deletion = 0;
   g_enumerating_downloads.clear();
+  const bool store_discovery = g_download_intent.has_value();
   g_discovery_candidates = g_download_intent ? std::move(*g_download_intent) :
                                               rb_blitz::store::PendingDownloads();
   g_download_intent.reset();
   if (g_seen_discovery.exchange(true)) {
     // The first pass may still be waiting for its initial header scan. Later
     // passes refresh the host list before creating aggregate enumerators.
-    rb_blitz::dlc::RefreshConfigured();
+    rb_blitz::dlc::RefreshConfigured(!store_discovery);
   }
 }
 
