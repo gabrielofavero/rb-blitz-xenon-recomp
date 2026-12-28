@@ -170,15 +170,20 @@ class PreparationProvenanceTests(unittest.TestCase):
             profile = folder / 'launcher.toml'
             profile.write_text('[profile]\n')
             def source_git(*args, cwd):
+                if cwd == source / 'rexglue-sdk':
+                    if args == ('diff', '--relative', 'HEAD', '--', '.'): return 'baseline SDK diff\n'
+                    if args == ('diff', '--relative', '--name-only', 'HEAD', '--', '.'): return ''
+                    if args == ('ls-files', '--others', '--exclude-standard', '--', '.'):
+                        return 'include/rex/new.h\n'
+                    self.fail(args)
                 self.assertEqual(cwd, source)
                 if args == ('rev-parse', 'HEAD'): return 'baseline-project\n'
-                if args == ('-C', 'rexglue-sdk', 'rev-parse', 'HEAD'): return 'baseline-sdk\n'
-                if args == ('diff', 'HEAD'): return 'baseline project diff\n'
-                if args == ('-C', 'rexglue-sdk', 'diff', 'HEAD'): return 'baseline SDK diff\n'
-                if args == ('diff', '--name-only', 'HEAD'): return 'src/changed.cpp\n'
+                if args == ('rev-parse', 'HEAD:rexglue-sdk'): return 'baseline-sdk\n'
+                if args == ('diff', 'HEAD', '--', '.', ':!rexglue-sdk'): return 'baseline project diff\n'
+                if args == ('diff', '--name-only', 'HEAD', '--', '.', ':!rexglue-sdk'): return 'src/changed.cpp\n'
                 if args[:2] == ('ls-files', '--others'): return ''
-                if args[:4] == ('-C', 'rexglue-sdk', 'ls-files', '--others'): return 'include/rex/new.h\n'
-                if args == ('-C', 'rexglue-sdk', 'submodule', 'status', '--recursive'): return 'vendor-pin\n'
+                if args == ('submodule', 'status', '--recursive', '--', 'rexglue-sdk/thirdparty'):
+                    return 'vendor-pin\n'
                 self.fail(args)
             args = SimpleNamespace(name='baseline-cold', source_root=source, build_dir=build,
                 user_data=user, game=game, profile=profile, warm_from=None, backend='d3d12',

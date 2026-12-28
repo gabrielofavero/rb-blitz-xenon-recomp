@@ -1,4 +1,47 @@
-[submodule "rexglue-sdk"]
-	path = rexglue-sdk
-	url = https://github.com/gabrielofavero/rexglue-sdk-blitz.git
-	ignore = untracked
+[submodule "rexglue-sdk/thirdparty/libmspack"]
+	path = rexglue-sdk/thirdparty/libmspack
+	url = https://github.com/kyz/libmspack.git
+[submodule "rexglue-sdk/thirdparty/glslang"]
+	path = rexglue-sdk/thirdparty/glslang
+	url = https://github.com/KhronosGroup/glslang.git
+[submodule "rexglue-sdk/thirdparty/FFmpeg"]
+	path = rexglue-sdk/thirdparty/FFmpeg
+	url = https://github.com/wmarti/FFmpeg.git
+	branch = xenia-ffmpeg-canary-full
+[submodule "rexglue-sdk/thirdparty/tomlplusplus"]
+	path = rexglue-sdk/thirdparty/tomlplusplus
+	url = https://github.com/marzer/tomlplusplus.git
+[submodule "rexglue-sdk/thirdparty/simde"]
+	path = rexglue-sdk/thirdparty/simde
+	url = https://github.com/simd-everywhere/simde.git
+[submodule "rexglue-sdk/thirdparty/xxHash"]
+	path = rexglue-sdk/thirdparty/xxHash
+	url = https://github.com/Cyan4973/xxHash.git
+[submodule "rexglue-sdk/thirdparty/catch2"]
+	path = rexglue-sdk/thirdparty/catch2
+	url = https://github.com/catchorg/Catch2.git
+[submodule "rexglue-sdk/thirdparty/imgui"]
+	path = rexglue-sdk/thirdparty/imgui
+	url = https://github.com/ocornut/imgui.git
+[submodule "rexglue-sdk/thirdparty/cli11"]
+	path = rexglue-sdk/thirdparty/cli11
+	url = https://github.com/CLIUtils/CLI11
+[submodule "rexglue-sdk/thirdparty/sdl3"]
+	path = rexglue-sdk/thirdparty/sdl3
+	url = https://github.com/libsdl-org/SDL
+	branch = release-3.4.x
+[submodule "rexglue-sdk/thirdparty/inja"]
+	path = rexglue-sdk/thirdparty/inja
+	url = https://github.com/pantor/inja.git
+[submodule "rexglue-sdk/thirdparty/tracy"]
+	path = rexglue-sdk/thirdparty/tracy
+	url = https://github.com/wolfpld/tracy.git
+[submodule "rexglue-sdk/thirdparty/excrypt"]
+	path = rexglue-sdk/thirdparty/excrypt
+	url = https://github.com/emoose/ExCrypt.git
+[submodule "rexglue-sdk/thirdparty/spdlog"]
+	path = rexglue-sdk/thirdparty/spdlog
+	url = https://github.com/gabime/spdlog.git
+[submodule "rexglue-sdk/thirdparty/tlsf"]
+	path = rexglue-sdk/thirdparty/tlsf
+	url = https://github.com/mattconte/tlsf.git

@@ -502,22 +502,15 @@ void TestRealPinFile(const fs::path& project_dir) {
   CHECK_EQ(pin.schema_version, rb_blitz::toolchain::kSupportedSchemaVersion);
   CHECK_STR_EQ(pin.target, "win-amd64");
   CHECK_STR_EQ(pin.compiler_family, "Clang");
-  CHECK_EQ(pin.components.size(), 6);
+  CHECK_EQ(pin.components.size(), 5);
 
-  const PinnedComponent* sdk = FindComponent(pin, "sdk");
   const PinnedComponent* clang = FindComponent(pin, "clang");
   const PinnedComponent* cmake = FindComponent(pin, "cmake");
-  CHECK_TRUE(sdk != nullptr);
+  CHECK_TRUE(FindComponent(pin, "sdk") == nullptr);
   CHECK_TRUE(clang != nullptr);
   CHECK_TRUE(cmake != nullptr);
-  if (sdk != nullptr) {
-    // The pin has to be a full commit: a prefix would be a comparison a short hash
-    // could collide with.
-    CHECK_EQ(sdk->expected.size(), 40);
-    CHECK_TRUE(sdk->kind == Kind::kCommit);
-  }
   if (clang != nullptr) {
-    // The minimums the project already assumes: the floor the pinned SDK's own
+    // The minimums the project already assumes: the floor the SDK's own
     // CMakeLists enforces on Clang...
     CHECK_STR_EQ(clang->minimum, "20");
   }
@@ -526,9 +519,7 @@ void TestRealPinFile(const fs::path& project_dir) {
     CHECK_STR_EQ(cmake->minimum, "3.25");
   }
 
-  // The real file has to describe every component the tool probes, and with a value
-  // to compare, or a build would silently stop checking one of them.
-  for (const char* key : kExpectedOrder) {
+  for (const char* key : {"clang", "cmake", "ninja", "msvc", "windows_sdk"}) {
     const PinnedComponent* component = FindComponent(pin, key);
     CHECK_TRUE(component != nullptr);
     if (component != nullptr) {
@@ -548,16 +539,12 @@ void TestRealPinFile(const fs::path& project_dir) {
     CHECK_STR_EQ(platform_pin.target, target);
     CHECK_STR_EQ(platform_pin.compiler_family,
                  std::string_view(target) == "linux-amd64" ? "Clang" : "AppleClang");
-    CHECK_EQ(platform_pin.components.size(), 4);
-    const PinnedComponent* platform_sdk = FindComponent(platform_pin, "sdk");
+    CHECK_EQ(platform_pin.components.size(), 3);
     const PinnedComponent* platform_clang = FindComponent(platform_pin, "clang");
-    CHECK_TRUE(platform_sdk != nullptr);
+    CHECK_TRUE(FindComponent(platform_pin, "sdk") == nullptr);
     CHECK_TRUE(platform_clang != nullptr);
     CHECK_TRUE(FindComponent(platform_pin, "msvc") == nullptr);
     CHECK_TRUE(FindComponent(platform_pin, "windows_sdk") == nullptr);
-    if (platform_sdk != nullptr && sdk != nullptr) {
-      CHECK_STR_EQ(platform_sdk->expected, sdk->expected);
-    }
     if (platform_clang != nullptr) {
       CHECK_STR_EQ(platform_clang->minimum, clang_minimum);
     }

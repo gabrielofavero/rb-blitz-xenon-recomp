@@ -47,7 +47,7 @@ Two things follow from it being recorded rather than assumed:
 
 - a build **states** the toolchain it is about to use, in its own output, every time;
 - a built binary **states** it too, at boot, next to the build and game data identity:
-  `toolchain: rexglue-sdk c94f5eb, clang 23.1.1, … (frozen set)`.
+  `toolchain: clang 20.1.8, … (frozen set)`.
 
 ## Target records
 
@@ -55,7 +55,7 @@ Two things follow from it being recorded rather than assumed:
 Linux x86-64, macOS arm64 and macOS x86-64 records have their own files in
 `config/`. CMake selects the record by target OS and architecture and passes both
 `--pin` and `--target` to the checker; a mismatched record is an error. The new
-records contain the SDK commit and bootstrap minimums. Their versions have not
+records contain the bootstrap minimums. Their versions have not
 been measured on native target builders and are **not** release acceptance pins.
 They must be updated after native configure, codegen, link and gameplay evidence.
 The macOS records require AppleClang 17+ from Xcode 26+ and target macOS 13.3
@@ -88,7 +88,7 @@ the sibling package `.audit.json` under `out/macos/packages/`.
 
 ## Current v0.11 record
 
-[config/toolchain.toml](../../config/toolchain.toml) records SDK `0.11.0` at `a3e1d82678ca20d68d4837a8e9ee4652ff073745`, LLVM Clang `20.1.8` (minimum 20), CMake `4.4.0` (minimum 3.25), Ninja `1.13.2`, MSVC `14.44.35207` and Windows SDK `10.0.26100.0`. The SDK revision is an exact gate. Updated build pins do not inherit older gameplay or native-platform acceptance evidence.
+[config/toolchain.toml](../../config/toolchain.toml) records LLVM Clang `20.1.8` (minimum 20), CMake `4.4.0` (minimum 3.25), Ninja `1.13.2`, MSVC `14.44.35207` and Windows SDK `10.0.26100.0`. The project revision selects the ReXGlue SDK source and its third-party pins. `git rev-parse HEAD:rexglue-sdk` identifies the committed SDK tree, including dependency gitlinks. Android candidate audits record the SDK tree ID from the index as `sdkRevision` alongside `buildRevision` and `sourceTreeClean`.
 
 The parent CMake file adds the modular SDK directly and calls `rexglue_project`; `generated/rexglue.cmake` is obsolete. Title integration uses public headers under `include/rex/` and optional `TitleRuntime` services. Private `src/` includes belong only to explicit SDK regression targets. Removed runtime, Device/Entry and cvar APIs are not restored.
 
@@ -147,7 +147,8 @@ compared.
 
 ## What the check does
 
-The sample below records the old accepted set; current output uses the v0.11 record above.
+The sample below records the historical accepted set, when the configuration still
+checked a separate SDK commit.
 
 ```
 toolchain  rexglue-sdk c94f5eb, clang 23.1.1, CMake 4.4.3, Ninja 1.13.2, MSVC toolset 14.44.35207, Windows SDK 10.0.26100.0  (config/toolchain.toml)
@@ -160,11 +161,10 @@ ok        Windows SDK     10.0.26100.0      from the compiler's include roots
 ok         the frozen toolchain
 ```
 
-It probes the compiler with `clang++ -v -E -x c++ <empty file>` (the same command
-[build-and-run.md](build-and-run.md) §1 suggests by hand), and reads the MSVC toolset and
-the Windows SDK off the include roots in that output; `--version` answers for CMake and
-Ninja, and `git rev-parse HEAD` for the SDK checkout. The first line is the frozen
-record, the rest is this machine.
+It probes the compiler with `clang++ -v -E -x c++ <empty file>` and reads the MSVC
+toolset and Windows SDK versions from the include roots. It reads the CMake and
+Ninja versions with `--version`. The first line shows the frozen record, and the
+remaining lines show the local toolchain.
 
 | Verdict | Meaning | Build |
 | --- | --- | --- |
@@ -173,8 +173,8 @@ record, the rest is this machine.
 | `too old` | below the recorded `minimum` | **stops** |
 | `unknown` | the probe could not read it (no such tool, none of that component on this host) | builds, reported. A build that really cannot use its toolchain has its own error to give |
 
-Two more things stop a build: the SDK on a commit other than the pin (a commit has no
-ordering to argue about), and anything at all under `--strict`.
+Under `--strict`, any deviation stops the build. Custom records with an SDK
+commit pin can still check an external SDK checkout with `--sdk-dir`.
 
 Run it by hand on any box — this is what the build runs, and it is how to find out
 whether a build failure is a toolchain failure:
@@ -182,8 +182,8 @@ whether a build failure is a toolchain failure:
 ```powershell
 # from a configured build tree
 .\out\build\win-amd64-release\rb_blitz_toolchain.exe --check --project-dir .
-# against another interpreter, or another SDK checkout
-.\out\build\win-amd64-release\rb_blitz_toolchain.exe --check --pin config\toolchain.toml --sdk-dir rexglue-sdk
+# with an explicit toolchain record
+.\out\build\win-amd64-release\rb_blitz_toolchain.exe --check --pin config\toolchain.toml
 ```
 
 Exit codes: `0` usable, `1` a deviation that stops a build, `2` usage or a malformed

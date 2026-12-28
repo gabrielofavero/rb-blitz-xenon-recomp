@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Restores ReXGlue SDK submodule files that Windows checked out flattened.
+    Restores project and third-party symlinks that Windows checked out flattened.
 
 .DESCRIPTION
     Some ReXGlue SDK thirdparty submodules (libmspack, o1heap) track files as
@@ -45,7 +45,7 @@ param(
     # Parent repository root. Defaults to the directory that contains scripts/.
     [string]$RepoRoot,
 
-    # Submodule whose status is printed as a summary (relative to RepoRoot).
+    # SDK directory whose links are summarized (relative to RepoRoot).
     [string]$SdkDir = 'rexglue-sdk',
 
     # Repair files but do not touch the index.
@@ -231,14 +231,12 @@ if ($NoIndexMarks) {
     Write-Host "Index marks: $markedCount paths set --skip-worktree (undo with -ClearMarks)."
 }
 
-$sdk = Join-Path $RepoRoot $SdkDir
-if (Test-Path -LiteralPath (Join-Path $sdk '.git')) {
-    Write-Host ''
-    Write-Host "git -C $SdkDir status --porcelain:"
-    $sdkStatus = Invoke-Git @('-c', 'safe.directory=*', '-C', $sdk, 'status', '--porcelain')
-    if ($sdkStatus.Output.Count -eq 0) {
-        Write-Host '  (clean)'
-    } else {
+if (Test-Path -LiteralPath (Join-Path $RepoRoot $SdkDir)) {
+    $sdkStatus = Invoke-Git @('-c', 'safe.directory=*', '-C', $RepoRoot, 'submodule',
+        'status', '--recursive', '--', $SdkDir)
+    if ($sdkStatus.Output.Count -gt 0) {
+        Write-Host ''
+        Write-Host 'SDK dependency checkout:'
         $sdkStatus.Output | ForEach-Object { Write-Host "  $_" }
     }
 }

@@ -37,7 +37,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - name: Check out this repository with its submodule
+      - name: Check out the project and its third-party dependencies
         uses: actions/checkout@v4
         with:
           submodules: recursive

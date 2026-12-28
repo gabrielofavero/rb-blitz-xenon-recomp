@@ -15,14 +15,18 @@ import audit_apk
 
 
 class ApkAuditTests(unittest.TestCase):
-    def test_sdk_provenance_requires_the_project_gitlink(self):
+    def test_sdk_provenance_requires_tracked_source_and_pinned_dependencies(self):
         revision = "a" * 40
-        gitlink = f"160000 {revision} 0\trexglue-sdk\n"
-        with patch.object(audit_apk, "run", side_effect=(gitlink, revision + "\n")):
-            self.assertEqual(audit_apk.pinned_sdk_revision(), revision)
-        with patch.object(audit_apk, "run", side_effect=(gitlink, "b" * 40 + "\n")):
-            with self.assertRaisesRegex(ValueError, "differs from the project pin"):
-                audit_apk.pinned_sdk_revision()
+        source = f"100644 {'c' * 40} 0\trexglue-sdk/CMakeLists.txt\n"
+        dependency = f"{'b' * 40} rexglue-sdk/thirdparty/sdl3\n"
+        with patch.object(audit_apk, "run", side_effect=(source, " " + dependency, revision + "\n")):
+            self.assertEqual(audit_apk.sdk_source_revision(), revision)
+        with patch.object(audit_apk, "run", return_value=""):
+            with self.assertRaisesRegex(ValueError, "expected SDK source"):
+                audit_apk.sdk_source_revision()
+        with patch.object(audit_apk, "run", side_effect=(source, "+" + dependency)):
+            with self.assertRaisesRegex(ValueError, "differs from the project pins"):
+                audit_apk.sdk_source_revision()
 
     def inspect(self, name: str, data: bytes, kind: str = "asset", needles: tuple[bytes, ...] = ()):
         with zipfile.ZipFile(io.BytesIO(), "w") as archive:

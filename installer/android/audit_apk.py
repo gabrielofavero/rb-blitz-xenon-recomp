@@ -374,14 +374,15 @@ def audit_zip(args: argparse.Namespace) -> tuple[list[dict], dict[str, dict]]:
     return sorted(records, key=lambda row: row["path"]), dict(sorted(images.items()))
 
 
-def pinned_sdk_revision() -> str:
-    entry = run("git", "-C", ROOT, "ls-files", "--stage", "--", "rexglue-sdk").split()
-    if len(entry) != 4 or entry[0] != "160000" or entry[2:] != ["0", "rexglue-sdk"]:
-        raise ValueError("expected a single SDK gitlink in the project index")
-    actual = run("git", "-C", ROOT / "rexglue-sdk", "rev-parse", "HEAD").strip()
-    if actual != entry[1]:
-        raise ValueError(f"SDK checkout {actual} differs from the project pin {entry[1]}")
-    return actual
+def sdk_source_revision() -> str:
+    entry = run("git", "-C", ROOT, "ls-files", "--stage", "--", "rexglue-sdk/CMakeLists.txt").split()
+    if len(entry) != 4 or entry[0] != "100644" or entry[2:] != ["0", "rexglue-sdk/CMakeLists.txt"]:
+        raise ValueError("expected SDK source tracked in the project index")
+    dependencies = run("git", "-C", ROOT, "submodule", "status", "--recursive",
+                       "--", "rexglue-sdk/thirdparty").splitlines()
+    if not dependencies or any(not line.startswith(" ") for line in dependencies):
+        raise ValueError("SDK dependency checkout differs from the project pins")
+    return run("git", "-C", ROOT, "write-tree", "--prefix=rexglue-sdk/").strip()
 
 
 def audit(args: argparse.Namespace) -> dict:
@@ -400,7 +401,7 @@ def audit(args: argparse.Namespace) -> dict:
     run(sdk_tool(args.build_tools, "zipalign"), "-c", "-P", "16", "-v", "4", apk)
     manifest = audit_manifest(args, sdk_tool(args.build_tools, "aapt2"))
     records, images = audit_zip(args)
-    sdk_revision = pinned_sdk_revision()
+    sdk_revision = sdk_source_revision()
     return {"schemaVersion": 2, "package": apk.name, "apkSha256": sha256(apk), "apkSize": apk.stat().st_size,
             "assetMode": args.asset_mode, "publicCandidate": not args.emulator_debug,
             "containsPrivateGameData": args.asset_mode == "bundled", "abi": args.abi,

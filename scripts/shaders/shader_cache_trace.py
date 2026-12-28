@@ -162,10 +162,14 @@ def prepare(args):
     for name in ["rb_blitz.toml", "paths.toml", "settings_dir.txt"]:
         if (build / name).is_file():
             shutil.copy2(build / name, inputs / name)
-    (inputs / "project.diff").write_text(source_git("diff", "HEAD"), encoding="utf-8")
-    (inputs / "sdk.diff").write_text(source_git("-C", "rexglue-sdk", "diff", "HEAD"), encoding="utf-8")
+    sdk_root = source_root / "rexglue-sdk"
+    sdk_git = lambda *arguments: git(*arguments, cwd=sdk_root)
+    legacy_sdk = (sdk_root / ".git").exists()
+    project_paths = () if legacy_sdk else ("--", ".", ":!rexglue-sdk")
+    (inputs / "project.diff").write_text(source_git("diff", "HEAD", *project_paths), encoding="utf-8")
+    (inputs / "sdk.diff").write_text(sdk_git("diff", "--relative", "HEAD", "--", "."), encoding="utf-8")
     # git diff omits untracked implementation files. Keep their exact bytes too.
-    changed = set(source_git("diff", "--name-only", "HEAD").splitlines())
+    changed = set(source_git("diff", "--name-only", "HEAD", *project_paths).splitlines())
     changed.update(source_git("ls-files", "--others", "--exclude-standard", "src", "scripts", "tools",
                               "tests", "patches", "installer").splitlines())
     for name in sorted(changed):
@@ -174,17 +178,17 @@ def prepare(args):
             target = inputs / "source" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
-    # SDK git diff also omits newly introduced public headers and module sources.
-    sdk_untracked = source_git("-C", "rexglue-sdk", "ls-files", "--others", "--exclude-standard",
-                               "src", "include", "cmake").splitlines()
-    for name in sorted(sdk_untracked):
-        source = source_root / "rexglue-sdk" / name
+    sdk_changed = set(sdk_git("diff", "--relative", "--name-only", "HEAD", "--", ".").splitlines())
+    sdk_changed.update(sdk_git("ls-files", "--others", "--exclude-standard", "--", ".").splitlines())
+    for name in sorted(sdk_changed):
+        source = sdk_root / name
         if source.is_file():
             target = inputs / "sdk-source" / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
-    (inputs / "sdk-submodules.txt").write_text(
-        source_git("-C", "rexglue-sdk", "submodule", "status", "--recursive"), encoding="utf-8")
+    submodule_status = (sdk_git("submodule", "status", "--recursive") if legacy_sdk else
+                        source_git("submodule", "status", "--recursive", "--", "rexglue-sdk/thirdparty"))
+    (inputs / "sdk-submodules.txt").write_text(submodule_status, encoding="utf-8")
     capture_tools = inputs / "capture-tools"
     capture_tools.mkdir()
     for tool in [Path(__file__), ROOT / "scripts/diagnostics/matched_performance.py",
@@ -198,7 +202,8 @@ def prepare(args):
                 args.game / "ultimate/gen/patch_xbox.hdr"] if p.is_file()}
     manifest = {"schema": 1, "prepared_utc": datetime.now(timezone.utc).isoformat(),
                 "project": source_git("rev-parse", "HEAD").strip(),
-                "sdk": source_git("-C", "rexglue-sdk", "rev-parse", "HEAD").strip(),
+                "sdk": (sdk_git("rev-parse", "HEAD") if legacy_sdk else
+                        source_git("rev-parse", "HEAD:rexglue-sdk")).strip(),
                 "source_root": str(source_root),
                 "capture_tools": inventory(capture_tools),
                 "binaries": binaries, "argv": argv, "backend": args.backend,

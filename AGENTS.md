@@ -138,12 +138,12 @@
 
 # ReXGlue SDK changes
 
-- Commit engine changes in ReXGlue SDK for Blitz. Follow `rexglue-sdk/AGENTS.md`
-  to distinguish downstream work from the upstream base and track upgrades.
-  The fork changelog and commit trailers preserve historical lineage.
+- Make engine changes under `rexglue-sdk/` in this repository. Follow
+  `rexglue-sdk/AGENTS.md` for upstream comparisons, upgrades, and changelog entries.
+  Commit related SDK and game changes together when they depend on each other.
 - Inspect existing ownership, current API consumers, tests and reachable
   launch routes before changing SDK behavior. Define the platform, architecture
   and renderer scope. Validate accessible affected configurations and record
   the configurations that remain unverified.
-- Publish the SDK commit before updating the game's submodule pin. Update the
-  SDK commit in every `config/toolchain*.toml` record alongside the gitlink.
+- Update third-party dependency pins in the project index and their checkout
+  declarations in the root `.gitmodules` when paths or URLs change.

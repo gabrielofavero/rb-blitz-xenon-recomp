@@ -7,7 +7,7 @@
 # half of this file.
 #
 # What is compared:
-#   * `commit` - an exact revision (the ReXGlue SDK pin). A difference is fatal.
+#   * `commit` - an exact revision for an externally pinned component. A difference is fatal.
 #   * `version` - dotted numbers. `minimum` is the oldest still accepted and
 #     failing it is fatal; any other difference is reported and, unless the build
 #     asked for a strict toolchain, still builds.
@@ -27,17 +27,9 @@ schema_version = 1
 target = "win-amd64"
 compiler_family = "Clang"
 
-[sdk]
-# The pinned ReXGlue SDK submodule. The gitlink in the parent commit already
-# refuses a different commit at clone time; this copy is what puts the pin in the
-# same report as the compiler and the rest. `version` is what the SDK reports for
-# itself and depends on whether its tags were fetched, so it is informational.
-version = "0.11.0"
-commit = "6ebbd9d1f590b54f5371f0aac65c49e99ec7850f"
-
 [clang]
 # `minimum` is the floor the code needs, not the version the recorded run was
-# made with: the pinned SDK's own CMakeLists refuses anything below Clang 20
+# made with: the SDK's own CMakeLists refuses anything below Clang 20
 # ("ReXGlue requires Clang 20 or newer"), so any Clang the SDK accepts builds
 # this project. `version` is what the acceptance run behind this record used;
 # anything newer is reported as `different` and still builds.

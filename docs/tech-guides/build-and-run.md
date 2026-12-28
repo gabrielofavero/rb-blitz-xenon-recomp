@@ -58,8 +58,8 @@ select Release. The x86-64 presets target `x86-64-v2`; ARM64 presets target
 
 ### SDK checkout
 
-Clone the repository, enter it, and initialize its pinned dependencies. Sync the
-URL first when updating an older checkout:
+The project includes the ReXGlue SDK source under `rexglue-sdk/`. After cloning
+or updating the project, initialize its pinned third-party dependencies:
 
 ```sh
 git submodule sync --recursive
@@ -72,12 +72,10 @@ On Windows, repair flattened symlinks if the checkout used `core.symlinks=false`
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup/repair_flat_symlinks.ps1
 ```
 
-The submodule points to [ReXGlue SDK for Blitz](https://github.com/gabrielofavero/rexglue-sdk-blitz).
-The gitlink pins the complete SDK source, including the Blitz changes. If an older
-checkout still has applied local SDK patches, save your edits before switching its
-submodule revision, or initialize the new revision in a fresh checkout.
-The fork changelog and commit trailers record the legacy patch lineage.
-[SDK changelog](https://github.com/gabrielofavero/rexglue-sdk-blitz/blob/main/CHANGELOG.md)
+If updating a checkout from before the SDK import, save any local SDK changes
+and move the old `rexglue-sdk/` directory aside before switching revisions, or
+use a fresh clone. The [SDK changelog](../../rexglue-sdk/CHANGELOG.md) records
+the origin of downstream changes.
 
 ### Private game input
 
@@ -162,7 +160,7 @@ packaging license notices. Exact pins and backend scope are in [toolchain.md](to
 
 ## 1. Toolchain prerequisites
 
-All platforms need Git, CMake 3.25+, Ninja, Python 3.11+, the pinned SDK, and
+All platforms need Git, CMake 3.25+, Ninja, Python 3.11+, the SDK's pinned dependencies, and
 verified game input. The first build compiles the SDK and its dependencies as
 well as the recompiled title; later builds are incremental. CMake/build gates
 check the compiler and target-specific toolchain record in `config/toolchain*.toml`.

@@ -49,10 +49,9 @@ documents under [`settings/`](settings).
 
 ### Project change rules
 
-Keep four layers separate: read-only, fingerprinted local `game/` input; the pinned SDK;
+Keep four layers separate: read-only, fingerprinted local `game/` input; the vendored SDK;
 regenerated code; and project code containing Blitz-specific manifests, hooks, patches
-and diagnostics. Generic Xbox 360 behavior fixes belong in the
-[ReXGlue SDK for Blitz fork](https://github.com/gabrielofavero/rexglue-sdk-blitz).
+and diagnostics. Generic Xbox 360 behavior fixes belong in [the SDK](../rexglue-sdk/README.md).
 Prefer a corrected boundary or hint,
 then an existing SDK implementation, a whole-function hook, a named data/code
 patch, a mid-ASM hook, and finally a downstream SDK change. Record the guest address,
@@ -109,7 +108,7 @@ in the [settings status](settings/status.md#feature-focused-settings-and-restore
 
 | Document | What it is |
 | --- | --- |
-| [`guides/build-and-run.md`](tech-guides/build-and-run.md) | SDK submodule prep, toolchain prerequisites, configure/build/rebuild, the game-data and toolchain gates, running the title, the two graphics backends, capturing a log. |
+| [`guides/build-and-run.md`](tech-guides/build-and-run.md) | Dependency setup, toolchain prerequisites, configure/build/rebuild, the game-data and toolchain gates, running the title, the two graphics backends, capturing a log. |
 | [`guides/toolchain.md`](tech-guides/toolchain.md) | The frozen toolchain record: why it is frozen, what the check does, what it covers and what it does not. |
 | [`guides/distributable.md`](tech-guides/distributable.md) | What the distributable payload is, what must never ship, and the audit that proves it. |
 | [`guides/assets.md`](tech-guides/assets.md) | What the title ships, how to extract it, where assets land, and the MILO/DTB/texture format notes. |

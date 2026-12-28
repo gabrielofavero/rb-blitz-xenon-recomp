@@ -2,9 +2,6 @@ schema_version = 1
 target = "xbox-uwp-amd64"
 compiler_family = "Clang"
 
-[sdk]
-commit = "6ebbd9d1f590b54f5371f0aac65c49e99ec7850f"
-
 [clang]
 version = "20.1.8"
 minimum = "20"

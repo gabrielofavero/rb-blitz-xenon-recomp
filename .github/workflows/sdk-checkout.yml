@@ -20,23 +20,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check SDK and dependency pins
+      - name: Check vendored SDK and dependency pins
         shell: python
         run: |
-          from pathlib import Path
           import subprocess
-          import tomllib
 
+          entry = subprocess.check_output(
+              ["git", "ls-tree", "HEAD", "--", "rexglue-sdk"], text=True
+          ).split()
+          if len(entry) != 4 or entry[:2] != ["040000", "tree"]:
+              raise SystemExit("ReXGlue SDK must be tracked as project source")
           status = subprocess.check_output(
-              ["git", "submodule", "status", "--recursive", "--", "rexglue-sdk"],
+              ["git", "submodule", "status", "--recursive", "--", "rexglue-sdk/thirdparty"],
               text=True,
           ).splitlines()
           if not status or any(not line.startswith(" ") for line in status):
-              raise SystemExit("SDK or dependency checkout differs from its gitlink")
-
-          sdk = status[0].split()[0]
-          for path in Path("config").glob("toolchain*.toml"):
-              with path.open("rb") as record:
-                  expected = tomllib.load(record)["sdk"]["commit"]
-              if expected != sdk:
-                  raise SystemExit(f"{path} does not pin SDK {sdk}")
+              raise SystemExit("SDK dependency checkout differs from its gitlink")

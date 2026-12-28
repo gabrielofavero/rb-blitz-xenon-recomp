@@ -4,9 +4,6 @@ schema_version = 1
 target = "ios-arm64"
 compiler_family = "AppleClang"
 
-[sdk]
-commit = "6ebbd9d1f590b54f5371f0aac65c49e99ec7850f"
-
 [clang]
 # The SDK requires AppleClang >= 17 or LLVM Clang >= 20.
 version = "17.0.0"

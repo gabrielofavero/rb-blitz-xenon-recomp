@@ -77,9 +77,8 @@ python .github/skills/documentation/scripts/check_docs.py
 - **Line endings.** This checkout is CRLF (`core.autocrlf=true`); only `*.patch` is pinned to LF. A
   scripted text edit must not translate newlines — read and write with `newline=""` (or bytes) — or
   whole files flip to LF and pollute the diff. The scripts in the documentation skill already do this.
-- **The SDK is a pinned fork.** Engine changes belong in ReXGlue SDK for Blitz.
-  Read `rexglue-sdk/AGENTS.md` for upstream comparison and upgrade guidance, then update
-  the game repository's gitlink and toolchain records to the published SDK commit.
+- **Engine changes belong under `rexglue-sdk/`.** Read `rexglue-sdk/AGENTS.md` for
+  upstream comparison and upgrade guidance. SDK and title changes share the project history.
 - **Gates.** The toolchain record (`config/toolchain.toml`) and the game-data fingerprint
   (`game/default.xex`) are deliberate gates; see `docs/tech-guides/toolchain.md` and
   `docs/tech-guides/build-and-run.md` before relaxing one.

@@ -102,8 +102,9 @@ if [ "$ultimate" = true ]; then
       --destination game --verify --ultimate
   fi
 fi
-if ! test -f rexglue-sdk/CMakeLists.txt; then
-  git submodule update --init --recursive
+sdk_dependencies=$(git submodule status --recursive -- rexglue-sdk/thirdparty)
+if grep -q '^-' <<< "$sdk_dependencies"; then
+  git submodule update --init --recursive -- rexglue-sdk/thirdparty
 fi
 # Keep fetched MoltenVK dependencies within the path-remapped checkout.
 export CPM_SOURCE_CACHE="$repo/out/macos/dependencies"

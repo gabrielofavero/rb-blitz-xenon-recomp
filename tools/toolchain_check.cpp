@@ -7,15 +7,14 @@
 //
 // Everything it compares is probed here rather than passed in, so the same binary
 // can answer "is this machine the frozen set?" on its own - a developer checking a
-// box before reporting a build failure runs exactly what the build runs. The four
-// probes:
+// box before reporting a build failure runs exactly what the build runs. It probes:
 //   * the compiler named by --cxx (default clang++ on PATH), through
 //     `<cxx> -v -E -x c++ <empty file>`: its own version, and the MSVC toolset and
 //     Windows SDK the build will actually take headers from, both read off the
 //     include roots it prints;
 //   * --cmake (default cmake on PATH) --version;
 //   * --ninja (default ninja on PATH) --version;
-//   * the ReXGlue SDK checkout at --sdk-dir, through `git rev-parse HEAD`.
+//   * an external ReXGlue SDK checkout, when the toolchain record has an SDK pin.
 // A probe that cannot run is not an error: the component comes back "unknown", the
 // report says so, and a build that really cannot use its toolchain fails on its own
 // terms.
@@ -23,14 +22,14 @@
 // The report is one line for the frozen record and one per component, in the shape
 // of the game-data gate:
 //
-//   toolchain  rexglue-sdk c94f5ebd, clang 23.1.1, ...  (config/toolchain.toml)
-//   ok         rexglue-sdk      c94f5ebd          nightly-20260826-f5337cdc-2-gc94f5eb
+//   toolchain  clang 23.1.1, ...  (config/toolchain.toml)
 //   ok         clang            23.1.1            C:\Program Files\LLVM\bin\clang++.exe
 //   different  Ninja            1.13.2            frozen 1.13.1
 //
 // Exit codes: 0 usable toolchain, 1 a component below its minimum or the SDK off
 // its pin (or anything at all, under --strict), 2 usage or pin file error.
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <filesystem>
@@ -107,7 +106,7 @@ void PrintUsage() {
                "  --cxx <path>             compiler to ask (default clang++ from PATH)\n"
                "  --cmake <path>           CMake to ask (default cmake from PATH)\n"
                "  --ninja <path>           Ninja to ask (default ninja from PATH)\n"
-               "  --sdk-dir <dir>          ReXGlue SDK checkout (default <project-dir>/"
+               "  --sdk-dir <dir>          SDK checkout for records with an SDK commit pin (default <project-dir>/"
             << kSdkDir
             << ")\n"
                "  --strict                 any deviation is fatal, not only a minimum or the pin\n"
@@ -275,7 +274,7 @@ void ProbeCompiler(const fs::path& cxx, Reported* compiler, Reported* family,
                             : "from the compiler's include roots";
 }
 
-std::map<std::string, Reported> Probe(const Options& options) {
+std::map<std::string, Reported> Probe(const Options& options, const Pin& pin) {
   std::map<std::string, Reported> reported;
 
   Reported compiler;
@@ -303,7 +302,19 @@ std::map<std::string, Reported> Probe(const Options& options) {
                                      : options.ninja.string();
   reported["ninja"] = ninja;
 
+  const bool pins_sdk = std::ranges::any_of(pin.components, [](const auto& component) {
+    return component.key == "sdk";
+  });
+  if (!pins_sdk) {
+    return reported;
+  }
+
   Reported sdk;
+  if (!fs::exists(options.sdk_dir / ".git")) {
+    sdk.detail = "no external SDK checkout at " + options.sdk_dir.string();
+    reported["sdk"] = sdk;
+    return reported;
+  }
   const std::string head = Run("git -C " + Quote(options.sdk_dir) + " rev-parse HEAD 2>&1");
   sdk.value = FirstMatch(head, std::regex("^([0-9a-f]{40})"));
   if (sdk.value.empty()) {
@@ -406,7 +417,7 @@ int main(int argc, char** argv) {
   check_options.strict = options.strict;
   check_options.allow_other_toolchain = options.allow_other_toolchain;
 
-  const auto reported = Probe(options);
+  const auto reported = Probe(options, pin);
   if (!pin.compiler_family.empty()) {
     const auto family = reported.find("compiler_family");
     const std::string actual = family == reported.end() ? "" : family->second.value;

@@ -97,9 +97,9 @@ set(REXGLUE_VULKAN_SOURCE_ROOT "${CMAKE_BINARY_DIR}/_deps/rex-vulkan"
 if(DEFINED BUILD_TESTING)
     set(RBBLITZ_REQUESTED_BUILD_TESTING "${BUILD_TESTING}")
 endif()
-set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rexglue-sdk" CACHE PATH "ReXGlue SDK for Blitz source checkout")
+set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rexglue-sdk" CACHE PATH "ReXGlue SDK source directory")
 if(NOT EXISTS "${REXSDK_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR "Initialize the pinned SDK with git submodule update --init --recursive")
+    message(FATAL_ERROR "ReXGlue SDK sources are missing at ${REXSDK_DIR}")
 endif()
 # SDK install-relative paths require an absolute prefix. glslang's Windows
 # default must not replace the project's prefix during a later regeneration.
@@ -877,8 +877,8 @@ add_dependencies(rb_blitz_codegen rb_blitz_fingerprint_gate)
 # half; src/util/toolchain_pin.h is the parser and the comparison, covered by
 # tests/toolchain_tests.cpp.
 #
-# A component below its recorded minimum, or the SDK off its pinned commit, stops
-# the build; anything else is reported and builds, because the frozen set is what
+# A component below its recorded minimum stops the build. Other version
+# differences are reported and builds continue, because the frozen set is what
 # the last acceptance run was measured with rather than a wall in front of the next
 # developer. The two switches exist for the releases-and-contributors split:
 # -DRBBLITZ_STRICT_TOOLCHAIN=ON refuses every deviation (a release build that wants
@@ -948,6 +948,7 @@ set(RBBLITZ_TOOLCHAIN_PROBE_ARGS
     --cxx "${CMAKE_CXX_COMPILER}"
     --cmake "${CMAKE_COMMAND}"
     --ninja "${CMAKE_MAKE_PROGRAM}"
+    --sdk-dir "${REXSDK_DIR}"
 )
 if(RBBLITZ_ALLOW_OTHER_TOOLCHAIN)
     list(APPEND RBBLITZ_TOOLCHAIN_PROBE_ARGS --allow-other-toolchain)

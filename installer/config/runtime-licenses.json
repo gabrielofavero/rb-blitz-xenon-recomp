@@ -51,6 +51,13 @@
     ]
   },
   {
+    "from": "rexglue-sdk/thirdparty/dxc/LICENSE.TXT",
+    "to": "thirdparty/dxc/LICENSE.TXT",
+    "platforms": [
+      "windows"
+    ]
+  },
+  {
     "from": "rexglue-sdk/thirdparty/libmspack/libmspack/COPYING.LIB",
     "to": "thirdparty/libmspack/libmspack/COPYING.LIB",
     "platforms": [

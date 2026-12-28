@@ -3,10 +3,6 @@ schema_version = 1
 target = "android-amd64"
 compiler_family = "Clang"
 
-[sdk]
-commit = "6ebbd9d1f590b54f5371f0aac65c49e99ec7850f"
-version = "0.11.0"
-
 [clang]
 version = "21.0.0"
 minimum = "20"

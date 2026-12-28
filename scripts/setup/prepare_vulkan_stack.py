@@ -24,7 +24,7 @@ def main() -> int:
     args = parser.parse_args()
     engine = args.sdk_dir.resolve() / "scripts/prepare_vulkan_stack.py"
     if not engine.is_file():
-        parser.error("Initialize the pinned ReXGlue SDK for Blitz submodule first")
+        parser.error(f"ReXGlue SDK sources are missing at {args.sdk_dir}")
     command = [sys.executable, str(engine), "--source-root", str(args.source_root.resolve())]
     if args.only:
         command += ["--only", *args.only]

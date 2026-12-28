@@ -5,9 +5,6 @@ schema_version = 1
 target = "linux-amd64"
 compiler_family = "Clang"
 
-[sdk]
-commit = "6ebbd9d1f590b54f5371f0aac65c49e99ec7850f"
-
 [clang]
 # The Linux preset calls clang++-20; the SDK requires LLVM Clang >= 20.
 version = "20.0.0"

@@ -103,7 +103,10 @@ elif ! test -f game/ultimate/gen/patch_xbox.hdr || ! test -f game/ultimate/gen/p
   out/build/ios-import/rb_blitz_import --fingerprints config/game_fingerprints.toml \
     --destination game --verify --ultimate
 fi
-if ! test -f rexglue-sdk/CMakeLists.txt; then git submodule update --init --recursive; fi
+sdk_dependencies=$(git submodule status --recursive -- rexglue-sdk/thirdparty)
+if grep -q '^-' <<< "$sdk_dependencies"; then
+  git submodule update --init --recursive -- rexglue-sdk/thirdparty
+fi
 # Reuse only source downloads, with separate host and device object trees.
 export CPM_SOURCE_CACHE="$repo/out/macos/dependencies"
 cmake --preset "$host_preset" -DCMAKE_C_COMPILER="$clang" -DCMAKE_CXX_COMPILER="$clangxx" \

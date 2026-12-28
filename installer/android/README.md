@@ -7,7 +7,7 @@ for the currently verified gates.
 
 ## Build a development APK
 
-Prepare the pinned ReXGlue submodules, the supported retail build input under `game/`, the Android
+Prepare the SDK's pinned third-party submodules, the supported retail build input under `game/`, the Android
 SDK with platform 36 and Build Tools 36.1.0, NDK r29 (`29.0.14206865`), JDK 17 or 21, and Gradle 8.13.
 Use the normal host Clang/CMake/Ninja prerequisites. The APK uses Android API 31 for native
 compilation and targets API 36. [Toolchain guide](../../docs/tech-guides/toolchain.md)
@@ -17,7 +17,7 @@ python scripts/android/build.py --sdk '<sdk>' --ndk '<ndk>' --gradle '<gradle>/b
   --mode importer --abi x86_64
 ```
 
-The script uses the pinned SDK fork to build native host tools, cross-compile the Android title and
+The script uses the SDK in this project to build native host tools, cross-compile the Android title and
 setup libraries, and stage the APK. Use `--abi arm64-v8a` for an ARM64 development device. The
 current APK is written to `out/android/packages/` and the stage to `out/android/stage/`.
 
