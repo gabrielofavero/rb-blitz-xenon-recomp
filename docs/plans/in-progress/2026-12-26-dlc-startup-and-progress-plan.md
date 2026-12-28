@@ -1,11 +1,12 @@
 # Faster DLC discovery and one progress bar
 
-**Status (2026-12-27)** — Stage 1 recorded. Windows D3D12 and Vulkan passed
-the empty, mixed, root-change, and live refresh baselines. Vulkan completed
-the 1,925-package cold and warm runs. D3D12 completed a warm retry at normal
-process priority. A complete cold D3D12 timing remains unavailable. Stage 2
-is implemented and awaits live capture. Stage 3 overlaps native discovery
-with the catalog worker and awaits matched live timings. Stages 4–6 remain
+**Status (2026-12-28)** — The latest Windows D3D12 Ultimate run reached the
+menu in 330.743 s with 1,939 packages. It reused all DLC headers and the native
+song cache, then spent 275.657 s waiting for its first persistent ownership
+catalog after mounting. The catalog saved 1,917 accepted packages. Xbox
+Series X importer 1.0.23.0 reached the menu in 49.412 s with a warm
+1,926-package library. Both logs show monotonic progress through mounting.
+Same-build warm catalog reuse, matched timings, and live presentation remain
 open.
 
 ## Requirements
@@ -261,6 +262,50 @@ has a single sample, so repeat matched stress runs before setting a stress
 regression threshold. The warm-control bound above applies only to empty and
 mixed fixtures.
 
+#### Windows D3D12 cold DLC run, 2026-12-28
+
+The Ultimate desktop session used the existing profile and 1,939 flat DLC
+packages. The saved header cache was readable and yielded zero hits. The
+pre-Start scan reread all 1,939 headers in 89.076 s. The menu-music cache
+reused zero entries. This is a DLC-cache-cold sample with unknown Windows
+filesystem cache state. The existing guest `songcache` was read once and
+never written. The edition, profile, library size, and launch conditions
+differ from the isolated Retail baselines.
+
+| Phase | Time | Result |
+| --- | ---: | --- |
+| Discovery attempt to native enumeration | 0.631 s | Published all 1,939 paths while the catalog was pending. |
+| Native enumeration | 36.250 s | Two batches of 1,939 successful entries and zero failures. |
+| Native mounting | 808.250 s | 3,874 increments against a total of 3,878, plus 3,836 successful guest metadata reads. |
+| Native mount completion to usable menu | 7.055 s | Graphics progress appeared, then the menu receipt closed the attempt at 100%. |
+| Discovery attempt to usable menu | 852.224 s | Mounting accounted for about 95% of the interval. |
+
+Evidence is in `out/_swap/dlc-startup-2026-12-26/windows-d3d12-2026-12-28-cold-summary.log`.
+
+#### Windows D3D12 first ownership catalog with warm headers, 2026-12-28
+
+The later Ultimate run used the 1,939-package desktop library and the local
+Windows release executable. It reused all 1,939 header records in 0.327 s and
+1,917 of 1,939 menu-music metadata records. The new ownership catalog had
+zero hits. The guest read its existing song cache and reported zero guest
+metadata reads.
+
+| Event or phase | Time | Result |
+| --- | ---: | --- |
+| Discovery attempt to native enumeration | 0.296 s | The ownership catalog was still pending. |
+| Native enumeration | About 43.637 s | Two batches, 3,878 successes, zero failures. |
+| Native mounting | About 0.460 s | 44 increments. The fill reached 90%. |
+| Catalog wait after native content was ready | 275.657 s | The fill held at 90%. The worker accepted 1,917 packages and indexed 2,040 songs. |
+| Catalog ready to usable menu | About 10.686 s | Graphics preparation advanced the fill before the usable menu receipt reached 100%. |
+| Discovery attempt to usable menu | 330.743 s | The catalog wait accounted for 83% of the interval. |
+
+This run and the earlier 852.224 s run have different header, native mount,
+and menu-music workloads. Use a fully quit relaunch on the same executable,
+profile and library to measure the effect of the saved ownership catalog. The
+worker should reuse 1,917 records and retry the 22 inputs it could not index.
+Evidence is in
+`out/_swap/dlc-startup-2026-12-26/windows-d3d12-2026-12-28-first-song-catalog.log`.
+
 ### Stage 2. Unify the native progress display
 
 Implement D4 using the current connect panel. Show a truthful initial status
@@ -334,8 +379,25 @@ bar, label and input routes. The native mounting and menu boundaries remain
 in the game log. See the filtered evidence in
 `out/_swap/dlc-startup-2026-12-26/xbox-1.0.21-warm-summary.log`.
 
-Live presentation and refresh checks remain unverified on Xbox Dev Mode,
-Windows D3D12 and Vulkan, Linux, macOS, Android, and iOS.
+#### Windows cold and Xbox warm progress logs, 2026-12-28
+
+The Windows D3D12 run delivered enumeration samples through 45%, mounting
+samples from 45% to 89%, and graphics samples through 98%. The biggest gap
+between mounting samples was 115.559 s from 46% to 47%. At this total the
+display advances by about 86 native increments per point. The usable-menu
+receipt reported 100%. The log passed `--require-mount`.
+
+Device Portal verified importer 1.0.23.0 on Xbox Series X. The warm startup
+on December 27 reached the usable menu in 49.412 s. Enumeration finished at
+48.687 s after 3,852 successes. The 48 mounting increments took 0.673 s and
+reported zero guest metadata reads. The log passed `--require-mount` with
+enumeration through 45%, mounting through 90%, and the usable menu at 100%.
+Evidence is in `out/_swap/dlc-startup-2026-12-26/xbox-1.0.23-warm-summary.log`.
+
+Screen presentation, empty and failed attempts, Back and retry, Refresh
+Songs and the post-install pass still need live qualification. Startup logs
+cover Windows D3D12 and Xbox Dev Mode. Windows Vulkan, Linux, macOS, Android
+and iOS still need startup evidence for the current progress hooks.
 
 ### Stage 3. Shorten the discovery gate
 
@@ -378,9 +440,15 @@ overlap evidence.
 
 [DLC-DISCOVERY-01](../todo/2026-12-13-end-to-end-testing-plan.md#startup-and-setup-choice-coverage)
 adds a live log check for a completed attempt that started enumeration while
-the catalog was pending. The remaining overlap and contention measurements
-need a current cold run with the same library. First-view visibility,
-grouped selection and receipt presentation need the live checks.
+the catalog was pending. The December 28 Windows D3D12 log passed the check.
+Menu music finished 597.191 s into mounting. The store index finished at
+601.913 s with 2,040 songs across 1,917 packages and 22 that could not be
+indexed. Mounting continued for another 206.337 s after both workers had
+finished. The trace contains no wait for the catalog after native content
+became ready. It measures the overlap and leaves the effect of concurrent
+I/O on mount time open. The Xbox warm run opened the gate with the catalog
+ready, so first-view visibility, grouped selection, receipt presentation and
+Xbox cold overlap still need live checks.
 
 ### Stage 4. Reuse a persistent index across consumers
 
@@ -413,6 +481,70 @@ can be eligible for menu music, and a valid metadata file can still fail
 chart identity validation. Preserve those separate results when sharing a
 package read.
 
+The 1.0.23.0 warm run reused all 1,926 header records in a 0.316 s scan.
+The store and menu-music catalogs each reused 1,902 package records and
+retried 24 inputs. The store catalog was ready 5.466 s before the discovery
+attempt. Menu music finished 7.766 s after the attempt began. The paired
+Xbox cache-reuse gate still needs cold and warm runs with the same known-good
+fixture to measure successful reuse.
+
+#### Persistent ownership and song identity on regular files, 2026-12-28
+
+The store and song-management worker uses the existing versioned catalog on
+Windows, Linux, macOS, Android, and iOS when it can verify a regular STFS
+file. Package path, size and modification time guard reuse. The live source
+list supplies aliases and prepared content still goes through the existing
+reader. A deep refresh invalidates earlier cached records before rereading the
+library. The writer checks the worker's source revision and the persistent
+catalog revision before replacing the file, so a concurrent older scan cannot
+restore a superseded catalog.
+
+[DLC-CACHE-01](../todo/2026-12-13-end-to-end-testing-plan.md#startup-and-setup-choice-coverage)
+covers paired cold and warm logs, same-stamp edits followed by Refresh Songs,
+and recovery from a damaged catalog. The receipt checker accepts both host
+and Xbox catalog lines. Synthetic log pairs passed on both providers, and
+the checker rejected partial reuse and mixed providers. The later Windows run
+read all 1,939 packages and saved the new catalog. Its cold leg passes
+`check_xbox_warm_dlc.py COLD_LOG --expected-retries 22`. Supplying the warm log
+requires hits for all 1,917 accepted packages and reads for exactly 22 retries.
+The default known-good fixture still requires zero warm reads. The on-disk
+catalog contains 1,917 records. Twelve checker cases passed using the Windows
+cold receipt and synthetic logs, including partial-reuse and provider mismatch
+rejections. The local release test binaries passed package-stamp and revision
+checks. The matching warm launch, same-stamp edit and damaged-catalog routes
+remain open.
+
+#### Shared cold package inspection, 2026-12-28
+
+During ordinary boot the menu-music catalog can consume stream and artwork
+paths and parsed metadata from a completed store inspection. A successful
+mount can supply music facts even when the chart identity fails. Stream-only
+packages keep the existing menu fallback. Offers require a regular STFS file
+with stable attributes. The background catalog checks the file stamp again
+and the handoff generation before publishing. Refresh, deletion and teardown
+retire the handoff. When facts are unavailable,
+the catalog uses its existing isolated reader. The demand queue still opens
+and validates the package for playback.
+
+Within one STFS mount, the selected metadata read also reuses the bytes from
+mount validation when the exact resolved path and size match. Ambiguous or
+unverified entries use the provider read. The original validation still
+visits every metadata node. Extracted and prepared folders retain their
+existing package route.
+
+[DLC-SHARED-01](../todo/2026-12-13-end-to-end-testing-plan.md#startup-and-setup-choice-coverage)
+checks `dlc_timing` for shared hits and standalone music reads. The handoff
+can avoid duplicate package opens when the store gets there first. Work
+already underway in the menu catalog follows its normal route. Synthetic
+receipts passed with shared hits and rejected zero hits, overlapping counts,
+and incomplete passes. Ten existing Windows tests passed before the new C++
+assertions were built.
+The later Windows run exercised the updated music worker with 1,917 cache hits
+and logged zero shared inspections. Its music catalog was already warm for all
+1,917 accepted packages. Use a run with both host catalogs cold and
+`RBBLITZ_DLC_TIMING=1` to measure sharing. The rebuilt content-safety and
+focused music runtime cases passed on Windows.
+
 Implement D3 using bounded workers and reuse the existing parser results where
 their contracts agree. Share package metadata across song management, store,
 and menu music. Read chart bytes only when an identity must be established or
@@ -432,6 +564,13 @@ The 1.0.21.0 Xbox warm run spent 48.665 s of its 49.365 s discovery attempt
 enumerating native content. The cached header scan had completed before
 discovery started. The remaining decision needs matched cold and incremental
 measurements after the catalog work.
+
+The December 27 Xbox warm run with 1.0.23.0 again spent almost all of its
+discovery attempt in enumeration. The first December 28 Windows run spent
+about 95% in native mounting. In the later Windows run the header scan took
+0.327 s before Start and the post-mount catalog wait took 275.657 s. Keep the
+current scanner for the next measurement. Matched cold, warm, and incremental
+runs still determine whether walking and classification merit a prototype.
 
 Rebenchmark after stages 3 and 4. If source walking or classification still
 accounts for a material share of time to menu, prototype a YARG-style walker
@@ -462,3 +601,34 @@ startup, and shared targets remain within the agreed baseline variation for
 small and empty libraries. Every route affected by a replacement meets the
 compatibility gate, the startup and refresh captures show one bar, and the
 current DLC guide explains the shipped scan and cache behavior.
+
+#### Existing-log acceptance, 2026-12-28
+
+`acceptance_dlc.ps1 -ProgressLog GAME_LOG` runs the progress checker on a
+Windows or device log without launching the game. Add `-RequireMount` for a
+trace with measurable mounting, `-RequireCatalogOverlap` for a cold overlap
+case, and `-ExpectedProgressOutcomes menu,abandoned,menu` for a logged Back
+and retry sequence. The Windows cold receipt passed both required checks.
+The Xbox warm receipt passed the mounting check. UI and format parity still
+require the live routes above.
+
+Eight existing Windows test binaries passed for DLC layout, library discovery,
+progress, refresh, menu-music catalog, content safety, store ownership, and
+song management. The documentation checker reported the baseline 66 errors
+outside the changed documents.
+
+The later Windows log passed both progress checks and independently showed a
+DLC menu opener playing before catalog and mounting completion. On the local
+release binaries, 23 of 24 focused CTest cases passed, including catalog
+stamps and revisions, content safety, refresh, store payload, early music and
+cold hidden-song coverage, plus the five native format tests. The separate
+base-game music runtime case passed 113 checks. `menu_music_runtime` failed
+its navigation gate test and terminated with `std::out_of_range` (`0xc0000409`),
+the same failure class as the baseline. The failing case writes the guest's
+navigation flag directly while the file query reads the queued settings.
+The subsequent case expects navigation on the Default soundtrack, which does
+not enable those controls. The documentation checker reports 71 existing
+errors and none introduced by these updates. The checker and evidence updates
+use the already-built Windows binaries. Matched live starts, visible progress
+captures, refresh, installs and deletes, the first library view, gameplay
+through Results, and other targets remain open.

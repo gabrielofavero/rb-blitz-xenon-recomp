@@ -161,11 +161,27 @@ function Run-Blitz {
     $forward = @()
     $mobile = $false
     $quick = $false
-    foreach ($arg in $Extra) {
-        switch ($arg) {
+    for ($i = 0; $i -lt $Extra.Count; $i++) {
+        $arg = $Extra[$i]
+        switch -Wildcard ($arg) {
             '--normal' { $defaults += '--ultimate_mode=0' }
             '--window' { $defaults += '--fullscreen=false' }
             '--windowed' { $defaults += '--fullscreen=false' }
+            '--borderless' { $defaults += '--ui.fullscreen=true', '--ui.fullscreen_exclusive=false' }
+            '--dlc-dir' {
+                if ($i + 1 -ge $Extra.Count -or $Extra[$i + 1].StartsWith('--') -or
+                    [string]::IsNullOrWhiteSpace($Extra[$i + 1])) {
+                    throw '--dlc-dir requires a DLC directory.'
+                }
+                $forward += "--blitz.runtime.dlc_root=$($Extra[++$i])"
+            }
+            '--dlc-dir=*' {
+                $directory = $arg.Substring('--dlc-dir='.Length)
+                if ([string]::IsNullOrWhiteSpace($directory)) {
+                    throw '--dlc-dir requires a DLC directory.'
+                }
+                $forward += "--blitz.runtime.dlc_root=$directory"
+            }
             '--no-dlc' {
                 $emptyDlc = Join-Path $Global:RbBlitzRoot 'out\no-dlc'
                 New-Item -ItemType Directory -Force -Path $emptyDlc -ErrorAction Stop | Out-Null
@@ -578,6 +594,8 @@ Launch options (combine as needed):
                    each run. Changes there do not update the source settings.
   --touch          Start with touch prompts; mouse activity selects the touch UI.
   --window         Desktop window (--windowed is also accepted).
+  --borderless     Borderless fullscreen.
+  --dlc-dir DIR    Use an explicit DLC directory for this launch.
   --no-dlc         Empty DLC library; overrides both DLC roots.
   --normal         Retail game even when Ultimate is installed.
   --quick          Windowed, no DLC, skip offline dialogs, auto-press A at title.

@@ -6,6 +6,10 @@ In terms of organization, you have many options. You can put all packages direct
 
 Blitz looks for compatible songs at startup, when you use **Refresh Songs**, and when you refresh after a store download. The loading panel names the current work and uses one progress bar as songs are discovered and mounted. The first scan of new songs can take longer. Blitz saves the prepared files in its cache for later scans.
 
+Blitz also caches song details for unchanged Xbox 360 packages when it can
+verify their file information. Use **Refresh Songs** after editing or replacing
+packages, including edits that preserve the file size and modification time.
+
 If a song fails to import, look for its path and reason in `badsongs.txt` in the DLC folder. Blitz updates this report at startup and after Refresh Songs. If Blitz cannot write the report, it records the failure in the game log. If the format is unsupported, try converting it into a Rock Band 3 Xbox 360 `CON` with [Onyx](https://github.com/mtolly/onyx).
 
 ## Accepted formats

@@ -37,9 +37,11 @@
 #   .\scripts\acceptance\acceptance_dlc.ps1 -ExpectedSong "KIDS IN THE STREET,SO FAR AWAY"
 #   .\scripts\acceptance\acceptance_dlc.ps1 -DlcLibrary "D:\Songs" -ExpectedSong "HERE WITHOUT YOU"
 #   .\scripts\acceptance\acceptance_dlc.ps1 -SkipControl
+#   .\scripts\acceptance\acceptance_dlc.ps1 -ProgressLog GAME_LOG -RequireMount -RequireCatalogOverlap
 #
-# Writes out/m7-dlc/<leg>-*.png, a copy of each run's log and summary.json, prints
-# a per-leg verdict and exits non-zero unless every leg held.
+# The live route writes out/m7-dlc/<leg>-*.png, a copy of each run's log and
+# summary.json. -ProgressLog checks an existing Windows or device log without
+# starting the game. Use -ExpectedProgressOutcomes menu,abandoned,menu for a retry.
 param(
     [string]$BuildDir = "out/build/win-amd64-release",
     [string]$OutDir = "out/m7-dlc",
@@ -62,10 +64,28 @@ param(
     # between a leg and its control stays the DLC content. For example:
     #   -Extra "--enhancements_dlc_uncap_enumeration=true"
     # Discovery pacing can be selected independently of the library scan.
-    [string]$Extra = ""
+    [string]$Extra = "",
+    [string]$ProgressLog,
+    [switch]$RequireMount,
+    [switch]$RequireCatalogOverlap,
+    [ValidateSet("menu", "abandoned")][string[]]$ExpectedProgressOutcomes = @("menu")
 )
 
 $ErrorActionPreference = "Stop"
+if ($PSBoundParameters.ContainsKey("ProgressLog")) {
+    if ([string]::IsNullOrWhiteSpace($ProgressLog)) { throw "-ProgressLog requires a log path" }
+    $checker = Join-Path $PSScriptRoot "check_dlc_progress.py"
+    $checkerArgs = @("--expect") + $ExpectedProgressOutcomes
+    if ($RequireMount) { $checkerArgs += "--require-mount" }
+    if ($RequireCatalogOverlap) { $checkerArgs += "--require-catalog-overlap" }
+    $checkerArgs += @("--", $ProgressLog)
+    & python $checker @checkerArgs
+    exit $LASTEXITCODE
+}
+if ($RequireMount -or $RequireCatalogOverlap -or $PSBoundParameters.ContainsKey("ExpectedProgressOutcomes")) {
+    throw "Progress verification options require -ProgressLog"
+}
+
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 # -BuildDir may be absolute (an installed folder outside the repo) or relative to
 # the repository root; Join-Path does not resolve an absolute child, so test first.

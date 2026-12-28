@@ -99,6 +99,7 @@
 #include "settings/runtime_values.h"
 
 #include "diag/dlc_timing.h"
+#include "hooks/menu_music_package.h"
 #include "fs/dlc_layout.h"
 #include "fs/dlc_library.h"
 #include "fs/dlc_song_metadata.h"
@@ -694,6 +695,7 @@ RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
 // The refresh's worker half, shared by R7's in-game row and the store's post-install refresh.
 // The caller holds g_refresh_worker_mutex and has already won fs::RefreshState::Begin().
 void StartRefreshWorker(const char* why, bool deep_refresh) {
+  shell_music::BootMusicHandoff().Stop();
   if (g_refresh_worker.thread.joinable()) {
     g_refresh_worker.thread.join();
   }

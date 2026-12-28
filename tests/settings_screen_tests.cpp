@@ -4064,10 +4064,14 @@ void TestDesktopDynamicResolutionRows() {
     CHECK_TRUE(std::find(framerate.begin(), framerate.end(), "settings_fps_counter") == framerate.end());
   }
   const auto definitions = DefinitionRoots();
-  for (const char* mode : {"off", "quality", "performance"}) {
-    const auto action = CaseWords(definitions, std::string("settings_dynamic_resolution_") + mode);
+  for (const auto& [current, next] : {
+           std::pair{"off", "quality"}, std::pair{"quality", "performance"},
+           std::pair{"performance", "performance_plus"}, std::pair{"performance_plus", "off"}}) {
+    const auto action = CaseWords(definitions, std::string("settings_dynamic_resolution_") + current);
     CHECK_TRUE(std::find(action.begin(), action.end(),
         "rbbz-settings/snapshot/render_scale.desktop_available/b:1") != action.end());
+    const auto path = std::string("rbbz-settings/set/graphics.mobile_render_scale_mode/t:") + next;
+    CHECK_TRUE(std::find(action.begin(), action.end(), path) != action.end());
   }
   for (const auto& [key, label] : Labels("eng"))
     if (key.starts_with("settings_dynamic_resolution_")) CHECK_TRUE(label.size() <= 28);

@@ -114,15 +114,16 @@ The log records the window safe rectangle and the panel fit whenever they change
 before any SDL initialization and checks the full canvas and logo bounds in a
 booted simulator. This is an isolated display test, not a simulator game build.
 
-[tree, updated 2026-11-26] Desktop Resolution retains independent Interface
+[tree, updated 2026-12-28] Desktop Resolution retains independent Interface
 and Gameplay preferences, with native-aspect offers down to 720 pixels high.
 For example, 3440x1440 offers 1720x720 with Force 16:9 off; with it on, the
 fitted 2560x1440 basis offers 1280x720. Both profiles default to Auto, which
 uses the display-matched resolution as the ceiling. Existing manually chosen
-ceilings remain authoritative. **Dynamic Res.**, immediately after Resolution
-in Video → Display, offers **Quality** (30 FPS target), **Performance** (60 FPS
-target and default) and **Off** (fixed at the selected ceiling). The interface
-and gameplay contexts adapt independently between their ceilings and 720p.
+ceilings remain authoritative. **Dynamic Res.** appears immediately after Resolution
+in Video → Display. Quality and Performance both adapt the interface toward
+30 FPS. Quality gameplay targets 30 FPS, and Performance gameplay targets 60 FPS.
+Performance is the default. Performance+ fixes the interface at 720p and uses
+the Performance policy for gameplay. Off uses both selected ceilings.
 Below or at 720p the context runs at its selected resolution. When both ceilings
 are at or below 720p, the mode selector displays Off and cannot cycle. Raising
 either ceiling makes the stored mode available again.

@@ -6,6 +6,9 @@
 
 #include "library/song_management.h"
 
+namespace rb_blitz::fs { class PackageView; }
+namespace rb_blitz::shell_music { struct PackageMusicFacts; }
+
 namespace rb_blitz::library {
 
 struct PackageReadTiming {
@@ -22,7 +25,12 @@ struct PackageReadTiming {
 // Reads and validates one installed package using the same metadata paths as
 // discovery. Call from a worker when inspecting or revalidating a package.
 std::optional<Package> ReadPackage(const std::filesystem::path& path,
-                                   PackageReadTiming* timing = nullptr);
+                                   PackageReadTiming* timing = nullptr,
+                                   shell_music::PackageMusicFacts* music = nullptr);
+
+// Uses previously read metadata and the already mounted package. Chart reads
+// are synchronous, so callers should use this from a worker.
+std::string ReadPackageIdentity(fs::PackageView& view, std::span<const uint8_t> metadata);
 void RecordPackageInstall(const std::filesystem::path& path);
 
 }  // namespace rb_blitz::library

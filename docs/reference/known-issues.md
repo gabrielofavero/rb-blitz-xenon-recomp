@@ -21,6 +21,10 @@ identified in their text. The Button Layout route audit was updated with a
 
 ## Open
 
+**Windows song-selection stalls (2026-12-28).** Main-archive, preview-audio and
+artwork reads blocked guest frames even at 720p. The [song-selection performance plan](../plans/in-progress/2026-12-28-windows-song-selection-performance-plan.md)
+tracks qualification of archive read-ahead and the remaining preview and pacing work.
+
 **Mobile rotation and open panels (2026-12-05).** The guest renderer and
 input follow versioned OS window geometry. The title, main menu, autosave
 warning, Pause, Your Songs and Ready switch their native layouts live. Messages,

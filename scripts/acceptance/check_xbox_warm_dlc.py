@@ -1,54 +1,111 @@
-"""Compare cold and warm Xbox discovery logs from the same STFS fixture."""
+"""Check a cold catalog save and optional warm reuse for the same STFS fixture."""
 
 import argparse
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 
-CATALOG = re.compile(r"store_library: Xbox song catalog packages=(\d+) cache_hits=(\d+) "
+CATALOG = re.compile(r"store_library: (Xbox )?song catalog packages=(\d+) cache_hits=(\d+) "
                      r"package_reads=(\d+) indexed=(\d+) saved=(true|false)")
 MENU = re.compile(r"content_pipeline: usable menu attempt=1 total_ms=([\d.]+)")
+CATALOG_WAIT = re.compile(r"dlc: song catalog ready after native content; wait_ms=([\d.]+)")
 MUSIC_SAVED = re.compile(r"shell_music: background catalog complete; \d+ packages; saved=true")
 MUSIC_REUSED = re.compile(r"shell_music: (?:catalog reused|early catalog published) "
                           r"(\d+)/(\d+) (?:validated )?packages")
+MUSIC_SHARED = re.compile(r"dlc_timing: menu_music_catalog packages=(\d+) visited=(\d+) "
+                          r"reads=(\d+) shared_hits=(\d+) work_ms=[\d.]+ complete=true")
+
+
+@dataclass(frozen=True)
+class Discovery:
+    provider: str
+    packages: int
+    hits: int
+    reads: int
+    indexed: int
+    saved: bool
+    menu_ms: float
+    wait_ms: float | None
 
 
 def discovery(path, log):
     catalogs = list(CATALOG.finditer(log))
-    menu = MENU.search(log)
-    if len(catalogs) != 1 or not menu or catalogs[0].end() > menu.start():
-        raise ValueError(f"{path} needs a single startup catalog followed by a usable menu")
-    packages, hits, reads, indexed, saved = catalogs[0].groups()
-    return int(packages), int(hits), int(reads), int(indexed), saved, float(menu[1])
+    menus = list(MENU.finditer(log))
+    if len(catalogs) != 1 or len(menus) != 1:
+        raise ValueError(f"{path} needs one startup catalog receipt and one usable menu receipt")
+    xbox, packages, hits, reads, indexed, saved = catalogs[0].groups()
+    waits = list(CATALOG_WAIT.finditer(log, 0, menus[0].start()))
+    if len(waits) > 1:
+        raise ValueError(f"{path} has multiple catalog waits before the usable menu")
+    return Discovery("Xbox" if xbox else "Host", int(packages), int(hits), int(reads),
+                     int(indexed), saved == "true", float(menus[0][1]),
+                     float(waits[0][1]) if waits else None)
+
+
+def print_timing(leg, result):
+    wait = (f" Catalog wait after native content: {result.wait_ms:.0f} ms."
+            if result.wait_ms is not None else "")
+    print(f"{leg} discovery to menu: {result.menu_ms:.0f} ms.{wait}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cold_log", type=Path)
-    parser.add_argument("warm_log", type=Path)
+    parser.add_argument("warm_log", type=Path, nargs="?",
+                        help="unchanged relaunch using the same build, files, and profile")
+    parser.add_argument("--expected-retries", type=int, default=0,
+                        help="known rejected STFS packages to reread on warm startup")
     parser.add_argument("--menu-music", action="store_true",
                         help="also verify DLC menu-music cache reuse")
+    parser.add_argument("--require-shared-music", action="store_true",
+                        help="require cold menu-music reads reused from the store scan (DLC timing enabled)")
     args = parser.parse_args()
+    if args.expected_retries < 0:
+        parser.error("--expected-retries cannot be negative")
+    if args.menu_music and not args.warm_log:
+        parser.error("--menu-music requires a warm log")
+    shared_hits = 0
+    warm_result = None
     try:
         cold = args.cold_log.read_text(encoding="utf-8", errors="replace")
-        warm = args.warm_log.read_text(encoding="utf-8", errors="replace")
-        cold_packages, cold_hits, cold_reads, cold_indexed, saved, cold_ms = discovery(args.cold_log, cold)
-        warm_packages, warm_hits, warm_reads, warm_indexed, _, warm_ms = discovery(args.warm_log, warm)
-        if (not cold_packages or not cold_indexed or cold_hits or
-                cold_reads != cold_packages or saved != "true"):
-            raise ValueError("the cold run must read and save the uncached STFS fixture")
-        if ((warm_packages, warm_hits, warm_reads, warm_indexed) !=
-                (cold_packages, cold_packages, 0, cold_indexed)):
-            raise ValueError("the warm run must reuse every package in the unchanged fixture")
-        if args.menu_music:
-            complete = any(cached == total and int(total) > 0
-                           for cached, total in MUSIC_REUSED.findall(warm))
-            if not MUSIC_SAVED.search(cold) or not complete:
-                raise ValueError("DLC menu music must save the cold catalog and reuse it on the warm launch")
+        cold_result = discovery(args.cold_log, cold)
+        if (not cold_result.indexed or cold_result.hits or not cold_result.saved or
+                cold_result.reads != cold_result.packages or
+                cold_result.indexed + args.expected_retries != cold_result.packages):
+            raise ValueError("the cold run must read the uncached fixture and save its catalog "
+                             f"with {args.expected_retries} rejected packages")
+        if args.warm_log:
+            warm = args.warm_log.read_text(encoding="utf-8", errors="replace")
+            warm_result = discovery(args.warm_log, warm)
+            if cold_result.provider != warm_result.provider:
+                raise ValueError("the logs must use the same catalog provider")
+            if ((warm_result.packages, warm_result.hits, warm_result.reads, warm_result.indexed) !=
+                    (cold_result.packages, cold_result.indexed, args.expected_retries,
+                     cold_result.indexed)):
+                raise ValueError("the warm run must reuse all indexed packages and reread only "
+                                 f"the {args.expected_retries} expected retries")
+            if args.menu_music:
+                complete = any(cached == total and int(total) > 0
+                               for cached, total in MUSIC_REUSED.findall(warm))
+                if not MUSIC_SAVED.search(cold) or not complete:
+                    raise ValueError("DLC menu music must save the cold catalog and reuse it on the warm launch")
+        if args.require_shared_music:
+            completions = MUSIC_SHARED.findall(cold)
+            if len(completions) != 1:
+                raise ValueError("the cold run needs one completed menu-music timing receipt")
+            packages, visited, reads, shared_hits = map(int, completions[0])
+            if visited != packages or not shared_hits or reads + shared_hits > visited:
+                raise ValueError("the cold menu-music pass must reuse at least one store package inspection")
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    print(f"Xbox catalog reused {warm_hits} packages. "
-          f"Discovery to menu: {cold_ms:.0f} ms cold, {warm_ms:.0f} ms warm.")
+    print(f"{cold_result.provider} catalog saved {cold_result.indexed}/{cold_result.packages} packages.")
+    print_timing("Cold", cold_result)
+    if warm_result:
+        print(f"Warm catalog reused {warm_result.hits} packages and retried {warm_result.reads}.")
+        print_timing("Warm", warm_result)
+    if args.require_shared_music:
+        print(f"Cold menu music reused {shared_hits} store package inspections.")
 
 
 if __name__ == "__main__":

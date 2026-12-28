@@ -100,7 +100,7 @@
     },
     {
       "id": "DESKTOP-ADAPTIVE-01",
-      "scenario": "With both desktop resolution ceilings at Auto, change modes from menu and Pause, play a pinned song under measured load, and verify Quality targets 30 FPS, Performance targets 60 FPS, and Off restores each ceiling. Return to 720p for both contexts, verify only Off is selectable, and raise either ceiling again. Verify that the selected mode and ceiling persist on relaunch.",
+      "scenario": "With both desktop resolution ceilings at Auto above 720p, change modes from the main menu and Pause settings. Verify Quality and Performance retain an interface tier at 30 to 60 FPS and can lower it under sustained sub-30 FPS load. Verify Performance+ selects 720p in the interface and Performance can promote again. Resume a pinned song and verify Quality targets 30 FPS and Performance and Performance+ target 60 FPS in gameplay. Verify Off restores each ceiling. Return to 720p for both ceilings and verify only Off is selectable. Raise a ceiling and verify the saved mode is available after relaunch.",
       "targets": [
         "windows-x86_64-d3d12",
         "windows-x86_64-vulkan",
@@ -112,7 +112,8 @@
         "macos-arm64-moltenvk"
       ],
       "automation": {
-        "windows": "acceptance_live_achievements.ps1 -Case DynamicResolution and -Case DynamicResolutionFloor"
+        "windows": "acceptance_live_achievements.ps1 -Case DynamicResolution and -Case DynamicResolutionFloor",
+        "logs": "With debug logging on, run python scripts/acceptance/check_desktop_menu_performance.py GAME_LOG --cadence performance --expect-downshift. Repeat for quality. Capture the applied Performance+ tier and the resumed tier above 720p with Overlay."
       },
       "host_checks": [
         "settings_service",
@@ -121,7 +122,17 @@
         "settings_graphics",
         "mobile_render_scale_policy"
       ],
-      "pending": "Windows opt-in menu and pause cases require a running qualified fixture and authorization for live input. Sustained load and visual integrity still require game captures and other desktop adapters."
+      "pending": "The updated release binary and live menu, pause and song captures are pending on all listed targets."
+    },
+    {
+      "id": "WINDOWS-MENU-IO-01",
+      "scenario": "On the large Windows DLC fixture, use a fixed interface ceiling above 720p and repeat the same warm library scroll, highlight and wait sequence with and without main-archive read-ahead. Keep backend, refresh rate, edition, profile, storage, FPS cap and VSync matched. Compare guest and presented frame intervals, preview continuity, and clean exit. Include rapid scrolling and reopening the library.",
+      "targets": ["windows-x86_64-d3d12", "windows-x86_64-vulkan", "windows-arm64-d3d12", "windows-arm64-vulkan"],
+      "automation": {
+        "logs": "Enable shader compile tracing and debug logging. Set RBBLITZ_MENU_ARCHIVE_READ_AHEAD=0 only for the baseline. Run python scripts/acceptance/check_desktop_menu_performance.py CANDIDATE_LOG --baseline BASELINE_LOG and pair the counts with guest and display frame timing."
+      },
+      "host_checks": ["menu_archive_cache"],
+      "pending": "The historical Windows AMD64 trace shows blocking main-archive reads. The current capture analyzer reads that baseline. New build, A/B improvement, Vulkan and ARM64 qualification, and live artwork/audio behavior are pending."
     },
     {
       "id": "XBOX-RENDER-03",

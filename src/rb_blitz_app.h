@@ -749,6 +749,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
 #else
     rb_blitz::diag::framerate_probe::StartFrameCapture(UserRoot());
 #endif
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+    rb_blitz::menu_filter::StartArchiveReadAhead(title.GetFileSystem());
+#endif
     REXLOG_INFO("boot_timing: guest_launch_ready elapsed_ms={}",
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - started).count());
@@ -758,6 +761,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnTitleStopping(rex::kernel::TitleRuntime&) override {
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+    rb_blitz::menu_filter::StopArchiveReadAhead();
+#endif
 #if defined(RB_BLITZ_ANDROID)
     rb_blitz::platform::SetAndroidInSong(false);
 #endif
@@ -788,6 +794,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
   }
 
   void OnShutdown() override {
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+    rb_blitz::menu_filter::StopArchiveReadAhead();
+#endif
 #if defined(RB_BLITZ_ANDROID)
     rb_blitz::platform::SetAndroidActive(false);
 #endif

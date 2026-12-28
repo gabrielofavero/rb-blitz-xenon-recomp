@@ -133,6 +133,41 @@ void AdaptiveSafety() {
     CHECK_FALSE(controller.Observe(120, false));
 }
 
+void DesktopCadence() {
+  constexpr double fps_per_frame = 1.0 / 1.5;
+  MobileScaleController controller;
+
+  BeginCase("Quality and Performance hold desktop interface resolution at 30 FPS and above");
+  for (const auto mode : {kQuality, kPerformance}) {
+    controller.Reset(DesktopContextScaleMode(mode, false), {720, 810, 900, 990, 1080}, 1080);
+    for (const double fps : {45., 45., 30., 30.})
+      CHECK_FALSE(controller.Observe(fps, false, fps_per_frame, 60, true, true, true));
+    CHECK_EQ(controller.tier(), 1080);
+    CHECK_FALSE(controller.Observe(27, false, fps_per_frame, 60, true, true, true));
+    CHECK_EQ(controller.Observe(27, false, fps_per_frame, 60, true, true, true).value_or(0), 990);
+  }
+
+  BeginCase("desktop Performance+ fixes the interface at 720p and Performance can raise it again");
+  controller.Reset(DesktopContextScaleMode(kPerformance, false), {720, 810, 900}, 900);
+  controller.SetMode(DesktopContextScaleMode(kPerformancePlus, false));
+  CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
+  controller.Acknowledge(720, true);
+  CHECK_FALSE(controller.EnforceFixedTier());
+  CHECK_FALSE(controller.Observe(60, false, fps_per_frame, 60, true, true, true));
+  controller.SetMode(DesktopContextScaleMode(kPerformance, false));
+  for (int i = 0; i < 2; ++i)
+    CHECK_FALSE(controller.Observe(45, false, fps_per_frame, 60, true, true, true));
+  CHECK_EQ(controller.Observe(45, false, fps_per_frame, 60, true, true, true).value_or(0), 810);
+
+  BeginCase("desktop Performance and Performance+ gameplay adapt toward 60 FPS");
+  for (const auto mode : {kPerformance, kPerformancePlus}) {
+    controller.Reset(DesktopContextScaleMode(mode, true), {720, 810, 900, 990, 1080}, 1080);
+    CHECK_FALSE(controller.EnforceFixedTier());
+    CHECK_FALSE(controller.Observe(45, false, fps_per_frame, 60, true, true, true));
+    CHECK_EQ(controller.Observe(45, false, fps_per_frame, 60, true, true, true).value_or(0), 900);
+  }
+}
+
 void LiveModeChanges() {
   BeginCase("switching adaptive modes keeps the applied tier and starts a fresh cadence sample");
   MobileScaleController controller;
@@ -1003,6 +1038,7 @@ int main() {
   ModeTokens();
   AdaptiveCadence();
   AdaptiveSafety();
+  DesktopCadence();
   LiveModeChanges();
   IOSResumeAdaptiveMode();
   XboxLiveModeChanges();

@@ -39,6 +39,23 @@
 #if defined(_WIN32)
 #include <windows.h>
 #endif
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+#include <condition_variable>
+#include <cstdlib>
+#include <optional>
+#include <span>
+#include <system_error>
+#include <thread>
+
+#include <rex/filesystem/file.h>
+#include <rex/filesystem/file_stat.h>
+#include <rex/filesystem/file_system.h>
+#include <rex/kernel/title_runtime.h>
+#include <rex/kernel/object/file_object.h>
+#include <rex/kernel/object/object_table.h>
+#include "fs/menu_archive_read_ahead.h"
+#include "input/native_menu.h"
+#endif
 
 // Defined by src/enhancements.cpp, which owns the `[enhancements]` table.
 // Define named symbols the same way, so the cvar declarations live next to their table.
@@ -462,6 +479,108 @@ ReadArgs Capture(const PPCContext& ctx) {
   return ReadArgs{ctx.r9.u32, ctx.r8.u32, ctx.r10.u32, ctx.r7.u32};
 }
 
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+class MenuArchiveReadAhead {
+ public:
+  void Start(rex::filesystem::IFileSystem& filesystem) {
+    if (worker_.joinable()) return;
+    if (const char* option = std::getenv("RBBLITZ_MENU_ARCHIVE_READ_AHEAD");
+        option && std::string_view(option) == "0") return;
+    active_.store(true, std::memory_order_release);
+    try {
+      worker_ = std::jthread([this, &filesystem](std::stop_token stop) { Run(filesystem, stop); });
+    } catch (const std::system_error& error) {
+      active_.store(false, std::memory_order_release);
+      REXLOG_WARN("menu_archive: could not start read-ahead worker: {}", error.what());
+    }
+  }
+
+  void Stop() {
+    active_.store(false, std::memory_order_release);
+    if (!worker_.joinable()) return;
+    worker_.request_stop();
+    CancelSynchronousIo(worker_.native_handle());
+    worker_.join();
+    std::lock_guard lock(mutex_);
+    path_.clear();
+    request_.reset();
+    window_ = {};
+  }
+
+  void Observe(uint32_t handle, const ReadArgs& args, uint8_t* base) {
+    if (!active_.load(std::memory_order_acquire) || args.length != Window::kReadBytes ||
+        !args.offset_ptr || !rb_blitz::input::MenuScreenIs("song_select_screen")) return;
+    const auto* guest_offset = rex::memory::GuestPtr<const uint8_t*>(base, args.offset_ptr);
+    auto* runtime = REX_RUNTIME();
+    if (!guest_offset || !runtime || !runtime->IsLoaded()) return;
+    const uint64_t offset = rex::memory::load_and_swap<uint64_t>(guest_offset);
+    const auto file = runtime->GetObjectTable().Get<rex::kernel::FileObject>(handle);
+    if (!file) return;
+    rex::filesystem::FileStat info;
+    {
+      std::unique_lock file_lock(file->file_lock, std::try_to_lock);
+      if (!file_lock || !file->file) return;
+      info = file->file->GetInfo();
+    }
+    if (!info.absolute_path.ends_with("\\gen\\main_xbox_0.ark")) return;
+
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (!lock || !active_.load(std::memory_order_relaxed) || info.absolute_path != path_) return;
+    if (const auto next = window_.Observe(offset, info.size)) {
+      request_ = *next;
+      ready_.notify_one();
+    }
+  }
+
+ private:
+  using Window = rb_blitz::fs::MenuArchiveReadAheadWindow;
+
+  void Run(rex::filesystem::IFileSystem& filesystem, std::stop_token stop) {
+    rex::platform::SetCurrentThreadName("Menu archive read-ahead");
+    if (!SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN))
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    try {
+      // Open the backing through the same mounted game view before the library can request a window.
+      auto archive = filesystem.Open("game:\\gen\\main_xbox_0.ark", {.require_file = true});
+      if (!archive) {
+        active_.store(false, std::memory_order_release);
+        return;
+      }
+      const auto info = archive->file->GetInfo();
+      std::vector<uint8_t> buffer(Window::kWindowBytes);
+      std::unique_lock lock(mutex_);
+      path_ = info.absolute_path;
+      while (ready_.wait(lock, stop, [this] { return request_.has_value(); }) && !stop.stop_requested()) {
+        const auto offset = *request_;
+        request_.reset();
+        lock.unlock();
+        if (offset < info.size && rb_blitz::input::MenuScreenIs("song_select_screen") &&
+            !stop.stop_requested()) {
+          const auto bytes = std::min<uint64_t>(buffer.size(), info.size - offset);
+          if (const auto result = archive->file->Read(std::span(buffer).first(size_t(bytes)), offset);
+              result) {
+            REXLOG_DEBUG("menu_archive: read-ahead offset={} bytes={}", offset, *result);
+          }
+        }
+        lock.lock();
+      }
+    } catch (const std::bad_alloc&) {
+      active_.store(false, std::memory_order_release);
+    }
+  }
+
+  std::atomic<bool> active_{false};
+  std::mutex mutex_;
+  std::condition_variable_any ready_;
+  std::string path_;
+  Window window_;
+  std::optional<uint64_t> request_;
+  std::jthread worker_;
+};
+
+MenuArchiveReadAhead g_menu_archive_read_ahead;
+#endif
+
 void HandleRead(const char* which, PPCContext& ctx, uint8_t* base, const ReadArgs& args) {
   if (!g_configured || !g_settings.Any()) {
     return;
@@ -477,8 +596,6 @@ void HandleRead(const char* which, PPCContext& ctx, uint8_t* base, const ReadArg
   }
 
   // The byte offset is the plain read's eighth argument (r10 points at a u64).
-  // NtReadFileScatter's r10 is a segment array instead, so a scatter read neither
-  // continues a split file nor starts one.
   const bool plain = std::strcmp(which, "plain") == 0;
   bool have_offset = false;
   uint64_t offset = 0;
@@ -559,6 +676,16 @@ ReadFunc ResolveOriginal(bool scatter) {
 }  // namespace
 
 namespace rb_blitz::menu_filter {
+
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+void StartArchiveReadAhead(rex::filesystem::IFileSystem& filesystem) {
+  g_menu_archive_read_ahead.Start(filesystem);
+}
+
+void StopArchiveReadAhead() {
+  g_menu_archive_read_ahead.Stop();
+}
+#endif
 
 void RetargetRecord(uint8_t* base, const uint8_t before[20], const uint8_t after[20],
                     const std::function<void()>& pump_startup_window) {
@@ -770,7 +897,8 @@ bool AnswerRuntimeMenuQuery(std::string_view path, bool* answer) {
 }  // namespace rb_blitz::menu_filter
 
 extern "C" REX_FUNC(__imp__NtReadFile) {
-  const auto io = rb_blitz::content_progress::BeginIo(ctx.r3.u32, false);
+  const auto handle = ctx.r3.u32;
+  const auto io = rb_blitz::content_progress::BeginIo(handle, false);
   ReadArgs args = Capture(ctx);
   const auto started = ReadClock::now();
   if (auto original = ResolveOriginal(/*scatter=*/false)) {
@@ -786,6 +914,9 @@ extern "C" REX_FUNC(__imp__NtReadFile) {
   if (result == 0) {
     if (args.status_ptr) args.length = std::min(args.length,
         rex::memory::load_and_swap<uint32_t>(base + args.status_ptr + 4));
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+    g_menu_archive_read_ahead.Observe(handle, args, base);
+#endif
     HandleRead("plain", ctx, base, args);
   }
   ObserveBootRead(false, result == 0 ? args.length : 0, started, read_done, scan_started,
@@ -793,7 +924,8 @@ extern "C" REX_FUNC(__imp__NtReadFile) {
 }
 
 extern "C" REX_FUNC(__imp__NtReadFileScatter) {
-  const auto io = rb_blitz::content_progress::BeginIo(ctx.r3.u32, false);
+  const auto handle = ctx.r3.u32;
+  const auto io = rb_blitz::content_progress::BeginIo(handle, false);
   ReadArgs args = Capture(ctx);
   const auto started = ReadClock::now();
   if (auto original = ResolveOriginal(/*scatter=*/true)) {
@@ -803,6 +935,13 @@ extern "C" REX_FUNC(__imp__NtReadFileScatter) {
   const uint32_t result = args.status_ptr && !(ctx.r3.u32 & 0x80000000u)
       ? rex::memory::load_and_swap<uint32_t>(base + args.status_ptr) : ctx.r3.u32;
   rb_blitz::content_progress::EndIo(io, result);
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+  if (result == 0) {
+    if (args.status_ptr) args.length = std::min(args.length,
+        rex::memory::load_and_swap<uint32_t>(base + args.status_ptr + 4));
+    g_menu_archive_read_ahead.Observe(handle, args, base);
+  }
+#endif
   // r8 is a segment table for Scatter, not a contiguous file buffer. Scanning
   // it as args.length bytes can inspect unrelated guest memory. No locale edit.
   ObserveBootRead(true, result == 0 ? args.length : 0, started, read_done,

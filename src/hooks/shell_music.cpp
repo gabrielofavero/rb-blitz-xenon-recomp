@@ -25,12 +25,13 @@
 #include "hooks/menu_music_queue.h"
 #include "hooks/menu_music_session.h"
 #include "hooks/menu_music_catalog.h"
+#include "hooks/menu_music_package.h"
 #include "hooks/menu_music_cache.h"
 #include "hooks/menu_music_now_playing.h"
 #include "input/native_menu.h"
 #include "input/input_capture.h"
 #include "hooks/menu_audio_policy.h"
-#include "library/song_management.h"
+#include "library/song_management_runtime.h"
 #include "store/store_download_service.h"
 
 #include <algorithm>
@@ -342,45 +343,6 @@ uint32_t ReceiverDrainBlocks(uint8_t* base, uint32_t stream) {
   return receiver ? LoadBe32(base, receiver + kReceiverDrainBlocksOffset) : 0;
 }
 
-constexpr size_t kMoggSize = 5;  // ".mogg"
-
-// Walks a package's `\songs` subtree and appends every song it holds, as the path
-// `ShellMusic::Load` wants it (the `.mogg` is left off - the engine appends it). Both
-// shapes a package uses are covered: the usual `songs/<song>/<song>.mogg`, and a `.mogg`
-// sitting directly in `\songs`. The depth is bounded so a malformed tree cannot recurse
-// forever.
-void CollectSongStreams(const rb_blitz::fs::PackageView& package, size_t index, size_t depth,
-                        std::vector<std::string>& out) {
-  const auto nodes = package.Nodes();
-  if (index >= nodes.size() || depth > 4) return;
-  for (const auto child : nodes[index].children) {
-    const auto& info = nodes[child].info;
-    if (rex::HasFlags(info.attributes, rex::filesystem::FileAttributes::kDirectory)) {
-      CollectSongStreams(package, child, depth + 1, out);
-    } else if (info.name.size() > kMoggSize && info.name.ends_with(".mogg")) {
-      const auto path = "\\" + info.path;
-      out.push_back(path.substr(0, path.size() - kMoggSize));
-    }
-  }
-}
-
-std::vector<std::string> FindSongStreams(const rb_blitz::fs::PackageView& package) {
-  std::vector<std::string> streams;
-  const auto nodes = package.Nodes();
-  if (nodes.empty()) return streams;
-  for (const auto index : nodes[0].children) {
-    if (rex::string::utf8_equal_case(nodes[index].info.name, "songs")) {
-      CollectSongStreams(package, index, 0, streams);
-      break;
-    }
-  }
-  return streams;
-}
-
-std::vector<rb_blitz::shell_music::SongMetadata> FindSongMetadata(rb_blitz::fs::PackageView& package) {
-  return rb_blitz::fs::ReadDeviceSongMetadata(package);
-}
-
 // The package as a read-only guest device: an STFS container mounted where it lies, or
 // an already-extracted package directory. Null when the SDK will not mount it.
 // (The reader itself is shared with the store's Downloaded matcher; see
@@ -391,12 +353,18 @@ std::mutex g_package_prepare_mutex;
 std::multiset<std::filesystem::path> g_preparing_paths;
 std::set<std::filesystem::path> g_deleting_paths;
 
+struct PackageVisibilityIdentity {
+  uint64_t catalog_generation;
+  std::string identity;
+};
+
 struct PreparedPackage {
   size_t index = 0;
   std::shared_ptr<const std::filesystem::path> source_lease;
   std::unique_ptr<rb_blitz::fs::PackageView> device;
   std::vector<PoolEntry> songs;
   std::optional<rb_blitz::fs::TreeFingerprint> catalog_identity;
+  std::optional<PackageVisibilityIdentity> visibility_identity;
   std::shared_ptr<std::vector<rb_blitz::shell_music::catalog::Package>> catalog;
   bool catalog_complete = false;
   bool catalog_preload = false;
@@ -415,6 +383,7 @@ struct MountedPackage {
 };
 std::map<size_t, std::unique_ptr<MountedPackage>> g_mounts;
 std::vector<std::filesystem::path> g_packages;  // boot catalog aliases use stable indices
+std::map<size_t, PackageVisibilityIdentity> g_visibility_identities;
 // Native packages are assigned IDs after the boot package range. Retired slots
 // are never reused because guest streams and navigation history keep their IDs.
 std::optional<std::vector<std::filesystem::path>> g_pending_native_paths;
@@ -546,7 +515,7 @@ const std::filesystem::path& SourcePackagePath(size_t package) {
   return g_native_paths.at(package - g_packages.size());
 }
 
-void UpdateSongVisibilityLocked() {
+void UpdateSongVisibilityLocked(std::optional<size_t> verified_package = {}) {
   namespace library = rb_blitz::library;
   if (!g_menu_music_enabled) return;
   static uint64_t applied_catalog = 0;
@@ -556,16 +525,26 @@ void UpdateSongVisibilityLocked() {
   const auto visibility = library::VisibilityGeneration();
   const auto& sources = g_session.Sources();
   const bool same_generation = catalog == applied_catalog && visibility == applied_visibility;
-  if (same_generation && sources.size() == applied_size) return;
+  if (same_generation && sources.size() == applied_size && !verified_package) return;
   const bool hidden_songs = library::HiddenCount() != 0;
   const bool pending_catalog = hidden_songs && !library::CatalogReady();
-  const size_t first = same_generation && applied_size < sources.size() ? applied_size : 0;
+  const bool incremental = same_generation && applied_size <= sources.size();
+  const size_t first = incremental && !verified_package ? applied_size : 0;
   for (size_t id = first; id < sources.size(); ++id) {
     const auto package = g_session.Package(id);
     if (g_session.PackageRetired(package)) continue;
-    const bool hidden = pending_catalog && package != kBasePackage;
-    g_session.SetHidden(id, hidden || (hidden_songs &&
-        library::IsHiddenSong(rb_blitz::shell_music::PoolSongKey(sources[id]), SourcePackagePath(package))));
+    if (incremental && id < applied_size && verified_package != package) continue;
+    bool hidden = false;
+    if (pending_catalog && package != kBasePackage) {
+      const auto verified = g_visibility_identities.find(package);
+      hidden = verified == g_visibility_identities.end() || verified->second.catalog_generation != catalog ||
+               library::IsHidden(library::DlcSongIdentity(
+                   verified->second.identity, rb_blitz::shell_music::PoolSongKey(sources[id])));
+    } else if (hidden_songs) {
+      hidden = library::IsHiddenSong(rb_blitz::shell_music::PoolSongKey(sources[id]),
+                                    SourcePackagePath(package));
+    }
+    g_session.SetHidden(id, hidden);
   }
   applied_catalog = catalog;
   applied_visibility = visibility;
@@ -663,23 +642,36 @@ std::string MountPath(size_t index) {
   return std::format("\\Device\\BlitzMenuMusic\\{}", index);
 }
 
-void CollectArtwork(const rb_blitz::fs::PackageView& package, size_t index, size_t depth,
-                    std::vector<std::string>& out) {
-  const auto nodes = package.Nodes();
-  if (index >= nodes.size() || depth > 6) return;
-  for (const auto child : nodes[index].children) {
-    const auto& info = nodes[child].info;
-    if (rex::HasFlags(info.attributes, rex::filesystem::FileAttributes::kDirectory))
-      CollectArtwork(package, child, depth + 1, out);
-    else if (rb_blitz::shell_music::StreamIdentity(info.path).ends_with(".png_xbox"))
-      out.push_back("\\" + info.path);
+std::vector<PoolEntry> BuildPackageMusic(rb_blitz::shell_music::PackageMusicFiles files,
+                                        const std::vector<rb_blitz::shell_music::SongMetadata>& metadata,
+                                        size_t index) {
+  const std::string alias = std::format("menumusic{}", index);
+  std::vector<PoolEntry> songs;
+  for (auto& stream : files.streams) {
+    if (alias.size() + stream.size() + 2 > kBufferBytes) continue;
+    auto key = rb_blitz::shell_music::SongKeyForStream(metadata, stream);
+    if (!metadata.empty() && key.empty()) continue;
+    PoolEntry entry{alias, stream, std::move(key)};
+    entry.artwork_locator = rb_blitz::ui::music::ResolveArtwork(stream, files.artwork);
+    for (const auto& song : metadata) {
+      if (song.key == entry.song_key &&
+          rb_blitz::shell_music::StreamIdentity(song.stream) ==
+              rb_blitz::shell_music::StreamIdentity(stream)) {
+        entry.title = song.title;
+        entry.artist = song.artist;
+        entry.album = song.album;
+        break;
+      }
+    }
+    songs.push_back(std::move(entry));
   }
+  return songs;
 }
 
 // Runs on the worker. No live VFS registration, guest memory, RNG or pool
 // access happens here.
 std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& package, size_t index,
-                                             bool fingerprint) {
+                                              bool fingerprint, bool for_playback = false) {
   try {
     PreparedPackage prepared;
     prepared.index = index;
@@ -702,30 +694,22 @@ std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& packa
                   ec ? ec.message() : "not a mountable package");
       return std::nullopt;
     }
-    auto streams = FindSongStreams(*prepared.device);
-    const auto metadata = streams.empty() ? std::vector<rb_blitz::shell_music::SongMetadata>{}
-                                         : FindSongMetadata(*prepared.device);
-    const std::string alias = std::format("menumusic{}", index);
-    std::vector<std::string> artwork;
-    // The player can be enabled later while any of these songs is already playing.
-    if (!streams.empty()) CollectArtwork(*prepared.device, 0, 0, artwork);
-    for (auto& stream : streams) {
-      if (alias.size() + stream.size() + 2 > kBufferBytes) continue;
-      auto key = rb_blitz::shell_music::SongKeyForStream(metadata, stream);
-      if (!metadata.empty() && key.empty()) continue;
-      PoolEntry entry{alias, stream, std::move(key)};
-      entry.artwork_locator = rb_blitz::ui::music::ResolveArtwork(stream, artwork);
-      for (const auto& song : metadata) {
-        if (song.key == entry.song_key &&
-            rb_blitz::shell_music::StreamIdentity(song.stream) ==
-                rb_blitz::shell_music::StreamIdentity(stream)) {
-          entry.title = song.title;
-          entry.artist = song.artist;
-          entry.album = song.album;
-          break;
-        }
+    auto files = rb_blitz::shell_music::FindPackageMusicFiles(*prepared.device);
+    // Only a package requested for playback needs a visibility identity ahead
+    // of the library catalog. Reuse its mount and metadata for the chart reads.
+    const auto generation = for_playback ? rb_blitz::library::CatalogGeneration() : 0;
+    const bool verify_visibility = for_playback && !rb_blitz::library::CatalogReady() &&
+                                   rb_blitz::library::HiddenCount() != 0;
+    std::vector<uint8_t> source_bytes;
+    const auto metadata = files.streams.empty() ? std::vector<rb_blitz::shell_music::SongMetadata>{}
+        : rb_blitz::fs::ReadDeviceSongMetadata(*prepared.device,
+                                              verify_visibility ? &source_bytes : nullptr);
+    prepared.songs = BuildPackageMusic(std::move(files), metadata, index);
+    if (verify_visibility && !prepared.songs.empty() && !source_bytes.empty()) {
+      auto identity = rb_blitz::library::ReadPackageIdentity(*prepared.device, source_bytes);
+      if (!identity.empty()) {
+        prepared.visibility_identity = PackageVisibilityIdentity{generation, std::move(identity)};
       }
-      prepared.songs.push_back(std::move(entry));
     }
     if (before && before == rb_blitz::shell_music::catalog::Identity(package))
       prepared.catalog_identity = before;
@@ -812,6 +796,7 @@ bool PublishPackage(PreparedPackage& prepared) {
       g_session.DiscoveryComplete();
       g_session.PlanAhead(g_rng);
       g_catalog_pending.reset();
+      rb_blitz::shell_music::BootMusicHandoff().Stop();
     }
     REXLOG_INFO("shell_music: early catalog published {}/{} validated packages; {} song(s)",
                 cached, g_packages.size(), g_session.Sources().size());
@@ -841,6 +826,11 @@ bool PublishPackage(PreparedPackage& prepared) {
     return true;
   }
   auto probe_songs = probe ? prepared.songs : std::vector<PoolEntry>{};
+  if (prepared.visibility_identity) {
+    g_visibility_identities.insert_or_assign(prepared.index, std::move(*prepared.visibility_identity));
+    prepared.visibility_identity.reset();
+    UpdateSongVisibilityLocked(prepared.index);
+  }
   DiscoverSessionSongs(prepared.index, std::move(prepared.songs));
   if (probe) {
     if (prepared.index < g_catalog_pending->size()) {
@@ -1537,6 +1527,13 @@ static void EnableLibraryPool(bool from_boot) {
         g_next_package = g_packages.size();
         g_session.DiscoveryComplete();
       } else {
+        if (from_boot) {
+          std::vector<std::filesystem::path> pending;
+          pending.reserve(catalog->size() - cached);
+          for (const auto& package : *catalog)
+            if (!package.identity) pending.push_back(package.path);
+          BootMusicHandoff().Start(pending);
+        }
         g_catalog_pending = std::move(catalog);
         g_opening_packages.resize(g_packages.size());
         std::iota(g_opening_packages.begin(), g_opening_packages.end(), size_t{0});
@@ -1577,6 +1574,7 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_session = {};
   g_base_archive = {};
   g_packages.clear();
+  g_visibility_identities.clear();
   g_native_paths.clear();
   g_native_packages.clear();
   g_native_discovery.clear();
@@ -1696,6 +1694,7 @@ std::string PreparePackageDeletion(const std::filesystem::path& path) {
       return std::string(rb_blitz::localization::Text("recomp.library.manage.package_preview"));
   }
   g_deleting_paths.insert(path);
+  BootMusicHandoff().Stop();
   return {};
 }
 
@@ -1725,7 +1724,8 @@ void StartQueuedPool() {
   g_queue.Start([packages = g_packages, catalog = g_catalog_pending,
                  catalog_path = g_catalog_path, catalog_cursor = size_t{0}, preload,
                  measure = diag::dlc_timing::Enabled(), catalog_reads = size_t{0},
-                 catalog_ms = 0.0, demand_reads = size_t{0}, demand_ms = 0.0]
+                 catalog_shared_hits = size_t{0}, catalog_ms = 0.0,
+                 demand_reads = size_t{0}, demand_ms = 0.0]
                 (size_t index) mutable -> std::optional<PreparedPackage> {
     if (index == kPreloadJob) {
       PreparedPackage completed;
@@ -1747,13 +1747,29 @@ void StartQueuedPool() {
     if (index == kCatalogJob && catalog) {
       const auto started = std::chrono::steady_clock::now();
       size_t reads = 0;
-      for (; catalog_cursor < catalog->size() && reads < 8; ++catalog_cursor) {
+      size_t handled = 0;
+      auto& handoff = BootMusicHandoff();
+      for (; catalog_cursor < catalog->size() && handled < 8; ++catalog_cursor) {
         if (g_closing) return {};
         // Yield between slow package reads so a queued song probe can refill
         // the window while the full catalog is still being scanned.
-        if (!g_catalog_io_allowed || (reads && MillisecondsSince(started) >= 50)) break;
+        if (!g_catalog_io_allowed || (handled && MillisecondsSince(started) >= 50)) break;
         auto& record = (*catalog)[catalog_cursor];
+        auto shared = handoff.Take(record.path);
         if (record.identity || !record.songs.empty()) continue;
+        ++handled;
+        if (shared && rb_blitz::shell_music::catalog::Identity(record.path) == shared->stamp) {
+          auto songs = BuildPackageMusic(std::move(shared->facts.files), shared->facts.metadata,
+                                         catalog_cursor);
+          const std::lock_guard lock(g_package_prepare_mutex);
+          if (!g_deleting_paths.contains(record.path) && handoff.ApplyIfCurrent(shared->generation, [&] {
+                record.identity = shared->stamp;
+                record.songs = std::move(songs);
+              })) {
+            ++catalog_shared_hits;
+            continue;
+          }
+        }
         auto prepared = PreparePackage(record.path, catalog_cursor, true);
         ++reads;
         if (prepared) {
@@ -1773,16 +1789,17 @@ void StartQueuedPool() {
         catalog_ms += diag::dlc_timing::Milliseconds(std::chrono::steady_clock::now() - started);
         if (completed.catalog_complete || (reads && previous_reads == 0) ||
             catalog_reads / 64 > previous_reads / 64) {
-          REXLOG_INFO("dlc_timing: menu_music_catalog packages={} visited={} reads={} "
+          REXLOG_INFO("dlc_timing: menu_music_catalog packages={} visited={} reads={} shared_hits={} "
                       "work_ms={:.3f} complete={}", catalog->size(), catalog_cursor,
-                      catalog_reads, catalog_ms, completed.catalog_complete);
+                      catalog_reads, catalog_shared_hits, catalog_ms, completed.catalog_complete);
         }
       }
       if (completed.catalog_complete) {
+        handoff.Stop();
         std::string why;
         const bool saved = rb_blitz::shell_music::catalog::Save(catalog_path, *catalog, &why);
-        REXLOG_INFO("shell_music: background catalog complete; {} packages; saved={} {}",
-                    catalog->size(), saved, why);
+        REXLOG_INFO("shell_music: background catalog complete; {} packages; saved={} shared_hits={} {}",
+                    catalog->size(), saved, catalog_shared_hits, why);
       }
       REXLOG_DEBUG("shell_music: catalog batch: {} packages read in {} ms ({}/{})",
                    reads, MillisecondsSince(started), catalog_cursor, catalog->size());
@@ -1801,7 +1818,7 @@ void StartQueuedPool() {
                              (*catalog)[index].songs.empty();
     const auto started = measure ? std::chrono::steady_clock::now()
                                  : std::chrono::steady_clock::time_point{};
-    auto prepared = PreparePackage(path, index, fingerprint);
+    auto prepared = PreparePackage(path, index, fingerprint, /*for_playback=*/true);
     if (measure) {
       demand_ms += diag::dlc_timing::Milliseconds(std::chrono::steady_clock::now() - started);
       REXLOG_INFO("dlc_timing: menu_music_demand reads={} work_ms={:.3f} accepted={}",
@@ -1839,6 +1856,7 @@ void CloseQueuedPool() {
   // already closed queue. Discard only the closing title's pending snapshot.
   if (!g_closing.exchange(true) && g_configured) g_pending_native_paths.reset();
   g_catalog_io_allowed = false;
+  BootMusicHandoff().Stop();
   NowPlaying().Reset();
   g_queue.Stop();
 }
@@ -2283,20 +2301,25 @@ extern "C" REX_FUNC(sub_827586D8) {
         NoteFailedCandidate(base, ctx, music);
       } else {
         if (event == Event::kAudible) {
+          const char* source_kind = "unknown";
           {
             std::lock_guard<std::mutex> lock(g_mutex);
             g_current_index = g_pending_index;
             g_play_selection.Audible(g_current_index);
-            if (g_current_index >= 0) g_session.Heard(size_t(g_current_index));
+            if (g_current_index >= 0) {
+              const auto id = size_t(g_current_index);
+              g_session.Heard(id);
+              source_kind = g_session.Package(id) == kBasePackage ? "bundled" : "dlc";
+            }
           }
           if (g_nav_started) {
             PublishNavigator(base, music);
             FinishNavigator(nav::CompletionStatus::kApplied);
           }
           REXLOG_INFO("shell_music: \"{}\" started playback {} ms after the previous track's end "
-                      "(stream {:08X}, source \"{}\") (R9)",
+                      "(stream {:08X}, source \"{}\") (R9) source_kind={}",
                       g_playing_name, MillisecondsSince(g_seam_at), stream,
-                      rex::memory::GuestPtr<const char*>(base, LoadBe32(base, music + 68)));
+                      rex::memory::GuestPtr<const char*>(base, LoadBe32(base, music + 68)), source_kind);
         }
         if (MillisecondsSince(g_heartbeat_at) >= kHeartbeatMs) {
           g_heartbeat_at = std::chrono::steady_clock::now();

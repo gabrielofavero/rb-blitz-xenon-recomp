@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <string>
 
 #include "util/sha256.h"
@@ -81,6 +82,42 @@ void TestSongVersions() {
   Check(!index.contains("13") && !index.contains("14"), "unknown artists are ignored");
 }
 
+void TestCatalogRevisions(const fs::path& root, library::Package package,
+                          library::PackageFileStamp stamp) {
+  using Catalog = library::SongCatalogCache;
+  const auto path = root / "song-catalog-revisions.cache";
+  Catalog old_writer;
+  std::optional<Catalog::FileRevision> missing_revision;
+  Check(!old_writer.Load(path, &missing_revision) && Catalog::MatchesRevision(path, missing_revision),
+        "a writer can publish when the cache is still absent");
+
+  std::string error;
+  old_writer.Add(stamp, package);
+  Check(old_writer.Save(path, &error), "write the original catalog generation");
+  std::optional<Catalog::FileRevision> old_revision;
+  Check(old_writer.Load(path, &old_revision) && Catalog::MatchesRevision(path, old_revision),
+        "a writer can publish if the loaded generation is still current");
+
+  const auto deep_revision = Catalog::Invalidate(path, &error);
+  Catalog deep_writer;
+  std::optional<Catalog::FileRevision> observed_revision;
+  Check(!deep_writer.Load(path, &observed_revision) && deep_revision == observed_revision &&
+            Catalog::MatchesRevision(path, deep_revision),
+        "a deep invalidation leaves a usable revision marker with no reusable records");
+  Check(!Catalog::MatchesRevision(path, old_revision) && !Catalog::MatchesRevision(path, missing_revision),
+        "an older writer cannot replace the deep invalidation marker");
+
+  package.songs.front().title = "B Title";
+  deep_writer.Add(stamp, package);
+  Check(deep_writer.Save(path, &error) && !Catalog::MatchesRevision(path, old_revision) &&
+            !Catalog::MatchesRevision(path, deep_revision),
+        "a completed deep replacement with unchanged file stamps supersedes both writers");
+  const bool loaded_replacement = old_writer.Load(path);
+  const auto replacement = old_writer.Find(package.path, stamp);
+  Check(loaded_replacement && replacement && replacement->songs.front().title == "B Title",
+        "the next launch reads the deep replacement");
+}
+
 }  // namespace
 
 int main() {
@@ -110,6 +147,7 @@ int main() {
   catalog.Add(stamp, prepared);
   Check(catalog.Size() == 1 && catalog.Save(catalog_path, &error),
         "write only validated regular STFS package records");
+  TestCatalogRevisions(root, pack, stamp);
   library::SongCatalogCache next_launch;
   Check(next_launch.Load(catalog_path), "an independent launch loads the written catalog");
   const auto reused = next_launch.Find(pack.path, stamp);
@@ -125,6 +163,25 @@ int main() {
         !next_launch.Find(pack.path, {stamp.size, stamp.write_time + 1}) &&
         !next_launch.Find(root / "moved", stamp) && !next_launch.Find(prepared.path, stamp),
         "size, write time, source path and supported source layout bound cache reuse");
+  Check(!library::ReadRegularPackageStamp(root) && !library::ReadRegularPackageStamp(pack.path),
+        "package stamps exclude directories and unavailable sources");
+  {
+    std::ofstream fixture(pack.path, std::ios::binary);
+    fixture << "synthetic package";
+  }
+  const auto file_stamp = library::ReadRegularPackageStamp(pack.path);
+  Check(file_stamp && file_stamp->size == 17, "a regular package has a reusable native file stamp");
+  if (file_stamp) {
+    catalog.Add(*file_stamp, pack);
+    Check(catalog.Find(pack.path, *file_stamp).has_value(), "an unchanged package is reusable");
+    fs::last_write_time(pack.path, fs::last_write_time(pack.path) + std::chrono::hours(1));
+    const auto changed_time = library::ReadRegularPackageStamp(pack.path);
+    Check(changed_time && changed_time->size == file_stamp->size &&
+              !catalog.Find(pack.path, *changed_time),
+          "a same-size package edit with a new modification time misses the cache");
+    fs::resize_file(pack.path, 0);
+    Check(!library::ReadRegularPackageStamp(pack.path), "an empty replacement has no reusable stamp");
+  }
   {
     auto damaged = Read(catalog_path);
     if (!damaged.empty()) damaged.back() = ' ';

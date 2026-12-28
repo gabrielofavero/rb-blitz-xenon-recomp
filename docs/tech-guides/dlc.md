@@ -547,6 +547,26 @@ installs with pending receipts and package deletion retain the catalog check
 before enumeration. The store acknowledges only the packages captured for
 that attempt after the native poll advances.
 
+Store ownership and song management reuse a persistent index for regular STFS
+packages whose path, size, and modification time still match. Xbox uses its
+storage provider to obtain those values. Other platforms use regular-file
+metadata. The live source list supplies current package paths and guest names.
+Explicit Refresh Songs reads packages again to catch edits that retain their
+size and modification time. Missing, damaged or unverifiable records go through
+the existing package reader, as do extracted and prepared folder songs. The
+menu-music catalog continues to track its own stream and artwork eligibility.
+During cold boot it can use those facts from a completed store inspection of
+the same regular STFS file. Unavailable facts go through its own inspection.
+Playback opens the package through the normal validation and mount route.
+
+To verify warm reuse from saved logs, run
+`python scripts/acceptance/check_xbox_warm_dlc.py COLD_LOG WARM_LOG` with the
+same executable, profile, and STFS files. A known-good fixture should reread
+zero packages. For a stress fixture with known rejections, pass
+`--expected-retries N` to require reuse of all accepted packages and retries
+for the recorded number of rejected packages. The checker reports discovery
+time to menu and any catalog wait after native content is ready.
+
 The deferred advance runs on the poll's live guest context and returns directly;
 the newly entered enumeration state is first polled on the following frame. The
 initial implementation used a temporary `CallFrame` (which initializes only

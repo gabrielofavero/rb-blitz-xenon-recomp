@@ -21,6 +21,7 @@
 
 #include "diag/dlc_timing.h"
 #include "fs/dlc_song_metadata.h"
+#include "hooks/menu_music_package.h"
 #include "util/sha256.h"
 
 namespace rb_blitz::library {
@@ -85,9 +86,32 @@ bool AddMembers(util::Sha256& hash, fs::PackageView& package, PackageReadTiming*
   return true;
 }
 
+std::string ComputePackageIdentity(fs::PackageView& view, std::span<const uint8_t> metadata,
+                                   std::string& name, PackageReadTiming* timing) {
+  if (metadata.empty()) return {};
+  // Custom STFS packages can retain their top table hash after a chart edit.
+  // The identity includes chart bytes as well as metadata and member layout.
+  util::Sha256 hash;
+  const bool stfs = view.Mount().type == rex::filesystem::ProviderType::kSTFS;
+  AddField(hash, stfs ? "stfs-1" : "extracted-1");
+  if (stfs) {
+    if (timing) ++timing->header_reopens;
+    AddStfsHeader(hash, view.Mount().source, name);
+  }
+  AddField(hash, std::string_view(reinterpret_cast<const char*>(metadata.data()), metadata.size()));
+  if (!AddMembers(hash, view, timing)) return {};
+  return util::ToHex(hash.Final());
+}
+
 }  // namespace
 
-std::optional<Package> ReadPackage(const std::filesystem::path& path, PackageReadTiming* timing) {
+std::string ReadPackageIdentity(fs::PackageView& view, std::span<const uint8_t> metadata) {
+  std::string name;
+  return ComputePackageIdentity(view, metadata, name, nullptr);
+}
+
+std::optional<Package> ReadPackage(const std::filesystem::path& path, PackageReadTiming* timing,
+                                   shell_music::PackageMusicFacts* music) {
   std::error_code ec;
   auto view = [&] {
     const diag::dlc_timing::Timer mount(timing ? &timing->mount : nullptr);
@@ -101,25 +125,18 @@ std::optional<Package> ReadPackage(const std::filesystem::path& path, PackageRea
     if (timing) ++timing->metadata_reads;
     return fs::ReadDeviceSongMetadata(*view, &source_bytes);
   }();
+  if (music && view->Mount().type == rex::filesystem::ProviderType::kSTFS) {
+    music->files = shell_music::FindPackageMusicFiles(*view);
+    if (!music->files.streams.empty()) music->metadata = metadata;
+  }
   if (metadata.empty()) return std::nullopt;
 
   Package package;
   package.path = std::filesystem::absolute(path, ec).lexically_normal();
   if (ec) return std::nullopt;
-  // The digest covers the content rather than the host locator or timestamp.
-  // Include chart bytes even in STFS because custom containers can retain an
-  // old top table hash after a chart changes.
-  util::Sha256 hash;
-  const bool stfs = view->Mount().type == rex::filesystem::ProviderType::kSTFS;
-  package.extracted = !stfs;
-  AddField(hash, stfs ? "stfs-1" : "extracted-1");
-  if (stfs) {
-    if (timing) ++timing->header_reopens;
-    AddStfsHeader(hash, path, package.name);
-  }
-  AddField(hash, std::string_view(reinterpret_cast<const char*>(source_bytes.data()), source_bytes.size()));
-  if (!AddMembers(hash, *view, timing)) return std::nullopt;
-  package.identity = util::ToHex(hash.Final());
+  package.extracted = view->Mount().type != rex::filesystem::ProviderType::kSTFS;
+  package.identity = ComputePackageIdentity(*view, source_bytes, package.name, timing);
+  if (package.identity.empty()) return std::nullopt;
   if (package.name.empty()) package.name = rex::string::PathToUTF8(path.filename());
   for (char& c : package.name) {
     if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';

@@ -144,6 +144,8 @@ Combine these with `run-game` or its one-action equivalent:
 | Flag | Effect for this launch |
 | --- | --- |
 | `--window` / `--windowed` | Disable fullscreen. |
+| `--borderless` (Windows) | Use borderless fullscreen. |
+| `--dlc-dir DIR` (Windows) | Use an explicit DLC directory, overriding the configured root for this launch. Quote paths containing spaces. |
 | `--normal` | Force retail game mode even if Ultimate is installed. |
 | `--no-dlc` | Point both DLC root and library at an empty folder under `out/`. |
 | `--touch` | Start with touch prompts and treat mouse activity as touch UI activity. |

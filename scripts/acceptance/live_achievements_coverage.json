@@ -232,9 +232,9 @@
     {
       "id": "DISPLAY-08", "case": "DynamicResolution", "setting": "graphics.mobile_render_scale_mode", "label": "Dynamic Res.", "symbol": "settings_dynamic_resolution", "boundary": "now",
       "editions": ["Retail", "Ultimate"], "surfaces": ["Menu", "Pause"],
-      "fixture": "Use a desktop above 720p with Auto or an explicit higher resolution ceiling. Under Video > Display highlight Dynamic Res. and advance Off, Quality, and Performance in succession.",
+      "fixture": "Use a desktop above 720p with Auto or an explicit higher resolution ceiling. Under Video > Display highlight Dynamic Res. and advance Off, Quality, Performance and Performance+ in succession.",
       "expected": "Each selected mode acknowledges immediately on the original PID. The Overlay follows the active tier as cadence changes.",
-      "remaining": "Run a pinned song with measured load on D3D12 and Vulkan, verify the 30/60 FPS targets, the 720p floor and the saved ceilings, and compare captured frames through changes and resume."
+      "remaining": "Verify the 30 FPS interface threshold and the 720p Performance+ interface. Run a pinned song with measured load on D3D12 and Vulkan to verify the 30/60 FPS gameplay targets, the saved ceilings, and the transition through Pause and resume."
     },
     {
       "id": "DISPLAY-09", "case": "DynamicResolutionFloor", "setting": "graphics.mobile_render_scale_mode",

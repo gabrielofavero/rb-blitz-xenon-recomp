@@ -33,6 +33,8 @@ std::string loaded;
 std::function<void()> mount_gate;
 std::function<std::unique_ptr<rb_blitz::fs::PackageView>(
     const std::string&, const std::filesystem::path&)> mount_fixture;
+std::function<std::vector<rb_blitz::shell_music::SongMetadata>(
+    rb_blitz::fs::PackageView&, std::vector<uint8_t>*)> metadata_fixture;
 void Store(uint8_t* base, uint32_t address, uint32_t value) {
   rex::memory::store_and_swap<uint32_t>(base + address, value);
 }
@@ -71,13 +73,18 @@ std::vector<std::filesystem::path> LibraryPackagePaths() { return {}; }
 std::vector<std::filesystem::path> BootCandidatePackagePaths() { return {}; }
 }
 namespace rb_blitz::fs {
+std::string PackageView::Path(std::string_view relative) const {
+  return rex::string::utf8_join_guest_paths(Mount().path, relative);
+}
 std::unique_ptr<PackageView> MountPackage(
     const std::string& path, const std::filesystem::path& source, std::error_code&) {
   if (mount_gate) mount_gate();
   if (mount_fixture) return mount_fixture(path, source);
   return {};
 }
-std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView&, std::vector<uint8_t>*) {
+std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView& view,
+                                                            std::vector<uint8_t>* bytes) {
+  if (metadata_fixture) return metadata_fixture(view, bytes);
   return {};
 }
 }
@@ -141,8 +148,10 @@ std::unique_ptr<rb_blitz::fs::PackageView> MakePreparedView(
   auto nodes = std::make_shared<std::vector<rex::filesystem::MountValidationNode>>();
   if (!song.empty()) {
     nodes->resize(3);
+    (*nodes)[0].info.attributes = rex::filesystem::FileAttributes::kDirectory;
     (*nodes)[0].children = {1};
     (*nodes)[1].info.name = "songs";
+    (*nodes)[1].info.attributes = rex::filesystem::FileAttributes::kDirectory;
     (*nodes)[1].children = {2};
     (*nodes)[2].info.name = song + ".mogg";
     (*nodes)[2].info.path = "songs\\" + (*nodes)[2].info.name;
@@ -892,10 +901,11 @@ void TestBundledMusic(const std::filesystem::path& game = {}) {
   }
   if (g_session.Sources().size() != 3) return;
   g_session.DiscoveryComplete();
+  QueueMusicSettings(true, true, false);
   g_enabled = g_menu_music_enabled = g_navigation_enabled = true;
-  CHECK_TRUE(HasPool());
   g_closing = false;
   g_buffers = {kPath};
+  CHECK_TRUE(HasPool());
   g_nav_epoch = NowPlaying().Reset();
   g_watch = g_watch_title = false;
   g_play_selection.Stop();
@@ -1059,6 +1069,9 @@ void TestAsyncStartup(bool bundled) {
   auto released = release->get_future().share();
   auto started = entered->get_future();
   mount_gate = [entered, released] { entered->set_value(); released.wait(); };
+  auto vfs = REX_INTERFACE(rex::filesystem::IFileSystemFactory)->Create();
+  g_file_system = vfs.get();
+  QueueMusicSettings(true, false, false);
   g_enabled = g_menu_music_enabled = true;
   g_navigation_enabled = false;
   g_buffers = {kPath};
@@ -1108,6 +1121,7 @@ void TestAsyncStartup(bool bundled) {
   CHECK_EQ(g_cache.Size(), 0u);
   CloseQueuedPool(); // must return while the worker is still blocked
   release->set_value();
+  g_file_system = nullptr;
 }
 
 void TestColdCatalog() {
@@ -1247,6 +1261,73 @@ void TestUnfingerprintableCatalogRefills() {
   CHECK_EQ(played.size(), package_count + 3);
 }
 
+void TestColdHiddenSongs() {
+  using namespace rb_blitz::shell_music;
+  using namespace std::chrono_literals;
+  namespace library = rb_blitz::library;
+  rb_blitz::test::BeginCase("cold DLC opens before either catalog is ready and skips hidden songs");
+  const auto root = std::filesystem::temp_directory_path() /
+      ("rbbz-music-cold-hidden-" + std::to_string(NowMs()));
+  std::filesystem::create_directory(root);
+  CHECK_TRUE(library::InitializeState(root));
+  auto vfs = REX_INTERFACE(rex::filesystem::IFileSystemFactory)->Create();
+  g_file_system = vfs.get();
+  g_enabled = g_menu_music_enabled = true;
+  g_buffers = {kPath};
+  g_catalog_path = root / "catalog.cache";
+  g_catalog_pending = std::make_shared<MusicCatalog>();
+  const auto cleanup = rex::ScopeGuard([&] {
+    DrainQueuedPool();
+    mount_fixture = {};
+    metadata_fixture = {};
+    g_file_system = nullptr;
+    vfs.reset();
+    std::filesystem::remove(g_catalog_path);
+    std::filesystem::remove(root / "song_management.json");
+    std::filesystem::remove(root / "song_management.json.lock");
+    std::filesystem::remove(root);
+  });
+  g_session.Discover(kBasePackage, {{"", "songs/base/base", "BundledSong"}});
+  g_session.RequireCompleteDiscovery();
+  g_packages = {root / "Hidden", root / "Unverified", root / "Visible"};
+  for (const auto& path : g_packages) g_catalog_pending->push_back({path, {}, {}});
+  g_opening_packages = {0, 1, 2};
+  mount_fixture = [&root](const std::string& path, const std::filesystem::path& source) {
+    return MakePreparedView(path, root, source.filename().string());
+  };
+  metadata_fixture = [](rb_blitz::fs::PackageView& view, std::vector<uint8_t>* bytes) {
+    const auto key = view.Nodes()[2].info.name.substr(0, view.Nodes()[2].info.name.size() - 5);
+    if (bytes && key != "Unverified") bytes->assign(key.begin(), key.end());
+    return std::vector<SongMetadata>{{key, "songs/" + key}};
+  };
+  const auto hidden = library::ReadPackage(g_packages[0]);
+  const auto visible = library::ReadPackage(g_packages[2]);
+  CHECK_TRUE(hidden && visible);
+  if (!hidden || !visible) return;
+  CHECK_TRUE(library::Hide(hidden->songs.front().identity, library::HideReason::kManual));
+  // A partial cache can already have the visible song's metadata. The demand
+  // result must update visibility even though it cannot add a new song ID.
+  DiscoverSessionSongs(2, {{"menumusic2", "songs/Visible", "Visible"}});
+  CHECK_TRUE(g_session.Hidden(1));
+
+  StartQueuedPool();
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (!HasReadyNext() && std::chrono::steady_clock::now() < deadline) {
+    PublishQueuedPool(true);
+    std::this_thread::sleep_for(1ms);
+  }
+  CHECK_TRUE(HasReadyNext());
+  CHECK_TRUE(g_catalog_pending != nullptr);
+  CHECK_FALSE(library::CatalogReady());
+  CHECK_TRUE(g_session.Hidden(2));
+  CHECK_TRUE(g_session.Hidden(3));
+  CHECK_TRUE(NextPathLocked().starts_with("menumusic2:"));
+  library::PublishPackages({*hidden, *visible});
+  UpdateSongVisibilityLocked();
+  CHECK_TRUE(g_session.Usable(1));
+  CHECK_TRUE(g_session.Hidden(2));
+}
+
 int main(int argc, char** argv) {
   class MusicRuntimeApp final : public FileServiceApp {
    public:
@@ -1273,6 +1354,10 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string_view(argv[1]) == "--cold-refill") {
     TestUnfingerprintableCatalogRefills();
+    return rb_blitz::test::Finish();
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--cold-hidden-songs") {
+    TestColdHiddenSongs();
     return rb_blitz::test::Finish();
   }
   if (argc == 2 && (std::string_view(argv[1]) == "--startup-blocked" ||

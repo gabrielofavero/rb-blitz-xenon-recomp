@@ -4,6 +4,9 @@ Plans that are actively being worked. A plan moves here from [`../todo/`](../tod
 and leaves for [`../finished/`](../finished/) when it is delivered — one `git mv`, keeping its
 `YYYY-MM-DD-` prefix.
 
+The [Windows song-selection performance plan](2026-12-28-windows-song-selection-performance-plan.md)
+tracks desktop interface cadence, archive read-ahead, preview I/O and matched Windows captures.
+
 The [DLC startup and progress plan](2026-12-26-dlc-startup-and-progress-plan.md)
 tracks the Windows baseline, a single discovery bar, and format parity for any
 scanner replacement.

@@ -9,6 +9,21 @@ START = re.compile(r"content_pipeline: attempt (\d+) started\b")
 FILL = re.compile(r"content_pipeline: progress attempt=(\d+) phase=(\w+) percent=(-?\d+)\b")
 END = re.compile(r"content_pipeline: (usable menu|abandoned) attempt=(\d+)\b.*\bprogress=(-?\d+)\b")
 CATALOG_PENDING = "dlc: native discovery started; catalog_ready=false"
+DLC_PLAYBACK = re.compile(r"shell_music: .* started playback .* source_kind=dlc\b")
+
+
+def verify_early_dlc_music(log):
+    cold_opening = False
+    for line in log.splitlines():
+        if "shell_music: cold opening draw:" in line:
+            cold_opening = True
+        if cold_opening and DLC_PLAYBACK.search(line):
+            return
+        if ("shell_music: complete catalog ready:" in line or
+                "content_pipeline: guest subphase complete" in line or
+                END.search(line)):
+            break
+    raise ValueError("no cold DLC opener advanced before the music catalog and guest mounting finished")
 
 
 def verify(log, expected, require_mount=False, require_catalog_overlap=False):
@@ -70,10 +85,14 @@ def main():
                         help="require at least one measured native mounting phase")
     parser.add_argument("--require-catalog-overlap", action="store_true",
                         help="require native discovery to start before the catalog in a completed attempt")
+    parser.add_argument("--require-early-dlc-music", action="store_true",
+                        help="require a cold DLC opener to advance before the catalog and mounting finish")
     args = parser.parse_args()
     try:
-        count = verify(args.log.read_text(encoding="utf-8", errors="replace"),
-                       args.expect, args.require_mount, args.require_catalog_overlap)
+        log = args.log.read_text(encoding="utf-8", errors="replace")
+        count = verify(log, args.expect, args.require_mount, args.require_catalog_overlap)
+        if args.require_early_dlc_music:
+            verify_early_dlc_music(log)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(f"Verified monotonic discovery progress for {count} attempt(s).")

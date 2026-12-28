@@ -1085,7 +1085,7 @@ std::vector<Descriptor> BuildDescriptors(const CapabilitySnapshot& caps,
       } else if (!UsesDeviceRenderScale(release)) {
         descriptor.strategy = ApplicationStrategy::kHot;
         descriptor.choices = Choices({{"off", "Off"}, {"quality", "Quality"},
-                                      {"performance", "Performance"}});
+                                      {"performance", "Performance"}, {"performance_plus", "Performance+"}});
       } else {
         std::erase_if(descriptor.choices, [](const Choice& choice) { return choice.token == "quality"; });
       }

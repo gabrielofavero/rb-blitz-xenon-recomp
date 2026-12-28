@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "fs/dlc_song_metadata.h"
+#include "hooks/menu_music_package.h"
 #include "library/song_management_runtime.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <fstream>
+#include <string_view>
 #include "sdk_file_test_app.h"
 #include <rex/filesystem/file.h>
 #include <rex/filesystem/file_system_factory.h>
@@ -106,6 +108,48 @@ int main(int argc, char** argv) {
   }
   CHECK_FALSE(inspect());
 
+  BeginCase("lookup reuses validated candidate bytes and rereads ambiguous names");
+  const auto candidates = root / "Metadata Candidates";
+  std::filesystem::create_directories(candidates / "songs");
+  const auto candidate_path = candidates / "songs" / "songs.dta";
+  {
+    namespace fs = rex::filesystem;
+    constexpr std::string_view checked = R"((alpha (name "Song") (artist "Demo") (song (name "songs/a/a"))))";
+    constexpr std::string_view current = R"((bravo (name "Song") (artist "Demo") (song (name "songs/a/a"))))";
+    static_assert(checked.size() == current.size());
+    std::ofstream(candidate_path, std::ios::binary) << checked;
+
+    auto metadata = std::make_shared<rb_blitz::fs::ValidatedSongMetadata>();
+    auto files = factory->Create();
+    fs::MountEntry entry{"\\Device\\CandidateTest", fs::ProviderType::kHostDirectory, candidates};
+    entry.validator = std::make_shared<const fs::MountValidator>(
+        [metadata](const fs::IMountValidationView& view) -> rex::Result<void> {
+          std::string reason;
+          return rb_blitz::fs::IsSafeSongContent(view, &reason, metadata.get()) ? rex::Ok()
+              : rex::Err(rex::ErrorCategory::kValidation, std::move(reason));
+        });
+    const auto mounted = files->Mount(entry);
+    CHECK_TRUE(mounted);
+    if (mounted) {
+      auto nodes = std::make_shared<std::vector<fs::MountValidationNode>>();
+      rb_blitz::fs::PackageView package(std::move(files), std::move(entry), std::move(nodes), metadata);
+      std::ofstream(candidate_path, std::ios::binary | std::ios::trunc) << current;
+
+      CHECK_TRUE(metadata->Find("songs\\SONGS.DTA", checked.size()).empty());
+      CHECK_TRUE(metadata->Find("songs\\songs.dta", checked.size() + 1).empty());
+      std::vector<uint8_t> raw;
+      const auto cached = rb_blitz::fs::ReadDeviceSongMetadata(package, &raw);
+      CHECK_TRUE(cached.size() == 1 && cached.front().key == "alpha");
+      CHECK_TRUE(std::ranges::equal(raw, checked));
+
+      // Inject a second validated spelling to model two exact container nodes.
+      metadata->Remember("songs\\SONGS.DTA", {checked.begin(), checked.end()});
+      const auto reread = rb_blitz::fs::ReadDeviceSongMetadata(package, &raw);
+      CHECK_TRUE(reread.size() == 1 && reread.front().key == "bravo");
+      CHECK_TRUE(std::ranges::equal(raw, current));
+    }
+  }
+
   BeginCase("a mounted package snapshot covers every declared song and survives a rename");
   const auto pack = root / "Management Pack";
   const auto renamed = root / "Moved Pack";
@@ -143,7 +187,38 @@ int main(int argc, char** argv) {
   const auto changed = ReadPackage(renamed);
   CHECK_TRUE(changed && moved && changed->identity != moved->identity);
 
+  BeginCase("a cold menu request can take validated stream facts without a chart result");
+  namespace music = rb_blitz::shell_music;
+  const auto known = root / "known.con";
+  const auto missing = root / "missing.con";
+  const std::array paths{known, missing};
+  music::ColdMusicHandoff handoff;
+  handoff.Start(paths);
+  const auto generation = handoff.Wanted(known);
+  CHECK_TRUE(generation);
+  CHECK_FALSE(handoff.Take(missing));
+  CHECK_FALSE(handoff.Wanted(missing));
+  if (generation) {
+    const rb_blitz::fs::TreeFingerprint stamp{11, 1, 42};
+    const music::PackageMusicFacts facts{{{"songs/demo/demo"}, {}}, {}};
+    handoff.Offer(known, {*generation, stamp, facts});
+    const auto supplied = handoff.Take(known);
+    CHECK_TRUE(supplied && supplied->stamp == stamp && supplied->facts.metadata.empty());
+    CHECK_TRUE(supplied && supplied->facts.files.streams == facts.files.streams);
+    CHECK_TRUE(handoff.ApplyIfCurrent(*generation, [] {}));
+    CHECK_FALSE(handoff.Take(known));
+
+    handoff.Stop();
+    handoff.Start(paths);
+    handoff.Offer(known, {*generation, stamp, facts});
+    CHECK_FALSE(handoff.ApplyIfCurrent(*generation, [] {}));
+    CHECK_FALSE(handoff.Take(known));
+  }
+
   std::error_code ec;
+  std::filesystem::remove(candidate_path, ec);
+  std::filesystem::remove(candidates / "songs", ec);
+  std::filesystem::remove(candidates, ec);
   std::filesystem::remove_all(renamed, ec);
   std::filesystem::remove(root / "songs" / "gen" / "songs.dta", ec);
   std::filesystem::remove(root / "songs" / "songs.dta", ec);

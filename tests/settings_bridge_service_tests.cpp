@@ -1062,7 +1062,7 @@ void TestDesktopDynamicResolution() {
     CHECK_TRUE(h.Holds("graphics.gameplay_resolution", WireValue::Text("native")));
     CHECK_TRUE(h.Holds("render_scale.desktop_available", WireValue::Bool(true)));
     CHECK_TRUE(h.Holds(mode, WireValue::Text("performance")));
-    for (const char* choice : {"off", "performance", "quality"}) {
+    for (const char* choice : {"off", "performance", "performance_plus", "quality"}) {
       CHECK_TRUE(h.Send(std::string("rbbz-settings/set/") + mode + "/t:" + choice).status == Status::kOk);
       CHECK_TRUE(h.Send("rbbz-settings/commit/-/-").status == Status::kOk);
       CHECK_FALSE(h.sink.last_commit_requires_restart());

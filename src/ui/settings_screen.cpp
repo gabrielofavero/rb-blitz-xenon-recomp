@@ -1179,7 +1179,8 @@ std::vector<PanelSpec> AllPanels(std::string_view locale = localization::ActiveL
     rows.insert(rows.begin() + 1,
         SelectRow(kDynamicResolutionRow, kRenderScaleMode, "Dynamic Res.",
                   "Quality targets 30 FPS, Performance 60 FPS, and Off uses the selected resolution.",
-                  Choices({"off", "Off", "quality", "Quality", "performance", "Performance"})));
+                  Choices({"off", "Off", "quality", "Quality", "performance", "Performance",
+                           "performance_plus", "Performance+"})));
   }
   if (g_configuration.mobile_video_modes) {
     auto& rows = out.back().rows;

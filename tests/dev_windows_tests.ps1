@@ -81,7 +81,27 @@ assert '# retain this comment' in file.with_name('settings.toml').read_text()
     if ([IO.File]::ReadAllText($profile) -cne $profileText -or [IO.File]::ReadAllText($settings) -cne $settingsText) {
         throw 'Portrait setup modified the source settings.'
     }
-    # Exercise launch-tag handling through the quick path with its launcher mocked.
+    # Resolve the normal launch command to a recorder instead of a native process.
+    $gameExe = Join-Path $build 'rb_blitz.exe'
+    New-Item -ItemType File -Path $gameExe | Out-Null
+    function Capture-BlitzLaunch { $script:launchArgs = @($args) }
+    Set-Alias -Name $gameExe -Value Capture-BlitzLaunch
+    foreach ($dlcArgs in @(@('--dlc-dir', $library), @("--dlc-dir=$library"))) {
+        run-game '--borderless' @dlcArgs
+        if ("--blitz.runtime.dlc_root=$library" -notin $script:launchArgs -or
+            '--ui.fullscreen=true' -notin $script:launchArgs -or
+            '--ui.fullscreen_exclusive=false' -notin $script:launchArgs -or
+            @($script:launchArgs | Where-Object { $_ -like '--dlc-dir*' -or $_ -eq '--borderless' }).Count) {
+            throw 'Borderless launch or the DLC directory with spaces was not translated.'
+        }
+    }
+    try {
+        run-game '--dlc-dir' '--borderless'
+        throw 'A missing DLC directory argument was accepted.'
+    } catch {
+        if ($_.Exception.Message -ne '--dlc-dir requires a DLC directory.') { throw }
+    }
+    # Exercise the quick launch separately, including its argument quoting.
     function Start-BlitzQuick { $script:launchArgs = @($args) }
     Run-Blitz '--quick' '--windowed' '--ui.window_width=480' '--ui.window_height=800'
     if ('--fullscreen=false' -notin $script:launchArgs -or

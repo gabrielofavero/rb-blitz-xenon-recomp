@@ -1844,7 +1844,7 @@ if(BUILD_TESTING)
     add_executable(rb_blitz_menu_music_runtime_tests tests/menu_music_runtime_tests.cpp
         src/settings/ultimate_adapter.cpp src/settings/runtime_settings.cpp
         src/input/menu_music_nav.cpp src/hooks/menu_music_now_playing.cpp
-        src/library/song_management.cpp src/store/store_library_index.cpp
+        src/library/song_management.cpp src/library/song_management_runtime.cpp src/store/store_library_index.cpp
         src/store/rhythmverse_client.cpp src/util/sha256.cpp
         src/ui/menu_music_artwork.cpp src/assets/texture_codec.cpp
         src/hooks/menu_music_metadata.cpp src/ui/dtb_author.cpp src/ui/menu_options.cpp)
@@ -1861,7 +1861,8 @@ if(BUILD_TESTING)
     add_test(NAME menu_music_startup_no_base COMMAND rb_blitz_menu_music_runtime_tests --startup-no-base)
     add_test(NAME menu_music_cold_catalog COMMAND rb_blitz_menu_music_runtime_tests --cold-catalog)
     add_test(NAME menu_music_cold_refill COMMAND rb_blitz_menu_music_runtime_tests --cold-refill)
-    set_tests_properties(menu_music_cold_refill PROPERTIES TIMEOUT 30)
+    add_test(NAME menu_music_cold_hidden_songs COMMAND rb_blitz_menu_music_runtime_tests --cold-hidden-songs)
+    set_tests_properties(menu_music_cold_refill menu_music_cold_hidden_songs PROPERTIES TIMEOUT 30)
     set_tests_properties(menu_music_startup_blocked menu_music_startup_no_base PROPERTIES TIMEOUT 15)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/game/gen/main_xbox.hdr")
         add_test(NAME menu_music_runtime_base_game COMMAND rb_blitz_menu_music_runtime_tests

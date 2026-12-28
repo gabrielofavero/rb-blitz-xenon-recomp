@@ -46,8 +46,14 @@
 #include <vector>
 
 namespace rb_blitz::settings { class Service; }
+namespace rex::filesystem { class IFileSystem; }
 
 namespace rb_blitz::menu_filter {
+
+#if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
+void StartArchiveReadAhead(rex::filesystem::IFileSystem& filesystem);
+void StopArchiveReadAhead();
+#endif
 
 // Logs what the filter will do, once, after the toggles are final: which edits
 // are on and which rows the menu one was told to hide. The row list is the one

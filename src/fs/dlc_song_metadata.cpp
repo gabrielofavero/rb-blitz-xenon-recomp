@@ -5,6 +5,7 @@
 
 #include "fs/dlc_song_metadata.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <system_error>
@@ -17,6 +18,42 @@
 #include <rex/string/text.h>
 
 namespace rb_blitz::fs {
+namespace {
+
+// Candidates in lookup order. Every metadata node still goes through validation.
+constexpr std::string_view kMetadataPaths[] = {
+    "songs\\songs.dta", "songs\\songs.dtb", "songs\\gen\\songs.dtb"};
+
+}  // namespace
+
+void ValidatedSongMetadata::Remember(std::string_view path, std::vector<uint8_t> bytes) {
+  const auto matches = [path](std::string_view other) {
+    return rex::string::utf8_equal_case(path, other);
+  };
+  if (std::ranges::none_of(kMetadataPaths, matches)) return;
+  const auto entry = std::ranges::find_if(entries_, [&](const Entry& item) {
+    return matches(item.path);
+  });
+  if (entry == entries_.end()) {
+    entries_.push_back({std::string(path), std::move(bytes)});
+  } else {
+    // The provider resolves paths case insensitively. Keep an empty entry so
+    // duplicate spellings always fall back to its own resolution and read.
+    entry->bytes = std::vector<uint8_t>{};
+  }
+}
+
+std::span<const uint8_t> ValidatedSongMetadata::Find(std::string_view exact_path, uint64_t size) const {
+  const auto entry = std::ranges::find_if(entries_, [exact_path](const Entry& item) {
+    return item.path == exact_path;
+  });
+  if (entry == entries_.end() || entry->bytes.size() != size) return {};
+  return entry->bytes;
+}
+
+std::span<const uint8_t> PackageView::ValidatedMetadata(const rex::filesystem::FileStat& entry) const {
+  return metadata_ ? metadata_->Find(entry.path, entry.size) : std::span<const uint8_t>{};
+}
 
 std::string PackageView::Path(std::string_view relative) const {
   return rex::string::utf8_join_guest_paths(mount_.path, relative);
@@ -46,10 +83,11 @@ std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
   if (ec) return {};
   mount.source = package;
   auto nodes = std::make_shared<std::vector<rex::filesystem::MountValidationNode>>();
+  auto metadata = directory ? nullptr : std::make_shared<ValidatedSongMetadata>();
   mount.validator = std::make_shared<const rex::filesystem::MountValidator>(
-      [nodes](const rex::filesystem::IMountValidationView& view) -> rex::Result<void> {
+      [nodes, metadata](const rex::filesystem::IMountValidationView& view) -> rex::Result<void> {
         std::string reason;
-        if (!IsSafeSongContent(view, &reason))
+        if (!IsSafeSongContent(view, &reason, metadata.get()))
           return rex::Err(rex::ErrorCategory::kValidation, std::move(reason));
         const auto records = view.GetNodes();
         nodes->assign(records.begin(), records.end());
@@ -67,19 +105,15 @@ std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
         return IsSafeSongContent(view, &reason) ? rex::Ok()
             : rex::Err(rex::ErrorCategory::kValidation, std::move(reason));
       });
-  return std::make_unique<PackageView>(std::move(files), std::move(mount), std::move(nodes));
+  return std::make_unique<PackageView>(std::move(files), std::move(mount), std::move(nodes),
+                                       std::move(metadata));
 }
 
-namespace {
-
-// The three spellings a package may carry its song metadata under, as child paths.
-constexpr std::string_view kMetadataPaths[][2] = {
-    {"songs", "songs.dta"}, {"songs", "songs.dtb"}, {"songs", "gen\\songs.dtb"}};
-
-}  // namespace
-
-bool IsSafeSongContent(const rex::filesystem::IMountValidationView& view, std::string* reason) {
+bool IsSafeSongContent(const rex::filesystem::IMountValidationView& view, std::string* reason,
+                       ValidatedSongMetadata* metadata) {
   if (reason) reason->clear();
+  if (metadata) *metadata = {};
+  ValidatedSongMetadata verified;
   const auto nodes = view.GetNodes();
   if (nodes.empty() || nodes.size() > 100000) {
     if (reason) *reason = nodes.empty() ? "package root cannot be read" : "too many package entries";
@@ -100,57 +134,65 @@ bool IsSafeSongContent(const rex::filesystem::IMountValidationView& view, std::s
     if (!read || *read != bytes.size()) return reject("cannot read metadata completely");
     std::string error;
     if (!shell_music::IsStaticSongMetadata(bytes, name == "songs.dtb", &error)) return reject(error);
+    if (metadata) verified.Remember(info.path, std::move(bytes));
   }
+  if (metadata) *metadata = std::move(verified);
   return true;
 }
 
 std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView& package,
                                                              std::vector<uint8_t>* source_bytes) {
   std::string skipped;
-  for (const auto& path : kMetadataPaths) {
-    const auto guest_path = package.Path(std::string(path[0]) + "\\" + std::string(path[1]));
+  for (const auto path : kMetadataPaths) {
+    const auto guest_path = package.Path(path);
     auto entry = package.Files().Stat(guest_path);
     if (!entry || rex::HasFlags(entry->attributes, rex::filesystem::FileAttributes::kDirectory)) {
       if (!skipped.empty()) skipped += "; ";
-      skipped += std::string(path[0]) + "\\" + std::string(path[1]) + " is not in the package";
+      skipped += std::string(path) + " is not in the package";
       continue;
     }
     // The bound keeps a mis-sized entry (an STFS entry whose length field came back garbage) from
     // becoming an 80 MiB allocation - a real `songs.dta` for one package is a few kilobytes.
     if (entry->size == 0 || entry->size > 2 * 1024 * 1024) {
-      REXLOG_WARN("dlc_song_metadata: {}\\{} is present but {} byte(s); skipped", path[0], path[1],
-                  entry->size);
+      REXLOG_WARN("dlc_song_metadata: {} is present but {} byte(s); skipped", path, entry->size);
       continue;
     }
-    auto opened = package.Files().Open(guest_path, {});
-    if (!opened) {
-      REXLOG_WARN("dlc_song_metadata: {} could not be opened", guest_path);
-      continue;
-    }
-    std::vector<uint8_t> bytes(static_cast<size_t>(entry->size));
-    const auto read = opened->file->Read(bytes, 0);
-    if (!read || *read != bytes.size()) {
-      REXLOG_WARN("dlc_song_metadata: {} could not be read completely", guest_path);
-      continue;
+    auto bytes = package.ValidatedMetadata(*entry);
+    std::vector<uint8_t> opened_bytes;
+    if (bytes.empty()) {
+      auto opened = package.Files().Open(guest_path, {});
+      if (!opened) {
+        REXLOG_WARN("dlc_song_metadata: {} could not be opened", guest_path);
+        continue;
+      }
+      opened_bytes.resize(static_cast<size_t>(entry->size));
+      const auto read = opened->file->Read(opened_bytes, 0);
+      if (!read || *read != opened_bytes.size()) {
+        REXLOG_WARN("dlc_song_metadata: {} could not be read completely", guest_path);
+        continue;
+      }
+      bytes = opened_bytes;
     }
     std::string error;
-    auto songs = shell_music::ReadSongMetadata(bytes, std::string_view(path[1]).ends_with(".dtb"),
-                                               &error);
+    auto songs = shell_music::ReadSongMetadata(bytes, path.ends_with(".dtb"), &error);
     if (!songs.empty()) {
       // A parsed song with an empty field is dropped by `LoadedSongIndex::Add`, which would leave
       // the library declaring nothing and no clue why - name it here instead.
       for (const auto& song : songs) {
         if (song.artist.empty() || song.title.empty()) {
-          REXLOG_WARN("dlc_song_metadata: {}\\{} entry `{}` has no {}; the Downloaded mark cannot "
+          REXLOG_WARN("dlc_song_metadata: {} entry `{}` has no {}; the Downloaded mark cannot "
                       "use it",
-                      path[0], path[1], song.key, song.artist.empty() ? "artist" : "title");
+                      path, song.key, song.artist.empty() ? "artist" : "title");
         }
       }
-      if (source_bytes) *source_bytes = std::move(bytes);
+      if (source_bytes) {
+        if (opened_bytes.empty()) source_bytes->assign(bytes.begin(), bytes.end());
+        else *source_bytes = std::move(opened_bytes);
+      }
       return songs;
     }
     if (!error.empty()) {
-      REXLOG_WARN("dlc_song_metadata: cannot read {}\\{}: {}", path[0], path[1], error);
+      REXLOG_WARN("dlc_song_metadata: cannot read {}: {}", path, error);
       continue;
     }
     // A parse that succeeds but declares nothing is the shape question, not a read failure: print
@@ -161,7 +203,7 @@ std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(PackageView& packa
       if (c == '\n' || c == '\r' || c == '\t') c = ' ';
       if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E) c = '.';
     }
-    REXLOG_WARN("dlc_song_metadata: {}\\{} parsed but declares no song: {}", path[0], path[1], head);
+    REXLOG_WARN("dlc_song_metadata: {} parsed but declares no song: {}", path, head);
   }
   if (!skipped.empty()) REXLOG_DEBUG("dlc_song_metadata: {}", skipped);
   return {};

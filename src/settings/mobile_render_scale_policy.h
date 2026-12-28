@@ -39,6 +39,15 @@ constexpr int MobileModeFrameTarget(MobileRenderScaleMode mode, int frame_limit 
   return frame_limit > 0 ? std::min(target, frame_limit) : target;
 }
 
+constexpr MobileRenderScaleMode DesktopContextScaleMode(MobileRenderScaleMode mode, bool gameplay) {
+  // The 60 FPS adaptive target only applies to gameplay frames.
+  if (!gameplay && mode == MobileRenderScaleMode::kPerformance)
+    return MobileRenderScaleMode::kQuality;
+  if (gameplay && mode == MobileRenderScaleMode::kPerformancePlus)
+    return MobileRenderScaleMode::kPerformance;
+  return mode;
+}
+
 enum class MobileScaleCadence { kSlow, kNearTarget, kAtTarget };
 
 constexpr MobileScaleCadence ClassifyMobileScaleCadence(double fps, int target,

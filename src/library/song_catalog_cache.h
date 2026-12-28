@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <locale>
 #include <map>
+#include <optional>
 #include <sstream>
+#include <utility>
 
 #include "fs/atomic_file.h"
 #include "fs/dlc_layout.h"
@@ -21,15 +27,66 @@ struct PackageFileStamp {
   bool operator==(const PackageFileStamp&) const = default;
 };
 
+inline std::optional<PackageFileStamp> ReadRegularPackageStamp(const std::filesystem::path& path) {
+  std::error_code error;
+  const std::filesystem::directory_entry entry(path, error);
+  if (error || !entry.is_regular_file(error)) return std::nullopt;
+  const auto size = entry.file_size(error);
+  if (error || !size) return std::nullopt;
+  const auto time = entry.last_write_time(error);
+  if (error || !time.time_since_epoch().count()) return std::nullopt;
+  return PackageFileStamp{size, static_cast<uint64_t>(time.time_since_epoch().count())};
+}
+
 // The live scanner supplies the path and native alias. A cache record can only
 // supply metadata for one of those paths after its current file stamp matches.
 class SongCatalogCache {
  public:
-  bool Load(const std::filesystem::path& path) {
+  struct FileRevision {
+    bool exists = false;
+    std::string prefix;
+
+    bool operator==(const FileRevision&) const = default;
+  };
+
+  // Hold the cache file lock during invalidation and during the final compare
+  // and replacement. A marker also supersedes a scan that saw no cache file.
+  static std::optional<FileRevision> Invalidate(const std::filesystem::path& path,
+                                                 std::string* error) {
+#ifdef _WIN32
+    const auto process = GetCurrentProcessId();
+#else
+    const auto process = getpid();
+#endif
+    static std::atomic<uint64_t> sequence{0};
+    auto marker = '!' + std::to_string(process) + '.' +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + '.' +
+        std::to_string(++sequence);
+    if (!fs::WriteAtomic(path, marker, error)) return std::nullopt;
+    if (marker.size() > kRevisionBytes) marker.resize(kRevisionBytes);
+    return FileRevision{true, std::move(marker)};
+  }
+
+  static bool MatchesRevision(const std::filesystem::path& path,
+                              const std::optional<FileRevision>& expected) {
+    if (!expected) return false;
+    std::ifstream input(path, std::ios::binary);
+    const auto current = input ? ReadRevision(input) : MissingRevision(path);
+    return current == expected;
+  }
+
+  bool Load(const std::filesystem::path& path, std::optional<FileRevision>* revision = nullptr) {
     entries_.clear();
     std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input) return false;
+    if (!input) {
+      if (revision) *revision = MissingRevision(path);
+      return false;
+    }
     const auto length = input.tellg();
+    if (revision) {
+      *revision = input.seekg(0) ? ReadRevision(input) : std::nullopt;
+      input.clear();
+    }
     if (length <= 0 || length > kMaxBytes) return false;
     std::string bytes(static_cast<std::size_t>(length), '\0');
     if (!input.seekg(0) || !input.read(bytes.data(), static_cast<std::streamsize>(bytes.size())))
@@ -118,7 +175,24 @@ class SongCatalogCache {
   }
 
  private:
+  static std::optional<FileRevision> ReadRevision(std::ifstream& input) {
+    // A complete cache begins with its content digest. A short prefix also
+    // identifies an invalidation marker or a recoverable malformed file.
+    std::string prefix(kRevisionBytes, '\0');
+    input.read(prefix.data(), static_cast<std::streamsize>(prefix.size()));
+    if (input.bad()) return std::nullopt;
+    prefix.resize(static_cast<std::size_t>(input.gcount()));
+    return FileRevision{true, std::move(prefix)};
+  }
+
+  static std::optional<FileRevision> MissingRevision(const std::filesystem::path& path) {
+    std::error_code error;
+    if (std::filesystem::exists(path, error) || error) return std::nullopt;
+    return FileRevision{};
+  }
+
   static constexpr std::string_view kMagic = "RBBSONGCAT1";
+  static constexpr std::size_t kRevisionBytes = util::kSha256HexSize + 1;
   static constexpr std::streamoff kMaxBytes = 32 * 1024 * 1024;
   static constexpr std::size_t kMaxEntries = 150000;
 

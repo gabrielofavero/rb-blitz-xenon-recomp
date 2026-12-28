@@ -155,7 +155,7 @@ std::array<DesktopScaleWindow, 2> g_desktop_windows;
 std::atomic<MobileRenderScaleMode> g_desktop_mode{MobileRenderScaleMode::kInactive};
 bool g_desktop_previous_game = false;
 
-std::optional<int> SampleDesktopTier(DesktopScaleWindow& window, bool game, bool stable,
+std::optional<int> SelectDesktopTier(DesktopScaleWindow& window, bool game, bool stable,
                                      uint64_t route) {
   const auto now = DesktopClock::now();
   const int limit = FrameRateLimit(title::fps_limit.Get());
@@ -170,6 +170,9 @@ std::optional<int> SampleDesktopTier(DesktopScaleWindow& window, bool game, bool
     g_desktop_previous_game = game;
     return {};
   }
+  if (!game && window.mode == MobileRenderScaleMode::kPerformancePlus)
+    return window.controller.EnforceFixedTier();
+
   const auto elapsed = now - window.started;
   if (window.started != DesktopClock::time_point{} && elapsed < std::chrono::milliseconds(1500))
     return {};
@@ -184,10 +187,14 @@ std::optional<int> SampleDesktopTier(DesktopScaleWindow& window, bool game, bool
   window.presentation = frames;
   if (!ready) return {};
   const double seconds = std::chrono::duration<double>(elapsed).count();
-  const double fps = (frames.guest_output_refresh - previous.guest_output_refresh) / seconds;
+  const double guest_fps = (frames.guest_output_refresh - previous.guest_output_refresh) / seconds;
   const double paint_fps = (frames.successful_ui_present - previous.successful_ui_present) / seconds;
-  return window.controller.Observe(std::min(fps, paint_fps), false, 1 / seconds, limit,
-                                   true, true, true);
+  const double fps = std::min(guest_fps, paint_fps);
+  const auto trial = window.controller.Observe(fps, false, 1 / seconds, limit, true, true, true);
+  REXLOG_DEBUG("render: desktop cadence mode={} context={} fps={:.3f} tier={}p trial={}p",
+               MobileRenderScaleModeToken(window.mode), game ? "gameplay" : "interface",
+               fps, window.controller.tier(), trial.value_or(window.controller.tier()));
+  return trial;
 }
 #endif
 
@@ -810,7 +817,7 @@ rb_blitz::settings::MobileRenderScaleMode rb_blitz::settings::CurrentMobileGraph
 #else
 bool rb_blitz::settings::ApplyDesktopGraphicsMode(MobileRenderScaleMode mode, std::string* error) {
   std::lock_guard lock(g_profiles_mutex);
-  if (mode == MobileRenderScaleMode::kPerformancePlus || g_mobile_profiles) {
+  if (g_mobile_profiles) {
     if (error) *error = "unsupported desktop graphics mode";
     return false;
   }
@@ -1300,7 +1307,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       platform::CurrentPresentedMobileGeometry().version != geometry.version;
 #else
   const auto desktop_mode = g_desktop_mode.load();
-  const bool desktop_stable = IsAdaptiveMobileMode(desktop_mode) &&
+  const bool desktop_stable = desktop_mode != MobileRenderScaleMode::kInactive &&
       !content_progress::IsFramerateUncapped() && !input::CalibrationMenuActive() &&
       !autosave_warning && !input::MenuScreenIs("loading_screen") &&
       (game ? game_screen : input::MenuAvailable()) &&
@@ -1394,28 +1401,31 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     if (!g_mobile_profiles) {
       auto& window = g_desktop_windows[game ? 1 : 0];
       const auto mode = desktop_mode;
+      const auto context_mode = DesktopContextScaleMode(mode, game);
       if (window.ceiling.width != pixels.width || window.ceiling.height != pixels.height) {
         window = {};
         window.ceiling = pixels;
         window.mode = mode;
-        window.controller.Reset(mode, DesktopResolutionTiers(pixels), pixels.height);
+        const int initial_tier = context_mode == MobileRenderScaleMode::kPerformancePlus
+            ? 720 : pixels.height;
+        window.controller.Reset(context_mode, DesktopResolutionTiers(pixels), initial_tier);
       } else if (window.mode != mode) {
-        // Off restores the entire selected resolution. Adaptive mode changes
-        // retain the current tier and discard cadence from the old FPS target.
-        if (!IsAdaptiveMobileMode(mode))
+        // Off restores the selected ceiling. Other modes switch from the applied tier.
+        if (mode == MobileRenderScaleMode::kInactive)
           window.controller.Reset(mode, DesktopResolutionTiers(pixels), pixels.height);
         else
-          window.controller.SetMode(mode);
+          window.controller.SetMode(context_mode);
+        window.controller.ClearCadence();
         window.mode = mode;
         window.started = {};
       }
-      if (IsAdaptiveMobileMode(mode) && pixels.height > 720) {
+      if (mode != MobileRenderScaleMode::kInactive && pixels.height > 720) {
         const bool stable = !first_frame && !geometry_change && desktop.settings.empty() && desktop_stable;
 #if defined(_WIN32)
         if (g_d3d12_pending_resize) desktop_trial = g_d3d12_pending_resize->tier;
         else
 #endif
-          desktop_trial = SampleDesktopTier(window, game, stable, desktop_route);
+          desktop_trial = SelectDesktopTier(window, game, stable, desktop_route);
         pixels = DesktopResolutionAtTier(pixels, desktop_trial.value_or(window.controller.tier()));
       }
     }

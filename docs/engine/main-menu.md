@@ -9,6 +9,13 @@ entries, disables RhythmVerse/library music, and restores offline prompts. Nativ
 saves are preserved. See [the settings tree](../settings/menu.md#current-organization-2026-11-17).
 Live navigation of the new tree is unverified.
 
+2026-12-28 [tree]: Windows Desktop starts a low-priority read-ahead worker
+for the main archive. In song selection, successive successful 64 KiB reads
+can schedule the next 512 KiB through a separate read-only handle. The worker
+warms Windows' file cache for the native read path and is stopped before the
+title's VFS shuts down. The [Windows song-selection plan](../plans/in-progress/2026-12-28-windows-song-selection-performance-plan.md)
+records the blocking reads and the pending matched qualification.
+
 2026-12-05 [measured]: mobile Start and Main Menu select their portrait and
 landscape layouts from the same native `splash_panel` while the panel is open.
 The panel applies the layout on entry or when the guest geometry version
@@ -1358,6 +1365,11 @@ uniform by package, not by individual song: a merged pack's songs each have
 lower first-song odds than a singleton package's song. Exact song-wide odds
 would require song counts from every package or a valid cached index. The full
 catalog continues building after the opener and is saved for later boots.
+When a profile has hidden songs, the cold opening probes use the same package
+and song identities as the song manager. The worker computes the identity from
+each candidate's open package so eligible DLC can start before the song
+manager's catalog finishes. Candidates it cannot verify stay out of the
+rotation while that catalog is pending.
 While the chosen package is loading, or the library has no ready successor,
 Library mode stays silent. It never plays the title's shell tracks as a fallback;
 Play Current Song has no selection until a library stream advances.

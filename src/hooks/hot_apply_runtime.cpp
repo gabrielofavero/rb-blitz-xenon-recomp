@@ -249,12 +249,13 @@ class CvarHotApplier : public HotApplier {
     }
 #else
     if (id == SettingId::kMobileRenderScaleMode) {
+      const auto mode = ParseMobileRenderScaleMode(value.text);
       if (value.kind != ValueKind::kEnum ||
-          (value.text != "off" && !IsAdaptiveMobileMode(ParseMobileRenderScaleMode(value.text)))) {
+          (value.text != "off" && mode == MobileRenderScaleMode::kInactive)) {
         *error = "unsupported desktop graphics mode";
         return false;
       }
-      return ApplyDesktopGraphicsMode(ParseMobileRenderScaleMode(value.text), error);
+      return ApplyDesktopGraphicsMode(mode, error);
     }
 #endif
     if (IsResolutionProfile(id)) return QueueResolutionProfile(id, value, error);

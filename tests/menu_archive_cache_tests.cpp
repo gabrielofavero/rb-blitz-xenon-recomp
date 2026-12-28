@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "fs/menu_archive_cache.h"
+#include "fs/menu_archive_read_ahead.h"
 
 #include <chrono>
 #include <fstream>
@@ -19,6 +20,23 @@ void WriteFixture(const disk::path& path) {
 }
 
 int main() {
+  BeginCase("read-ahead predicts sequential archive blocks, skips covered bytes, and resets on seeks");
+  using Window = rb_blitz::fs::MenuArchiveReadAheadWindow;
+  constexpr uint64_t block = Window::kReadBytes;
+  constexpr uint64_t file_size = 40 * block;
+  Window window;
+  CHECK_FALSE(window.Observe(0, file_size));
+  CHECK_EQ(window.Observe(block, file_size).value_or(0), 2 * block);
+  CHECK_FALSE(window.Observe(2 * block, file_size));
+  CHECK_EQ(window.Observe(5 * block, file_size).value_or(0), 10 * block);
+  CHECK_FALSE(window.Observe(3 * block, file_size));
+  CHECK_EQ(window.Observe(4 * block, file_size).value_or(0), 5 * block);
+  CHECK_FALSE(window.Observe(36 * block, file_size));
+  CHECK_EQ(window.Observe(37 * block, file_size).value_or(0), 38 * block);
+  CHECK_FALSE(window.Observe(38 * block, file_size));
+  CHECK_FALSE(window.Observe(39 * block, file_size));
+  CHECK_FALSE(window.Observe(UINT64_MAX, file_size));
+
 #ifdef _WIN32
   const uint32_t pid = GetCurrentProcessId();
 #else
