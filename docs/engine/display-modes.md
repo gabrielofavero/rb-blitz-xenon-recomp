@@ -62,7 +62,7 @@ did not refresh the presentation connection. D3D12 also treated
 calls for resizing the swap-chain buffers after that status.
 
 The display-mode implementation (original 0035, now
-[`0016`](../../patches/rexglue-sdk/0016-desktop-display-mode.patch)) adds:
+[`0016`](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0016-desktop-display-mode.patch)) adds:
 
 - Alt+Enter (including keypad Enter) toggles Windowed and Borderless. From Full
   Screen it returns to Windowed. Repeats and the chord's key release are consumed
@@ -99,12 +99,12 @@ capture slowdown.
 ## Guest Window Mode preview (2026-11-06)
 
 [tree] The consolidated
-[`0016`](../../patches/rexglue-sdk/0016-desktop-display-mode.patch) includes the
+[`0016`](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0016-desktop-display-mode.patch) includes the
 original 0048 UI-thread transition/rollback, 0050 startup verification and 0051
 UI-only successful-paint counter. A guest-output present that started before the
 switch cannot confirm Keep. Original 0049's general present counter was removed
 on 2026-11-17 after a complete caller search found no readers; the UI-only
-counter remains. The [patch ledger](../../patches/README.md#current-stack-and-lineage-2026-11-17)
+counter remains. The [patch ledger](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md#current-stack-and-lineage-2026-11-17)
 records the source-equivalence evidence and all original IDs.
 The authored Window Mode row in `src/ui/settings_screen.cpp` now opens a guest
 Keep/Revert page. `src/settings/display_runtime.cpp` marks the old mode before switching and

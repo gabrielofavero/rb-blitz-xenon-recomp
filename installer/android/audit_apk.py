@@ -374,6 +374,16 @@ def audit_zip(args: argparse.Namespace) -> tuple[list[dict], dict[str, dict]]:
     return sorted(records, key=lambda row: row["path"]), dict(sorted(images.items()))
 
 
+def pinned_sdk_revision() -> str:
+    entry = run("git", "-C", ROOT, "ls-files", "--stage", "--", "rexglue-sdk").split()
+    if len(entry) != 4 or entry[0] != "160000" or entry[2:] != ["0", "rexglue-sdk"]:
+        raise ValueError("expected a single SDK gitlink in the project index")
+    actual = run("git", "-C", ROOT / "rexglue-sdk", "rev-parse", "HEAD").strip()
+    if actual != entry[1]:
+        raise ValueError(f"SDK checkout {actual} differs from the project pin {entry[1]}")
+    return actual
+
+
 def audit(args: argparse.Namespace) -> dict:
     if not 0 < args.version_code <= 2100000000 or not re.fullmatch(
             r"[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)+", args.application_id, re.ASCII):
@@ -390,20 +400,13 @@ def audit(args: argparse.Namespace) -> dict:
     run(sdk_tool(args.build_tools, "zipalign"), "-c", "-P", "16", "-v", "4", apk)
     manifest = audit_manifest(args, sdk_tool(args.build_tools, "aapt2"))
     records, images = audit_zip(args)
-    sdk_revision = run("git", "-C", ROOT, "ls-tree", "HEAD", "rexglue-sdk").split()[2]
-    patch_root = ROOT / "patches"
-    stacks = json.loads((patch_root / "sdk-stacks.json").read_text(encoding="utf-8"))
-    patch_stack = patch_root / stacks["rexglue-sdk"][sdk_revision]
-    patches = hashlib.sha256()
-    for patch in sorted(patch_stack.rglob("*.patch")):
-        patches.update(patch.relative_to(patch_stack).as_posix().encode() + b"\0")
-        patches.update(bytes.fromhex(sha256(patch)))
-    return {"schemaVersion": 1, "package": apk.name, "apkSha256": sha256(apk), "apkSize": apk.stat().st_size,
+    sdk_revision = pinned_sdk_revision()
+    return {"schemaVersion": 2, "package": apk.name, "apkSha256": sha256(apk), "apkSize": apk.stat().st_size,
             "assetMode": args.asset_mode, "publicCandidate": not args.emulator_debug,
             "containsPrivateGameData": args.asset_mode == "bundled", "abi": args.abi,
             "certificateSha256": certificate, "buildRevision": run("git", "-C", ROOT, "rev-parse", "HEAD").strip(),
-            "sourceTreeClean": not bool(run("git", "-C", ROOT, "status", "--porcelain", "--ignore-submodules=dirty").strip()),
-            "sdkRevision": sdk_revision, "sdkPatchStackSha256": patches.hexdigest(),
+            "sourceTreeClean": not bool(run("git", "-C", ROOT, "status", "--porcelain", "--ignore-submodules=untracked").strip()),
+            "sdkRevision": sdk_revision,
             "manifest": manifest, "files": records, "nativeImages": images}
 
 

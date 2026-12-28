@@ -152,7 +152,7 @@ Command: `rexglued.exe codegen rb_blitz_manifest.toml`
   `--skip-worktree` so the unrepresentable type change stops showing up as dirt.
   Re-run after any clone, `submodule update`, or checkout that rewrites the SDK
   tree. See [known-issues.md](../reference/known-issues.md) and
-  [../patches/README.md](../../patches/README.md).
+  [../patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md).
 
 ### B-002: `rexcore/memory.cpp` SSSE3 intrinsic error (clang/MSVC)
 
@@ -415,7 +415,7 @@ eliminated at the root instead of one entry at a time, by making codegen `GapFil
 (`rexglue-sdk/src/codegen/phase_gapfill.cpp`, `splitRegionOnTerminators`) split on
 `bctr` and by re-splitting a region it has already registered once a later pass
 reveals a boundary inside it. Patch
-[0005](../../patches/rexglue-sdk/0005-codegen-skip-stamp-and-gapfill-refinement.patch)
+[0005](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0005-codegen-skip-stamp-and-gapfill-refinement.patch)
 carries it; the measurement, the two further defects it exposed and what it does
 *not* cover are in "Codegen: the B-003/B-006 root causes" at the end of this log.
 The `config/functions.toml` entries stay as the evidence trail for the addresses
@@ -653,7 +653,7 @@ Annotating `thirdparty/libmspack/cabextract/mspack/cabd.c` in an editor was
 harmless as well: the checked-in file is a symlink upstream, its expansion here is
 byte-identical to `libmspack/mspack/cabd.c`, and no edit was persisted.
 
-Newly documented alongside the scripts: [../patches/README.md](../../patches/README.md)
+Newly documented alongside the scripts: [../patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)
 (patch set, script usage, the symlink quirk and its build impact) and §0 of
 [build-and-run.md](../tech-guides/build-and-run.md) (the one-time preparation step). One
 environment note for future runs on this checkout: the PowerShell execution policy
@@ -1503,7 +1503,7 @@ poll-rate line anywhere — the only frame-ish figure in a run is the payload
 overlay's textual `1694 KB / 75.1`, which needs a payload boot, and
 `XAudioSubmitRenderDriverFrame` appears in bursts of about ten lines per run
 instead of once per frame. So the measurement starts with patch 0004
-([`patches/rexglue-sdk/0019-trace-frame-swaps-and-input-polls.patch`](../../patches/rexglue-sdk/0019-trace-frame-swaps-and-input-polls.patch),
+([`patches/rexglue-sdk/0019-trace-frame-swaps-and-input-polls.patch`](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0019-trace-frame-swaps-and-input-polls.patch),
 three files, +52/−1), gated by the same `--log_level=trace` switch as the other
 local traces:
 
@@ -1679,7 +1679,7 @@ explicitly saying it is **unmeasured on purpose**:
 Three defects in the pinned SDK's codegen, all of them standing since the boot phase
 and all of them paid for on every rebuild or every newly reached UI path. They are
 captured by patch
-[0005](../../patches/rexglue-sdk/0005-codegen-skip-stamp-and-gapfill-refinement.patch),
+[0005](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0005-codegen-skip-stamp-and-gapfill-refinement.patch),
 which touches `src/codegen/manifest.cpp`, `src/codegen/output_stamp.cpp`,
 `src/codegen/phase_gapfill.cpp`, `src/codegen/function_graph.cpp` and
 `include/rex/codegen/function_node.h`. The same patch was extended on 2026-09-29 with the
@@ -2608,7 +2608,7 @@ should be.
 - **The other two roles.** `--all` (the `.hdr` and the 361 MB `.ark`) is out of scope: the
   entrypoint is what codegen and every address-based patch are guarded against.
 - **A fix for the corrupt-image crash.** B-014, deliberately — taken the next day as
-  [patch 0008](../../patches/rexglue-sdk/0008-xex-image-bounds-checks.patch) ("How a corrupt
+  [patch 0008](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0008-xex-image-bounds-checks.patch) ("How a corrupt
   `default.xex` fails" below), which is what added the `truncated`, `short` and `empty` cases
   to this script.
 - **Anything past the title screen.** The payload-image boot was stopped at the title screen
@@ -2747,7 +2747,7 @@ preset - and the choice was missing the one thing it needed: what the guest actu
 there.
 
 Status: complete. Decided for **relaxing the over-strict assert**, as
-[patches/rexglue-sdk/0007](../../patches/rexglue-sdk/0007-xamalloc-heap-flag-word.patch). The
+[patches/rexglue-sdk/0007](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0007-xamalloc-heap-flag-word.patch). The
 Debug preset now walks the same offline route Release does.
 
 ### What the assert was actually rejecting
@@ -2836,7 +2836,7 @@ lane so the failure is a sentence, or record that a corrupt image is the loader'
 the gate is the half that covers it.
 
 Status: complete. Decided for **the loader's half**, as
-[patches/rexglue-sdk/0008](../../patches/rexglue-sdk/0008-xex-image-bounds-checks.patch). A
+[patches/rexglue-sdk/0008](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0008-xex-image-bounds-checks.patch). A
 corrupt image is now one line and a non-zero exit, at a different check per shape.
 
 ### Why the loader had to be the half
@@ -3296,7 +3296,7 @@ lives. "Faithful" is what the console, the kernel import or the SDK does without
 | [src/rb_blitz_app.h](../../src/rb_blitz_app.h) | `OnPreSetup`, `OnConfigurePaths`, `OnPostLoadXexImage`, `ApplyContentLicense`, `LogBootIdentity` | The SDK runs its configured backends and input devices, honours every path as given, starts the guest unchanged, and defaults `license_mask` to 0 (trial) | `xenos` default, the mouse device appended, writable roots kept out of the read-only game tree, `license_mask = 1`, the Ultimate + DLC layers run first | **added**: a configured plugin/factory/path/mask is honoured; without a payload or a directory the layers are no-ops |
 | [src/input/mouse_ui.h](../../src/input/mouse_ui.h) + `mouse_ui.cpp` | a third input device (synthetic left stick) | The guest has no cursor; the menus are read straight off the pad | The mouse is translated into discrete left-stick presses, timed by the guest's own frames | already carried: no frames to read (travel fallback), missing window geometry, unfocused or overlay-owned pointer (dropped), a click that outwaits alignment |
 | [src/fs/payload_overlay.h](../../src/fs/payload_overlay.h) + `payload_overlay.cpp` | the union device behind `d:`/`game:` | The SDK VFS resolves a file's directory first and cannot merge two directories | A read-only union device, the payload copy preferred and writes kept on the game root | already carried: a payload or base device that will not mount (init fails), a write of a merged record (base backing), hidden payload records |
-| [patches/rexglue-sdk](../../patches/rexglue-sdk) | eight SDK patches | The pinned SDK's behaviour | Every patch's fix, each with its evidence | already carried: [patches/README.md](../../patches/README.md) has one row per patch |
+| [patches/rexglue-sdk](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/tree/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk) | eight SDK patches | The pinned SDK's behaviour | Every patch's fix, each with its evidence | already carried: [patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md) has one row per patch |
 
 Not a hook, and deliberately left alone: `config/functions.toml`'s three forced entries are
 codegen discovery (a function that no `bl` reaches), not a behaviour change, and the file
@@ -3606,7 +3606,7 @@ below in this file.
   record were left alone: the synthetic-pad input device
   ([src/input/mouse_ui.h](../../src/input/mouse_ui.h)), the VFS overlay device
   ([src/fs/payload_overlay.h](../../src/fs/payload_overlay.h)) and the SDK patches
-  ([patches/README.md](../../patches/README.md), one row per patch).
+  ([patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md), one row per patch).
 - **Host test coverage: the decidable half of every hook** — the eight targets
   `crypto_keytable`, `payload_overlay`, `path_policy`, `fingerprint`, `ui_nav`,
   `dlc_layout`, `ultimate_plan` and `toolchain`, the last decisions inside SDK-touching
@@ -3712,7 +3712,7 @@ name in `FileInfo::name` (`filesystem_win.cpp`; `GetInfo` sets them the same way
 0006's new probe asked `IsContentPackageFile(file_info.path)` - the directory - so every
 STFS container failed `StfsContainerDevice::ReadPackageHeader` and was skipped. The check is
 now `file_info.path / file_info.name`, carried in patch 0006
-([patches/README.md](../../patches/README.md)).
+([patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)).
 
 - **Measured with the fix.** The aggregate enumerator reports `added 1 items`, and the song
   list carries the package's songs; the first artist-sorted row is All-American Rejects'
@@ -3754,7 +3754,7 @@ dropped in silence, so a profile edit could not be verified by looking for a war
   would have named those alongside real typos, which is the one thing that report must not
   do. Patch 0009 leaves `[log.levels]` to the logging subsystem.
 - **The change.** `rexglue-sdk/0009-log-levels-table-not-cvars.patch`
-  ([patches/README.md](../../patches/README.md)) stops `ApplyTomlTable` descending into
+  ([patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)) stops `ApplyTomlTable` descending into
   `log.levels`; `RbBlitzApp::OnPreLaunchModule` calls `rex::cvar::FinalizeInit()`. That is the
   last hook before the guest thread is created, so every cvar this build has is registered by
   then — including the GPU plugin's, which register when the plugin loads. It also locks the
@@ -3987,7 +3987,7 @@ the header claimed (`NOBJBAD`). One boot reproduced the whole chain at milliseco
 
 #### The fix
 
-All four changes are in [patch 0012](../../patches/rexglue-sdk/0012-stale-native-object-handles.patch):
+All four changes are in [patch 0012](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0012-stale-native-object-handles.patch):
 
 - **`XObject::LookupNativeObject`** follows a stashed handle only while it names an object of the type
   the dispatch header claims, and never creates one. `GetNativeObject` uses it, so a structure whose

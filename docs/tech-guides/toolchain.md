@@ -112,7 +112,12 @@ The SDK manifest `cmake/rexglue_vulkan_stack.json` owns these exact sources:
 | VulkanMemoryAllocator | `1d8f600fd424278486eade7ed3e877c99f0846b1` |
 | MoltenVK | `db445ff2042d9ce348c439ad8451112f354b8d2a` |
 
-Run [prepare_vulkan_stack.py](../../scripts/setup/prepare_vulkan_stack.py) before configure, then pass its source root as `REXGLUE_VULKAN_SOURCE_ROOT`. The preparation script checks the canonical [MoltenVK patch](../../patches/rexglue-sdk-v0.11/thirdparty/moltenvk/0001-retain-presentation-drawable.patch) against the SDK's bundled patch and the SHA-256 in `cmake/rexglue_vulkan_stack.json`, then replays it. Use `--check --offline` to audit existing sources and `REXGLUE_FETCH_VULKAN_DEPS=OFF` to prevent configure-time Vulkan fetches. See [build-and-run.md](build-and-run.md) §0 for commands and mirrors. Other SDK dependency caches remain a separate offline prerequisite.
+Run `scripts/setup/prepare_vulkan_stack.py` before configure, then pass its source root as
+`REXGLUE_VULKAN_SOURCE_ROOT`. On Apple targets, preparation verifies and applies the SDK's
+MoltenVK patch using the SHA-256 in its `cmake/rexglue_vulkan_stack.json`. Use `--check --offline`
+to audit existing sources and `REXGLUE_FETCH_VULKAN_DEPS=OFF` to prevent configure-time Vulkan fetches.
+Other SDK dependency caches remain a separate offline prerequisite.
+[Preparation commands and mirrors](build-and-run.md)
 
 The project `REXGLUE_USE_VULKAN` option maps to SDK `REXGLUE_GPU_VULKAN`; both default ON. OFF skips Vulkan acquisition and targets for D3D12-only Windows builds. Windows loader compilation requires MASM from Visual Studio. Desktop Apple source-builds patched MoltenVK; iOS links it directly without a desktop loader/ICD. Native Linux/macOS/iOS validation of this migrated source stack remains pending.
 

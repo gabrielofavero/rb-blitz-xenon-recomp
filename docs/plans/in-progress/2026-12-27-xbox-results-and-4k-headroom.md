@@ -1,0 +1,128 @@
+# Xbox Results recovery, resize cadence, and 4K headroom
+
+**Status (2026-12-27)** — Code, Windows Release, and isolated validation are
+complete. Console qualification is pending. This follow-up
+supersedes the pending console qualification in the
+[previous resize study](../finished/2026-12-27-xbox-render-memory-and-resize.md).
+
+| Work | Acceptance |
+| --- | --- |
+| Results | Complete two songs through stable Results on Xbox. Ensure an optional texture override can run out of memory without terminating the GPU thread or publishing partial replacement data. |
+| Resize cadence | Capture guest and HDMI intervals across preparation, commit, and the first published frames at the new size. Keep the old frame path running while the replacement is prepared. |
+| GPU memory | Reduce temporary resolve allocations and the backing needed for Xbox MSAA attachments. Quantify headroom at a sustained 2160p menu tier on Series X and record the highest sustainable gameplay tier. |
+
+## Importer 1.0.21.0 evidence, 2026-12-27
+
+Device Portal reported build `20261227_1751` and a 5 GiB game-process limit.
+The in-song 1440p to 1530p commit took 0.23 ms on the guest and 248 ms elapsed
+before the frontbuffer published. The 1530p to 1440p return took 0.39 ms and
+209 ms respectively. Each change encountered a 1440×8208 four-sample depth
+allocation refusal. A menu resize earlier in the session retried a 221,446,144
+byte merged resolve with a 20,709,376 byte compact allocation.
+
+The final cadence sample reported 363 MiB of application headroom. The
+Results transition then refused a 125,829,120 byte four-sample depth target
+and an 18,874,368 byte resolve buffer. The GPU thread threw a C++ exception.
+Disassembly of the installed build maps the stack to
+`TextureCache::GetTextureOverride`, the controller-font base probe, and
+`rex::memory::detail::NewBlock` throwing `std::bad_alloc`. The probe allocated
+a 1 MiB untile scratch vector for an ordinary 1024×1024 BC3 texture. The
+candidate guest address also appears earlier in the capture as a font mismatch.
+Selected log and symbol receipts are in
+`out/_scratch/xbox-results-resize-2026-12-27/importer-1.0.21.0-receipt.txt`.
+
+## Implementation, 2026-12-27
+
+- The font and calibration matchers compare canonical BC3 blocks in place.
+  An aligned atlas probe exits at its first mismatch. The shared override registry
+  discards a partial replacement on `std::bad_alloc` so the original texture
+  can render and remain eligible for a later reload. Xbox scaled-resolve
+  pressure after first publication keeps the last complete image and triggers
+  frame-boundary reclamation.
+- Xbox stages budgeted presenter images on a worker during the existing guest
+  resize preparation. The current profile continues producing frames while
+  the worker prepares exact-size images for the new tier. Fence retirement
+  still covers the outgoing images. Preparation can yield to normal image
+  creation when memory is tight or the work does not finish in time.
+- Xbox color and depth MSAA targets can use a common compact height that
+  covers raster bounds and EDRAM ownership. Growing a target copies existing
+  samples through the EDRAM transfer shaders and retires its backing by fence.
+  Direct3D requires whole-subresource copies for depth/stencil and MSAA
+  images. [Microsoft CopyTextureRegion documentation](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-copytextureregion).
+- Disproportionate resolve merges choose compact backing before allocating.
+  In the captured merge case this avoids 200,736,768 bytes of temporary
+  allocation. Under pressure, fence-complete staging pages older than the
+  previous frame also become eligible for release.
+
+## Host and target checks, 2026-12-27
+
+The complete SDK stack replayed 144 patches and one nested FFmpeg patch with
+zero files needing updates. Xbox UWP syntax checks passed for the changed
+title, graphics module, presenter, upload, and render target translation
+units. The corresponding Windows AMD64 translation units passed syntax
+checks with the configured release flags. The standalone host
+allocation-failure test confirmed partial texture override output is cleared
+and the provider can return a valid override again.
+Fresh Windows test executables passed `button_scheme`, `gpu_memory_retention`,
+`mobile_render_scale_policy`, `scaled_resolve_segments`, and `present_resize`.
+The Results checker accepted synthetic sustained 2160p output and rejected the
+captured crash, insufficient sample count or headroom, and missing Results.
+The shared Windows Release tree stayed occupied by another CMake build, so
+the full Windows preset could not be verified in this run. Run it after that
+build releases the tree. The documentation checker reported the same 66
+existing errors as the baseline.
+
+[XBOX-RENDER-07](../todo/2026-12-13-end-to-end-testing-plan.md) requires two songs
+through stable Results in a single Xbox session, with native AA and the Xbox
+Series controller layout. Capture frontbuffer timing and HDMI through an
+in-song resize and the transition into Results. Compare measured headroom at
+the highest sustained menu and gameplay tiers, including 2160p on Series X
+when admitted. Physical Series X and Series S behavior and the Xbox package
+remain unverified.
+
+## Importer 1.0.22.0 resize follow-up
+
+Device Portal reported build `20261227_2000`. The 1440p to 1530p gameplay
+commit took 0.20 ms on the guest and 381 ms to publish. D3D12 tried twice to
+create a 247,463,936-byte depth attachment before the first complete frame.
+The reverse change took 234 ms to publish. These timings measure the progress
+of the renderer through output publication.
+
+The interface dropped from 1710p straight to 720p twice. Cadence fell to 45.67
+and 47.32 FPS while D3D12 repeatedly allocated compact resolve buffers. Both
+cases exercised the controller's shortcut to its lowest tier. The first
+return from 720p to 810p took 201 ms to publish, including two attachment
+allocation retries and a 37.5 ms helper pipeline compile. The DVR recording
+shows a 217 ms black interval beginning at 11.011 seconds, with the FPS
+overlay still visible and reporting the new tier.
+
+Xbox now steps to the adjacent menu tier on slow cadence and prepares the return
+to interface resolution once the menu route is stable. It requests reclamation
+during preparation and bounds eligible MSAA attachments by the actual raster
+extent. D3D12 coalesces already-backed resolve slices so alternating requests
+can reuse the same buffer.
+
+Before an adaptive commit, D3D12 collects attachment layouts from a complete
+frame at the current tier. A worker prepares the expected attachment extents
+and mailbox images within current headroom. While the worker runs, the guest
+keeps drawing fresh frames at the installed resolution. If preparation cannot
+finish, the controller retries later. The renderer checks that prepared native
+attachments match the actual draw or resolve before using them. A resource shape
+that was absent from the sampled frame can still need first-use allocation.
+
+[XBOX-RENDER-07](../todo/2026-12-13-end-to-end-testing-plan.md) checks both
+in-song resize directions, the staged return to Results, and a live library
+resize. The log checker checks downshift steps, preflight readiness, reuse of
+prepared attachments, and commit-to-publication time.
+Synchronized HDMI capture on Series X and Series S is still needed to verify
+display cadence and the absence of black frames.
+
+The patches change Xbox UWP AMD64 D3D12 behavior. The changed Xbox translation
+units passed syntax checks. The SDK audit replayed 146 patches and one nested
+FFmpeg patch with zero files needing updates. The log checker accepted a clean
+synthetic session and rejected missing readiness, missing native attachment
+reuse, allocation after commit, and late publication. The native attachment
+height checks passed. The Windows application rebuild stopped before completion.
+The available Windows executable predates the preflight change. Xbox packaging
+and Series X and Series S frame-pacing measurements remain pending. Linux,
+macOS, iOS, Android, and Windows ARM64 were outside this validation run.

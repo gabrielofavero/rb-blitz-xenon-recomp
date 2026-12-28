@@ -15,6 +15,15 @@ import audit_apk
 
 
 class ApkAuditTests(unittest.TestCase):
+    def test_sdk_provenance_requires_the_project_gitlink(self):
+        revision = "a" * 40
+        gitlink = f"160000 {revision} 0\trexglue-sdk\n"
+        with patch.object(audit_apk, "run", side_effect=(gitlink, revision + "\n")):
+            self.assertEqual(audit_apk.pinned_sdk_revision(), revision)
+        with patch.object(audit_apk, "run", side_effect=(gitlink, "b" * 40 + "\n")):
+            with self.assertRaisesRegex(ValueError, "differs from the project pin"):
+                audit_apk.pinned_sdk_revision()
+
     def inspect(self, name: str, data: bytes, kind: str = "asset", needles: tuple[bytes, ...] = ()):
         with zipfile.ZipFile(io.BytesIO(), "w") as archive:
             archive.writestr(name, data)

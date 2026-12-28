@@ -104,7 +104,6 @@ elif ! test -f game/ultimate/gen/patch_xbox.hdr || ! test -f game/ultimate/gen/p
     --destination game --verify --ultimate
 fi
 if ! test -f rexglue-sdk/CMakeLists.txt; then git submodule update --init --recursive; fi
-python3 scripts/setup/apply_sdk_patches.py
 # Reuse only source downloads, with separate host and device object trees.
 export CPM_SOURCE_CACHE="$repo/out/macos/dependencies"
 cmake --preset "$host_preset" -DCMAKE_C_COMPILER="$clang" -DCMAKE_CXX_COMPILER="$clangxx" \

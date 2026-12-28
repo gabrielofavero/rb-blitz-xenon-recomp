@@ -7,7 +7,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -103,5 +105,10 @@ std::vector<std::vector<uint8_t>> ComposeIcons(const Image& image, uint32_t mip_
 std::vector<std::vector<uint8_t>> ComposeCalibration(const Image& image);
 bool UntileBc3Base(const uint8_t* guest, size_t guest_size, uint32_t width,
                    bool tiled, uint32_t endianness, std::vector<uint8_t>* canonical);
+// Returns the first differing canonical byte, or the base size for a match.
+// An invalid layout or a truncated base returns nullopt.
+std::optional<size_t> FirstBc3BaseDifference(std::span<const uint8_t> guest, uint32_t width,
+                                            bool tiled, uint32_t endianness,
+                                            std::span<const uint8_t> expected);
 
 }  // namespace rb_blitz::controller_schemes

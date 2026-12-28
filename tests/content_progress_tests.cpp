@@ -113,6 +113,11 @@ int main() {
   model.Mounted();
   CHECK_EQ(model.Get().percent, 90);
   model.Finalizing();
+  // The catalog can finish after native mounting. Its total is unknown.
+  model.WaitingForSources(true);
+  model.Enumerated(5, 99, kSuccess);
+  CHECK_EQ(model.Get().phase, Phase::kIndexing);
+  CHECK_EQ(model.Get().percent, 90);
   model.Graphics(0, 0);
   CHECK_EQ(model.Get().percent, 90);
   model.Graphics(10, 10);

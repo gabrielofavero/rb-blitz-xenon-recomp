@@ -70,7 +70,7 @@ The sanitizer fixture matched 95,723 transfers and 269,565 rectangles,
 including wrapped and empty ranges. Exact replay passed 109 SDK patches and
 the nested FFmpeg patch. iOS, macOS and Android arm64 Release compiler checks
 passed. Windows and Linux Vulkan, device frame timing, and the full-height
-attachment allocations remain open. [SDK lineage](../../../patches/README.md)
+attachment allocations remain open. [SDK lineage](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)
 
 ## 2026-12-15 · Fragment candidate screening
 
@@ -163,7 +163,7 @@ In the reproduced 2× 480-pixel-wide fixture, backing decreased from
 72.75 MiB to 3.42 MiB. Both queue modes matched color, depth and stencil
 on all 368,640 shared pixels. This is headless MoltenVK backing and parity
 evidence. The actual song's eligible draw coverage, bandwidth and frame
-timing remain open. [SDK lineage](../../../patches/README.md)
+timing remain open. [SDK lineage](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)
 
 SDK 0139 adds an opt-in unsigned variant of the captured 15-tap fragment on
 MoltenVK. Ineligible draws and pending asynchronous pipeline creation use

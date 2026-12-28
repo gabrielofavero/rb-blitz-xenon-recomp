@@ -62,7 +62,7 @@ authorization in [AGENTS.md](../../../AGENTS.md) before adding host-drawn UI.
   for a single action and [Achievements](../../../src/ui/achievements_overlay.cpp)
   for a scrollable browser. [keyboard_theme.cpp](../../../src/ui/keyboard_theme.cpp)
   supplies the search theme. Search layout and input behavior live in the
-  [active ReXGlue patch stack](../../../patches/rexglue-sdk-v0.11/README.md).
+  [active ReXGlue patch stack](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk-v0.11/README.md).
   Reuse the owning patch for SDK changes and follow the repository's patch
   guidance.
 

@@ -2129,7 +2129,7 @@ packages, make keyboard art a controller choice, or create a host overlay to dis
 | Plan filed / scope revised | [`docs/README.md`](../../README.md) | maintain the existing plan row, current path and binding-aware scope |
 | P0 | [`docs/tech-guides/assets.md`](../../tech-guides/assets.md) | the 23-byte record, DXT5 offset, unswap, the 6×6 grid, the pad decode; the old "No" is marked superseded |
 | P0 | [`docs/tech-guides/assets.md`](../../tech-guides/assets.md) | the sheet format is measured; this plan is the live replacement successor |
-| P1 | [`patches/README.md`](../../../patches/README.md) | the texture-override patch and why it is generic |
+| P1 | [`patches/README.md`](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md) | the texture-override patch and why it is generic |
 | P6a exit criterion | `assets/controller/README.md` | a standalone custom-template/package guide, with manifest and individual-slot examples, image formats, proportional resizing, transparent padding, original-art fallback, validation and installation |
 | P3 | [`docs/engine/toggles.md`](../../engine/toggles.md) | R4 is implemented; the gate's default and the page |
 | P3/P9/P10 | [`docs/settings/plan.md`](../../settings/plan.md), [`menu.md`](../../settings/menu.md), [`status.md`](../../settings/status.md) | Controller Layout, full label/preview, image mapping rows, binding-aware hints, hot evidence, live state |

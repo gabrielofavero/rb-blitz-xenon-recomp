@@ -481,11 +481,15 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
         const auto known = calibration_hashes_.find(hash);
         if (known != calibration_hashes_.end()) calibration_slot = known->second;
         else {
-          std::vector<uint8_t> canonical;
-          if (controller_schemes::UntileBc3Base(guest_data, request.guest_base_size,
-                  256, request.tiled, uint32_t(request.endianness), &canonical)) {
-            for (size_t i = 0; i < original->size(); ++i)
-              if (canonical == (*original)[i][0]) { calibration_slot = int(i); break; }
+          for (size_t i = 0; i < original->size(); ++i) {
+            const auto& expected = (*original)[i][0];
+            if (expected.size() != request.guest_base_size) continue;
+            const auto difference = controller_schemes::FirstBc3BaseDifference(
+                guest_bytes, 256, request.tiled, uint32_t(request.endianness), expected);
+            if (difference == expected.size()) {
+              calibration_slot = int(i);
+              break;
+            }
           }
           calibration_hashes_[hash] = calibration_slot;
         }
@@ -517,28 +521,22 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
       if (pad_slot || request.width != size || request.height != size || !expected ||
           request.guest_base_size != size * size) return false;
       if (hashes->contains(hash)) return true;
-        std::vector<uint8_t> canonical;
-        const bool decoded = controller_schemes::UntileBc3Base(
-            guest_data, request.guest_base_size, request.width, request.tiled,
-            uint32_t(request.endianness), &canonical);
-        const bool matches = decoded && canonical.size() <= expected->size() &&
-                             std::equal(canonical.begin(), canonical.end(), expected->begin());
-        const uint64_t trace_key = hash ^ (uint64_t(size) << 32);
-        if (font_probe_logged_.size() < 32 && font_probe_logged_.insert(trace_key).second) {
-          const size_t first_diff = decoded && canonical.size() <= expected->size()
-              ? size_t(std::mismatch(canonical.begin(), canonical.end(),
-                                     expected->begin()).first - canonical.begin())
-              : 0;
-          REXLOG_INFO("input_icons: {} font candidate {:016X} guest=0x{:08X} tiled={} "
-                      "endian={} decoded={} first_diff={} match={}", name,
-                      hash, request.guest_base_address, request.tiled,
-                      uint32_t(request.endianness), decoded, first_diff, matches);
-        }
-        if (matches) {
-          hashes->insert(hash);
-          REXLOG_INFO("input_icons: matched {} font atlas texture {:016X}", name, hash);
-        }
-        return matches;
+      const auto difference = controller_schemes::FirstBc3BaseDifference(
+          guest_bytes, size, request.tiled, uint32_t(request.endianness), *expected);
+      const bool matches = difference == request.guest_base_size;
+      const uint64_t trace_key = hash ^ (uint64_t(size) << 32);
+      if (font_probe_logged_.size() < 32 && font_probe_logged_.insert(trace_key).second) {
+        REXLOG_INFO("input_icons: {} font candidate {:016X} guest=0x{:08X} tiled={} "
+                    "endian={} decoded={} first_diff={} match={}", name,
+                    hash, request.guest_base_address, request.tiled,
+                    uint32_t(request.endianness), difference.has_value(),
+                    difference.value_or(0), matches);
+      }
+      if (matches) {
+        hashes->insert(hash);
+        REXLOG_INFO("input_icons: matched {} font atlas texture {:016X}", name, hash);
+      }
+      return matches;
     };
     const bool font = matches_font(ui::input_font::kRetailAtlasSize,
         retail_original, &font_hashes_, "retail");

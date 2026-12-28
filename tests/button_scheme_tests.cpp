@@ -650,6 +650,18 @@ int main() {
   std::vector<uint8_t> canonical;
   Check(UntileBc3Base(tiled.data(), tiled.size(), 512, true, 1, &canonical) &&
         canonical == blocks, "tiled endian-swapped BC3 did not round-trip");
+  Check(FirstBc3BaseDifference(tiled, 512, true, 1, blocks) == blocks.size(),
+        "allocation-free probe did not match tiled BC3");
+  tiled[9] ^= 1;
+  Check(FirstBc3BaseDifference(tiled, 512, true, 1, blocks) == 8,
+        "allocation-free probe did not report the first canonical mismatch");
+  Check(!FirstBc3BaseDifference(std::span(tiled).first(16), 512, true, 1, blocks),
+        "allocation-free probe accepted a truncated base");
+  const std::vector<uint8_t> partial_tile(132 * 132, 1);
+  Check(!FirstBc3BaseDifference(partial_tile, 132, true, 0, blocks),
+        "early mismatch concealed missing partial-tile padding");
+  Check(FirstBc3BaseDifference(blocks, 512, false, 0, blocks) == blocks.size(),
+        "allocation-free probe did not match linear BC3");
 
   auto shadow = Package(user, "one", "[buttons]\na_button = \"a.png\"\n");
   Write(shadow / "a.png", "PNG");

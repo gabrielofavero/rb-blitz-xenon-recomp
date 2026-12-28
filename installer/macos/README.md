@@ -37,8 +37,7 @@ fingerprints, commits atomically, and preserves existing local DLC and other
 extra files. With no `--source`, the existing `game/` must verify before building.
 
 The script selects `mac-arm64-release` or `mac-amd64-release` from the host CPU.
-It initializes a missing SDK, applies the complete tracked patch set with
-`scripts/setup/apply_sdk_patches.py`, configures with the selected Xcode's
+It initializes the pinned SDK if needed, configures with the selected Xcode's
 compilers/SDK, handles the first codegen/reconfigure cycle, and builds the game,
 Cocoa importer, and controller asset validator. MoltenVK's fetched dependencies
 stay under `out/macos/dependencies`; the Vulkan/loader/VMA/MoltenVK source pins are prepared under the configured `REXGLUE_VULKAN_SOURCE_ROOT`. Keep both source trees available for packaging their license notices.

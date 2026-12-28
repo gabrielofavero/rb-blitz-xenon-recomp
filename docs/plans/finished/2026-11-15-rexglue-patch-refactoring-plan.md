@@ -5,7 +5,7 @@
 has 71 SDK patches plus the unchanged nested patch. Confirmed retirements change
 four source files; seven consolidation families pass independent byte-equivalence
 gates. The original dated assessment is preserved below. Current dispositions are
-in the [complete patch ledger](../../../patches/README.md#current-stack-and-lineage-2026-11-17).
+in the [complete patch ledger](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md#current-stack-and-lineage-2026-11-17).
 
 ## Request and intended result
 
@@ -16,8 +16,8 @@ still useful. Consolidate related implementations and strengthen reproducibility
 The objective is a justified, reviewable stack, without an arbitrary patch-count
 target.
 
-The implementation lives in [the patch directory](../../../patches/rexglue-sdk),
-with its standing instructions in [patches/README.md](../../../patches/README.md).
+The implementation lives in [the patch directory](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/tree/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk),
+with its standing instructions in [patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md).
 The [build guide](../../tech-guides/build-and-run.md),
 [shader-cache study](../../engine/shader-cache.md), and
 [Vulkan performance study](../../engine/vulkan-performance.md) supply integration
@@ -264,7 +264,7 @@ The complete per-patch inventory, hashes, parent/SDK status, replay states,
 omissions and commands are captured under ignored
 `out/sdk-patch-refactor/2026-11-17/`: `audit.py`, `inventory.json`, `states.pkl`,
 `omissions.json`, `audit.log` and `original-patches/`. The
-[standing patch ledger](../../../patches/README.md#current-stack-and-lineage-2026-11-17)
+[standing patch ledger](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md#current-stack-and-lineage-2026-11-17)
 records one disposition, destination and consumer/component evidence for every
 original patch, including all additions after 0073 and the nested patch.
 

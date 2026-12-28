@@ -541,7 +541,7 @@ as unvalidated until it passes the same criteria.
 | S5 | Optional local native caches, then translated-bytecode caching only if profiling warrants it. | Reduced preparation time measured separately from gameplay; driver/GPU/SDK changes rebuild safely, with no lost portable records. |
 | S6 | Package recipes/manifest via [make_payload.ps1](../../../installer/tools/make_payload.ps1); update payload manifest/audit and installer behavior for any new files. | Fresh install/update prepares from user assets, never ships `.xsh` game bytes, preserves learned entries/saves, and passes packaging plus gameplay validation. |
 
-SDK changes must be reproducible through the project's [patch workflow](../../../patches/README.md),
+SDK changes must be reproducible through the project's [patch workflow](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md),
 not only edits inside the submodule. Run patch applicability checks, relevant renderer
 builds, focused concurrency/cache-format tests and both backend smoke tests as each
 package lands. Update this plan's status and the relevant settings/graphics/diagnostic

@@ -989,12 +989,19 @@ std::vector<std::vector<uint8_t>> ComposeIcons(const Image& image, uint32_t mip_
   }
   return levels;
 }
-bool UntileBc3Base(const uint8_t* guest, size_t guest_size, uint32_t width,
-                   bool tiled, uint32_t endianness, std::vector<uint8_t>* canonical) {
-  if (!guest || !canonical || !width || width % 4 || width > 2048 ||
-      guest_size < size_t(width) * width || endianness > 3) return false;
+namespace {
+
+bool ValidBc3Base(size_t guest_size, uint32_t width, uint32_t endianness) {
+  return width && width % 4 == 0 && width <= 2048 &&
+         guest_size >= size_t(width) * width && endianness <= 3;
+}
+
+template <typename Visitor>
+bool VisitBc3BaseBlocks(std::span<const uint8_t> guest, uint32_t width, bool tiled,
+                       uint32_t endianness, Visitor visit) {
+  constexpr std::array<uint32_t, 4> endian_xor{0, 1, 3, 2};
+  const uint32_t byte_order = endian_xor[endianness];
   const uint32_t pitch = width / 4;
-  canonical->resize(size_t(width) * width);
   for (uint32_t y = 0; y < pitch; ++y) {
     for (uint32_t x = 0; x < pitch; ++x) {
       uint32_t source = (y * pitch + x) * 16;
@@ -1005,26 +1012,49 @@ bool UntileBc3Base(const uint8_t* guest, size_t guest_size, uint32_t width,
         source = ((offset & ~511u) << 3) + ((y & 16) << 7) + ((offset & 448) << 2) +
                  (((((y & 8) >> 2) + (x >> 3)) & 3) << 6) + (offset & 63);
       }
-      if (size_t(source) + 16 > guest_size) return false;
-      uint8_t* destination = canonical->data() + (size_t(y) * pitch + x) * 16;
-      std::copy_n(guest + source, 16, destination);
-      switch (endianness) {
-        case 1: assets::SwapSixteenBitWords(destination, 16); break;
-        case 2:
-          for (uint32_t i = 0; i < 16; i += 4) {
-            std::swap(destination[i], destination[i + 3]);
-            std::swap(destination[i + 1], destination[i + 2]);
-          }
-          break;
-        case 3:
-          for (uint32_t i = 0; i < 16; i += 4) {
-            std::swap(destination[i], destination[i + 2]);
-            std::swap(destination[i + 1], destination[i + 3]);
-          }
-          break;
-      }
+      if (size_t(source) + 16 > guest.size()) return false;
+      const size_t destination = (size_t(y) * pitch + x) * 16;
+      if (!visit(guest.data() + source, destination, byte_order)) return true;
     }
   }
   return true;
+}
+
+}  // namespace
+
+bool UntileBc3Base(const uint8_t* guest, size_t guest_size, uint32_t width,
+                   bool tiled, uint32_t endianness, std::vector<uint8_t>* canonical) {
+  if (!guest || !canonical || !ValidBc3Base(guest_size, width, endianness)) return false;
+  canonical->resize(size_t(width) * width);
+  return VisitBc3BaseBlocks({guest, guest_size}, width, tiled, endianness,
+      [&](const uint8_t* source, size_t destination, uint32_t byte_order) {
+        for (uint32_t i = 0; i < 16; ++i)
+          (*canonical)[destination + i] = source[i ^ byte_order];
+        return true;
+      });
+}
+
+std::optional<size_t> FirstBc3BaseDifference(std::span<const uint8_t> guest, uint32_t width,
+                                            bool tiled, uint32_t endianness,
+                                            std::span<const uint8_t> expected) {
+  const size_t base_size = size_t(width) * width;
+  if (!ValidBc3Base(guest.size(), width, endianness) || expected.size() < base_size)
+    return std::nullopt;
+  // Whole 32-by-32 block tiles fit in base_size. For partial tiles, keep
+  // checking offsets after a mismatch to detect missing guest padding.
+  const bool complete_tiles = !tiled || width % (32 * 4) == 0;
+  size_t difference = base_size;
+  const bool valid = VisitBc3BaseBlocks(guest, width, tiled, endianness,
+      [&](const uint8_t* source, size_t destination, uint32_t byte_order) {
+        if (difference != base_size) return true;
+        for (uint32_t i = 0; i < 16; ++i) {
+          if (source[i ^ byte_order] != expected[destination + i]) {
+            difference = destination + i;
+            return !complete_tiles;
+          }
+        }
+        return true;
+      });
+  return valid ? std::optional(difference) : std::nullopt;
 }
 }  // namespace rb_blitz::controller_schemes

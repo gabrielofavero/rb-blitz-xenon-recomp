@@ -31,6 +31,7 @@ namespace timing = rb_blitz::diag::dlc_timing;
 std::atomic<bool> g_seen_discovery{false};
 thread_local bool g_state28_started = false;
 thread_local std::optional<timing::Clock::time_point> g_gate_start;
+thread_local std::optional<timing::Clock::time_point> g_catalog_wait_start;
 thread_local std::optional<std::vector<PendingDownload>> g_download_intent;
 thread_local std::vector<PendingDownload> g_discovery_candidates;
 thread_local std::uint64_t g_enumerating_deletion = 0;
@@ -44,6 +45,15 @@ void ClearDiscoveryStart() {
   g_state28_started = false;
   g_gate_start.reset();
   g_discovery_candidates.clear();
+}
+
+void PollAuthoredPanel(const PPCContext& ctx, uint8_t* base, uint32_t panel) {
+  // ServerConnectPanel's native poll omits UIPanel::Poll, which dispatches the
+  // authored progress and graphics poll and updates the directory's Flow.
+  PPCContext call = ctx;
+  call.r1.u32 -= 256;
+  call.r3.u32 = panel;
+  __imp__sub_824B5F68(call, base);
 }
 
 void ObserveDiscoveryStart(bool enumerating) {
@@ -85,6 +95,9 @@ void CaptureEnumeration() {
 
 void StartEnumeration() {
   CaptureEnumeration();
+  g_catalog_wait_start.reset();
+  REXLOG_INFO("dlc: native discovery started; catalog_ready={}",
+              rb_blitz::library::CatalogReady());
   if (const auto started = std::exchange(g_gate_start, std::nullopt)) {
     REXLOG_INFO("dlc_timing: gate_ready elapsed_ms={:.3f}",
                 timing::Milliseconds(timing::Clock::now() - *started));
@@ -100,6 +113,7 @@ void CaptureDownloadDiscoveryIntent() {
 void ClearDownloadDiscoveryIntent() {
   g_download_intent.reset();
   ClearDiscoveryStart();
+  g_catalog_wait_start.reset();
 }
 }  // namespace rb_blitz::dlc
 
@@ -111,7 +125,7 @@ void ClearDownloadDiscoveryIntent() {
 extern "C" REX_FUNC(sub_822CA460) {
   const bool enumerating = Be32(base + ctx.r3.u32 + 56) == 28;
   ObserveDiscoveryStart(enumerating);
-  if (enumerating && !rb_blitz::dlc::RefreshReadyForDiscovery()) {
+  if (enumerating && !rb_blitz::dlc::RefreshReadyForDiscovery(!g_discovery_candidates.empty())) {
     REXLOG_INFO("dlc: discovery is waiting for the library scan; yielding to the next frame");
     return;
   }
@@ -125,7 +139,7 @@ extern "C" REX_FUNC(sub_822CB618) {
   // Retail has no poll branch for state 28: advance normally runs synchronously
   // from set_state. Retry it here, only while this very panel is still in 28.
   // Leaving/unloading the screen therefore cancels the continuation naturally.
-  if (enumerating && rb_blitz::dlc::RefreshReadyForDiscovery()) {
+  if (enumerating && rb_blitz::dlc::RefreshReadyForDiscovery(!g_discovery_candidates.empty())) {
     // Resume as this frame's native operation on the live guest context. A
     // CallFrame copies only r1/r13/FPSCR: its uninitialized nonvolatile registers
     // and LR must not enter this native continuation or its callbacks. Returning
@@ -139,9 +153,25 @@ extern "C" REX_FUNC(sub_822CB618) {
   // after the required save/global-options sequence. Enumeration totals are
   // insufficient. Latch before native advance can reenter R3's continuation.
   rb_blitz::graphics::ObserveContentLoading(base,panel);
-  const bool finish = (g_enumerating_deletion || !g_enumerating_downloads.empty()) &&
-                      Be32(base + panel + 56) == 29 &&
-                      rb_blitz::dlc::NativeContentEnumerationReady(base);
+  const bool content_ready = Be32(base + panel + 56) == 29 &&
+                             rb_blitz::dlc::NativeContentEnumerationReady(base);
+  if (content_ready && !rb_blitz::dlc::DiscoveryCatalogReady()) {
+    // Ordinary discovery can enumerate and mount while the worker runs. Wait
+    // here before the guest can open a library or store with unfinished data.
+    if (!g_catalog_wait_start) {
+      g_catalog_wait_start = timing::Clock::now();
+      REXLOG_INFO("dlc: native content is ready; waiting for the song catalog");
+    }
+    PollAuthoredPanel(ctx, base, panel);
+    return;
+  }
+  if (content_ready && g_catalog_wait_start) {
+    REXLOG_INFO("dlc: song catalog ready after native content; wait_ms={:.3f}",
+                timing::Milliseconds(timing::Clock::now() - *g_catalog_wait_start));
+    g_catalog_wait_start.reset();
+  }
+  const bool finish = content_ready &&
+                      (g_enumerating_deletion || !g_enumerating_downloads.empty());
   __imp__sub_822CB618(ctx, base);
   if (finish && Be32(base + panel + 56) != 29) {
     rb_blitz::dlc::CompleteDeletionDiscovery(g_enumerating_deletion);
@@ -152,10 +182,7 @@ extern "C" REX_FUNC(sub_822CB618) {
     }
   }
   rb_blitz::graphics::PollLoading();
-  if (rb_blitz::graphics::GraphicsLoadingPending()) {
-    PPCContext call = ctx;
-    call.r1.u32 -= 256;
-    call.r3.u32 = panel;
-    __imp__sub_824B5F68(call,base);
-  }
+  const auto state = Be32(base + panel + 56);
+  if (state == 28 || state == 29 || rb_blitz::graphics::GraphicsLoadingPending())
+    PollAuthoredPanel(ctx, base, panel);
 }

@@ -654,7 +654,7 @@ No game/UI navigation was performed for this delivery.
   advancing/wrapping a horizontal select, the restart prompt only when leaving the root, the demo
   named in Target, the DLC page regrouped (*Refresh Music Library* now on the main menu), On/Off
   booleans, `Overscan: On`, Gameplay regrouped, Depth of Field moved to Graphics, a new Display row
-  (Windowed/Borderless/Full Screen, [patch 0016](../../patches/README.md)), Video regrouped — **plus
+  (Windowed/Borderless/Full Screen, [patch 0016](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)), Video regrouped — **plus
   Controller Settings cutover (P11b)**: `kGameOwnedRows` no longer travel on the command line, the target
   moves through migration (not `--ultimate_mode`/`--license_mask`), and
   `profile_controller_rows_only` defaults true.
@@ -721,7 +721,7 @@ No game/UI navigation was performed for this delivery.
 - **The window follows the resolution now (P2 of the installed-game review, 2026-10-14)**: the boot
   writes `video_mode_width/height` (the presenter scales into a region of the frame's own shape),
   `window_width/height` when the decorated window would not fit the desktop's usable area, and
-  `window_resizable = false` ([patch 0017](../../patches/rexglue-sdk/0016-desktop-display-mode.patch)) —
+  `window_resizable = false` ([patch 0017](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0016-desktop-display-mode.patch)) —
   measured: a first run with **nothing stored** reaches 2560x1080 on this machine's 21:9 primary with
   a 2354x993 client and no `WS_THICKFRAME`. The game window is deliberately one size; the Controller
   Settings utility is untouched. See [graphics.md](graphics.md) part 3 §11.
@@ -849,7 +849,7 @@ game-side and Controller Settings-side consequences listed after them:
 9. **Depth of Field** moved to Audio & Video → Video → Graphics (it is a graphics row, not a
    gameplay one).
 10. **A Display row exists** (Windowed / Borderless / Full Screen) — a new setting
-    (`SettingId::kDisplay`), a new SDK cvar and the third window mode ([patch 0016](../../patches/README.md)),
+    (`SettingId::kDisplay`), a new SDK cvar and the third window mode ([patch 0016](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)),
     applied through `DisplayToCvars`.
 11. **Video regrouped**: the Display group (Display, Resolution, V-Sync), the Graphics group
     (Anti-Aliasing, Anisotropic Filtering, Depth of Field), then Renderer.

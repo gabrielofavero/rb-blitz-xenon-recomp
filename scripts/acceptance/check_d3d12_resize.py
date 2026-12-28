@@ -4,6 +4,7 @@
 import argparse
 from bisect import bisect_left
 import csv
+from datetime import datetime
 from pathlib import Path
 import re
 
@@ -20,10 +21,16 @@ FAILURE = re.compile(
     r"D3D12 resize waiting for complete source|guest output resize waiting for retirement"
 )
 STAGED = re.compile(
-    r"D3D12 adaptive resize context=(interface|gameplay) tier=(\d+)p guest=(\d+)x(\d+) "
+    r"D3D12 (?:adaptive|profile) resize context=(interface|gameplay) tier=(\d+)p guest=(\d+)x(\d+) "
     r"boundary=frame_reset steps=(\d+) max_guest_prepare_ms=([\d.]+) "
     r"guest_commit_ms=([\d.]+) prepare_us=(\d+) commit_us=(\d+)"
 )
+XBOX_DOWNSHIFT = re.compile(
+    r"render: mobile scale mode=(?:quality|performance) context=interface "
+    r"route=\d+ tier=(\d+)p .* status=trial next=(\d+)p"
+)
+XBOX_PREPARED_ATTACHMENT = "Xbox D3D12 resize used prepared attachment:"
+XBOX_UNPREPARED_ATTACHMENT = "Xbox D3D12 resize attachment requires first-use allocation:"
 XBOX_COMPACT = re.compile(r"Xbox D3D12 scaled resolve compact retry: merged=(\d+) compact=(\d+) bytes")
 XBOX_MENU_RESIZE = re.compile(
     r"render: mobile resize mode=(quality|performance) context=interface tier=(\d+)p "
@@ -42,12 +49,18 @@ XBOX_BUDGET_ACCEPTED = re.compile(
 )
 
 
-def check(log, *, require_gameplay_trial=False, frame_timing=None, max_frame_ms=None):
+def check(log, *, require_gameplay_trial=False, frame_timing=None, max_frame_ms=None,
+          xbox_max_publication_ms=None, require_xbox_preflight=False):
     increases = decreases = retirements = 0
     previous = None
     pending = []
     gameplay_trials = []
+    reused_gameplay_attachment = False
     for number, line in enumerate(log, 1):
+        if xbox_max_publication_ms is not None and (shift := XBOX_DOWNSHIFT.search(line)):
+            old_tier, new_tier = map(int, shift.groups())
+            if old_tier - new_tier > 90:
+                raise ValueError(f"line {number}: Xbox downshift skipped tiers ({old_tier}p to {new_tier}p)")
         if FAILURE.search(line):
             raise ValueError(f"line {number}: {line.rstrip()}")
         if RETIREMENT in line and increases + decreases:
@@ -56,9 +69,16 @@ def check(log, *, require_gameplay_trial=False, frame_timing=None, max_frame_ms=
             context, tier, width, height, steps, _, _, begin, end = trial.groups()
             if int(steps) < 2 or int(begin) >= int(end):
                 raise ValueError(f"line {number}: invalid staged resize timing")
-            pending.append((number, (int(width), int(height))))
+            commit_time = datetime.fromisoformat(line[:23]) if xbox_max_publication_ms is not None else None
+            if require_xbox_preflight and " preflight=ready" not in line:
+                raise ValueError(f"line {number}: committed resize before Xbox preflight was ready")
+            pending.append((number, (int(width), int(height)), commit_time, context))
             if context == "gameplay":
                 gameplay_trials.append((int(tier), int(begin), int(end)))
+        if XBOX_PREPARED_ATTACHMENT in line and pending and pending[0][3] == "gameplay":
+            reused_gameplay_attachment = True
+        if require_xbox_preflight and pending and XBOX_UNPREPARED_ATTACHMENT in line:
+            raise ValueError(f"line {number}: allocated an attachment after Xbox resize commit")
         if not (resize := RESIZE.search(line)):
             continue
         old_width, old_height, width, height = map(int, resize.groups()[:4])
@@ -68,7 +88,12 @@ def check(log, *, require_gameplay_trial=False, frame_timing=None, max_frame_ms=
             raise ValueError(f"line {number}: resize sequence has a gap")
         previous = width, height
         if pending and pending[0][1] == previous:
-            pending.pop(0)
+            _, _, commit_time, _ = pending.pop(0)
+            if commit_time is not None:
+                elapsed_ms = (datetime.fromisoformat(line[:23]) - commit_time).total_seconds() * 1000
+                if not 0 <= elapsed_ms <= xbox_max_publication_ms:
+                    raise ValueError(f"line {number}: Xbox resize took {elapsed_ms:.0f} ms to publish "
+                                     f"(budget {xbox_max_publication_ms:g} ms)")
         increases += height > old_height
         decreases += height < old_height
     if not (increases and decreases and retirements):
@@ -80,6 +105,8 @@ def check(log, *, require_gameplay_trial=False, frame_timing=None, max_frame_ms=
         raise ValueError(f"line {pending[0][0]}: staged resize never published at {pending[0][1]}")
     if require_gameplay_trial and not gameplay_trials:
         raise ValueError("no staged adaptive resize during gameplay")
+    if require_xbox_preflight and not reused_gameplay_attachment:
+        raise ValueError("no prepared attachment used during a gameplay resize")
     if frame_timing is not None:
         check_gameplay_cadence(frame_timing, gameplay_trials, max_frame_ms)
     return increases, decreases, retirements
@@ -165,11 +192,17 @@ def main():
     parser.add_argument("--frame-timing", type=Path, help="guest-frame-timing.csv from this run")
     parser.add_argument("--max-frame-ms", type=float,
                         help="maximum guest swap interval during preparation and the first three swaps after commit")
+    parser.add_argument("--xbox-max-publication-ms", type=float,
+                        help="check adjacent Xbox menu downshifts and limit the commit-to-publication interval")
+    parser.add_argument("--require-xbox-preflight", action="store_true",
+                        help="require ready preflight at commit and a prepared attachment used in gameplay")
     args = parser.parse_args()
     if (args.frame_timing is None) != (args.max_frame_ms is None):
         parser.error("--frame-timing and --max-frame-ms must be supplied together")
     if args.max_frame_ms is not None and not args.max_frame_ms > 0:
         parser.error("--max-frame-ms must be positive")
+    if args.xbox_max_publication_ms is not None and not args.xbox_max_publication_ms > 0:
+        parser.error("--xbox-max-publication-ms must be positive")
     try:
         with args.log.open(encoding="utf-8-sig", errors="replace") as log:
             if args.xbox_compact_minimum_height is not None:
@@ -184,10 +217,14 @@ def main():
                 with args.frame_timing.open(encoding="utf-8-sig", newline="") as timing:
                     increases, decreases, retirements = check(
                         log, require_gameplay_trial=True, frame_timing=timing,
-                        max_frame_ms=args.max_frame_ms)
+                        max_frame_ms=args.max_frame_ms,
+                        xbox_max_publication_ms=args.xbox_max_publication_ms,
+                        require_xbox_preflight=args.require_xbox_preflight)
             else:
                 increases, decreases, retirements = check(
-                    log, require_gameplay_trial=args.require_gameplay_trial)
+                    log, require_gameplay_trial=args.require_gameplay_trial,
+                    xbox_max_publication_ms=args.xbox_max_publication_ms,
+                    require_xbox_preflight=args.require_xbox_preflight)
     except (KeyError, OSError, ValueError) as error:
         parser.exit(1, f"D3D12 resize check failed: {error}\n")
     print(f"D3D12 resize: {increases} increases, {decreases} decreases, "

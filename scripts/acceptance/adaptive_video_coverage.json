@@ -164,6 +164,16 @@
       "pending": "Importer 1.0.20.0 failed 4-sample D3D12 allocations during song entry and faulted on the GPU command thread after applying 1530p. Matched performance and memory captures need a newly packaged build on both console models."
     },
     {
+      "id": "XBOX-RENDER-07",
+      "scenario": "With a warmed library, Xbox Series controller glyphs, and native AA, play two songs through the Results breakdown on Series X. Exercise both directions of a live gameplay resize, the staged return to interface resolution at Results, and a live resize in the song library afterward. Confirm adjacent menu downshifts and check HDMI for black frames or repeats beyond the steady cadence of the selected mode. Separately hold the menu at 2160p in Quality if admitted, and record the app headroom under the same HDMI mode. Repeat the Results route on Series S at an admitted tier.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
+      "automation": {
+        "logs": "With shader compile tracing enabled, run python scripts/acceptance/check_xbox_song_entry.py GAME_LOG --menu-height 2160 --menu-samples 3 --gameplay-height 1530 for the Series X path. On Series S, use the admitted menu and gameplay tiers. Run python scripts/acceptance/check_d3d12_resize.py GAME_LOG --require-gameplay-trial --require-xbox-preflight --xbox-max-publication-ms BUDGET_MS to check native attachment reuse, adjacent menu downshifts, and commit-to-publication timing. Add --frame-timing GUEST_CSV --max-frame-ms FRAME_BUDGET_MS to check guest cadence through preparation and commit. Pair with synchronized HDMI capture to detect black or repeated frames beyond steady cadence."
+      },
+      "host_checks": ["button_scheme", "gpu_memory_retention", "mobile_render_scale_policy", "scaled_resolve_segments", "present_resize"],
+      "pending": "Importer 1.0.22.0 took 381 ms to publish an in-song promotion, dropped from 1710p to 720p twice after Results, and showed a 217 ms black interval on a library promotion in DVR. The updated importer still needs qualification of gameplay cadence, library and Results continuity, and sustained memory headroom on both console models."
+    },
+    {
       "id": "D3D12-ADAPTIVE-01",
       "scenario": "With dynamic resolution enabled and enough headroom, warm the song library above the active gameplay tier. Play a pinned song through at least one in-song tier change. Open Pause, resume, and return to the library, repeating to exercise both directions. Verify that preparation spans separate frames, the commit occurs at native frame reset, and a complete frame publishes at the new extent. Review all captured frames around each transition for tiled strips, repeated frames or stretching.",
       "targets": ["windows-x86_64-d3d12", "windows-arm64-d3d12", "xbox-series-s-d3d12", "xbox-series-x-d3d12"],

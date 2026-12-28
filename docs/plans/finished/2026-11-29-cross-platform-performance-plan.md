@@ -34,7 +34,7 @@ from 25.56 to 12.34 ms, with a 51.6–53.4% reduction across three matched
 song-window blocks before the Windows default change.
 Source baseline is title
 revision `950444a5` and
-[the ReXGlue v0.11.0 production stack](../../../patches/rexglue-sdk-v0.11/README.md).
+[the ReXGlue v0.11.0 production stack](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk-v0.11/README.md).
 
 ## 1. Goal and priorities
 
@@ -91,7 +91,7 @@ the scene or requiring faster hardware. [ReXGlue graphics architecture](https://
 | Backend `IssueSwap` and presenter `DriverPaintAndPresent` | The backends prepare guest output and then paint through the presenter, with separate buffering and synchronization. | R7 tests removing eligible intermediate outputs and unnecessary wakeups or paints. |
 
 These code paths establish where work can occur. Their frequency, cost and
-benefit from a refactor require new measurements. Use the [active patch ledger](../../../patches/rexglue-sdk-v0.11/README.md)
+benefit from a refactor require new measurements. Use the [active patch ledger](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk-v0.11/README.md)
 to reuse existing texture conversion, descriptor caching, upload hoisting,
 pipeline preparation, range-backed resolves and cache-lifetime work.
 

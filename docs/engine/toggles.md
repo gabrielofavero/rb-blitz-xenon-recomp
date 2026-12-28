@@ -172,14 +172,14 @@ restart-scoped) adds ordinary draw-pass timestamp spans to
 `gpu.xenos.gpu_timing` captures. Frame reports keep submission totals
 separate from the inclusive draw, resolve and attachment spans. Use
 short captures because MoltenVK timestamp sampling can add Metal work.
-[SDK patch 0120](../../patches/rexglue-sdk-v0.11/0120-vulkan-draw-pass-exit-diagnostics.patch)
+[SDK patch 0120](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/e4f430f0068bded110b31577ab79612a64f3dbe8)
 
 `gpu.vulkan.apple_name_fragment_shaders` (Apple Vulkan, default
 **false**, restart-scoped) names MoltenVK guest fragment entry points
 by microcode hash and translation key. Use Metal GPU Counters in
 Instruments to sample the named programs. `gpu.xenos.dump_shaders`
 can save the matching guest microcode and Vulkan translation.
-[SDK patch 0120](../../patches/rexglue-sdk-v0.11/0120-vulkan-draw-pass-exit-diagnostics.patch)
+[SDK patch 0120](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/e4f430f0068bded110b31577ab79612a64f3dbe8)
 
 `gpu.vulkan.apple_static_transfer_pitch` (Apple MoltenVK, default
 **false**, restart-scoped) specializes ownership transfer shaders using
@@ -188,7 +188,7 @@ integer division in source coordinate calculation. Each used pitch can
 create a shader variant. Set `apple_static_transfer_pitch = true` under
 `[gpu.vulkan]` in `rb_blitz.toml` or pass
 `--gpu.vulkan.apple_static_transfer_pitch=true` at launch.
-[SDK patch 0127](../../patches/rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch)
+[SDK patch 0127](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/80e5febf2a6be2f2ec8816a535259db782576355)
 
 `gpu.vulkan.apple_reciprocal_transfer_pitch` (Apple MoltenVK, default
 **false**, restart-scoped) replaces the primary source tile division and
@@ -196,14 +196,14 @@ remainder with exact integer multiply, shift and subtract. Source pitches
 share the same pipelines, including the ones prepared by the iOS live
 resize warmup. Blitz enables this on iOS outside safe graphics. The static
 pitch setting takes precedence when enabled.
-[SDK patch 0127](../../patches/rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch)
+[SDK patch 0127](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/80e5febf2a6be2f2ec8816a535259db782576355)
 
 `gpu.vulkan.apple_share_paint_fence` (Apple MoltenVK, SDK default **false**,
 restart-scoped) retires overlay resources on the same submission fence as
 the paint. This removes the empty submission used solely to signal the UI
 fence. Blitz enables this on iOS outside safe graphics. Set it to false
 for a matched comparison with the separate UI fence.
-[SDK patch 0133](../../patches/rexglue-sdk-v0.11/0133-ios-vulkan-overlay-paint-fence.patch)
+[SDK patch 0133](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/f86182b2be6e8001ee22ebf26d2b63a14c114332)
 
 `gpu.vulkan.apple_blitz_unsigned_filter` (Apple MoltenVK, default **false**,
 restart-scoped) removes component conversion branches from the Blitz 15-tap
@@ -216,7 +216,7 @@ while the variant compiles or if creation fails. Set
 for a matched capture. The opt-in variant stays out of portable pipeline
 storage. The M1 fixture measures the eligible fragment in isolation. Whole-song
 performance and iPhone thermal behavior still need device measurements.
-[SDK patch 0139](../../patches/rexglue-sdk-v0.11/0139-moltenvk-blitz-unsigned-filter.patch)
+[SDK patch 0139](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/fdbf4020c09baab02237b08a8edc8338bb57cb12)
 
 `gpu.vulkan.apple_display_timing_capture` (Apple Vulkan, default empty,
 restart-scoped) accepts a CSV output path. It records the drawable and
@@ -229,7 +229,7 @@ shutdown or when iOS backgrounds the app. On iOS, set the path to
 `Diagnostics/apple-display.csv` to write under the app's Documents folder.
 `matched_performance.py guest-song` can align those receipts to a song
 window with `--apple-display`. Record the loaded MoltenVK binary's hash
-before using these rows for displayed-frame qualification. [SDK patch 0126](../../patches/rexglue-sdk-v0.11/0126-apple-drawable-display-timing.patch)
+before using these rows for displayed-frame qualification. [SDK patch 0126](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/33ad92a430d76f1e34bd9366eb9a2d66e624cf27)
 
 `gpu.vulkan.ios_moltenvk_perf_log` (iOS MoltenVK, default **false**,
 restart-scoped) enables native driver performance tracking. The
@@ -239,7 +239,7 @@ acquisition and asynchronous queue waits. `ios_moltenvk_shaders` reports
 shader translation, library and pipeline compilation, and cache activity
 when observed. Metal commit-to-completion time includes waits and can
 overlap other submissions. Compare tracking on and off for capture overhead.
-[SDK patch 0134](../../patches/rexglue-sdk-v0.11/0134-ios-moltenvk-performance-log.patch)
+[SDK patch 0134](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/12854edeaae64d1a1f7ad79c1a6df9790a4f399b)
 
 `gpu.xenos.compact_rgba8_render_targets` (SDK default **false**, restart)
 starts eligible single-sample RGBA8 targets with fewer physical rows.
@@ -352,7 +352,7 @@ default false, startup-only) admits a Vulkan framebuffer path on a selected
 integrated adapter to the same upload batching. It requires the master setting
 above. The regular path applies when the device, renderer or draw is ineligible.
 The startup log records adapter, framebuffer and enablement checks for an
-explicit trial. [SDK patch 0070](../../patches/rexglue-sdk-v0.11/0070-moltenvk-upload-batching.patch).
+explicit trial. [SDK patch 0070](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/5e46ff0b9b2bf761587f09756e0df4d72ed934a1).
 
 The menu-return refresh is part of every boot and has no diagnostic toggle. After a durable
 settings commit, the guest rebuilds the splash rows and authored library header using current

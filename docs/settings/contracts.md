@@ -70,9 +70,8 @@ this document.
 
 ### 1.1 Build and test commands (re-checked, measured)
 
-Toolchain bootstrap is one-time per checkout (`scripts/setup/repair_flat_symlinks.ps1`, then
-`scripts/setup/apply_sdk_patches.ps1` — 18 patches; it exits 1 on any **unexpected** edit inside
-`rexglue-sdk/`, including untracked directories).
+At this investigation's baseline, setup repaired symlinks and replayed 18 SDK patches.
+Current builds use the pinned SDK fork. See the [SDK checkout instructions](../tech-guides/build-and-run.md#sdk-checkout).
 
 ```powershell
 # Repository root

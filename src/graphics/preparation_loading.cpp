@@ -361,9 +361,8 @@ void ObserveContentLoading(uint8_t* base, uint32_t panel) {
   const auto u32 = [&](uint32_t p) { return rex::memory::load_and_swap<uint32_t>(base+p); };
   if (u32(panel+56) != 29) return;
 #if defined(RB_BLITZ_XBOX_UWP)
-  // The host DLC catalogue is published before this native mount state. The
-  // Xbox backend can create portable PSOs on its existing background workers
-  // while the title mounts songs. Menu release still needs native content ready.
+  // The validated sources are published before this native mount state. The
+  // Xbox backend can create portable PSOs while the title mounts songs.
   if (content_phase == ContentPhase::kWaitingForMount) content_phase = ContentPhase::kMounting;
 #endif
   const auto content = u32(0x8280A64C);

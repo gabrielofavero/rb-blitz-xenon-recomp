@@ -60,10 +60,9 @@ jobs:
           }
           Write-Host "game data: ok"
 
-      - name: The SDK submodule's links and patches
+      - name: Repair flattened submodule symlinks
         run: |
           pwsh -File scripts\setup\repair_flat_symlinks.ps1
-          pwsh -File scripts\setup\apply_sdk_patches.ps1
 
       - name: Build the game
         run: |

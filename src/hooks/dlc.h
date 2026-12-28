@@ -77,10 +77,11 @@ void DrainRefreshForRestart();
 // drawing is published when the connect panel next reaches the barrier.
 void PublishPendingRefresh();
 
-// Nonblocking discovery barrier. Publish a completed scan on the guest thread and
-// return false while work remains. The connect panel retries on its next poll,
-// before creating any aggregate enumerators (which snapshot the package list).
-bool RefreshReadyForDiscovery();
+// Publish a completed scan before the native enumerators snapshot the sources.
+// An install receipt also needs the catalog of that snapshot before enumeration.
+bool RefreshReadyForDiscovery(bool needs_install_catalog);
+// Keep song management and store data current at the native menu boundary.
+bool DiscoveryCatalogReady();
 std::uint64_t DeletionRevisionForDiscovery();
 bool NativeContentEnumerationReady(const uint8_t* base);
 void CompleteDeletionDiscovery(std::uint64_t revision);

@@ -17,8 +17,8 @@ python scripts/android/build.py --sdk '<sdk>' --ndk '<ndk>' --gradle '<gradle>/b
   --mode importer --abi x86_64
 ```
 
-The script replays the SDK patches, builds native host tools, cross-compiles the Android title and
-setup libraries, and stages the APK. Use `--abi arm64-v8a` for an ARM64 development device. The
+The script uses the pinned SDK fork to build native host tools, cross-compile the Android title and
+setup libraries, and stage the APK. Use `--abi arm64-v8a` for an ARM64 development device. The
 current APK is written to `out/android/packages/` and the stage to `out/android/stage/`.
 
 `--mode bundled` produces a private debug APK with the verified base assets. The importer mode is

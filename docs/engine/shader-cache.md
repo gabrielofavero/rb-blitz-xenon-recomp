@@ -14,7 +14,7 @@ across parts on purpose.
 
 ## SDK maintenance evidence (2026-11-17)
 
-The [current SDK patch ledger](../../patches/README.md#current-stack-and-lineage-2026-11-17)
+The [legacy SDK patch ledger](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md#current-stack-and-lineage-2026-11-17)
 records source-equivalent consolidation of preparation accounting/lifecycle and
 native cache rejection replacement. Payload readiness, audio scheduling and
 nonblocking pipeline publication keep separate patch boundaries. Translator
@@ -1435,17 +1435,16 @@ launch (`CanLaunchModule`, SDK patch 0030), instead of silently leaving a bypass
 While pending, the guest changes its own `status.lbl` to **Checking graphics
 cache...** or **Preparing graphics... completed / required**. It writes its own
 loaded directory's `current_content` / `total_content` properties; the original
-Flow draws `progress_bar.grp` and `content_percent.lbl`. Unknown totals remain
--1, which hides the determinate bar. These are graphics-owned values: the DLC
-progress object's counts and lifetime are never reused or overwritten.
-No host drawing or overlay is added.
+Flow draws `progress_bar.grp` and `content_percent.lbl`. An unknown total holds
+the measured discovery fill. The host continues to track the native counts
+separately from the displayed fill.
 
 The ServerConnectPanel native poll does not call generic UIPanel Poll. The hook
-therefore calls the original base `0x824B5F68` only while graphics is pending,
-on isolated registers and a reserved stack frame. That dispatches the authored
-`poll` method and keeps the directory polling. This path runs with mouse navigation
-disabled and does not depend on host input polling; its visual behavior is unproven
-until a UI run. Native polling, window events and GPU submission continue.
+calls the original base `0x824B5F68` during discovery states 28 and 29 and while
+graphics is pending, using isolated registers and a reserved stack frame. That
+dispatches the authored `poll` method and keeps the directory polling. The same
+guest Flow receives the current discovery or graphics progress. This path also
+runs with mouse navigation disabled.
 
 `rbbz-graphics/` queries ride the already proven guest `file_exists` builtin ABI;
 current/total return integer DataNodes, and all other files retain their normal

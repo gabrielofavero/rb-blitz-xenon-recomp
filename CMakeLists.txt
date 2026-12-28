@@ -92,17 +92,14 @@ endif()
 set(REXGLUE_GPU_VULKAN "${REXGLUE_USE_VULKAN}")
 set(REXGLUE_VULKAN_SOURCE_ROOT "${CMAKE_BINARY_DIR}/_deps/rex-vulkan"
     CACHE PATH "Prepared pinned Vulkan dependency sources")
-set(REXGLUE_MOLTENVK_CANONICAL_PATCH
-    "${CMAKE_CURRENT_SOURCE_DIR}/patches/rexglue-sdk-v0.11/thirdparty/moltenvk/0001-retain-presentation-drawable.patch")
-
 # The SDK's thirdparty configuration forces BUILD_TESTING=OFF for its dependencies.
 # Preserve an explicit parent request so our host diagnostics/tests can still build.
 if(DEFINED BUILD_TESTING)
     set(RBBLITZ_REQUESTED_BUILD_TESTING "${BUILD_TESTING}")
 endif()
-set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rexglue-sdk" CACHE PATH "Patched SDK source checkout")
+set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rexglue-sdk" CACHE PATH "ReXGlue SDK for Blitz source checkout")
 if(NOT EXISTS "${REXSDK_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR "Initialize the pinned SDK and apply the repository patches first")
+    message(FATAL_ERROR "Initialize the pinned SDK with git submodule update --init --recursive")
 endif()
 # SDK install-relative paths require an absolute prefix. glslang's Windows
 # default must not replace the project's prefix during a later regeneration.
@@ -114,7 +111,7 @@ if(NOT IS_ABSOLUTE "${CMAKE_INSTALL_PREFIX}")
 endif()
 set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT FALSE)
 
-option(RBBLITZ_USE_INSTALLED_SDK "Use the installed patched SDK instead of building its sources" OFF)
+option(RBBLITZ_USE_INSTALLED_SDK "Use the installed ReXGlue SDK for Blitz instead of building its sources" OFF)
 if(RBBLITZ_USE_INSTALLED_SDK)
     find_package(rexglue 0.11.0 EXACT REQUIRED CONFIG)
     # Offline catalogue tools use the SDK's exact source-pinned hash algorithm.
@@ -1163,8 +1160,6 @@ if(BUILD_TESTING)
             COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/dev_windows_tests.ps1")
     endif()
-    add_test(NAME sdk_nested_patches
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/sdk_nested_patch_tests.py")
     if(WIN32)
         # Set the inherited Windows error mode before a payload test starts, so even
         # faults during startup end in CTest's log instead of opening a desktop dialog.
@@ -1416,8 +1411,6 @@ if(BUILD_TESTING)
         add_test(NAME vulkan_texture_conversion COMMAND rb_blitz_vulkan_texture_conversion_tests)
         set_tests_properties(vulkan_texture_conversion PROPERTIES SKIP_RETURN_CODE 77)
     endif()
-    add_test(NAME sdk_patch_stack
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/sdk_patch_stack_tests.py")
     if(WIN32 AND TARGET rex::gpu-xenos-d3d12)
         add_executable(rb_blitz_xbox_guest_view_backing_tests tests/xbox_guest_view_backing_tests.cpp)
         target_include_directories(rb_blitz_xbox_guest_view_backing_tests PRIVATE "${REXSDK_DIR}/src")
@@ -2433,11 +2426,23 @@ if(BUILD_TESTING)
         get_target_property(RBBLITZ_TEST_RUNTIME ${RBBLITZ_TEST_TARGET} REXGLUE_RUNTIME_FILES)
         if(RBBLITZ_TEST_LINKS MATCHES "rex::" AND NOT RBBLITZ_TEST_RUNTIME)
             rexglue_configure_target(${RBBLITZ_TEST_TARGET})
-            # Every test shares its binary directory; serialize DLL staging.
+            # Keep the runtime tests in dependency order.
             if(RBBLITZ_LAST_STAGED_TEST)
                 add_dependencies(${RBBLITZ_TEST_TARGET} ${RBBLITZ_LAST_STAGED_TEST})
             endif()
             set(RBBLITZ_LAST_STAGED_TEST ${RBBLITZ_TEST_TARGET})
+        endif()
+    endforeach()
+endif()
+
+if(WIN32 AND CMAKE_GENERATOR MATCHES "^Ninja")
+    # These targets copy runtime DLLs into a shared output directory after linking.
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS rb_blitz_runtime_stage=1)
+    get_property(RBBLITZ_BUILD_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(RBBLITZ_BUILD_TARGET IN LISTS RBBLITZ_BUILD_TARGETS)
+        get_target_property(RBBLITZ_RUNTIME_FILES ${RBBLITZ_BUILD_TARGET} REXGLUE_RUNTIME_FILES)
+        if(RBBLITZ_RUNTIME_FILES)
+            set_property(TARGET ${RBBLITZ_BUILD_TARGET} PROPERTY JOB_POOL_LINK rb_blitz_runtime_stage)
         endif()
     endforeach()
 endif()

@@ -201,7 +201,7 @@ Do not clear a disabled source's corresponding button bits after devices have me
 also erase an enabled controller pressing the same button. Prefer title-owned physical-source
 sampling and exclusion of SDK MnK synthesis from this title's input factory. If a narrow SDK seam
 is necessary to preserve provenance, deliver it through the existing patch workflow under
-[patches/](../../../patches/README.md), with SDL and XInput coverage. Do not silently allow
+[patches/](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md), with SDL and XInput coverage. Do not silently allow
 `mnk_mode`/`keybind_*` to bypass the gates; explicitly define and log their compatibility handling.
 
 Generalize the synthetic connection currently supplied by `MousePad`: keyboard-only and

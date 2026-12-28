@@ -1273,7 +1273,14 @@ void PublishPendingRefresh() {
               JoinLibraryRoots(g_library_roots));
 }
 
-bool RefreshReadyForDiscovery() {
+bool DiscoveryCatalogReady() {
+  if (library::CatalogReady()) return true;
+  content_progress::ObserveDiscoveryGate(content_progress::Phase::kIndexing);
+  store::RequestLibraryRefresh("native song discovery");
+  return false;
+}
+
+bool RefreshReadyForDiscovery(bool needs_install_catalog) {
   using content_progress::Phase;
   const auto scanning = [] {
     content_progress::ObserveDiscoveryGate(Phase::kScanning);
@@ -1292,11 +1299,7 @@ bool RefreshReadyForDiscovery() {
     RefreshConfigured();
     return scanning();
   }
-  if (!library::CatalogReady()) {
-    content_progress::ObserveDiscoveryGate(Phase::kIndexing);
-    store::RequestLibraryRefresh("native song discovery");
-    return false;
-  }
+  if ((needs_install_catalog || deletion) && !DiscoveryCatalogReady()) return false;
   content_progress::ObserveDiscoveryGate(Phase::kEnumerating);
   return true;
 }

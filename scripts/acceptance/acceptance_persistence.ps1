@@ -45,10 +45,7 @@
 # The corrupt cases deliberately do not require the damaged file to be restored -
 # whatever the title does with it is reported instead.
 #
-# NtWriteFile carries no trace call in the pinned SDK, so the [NtWriteFile] lines
-# this script reads only exist after
-# patches/rexglue-sdk/0003-trace-ntwritefile-and-scatter-reads.patch, which also
-# traces NtReadFileScatter (apply with scripts/setup/apply_sdk_patches.ps1).
+# The pinned SDK emits NtWriteFile and NtReadFileScatter at noisy trace level.
 #
 # Usage:
 #   .\scripts\acceptance\acceptance_persistence.ps1

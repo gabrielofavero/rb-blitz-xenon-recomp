@@ -59,7 +59,7 @@ settings migration are implemented. Open-panel reflow and release acceptance rem
 
 - Remove both rows and any empty parent page from mobile Help & Options and any mobile graphics boot flow that exposes them. Audit generated settings records, reset and restore defaults, graphics recovery, and service code that uses orientation to choose scale or aspect. Replace those mobile dependencies with current window geometry.
 - Preserve old TOML keys and provenance on read or an unrelated write so copied settings still work on desktop. Cover the legacy single key and conflicting split keys, with a fresh launch, in-place upgrade and restore on both mobile platforms. Retain desktop labels and tests where still used. [Schema](../../../src/settings/schema.cpp) · [Store and migration](../../../src/settings/store.cpp) · [Graphics boot rows](../../../src/settings/graphics_boot.cpp) · [Settings UI](../../../src/ui/settings_screen.cpp)
-- If SDK changes are needed, inspect the owning patch and its corrections first. The existing scopes include Vulkan attachment retirement in 0128, iOS mailbox retirement in 0130, iOS memory receipts in 0132, and overlay paint fences in 0133. Update the owner for the same responsibility. Document platform, architecture and backend scope and replay the full active stack for SDK changes. [Patch ledger](../../../patches/README.md)
+- If SDK changes are needed, inspect the owning patch and its corrections first. The existing scopes include Vulkan attachment retirement in 0128, iOS mailbox retirement in 0130, iOS memory receipts in 0132, and overlay paint fences in 0133. Update the owner for the same responsibility. Document platform, architecture and backend scope and replay the full active stack for SDK changes. [Patch ledger](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)
 - **Exit gate.** Upgraded and clean mobile installs follow the OS with no orientation page. Legacy settings and the existing rotation behavior still work on desktop, with Xbox covered as a regression check.
 
 ### 5. Run the live rotation pass on macOS
@@ -155,7 +155,7 @@ Vulkan's existing resource retirement path. Per-allocation Android telemetry,
 settled memory, paint timing, repeated flips, and actual render extents on
 both devices remain open.
 [Render boundary](../../../src/hooks/render_settings.cpp) ·
-[Vulkan receipts](../../../patches/rexglue-sdk-v0.11/0135-vulkan-window-geometry-receipts.patch) ·
+[Vulkan receipts](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/1359008f0bde35b95aca0ece3caa994cb2dc6911) ·
 [iOS settling](../../../src/settings/ios_resize_settling.h)
 
 ### 2026-12-05 — Live interface and input

@@ -58,32 +58,26 @@ select Release. The x86-64 presets target `x86-64-v2`; ARM64 presets target
 
 ### SDK checkout
 
-Clone the repository, enter it, and initialize its pinned dependencies:
+Clone the repository, enter it, and initialize its pinned dependencies. Sync the
+URL first when updating an older checkout:
 
 ```sh
+git submodule sync --recursive
 git submodule update --init --recursive
 ```
 
-On Windows, repair flattened symlinks if the checkout used `core.symlinks=false`,
-then apply the patch stack through the PowerShell wrapper:
+On Windows, repair flattened symlinks if the checkout used `core.symlinks=false`:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup/repair_flat_symlinks.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup/apply_sdk_patches.ps1
 ```
 
-On Linux or macOS:
-
-```sh
-python3 scripts/setup/apply_sdk_patches.py
-```
-
-The applier selects the stack for the parent's staged SDK gitlink using
-[`patches/sdk-stacks.json`](../../patches/sdk-stacks.json). Keep the pinned
-revision; do not manually mix the baseline and v0.11 patches. Patched SDK files
-are expected local changes. Audit without writing with the PowerShell wrapper's
-`-Check` or Python's `--check`. See [patches/README.md](../../patches/README.md)
-for replay rules and patch lineage.
+The submodule points to [ReXGlue SDK for Blitz](https://github.com/gabrielofavero/rexglue-sdk-blitz).
+The gitlink pins the complete SDK source, including the Blitz changes. If an older
+checkout still has applied local SDK patches, save your edits before switching its
+submodule revision, or initialize the new revision in a fresh checkout.
+The fork changelog and commit trailers record the legacy patch lineage.
+[SDK changelog](https://github.com/gabrielofavero/rexglue-sdk-blitz/blob/main/CHANGELOG.md)
 
 ### Private game input
 
@@ -168,7 +162,7 @@ packaging license notices. Exact pins and backend scope are in [toolchain.md](to
 
 ## 1. Toolchain prerequisites
 
-All platforms need Git, CMake 3.25+, Ninja, Python 3.11+, the patched SDK, and
+All platforms need Git, CMake 3.25+, Ninja, Python 3.11+, the pinned SDK, and
 verified game input. The first build compiles the SDK and its dependencies as
 well as the recompiled title; later builds are incremental. CMake/build gates
 check the compiler and target-specific toolchain record in `config/toolchain*.toml`.

@@ -151,5 +151,5 @@ and [pixel](../finished/2026-10-29-ui-pixel-imperfections-investigation-plan.md)
 button layout work is recorded in its [closed plan](../finished/2026-10-19-button-layout-hotswap-plan.md).
 Online services remain a permanent non-goal. Keep game data read-only, SDK changes
 as generic patch files, generated code regenerated, and Blitz-specific behavior in
-project code; [patches/README.md](../../../patches/README.md) and
+project code; [patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md) and
 [known-issues.md](../../reference/known-issues.md) retain the standing constraints.

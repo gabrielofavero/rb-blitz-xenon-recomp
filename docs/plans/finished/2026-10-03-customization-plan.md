@@ -802,7 +802,7 @@ table, which `[functions]` cannot name.
 > **And the rest of the boot, the same day.** Caching the enumeration turned out to be the *smaller*
 > half: on 1,402 packages the title's own discovery cost **662 s**, of which **280 s** was the SDK's
 > fixed 100 ms wait inside every deferred overlapped completion — and a content mount defers the
-> whole mount through that path. Patch [0011](../../../patches/README.md) makes the wait the cvar
+> whole mount through that path. Patch [0011](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md) makes the wait the cvar
 > `deferred_overlapped_delay_ms` (default 100, the faithful value), and R7's toggle sets it to 0:
 > the same discovery measures **379 s**. The title then writes its own 1.1 MB `songcache` at the end
 > of it, after which a boot mounts **no** package and reaches the main menu in **57.5 s** — which is

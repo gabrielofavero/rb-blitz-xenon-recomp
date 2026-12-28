@@ -33,7 +33,7 @@ compiler_family = "Clang"
 # same report as the compiler and the rest. `version` is what the SDK reports for
 # itself and depends on whether its tags were fetched, so it is informational.
 version = "0.11.0"
-commit = "a3e1d82678ca20d68d4837a8e9ee4652ff073745"
+commit = "9edcddfb378eb2c037fd0d81870fe977d715308b"
 
 [clang]
 # `minimum` is the floor the code needs, not the version the recorded run was

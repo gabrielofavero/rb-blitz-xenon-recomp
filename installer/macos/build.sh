@@ -105,7 +105,6 @@ fi
 if ! test -f rexglue-sdk/CMakeLists.txt; then
   git submodule update --init --recursive
 fi
-python3 scripts/setup/apply_sdk_patches.py
 # Keep fetched MoltenVK dependencies within the path-remapped checkout.
 export CPM_SOURCE_CACHE="$repo/out/macos/dependencies"
 echo "Host: $(sw_vers -productVersion) $(uname -m)"

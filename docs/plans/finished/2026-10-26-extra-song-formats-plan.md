@@ -142,7 +142,7 @@ current SDK mount and write-protection behavior.
 | Caches | Boot currently uses ScanDlcLibrariesCached and dlc-library-identities.cache; refresh uses ScanDlcLibraries. Guest and menu music have separate caches. | Preserve these distinct layers; generated chart/audio validity needs its own versioned dependency manifest. |
 | Other consumers | [shell_music.cpp](../../../src/hooks/shell_music.cpp) finds MOGG and mounts through the shared helper; [store_library.cpp](../../../src/store/store_library.cpp) reads package metadata. | Supply identical DTA, stream paths and identities to Your Songs, Downloaded, menu music and Play Current Song. Invalidate path-keyed catalogs by source generation. |
 | Audio | [crypto.cpp](../../../src/hooks/crypto.cpp) repairs Xbox guest MOGG crypto imports; guest MOGG/Vorbis still consumes the bytes. | Xbox support does not prove PS3 EDAT or every PS3 MOGG variant. Trace unencrypted guest acceptance before choosing output headers. |
-| SDK delivery | SDK changes are carried in [patches](../../../patches/README.md). | A new factory/device/protection change must reproduce from a clean pinned SDK plus patches, not remain a checkout-only edit. |
+| SDK delivery | SDK changes are carried in [patches](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md). | A new factory/device/protection change must reproduce from a clean pinned SDK plus patches, not remain a checkout-only edit. |
 
 ### 3.1 Proposed data flow
 

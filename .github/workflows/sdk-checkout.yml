@@ -1,0 +1,42 @@
+name: SDK checkout
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checkout:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check SDK and dependency pins
+        shell: python
+        run: |
+          from pathlib import Path
+          import subprocess
+          import tomllib
+
+          status = subprocess.check_output(
+              ["git", "submodule", "status", "--recursive", "--", "rexglue-sdk"],
+              text=True,
+          ).splitlines()
+          if not status or any(not line.startswith(" ") for line in status):
+              raise SystemExit("SDK or dependency checkout differs from its gitlink")
+
+          sdk = status[0].split()[0]
+          for path in Path("config").glob("toolchain*.toml"):
+              with path.open("rb") as record:
+                  expected = tomllib.load(record)["sdk"]["commit"]
+              if expected != sdk:
+                  raise SystemExit(f"{path} does not pin SDK {sdk}")

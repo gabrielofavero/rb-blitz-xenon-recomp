@@ -53,7 +53,7 @@ Use the following gates for comparative runs.
 
 ## 2. Existing evidence and implementation
 
-The baseline uses the [active ReXGlue v0.11 patch stack](../../../patches/rexglue-sdk-v0.11/README.md)
+The baseline uses the [active ReXGlue v0.11 patch stack](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk-v0.11/README.md)
 at upstream pin `a3e1d826`. Record the exact title, SDK, patch and MoltenVK
 identities for new runs. Both Apple platforms use Vulkan through MoltenVK.
 The [title defaults](../../../src/rb_blitz_app.h) select 32 MiB snapshots and
@@ -366,7 +366,7 @@ remainder with a multiply and subtract. All pitches use the same shader and
 pipeline keys, so the iOS resize warmup can prepare the candidate. The static
 specialization remains available for comparison and takes precedence if both
 options are enabled. The initial build kept generic division as its default.
-[Transfer address lowering](../../../patches/rexglue-sdk-v0.11/0127-moltenvk-ownership-transfer-pitch.patch)
+[Transfer address lowering](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/80e5febf2a6be2f2ec8816a535259db782576355)
 
 Host checks compared 2,095,104 pitch/index pairs against integer division.
 The M1 MoltenVK fixture read back 25,690,112 matching integer pixels in each

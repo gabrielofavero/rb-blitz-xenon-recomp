@@ -51,10 +51,11 @@ documents under [`settings/`](settings).
 
 Keep four layers separate: read-only, fingerprinted local `game/` input; the pinned SDK;
 regenerated code; and project code containing Blitz-specific manifests, hooks, patches
-and diagnostics. Change the SDK only for a generic Xbox 360 behavior defect, as a
-patch in [`patches/`](../patches/README.md). Prefer a corrected boundary or hint,
+and diagnostics. Generic Xbox 360 behavior fixes belong in the
+[ReXGlue SDK for Blitz fork](https://github.com/gabrielofavero/rexglue-sdk-blitz).
+Prefer a corrected boundary or hint,
 then an existing SDK implementation, a whole-function hook, a named data/code
-patch, a mid-ASM hook, and finally an SDK patch. Record the guest address,
+patch, a mid-ASM hook, and finally a downstream SDK change. Record the guest address,
 observed failure, intended behavior and evidence for each hook or patch.
 
 Record chronology in [`history/bringup-log.md`](history/bringup-log.md), standing
@@ -169,6 +170,7 @@ IPA build; the original bundled-assets route remains available.
 | --- | --- |
 | [Xbox live resize and graphics preparation](plans/finished/2026-12-26-xbox-resize-and-preparation.md) | Delivered. Importer 1.0.15.0 installed. Console promotion, overlap, and post-content timings remain open. |
 | [Xbox render memory and adaptive resize](plans/finished/2026-12-27-xbox-render-memory-and-resize.md) | Code and host validation complete. Xbox crash, resize cadence, and sustained resolution remain to be verified on hardware. |
+| [Xbox Results recovery, resize cadence, and 4K headroom](plans/in-progress/2026-12-27-xbox-results-and-4k-headroom.md) | Tracks importer 1.0.21.0 Results recovery, resize publication, and memory work. |
 | [Xbox Dev Mode startup and settings](plans/finished/2026-12-26-xbox-dev-mode-startup-and-settings.md) | Delivered. Importer 1.0.14.0 installed. Console mode switching, DLC timings, and startup appearance remain open. |
 | [Live Achievements & Unlocks](plans/finished/2026-12-13-live-achievements-and-unlocks.md) | Delivered. Same-session settings in Retail and Ultimate, Windows release and 19 focused host suites. Game acceptance remains open. |
 | [Gameplay settings without a game restart](plans/finished/2026-12-13-gameplay-settings-live-apply.md) | Delivered. Timing, camera, track and scenery settings apply on the next song or retry. Windows Release and focused suites passed. |

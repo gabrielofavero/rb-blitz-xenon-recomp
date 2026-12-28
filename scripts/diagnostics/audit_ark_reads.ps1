@@ -9,8 +9,8 @@
 # The SDK only records kernel IO arguments at noisy-trace level (REXKRNL_IMPORT_
 # TRACE / REXKRNL_IMPORT_RESULT are REX_LOG_NOISY_IMPL), so the log has to be
 # produced with --log_noisy=true --log_level=trace. At 'debug' the successful
-# calls collapse to one line without arguments.  NtWriteFile gained those calls
-# in patches/rexglue-sdk/0003; run scripts/setup/apply_sdk_patches.ps1 before tracing.
+# calls collapse to one line without arguments. The pinned SDK includes the
+# trace points for NtWriteFile and NtReadFileScatter.
 #
 # Per read, this script checks:
 #   * the handle was opened by an NtCreateFile in the same log (handles are
@@ -682,7 +682,7 @@ if ($pass) {
 [void]$md.Add("## Notes")
 [void]$md.Add("")
 [void]$md.Add("- Scope: reads are audited when the guest path is on a game-data-root volume (``$InScopePath``) or when the path was served by ``$ExpectedDevice``. Other devices hold content and settings and are listed separately above.")
-[void]$md.Add("- The audit covers the read entry points the SDK logs. ``NtReadFile`` requests and completions are both recorded at noisy-trace level, and so is ``NtReadFileScatter`` since [patches/rexglue-sdk/0003](../patches/rexglue-sdk/0003-trace-ntwritefile-and-scatter-reads.patch) added the trace calls it was missing. The counter above reports how many scatter lines the log contained: 0 in every audited run, so this title streams its archives through ``NtReadFile``.")
+[void]$md.Add("- The audit covers the read entry points the SDK logs. The pinned SDK records requests and completions for ``NtReadFile`` and ``NtReadFileScatter`` at noisy-trace level. The counter above reports how many scatter lines the log contained. Earlier audits saw none, so the title streamed its archives through ``NtReadFile`` in those runs.")
 [void]$md.Add("- The serving device comes from the ``fs`` channel's ``VFS resolved`` line. ``VirtualFileSystem::OpenFile`` resolves the *parent directory* by path and then looks the file up as a child entry, so a file like ``d:\gen\main_xbox_0.ark`` has no resolve line of its own; the table above therefore cites either the file's own resolve or the resolve of its nearest resolved ancestor directory.")
 [void]$md.Add("- Handles are reused across the run, so the parser rebinds a handle to its path on every successful ``NtCreateFile`` and drops it on ``NtClose``.")
 [void]$md.Add("- Reads are attributed to their file through the handle timeline, not through wall-clock proximity.")

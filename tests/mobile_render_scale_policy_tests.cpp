@@ -656,6 +656,13 @@ void ResizePreparation() {
   CHECK_EQ(preparation.Advance(ProfileFramePreparation::kStepCount, allocate), Result::kReady);
   CHECK_EQ(steps, ProfileFramePreparation::kStepCount);
 
+  BeginCase("completed guest preparation can wait several frames for host output allocation");
+  for (size_t swap = ProfileFramePreparation::kStepCount + 1;
+       swap <= ProfileFramePreparation::kStepCount + 3; ++swap) {
+    CHECK_EQ(preparation.Advance(swap, allocate), Result::kReady);
+    CHECK_EQ(steps, ProfileFramePreparation::kStepCount);
+  }
+
   BeginCase("a failed preparation operation reports failure before any commit");
   ProfileFramePreparation refused;
   CHECK_EQ(refused.Advance(100, [](size_t) { return false; }), Result::kFailed);
@@ -973,6 +980,22 @@ void BudgetPresetChoices() {
       true, true, true, plenty).performance_tier, 720);
 }
 
+void XboxCadenceDownshift() {
+  BeginCase("Xbox menu cadence tries the previous tier before the floor");
+  MobileScaleController controller;
+  controller.Reset(kPerformance, {720, 810, 900, 1440, 1530, 1620, 1710}, 1710);
+  const auto sample = [&](double fps) {
+    return controller.Observe(fps, false, 1.0 / 1.5, 120, true, true, false, false);
+  };
+  CHECK_FALSE(sample(45.67));
+  CHECK_EQ(sample(47.32).value_or(0), 1620);
+  controller.Acknowledge(1620, true);
+  CHECK_FALSE(sample(89.71));
+  CHECK_EQ(controller.tier(), 1620);
+  CHECK_FALSE(sample(36));
+  CHECK_EQ(sample(37).value_or(0), 1530);
+}
+
 }  // namespace
 
 int main() {
@@ -983,6 +1006,7 @@ int main() {
   LiveModeChanges();
   IOSResumeAdaptiveMode();
   XboxLiveModeChanges();
+  XboxCadenceDownshift();
   XboxD3D12LiveResizeBudget();
   ThermalReduction();
   IOSInterfaceReturn();

@@ -176,9 +176,7 @@ def configure_and_build(args, ndk):
     host_build = ROOT / f"out/build/{host}-release"
     sdk_source = ROOT / "rexglue-sdk"
     host_rex = sdk_source / f"out/{host}/rexglue{suffix}"
-    replay_options = ["--windows-compatible"] if suffix else []
-    run(sys.executable, ROOT / "scripts/setup/apply_sdk_patches.py", *replay_options)
-    # Both builds use the SDK just audited above. Existing CMake caches may
+    # Both builds use the pinned source SDK. Existing CMake caches may
     # point at a different source checkout or an installed SDK.
     sdk_options = [f"-DREXSDK_DIR={sdk_source}", "-DRBBLITZ_USE_INSTALLED_SDK=OFF"]
     if not sdk_cache_matches(host_build, sdk_source):

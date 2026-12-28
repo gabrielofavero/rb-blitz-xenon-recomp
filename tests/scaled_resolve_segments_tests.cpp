@@ -151,12 +151,33 @@ int main() {
   CHECK_EQ(gpu.allocation_attempts, attempts);
   gpu.Execute();
 
+  BeginCase("overlapping resolve passes can coalesce previously split backing once");
+  ScaledResolveSegments alternating(24 * kBlock);
+  QueuedGPU alternating_gpu(24 * kBlock);
+  Binding wide, narrow;
+  CHECK_TRUE(alternating_gpu.Acquire(alternating, 0, 16 * kBlock, wide));
+  alternating_gpu.Write(wide, 0, 0x81);
+  CHECK_FALSE(alternating.IsRangeCovered(15 * kBlock, 2 * kBlock));
+  CHECK_TRUE(alternating_gpu.Acquire(alternating, 15 * kBlock, 2 * kBlock, narrow,
+                                    ScaledResolveSegments::Allocation::kRequestedRange));
+  alternating_gpu.Write(narrow, 15 * kBlock, 0x42);
+  CHECK_TRUE(alternating.IsRangeCovered(14 * kBlock, 2 * kBlock));
+  CHECK_FALSE(alternating.Find(14 * kBlock, 2 * kBlock, wide));
+  CHECK_TRUE(alternating_gpu.Acquire(alternating, 14 * kBlock, 2 * kBlock, wide));
+  alternating_gpu.Read(wide, 14 * kBlock);
+  const auto coalesced_attempts = alternating_gpu.allocation_attempts;
+  CHECK_TRUE(alternating_gpu.Acquire(alternating, 15 * kBlock, 2 * kBlock, narrow));
+  alternating_gpu.Read(narrow, 15 * kBlock);
+  CHECK_EQ(alternating_gpu.allocation_attempts, coalesced_attempts);
+  alternating_gpu.Execute();
+
   BeginCase("bridging ranges preserve queued writes and old descriptors");
   ScaledResolveSegments bridge(8 * kBlock);
   QueuedGPU bridge_gpu(8 * kBlock);
   Binding left, right, middle;
   CHECK_TRUE(bridge_gpu.Acquire(bridge, kBlock + 256, 256, left));
   CHECK_TRUE(bridge_gpu.Acquire(bridge, 3 * kBlock + 256, 256, right));
+  CHECK_FALSE(bridge.IsRangeCovered(kBlock + 512, 2 * kBlock));
   bridge_gpu.Write(left, kBlock + 256, 0x43);
   bridge_gpu.Write(right, 3 * kBlock + 256, 0xA7);
   bridge_gpu.Read(left, kBlock + 256);

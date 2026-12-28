@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "gpu/xenos/host/graphics_upload_buffer_pool.h"
+#include "gpu/xenos/pipeline/render_target/compact_height.h"
 
 #include <stdexcept>
 
@@ -35,12 +36,57 @@ class Pool final : public rex::gpu::GraphicsUploadBufferPool {
 }
 
 int main() {
+  BeginCase("multisampled attachment height covers the scissor and complete EDRAM owner rows");
+  {
+    using rex::gpu::AttachmentDrawHeight;
+    using rex::gpu::CompactAttachmentHeight;
+    using rex::gpu::CompactAttachmentOwnerHeight;
+    using rex::xenos::MSAASamples;
+    constexpr rex::u32 pitch = 6;
+    const auto full = CompactAttachmentOwnerHeight(rex::xenos::kEDRAMTileCount, pitch,
+                                                   MSAASamples::k2X);
+    CHECK_EQ(full, 2736u);
+    CHECK_EQ(CompactAttachmentOwnerHeight(270, pitch, MSAASamples::k2X), 360u);
+    const auto owner = CompactAttachmentOwnerHeight(271, pitch, MSAASamples::k4X);
+    CHECK_EQ(owner, 368u);
+    const auto raster = AttachmentDrawHeight(120, 258, full);
+    const auto height = CompactAttachmentHeight(full, std::max(owner, raster));
+    CHECK_EQ(height, 384u);
+    CHECK_EQ(CompactAttachmentHeight(full, 385, height, /*promote_to_full=*/false), 512u);
+    CHECK_EQ(CompactAttachmentHeight(full, full, height, /*promote_to_full=*/false), full);
+  }
+  BeginCase("resize preparation projects native attachment heights");
+  {
+    using rex::gpu::ResizeAttachmentHeight;
+    CHECK_EQ(ResizeAttachmentHeight(2736, 2736, 2736, 480, 510), 2736u);
+    CHECK_EQ(ResizeAttachmentHeight(2736, 2736, 3280, 510, 480), 3280u);
+    CHECK_EQ(ResizeAttachmentHeight(512, 2736, 2736, 480, 540), 640u);
+    CHECK_EQ(ResizeAttachmentHeight(640, 2736, 2736, 480, 360), 512u);
+  }
   BeginCase("default pools retain their reusable peak capacity");
   {
     Pool pool;
     for (int i = 0; i < 20; ++i) pool.Allocate(i + 1);
     pool.Reclaim(1000);
     CHECK_EQ(pool.live, 20);
+    CHECK_TRUE(pool.ValidTail());
+  }
+  BeginCase("pressure releases old completed spare pages and leaves pending pages alone");
+  {
+    Pool pool;
+    for (int i = 1; i <= 4; ++i) pool.Allocate(i);
+    auto* current = pool.Allocate(5, 1);
+    pool.Reclaim(3);
+    CHECK_EQ(pool.ReleaseIdlePages(1), 64);
+    CHECK_EQ(pool.live, 4);
+    CHECK_EQ(pool.ReleaseIdlePages(3), 128);
+    CHECK_EQ(pool.ReleaseIdlePages(5), 0);
+    CHECK_EQ(pool.live, 2);
+    CHECK_TRUE(pool.Allocate(5, 1) == current);
+    CHECK_TRUE(pool.ValidTail());
+    pool.Reclaim(4);
+    CHECK_EQ(pool.ReleaseIdlePages(4), 64);
+    CHECK_EQ(pool.live, 1);
     CHECK_TRUE(pool.ValidTail());
   }
   BeginCase("idle pages retire only after their completion age and preserve the current page");

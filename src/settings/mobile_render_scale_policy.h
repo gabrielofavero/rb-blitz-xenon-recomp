@@ -151,7 +151,7 @@ class MobileScaleController {
 
   std::optional<int> Observe(double fps, bool pressure, double fps_per_frame = 0,
                              int frame_limit = 0, bool can_raise = true, bool delivery_steady = true,
-                             bool estimate_density = false) {
+                             bool estimate_density = false, bool allow_cadence_floor = true) {
     if (!IsAdaptiveMobileMode(mode_) || tiers_.empty() || pending_) return {};
     const int target = MobileModeFrameTarget(mode_, frame_limit);
     const auto cadence = ClassifyMobileScaleCadence(fps, target, fps_per_frame);
@@ -169,7 +169,7 @@ class MobileScaleController {
         }
         return LowerTier(height < tiers_.front());
       }
-      return LowerTier(pressure || (!estimate_density && fps < target * .8));
+      return LowerTier(pressure || (allow_cadence_floor && !estimate_density && fps < target * .8));
     }
 
     slow_windows_ = 0;

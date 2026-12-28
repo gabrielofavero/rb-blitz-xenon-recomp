@@ -16,6 +16,10 @@
 
 # User preferences
 
+- Build on a platform only with explicit user authorization for that platform.
+  Apply this rule to packaging, deployment, and test commands that trigger a
+  build. Treat build authorization as separate from authorization to edit,
+  test, or work autonomously.
 - For every game and target, build and package versions without bundled game
   assets by default. Include game assets only when the user explicitly requests
   a bundled build for that game and target.
@@ -34,18 +38,17 @@
   involvement unless that information is necessary to explain the functionality.
 - Before testing behavior by navigating the game or driving its UI (manually or
   through automation), ask whether the user wants to perform the test themselves.
-  Wait for their answer before driving the UI. This does not block independent
-  code inspection, builds, or tests that do not navigate the game/UI.
+  Wait for their answer before driving the UI. Code inspection and tests that
+  run without driving the UI or triggering a build can continue.
 - If the user asks you to work autonomously, drive the game/UI as needed without
   asking about manual testing. Honor that authorization for its stated scope
   until the user changes it.
 - During authorized live UI tests, capture screenshots of the changed views and
   include them in the delivery. For dialog design and verification, use the
   [custom-dialogs skill](.agents/skills/custom-dialogs/SKILL.md).
-- Always build before asking the user to test something, unless you are sure the
-  current build already contains the most recent change. An unbuilt change means
-  the user tests stale binaries. Build command:
-  `cmake --build --preset win-amd64-release`.
+- For an authorized Windows build, use `cmake --build --preset win-amd64-release`.
+  When handing off changes for testing, say whether the available binary
+  includes those changes.
 - For Xbox Dev Mode build work, use the local Device Portal at
   `https://xbox:11443/` directly to check logs, transfer app files, and deploy
   builds. The hostname works from this PC. If the workspace sandbox blocks the
@@ -133,23 +136,14 @@
   release qualification, outside routine builds and default CTest runs. Follow
   the UI testing authorization and evidence rules above when running them.
 
-# ReXGlue SDK patch changes
+# ReXGlue SDK changes
 
-Before creating or extending a patch under `patches/rexglue-sdk/`:
-
-- Decide whether a new patch file is necessary. Inspect the existing patch that
-  owns the behavior and its later corrections. Prefer updating that patch when
-  the change belongs to the same responsibility; use a new file for a distinct
-  responsibility and explain the boundary.
-- Check whether the change supersedes an existing patch, implementation or API.
-  Search current consumers, tests and reachable launch routes before removing
-  anything. Fold corrections into the owning patch where practical, retire only
-  confirmed obsolete code, regenerate dependent contexts and update the lineage
-  in `patches/README.md`. Preserve unrelated changes and verify full-stack replay.
-- Define the platform scope before editing. Consider Windows, Linux, macOS and
-  iOS, their supported architectures and applicable D3D12/Vulkan/MoltenVK paths.
-  State whether the change is shared or specific to a platform, backend, version
-  or title variant. Guard specific behavior at the appropriate boundary and
-  preserve other configurations, defaults and dependencies. Validate the
-  available affected configurations and explicitly record those not tested;
-  success on one platform does not establish correctness on the others.
+- Commit engine changes in ReXGlue SDK for Blitz. Follow `rexglue-sdk/AGENTS.md`
+  to distinguish downstream work from the upstream base and track upgrades.
+  The fork changelog and commit trailers preserve historical lineage.
+- Inspect existing ownership, current API consumers, tests and reachable
+  launch routes before changing SDK behavior. Define the platform, architecture
+  and renderer scope. Validate accessible affected configurations and record
+  the configurations that remain unverified.
+- Publish the SDK commit before updating the game's submodule pin. Update the
+  SDK commit in every `config/toolchain*.toml` record alongside the gitlink.

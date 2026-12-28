@@ -8,15 +8,18 @@ from pathlib import Path
 START = re.compile(r"content_pipeline: attempt (\d+) started\b")
 FILL = re.compile(r"content_pipeline: progress attempt=(\d+) phase=(\w+) percent=(-?\d+)\b")
 END = re.compile(r"content_pipeline: (usable menu|abandoned) attempt=(\d+)\b.*\bprogress=(-?\d+)\b")
+CATALOG_PENDING = "dlc: native discovery started; catalog_ready=false"
 
 
-def verify(log, expected, require_mount=False):
+def verify(log, expected, require_mount=False, require_catalog_overlap=False):
     outcomes = []
     last_attempt = 0
     active = None
     percent = -1
     samples = 0
     mounted = False
+    catalog_pending = False
+    catalog_overlapped = False
     for line in log.splitlines():
         if match := START.search(line):
             attempt = int(match[1])
@@ -25,6 +28,9 @@ def verify(log, expected, require_mount=False):
             active = last_attempt = attempt
             percent = -1
             samples = 0
+            catalog_pending = False
+        elif CATALOG_PENDING in line and active is not None:
+            catalog_pending = True
         elif match := FILL.search(line):
             attempt, value = int(match[1]), int(match[3])
             if attempt != active or not percent <= value < 100:
@@ -42,6 +48,7 @@ def verify(log, expected, require_mount=False):
             ):
                 raise ValueError(f"attempt {attempt} ended as {outcome} at {value}%")
             outcomes.append(outcome)
+            catalog_overlapped |= outcome == "menu" and catalog_pending
             active = None
     if active is not None:
         raise ValueError(f"attempt {active} has no terminal receipt")
@@ -49,6 +56,8 @@ def verify(log, expected, require_mount=False):
         raise ValueError(f"expected {', '.join(expected)}; got {', '.join(outcomes) or 'no attempts'}")
     if require_mount and not mounted:
         raise ValueError("no mounting-phase receipts in the recorded attempts")
+    if require_catalog_overlap and not catalog_overlapped:
+        raise ValueError("no completed attempt started native discovery with the song catalog pending")
     return len(outcomes)
 
 
@@ -59,10 +68,12 @@ def main():
                         help="ordered outcomes, one for each attempt in the log")
     parser.add_argument("--require-mount", action="store_true",
                         help="require at least one measured native mounting phase")
+    parser.add_argument("--require-catalog-overlap", action="store_true",
+                        help="require native discovery to start before the catalog in a completed attempt")
     args = parser.parse_args()
     try:
         count = verify(args.log.read_text(encoding="utf-8", errors="replace"),
-                       args.expect, args.require_mount)
+                       args.expect, args.require_mount, args.require_catalog_overlap)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(f"Verified monotonic discovery progress for {count} attempt(s).")

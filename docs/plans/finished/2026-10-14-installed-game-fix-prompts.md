@@ -72,7 +72,7 @@ implementation context, with its research immediately above it.
 
 Every prompt inherits these rules: preserve unrelated working-tree edits and real user data; use
 disposable profiles for experiments; do not edit generated guest C++; deliver SDK changes through
-the repository's patch workflow in [patches/README.md](../../../patches/README.md). Recheck symbol
+the repository's patch workflow in [patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md). Recheck symbol
 locations before editing because line numbers below describe the tree inspected on this date.
 
 ## 2. Implementation prompts
@@ -296,7 +296,7 @@ the display's usable area, and `window_resizable = false`. Every write stands as
 another source already named and is read back before it is reported. The fit is SDK-free arithmetic
 (`src/settings/window_policy.{h,cpp}`, ctest `window_policy`, 68 checks) against Win32 measurements of
 the desktop (work area, `AdjustWindowRectExForDpi(WS_OVERLAPPEDWINDOW)`, `GetDpiForSystem`). The
-non-resizable half is [patch 0017](../../../patches/rexglue-sdk/0016-desktop-display-mode.patch), which
+non-resizable half is [patch 0017](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0016-desktop-display-mode.patch), which
 adds the SDK's `window_resizable` cvar (default **true** = SDL's own behaviour) and applies it with
 `SDL_SetWindowResizable` before the window is shown; the Controller Settings utility builds its own SDL
 window and never reads it.

@@ -206,7 +206,7 @@ forced into `config/functions.toml` one address at a time from that evidence:
 
 **None of these is forced any more**, and the three tail-branch targets that are
 still forced are a different class: nothing reaches them through a pointer. Patch
-[0005](../../patches/rexglue-sdk/0005-codegen-skip-stamp-and-gapfill-refinement.patch)
+[0005](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0005-codegen-skip-stamp-and-gapfill-refinement.patch)
 taught `GapFill` (`rexglue-sdk/src/codegen/phase_gapfill.cpp`) to treat `bctr` as a
 terminator and to re-split a segmentation a later pass refines (a withdraw/refine
 fixpoint, at most 8 passes), and its gap fill was extended on 2026-09-29 to register

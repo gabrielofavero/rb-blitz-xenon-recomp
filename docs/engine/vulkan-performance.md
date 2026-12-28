@@ -8,7 +8,7 @@ the cause of every steady-state performance difference.
 
 ## Patch lineage (2026-11-17)
 
-The [current patch ledger](../../patches/README.md#current-stack-and-lineage-2026-11-17)
+The [current patch ledger](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md#current-stack-and-lineage-2026-11-17)
 maps the original Vulkan GPU conversion into 0002 and the fragment/vertex lowering
 into 0065, preserving translator version 14. Clean full-stack replay proves their
 final source byte-equivalent after consolidation. The nonblocking placeholder,
@@ -525,7 +525,7 @@ visual acceptance remain unverified.
 
 ## Apple GPU memory retention (2026-11-26)
 
-SDK patch [0098](../../patches/rexglue-sdk-v0.11/0098-apple-gpu-memory-retention.patch)
+SDK patch [0098](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/c22b230c490fdd2e23edcb7d5da68ebae93193a1)
 reduces retained allocations on macOS (arm64 and x86-64) and iOS (arm64).
 It owns memory residency policy, independently of upload ordering (0070),
 queue submission (0073), platform mapping (0074), and resolve allocation limits
@@ -595,7 +595,7 @@ that GPU-fills only 4 MiB charges about 514 MiB with private backing
 (`host-probe-gpu.log`); its sequential teardown makes the host delta unsuitable
 as an independent footprint measurement.
 
-SDK patch [0099](../../patches/rexglue-sdk-v0.11/0099-moltenvk-foreground-pipeline-priority.patch)
+SDK patch [0099](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/9852433838143d8def446e5b2c498a272fb6d3e7)
 also fixes compilation priority. Startup deliberately uses synchronous draw
 pipelines (`SettingsBoot::BeginStartupShaderCompilation`). Multiple preparation
 workers otherwise enter MoltenVK's serial shader-library lock ahead of those

@@ -6,7 +6,7 @@
 #
 #   * it runs the documented launch-to-results route (same OCR-gated transitions
 #     as scripts/acceptance/acceptance_song.ps1) with the SDK's swap/poll traces on
-#     (patches/rexglue-sdk/0004, noisy-trace gated: [VdSwap] per guest frame
+#     (noisy trace records [VdSwap] per guest frame
 #     submitted, [XE_SWAP] per frame presented, [XamInputGetState] per poll);
 #   * while the song plays it injects timed pad-button probes at three hold
 #     lengths (8 ms / 30 ms / 90 ms) and records the wall-clock time of each

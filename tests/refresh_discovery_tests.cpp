@@ -15,12 +15,16 @@ REX_EXTERN(sub_822CB618);
 
 namespace {
 constexpr uint32_t kPanel = 64;
+constexpr uint32_t kStack = 0x10000;
 bool ready = false;
+bool catalog_ready = true;
+bool enumeration_needs_catalog = false;
 bool content_ready = false;
 bool advance_after_poll = false;
 uint64_t deletion_revision = 0;
 uint64_t completed_deletion = 0;
 unsigned advances = 0, polls = 0, readiness_checks = 0, rescans = 0;
+unsigned authored_polls = 0;
 std::vector<rb_blitz::store::PendingDownload> pending_downloads;
 std::vector<std::filesystem::path> published_downloads;
 std::vector<uint64_t> acknowledged_downloads;
@@ -34,10 +38,12 @@ namespace rb_blitz::dlc {
 bool RefreshArmed() { return false; }
 void RefreshConfigured() { ++rescans; }
 void PublishPendingRefresh() {}
-bool RefreshReadyForDiscovery() {
+bool RefreshReadyForDiscovery(bool needs_install_catalog) {
   ++readiness_checks;
-  return ready;
+  enumeration_needs_catalog = needs_install_catalog;
+  return ready && (!needs_install_catalog || catalog_ready);
 }
+bool DiscoveryCatalogReady() { return catalog_ready; }
 uint64_t DeletionRevisionForDiscovery() { return deletion_revision; }
 bool NativeContentEnumerationReady(const uint8_t*) { return content_ready; }
 void CompleteDeletionDiscovery(uint64_t revision) { completed_deletion = revision; }
@@ -45,6 +51,7 @@ std::vector<std::filesystem::path> LibraryPackagePaths() { return published_down
 }  // namespace rb_blitz::dlc
 
 namespace rb_blitz::library {
+bool CatalogReady() { return catalog_ready; }
 std::shared_ptr<const Package> FindCataloguedPackage(const std::filesystem::path& path) {
   if (path.filename() == "invalid.con") return {};
   auto package = std::make_shared<Package>();
@@ -64,7 +71,10 @@ void PollLoading() {}
 bool GraphicsLoadingPending() { return false; }
 }
 extern "C" REX_FUNC(__imp__sub_824B5F68) {
-  rb_blitz::test::Fail(__FILE__,__LINE__,"graphics base poll without a pending gate");
+  CHECK_EQ(ctx.r3.u32, kPanel);
+  CHECK_EQ(ctx.r1.u32, kStack - 256);
+  ++authored_polls;
+  ctx.r4.u32 = 0;
 }
 
 extern "C" REX_FUNC(__imp__sub_822CA460) {
@@ -95,6 +105,7 @@ int main() {
   using namespace rb_blitz::test;
   std::array<uint8_t, 256> memory{};
   PPCContext ctx{};
+  ctx.r1.u32 = kStack;
   ctx.r3.u32 = kPanel;
   ctx.r4.u32 = 1234;
   ctx.r31.u64 = 0x81234560;
@@ -110,18 +121,38 @@ int main() {
   }
   CHECK_EQ(advances, 0);
   CHECK_EQ(polls, 2000);
+  CHECK_EQ(authored_polls, 2000);
   CHECK_EQ(rex::memory::load_and_swap<uint32_t>(memory.data() + kPanel + 56), 28);
 
   BeginCase("the ready result resumes with the live context and polls the new state next frame");
   ready = true;
+  catalog_ready = false;
   sub_822CB618(ctx, memory.data());
   CHECK_EQ(advances, 1);
+  CHECK_FALSE(enumeration_needs_catalog);
   CHECK_EQ(polls, 2000);  // no second native state operation in the resume frame
   ctx.r3.u32 = kPanel;
   ctx.r4.u32 = 1234;
   sub_822CB618(ctx, memory.data());
   CHECK_EQ(advances, 1);
   CHECK_EQ(polls, 2001);
+
+  CHECK_EQ(authored_polls, 2001);
+  BeginCase("mounted content waits for the catalog and keeps polling the authored panel");
+  content_ready = true;
+  advance_after_poll = true;
+  sub_822CB618(ctx, memory.data());
+  CHECK_EQ(polls, 2001);
+  CHECK_EQ(authored_polls, 2002);
+  CHECK_EQ(ctx.r4.u32, 1234);
+  CHECK_EQ(rex::memory::load_and_swap<uint32_t>(memory.data() + kPanel + 56), 29);
+  catalog_ready = true;
+  sub_822CB618(ctx, memory.data());
+  CHECK_EQ(polls, 2002);
+  CHECK_EQ(authored_polls, 2002);
+  CHECK_EQ(rex::memory::load_and_swap<uint32_t>(memory.data() + kPanel + 56), 16);
+  content_ready = false;
+  advance_after_poll = false;
 
   BeginCase("a later native discovery starts one host rescan before enumeration");
   State(memory.data(), 28);
@@ -186,6 +217,14 @@ int main() {
   pending_downloads.push_back({11, "dlc/during-scan.con"});
   published_downloads.emplace_back("dlc/during-scan.con");
   ready = true;
+  catalog_ready = false;
+  advance_after_poll = false;
+  ctx.r4.u32 = 1234;
+  const auto before_install = advances;
+  sub_822CB618(ctx, memory.data());
+  CHECK_TRUE(enumeration_needs_catalog);
+  CHECK_EQ(advances, before_install);
+  catalog_ready = true;
   sub_822CB618(ctx, memory.data());
   ctx.r3.u32 = kPanel;
   ctx.r4.u32 = 1234;

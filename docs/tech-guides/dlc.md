@@ -56,7 +56,7 @@ and its shape is pinned by [tests/dlc_layout_tests.cpp](../../tests/dlc_layout_t
   extracted and nothing is copied. A dumped content directory holds containers, not
   directories, which is what the SDK patch restores (upstream Xenia picks a
   container-backed package for a file and a directory-backed one for a directory) —
-  [patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch](../../patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch).
+  [patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch).
 - The structured layout also accepts extracted directories, one per item. Loose
   extracted Xbox song packs can also use the discovery route in §2.1.
 - The lookups are exact, and the SDK builds them with `{:08X}`, so the two directory
@@ -385,7 +385,7 @@ packages), release build, nothing cached:
 
 The 100 ms is `KernelState::CompleteOverlappedDeferredEx`'s emulated storage latency
 (`constexpr kDeferredOverlappedDelayMillis` before patch
-[0011](../../patches/README.md)), and `XamContentCreate` — the call a content mount goes
+[0011](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)), and `XamContentCreate` — the call a content mount goes
 through — defers *the whole mount* through it. At the time of this measurement,
 turning on R7 also set `deferred_overlapped_delay_ms=0`: 662 s became 379 s.
 The completion still ran on the dispatch thread, set the overlapped and queued
@@ -482,7 +482,7 @@ Three measured facts, in the order they should weigh.
   use-after-free reachable in *any* boot but certain in a fast one: `ObDereferenceObject`
   created the object it was dereferencing and then released that creation's only reference,
   so an `XEvent` died while the guest's KEVENT still carried its handle and the slot was
-  handed to a thread. [Patch 0012](../../patches/rexglue-sdk/0012-stale-native-object-handles.patch)
+  handed to a thread. [Patch 0012](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0012-stale-native-object-handles.patch)
   refuses a stashed handle that does not name an object of the type the dispatch header
   claims and no longer creates one in a dereference
   ([bringup-log.md](../history/bringup-log.md) B-016). Since then 13 of 13 V-Sync-off boots are
@@ -537,6 +537,15 @@ runs the original advance, which creates the aggregate enumerators and selects
 No panel pointer or guest stack is retained between frames; leaving the panel
 abandons its continuation. This also covers a pending store-install scan with the
 host cache disabled.
+
+Ordinary discovery starts native enumeration as soon as the source list is
+published. The song catalog can build during native enumeration and mounting.
+If the catalog is still pending when the native content manager becomes ready,
+the connect panel keeps polling until it can open the menu with a current song
+catalog. The panel preserves the last measured fill during that wait. Store
+installs with pending receipts and package deletion retain the catalog check
+before enumeration. The store acknowledges only the packages captured for
+that attempt after the native poll advances.
 
 The deferred advance runs on the poll's live guest context and returns directly;
 the newly entered enumeration state is first polled on the following frame. The
@@ -807,7 +816,7 @@ builds. The title's own `songcache` and native discovery remain relevant.
 - **Verified in game (2026-10-03).** What is proven host-side: the layout
   ([tests/dlc_layout_tests.cpp](../../tests/dlc_layout_tests.cpp), and the real `game/dlc`
   tree reports 21 packages and 0 rejected entries) and the patch set
-  ([patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch](../../patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch),
+  ([patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/rexglue-sdk/0006-content-container-packages-and-extra-content-root.patch),
   which applies to the pinned checkout). The guest's own song list is the only thing
   that proves the enumeration and the mount, and
   [scripts/acceptance/acceptance_dlc.ps1](../../scripts/acceptance/acceptance_dlc.ps1) now drives it:
@@ -828,7 +837,7 @@ builds. The title's own `songcache` and native discovery remain relevant.
   tested the directory and rejected every STFS package. The hook found the packages
   (21 in this dump) and mounted the root, yet the guest's aggregate enumerator added
   0 items and no song list carried DLC. `file_info.path / file_info.name` is the fix,
-  carried in patch 0006 ([patches/README.md](../../patches/README.md)).
+  carried in patch 0006 ([patches/README.md](https://github.com/gabrielofavero/rb-blitz-xenon-recomp/blob/c84757c93c715efb9c73584d80ae333e43a4ae9a/patches/README.md)).
 - **Only the content API route.** The SDK scans `game:\Content\0000000000000000\…` for
   the enumerator, but opening those items resolves through the content manager's roots
   and not against the game tree, so that directory is not a DLC source. It was not one

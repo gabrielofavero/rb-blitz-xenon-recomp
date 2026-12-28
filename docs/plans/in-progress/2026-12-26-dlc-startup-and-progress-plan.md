@@ -4,7 +4,9 @@
 the empty, mixed, root-change, and live refresh baselines. Vulkan completed
 the 1,925-package cold and warm runs. D3D12 completed a warm retry at normal
 process priority. A complete cold D3D12 timing remains unavailable. Stage 2
-is implemented and awaits live capture. Stages 3–6 remain open.
+is implemented and awaits live capture. Stage 3 overlaps native discovery
+with the catalog worker and awaits matched live timings. Stages 4–6 remain
+open.
 
 ## Requirements
 
@@ -309,9 +311,31 @@ Add ordered `--expect` outcomes when a log covers multiple attempts. The log
 checker verifies the fill and completion boundary. Recordings verify the
 single native bar, text layout, and controls.
 
-Live checks remain unverified on Xbox Dev Mode, Windows D3D12 and Vulkan,
-Linux, macOS, Android, and iOS. The next console check uses a manual Xbox
-importer build. There is no post-change startup timing or live capture yet.
+#### Xbox warm startup, 2026-12-27
+
+Device Portal confirmed importer 1.0.21.0 on Xbox Series X. On a warm launch,
+the title reached the usable menu in 49.365 s. The last native enumeration
+completed at 48.665 s after 3,852 successful entries. The subsequent 48
+mounting increments took 0.642 s. The catalog completed 5.316 s before
+discovery started. It reused 1,902 records across 1,926 candidate packages.
+The store and menu-music workers retried the same 24 rejected paths. Their
+logs identify 22 packages with executable or malformed DTA and two mapping
+failures. The menu-music worker completed 7.631 s after discovery started.
+The earlier 1.0.15.0 attempt took 692.483 s and included a cold catalog and
+a different native mount workload. The two runs have different starting
+conditions and builds.
+
+The 1.0.21.0 attempt logged the initial unknown fill and the usable-menu
+receipt at 100%. It emitted no intervening display samples, so the
+`--require-mount` progress check failed. The native connect poll only
+dispatched the authored poll while graphics was pending. The hook now also
+dispatches it during discovery states 28 and 29. It uses the existing guest
+bar, label and input routes. The native mounting and menu boundaries remain
+in the game log. See the filtered evidence in
+`out/_swap/dlc-startup-2026-12-26/xbox-1.0.21-warm-summary.log`.
+
+Live presentation and refresh checks remain unverified on Xbox Dev Mode,
+Windows D3D12 and Vulkan, Linux, macOS, Android, and iOS.
 
 ### Stage 3. Shorten the discovery gate
 
@@ -325,6 +349,38 @@ Measure contention from menu music and other indexing work during discovery.
 unrelated indexing remains pending. Hidden-song visibility is correct on first
 entry. Newly installed songs are confirmed only after native discovery, and
 deleted or replaced sources cannot reappear through an older generation.
+
+#### Native discovery overlap, 2026-12-27
+
+Ordinary startup and refresh release the native enumeration gate as soon as
+the validated source list is published. If the catalog is still building
+when the native content manager becomes ready, the same panel continues to
+poll and holds its measured fill while it shows the indexing label. This
+keeps hidden songs, grouped versions, song management and store ownership
+current when the menu opens. Pending install receipts and package deletion
+keep the catalog check before enumeration. The install pass still takes its
+candidate list before native discovery and acknowledges the captured receipts
+after it advances.
+
+The Windows x64 Release compilation commands rebuilt `content_progress` and
+`refresh_discovery` in isolation. Both passed through the Windows test runner,
+including the mounted-content wait, authored polling during discovery, and
+install and delete receipt ordering. Another 20 focused CTest cases passed
+against the configured Windows build, covering the format adapters, song
+management, graphics preparation, store and menu-music catalog behavior. The
+offline record checks passed with 177 assertions per edition. Both changed
+hooks compiled for Xbox UWP and linked with cached inputs from importer
+1.0.21.0. The production DLC hook compiled for Windows x64 Release. The full
+Windows preset was interrupted after concurrent SDK changes expanded the
+rebuild. Xbox packaging stopped before installation. The log checker passed
+a completed overlap trace and rejected traces with missing, early or abandoned
+overlap evidence.
+
+[DLC-DISCOVERY-01](../todo/2026-12-13-end-to-end-testing-plan.md#startup-and-setup-choice-coverage)
+adds a live log check for a completed attempt that started enumeration while
+the catalog was pending. The remaining overlap and contention measurements
+need a current cold run with the same library. First-view visibility,
+grouped selection and receipt presentation need the live checks.
 
 ### Stage 4. Reuse a persistent index across consumers
 
@@ -348,6 +404,15 @@ cold and warm console measurements. Shared cross-consumer indexing and native
 discovery timing remain open. The [Xbox delivery record](../finished/2026-12-26-xbox-dev-mode-startup-and-settings.md)
 includes the focused tests and importer 1.0.14.0 deployment receipt.
 
+The 1.0.21.0 warm run confirms reuse for all 1,902 accepted packages in the
+configured Xbox library. Both workers retried the same 24 rejected inputs.
+Retain retries for mapping and other I/O failures. A shared metadata record
+needs the validated package's stream and artwork entries for menu music, and
+the selected DTA and chart identity for song management. A stream-only package
+can be eligible for menu music, and a valid metadata file can still fail
+chart identity validation. Preserve those separate results when sharing a
+package read.
+
 Implement D3 using bounded workers and reuse the existing parser results where
 their contracts agree. Share package metadata across song management, store,
 and menu music. Read chart bytes only when an identity must be established or
@@ -362,6 +427,11 @@ avoid duplicate host metadata passes, and stale or damaged indexes recover
 through the current discovery route without affecting prepared content.
 
 ### Stage 5. Decide whether to replace the scanner front end
+
+The 1.0.21.0 Xbox warm run spent 48.665 s of its 49.365 s discovery attempt
+enumerating native content. The cached header scan had completed before
+discovery started. The remaining decision needs matched cold and incremental
+measurements after the catalog work.
 
 Rebenchmark after stages 3 and 4. If source walking or classification still
 accounts for a material share of time to menu, prototype a YARG-style walker

@@ -3,7 +3,7 @@ target = "xbox-uwp-amd64"
 compiler_family = "Clang"
 
 [sdk]
-commit = "a3e1d82678ca20d68d4837a8e9ee4652ff073745"
+commit = "9edcddfb378eb2c037fd0d81870fe977d715308b"
 
 [clang]
 version = "20.1.8"
