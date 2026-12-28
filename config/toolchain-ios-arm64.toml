@@ -5,7 +5,7 @@ target = "ios-arm64"
 compiler_family = "AppleClang"
 
 [sdk]
-commit = "9edcddfb378eb2c037fd0d81870fe977d715308b"
+commit = "6ebbd9d1f590b54f5371f0aac65c49e99ec7850f"
 
 [clang]
 # The SDK requires AppleClang >= 17 or LLVM Clang >= 20.

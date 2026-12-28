@@ -1858,6 +1858,35 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   const auto& prepare_step = prepare;
   if (staged) {
     auto& pending = *g_d3d12_pending_resize;
+#if defined(RB_BLITZ_XBOX_UWP)
+    using OutputState = rex::gpu::GuestOutputPreparationState;
+    const auto output_state = [&](bool claim) {
+      return output_preparation ? output_preparation->ClaimGuestOutputPreparation(claim)
+                                : OutputState::kUnavailable;
+    };
+    const auto defer_preflight = [&](OutputState state) {
+      xbox_resize_retry_after = MobileClock::now() + std::chrono::milliseconds(1500);
+      REXLOG_INFO("render: Xbox resize preflight deferred context={} output={}x{} reason={}",
+                  game ? "gameplay" : "interface", output_width, output_height,
+                  state == OutputState::kPending ? "timeout" :
+                      state == OutputState::kFailed ? "allocation" : "unavailable");
+      defer("output_preflight");
+    };
+    constexpr uint64_t kMaxOutputPreparationUs = 1'000'000;
+    const auto waiting_for_output = [&](OutputState state) {
+      return state == OutputState::kPending && rex::diagnostics::compile_trace::Now() -
+          pending.prepare_started_us < kMaxOutputPreparationUs;
+    };
+    if (adaptive) {
+      // Avoid building guest resources for a plan the host cannot allocate.
+      const auto state = output_state(/*claim=*/false);
+      if (waiting_for_output(state)) return;
+      if (state != OutputState::kReady) {
+        defer_preflight(state);
+        return;
+      }
+    }
+#endif
     const auto result = pending.preparation.Advance(g_d3d12_frame_reset_sequence, [&](size_t step) {
       const auto start = std::chrono::steady_clock::now();
       const bool prepared = prepare(step);
@@ -1870,24 +1899,14 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
     ready = result == ProfileFramePreparation::Result::kReady;
 #if defined(RB_BLITZ_XBOX_UWP)
     if (ready) {
-      using State = rex::gpu::GuestOutputPreparationState;
-      const auto state = output_preparation ? output_preparation->ClaimGuestOutputPreparation()
-                                            : State::kUnavailable;
-      constexpr uint64_t kMaxOutputPreparationUs = 1'000'000;
-      if (state == State::kPending && rex::diagnostics::compile_trace::Now() -
-          pending.prepare_started_us < kMaxOutputPreparationUs) return;
-      if (adaptive && state != State::kReady) {
-        // Keep issuing fresh frames at the installed tier. Retry through the
-        // adaptive controller after cold resources have had time to retire.
-        xbox_resize_retry_after = MobileClock::now() + std::chrono::milliseconds(1500);
-        REXLOG_INFO("render: Xbox resize preflight deferred context={} output={}x{} reason={}",
-                    game ? "gameplay" : "interface", output_width, output_height,
-                    state == State::kPending ? "timeout" :
-                        state == State::kFailed ? "allocation" : "unavailable");
-        defer("output_preflight");
+      const auto state = output_state(/*claim=*/true);
+      if (waiting_for_output(state)) return;
+      if (adaptive && state != OutputState::kReady) {
+        defer_preflight(state);
         return;
       }
-      if (state == State::kPending && output_preparation) output_preparation->RequestGuestOutputPreparation({});
+      if (state == OutputState::kPending && output_preparation)
+        output_preparation->RequestGuestOutputPreparation({});
     }
 #endif
   } else

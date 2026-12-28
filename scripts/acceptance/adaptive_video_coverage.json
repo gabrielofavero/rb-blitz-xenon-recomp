@@ -174,6 +174,26 @@
       "pending": "Importer 1.0.22.0 took 381 ms to publish an in-song promotion, dropped from 1710p to 720p twice after Results, and showed a 217 ms black interval on a library promotion in DVR. The updated importer still needs qualification of gameplay cadence, library and Results continuity, and sustained memory headroom on both console models."
     },
     {
+      "id": "XBOX-RENDER-08",
+      "scenario": "Exercise a downshift during a song and a promotion in the library under constrained headroom. Observe a budget rejection before resource creation and an admitted resize. Capture the old tier during the rejection and the first complete frame at the new tier after a later successful trial.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
+      "automation": {
+        "logs": "Run python scripts/acceptance/check_d3d12_resize.py GAME_LOG --xbox-preflight-budget. Pair with guest frame timing and synchronized HDMI to check rejected and admitted trials."
+      },
+      "host_checks": [],
+      "pending": "Importer 1.0.23.0 recorded 466 failed preflights that created some resources before failing. Updated console runs are pending."
+    },
+    {
+      "id": "STFS-PLAYBACK-01",
+      "scenario": "Play locally mounted STFS songs through Results at adaptive and fixed tiers. Include cold and warm storage runs, restart or seek through the affected segment, and check frame timing and audio continuity alongside the VFS trace.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12", "windows-x86_64-d3d12", "windows-arm64-d3d12", "windows-x86_64-vulkan", "windows-arm64-vulkan"],
+      "automation": {
+        "logs": "With shader compile tracing enabled, run python scripts/acceptance/check_stfs_gameplay_io.py GAME.1.LOG GAME.LOG. Compare full guest timing and HDMI or desktop capture to the fixed-tier run."
+      },
+      "host_checks": [],
+      "pending": "The Series X importer 1.0.23.0 log captured two MOGG reads above 220 ms inside active-song guest frames. Updated Xbox and Windows gameplay captures are pending."
+    },
+    {
       "id": "D3D12-ADAPTIVE-01",
       "scenario": "With dynamic resolution enabled and enough headroom, warm the song library above the active gameplay tier. Play a pinned song through at least one in-song tier change. Open Pause, resume, and return to the library, repeating to exercise both directions. Verify that preparation spans separate frames, the commit occurs at native frame reset, and a complete frame publishes at the new extent. Review all captured frames around each transition for tiled strips, repeated frames or stretching.",
       "targets": ["windows-x86_64-d3d12", "windows-arm64-d3d12", "xbox-series-s-d3d12", "xbox-series-x-d3d12"],

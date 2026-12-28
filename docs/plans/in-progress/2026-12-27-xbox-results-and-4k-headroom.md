@@ -126,3 +126,34 @@ height checks passed. The Windows application rebuild stopped before completion.
 The available Windows executable predates the preflight change. Xbox packaging
 and Series X and Series S frame-pacing measurements remain pending. Linux,
 macOS, iOS, Android, and Windows ARM64 were outside this validation run.
+
+## Importer 1.0.23.0 extended gameplay, 2026-12-28
+
+The 49-minute Series X session recorded two synchronous DLC MOGG reads of
+221.67 and 222.26 ms on the guest frame thread. They fell within 238.38 and
+236.82 ms guest frame intervals during active songs. The audio queue reported
+zero starved frames. A previous Windows AMD64 capture reported the same class
+of read stall with a 785 ms MOGG read. The trace measures the entire read call,
+including any file lock, scheduling and backing-store wait.
+
+The same Xbox session logged 466 failed resize preflights after creating output
+images and some attachments. The four committed adaptive changes were in the
+interface. During one failed gameplay downshift, a nearby shared-memory upload
+took 51.35 ms. The first gameplay entry also took a separate allocation retry
+path and remains part of console qualification.
+
+- Windows and Xbox STFS streaming now reads ahead after a large or sequential
+  request on a large file. A filesystem-owned worker reads ahead without
+  holding the guest file lock. Two 1 MiB windows and one in-flight buffer are
+  shared by the mounts. An uncached read retains the usual positioned path.
+- Xbox checks the full attachment footprint before allocating any replacement
+  GPU resources. Guest allocation starts only after host preflight succeeds.
+  The guest claims the staged graphics resources at commit.
+
+The updated [adaptive video coverage](../../../scripts/acceptance/adaptive_video_coverage.json)
+includes `XBOX-RENDER-08` for a rejected plan and `STFS-PLAYBACK-01` for the
+storage route. Xbox UWP AMD64 and Windows AMD64 translation units passed
+syntax-only checks. The I/O checker rejected the recorded long read. Synthetic
+receipts exercised the cache-hit requirement, read budget and rejection before
+allocation. Runtime qualification on Series X, Series S, Windows AMD64 and
+Windows ARM64 is pending.

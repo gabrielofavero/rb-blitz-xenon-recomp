@@ -31,6 +31,10 @@ XBOX_DOWNSHIFT = re.compile(
 )
 XBOX_PREPARED_ATTACHMENT = "Xbox D3D12 resize used prepared attachment:"
 XBOX_UNPREPARED_ATTACHMENT = "Xbox D3D12 resize attachment requires first-use allocation:"
+XBOX_PREFLIGHT_BUDGET = re.compile(
+    r"Xbox D3D12 resize preflight: \d+x\d+ output=(\d+)/\d+ attachments=(\d+)/\d+ "
+    r"status=failed reason=budget"
+)
 XBOX_COMPACT = re.compile(r"Xbox D3D12 scaled resolve compact retry: merged=(\d+) compact=(\d+) bytes")
 XBOX_MENU_RESIZE = re.compile(
     r"render: mobile resize mode=(quality|performance) context=interface tier=(\d+)p "
@@ -154,6 +158,18 @@ def check_xbox_compact(log, minimum_height):
         raise ValueError(f"no presented adaptive menu cadence after a compact retry at {minimum_height}p or higher")
 
 
+def check_xbox_preflight_budget(log):
+    rejected = 0
+    for number, line in enumerate(log, 1):
+        if match := XBOX_PREFLIGHT_BUDGET.search(line):
+            if any(int(count) for count in match.groups()):
+                raise ValueError(f"line {number}: over-budget plan allocated GPU resources")
+            rejected += 1
+    if not rejected:
+        raise ValueError("no Xbox resize preflight rejected by the attachment budget")
+    return rejected
+
+
 def check_xbox_reclaim(log, context):
     reclaim_count = 0
     deferred = {}
@@ -187,6 +203,8 @@ def main():
                              help="check a menu capture for a successful compact resolve retry at this tier or higher")
     xbox_checks.add_argument("--xbox-reclaim-context", choices=("interface", "gameplay"),
                              help="verify a deferred promotion publishes after unused graphics memory is reclaimed")
+    xbox_checks.add_argument("--xbox-preflight-budget", action="store_true",
+                             help="require an over-budget plan to be rejected before allocating GPU resources")
     parser.add_argument("--require-gameplay-trial", action="store_true",
                         help="require a staged adaptive change during the song")
     parser.add_argument("--frame-timing", type=Path, help="guest-frame-timing.csv from this run")
@@ -205,6 +223,10 @@ def main():
         parser.error("--xbox-max-publication-ms must be positive")
     try:
         with args.log.open(encoding="utf-8-sig", errors="replace") as log:
+            if args.xbox_preflight_budget:
+                rejected = check_xbox_preflight_budget(log)
+                print(f"Xbox resize rejected {rejected} over-budget plans before GPU allocation.")
+                return
             if args.xbox_compact_minimum_height is not None:
                 check_xbox_compact(log, args.xbox_compact_minimum_height)
                 print("Xbox adaptive menu continued presenting after a compact resolve retry.")
