@@ -10,6 +10,9 @@ covers upstream ReXGlue.
 - Xbox D3D12 validates the full replacement attachment budget before allocating
   resources and reports readiness independently of releasing resources to the
   guest's first resized frame.
+- Xbox D3D12 accepts a song-entry reclamation request at the GPU frame boundary
+  and releases cold, fence-complete graphics backing during loading. Resize
+  preflight reports the planned attachment bytes and the available budget.
 
 ## v0.11.0 downstream baseline
 

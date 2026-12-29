@@ -7,17 +7,21 @@
 #include "store/store_download_service.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -92,7 +96,17 @@ struct Discovery {
   std::optional<library::SongCatalogCache::FileRevision> cache_revision;
   std::size_t cache_hits = 0;
   std::size_t package_reads = 0;
+  std::size_t read_workers = 1;
   bool save_cache = false;
+};
+
+struct PackageInspection {
+  const std::filesystem::path& path;
+  const dlc::LibraryPackageSource& source;
+  std::optional<library::PackageFileStamp> stamp;
+  std::optional<library::Package> package;
+  bool needs_read;
+  bool stamp_still_matches;
 };
 
 #if defined(RB_BLITZ_XBOX_UWP)
@@ -137,7 +151,74 @@ std::optional<library::PackageFileStamp> ReadPackageStamp(const std::filesystem:
 #endif
 }
 
-// One pass over every package the boot enumerated. Runs on the worker thread only.
+void InspectPackage(PackageInspection& inspection, bool deep_refresh,
+                    library::PackageReadTiming* timing) {
+  auto& handoff = shell_music::BootMusicHandoff();
+  const auto& path = inspection.path;
+  const auto& stamp = inspection.stamp;
+  const auto music_generation = stamp && !deep_refresh && inspection.source.original_folder.empty()
+      ? handoff.Wanted(path) : std::nullopt;
+  shell_music::PackageMusicFacts music;
+  auto& package = inspection.package;
+  package = library::ReadPackage(path, timing, music_generation ? &music : nullptr);
+  const bool offer_music = music_generation && !music.files.streams.empty();
+  if (stamp && (offer_music || (package && !package->extracted)))
+    inspection.stamp_still_matches = ReadPackageStamp(path) == stamp;
+  if (offer_music && inspection.stamp_still_matches) {
+    handoff.Offer(path, {*music_generation, {stamp->write_time, 1, stamp->size}, std::move(music)});
+  }
+  inspection.needs_read = false;
+}
+
+#if defined(RB_BLITZ_XBOX_UWP)
+// Overlap storage latency for large cache misses. Each read owns its mount and
+// result. The catalog worker below still publishes once, in source order.
+std::size_t InspectXboxPackages(const std::vector<PackageInspection*>& misses, bool deep_refresh,
+                               library::PackageReadTiming* timing) {
+  constexpr std::size_t kMinParallelReads = 32;
+  constexpr std::size_t kMaxReadWorkers = 4;
+  const auto worker_count = std::min<std::size_t>(kMaxReadWorkers, std::thread::hardware_concurrency());
+  if (misses.size() < kMinParallelReads || worker_count < 2) return 1;
+
+  std::atomic<std::size_t> next{0};
+  std::array<library::PackageReadTiming, kMaxReadWorkers> worker_timings{};
+  const auto read = [&](std::size_t worker) {
+    for (;;) {
+      const auto index = next.fetch_add(1, std::memory_order_relaxed);
+      if (index >= misses.size()) return;
+      InspectPackage(*misses[index], deep_refresh, timing ? &worker_timings[worker] : nullptr);
+    }
+  };
+
+  std::vector<std::future<void>> helpers;
+  helpers.reserve(worker_count - 1);
+  for (std::size_t worker = 1; worker < worker_count; ++worker) {
+    try {
+      helpers.emplace_back(std::async(std::launch::async, read, worker));
+    } catch (const std::system_error&) {
+      break;  // The catalog worker drains the queue even if no helper could start.
+    }
+  }
+  read(0);
+  for (auto& helper : helpers) helper.get();
+
+  if (timing) {
+    for (const auto& read_timing : worker_timings) {
+      timing->mount += read_timing.mount;
+      timing->metadata += read_timing.metadata;
+      timing->charts += read_timing.charts;
+      timing->package_opens += read_timing.package_opens;
+      timing->header_reopens += read_timing.header_reopens;
+      timing->metadata_reads += read_timing.metadata_reads;
+      timing->chart_opens += read_timing.chart_opens;
+      timing->chart_bytes += read_timing.chart_bytes;
+    }
+  }
+  return helpers.size() + 1;
+}
+#endif
+
+// The catalog worker owns the output and merges the package inspections.
 Discovery Build(bool deep_refresh) {
   Discovery discovery;
   library::SongCatalogCache saved_cache;
@@ -170,45 +251,19 @@ Discovery Build(bool deep_refresh) {
   const Clock::time_point started = Clock::now();
   library::PackageReadTiming read_timing;
   const bool measure = diag::dlc_timing::Enabled();
+  auto* timing = measure ? &read_timing : nullptr;
   std::size_t mounted = 0;
   std::size_t failed = 0;
-#if defined(RB_BLITZ_XBOX_UWP)
-  const auto stamps = g_cache_path.empty()
-      ? std::map<std::filesystem::path, library::PackageFileStamp>{} : PackageStamps(packages);
-#endif
-  for (const auto& [path, source] : packages) {
-#if defined(RB_BLITZ_XBOX_UWP)
-    const auto found = stamps.find(path);
-    const auto stamp = found == stamps.end() ? std::nullopt : std::optional{found->second};
-#else
-    const auto stamp = g_cache_path.empty() || !source.original_folder.empty()
-        ? std::nullopt : ReadPackageStamp(path);
-#endif
-    auto package = stamp && loaded ? saved_cache.Find(path, *stamp) : std::nullopt;
-    const bool hit = package.has_value();
-    bool stamp_still_matches = hit;
-    if (hit) ++discovery.cache_hits;
-    else ++discovery.package_reads;
-    if (!package) {
-      auto& handoff = shell_music::BootMusicHandoff();
-      const auto music_generation = stamp && !deep_refresh && source.original_folder.empty()
-          ? handoff.Wanted(path) : std::nullopt;
-      shell_music::PackageMusicFacts music;
-      package = library::ReadPackage(path, measure ? &read_timing : nullptr,
-                                     music_generation ? &music : nullptr);
-      const bool offer_music = music_generation && !music.files.streams.empty();
-      if (stamp && (offer_music || (package && !package->extracted)))
-        stamp_still_matches = ReadPackageStamp(path) == stamp;
-      if (offer_music && stamp_still_matches) {
-        handoff.Offer(path, {*music_generation, {stamp->write_time, 1, stamp->size}, std::move(music)});
-      }
-    }
+  const auto collect = [&](PackageInspection& inspection) {
+    if (inspection.needs_read) InspectPackage(inspection, deep_refresh, timing);
+    auto& package = inspection.package;
+    const auto& source = inspection.source;
     if (!package) {
       ++failed;
-      continue;
+      return;
     }
-    if (stamp && !package->extracted && stamp_still_matches) {
-      discovery.cache.Add(*stamp, *package);
+    if (inspection.stamp && !package->extracted && inspection.stamp_still_matches) {
+      discovery.cache.Add(*inspection.stamp, *package);
     }
     package->native_name = source.native_name;
     package->original_folder = source.original_folder;
@@ -222,7 +277,39 @@ Discovery Build(bool deep_refresh) {
       discovery.ownership->Add(song.artist, song.title, package->path);
     }
     discovery.packages.push_back(std::move(*package));
+  };
+#if defined(RB_BLITZ_XBOX_UWP)
+  const auto stamps = g_cache_path.empty()
+      ? std::map<std::filesystem::path, library::PackageFileStamp>{} : PackageStamps(packages);
+  std::vector<PackageInspection> inspections;
+  inspections.reserve(packages.size());  // keep pointers in regular_misses valid
+  std::vector<PackageInspection*> regular_misses;
+#endif
+  for (const auto& [path, source] : packages) {
+#if defined(RB_BLITZ_XBOX_UWP)
+    const auto found = stamps.find(path);
+    const auto stamp = found == stamps.end() ? std::nullopt : std::optional{found->second};
+#else
+    const auto stamp = g_cache_path.empty() || !source.original_folder.empty()
+        ? std::nullopt : ReadPackageStamp(path);
+#endif
+    auto package = stamp && loaded ? saved_cache.Find(path, *stamp) : std::nullopt;
+    const bool hit = package.has_value();
+    if (hit) ++discovery.cache_hits;
+    else ++discovery.package_reads;
+    PackageInspection inspection{path, source, stamp, std::move(package), !hit, hit};
+#if defined(RB_BLITZ_XBOX_UWP)
+    inspections.push_back(std::move(inspection));
+    if (!hit && stamp && source.original_folder.empty())
+      regular_misses.push_back(&inspections.back());
+#else
+    collect(inspection);
+#endif
   }
+#if defined(RB_BLITZ_XBOX_UWP)
+  discovery.read_workers = InspectXboxPackages(regular_misses, deep_refresh, timing);
+  for (auto& inspection : inspections) collect(inspection);
+#endif
   discovery.save_cache = discovery.cache_revision.has_value() &&
       (!loaded || discovery.cache_hits != saved_cache.Size() ||
        discovery.cache_hits != discovery.cache.Size());
@@ -241,12 +328,12 @@ Discovery Build(bool deep_refresh) {
     using diag::dlc_timing::Milliseconds;
     REXLOG_INFO("dlc_timing: store_index packages={} accepted={} songs={} mount_ms={:.3f} "
                 "metadata_calls={} metadata_ms={:.3f} header_reopens={} chart_opens={} "
-                "chart_bytes={} chart_ms={:.3f} total_ms={:.3f}",
+                "chart_bytes={} chart_ms={:.3f} total_ms={:.3f} read_workers={}",
                 read_timing.package_opens, mounted, discovery.ownership->size(),
                 Milliseconds(read_timing.mount), read_timing.metadata_reads,
                 Milliseconds(read_timing.metadata), read_timing.header_reopens,
                 read_timing.chart_opens, read_timing.chart_bytes, Milliseconds(read_timing.charts),
-                Milliseconds(Clock::now() - started));
+                Milliseconds(Clock::now() - started), discovery.read_workers);
   }
   return discovery;
 }
@@ -324,8 +411,9 @@ void Run() {
       constexpr std::string_view catalog_name = "song catalog";
 #endif
       REXLOG_INFO("store_library: {} packages={} cache_hits={} package_reads={} "
-                  "indexed={} saved={}", catalog_name, discovery.cache_hits + discovery.package_reads,
-                  discovery.cache_hits, discovery.package_reads, indexed, saved);
+                  "indexed={} saved={} read_workers={}", catalog_name,
+                  discovery.cache_hits + discovery.package_reads, discovery.cache_hits,
+                  discovery.package_reads, indexed, saved, discovery.read_workers);
     }
   }
 }

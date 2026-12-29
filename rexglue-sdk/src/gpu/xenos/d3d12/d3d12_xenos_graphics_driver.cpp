@@ -86,6 +86,7 @@ Result<void> D3D12XenosGraphicsDriver::AttachTitle(
     const TitleInfo& info, IPhysicalMemory& memory, IPhysicalWriteWatch& watch,
     IGuestInterrupts& interrupts) {
   TakeResolveReclaimRequest();
+  TakeSongEntryReclaimRequest();
   RequestGuestOutputPreparation({});
   resolution_allocation_failed_.store(false, std::memory_order_relaxed);
   return XenosGraphicsDriverBase::AttachTitle(info, memory, watch, interrupts);

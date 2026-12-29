@@ -16,6 +16,7 @@
 #include <rex/settings_registry.h>
 #if REX_PLATFORM_XBOX_UWP
 #include <atomic>
+#include <optional>
 #endif
 
 #include "gpu/xenos/command_processor.h"
@@ -27,6 +28,7 @@ namespace rex::gpu::d3d12 {
 
 #if REX_PLATFORM_XBOX_UWP
 bool TakeResolveReclaimRequest();
+std::optional<u64> TakeSongEntryReclaimRequest();
 #endif
 
 class D3D12XenosGraphicsDriver : public XenosGraphicsDriverBase {

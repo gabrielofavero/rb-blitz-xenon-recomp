@@ -157,3 +157,65 @@ syntax-only checks. The I/O checker rejected the recorded long read. Synthetic
 receipts exercised the cache-hit requirement, read budget and rejection before
 allocation. Runtime qualification on Series X, Series S, Windows AMD64 and
 Windows ARM64 is pending.
+
+## Importer 1.0.25.0 extended gameplay, 2026-12-28
+
+Device Portal reported build `20261228_1709` on Series X. The 39-minute,
+30-second session reached Results on all six songs. Performance mode kept
+active gameplay at 2559×1440 with a 60 FPS adaptive target and a 120 FPS cap.
+The final counters recorded 84,264 guest intervals across 21 minutes and
+10 seconds of active gameplay, averaging 66.34 guest FPS. Five intervals
+reached 50 ms and two exceeded 100 ms. The active gameplay cadence samples
+had a 66.49 FPS median on the host present path. One of the 299 sample
+windows reported less than 60 FPS.
+
+Three slow intervals followed first song entry at 19:35:44, peaking at
+335.49 ms. The renderer retried three render-target allocations of 236,
+100, and 124 MiB, retried a scaled resolve, and compiled helper pipelines.
+A second cluster at 19:54:57 peaked at 126.97 ms during active gameplay.
+DXGI Present and execution on the shared D3D12 direct queue took 123.08
+and 111.90 ms and returned within 18 µs of one another. CPU call timings
+leave the driver, GPU work, and scheduling contribution unverified. The
+STFS check found cache hits and no active-song MOGG read at or above the
+50 ms trace threshold.
+
+Four staged menu swaps published, from 1440p to 1530p, to 1620p, to
+1710p, and back to 1620p. Publication took 198, 85, 61, and 83 ms from
+commit. Every swap logged attachment allocations after commit. The
+1620p-to-1440p song-entry frontbuffer published 377 ms after the gameplay
+profile log. No adaptive swap committed during gameplay. The renderer
+rejected 56 attempts at 1530p gameplay and 106 at 1620p interface
+resolution before allocating GPU resources. The interface continued at
+1440p after Results. HDMI continuity and black frames remain unverified.
+
+### Follow-up in priority order
+
+1. During a loading screen that precedes a profile-size change, request
+   fence-complete graphics backing reclamation before the first gameplay
+   draws. Request cold texture eviction for the estimated headroom deficit
+   left after reclaiming idle backing. Keep bound textures and use a fence
+   cutoff that preserves the previous frame. Compare first-second guest and
+   HDMI cadence and allocation retries against the 335 ms baseline in
+   XBOX-RENDER-09.
+2. Coalesce adaptive reclaim requests per route and candidate tier from both
+   initial budget admission and D3D12 preparation. Retry admission with fresh
+   memory and attachment observations and rearm reclamation when a profile
+   commits. The baseline logged 405 staging releases, including 280 during
+   gameplay totaling 3,208 MiB of cumulative release traffic. Record the
+   exact attachment footprint on each preflight. In XBOX-RENDER-08, verify
+   repeated rejections show no GPU allocations or repeated cache eviction
+   requests and that an admitted swap still publishes.
+
+The affected configuration is Xbox UWP AMD64 D3D12 on Series X and Series S.
+The source changes and coverage are in place. Syntax-only checks passed for
+the changed title and renderer files with the Xbox UWP AMD64 and Windows
+AMD64 Release flags. The existing STFS checker and the preflight
+zero-allocation check passed against the Series X capture. The new log
+checks passed six synthetic tests. The existing Windows memory retention,
+present resize, and mobile render scale policy executables also passed.
+The documentation checker reported the same 76 errors as the baseline.
+The active Xbox package predates these changes. The build and
+XBOX-RENDER-07 through XBOX-RENDER-09 remain pending for physical consoles
+and synchronized HDMI.
+Session evidence is retained in
+`out/_scratch/xbox-gameplay-1.0.25/session-receipt.txt`.

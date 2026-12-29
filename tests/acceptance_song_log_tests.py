@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -302,6 +303,29 @@ class AcceptanceSongLogTests(unittest.TestCase):
                     output = result.stdout + result.stderr
                     self.assertEqual(result.returncode, exit_code, output)
                     self.assertIn(message, output)
+
+    def test_xbox_catalog_log_verifier_requires_bounded_parallel_reads(self):
+        summary = ("store_library: Xbox song catalog packages=40 cache_hits=0 "
+                   "package_reads=40 indexed=40 saved=true")
+        menu = "\ncontent_pipeline: usable menu attempt=1 total_ms=5000.000\n"
+        with tempfile.TemporaryDirectory(prefix="xbox dlc catalog logs ") as folder:
+            cold_log = Path(folder) / "cold.log"
+            warm_log = Path(folder) / "warm.log"
+            warm = ("store_library: Xbox song catalog packages=40 cache_hits=40 "
+                    "package_reads=0 indexed=40 saved=false read_workers=1")
+            warm_log.write_text(warm + menu, encoding="utf-8")
+            command = [sys.executable, str(ROOT / "scripts/acceptance/check_xbox_warm_dlc.py"),
+                       str(cold_log), str(warm_log), "--require-parallel-reads"]
+            cases = [(f"{summary} read_workers=4", 0), (f"{summary} read_workers=2", 0),
+                     (f"{summary} read_workers=1", 2), (f"{summary} read_workers=5", 2),
+                     (summary, 2), (f"{summary.replace('Xbox ', '')} read_workers=4", 2)]
+            for receipt, expected in cases:
+                with self.subTest(receipt=receipt):
+                    cold_log.write_text(receipt + menu, encoding="utf-8")
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    if expected:
+                        self.assertIn("2 to 4 Xbox catalog read workers", result.stderr)
 
     def test_actual_envelope_skips_preview_and_preserves_replay_and_midnight(self):
         text = "\n".join([

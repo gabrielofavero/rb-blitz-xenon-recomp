@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 CATALOG = re.compile(r"store_library: (Xbox )?song catalog packages=(\d+) cache_hits=(\d+) "
-                     r"package_reads=(\d+) indexed=(\d+) saved=(true|false)")
+                     r"package_reads=(\d+) indexed=(\d+) saved=(true|false)(?: read_workers=(\d+))?")
 MENU = re.compile(r"content_pipeline: usable menu attempt=1 total_ms=([\d.]+)")
 CATALOG_WAIT = re.compile(r"dlc: song catalog ready after native content; wait_ms=([\d.]+)")
 MUSIC_SAVED = re.compile(r"shell_music: background catalog complete; (\d+) packages; saved=true")
@@ -27,6 +27,7 @@ class Discovery:
     saved: bool
     menu_ms: float
     wait_ms: float | None
+    workers: int | None
 
 
 def discovery(path, log):
@@ -34,13 +35,13 @@ def discovery(path, log):
     menus = list(MENU.finditer(log))
     if len(catalogs) != 1 or len(menus) != 1:
         raise ValueError(f"{path} needs one startup catalog receipt and one usable menu receipt")
-    xbox, packages, hits, reads, indexed, saved = catalogs[0].groups()
+    xbox, packages, hits, reads, indexed, saved, workers = catalogs[0].groups()
     waits = list(CATALOG_WAIT.finditer(log, 0, menus[0].start()))
     if len(waits) > 1:
         raise ValueError(f"{path} has multiple catalog waits before the usable menu")
     return Discovery("Xbox" if xbox else "Host", int(packages), int(hits), int(reads),
                      int(indexed), saved == "true", float(menus[0][1]),
-                     float(waits[0][1]) if waits else None)
+                     float(waits[0][1]) if waits else None, int(workers) if workers else None)
 
 
 def print_timing(leg, result):
@@ -56,6 +57,8 @@ def main():
                         help="unchanged relaunch using the same build, files, and profile")
     parser.add_argument("--expected-retries", type=int, default=0,
                         help="known rejected STFS packages to reread on warm startup")
+    parser.add_argument("--require-parallel-reads", action="store_true",
+                        help="verify the Xbox cold catalog used 2 to 4 package readers")
     parser.add_argument("--menu-music", action="store_true",
                         help="also verify DLC menu-music cache reuse")
     parser.add_argument("--expected-music-retries", type=int, default=0,
@@ -82,6 +85,9 @@ def main():
                 cold_result.indexed + args.expected_retries != cold_result.packages):
             raise ValueError("the cold run must read the uncached fixture and save its catalog "
                              f"with {args.expected_retries} rejected packages")
+        if args.require_parallel_reads and (cold_result.provider != "Xbox" or
+                                            not 2 <= (cold_result.workers or 0) <= 4):
+            raise ValueError("the cold run must report 2 to 4 Xbox catalog read workers")
         if args.warm_log:
             warm = args.warm_log.read_text(encoding="utf-8", errors="replace")
             warm_result = discovery(args.warm_log, warm)
@@ -113,6 +119,8 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(f"{cold_result.provider} catalog saved {cold_result.indexed}/{cold_result.packages} packages.")
+    if cold_result.workers is not None:
+        print(f"Cold catalog read workers: {cold_result.workers}.")
     print_timing("Cold", cold_result)
     if warm_result:
         print(f"Warm catalog reused {warm_result.hits} packages and retried {warm_result.reads}.")

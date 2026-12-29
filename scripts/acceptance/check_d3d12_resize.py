@@ -3,8 +3,10 @@
 
 import argparse
 from bisect import bisect_left
+from contextlib import ExitStack
 import csv
 from datetime import datetime
+from itertools import chain, pairwise
 from pathlib import Path
 import re
 
@@ -32,7 +34,7 @@ XBOX_DOWNSHIFT = re.compile(
 XBOX_PREPARED_ATTACHMENT = "Xbox D3D12 resize used prepared attachment:"
 XBOX_UNPREPARED_ATTACHMENT = "Xbox D3D12 resize attachment requires first-use allocation:"
 XBOX_PREFLIGHT_BUDGET = re.compile(
-    r"Xbox D3D12 resize preflight: \d+x\d+ output=(\d+)/\d+ attachments=(\d+)/\d+ "
+    r"Xbox D3D12 resize preflight: (\d+x\d+) output=(\d+)/\d+ attachments=(\d+)/\d+ "
     r"status=failed reason=budget"
 )
 XBOX_COMPACT = re.compile(r"Xbox D3D12 scaled resolve compact retry: merged=(\d+) compact=(\d+) bytes")
@@ -51,6 +53,15 @@ XBOX_BUDGET_ACCEPTED = re.compile(
     r"render: Xbox promotion budget accepted context=(interface|gameplay) tier=(\d+)p next=(\d+)p "
     r"app_bytes=(\d+) additional_bytes=(\d+) allowed_bytes=(\d+)"
 )
+XBOX_RESIZE_RECLAIM_REQUEST = re.compile(
+    r"render: Xbox resize reclaim requested context=(interface|gameplay) route=(\d+) output=(\d+x\d+)"
+)
+XBOX_SONG_ENTRY_RECLAIM_REQUEST = re.compile(
+    r"render: Xbox song-entry reclaim requested route=\d+ texture_bytes=\d+"
+)
+SONG_LOADING = re.compile(r"shader_trace: phase=song_loading .* reason=loading_screen\b")
+ACTIVE_SONG_START = re.compile(r"shader_trace: phase=active_song .* t_us=(\d+)")
+PROFILE_CHANGED = re.compile(r"render: (interface|gameplay) profile \d+x\d+ -> guest (\d+)x(\d+) ")
 
 
 def check(log, *, require_gameplay_trial=False, frame_timing=None, max_frame_ms=None,
@@ -158,16 +169,79 @@ def check_xbox_compact(log, minimum_height):
         raise ValueError(f"no presented adaptive menu cadence after a compact retry at {minimum_height}p or higher")
 
 
-def check_xbox_preflight_budget(log):
+def check_xbox_preflight_budget(log, *, require_reclaim_dedup=False):
     rejected = 0
+    requests = {}
+    pending = {}
+    reused_reclaim = False
     for number, line in enumerate(log, 1):
+        if require_reclaim_dedup:
+            if commit := (STAGED.search(line) or PROFILE_CHANGED.search(line)):
+                context = commit[1]
+                requests = {request: count for request, count in requests.items() if request[0] != context}
+                pending = {extent: request for extent, request in pending.items() if request[0] != context}
+            if reclaim := XBOX_RESIZE_RECLAIM_REQUEST.search(line):
+                request = reclaim.groups()
+                if request in requests:
+                    raise ValueError(f"line {number}: resize requested reclaim twice for the same candidate")
+                requests[request] = 0
+                pending[reclaim[3]] = request
         if match := XBOX_PREFLIGHT_BUDGET.search(line):
-            if any(int(count) for count in match.groups()):
+            if int(match[2]) or int(match[3]):
                 raise ValueError(f"line {number}: over-budget plan allocated GPU resources")
             rejected += 1
+            if request := pending.get(match[1]):
+                requests[request] += 1
+                reused_reclaim |= requests[request] >= 2
     if not rejected:
         raise ValueError("no Xbox resize preflight rejected by the attachment budget")
+    if require_reclaim_dedup and not reused_reclaim:
+        raise ValueError("no Xbox resize candidate retried a rejected plan after one reclaim request")
     return rejected
+
+
+def check_xbox_song_entry(log, frame_timing, max_frame_ms):
+    loading = False
+    reclaim_requested = False
+    start_us = start_time = None
+    profile = publication = None
+    for number, line in enumerate(log, 1):
+        if SONG_LOADING.search(line):
+            loading = True
+            reclaim_requested = False
+            profile = publication = None
+        if not loading:
+            continue
+        if start_us is None and XBOX_SONG_ENTRY_RECLAIM_REQUEST.search(line):
+            reclaim_requested = True
+        if (configured := PROFILE_CHANGED.search(line)) and configured[1] == "gameplay":
+            profile = configured.groups()[1:]
+        if (resized := RESIZE.search(line)) and resized.groups()[2:4] == profile and resized[5] == "true":
+            publication = datetime.fromisoformat(line[:23])
+        if active := ACTIVE_SONG_START.search(line):
+            if start_us is not None:
+                break
+            if not reclaim_requested:
+                raise ValueError(f"line {number}: no graphics reclaim requested during first song loading")
+            start_us = int(active[1])
+            start_time = datetime.fromisoformat(line[:23])
+        if publication is not None and start_time is not None:
+            break
+    if start_time is None or publication is None or (publication - start_time).total_seconds() > 1:
+        raise ValueError("no published resize during first song entry")
+
+    swaps = sorted(int(row["end_us"]) for row in csv.DictReader(frame_timing)
+                   if row["event"] == "swap" and int(row["draw_id"]) > 0
+                   and row["end_phase"] == "active_song")
+    first = bisect_left(swaps, start_us)
+    after_window = bisect_left(swaps, start_us + 1_000_000)
+    if first == after_window or after_window == len(swaps):
+        raise ValueError("guest timing does not cover the first second of active gameplay")
+    window = [start_us, *swaps[first:after_window + 1]]
+    peak_ms = max(current - previous for previous, current in pairwise(window)) / 1000
+    if peak_ms > max_frame_ms:
+        raise ValueError(f"first song entry peaked at {peak_ms:.2f} ms (budget {max_frame_ms:g} ms)")
+    return peak_ms
 
 
 def check_xbox_reclaim(log, context):
@@ -197,7 +271,7 @@ def check_xbox_reclaim(log, context):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("log", type=Path)
+    parser.add_argument("logs", type=Path, nargs="+", help="include rotated logs in chronological order")
     xbox_checks = parser.add_mutually_exclusive_group()
     xbox_checks.add_argument("--xbox-compact-minimum-height", type=int, metavar="HEIGHT",
                              help="check a menu capture for a successful compact resolve retry at this tier or higher")
@@ -205,11 +279,15 @@ def main():
                              help="verify a deferred promotion publishes after unused graphics memory is reclaimed")
     xbox_checks.add_argument("--xbox-preflight-budget", action="store_true",
                              help="require an over-budget plan to be rejected before allocating GPU resources")
+    xbox_checks.add_argument("--xbox-preflight-reclaim", action="store_true",
+                             help="require a budget rejection and retry without repeated reclaim")
+    xbox_checks.add_argument("--xbox-song-entry", action="store_true",
+                             help="check graphics reclaim, first publication and guest cadence at song entry")
     parser.add_argument("--require-gameplay-trial", action="store_true",
                         help="require a staged adaptive change during the song")
     parser.add_argument("--frame-timing", type=Path, help="guest-frame-timing.csv from this run")
     parser.add_argument("--max-frame-ms", type=float,
-                        help="maximum guest swap interval during preparation and the first three swaps after commit")
+                        help="maximum guest swap interval during the checked resize or first second of song entry")
     parser.add_argument("--xbox-max-publication-ms", type=float,
                         help="check adjacent Xbox menu downshifts and limit the commit-to-publication interval")
     parser.add_argument("--require-xbox-preflight", action="store_true",
@@ -217,15 +295,27 @@ def main():
     args = parser.parse_args()
     if (args.frame_timing is None) != (args.max_frame_ms is None):
         parser.error("--frame-timing and --max-frame-ms must be supplied together")
+    if args.xbox_song_entry and args.frame_timing is None:
+        parser.error("--xbox-song-entry requires --frame-timing and --max-frame-ms")
     if args.max_frame_ms is not None and not args.max_frame_ms > 0:
         parser.error("--max-frame-ms must be positive")
     if args.xbox_max_publication_ms is not None and not args.xbox_max_publication_ms > 0:
         parser.error("--xbox-max-publication-ms must be positive")
     try:
-        with args.log.open(encoding="utf-8-sig", errors="replace") as log:
-            if args.xbox_preflight_budget:
-                rejected = check_xbox_preflight_budget(log)
+        with ExitStack() as stack:
+            log = chain.from_iterable(stack.enter_context(path.open(encoding="utf-8-sig", errors="replace"))
+                                      for path in args.logs)
+            if args.xbox_preflight_budget or args.xbox_preflight_reclaim:
+                rejected = check_xbox_preflight_budget(log, require_reclaim_dedup=args.xbox_preflight_reclaim)
                 print(f"Xbox resize rejected {rejected} over-budget plans before GPU allocation.")
+                if args.xbox_preflight_reclaim:
+                    print("A rejected Xbox resize candidate retried without repeating its reclaim request.")
+                return
+            if args.xbox_song_entry:
+                timing = stack.enter_context(args.frame_timing.open(encoding="utf-8-sig", newline=""))
+                peak_ms = check_xbox_song_entry(log, timing, args.max_frame_ms)
+                print(f"Xbox song entry requested graphics reclaim before gameplay, published a resized frame "
+                      f"and peaked at {peak_ms:.2f} ms between guest swaps during the first second.")
                 return
             if args.xbox_compact_minimum_height is not None:
                 check_xbox_compact(log, args.xbox_compact_minimum_height)

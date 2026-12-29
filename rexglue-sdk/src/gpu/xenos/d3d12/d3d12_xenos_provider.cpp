@@ -36,6 +36,8 @@ namespace {
 
 #if REX_PLATFORM_XBOX_UWP
 std::atomic<bool> resolve_reclaim_requested{false};
+// Zero means no request. One requests idle graphics backing only.
+std::atomic<u64> song_entry_reclaim_requested{0};
 #endif
 
 std::unique_ptr<IDriver> CreateDriver() {
@@ -54,6 +56,12 @@ bool TakeResolveReclaimRequest() {
   return resolve_reclaim_requested.load(std::memory_order_relaxed) &&
          resolve_reclaim_requested.exchange(false, std::memory_order_relaxed);
 }
+
+std::optional<u64> TakeSongEntryReclaimRequest() {
+  const u64 request = song_entry_reclaim_requested.load(std::memory_order_relaxed)
+      ? song_entry_reclaim_requested.exchange(0, std::memory_order_relaxed) : 0;
+  return request ? std::optional{request - 1} : std::nullopt;
+}
 #endif
 
 class D3D12XenosProvider final : public IModule, public IDriverModule
@@ -67,6 +75,9 @@ class D3D12XenosProvider final : public IModule, public IDriverModule
 
   void RequestUnusedResolveReclaim() override {
     resolve_reclaim_requested.store(true, std::memory_order_relaxed);
+  }
+  void RequestSongEntryReclaim(u64 texture_bytes) override {
+    song_entry_reclaim_requested.store(texture_bytes + 1, std::memory_order_relaxed);
   }
 #else
   REX_MODULE_SERVES(::rex::IDriverModule)

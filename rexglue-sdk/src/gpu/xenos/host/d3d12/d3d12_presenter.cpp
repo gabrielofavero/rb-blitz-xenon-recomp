@@ -467,7 +467,7 @@ void D3D12Presenter::PrepareGuestOutput(std::stop_token stop) {
     if (!extent.first || !extent.second) continue;
     const auto plan = attachment_plan_;
     const auto plan_count = attachment_plan_count_;
-    u64 attachment_budget = output_preparation_request_.attachment_budget_bytes;
+    const u64 attachment_budget = output_preparation_request_.attachment_budget_bytes;
     lock.unlock();
     const auto still_requested = [&] {
       std::lock_guard state_lock(guest_output_preparation_mutex_);
@@ -479,18 +479,20 @@ void D3D12Presenter::PrepareGuestOutput(std::stop_token stop) {
     size_t attachments_ready = 0;
     bool ready = false;
     bool over_budget = false;
+    u64 attachment_bytes = 0;
     try {
       auto* device = provider_.GetDevice();
       // Validate the whole plan before committing resources. An over-budget
       // attachment at the end would otherwise discard every prior allocation.
       for (size_t i = 0; i < plan_count; ++i) {
         const u64 bytes = device->GetResourceAllocationInfo(0, 1, &plan[i].desc).SizeInBytes;
-        if (bytes == UINT64_MAX || bytes > attachment_budget) {
-          over_budget = true;
+        if (bytes > UINT64_MAX - attachment_bytes) {
+          attachment_bytes = UINT64_MAX;
           break;
         }
-        attachment_budget -= bytes;
+        attachment_bytes += bytes;
       }
+      over_budget = attachment_bytes > attachment_budget;
       if (!over_budget) {
         for (auto& texture : textures) {
           if (!still_requested()) break;
@@ -525,10 +527,11 @@ void D3D12Presenter::PrepareGuestOutput(std::stop_token stop) {
         prepared_attachment_revision_ = revision;
       }
       lock.unlock();
-      REXUI_INFO("Xbox D3D12 resize preflight: {}x{} output={}/{} attachments={}/{} status={}{}",
-                 extent.first, extent.second, outputs_ready, kGuestOutputMailboxSize,
-                 attachments_ready, plan_count, ready ? "ready" : "failed",
-                 over_budget ? " reason=budget" : "");
+      REXUI_INFO("Xbox D3D12 resize preflight: {}x{} output={}/{} attachments={}/{} status={}{} "
+                 "attachment_bytes={} budget_bytes={}",
+                 extent.first, extent.second, outputs_ready, kGuestOutputMailboxSize, attachments_ready,
+                 plan_count, ready ? "ready" : "failed", over_budget ? " reason=budget" : "",
+                 attachment_bytes, attachment_budget);
       lock.lock();
       if (ready) {
         // Release any unclaimed resources after the new frames have had time

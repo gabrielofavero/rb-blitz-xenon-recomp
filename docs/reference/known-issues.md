@@ -240,6 +240,13 @@ targets require console qualification for Results, visible cadence, and
 sustained 2160p. See the
 [Xbox Results and 4K headroom follow-up](../plans/in-progress/2026-12-27-xbox-results-and-4k-headroom.md).
 
+Series X importer 1.0.25.0 reached Results on six songs at 1440p gameplay.
+The first entry still had a 335 ms guest frame during allocation retries.
+Four interface resizes published. Memory preflight refused every adaptive
+gameplay resize and the higher interface tier after Results. The updated
+song-entry reclaim, reuse across resize retries, and HDMI cadence remain
+open on Series X and Series S.
+
 **Messages update route (2026-11-06):** The guest-authored UPDATE GAME hint and
 confirmation, dynamic version text, Later route, browser success/close and browser failure
 text pass code/build and host checks, but the owner reserved the final game UI test. The

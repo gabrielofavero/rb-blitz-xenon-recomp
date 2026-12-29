@@ -186,13 +186,23 @@
     },
     {
       "id": "XBOX-RENDER-08",
-      "scenario": "Exercise a downshift during a song and a promotion in the library under constrained headroom. Observe a budget rejection before resource creation and an admitted resize. Capture the old tier during the rejection and the first complete frame at the new tier after a later successful trial.",
+      "scenario": "Exercise a downshift during a song and a promotion in the library under constrained headroom. Keep the same route and candidate through at least two budget-rejected plans. Verify a single reclaim request and zero allocations on those trials. Capture the old tier during rejection and the first complete frame after a later successful trial.",
       "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
       "automation": {
-        "logs": "Run python scripts/acceptance/check_d3d12_resize.py GAME_LOG --xbox-preflight-budget. Pair with guest frame timing and synchronized HDMI to check rejected and admitted trials."
+        "logs": "Run python scripts/acceptance/check_d3d12_resize.py GAME.1.LOG GAME.LOG --xbox-preflight-reclaim. Pair with guest frame timing and synchronized HDMI to check rejected and admitted trials."
       },
       "host_checks": [],
-      "pending": "Importer 1.0.23.0 recorded 466 failed preflights that created some resources before failing. Updated console runs are pending."
+      "pending": "Series X importer 1.0.25.0 logged 162 budget rejections before allocation. Qualification of reclaim deduplication and display cadence is pending on both console models."
+    },
+    {
+      "id": "XBOX-RENDER-09",
+      "scenario": "Use a warm shader cache and a large Xbox song library at an interface tier above the gameplay tier. Enter the first song in the session and verify the loading screen requests graphics reclaim before gameplay. Capture the first complete frame and the first second of guest and HDMI cadence. Complete the song through Results, then close the title to save the timing receipt.",
+      "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
+      "automation": {
+        "logs": "Enable shader compile tracing and guest frame timing. Run python scripts/acceptance/check_d3d12_resize.py GAME.1.LOG GAME.LOG --xbox-song-entry --frame-timing GUEST_CSV --max-frame-ms FRAME_BUDGET_MS. Pair with synchronized HDMI capture."
+      },
+      "host_checks": [],
+      "pending": "Series X importer 1.0.25.0 recorded a 335.49 ms guest frame and allocation retries at the first song entry. Loading-screen reclaim, resize publication and visual cadence need qualification on both console models."
     },
     {
       "id": "STFS-PLAYBACK-01",
@@ -202,7 +212,7 @@
         "logs": "With shader compile tracing enabled, run python scripts/acceptance/check_stfs_gameplay_io.py GAME.1.LOG GAME.LOG. Compare full guest timing and HDMI or desktop capture to the fixed-tier run."
       },
       "host_checks": [],
-      "pending": "The Series X importer 1.0.23.0 log captured two MOGG reads above 220 ms inside active-song guest frames. Updated Xbox and Windows gameplay captures are pending."
+      "pending": "The Series X importer 1.0.25.0 capture logged MOGG read-ahead hits and no traced active-song MOGG reads at or above 50 ms. Matched cold and warm captures with audio continuity on both consoles and Windows remain pending."
     },
     {
       "id": "D3D12-ADAPTIVE-01",

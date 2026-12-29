@@ -3647,12 +3647,14 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     EvictOldReadbackBuffers(memexport_readback_buffers_);
 
 #if REX_PLATFORM_XBOX_UWP
-    const bool reclaim = TakeResolveReclaimRequest() ||
+    const auto song_entry_reclaim = TakeSongEntryReclaimRequest();
+    const bool reclaim = TakeResolveReclaimRequest() || song_entry_reclaim.has_value() ||
                          texture_cache_->HasTextureAllocationFailure();
+    u64 reclaimed_backing = 0;
     if (reclaim) {
-      const u64 reclaimed = texture_cache_->ReclaimUnusedResolveSegments(submission_completed_);
-      if (reclaimed) {
-        REXGPU_INFO("Xbox D3D12 adaptive resolve reclaim: reclaimed={} bytes", reclaimed);
+      reclaimed_backing = texture_cache_->ReclaimUnusedResolveSegments(submission_completed_);
+      if (reclaimed_backing) {
+        REXGPU_INFO("Xbox D3D12 adaptive resolve reclaim: reclaimed={} bytes", reclaimed_backing);
       }
     }
     // Keep targets used by the preceding frame warm, even if its fence has signaled.
@@ -3663,6 +3665,14 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
       const size_t released = shared_memory_->ReleaseIdleUploadPages(reclaim_through) +
                               texture_cache_->ReleaseIdleConversionPages(reclaim_through);
       if (released) REXGPU_INFO("Xbox D3D12 upload staging reclaim: reclaimed={} bytes", released);
+      reclaimed_backing += released;
+    }
+    if (song_entry_reclaim.value_or(0) > reclaimed_backing && reclaim_through) {
+      const u64 requested = *song_entry_reclaim - reclaimed_backing;
+      const u64 reclaimed =
+          texture_cache_->ReclaimCompletedTextureMemory(reclaim_through, requested, /*keep_bound=*/true);
+      REXGPU_INFO("Xbox D3D12 song-entry texture reclaim: requested={} reclaimed={} bytes",
+                  requested, reclaimed);
     }
 #endif
 

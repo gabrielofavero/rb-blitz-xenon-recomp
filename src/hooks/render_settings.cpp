@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "hooks/render_settings.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -137,6 +138,33 @@ struct XboxProfileRetirement {
   std::vector<uint32_t> resources;
 };
 XboxProfileRetirement g_xbox_profile_retirement;
+
+struct XboxResizeReclaim {
+  uint64_t generation = 0;
+  uint64_t profile_revision = 0;
+  uint64_t route = 0;
+  std::vector<int> tiers;
+};
+std::array<XboxResizeReclaim, 2> g_xbox_resize_reclaim;
+
+void RequestXboxResizeReclaim(bool game, uint64_t route, int tier, uint32_t width, uint32_t height) {
+  auto& previous = g_xbox_resize_reclaim[game ? 1 : 0];
+  const auto generation = g_d3d12_profile_generation.load(std::memory_order_relaxed);
+  const auto revision = g_d3d12_profile_revision.load(std::memory_order_relaxed);
+  if (previous.generation != generation || previous.profile_revision != revision || previous.route != route) {
+    previous.generation = generation;
+    previous.profile_revision = revision;
+    previous.route = route;
+    previous.tiers.clear();
+  }
+  if (std::ranges::find(previous.tiers, tier) != previous.tiers.end()) return;
+  if (auto* reclaim = REX_INTERFACE(rex::gpu::IGraphicsResolveReclaim)) {
+    REXLOG_INFO("render: Xbox resize reclaim requested context={} route={} output={}x{}",
+                game ? "gameplay" : "interface", route, width, height);
+    reclaim->RequestUnusedResolveReclaim();
+    previous.tiers.push_back(tier);
+  }
+}
 #endif
 
 #if !defined(RB_BLITZ_IOS) && !defined(RB_BLITZ_ANDROID) && !defined(RB_BLITZ_XBOX_UWP)
@@ -740,10 +768,8 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
 #else
 #if defined(RB_BLITZ_XBOX_UWP)
     if (supported && risk.reason == MobileRenderRiskReason::kAppHeadroom) {
-      // The graphics worker reclaims completed backing. The next trial reads
-      // live headroom again before admitting the replacement targets.
-      if (auto* reclaim = REX_INTERFACE(rex::gpu::IGraphicsResolveReclaim))
-        reclaim->RequestUnusedResolveReclaim();
+      const auto output = game ? extents.gameplay_pixels : extents.interface_pixels;
+      RequestXboxResizeReclaim(game, route, *proposal, output.width, output.height);
     }
 #endif
     proposal.reset();
@@ -1463,6 +1489,38 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
       source_plan = ProfileGuestFrame(pixels, scale);
       plan = CompactPortraitRenderTarget(source_plan, compact);
     }
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (!first_frame && !game && g_device_profiles &&
+        g_d3d12_resize_enabled.load(std::memory_order_relaxed) &&
+        input::MenuScreenIs("loading_screen")) {
+      static std::optional<std::pair<uint64_t, uint64_t>> song_entry_reclaim;
+      const auto loading_key = std::pair{profile_generation, input::MenuScreenGeneration()};
+      if (song_entry_reclaim != loading_key) {
+        const auto gameplay_pixels = MobileProfilePixels(g_native, gameplay_portrait,
+            g_profiles.at(SettingId::kGameplayRenderScale).integer);
+        const auto gameplay_frame = ProfileGuestFrame(gameplay_pixels, scale);
+        if (gameplay_frame.supported &&
+            (read(64) != uint32_t(gameplay_frame.guest_size.width) ||
+             read(68) != uint32_t(gameplay_frame.guest_size.height))) {
+          if (auto* reclaim = REX_INTERFACE(rex::gpu::IGraphicsResolveReclaim)) {
+            // Move eviction of retired menu backing ahead of the first gameplay
+            // draw. Keep bound textures and the previous frame's resources.
+            const auto budget = CurrentMobileRenderBudget();
+            const auto risk = AssessXboxD3D12Resize(gameplay_pixels, g_mobile_native_msaa, scale, budget);
+            const uint64_t required_headroom =
+                (risk.app_peak_bytes * 100 + mobile_render_budget::kMemoryUsePercent - 1) /
+                mobile_render_budget::kMemoryUsePercent;
+            const uint64_t texture_bytes = budget.app_headroom_bytes
+                ? required_headroom - std::min(required_headroom, budget.app_headroom_bytes) : 0;
+            REXLOG_INFO("render: Xbox song-entry reclaim requested route={} texture_bytes={}",
+                        loading_key.second, texture_bytes);
+            reclaim->RequestSongEntryReclaim(texture_bytes);
+            song_entry_reclaim = loading_key;
+          }
+        }
+      }
+    }
+#endif
 #if defined(RB_BLITZ_IOS)
     if (g_device_profiles && !first_frame && !mobile_trial && !g_ios_pending_resize &&
         (geometry_change || (adaptive && game)) &&
@@ -1762,10 +1820,9 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
         .attempt = 0, .guest_size = plan.guest_size,
         .prepare_started_us = rex::diagnostics::compile_trace::Now()});
 #if defined(RB_BLITZ_XBOX_UWP)
-    // Release cold fence-complete backing during preparation, before the
-    // first resized frame needs it for attachments and resolves.
-    if (auto* reclaim = REX_INTERFACE(rex::gpu::IGraphicsResolveReclaim))
-      reclaim->RequestUnusedResolveReclaim();
+    // Reuse the first reclaim for this route and tier, including requests from
+    // coarse budget admission. Retries still use fresh memory and frame layouts.
+    RequestXboxResizeReclaim(game, resize_route, selected.integer, output_width, output_height);
     if (output_preparation) {
       const auto budget = CurrentMobileRenderBudget();
       const uint64_t output_bytes = mobile_render_budget::Align(
@@ -2047,6 +2104,7 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
   LogIOSResizePhase(resize_attempt, "commit", "release_previous_targets");
 #endif
 #if defined(RB_BLITZ_XBOX_UWP)
+  g_xbox_resize_reclaim[game ? 1 : 0].tiers.clear();
   const size_t deferred_guest_releases =
       RetireXboxProfileResources(caller, base, device, profile_generation, &old);
 #else
