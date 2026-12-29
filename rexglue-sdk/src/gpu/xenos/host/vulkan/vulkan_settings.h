@@ -102,6 +102,11 @@ class VulkanSettings : public SettingOwner {
 #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
   REX_SETTING(bool, shared_memory_upload_batching_windows_integrated, false,
               "Allow upload batching on Windows integrated Vulkan framebuffer paths", kRestart);
+  REX_SETTING(bool, resolve_direct_to_texture_windows_integrated, false,
+              "Enable automatic write-through resolves on Windows integrated Vulkan framebuffer paths",
+              kStartupOnly);
+  REX_SETTING(bool, windows_time_draw_passes, false,
+              "Time guest draw passes in detailed GPU captures", kRestart);
 #endif
   REX_SETTING(bool, force_expand_point_sprites_in_vs, false,
               "Force point sprite expansion in the vertex shader, even when geometry shaders are "
@@ -193,6 +198,15 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, defer_scaled_rgba8_resolves, false,
               "Keep compatible scaled RGBA8 resolves in native images until guest bytes are needed",
               kStartupOnly);
+
+  bool ResolveDirectToTexture([[maybe_unused]] bool windows_integrated_framebuffer) const {
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+    if (windows_integrated_framebuffer && resolve_direct_to_texture.GetLayer() == SettingLayer::kDefault) {
+      return resolve_direct_to_texture_windows_integrated.Get();
+    }
+#endif
+    return resolve_direct_to_texture.Get();
+  }
 };
 
 }  // namespace rex::gpu::vulkan

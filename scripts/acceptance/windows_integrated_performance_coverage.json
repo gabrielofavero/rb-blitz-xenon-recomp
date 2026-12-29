@@ -7,26 +7,57 @@
       "scenario": "Launch the same Windows release through D3D12 Auto, explicit D3D12 RTV and Vulkan FBO. Complete a pinned song in Retail and Ultimate. Compare the timed window with the same effective extent, AA, filtering, FPS/V-Sync, input route and cache warmth.",
       "targets": ["windows-x86_64-intel-iris-xe", "windows-x86_64-amd-rog-ally"],
       "expected": "Effective backend, attachment path and adapter receipts match the scheduled arm. Confirm the guest base, resolve or swap source and physical client extent at song entry and during gameplay. Frame tails, audio and residency observations are associated with the matching route. The game reaches Results with the expected scene and score.",
-      "automation": {},
+      "automation": {
+        "windows_retail": "python scripts/acceptance/acceptance_windows_integrated_performance.py --name RUN --arm d3d12-auto --cache-root out/_scratch/windows-uma-caches/d3d12-auto (repeat warm, then d3d12-rtv and vulkan-fbo with independent caches; --smoke-only first)",
+        "windows_fixed_1080": "python scripts/acceptance/acceptance_windows_integrated_performance.py --name RUN --arm d3d12-rtv --height 1080 --fixed-resolution --seconds 31 --timeout 240 --cache-root out/_scratch/windows-uma-caches/d3d12-rtv (reject any timed-window extent change)"
+      },
       "host_checks": ["matched_performance_tools_tests.py"],
-      "pending": "Owner-driven render path comparison with matching profiles and independently captured display observations. The Ryzen Z2 A ROG Xbox Ally logs supply an older D3D12 reproduction case, with matched captures still pending."
+      "pending": "AMD Retail Auto/RTV/FBO captures and matched 720p controls are recorded in the Windows integrated-performance plan. D3D12 and Vulkan completed Pause/Resume and Results. Stable 60, Ultimate, Intel, physical input and independently captured display observations remain unqualified."
     },
     {
       "id": "WIN-UMA-02",
       "scenario": "For eligible host attachment routes, compare native two-sample attachment backing with the generic backing at the same selected AA and extent. On a Windows integrated Vulkan adapter, compare opt-in upload batching against its standard path. Compare the same song at a stable extent and during adaptive resize, then continue through pause, resume and Results. Use D3D12-ADAPTIVE-01 for D3D12 resize attribution.",
       "targets": ["windows-x86_64-intel-iris-xe", "windows-x86_64-amd-rog-ally"],
-      "expected": "The attachment and capability receipts identify effective native backing. Unsupported formats retain compatible backing. Upload batching preserves guest reads, writes and image output across ordering hazards. The selected AA and dynamic rendering remain available and statistics attribute any memory and upload reduction to the tested path.",
-      "automation": {},
-      "pending": "Headless checks exercise supported mechanisms and their fallback. Probe native 2x capability on the Ryzen Z2 A before trying the AMD attachment arm. Live visual and cadence comparisons remain pending for both GPUs."
+      "expected": "The startup receipt and actual color and depth/stencil allocation receipts agree on native 2x or emulated 4x backing for guest 2x attachments. Compare same-format, same-extent allocations and inspect edge coverage, depth occlusion, stencil effects and the resize transition. A Vulkan device with compatible 4x backing and no 2x integer sampled views retains FBO. Upload batching preserves guest reads, writes and image output across ordering hazards.",
+      "automation": {
+        "windows_retail": "Run acceptance_windows_integrated_performance.py twice with the same arm, --height 1080 --fixed-resolution --full-song --pause-resume and warm --cache-root, adding --native-2x only to the candidate. Check that guest_2x_backing reports emulated and native respectively. Repeat separately with adaptive resolution for resize. Add --gpu-timing in separate attribution trials.",
+        "windows_vulkan_batching": "Run acceptance_windows_integrated_performance.py --name RUN --arm vulkan-fbo --height 720 --cache-root out/_scratch/windows-uma-caches/vulkan-fbo --gpu-timing --game-arg=--gpu.vulkan.shared_memory_upload_batching_windows_integrated=true; repeat with false and a fresh run name."
+      },
+      "host_checks": ["vulkan_framebuffer_msaa", "matched_performance_tools", "shared_memory_upload_hazards", "shared_memory_snapshot", "d3d12_fence_sync"],
+      "pending": "The rebuilt Ally Release verified matching 2x and 4x allocation receipts on both backends. D3D12 did not reach timed 1080p gameplay within the bounded runs. Vulkan native 2x reached fixed 1080p gameplay and completed a short adaptive resize from 1080p to 720p. The fixed native shutdown gate, full raster/depth/stencil equivalence, Intel and dense Ultimate remain pending."
+    },
+    {
+      "id": "WIN-UMA-02-DRAW",
+      "scenario": "Attribute Vulkan FBO draw work on the fixed-1080p Retail One Week route. Verify upload batching and write-through resolves from a normal launch, then compare only one explicit rollback at a time. Keep the same warm cache, FXAA, Native filtering, V-Sync and the 60 FPS cap. Capture timings separately from cadence.",
+      "targets": ["windows-x86_64-amd-rog-ally", "windows-x86_64-intel-iris-xe"],
+      "expected": "The startup log verifies both effective integrated Vulkan defaults without enabling flags. A write-through dispatch count confirms matching images were refreshed. An explicit override rolls back its path only. The guest output and resolve stay at 1920x1080. Complete GPU timing frames associate ordinary pass durations with their submission position and report rejected frames. The capture includes a gameplay image and clean shutdown.",
+      "automation": {
+        "windows_retail": "python scripts/acceptance/acceptance_windows_integrated_performance.py --name RUN --arm vulkan-fbo --height 1080 --fixed-resolution --seconds 31 --timeout 240 --cache-root out/_scratch/windows-uma-caches/vulkan-fbo --vulkan-draw-pass-timing"
+      },
+      "host_checks": ["preparation_settings_registry", "shared_memory_upload_hazards", "vulkan_resolve_scale", "matched_performance_tools_tests.py"],
+      "pending": "The rebuilt Ally Release verified default upload batching and write-through resolve dispatches in fixed-1080p gameplay. Fixed-1080p draw-pass timestamp coverage and cost on Ally and Iris Xe remain open."
     },
     {
       "id": "WIN-UMA-03",
       "scenario": "Capture cold and repeated warm launch through settings and graphics preparation to a named song, Pause, resume and Results. Compare AC and battery on the laptop and a recorded power profile on the handheld. Include one idle frame-limited interval and a session with background download activity. For the Ally file-read case, pin a DLC song and run cold and warm file-cache trials with warm pipelines and a bundled-song control.",
       "targets": ["windows-x86_64-intel-iris-xe", "windows-x86_64-amd-rog-ally"],
-      "expected": "Settings generation and mount costs are measured separately from DLC discovery and graphics preparation. Guest and display timing, pacing waits and audio underruns can be attributed independently. Align gameplay read spans with storage I/O, thread waits and memory pressure when investigating a hitch. An idle download queue stays dormant, and queued downloads still respond to menu and settings transitions.",
-      "automation": {},
+      "expected": "Settings generation and mount costs are measured separately from DLC discovery and graphics preparation. Guest and display timing, pacing waits and audio underruns can be attributed independently. For base-song draw intervals of at least 50 ms, measure the draw and the following cap wait and align overlapping queue, present, empty-ring and audio callback spans. Align gameplay read spans with storage I/O, thread waits and memory pressure when investigating a hitch. An idle download queue stays dormant, and queued downloads still respond to menu and settings transitions.",
+      "automation": {
+        "windows_retail": "python scripts/acceptance/acceptance_windows_integrated_performance.py --name RUN --arm d3d12-auto --cache-root out/_scratch/windows-uma-caches/d3d12-auto --full-song --pause-resume"
+      },
       "host_checks": ["matched_performance_tools_tests.py", "store_download", "audio_stability"],
-      "pending": "Cold/warm and sustained on-device traces with owner-driven gameplay, matched power mode and direct display observations."
+      "pending": "AMD AC/Turbo captures include full-song Pause/Resume/Results, pacing receipts, RAM, logical I/O and separate CPU scheduling and GPU queue attribution. Background title audio is muted, leaving audible continuity and sync unverified. Direct display, active-download, battery and sustained TDP qualification remain pending. The DLC streaming, cache and physical I/O leg is deferred."
+    },
+    {
+      "id": "WIN-UMA-03-PRESENT",
+      "scenario": "On the same Windows AMD64 D3D12 Release executable, compare shared and isolated presentation queues with a warm cache, a fixed 720p extent and the same AA, filtering, FPS and V-Sync. Capture a guest image at song entry and in steady gameplay. Extend the candidate through Pause, Resume and Results, then exercise adaptive resize and a surface reconnect.",
+      "targets": ["windows-x86_64-intel-iris-xe", "windows-x86_64-amd-rog-ally"],
+      "expected": "The startup receipt verifies the requested queue. The isolated queue retains complete guest images, screenshot readback, resize and shutdown. Compare guest and display cadence, D3D12 submission waits, present calls and audio separately.",
+      "automation": {
+        "windows_retail": "python scripts/acceptance/acceptance_windows_integrated_performance.py --name RUN --arm d3d12-rtv --height 720 --fixed-resolution --isolated-presentation-queue --cache-root out/_scratch/windows-uma-caches/d3d12-rtv; repeat with --no-isolated-presentation-queue and a fresh run name. Add --full-song --pause-resume for the complete route."
+      },
+      "host_checks": ["d3d12_fence_sync", "present_resize"],
+      "pending": "Matched full Retail One Week runs on the Ally verified the queue receipts, fixed 720p gameplay, Pause/Resume and Results. Both routes still show long stalls. A new kernel scheduling trace, adaptive resize, surface reconnect, Intel and direct display cadence remain open."
     }
   ]
 }

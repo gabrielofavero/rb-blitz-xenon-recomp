@@ -60,6 +60,9 @@ class D3D12SubmissionTracker : public rex::NonCopyable {
     return AwaitSubmissionCompletion(GetCurrentSubmission() - 1);
   }
 
+  /** Queue a GPU wait for an index whose signal has already been enqueued. */
+  HRESULT EnqueueWait(ID3D12CommandQueue* consumer_queue, UINT64 submission_index) const;
+
   /**
    * Increments the current submission index and tries to enqueue the fence signal.
    *

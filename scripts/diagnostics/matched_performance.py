@@ -74,7 +74,16 @@ WINDOWS_RENDER_ARMS = {
 }
 WINDOWS_RENDER_PATH = re.compile(
     r"\brender_path: backend=(\w+) path=(\w+) native_2x_attachments=([01])\b")
+WINDOWS_MSAA_2X_BACKING = re.compile(
+    r"\bmsaa_2x_backing: backend=(\w+) attachment=(color|depth_stencil) host_samples=(\d+) "
+    r"width=(\d+) height=(\d+) format=(\d+) allocation_bytes=(\d+)\b")
 WINDOWS_RENDER_BACKEND = re.compile(r"\bhost_system: renderer_selected=(\w+)\b")
+WINDOWS_STALL_TRACE = re.compile(
+    r'shader_trace: event=\w+ phase=\w+ end_phase=\w+ site="?([^"\s]+)"? '
+    r'key=\w+ variant=\w+ begin_us=(\d+) end_us=(\d+) duration_us=(\d+)')
+WINDOWS_STALL_SITES = frozenset(("gpu.command_ring_empty", "d3d12.queue_execute", "d3d12.dxgi_present",
+                                "submission", "out-of-submission", "audio.driver_callback"))
+WINDOWS_STALL_THRESHOLD_US = 50_000
 WINDOWS_ADAPTER_LOGS = {
     "d3d12": re.compile(r"\bDXGI adapter: (.+) \(vendor 0x([\da-fA-F]+), device 0x([\da-fA-F]+)\)"),
     "vulkan": re.compile(r"\bVulkan device '(.+)': API [\d.]+, vendor 0x([\da-fA-F]+), device 0x([\da-fA-F]+)"),
@@ -105,6 +114,19 @@ class MemoryCounters(C.Structure):
             "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
             "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage",
             "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+
+class GlobalMemoryStatus(C.Structure):
+    _fields_ = [("length", W.DWORD), ("memory_load", W.DWORD)] + [
+        (name, C.c_ulonglong) for name in (
+            "total_physical", "available_physical", "total_pagefile", "available_pagefile",
+            "total_virtual", "available_virtual", "available_extended_virtual")]
+
+
+class ProcessIoCounters(C.Structure):
+    _fields_ = [(name, C.c_ulonglong) for name in (
+        "read_operations", "write_operations", "other_operations",
+        "read_bytes", "write_bytes", "other_bytes")]
 
 
 def filetime(value):
@@ -192,6 +214,8 @@ class WindowsSampler:
             "QueryPerformanceCounter": ([C.POINTER(C.c_longlong)], W.BOOL),
             "QueryPerformanceFrequency": ([C.POINTER(C.c_longlong)], W.BOOL),
             "QueryFullProcessImageNameW": ([W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)], W.BOOL),
+            "GlobalMemoryStatusEx": ([C.POINTER(GlobalMemoryStatus)], W.BOOL),
+            "GetProcessIoCounters": ([W.HANDLE, C.POINTER(ProcessIoCounters)], W.BOOL),
         }
         for name, (args, result) in signatures.items():
             function = getattr(self.api, name)
@@ -228,6 +252,13 @@ class WindowsSampler:
         row = dict(monotonic_ns=(before + after) // 2, utc=utc, qpc=qpc.value,
                    clock_bracket_ns=after - before, system_idle_100ns=filetime(idle),
                    system_kernel_100ns=filetime(kernel), system_user_100ns=filetime(user))
+        physical = GlobalMemoryStatus()
+        physical.length = C.sizeof(physical)
+        available = self.api.GlobalMemoryStatusEx(C.byref(physical))
+        for field, source in (("system_total_physical_bytes", "total_physical"),
+                              ("system_available_physical_bytes", "available_physical"),
+                              ("system_memory_load_percent", "memory_load")):
+            row[field] = getattr(physical, source) if available else None
         if self.handle:
             creation, exit_time, kernel, user = (W.FILETIME() for _ in range(4))
             self.check(self.api.GetProcessTimes(self.handle, C.byref(creation), C.byref(exit_time),
@@ -242,8 +273,13 @@ class WindowsSampler:
             for field, source in (("working_set_bytes", "WorkingSetSize"),
                                   ("peak_working_set_bytes", "PeakWorkingSetSize"),
                                   ("private_bytes", "PrivateUsage"),
+                                  ("process_page_fault_count", "PageFaultCount"),
                                   ("peak_commit_bytes", "PeakPagefileUsage")):
                 row[field] = getattr(memory, source) if available else None
+            io = ProcessIoCounters()
+            available = self.api.GetProcessIoCounters(self.handle, C.byref(io))
+            for field in ("read_operations", "write_operations", "read_bytes", "write_bytes"):
+                row["process_" + field] = getattr(io, field) if available else None
         return row
 
     def close(self):
@@ -658,7 +694,64 @@ def analyze_process(path):
         for name in ("working_set_bytes", "private_bytes", "peak_working_set_bytes", "peak_commit_bytes"):
             values = [int(r[name]) for r in rows if r.get(name)]
             result[name + "_maximum"] = max(values, default=None)
+    resource_rows = [dict(row, resource_clock=int(row["monotonic_ns"])) for row in rows]
+    result["memory_io"] = analyze_memory_io_window(resource_rows,
+        (resource_rows[0], resource_rows[0], 0), (resource_rows[-1], resource_rows[-1], 0),
+        resource_rows[0]["resource_clock"], resource_rows[-1]["resource_clock"], "resource_clock",
+        include_end=True)
     return result
+
+
+def analyze_memory_io_window(rows, first, last, begin, end, clock="qpc", include_end=False):
+    """Keep sampled memory gauges separate from interpolated cumulative process counters."""
+    def unsigned(value):
+        if isinstance(value, bool) or value is None or str(value).strip() == "":
+            raise ValueError("missing counter")
+        number = int(value)
+        if str(number) != str(value).strip() or number < 0:
+            raise ValueError("invalid unsigned counter")
+        return number
+
+    gauges = {}
+    selected = [row for row in rows if begin <= row[clock] and
+                (row[clock] <= end if include_end else row[clock] < end)]
+    for name in ("system_total_physical_bytes", "system_available_physical_bytes",
+                 "system_memory_load_percent", "working_set_bytes", "private_bytes"):
+        values, invalid = [], 0
+        for row in selected:
+            try:
+                value = unsigned(row.get(name))
+                if name == "system_memory_load_percent" and value > 100:
+                    raise ValueError("memory load exceeds 100 percent")
+                values.append(value)
+            except (TypeError, ValueError, OverflowError):
+                invalid += 1
+        gauges[name] = dict(status="partial" if values and invalid else "measured" if values else "unavailable",
+                            minimum=min(values, default=None), maximum=max(values, default=None),
+                            samples=len(values), invalid_or_missing_samples=invalid)
+
+    counters = {}
+    brackets = [row for row in rows if first[0][clock] <= row[clock] <= last[1][clock]]
+    for name in ("process_page_fault_count", "process_read_operations", "process_read_bytes",
+                 "process_write_operations", "process_write_bytes"):
+        try:
+            values = [unsigned(row.get(name)) for row in brackets]
+            if len(values) < 2:
+                raise ValueError("fewer than two counter samples")
+            if any(b < a for a, b in zip(values, values[1:])):
+                raise ValueError("counter reset or wrap inside the window brackets")
+            def at(boundary):
+                before, after, fraction = boundary
+                a, b = unsigned(before.get(name)), unsigned(after.get(name))
+                return a + fraction * (b - a)
+            counters[name] = dict(status="measured", delta=at(last) - at(first), samples=len(values))
+        except (TypeError, ValueError, OverflowError) as error:
+            counters[name] = dict(status="unavailable", delta=None, reason=str(error))
+    return dict(gauges=gauges, counters=counters,
+                scope="Memory gauges are sampled observations within the selected window. "
+                      "Counter deltas interpolate the window boundaries. Page faults include all process "
+                      "faults, not specifically hard faults. Process I/O is logical I/O and does not "
+                      "establish physical storage traffic.")
 
 
 def bracket(rows, stamps, target):
@@ -805,24 +898,28 @@ def read_guest_frame_capture(path):
     return rows, dict(unix_us=anchor_utc, steady_us=anchor_steady)
 
 
+def windows_pacing_values(row):
+    mode, fps_limit = row["pace_mode"], int(row["fps_limit"])
+    request_us = int(row["pace_sleep_requested_us"])
+    elapsed_us = int(row["pace_wait_elapsed_us"])
+    if (mode not in ("uncapped", "discovery", "no_wait", "sleep") or
+            fps_limit < 0 or (fps_limit == 0) != (mode == "uncapped") or
+            request_us < 0 or elapsed_us < 0 or (mode != "sleep" and (request_us or elapsed_us))):
+        raise ValueError("inconsistent pacing receipt")
+    return mode, fps_limit, request_us, elapsed_us
+
+
 def summarize_windows_pacing(draws):
-    timing_fields = ("pace_sleep_requested_us", "pace_wait_elapsed_us")
-    if not draws or not {"fps_limit", "pace_mode", *timing_fields}.issubset(draws[0]):
+    if not draws or not {"fps_limit", "pace_mode", "pace_sleep_requested_us",
+                         "pace_wait_elapsed_us"}.issubset(draws[0]):
         return dict(status="unavailable", reason="Windows draw pacing receipts are absent")
     modes, fps_limits = Counter(), Counter()
     requested, elapsed = [], []
     invalid = 0
     for row in draws:
-        mode = row["pace_mode"]
         try:
-            fps_limit = int(row["fps_limit"])
-            request_us, elapsed_us = (int(row[field]) for field in timing_fields)
+            mode, fps_limit, request_us, elapsed_us = windows_pacing_values(row)
         except (TypeError, ValueError):
-            invalid += 1
-            continue
-        if (mode not in ("uncapped", "discovery", "no_wait", "sleep") or
-                fps_limit < 0 or (fps_limit == 0) != (mode == "uncapped") or
-                request_us < 0 or elapsed_us < 0 or (mode != "sleep" and (request_us or elapsed_us))):
             invalid += 1
             continue
         modes[mode] += 1
@@ -837,7 +934,65 @@ def summarize_windows_pacing(draws):
                 scope="Wall time around the FPS-cap wait. Thread CPU time is measured separately.")
 
 
-def analyze_guest_frame_window(path, window):
+def analyze_windows_stalls(draws, log):
+    intervals, omitted = [], 0
+    for current, following in zip(draws, draws[1:]):
+        begin, end, next_begin = int(current["begin_us"]), int(current["end_us"]), int(following["begin_us"])
+        interval = next_begin - begin
+        if interval < WINDOWS_STALL_THRESHOLD_US:
+            continue
+        try:
+            draw_id, next_id = int(current["draw_id"]), int(following["draw_id"])
+        except (KeyError, TypeError, ValueError):
+            omitted += 1
+            continue
+        if next_id != draw_id + 1 or end > next_begin:
+            omitted += 1
+            continue
+        between_us = next_begin - end
+        try:
+            _, _, request_us, wait_us = windows_pacing_values(current)
+            if wait_us > between_us:
+                raise ValueError("pacing wait exceeds the gap between draws")
+        except (TypeError, ValueError):
+            wait_us = request_us = None
+        intervals.append(dict(draw_id=draw_id, begin_us=begin, next_begin_us=next_begin,
+                              interval_us=interval, draw_us=end - begin, between_draws_us=between_us,
+                              pace_wait_us=wait_us, pace_requested_us=request_us,
+                              other_between_draws_us=None if wait_us is None else between_us - wait_us,
+                              trace_overlaps=[]))
+
+    trace_seen = False
+    if intervals:
+        ends = [row["next_begin_us"] for row in intervals]
+        with Path(log).open(encoding="utf-8-sig", errors="replace") as stream:
+            for line in stream:
+                if "shader_trace:" not in line:
+                    continue
+                trace_seen = True
+                match = WINDOWS_STALL_TRACE.search(line)
+                if not match or match[1] not in WINDOWS_STALL_SITES:
+                    continue
+                begin, end, duration = (int(match[field]) for field in (2, 3, 4))
+                if end <= begin or duration != end - begin:
+                    continue
+                # An operation may span several draw intervals. Clip each overlap
+                # independently, and keep the original clocks for trace replay.
+                index = bisect_left(ends, begin + 1)
+                while index < len(intervals) and intervals[index]["begin_us"] < end:
+                    row = intervals[index]
+                    overlap = min(end, row["next_begin_us"]) - max(begin, row["begin_us"])
+                    row["trace_overlaps"].append(dict(site=match[1], begin_us=begin, end_us=end,
+                                                      overlap_us=overlap))
+                    index += 1
+    return dict(threshold_us=WINDOWS_STALL_THRESHOLD_US, omitted_intervals=omitted,
+                trace_observed=trace_seen if intervals else None, intervals=intervals,
+                scope="Start-to-start guest draw intervals. Draw wall time includes waits. "
+                      "Trace overlap is temporal and may include work on other threads. "
+                      "Unlogged spans and desktop scheduling require additional evidence.")
+
+
+def analyze_guest_frame_window(path, window, log=None):
     rows, anchor = read_guest_frame_capture(path)
     anchor_utc, anchor_steady = anchor["unix_us"], anchor["steady_us"]
     begin, end = [round(window[field] * 1e6) - anchor_utc + anchor_steady for field in ("utc_begin", "utc_end")]
@@ -849,16 +1004,20 @@ def analyze_guest_frame_window(path, window):
     attempts = {int(row["begin_attempt"]) for row in samples}
     if len(attempts) != 1:
         raise ValueError("expected one active song attempt in the captured frame records")
-    draws = [row for row in samples if row["event"] == "draw"]
-    draw_starts = sorted(int(row["begin_us"]) for row in draws)
+    draws = sorted((row for row in samples if row["event"] == "draw"), key=lambda row: int(row["begin_us"]))
+    draw_starts = [int(row["begin_us"]) for row in draws]
     swaps = sorted(int(row["end_us"]) for row in samples if row["event"] == "swap")
-    return dict(source_sha256=sha256(path), attempt=attempts.pop(), draw_count=len(draws),
-                clock_anchor=anchor, swap_count=len(swaps), windows_pacing=summarize_windows_pacing(draws),
-                draw_wall_ms=summarize_values([(int(row["end_us"]) - int(row["begin_us"])) / 1000
-                                               for row in draws]),
-                draw_interval_ms=summarize_values([(b - a) / 1000
-                                                   for a, b in zip(draw_starts, draw_starts[1:])]),
-                swap_interval_ms=summarize_values([(b - a) / 1000 for a, b in zip(swaps, swaps[1:])]))
+    pacing = summarize_windows_pacing(draws)
+    result = dict(source_sha256=sha256(path), attempt=attempts.pop(), draw_count=len(draws),
+                  clock_anchor=anchor, swap_count=len(swaps), windows_pacing=pacing,
+                  draw_wall_ms=summarize_values([(int(row["end_us"]) - int(row["begin_us"])) / 1000
+                                                 for row in draws]),
+                  draw_interval_ms=summarize_values([(b - a) / 1000
+                                                     for a, b in zip(draw_starts, draw_starts[1:])]),
+                  swap_interval_ms=summarize_values([(b - a) / 1000 for a, b in zip(swaps, swaps[1:])]))
+    if log is not None and pacing["status"] != "unavailable":
+        result["windows_stalls"] = analyze_windows_stalls(draws, log)
+    return result
 
 
 def analyze_apple_display_window(path, window, anchor, platform="Apple"):
@@ -947,7 +1106,7 @@ def analyze_apple_display_window(path, window, anchor, platform="Apple"):
 
 def analyze_guest_song(log, guest_frames, begin, end, gpu_timing=False, apple_display=None):
     window = select_song_window(log, begin, end)
-    guest = analyze_guest_frame_window(guest_frames, window)
+    guest = analyze_guest_frame_window(guest_frames, window, log)
     elapsed = window["utc_end"] - window["utc_begin"]
     result = dict(schema=1, window=window, guest_frames=guest, observed_seconds=elapsed,
                   guest_draws_per_second=guest["draw_count"] / elapsed,
@@ -1175,6 +1334,39 @@ def summarize_gpu_timing_backend(frames, spans, dropped, duplicates):
                 frame_receipts=[receipt for _, receipt in sorted(frames.items())])
 
 
+def summarize_draw_pass_attribution(receipts, submissions, draw_passes, invalid_frames):
+    positions = defaultdict(lambda: dict(submission_ms=[], draw_ms=[], pass_counts=[],
+                                         pass_positions_ms=defaultdict(list)))
+    complete = 0
+    for receipt in receipts:
+        frame = receipt["frame"]
+        draws = draw_passes.get(frame, {})
+        if (receipt["gpu_ms"] is None or frame in invalid_frames or
+                receipt["dropped_spans"].get("draw") or
+                sum(len(passes) for passes in draws.values()) != receipt.get("draw_pass_starts")):
+            continue
+        complete += 1
+        for position, (submission, duration) in enumerate(sorted(submissions[frame]["submission"].items()), 1):
+            samples = positions[position]
+            passes = draws.get(submission, {})
+            samples["submission_ms"].append(duration / 1e6)
+            samples["draw_ms"].append(sum(passes.values()) / 1e6)
+            samples["pass_counts"].append(len(passes))
+            for ordinal, span in enumerate(sorted(passes), 1):
+                samples["pass_positions_ms"][ordinal].append(passes[span] / 1e6)
+    return dict(status="complete" if complete == len(receipts) else "partial",
+                complete_frames=complete, incomplete_frames=len(receipts) - complete,
+                submission_positions={position: dict(
+                    submission_ms=summarize_values(samples["submission_ms"]),
+                    draw_ms=summarize_values(samples["draw_ms"]),
+                    pass_counts=summarize_values(samples["pass_counts"]),
+                    pass_positions_ms={ordinal: summarize_values(values) for ordinal, values in
+                                       sorted(samples["pass_positions_ms"].items())})
+                    for position, samples in sorted(positions.items())},
+                scope="Ordinary render-pass intervals include pass load/store and synchronization. "
+                      "Pass and submission positions are 1-based within each submission and frame, respectively.")
+
+
 def summarize_upload_snapshots(samples, malformed):
     report = dict(samples=len(samples), status="unavailable")
     if malformed:
@@ -1226,7 +1418,7 @@ def analyze_gpu_timing_window(log, window, guest=None):
                     config["period_ns"] = numeric(fields["period_ns"])
                 if any(not value for value in config.values()):
                     raise ValueError("timestamp period and frequency must be positive")
-                for field in ("native_2x_attachments", "skip_known_zero_stencil_transfers"):
+                for field in ("native_2x_attachments", "skip_known_zero_stencil_transfers", "draw_pass_timing"):
                     if field in fields:
                         value = gpu_timing_uint(fields, field)
                         if value > 1:
@@ -1291,6 +1483,9 @@ def analyze_gpu_timing_window(log, window, guest=None):
     attachment_timings = defaultdict(dict)
     attachment_batches = defaultdict(dict)
     invalid_attachment_batches = defaultdict(set)
+    draw_passes = defaultdict(lambda: defaultdict(dict))
+    invalid_draw_frames = set()
+    time_draw_passes = configuration.get("vulkan", {}).get("draw_pass_timing") == 1
     for tag, _, fields in gpu_timing_records(log, markers=False):
         try:
             backend = fields["backend"]
@@ -1341,6 +1536,16 @@ def analyze_gpu_timing_window(log, window, guest=None):
                     raise ValueError("invalid GPU attachment batch size")
                 attachment_timings[backend][span] = (duration, count)
                 attachment_batches[backend].setdefault(span, (count, {}))
+            if backend == "vulkan" and scope == "draw" and time_draw_passes:
+                passes = draw_passes[frame][submission]
+                try:
+                    span = gpu_timing_uint(fields, "span")
+                    if span in passes:
+                        raise ValueError("duplicate GPU draw-pass span")
+                    passes[span] = duration
+                except (KeyError, ValueError):
+                    invalid_draw_frames.add(frame)
+                    raise
             frame_spans = spans[backend][frame]
             if scope == "submission":
                 submission_ns = frame_spans.setdefault(scope, {})
@@ -1370,6 +1575,9 @@ def analyze_gpu_timing_window(log, window, guest=None):
                     field: sum(receipt[field] for receipt in samples) for field in fields})
         report["attachment_work"] = summarize_gpu_attachment_work(
             attachment_timings[backend], attachment_batches[backend], invalid_attachment_batches[backend])
+        if backend == "vulkan" and time_draw_passes:
+            report["draw_pass_attribution"] = summarize_draw_pass_attribution(
+                report["frame_receipts"], spans[backend], draw_passes, invalid_draw_frames)
     pm4_summary = None
     if pm4:
         pm4_summary = dict(swaps=len(pm4), missing_swap_markers=max(pm4) - min(pm4) + 1 - len(pm4),
@@ -1379,7 +1587,8 @@ def analyze_gpu_timing_window(log, window, guest=None):
     partial = malformed or any(skew > 50_000 for skew in maximum_clock_skew_us.values()) or any(
         report["incomplete_frames"] or report["missing_frame_markers"] or
         not report["marker_window_bracketed"] or any(report["dropped_spans"].values()) or
-        report["attachment_work"]["rejected_batches"]
+        report["attachment_work"]["rejected_batches"] or
+        report.get("draw_pass_attribution", {}).get("incomplete_frames")
         for report in backends.values())
     return dict(status=("partial" if partial else "complete") if backends else "unavailable",
                 malformed_records=malformed, guest_attempt=guest.get("attempt") if guest else None,
@@ -1508,6 +1717,69 @@ def analyze_song(capture_dir, log, begin, end, swapchain=None, guest_frames=None
     return result
 
 
+def analyze_windows_extent_window(log, window):
+    """Carry changed-state receipts into the window without including superseded startup sizes."""
+    backends = {name: [] for name in ("d3d12", "vulkan")}
+    unplaced = Counter()
+    try:
+        lines = Path(log).read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError as error:
+        return dict(status="unavailable", reason=str(error), backends={})
+    for line in lines:
+        match = re.search(r"\bswapdims (d3d12|vulkan):\s*(.*)", line)
+        if not match:
+            continue
+        backend, text = match.groups()
+        stamp = LOG_TIMESTAMP.search(line)
+        try:
+            utc = datetime.fromisoformat(stamp[0]).timestamp() if stamp else None
+        except ValueError:
+            utc = None
+        if utc is None:
+            unplaced[backend] += 1
+            continue
+        extent = None
+        try:
+            pairs = re.findall(r"(\w+)=(\S+)", text)
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError("duplicate extent field")
+            extent = {}
+            dimensions = ["guest_output", "packet", "packet_unscaled", "resolve_dest_scaled", "draw_scale"]
+            if backend == "d3d12" or "display" in fields:
+                dimensions.append("display")
+            for name in dimensions:
+                if not re.fullmatch(r"[1-9]\d*x[1-9]\d*", fields.get(name, "")):
+                    raise ValueError("invalid extent dimension")
+                extent[name] = [int(value) for value in fields[name].split("x")]
+            if fields.get("source_is_scaled") not in ("true", "false"):
+                raise ValueError("invalid scaled-source flag")
+            extent["source_is_scaled"] = fields["source_is_scaled"] == "true"
+        except (TypeError, ValueError):
+            extent = None
+        backends[backend].append(dict(utc=utc, extent=extent))
+    results = {}
+    for backend, events in backends.items():
+        events.sort(key=lambda event: event["utc"])
+        before = [event for event in events if event["utc"] <= window["utc_begin"]]
+        selected = before[-1:] + [event for event in events
+            if window["utc_begin"] < event["utc"] < window["utc_end"]]
+        extents = []
+        for event in selected:
+            if event["extent"] is not None and event["extent"] not in extents:
+                extents.append(event["extent"])
+        invalid = sum(event["extent"] is None for event in selected) + unplaced[backend]
+        covered = bool(before and before[-1]["extent"] is not None)
+        status = "unavailable" if invalid or not covered else "changed" if len(extents) > 1 else "stable"
+        results[backend] = dict(status=status, covers_window_start=covered, extents=extents,
+            receipts=selected, invalid_or_unplaced_receipts=invalid)
+    available = [value for value in results.values() if value["status"] != "unavailable"]
+    return dict(status="measured" if available else "unavailable", backends=results,
+        scope="Guest output, swap packet, resolve source and draw scale are renderer receipts. "
+              "The latest receipt carries forward until a change is logged. The display field is "
+              "logical metadata; physical client extent and display cadence are unmeasured here.")
+
+
 def analyze_performance_window(capture_dir, path, metadata, rows, log, window, swapchain,
                                guest_frames, gpu_timing, require_guest=False):
     frequency = metadata["qpc_frequency"]
@@ -1522,7 +1794,7 @@ def analyze_performance_window(capture_dir, path, metadata, rows, log, window, s
     guest_capture_issue = None
     if guest_frames:
         try:
-            guest = analyze_guest_frame_window(guest_frames, window)
+            guest = analyze_guest_frame_window(guest_frames, window, log)
         except (OSError, ValueError) as error:
             guest_capture_issue = str(error)
     if require_guest and guest is None:
@@ -1550,6 +1822,9 @@ def analyze_performance_window(capture_dir, path, metadata, rows, log, window, s
     for name in ("working_set_bytes", "private_bytes"):
         result[name + "_maximum"] = max((int(row[name]) for row in samples if row.get(name) and
             window["qpc_begin"] <= row["qpc"] < window["qpc_end"]), default=None)
+    result["memory_io"] = analyze_memory_io_window(samples, first, last,
+                                                   window["qpc_begin"], window["qpc_end"])
+    result["windows_extents"] = analyze_windows_extent_window(log, window)
     if gpu_timing:
         result["gpu_timing"] = analyze_gpu_timing_window(log, window, guest)
     if "thread_cpu" in metadata:
@@ -1658,7 +1933,7 @@ def windows_render_schedule(blocks, window, fps_limit):
 def windows_renderer_receipt(log, arm):
     """Check the actual selected Windows adapter and render path after manual capture."""
     expected_backend, _, accepted_paths = WINDOWS_RENDER_ARMS[arm]
-    backends, paths, adapters = set(), set(), set()
+    backends, paths, adapters, backing = set(), set(), set(), set()
     with Path(log).open(encoding="utf-8-sig", errors="replace") as stream:
         for line in stream:
             if match := WINDOWS_RENDER_BACKEND.search(line):
@@ -1667,6 +1942,8 @@ def windows_renderer_receipt(log, arm):
                 paths.add((match[1], match[2], match[3] == "1"))
             if match := WINDOWS_ADAPTER_LOGS[expected_backend].search(line):
                 adapters.add((match[1], int(match[2], 16), int(match[3], 16)))
+            if (match := WINDOWS_MSAA_2X_BACKING.search(line)) and match[1] == expected_backend:
+                backing.add((match[2], *map(int, match.groups()[2:])))
 
     observed_backend = next(iter(backends)) if len(backends) == 1 else None
     path = next(iter(paths)) if len(paths) == 1 else None
@@ -1684,12 +1961,25 @@ def windows_renderer_receipt(log, arm):
         missing.append("selected adapter receipt is absent")
     elif not adapter:
         conflicts.append("more than one adapter was logged for the planned backend")
-    return dict(arm=arm, status="mismatch" if conflicts else "unverified" if missing else "verified",
-                backend=observed_backend, render_path=path[1] if path else None,
-                native_2x_attachments=path[2] if path else None,
-                adapter=dict(name=adapter[0], vendor_id=f"0x{adapter[1]:04x}",
-                             device_id=f"0x{adapter[2]:04x}") if adapter else None,
-                issues=conflicts + missing)
+    result = dict(arm=arm, status="mismatch" if conflicts else "unverified" if missing else "verified",
+                  backend=observed_backend, render_path=path[1] if path else None,
+                  native_2x_attachments=path[2] if path else None,
+                  adapter=dict(name=adapter[0], vendor_id=f"0x{adapter[1]:04x}",
+                               device_id=f"0x{adapter[2]:04x}") if adapter else None,
+                  issues=conflicts + missing)
+    if backing:
+        allocations = [dict(attachment=attachment, host_samples=samples, width=width, height=height,
+                            format=format_id, allocation_bytes=size)
+                       for attachment, samples, width, height, format_id, size in sorted(backing)]
+        expected_samples = (2 if path[2] else 4) if path and path[1] in ("rtv", "fbo") else None
+        status = "unverified"
+        if expected_samples is not None:
+            if any(item["host_samples"] != expected_samples for item in allocations):
+                status = "mismatch"
+            elif {item["attachment"] for item in allocations} == {"color", "depth_stencil"}:
+                status = "native" if expected_samples == 2 else "emulated"
+        result["guest_2x_backing"] = dict(status=status, allocations=allocations)
+    return result
 
 
 def android_adb(explicit):

@@ -659,6 +659,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   bool depth_float24_convert_in_pixel_shader_ = false;
 
   bool msaa_2x_supported_ = false;
+#if REX_PLATFORM_WIN32 && defined(REX_ARCH_AMD64)
+  std::array<bool, 2> reported_2x_backing_{};
+#endif
 #if REX_PLATFORM_XBOX_UWP
   bool frame_allocation_failed_ = false;
   struct FrameAttachment {

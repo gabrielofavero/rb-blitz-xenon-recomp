@@ -142,6 +142,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void ServiceShaderStoragePreparationOnProcessorThread() override;
 
   const VulkanSettings& GetVulkanSettings() const;
+  bool IsResolveWriteThroughEnabled() const;
 #if REX_PLATFORM_ANDROID
   bool SupportsNativeMultimeshVertexInput() const {
     return shared_memory_ && shared_memory_->SupportsNativeMultimeshVertexInput();
@@ -595,6 +596,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkPipelineStageFlags guest_shader_pipeline_stages_ = 0;
   VkShaderStageFlags guest_shader_vertex_stages_ = 0;
 #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+  bool windows_integrated_gpu_ = false;
   bool windows_integrated_upload_batching_ = false;
 #endif
 

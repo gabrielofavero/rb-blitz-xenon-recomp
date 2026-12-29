@@ -5,6 +5,27 @@ covers upstream ReXGlue.
 
 ## Unreleased
 
+- Vulkan keeps the framebuffer path when guest 2x targets lack 2x integer
+  sampled views and compatible 4x backing is available. D3D12 and Vulkan
+  report the first actual guest 2x color and depth/stencil allocations on
+  Windows AMD64. D3D12 also reports those allocations in Xbox Dev Mode.
+- Windows desktop Vulkan supports an automatic RGBA8 write-through resolve
+  setting for integrated framebuffer paths. Explicit resolve settings take
+  precedence and the normal transfer path handles ineligible textures.
+- Windows desktop Vulkan can record ordinary draw-pass timestamps in detailed
+  GPU captures. The opt-in reuses the existing query pool and submission receipts.
+- Windows AMD64 D3D12 can put swap-chain painting and DXGI presentation on a
+  separate direct queue. GPU-side fences order shared guest output reads and
+  writes. With V-Sync, this path retries the same frame outside DXGI when
+  a nonblocking present reports backpressure. The shared queue is the default
+  and is used if the separate queue cannot be initialized.
+- Windows desktop D3D12 reports fence waits lasting at least 16 ms with wait
+  results, observed completion values and per-call wall timings. Fence queries,
+  event registration, timeout and device-removal handling retain their behavior.
+- Windows desktop D3D12 and Vulkan report changed guest output and resolve
+  extents at Info level for performance captures without per-draw debug logging.
+- Windows desktop D3D12 reports its effective attachment path and native 2x
+  backing capability independently of optional GPU timing.
 - Windows and Xbox Dev Mode read ahead on large sequential STFS streams with a
   shared, bounded background cache. The normal read handles an uncached range.
 - Xbox D3D12 validates the full replacement attachment budget before allocating

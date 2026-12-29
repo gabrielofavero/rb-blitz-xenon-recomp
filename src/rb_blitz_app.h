@@ -466,6 +466,11 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
       // The backend skips stencil draws only on eligible host render targets.
       REX_TRY_VOID(SetTitleDefault(registry, "gpu.xenos.skip_known_zero_stencil_transfers", "true"));
     }
+#if !defined(RB_BLITZ_XBOX_UWP)
+    if (!title::settings_safe_graphics.Get()) {
+      REX_TRY_VOID(SetWindowsIntegratedVulkanDefaults(registry));
+    }
+#endif
 #endif
     ApplyContentLicense();
 #if defined(RB_BLITZ_IOS)

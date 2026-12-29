@@ -1570,7 +1570,7 @@ bool VulkanTextureCache::MaterializeDeferredScaledResolve(DeferredScaledResolve&
 
 void VulkanTextureCache::InitializeDeferredResolveMaterializer() {
   const auto& settings = command_processor_.GetVulkanSettings();
-  if (!settings.defer_scaled_rgba8_resolves.Get() || !settings.resolve_direct_to_texture.Get() ||
+  if (!settings.defer_scaled_rgba8_resolves.Get() || !command_processor_.IsResolveWriteThroughEnabled() ||
       GetDrawResolutionScaleX() != 2 || GetDrawResolutionScaleY() != 2 ||
       !direct_rgba8_unorm_storage_) {
     return;
@@ -3533,7 +3533,7 @@ bool VulkanTextureCache::Initialize() {
   }
 
   const auto& settings = command_processor_.GetVulkanSettings();
-  if (settings.direct_rgba8_texture_load.Get() || settings.resolve_direct_to_texture.Get()) {
+  if (settings.direct_rgba8_texture_load.Get() || command_processor_.IsResolveWriteThroughEnabled()) {
     using TransientLayout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
     const VkDescriptorSetLayout storage_image_layout =
         command_processor_.GetSingleTransientDescriptorLayout(TransientLayout::kStorageImageCompute);

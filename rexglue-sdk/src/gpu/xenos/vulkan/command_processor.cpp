@@ -643,7 +643,8 @@ struct VulkanCommandProcessor::GpuTiming {
 #endif
   // Track passes by their begin site so exits account for the existing draw-pass starts.
   bool draw_pass_active = false;
-#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
+  bool time_draw_passes = false;
+#if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
   u32 draw_pass_span = UINT32_MAX;
 #endif
   std::array<u32, size_t(RenderPassEndReason::kCount)> draw_pass_ends{};
@@ -1227,15 +1228,21 @@ void VulkanCommandProcessor::InitializeGpuTiming() {
     return;
   }
 #endif
+#if REX_PLATFORM_MAC
+  timing->time_draw_passes = GetVulkanSettings().apple_time_draw_passes.Get();
+#elif REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+  timing->time_draw_passes = GetVulkanSettings().windows_time_draw_passes.Get();
+#endif
   gpu_timing_ = std::move(timing);
 #if REX_PLATFORM_IOS
   render_target_cache_->EnableDrawAttachmentCoverage();
 #endif
   REXGPU_INFO("gpu_timing_config: backend=vulkan timestamp_bits={} period_ns={} "
-              "native_2x_attachments={} skip_known_zero_stencil_transfers={} swap_post_effect={}",
+              "native_2x_attachments={} skip_known_zero_stencil_transfers={} swap_post_effect={} "
+              "draw_pass_timing={}",
               timestamp_bits, period_ns, u32(render_target_cache_->IsMSAA2xAttachmentsSupported()),
               u32(GetXenosSettings().skip_known_zero_stencil_transfers.Get()),
-              u32(GetActualSwapPostEffect()));
+              u32(GetActualSwapPostEffect()), u32(gpu_timing_->time_draw_passes));
 }
 
 void VulkanCommandProcessor::ShutdownGpuTiming() {
@@ -1401,6 +1408,15 @@ void VulkanCommandProcessor::ServiceShaderStoragePreparationOnProcessorThread() 
 
 const VulkanSettings& VulkanCommandProcessor::GetVulkanSettings() const {
   return static_cast<const VulkanXenosGraphicsDriver*>(graphics_system_)->GetVulkanSettings();
+}
+
+bool VulkanCommandProcessor::IsResolveWriteThroughEnabled() const {
+  bool windows_integrated_framebuffer = false;
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+  windows_integrated_framebuffer = windows_integrated_gpu_ &&
+      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
+#endif
+  return GetVulkanSettings().ResolveDirectToTexture(windows_integrated_framebuffer);
 }
 
 bool VulkanCommandProcessor::AreResolveReadbacksEnabled() const {
@@ -1632,8 +1648,22 @@ bool VulkanCommandProcessor::SetupContext() {
                 "buffers bound to the compute shader");
   }
 
-  if (GetVulkanSettings().direct_rgba8_texture_load.Get() ||
-      GetVulkanSettings().resolve_direct_to_texture.Get()) {
+  const auto& vulkan_settings = GetVulkanSettings();
+  bool windows_integrated_gpu = false;
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+  if (vulkan_settings.shared_memory_upload_batching_windows_integrated.Get() ||
+      vulkan_settings.resolve_direct_to_texture_windows_integrated.Get()) {
+    VkPhysicalDeviceProperties properties;
+    vulkan_device->GetVulkanInstance()->GetFunctions().vkGetPhysicalDeviceProperties(
+        vulkan_device->GetPhysicalDevice(), &properties);
+    windows_integrated_gpu = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  }
+  windows_integrated_gpu_ = windows_integrated_gpu;
+#endif
+  // Reserve the optional image layout before the render target cache selects
+  // the effective framebuffer path and initializes its write-through pipelines.
+  if (vulkan_settings.direct_rgba8_texture_load.Get() ||
+      vulkan_settings.ResolveDirectToTexture(windows_integrated_gpu)) {
     descriptor_set_layout_binding_transient.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     descriptor_set_layout_create_info.bindingCount = 1;
     descriptor_set_layout_create_info.pBindings = &descriptor_set_layout_binding_transient;
@@ -1781,19 +1811,22 @@ bool VulkanCommandProcessor::SetupContext() {
   }
 
 #if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
-  windows_integrated_upload_batching_ = false;
-  if (GetVulkanSettings().shared_memory_upload_batching_windows_integrated.Get()) {
-    VkPhysicalDeviceProperties properties;
-    vulkan_device->GetVulkanInstance()->GetFunctions().vkGetPhysicalDeviceProperties(
-        vulkan_device->GetPhysicalDevice(), &properties);
-    const bool integrated_gpu = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-    const bool framebuffer_path =
-        render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
-    windows_integrated_upload_batching_ = integrated_gpu && framebuffer_path;
+  const bool framebuffer_path =
+      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
+  windows_integrated_upload_batching_ =
+      vulkan_settings.shared_memory_upload_batching_windows_integrated.Get() &&
+      windows_integrated_gpu && framebuffer_path;
+  if (vulkan_settings.shared_memory_upload_batching_windows_integrated.Get()) {
     REXGPU_INFO("Vulkan Windows upload batching: integrated_gpu={} framebuffer_path={} enabled={}",
-                integrated_gpu, framebuffer_path,
+                windows_integrated_gpu, framebuffer_path,
                 windows_integrated_upload_batching_ &&
-                    GetVulkanSettings().shared_memory_upload_batching.Get());
+                    vulkan_settings.shared_memory_upload_batching.Get());
+  }
+  if (vulkan_settings.resolve_direct_to_texture_windows_integrated.Get()) {
+    REXGPU_INFO("Vulkan Windows write-through resolve: integrated_gpu={} framebuffer_path={} enabled={}",
+                windows_integrated_gpu, framebuffer_path,
+                framebuffer_path && IsResolveWriteThroughEnabled() &&
+                    GetXenosSettings().direct_host_resolve.Get());
   }
 #endif
 
@@ -3308,7 +3341,12 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
       frontbuffer_height_unscaled, guest_output_width, guest_output_height,
       static_cast<u32>(frontbuffer_format));
 
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+  // Keep extent changes visible in lightly instrumented desktop captures.
+  if (rex::log::core.IsEnabled(rex::log::Level::kInfo)) {
+#else
   if (rex::log::core.IsEnabled(rex::log::Level::kDebug)) {
+#endif
     static u32 swap_logged[10] = {};
     const u32 swap_now[10] = {guest_output_width, guest_output_height, frontbuffer_width,
                                    frontbuffer_height, frontbuffer_width_unscaled,
@@ -3322,7 +3360,11 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
       }
     }
     if (swap_changed) {
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+      REXLOG_INFO(
+#else
       REXLOG_DEBUG(
+#endif
           "swapdims vulkan: guest_output={}x{} packet={}x{} packet_unscaled={}x{} "
           "resolve_dest_scaled={}x{} draw_scale={}x{} source_is_scaled={}",
           swap_now[0], swap_now[1], swap_now[2], swap_now[3], swap_now[4], swap_now[5],
@@ -4066,8 +4108,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
 
   EndRenderPass(RenderPassEndReason::kDrawTarget);
-#if REX_PLATFORM_MAC
-  if (gpu_timing_ && GetVulkanSettings().apple_time_draw_passes.Get()) {
+#if REX_PLATFORM_MAC || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
+  if (gpu_timing_ && gpu_timing_->time_draw_passes) {
     gpu_timing_->draw_pass_span = BeginGpuTimingScope(GpuTimingScope::kDraw);
   }
 #elif REX_PLATFORM_ANDROID
@@ -4309,7 +4351,7 @@ void VulkanCommandProcessor::EndRenderPass(RenderPassEndReason reason) {
   current_render_pass_ = VK_NULL_HANDLE;
   current_framebuffer_ = nullptr;
   in_render_pass_ = false;
-#if REX_PLATFORM_MAC
+#if REX_PLATFORM_MAC || (REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP)
   if (gpu_timing_ && gpu_timing_->draw_pass_span != UINT32_MAX) {
     EndGpuTimingScope(GetCurrentSubmission(), gpu_timing_->draw_pass_span, nullptr);
     gpu_timing_->draw_pass_span = UINT32_MAX;

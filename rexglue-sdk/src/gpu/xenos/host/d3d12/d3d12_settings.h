@@ -58,6 +58,8 @@ class D3D12Settings : public SettingOwner {
               "Budget for exact CPU snapshots that avoid unchanged guest-memory uploads",
               Range{0, 128}, kRestart);
   REX_SETTING(bool, allow_tearing, true, "Allow variable refresh rate and tearing");
+  REX_SETTING(bool, isolate_presentation_queue, false,
+              "Use a separate paint and DXGI queue on Windows AMD64", kStartupOnly);
   REX_SETTING(bool, device_lost_validation, true,
               "Enable CPU validation with device-loss diagnostics", kStartupOnly);
   REX_SETTING(bool, device_lost_diagnostics, false,
