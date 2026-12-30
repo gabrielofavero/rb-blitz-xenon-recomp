@@ -63,7 +63,8 @@ class ContentPackage {
                  const std::string_view root_name, const kernel::XCONTENT_AGGREGATE_DATA& data,
                  const std::filesystem::path& package_path, bool read_only = false,
                  bool external = false,
-                 std::shared_ptr<const filesystem::MountValidator> validator = {});
+                 std::shared_ptr<const filesystem::MountValidator> validator = {},
+                 std::shared_ptr<const filesystem::HostFileTail> tail = {});
   ~ContentPackage();
 
   void LoadPackageLicenseMask(const std::filesystem::path& header_path);
@@ -164,6 +165,7 @@ class ContentManager final : public rex::xam::IContentManager {
   struct ResolvedSource {
     std::filesystem::path path;
     bool external = false;
+    std::shared_ptr<const filesystem::HostFileTail> tail = {};
   };
   ResolvedSource ResolvePackageSource(u64 xuid,
                                      const kernel::XCONTENT_AGGREGATE_DATA& data) const;

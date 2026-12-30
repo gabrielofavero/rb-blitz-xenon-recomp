@@ -165,6 +165,49 @@ def verify_startup(run, expected, timeout):
         raise RuntimeError("Loose add-on assets reached the Xbox package music worker")
 
 
+def verify_indexed_scan(log, count, warm):
+    if not re.search(r"dlc: YARG scan directories=\d+ package_candidates=0 cached=0 native_workers=8\b", log):
+        raise RuntimeError("Expected indexed discovery with no Xbox probes for the PS4 fixture")
+    hits = count if warm else 0
+    if not re.search(rf"dlc: YARG preparation index hits={hits}\b", log):
+        raise RuntimeError(f"Expected {hits} preparation index hits")
+    if f"dlc: native song scan found {count} package(s)" not in log:
+        raise RuntimeError("Indexed scan lost songs")
+    if not DLC_PLAYBACK.search(log) or "shell_music: cannot mount " in log:
+        raise RuntimeError("Expected advancing imported menu music without mount errors")
+
+
+def indexed_round_trip(args, scratch, fixture, titles):
+    cache = scratch / "shared-cache"
+    for phase in ("cold", "warm"):
+        work, evidence = scratch / phase, args.evidence.resolve() / phase
+        work.mkdir()
+        evidence.mkdir()
+        run = Run(work, evidence)
+
+        def check_menu():
+            run.until(lambda: DLC_PLAYBACK.search(run.read_log()), "RB4 menu stream", args.menu_timeout)
+            verify_indexed_scan(run.read_log(), len(titles), phase == "warm")
+
+        try:
+            run.start(args.edition, args.backend, False, fixture, args.timeout, indexed=True, cache=cache)
+            run.enter_library(menu_timeout=args.menu_timeout, before_library=check_menu)
+            seen = verify_library(run, titles)
+            if phase == "warm":
+                enter_selected_song(run)
+            (evidence / "summary.json").write_text(json.dumps({
+                "case": "DLC-YARG-01", "phase": phase, "songs": seen,
+                "edition": args.edition, "backend": args.backend,
+                "entered_gameplay": phase == "warm", "audio": "silent sink",
+            }, indent=2) + "\n", encoding="utf-8")
+        finally:
+            run.stop()
+            (evidence / "discovery.log").write_text(
+                "\n".join(line for line in run.read_log().splitlines()
+                          if re.search(r"dlc:|content_pipeline:|shell_music:|store_library:|fatal|error",
+                                       line, re.I)) + "\n", encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--addons", type=Path, required=True)
@@ -175,6 +218,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--menu-timeout", type=int, default=300)
     route = parser.add_mutually_exclusive_group()
+    route.add_argument("--yarg-scan", action="store_true", help="Check cold and warm indexed playback")
     route.add_argument("--play", action="store_true", help="Enter the final discovered song")
     route.add_argument("--refresh", action="store_true", help="Exercise native Refresh Songs")
     route.add_argument("--startup", action="store_true", help="Verify the cold scan count and advancing menu music")
@@ -189,6 +233,8 @@ def main():
         scratch = Path(temp)
         fixture = scratch / "dlc"
         titles = stage_addons(args.addons.resolve(strict=True), fixture, args.expected_count)
+        if args.yarg_scan:
+            return indexed_round_trip(args, scratch, fixture, titles)
         run = Run(scratch, args.evidence.resolve())
         case = "DLC-RB4-03" if args.startup else "DLC-RB4-02" if args.refresh else "DLC-RB4-01"
         try:

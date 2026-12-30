@@ -325,7 +325,7 @@ class VorbisSeekMap {
 
 std::optional<NativeSongAudioInfo> PrepareVorbis(const std::filesystem::path& source,
                                                  const std::filesystem::path& destination,
-                                                 bool wrapped, uint32_t max_channels,
+                                                 bool wrapped, uint32_t max_channels, uint32_t* streamed_offset,
                                                  std::string& error, std::stop_token stop) {
   error.clear();
   std::error_code ec;
@@ -395,7 +395,7 @@ std::optional<NativeSongAudioInfo> PrepareVorbis(const std::filesystem::path& so
     WriteWord(output, entry.sample);
   }
   std::array<char, 65536> buffer{};
-  auto remaining = payload_size;
+  auto remaining = streamed_offset ? 0 : payload_size;
   while (remaining > 0 && output && !stop.stop_requested()) {
     const auto count = std::min<std::streamoff>(remaining, buffer.size());
     if (!input.read(buffer.data(), count)) break;
@@ -404,13 +404,15 @@ std::optional<NativeSongAudioInfo> PrepareVorbis(const std::filesystem::path& so
   }
   output.close();
   const auto final_source_time = std::filesystem::last_write_time(source, ec);
-  if (remaining != 0 || !output || input.peek() != std::char_traits<char>::eof() || input.bad() ||
+  if (remaining != 0 || !output || input.bad() || stop.stop_requested() ||
+      (!streamed_offset && input.peek() != std::char_traits<char>::eof()) ||
       ec || source_time != final_source_time) {
     std::filesystem::remove(destination, ec);
     error = stop.stop_requested() ? "audio preparation cancelled"
                                  : "failed while copying Vorbis audio into the MOGG staging file";
     return std::nullopt;
   }
+  if (streamed_offset) *streamed_offset = payload_start;
   return map.Audio();
 }
 
@@ -420,13 +422,14 @@ std::optional<NativeSongAudioInfo> WrapNativeSongVorbis(const std::filesystem::p
                                                        const std::filesystem::path& destination,
                                                        std::string& error, uint32_t max_channels,
                                                        std::stop_token stop) {
-  return PrepareVorbis(source, destination, false, max_channels, error, stop);
+  return PrepareVorbis(source, destination, false, max_channels, nullptr, error, stop);
 }
 
 std::optional<NativeSongAudioInfo> PrepareNativeSongMogg(const std::filesystem::path& source,
                                                         const std::filesystem::path& destination,
-                                                        std::string& error, std::stop_token stop) {
-  return PrepareVorbis(source, destination, true, 16, error, stop);
+                                                        std::string& error, std::stop_token stop,
+                                                        uint32_t* streamed_offset) {
+  return PrepareVorbis(source, destination, true, 16, streamed_offset, error, stop);
 }
 
 }  // namespace rb_blitz::fs

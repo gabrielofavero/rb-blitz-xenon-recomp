@@ -147,6 +147,20 @@ int main() {
   catalog.Add(stamp, prepared);
   Check(catalog.Size() == 1 && catalog.Save(catalog_path, &error),
         "write only validated regular STFS package records");
+  {
+    library::SongCatalogCache indexed;
+    auto generation = different;
+    generation.extracted = true;
+    indexed.Add(stamp, generation);
+    Check(indexed.Size() == 0, "ordinary extracted folders have no generation stamp");
+    indexed.Add(stamp, generation, true);
+    const auto path = root / "prepared.cache";
+    library::SongCatalogCache warm;
+    Check(indexed.Save(path, &error) && warm.Load(path) &&
+              warm.Find(generation.path, stamp).has_value() &&
+              !warm.Find(generation.path, {stamp.size, stamp.write_time + 1}),
+          "prepared song metadata is reusable only under its live generation stamp");
+  }
   TestCatalogRevisions(root, pack, stamp);
   library::SongCatalogCache next_launch;
   Check(next_launch.Load(catalog_path), "an independent launch loads the written catalog");

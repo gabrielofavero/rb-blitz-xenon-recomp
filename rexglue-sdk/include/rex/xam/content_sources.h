@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include <rex/filesystem/mount.h>
 #include <rex/kernel/types/content.h>
 #include <rex/module.h>
 #include <rex/result.h>
@@ -17,6 +18,7 @@ struct ContentSourceItem {
   std::string file_name; /**< One guest component, 1 through 42 bytes. */
   u32 title_id = 0;
   kernel::XContentType content_type = kernel::XContentType::kMarketplaceContent;
+  std::shared_ptr<const filesystem::HostFileTail> tail = {};
 };
 
 /** Immutable input copied by the service. An empty snapshot removes external discovery. */

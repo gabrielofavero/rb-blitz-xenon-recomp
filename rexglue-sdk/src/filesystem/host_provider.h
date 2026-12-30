@@ -69,6 +69,7 @@ class HostNode final : public Node {
    * @param host_path The host file or folder.
    */
   HostNode(HostProvider& provider, Node* parent, std::string path, std::filesystem::path host_path);
+  bool HasTail() const { return tail_ != nullptr; }
 
   /**
    * Creates a child node from host information.
@@ -113,6 +114,8 @@ class HostNode final : public Node {
   }
 
   std::filesystem::path host_path_;
+  std::shared_ptr<const HostFileTail> tail_;
+  u64 prefix_size_ = 0;
 };
 
 }  // namespace rex::filesystem

@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <bit>
 #include <filesystem>
+#include <atomic>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -143,7 +145,8 @@ int main(int argc, char** argv) {
 
   // Opt-in import probe: rb_blitz_native_song_rb4_tests ADDCONT EMPTY_CACHE EXPECTED_COUNT.
   // Source songs stay read-only; caller owns and cleans the isolated cache.
-  if (argc == 4) {
+  const bool indexed = argc == 5 && std::string_view(argv[4]) == "--yarg-scan";
+  if (argc == 4 || indexed) {
     BeginCase("Extracted add-on library: cold, warm and deep refresh");
     const auto utf8_path = [](const char* argument) {
       const std::string_view text(argument);
@@ -162,7 +165,32 @@ int main(int argc, char** argv) {
           CHECK_EQ(scanned, samples++);
         },
         [&](const fs::path& path) { music_paths.push_back(path); }};
+    DlcHeaderScanProgress headers;
+    std::atomic<size_t> streams{0};
+    size_t hits = 0;
+    if (indexed) {
+      headers.inventory = std::make_unique<DlcInventory>();
+      headers.inventory->native_asset = IsNativeSongAssetPath;
+      cold = ScanDlcLibraries({root}, 0, 8, {}, nullptr, &headers);
+      CHECK_TRUE(cold.items.empty());
+      observer.inventory = headers.inventory.get();
+      observer.workers = 8;
+      observer.bind_audio = [&](const fs::path& package, const fs::path& file, uint32_t offset) {
+        const auto key = package.parent_path().filename();
+        auto name = key;
+        name += ".mogg";
+        auto prefix = package / "songs" / key / name;
+        if (offset < 28 || offset >= fs::file_size(file) || fs::file_size(prefix) > 60000) return false;
+        ++streams;
+        return true;
+      };
+      observer.index_hits = [&](size_t count) { hits = count; };
+    }
     AppendNativeSongFolders({root}, cache, cold, false, {}, false, observer);
+    if (indexed) {
+      CHECK_EQ(hits, 0);
+      CHECK_EQ(streams.load(), expected);
+    }
     CHECK_EQ(samples, expected + 1);
     CHECK_EQ(music_paths.size(), expected);
     for (const auto& rejection : cold.rejected) {
@@ -170,15 +198,37 @@ int main(int argc, char** argv) {
     }
     CHECK_TRUE(cold.rejected.empty()); CHECK_EQ(cold.items.size(), expected);
     LibraryScanResult warm;
-    AppendNativeSongFolders({root}, cache, warm);
+    observer.progress = {};
+    observer.prepared = {};
+    DlcInventory fresh;
+    if (indexed) observer.inventory = &fresh;
+    AppendNativeSongFolders({root}, cache, warm, false, {}, false, observer);
+    if (indexed) {
+      CHECK_EQ(hits, expected);
+      CHECK_EQ(streams.load(), 2 * expected);
+      std::ofstream(cache / "index.bin", std::ios::binary) << "bad index";
+      LibraryScanResult repaired;
+      AppendNativeSongFolders({root}, cache, repaired, false, {}, false, observer);
+      CHECK_EQ(hits, 0);
+      CHECK_EQ(repaired.items.size(), expected);
+      CHECK_TRUE(repaired.rejected.empty());
+      CHECK_EQ(streams.load(), 3 * expected);
+    }
     CHECK_TRUE(warm.rejected.empty()); CHECK_EQ(warm.items.size(), expected);
     LibraryScanResult refreshed;
-    AppendNativeSongFolders({root}, cache, refreshed, true, {}, true);
+    AppendNativeSongFolders({root}, cache, refreshed, true, {}, true, observer);
+    if (indexed) {
+      CHECK_EQ(hits, 0);
+      CHECK_EQ(streams.load(), 4 * expected);
+    }
     CHECK_TRUE(refreshed.rejected.empty()); CHECK_EQ(refreshed.items.size(), expected);
     for (size_t i = 0; i < std::min(cold.items.size(), warm.items.size()); ++i) {
       CHECK_TRUE(cold.items[i].host_path == warm.items[i].host_path);
       if (i < music_paths.size()) CHECK_TRUE(cold.items[i].host_path == music_paths[i]);
-      if (i < refreshed.items.size()) CHECK_TRUE(cold.items[i].host_path == refreshed.items[i].host_path);
+      if (i < refreshed.items.size()) {
+        CHECK_TRUE(cold.items[i].GuestFileName() == refreshed.items[i].GuestFileName());
+        if (!indexed) CHECK_TRUE(cold.items[i].host_path == refreshed.items[i].host_path);
+      }
       CHECK_TRUE(fs::is_regular_file(cold.items[i].host_path / "songs/songs.dta"));
     }
   }

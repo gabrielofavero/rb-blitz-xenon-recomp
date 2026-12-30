@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/acceptance"))
-from acceptance_rb4_addons import selected_song_crop, stage_addons, verify_startup
+from acceptance_rb4_addons import selected_song_crop, stage_addons, verify_indexed_scan, verify_startup
 
 
 class AddonRunnerTests(unittest.TestCase):
@@ -69,6 +69,19 @@ class AddonRunnerTests(unittest.TestCase):
         Image.new("RGB", (1280, 720)).save(frame)
         with self.assertRaisesRegex(RuntimeError, "highlight"):
             selected_song_crop(frame, 1280, 720)
+
+    def test_indexed_receipts_require_correct_loader_hits_and_music(self):
+        log = (
+            "dlc: YARG scan directories=31 package_candidates=0 cached=0 native_workers=8\n"
+            "dlc: YARG preparation index hits=0\n"
+            "dlc: native song scan found 10 package(s)\n"
+            'shell_music: "Fixture" started playback 3 ms (R9) source_kind=dlc\n'
+        )
+        verify_indexed_scan(log, 10, False)
+        verify_indexed_scan(log.replace("hits=0", "hits=10"), 10, True)
+        for bad in ("hits=0", "source_kind=dlc", "package_candidates=0", "found 10"):
+            with self.assertRaises(RuntimeError):
+                verify_indexed_scan(log.replace(bad, "missing"), 10, False)
 
     def test_counted_scan_and_imported_music(self):
         class Run:

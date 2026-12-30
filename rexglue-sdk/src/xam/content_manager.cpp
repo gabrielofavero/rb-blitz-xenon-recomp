@@ -53,7 +53,8 @@ ContentPackage::ContentPackage(filesystem::IFileSystem& file_system, u32 device_
                                const std::string_view root_name,
                                const kernel::XCONTENT_AGGREGATE_DATA& data,
                                const std::filesystem::path& package_path, bool read_only, bool external,
-                               std::shared_ptr<const filesystem::MountValidator> validator)
+                               std::shared_ptr<const filesystem::MountValidator> validator,
+                               std::shared_ptr<const filesystem::HostFileTail> tail)
     : file_system_(file_system), root_name_(root_name), package_path_(package_path), license_(0) {
   device_path_ = std::format("\\Device\\Content\\{0}\\", device_index);
   content_data_ = data;
@@ -72,6 +73,7 @@ ContentPackage::ContentPackage(filesystem::IFileSystem& file_system, u32 device_
   entry.type = folder ? filesystem::ProviderType::kHostDirectory : filesystem::ProviderType::kSTFS;
   entry.source = package_path;
   entry.validator = std::move(validator);
+  entry.tail = std::move(tail);
   entry.flags = folder && !read_only ? filesystem::MountFlags::kWritable
                                     : filesystem::MountFlags::kNone;
   if (auto mounted = fs->Mount(entry); !mounted) {
@@ -218,7 +220,7 @@ ContentManager::ResolvedSource ContentManager::ResolvePackageSource(
   const u32 title_id = data.title_id == kernel::kRunningTitleID ? GetTitleID() : u32(data.title_id);
   for (const auto& item : sources->items) {
     if (item.title_id == title_id && item.content_type == data.content_type &&
-        string::utf8_equal_case(item.file_name, name)) return {item.host_path, true};
+        string::utf8_equal_case(item.file_name, name)) return {item.host_path, true, item.tail};
   }
   return {primary, false};
 }
@@ -333,7 +335,7 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
   }
   auto package = std::make_unique<ContentPackage>(title_.file_system, ++device_count_, root_name,
                                                   data, package_path, source.external, source.external,
-                                                  std::move(validator));
+                                                  std::move(validator), source.tail);
   if (!package->IsMounted()) return nullptr;
   if (auto info = InspectPackage(package_path)) {
     package->SetPackageLicense(info->license_mask);

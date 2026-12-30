@@ -91,6 +91,44 @@ int main(int argc, char** argv) {
     }
   }
 
+  BeginCase("read-only song streams support random access across the map and source boundary");
+  {
+    namespace disk = std::filesystem;
+    const auto base = disk::canonical(root);
+    const auto folder = base / "fixture" / "generation";
+    const auto source = base / "original.bin";
+    disk::create_directories(folder / "songs/fixture");
+    std::ofstream(folder / "songs/fixture/fixture.mogg", std::ios::binary) << "map";
+    std::ofstream(source, std::ios::binary) << std::string(28, 'x') << "payload";
+    CHECK_TRUE(rb_blitz::fs::BindStreamedAudio(folder, source, 28));
+    std::error_code ec;
+    auto package = rb_blitz::fs::MountPackage("\\Device\\StreamTest", folder, ec);
+    CHECK_TRUE(package);
+    if (package) {
+      auto& files = package->Files();
+      const auto name = package->Path("songs\\fixture\\fixture.mogg");
+      const auto stat = files.Stat(name);
+      CHECK_TRUE(stat && stat->size == 10);
+      auto opened = files.Open(name, {});
+      CHECK_TRUE(opened);
+      if (opened) {
+        std::array<uint8_t, 5> bytes{};
+        CHECK_TRUE(opened->file->Read(bytes, 1).value_or(0) == 5);
+        CHECK_TRUE(std::string_view(reinterpret_cast<char*>(bytes.data()), 5) == "appay");
+        CHECK_TRUE(opened->file->Read(bytes, 8).value_or(0) == 2);
+        CHECK_TRUE(bytes[0] == 'a' && bytes[1] == 'd');
+        CHECK_FALSE(opened->file->Read(bytes, 10));
+        CHECK_FALSE(opened->file->Write(bytes, 3));
+        const auto view = opened->file->View();
+        CHECK_TRUE(view && std::string_view(reinterpret_cast<const char*>(view->data()),
+                                            view->size()) == "mappayload");
+        opened->file.reset();
+      }
+      std::ofstream(source, std::ios::binary | std::ios::app) << "changed";
+      CHECK_FALSE(files.Open(name, {}));
+    }
+  }
+
   BeginCase("an autorun DTA in any package directory is refused");
   std::filesystem::create_directories(root / "unexpected");
   {

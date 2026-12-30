@@ -580,7 +580,8 @@ bool PrepareNativePs3Song(const NativePs3Song& song, const std::filesystem::path
   const auto midi = ReadNativePs3Midi(song.midi, song.group, song.rap_directory, error, song.fallback_raps);
   if (!midi) return false;
   auto audio = song.unencrypted_audio
-      ? PrepareNativeSongMogg(song.mogg, song_directory / (key + ".mogg"), error, stop)
+      ? PrepareNativeSongMogg(song.mogg, song_directory / (key + ".mogg"), error, stop,
+                              song.streamed_offset)
       : PrepareNativePs3Mogg(song.mogg, song_directory / (key + ".mogg"), error, stop);
   if (!audio) return false;
   const auto duration = static_cast<uint32_t>(audio->DurationMs());

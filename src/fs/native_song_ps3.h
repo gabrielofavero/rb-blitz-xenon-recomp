@@ -22,6 +22,7 @@ struct NativePs3Song {
   std::vector<std::filesystem::path> fallback_raps;
   // Other extracted formats can reuse normalization with plain v10 audio only.
   bool unencrypted_audio = false;
+  uint32_t* streamed_offset = nullptr;
 };
 
 struct NativePs3Pack {

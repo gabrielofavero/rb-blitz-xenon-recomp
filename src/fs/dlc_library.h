@@ -40,6 +40,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -322,7 +323,7 @@ struct LibraryScanResult {
   std::vector<Rejected> rejected;
   std::set<std::string> depth_limited_roots;  // normalized UTF-8 paths
 
-  std::size_t files_seen = 0;    // every regular file walked
+  std::size_t files_seen = 0;    // regular files sent for container identification
   std::size_t other_files = 0;   // of those, the ones that are not containers
   std::size_t adapted_saved_games = 0;  // saved-game packages presented as marketplace
 };
@@ -768,7 +769,18 @@ inline bool SaveIdentityCache(const std::filesystem::path& path, const IdentityC
 // song catalog to prove that a legacy package may keep its guest filename.
 using ConfirmLegacyDlcPackage = std::function<bool(const std::filesystem::path&)>;
 
+// Share one directory enumeration between container detection and native
+// format classification. Unvisited, incomplete and over-budget listings fall
+// back to a normal walk, including provider-specific directory handling.
+struct DlcInventory {
+  using Listings = std::map<std::filesystem::path, std::vector<std::filesystem::directory_entry>>;
+  Listings listings;
+  size_t entries_left = 1000000;
+  bool (*native_asset)(const std::filesystem::path&) = nullptr;
+};
+
 struct DlcHeaderScanProgress {
+  std::unique_ptr<DlcInventory> inventory;
   std::atomic<std::size_t> checked{0};
   std::atomic<std::size_t> total{0};
 };
@@ -796,6 +808,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
     progress->total.store(0, std::memory_order_relaxed);
     progress->checked.store(0, std::memory_order_relaxed);
   }
+  auto* inventory = progress ? progress->inventory.get() : nullptr;
   LibraryScanCacheStats stats;
   detail::IdentityCache cached;
   if (!cache_path.empty()) stats.loaded = detail::LoadIdentityCache(cache_path, &cached);
@@ -852,6 +865,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
             if (depth < kMaxDlcFolderDepth) pending.push_back({path, depth + 1, root});
             else result.depth_limited_roots.insert(LibraryRootKey(*root));
           } else if (!extracted_only) {
+            if (inventory && inventory->native_asset && inventory->native_asset(path)) continue;
             detail::LibraryJob job;
             job.path = path;
             job.size = item.size;
@@ -872,11 +886,17 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       continue;
     }
 
+    std::vector<std::filesystem::directory_entry> listing;
+    bool share = inventory && inventory->entries_left && inventory->listings.size() < 100000;
     const std::filesystem::directory_iterator end;
     while (entries != end) {
       const auto entry = *entries;
       entries.increment(ec);
-      if (ec) { events.push_back({false, 0, LibraryRootKey(directory)}); break; }
+      if (ec) { share = false; events.push_back({false, 0, LibraryRootKey(directory)}); break; }
+      if (share) {
+        if (listing.size() < inventory->entries_left) listing.push_back(entry);
+        else share = false;
+      }
       if (Utf8FileName(entry.path()) == kBadSongsReportName) continue;
       const auto status = entry.status(ec);
       if (ec) { events.push_back({false, 0, LibraryRootKey(entry.path())}); continue; }
@@ -900,6 +920,8 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       if (extracted_only || !std::filesystem::is_regular_file(status)) {
         continue;
       }
+
+      if (inventory && inventory->native_asset && inventory->native_asset(entry.path())) continue;
 
       // The size is here already; passing it on is what saves ReadPackageIdentity() a
       // second stat of the same file.
@@ -928,6 +950,10 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
       event.job = jobs.size();
       events.push_back(std::move(event));
       jobs.push_back(std::move(job));
+    }
+    if (share) {
+      inventory->entries_left -= listing.size();
+      inventory->listings.try_emplace(directory.lexically_normal(), std::move(listing));
     }
   }
 

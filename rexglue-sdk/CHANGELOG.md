@@ -5,6 +5,10 @@ covers upstream ReXGlue.
 
 ## Unreleased
 
+- Read-only host directory mounts and external XAM content sources can
+  append a host file slice to one file. Reads, size queries and views expose
+  the combined file. The source is checked for changes at open.
+
 - Vulkan keeps the framebuffer path when guest 2x targets lack 2x integer
   sampled views and compatible 4x backing is available. D3D12 and Vulkan
   report the first actual guest 2x color and depth/stencil allocations on

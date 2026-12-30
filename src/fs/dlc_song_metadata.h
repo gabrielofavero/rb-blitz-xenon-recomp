@@ -15,6 +15,11 @@
 
 namespace rb_blitz::fs {
 
+// Live source bindings only. Cache manifests never supply a host path.
+bool BindStreamedAudio(const std::filesystem::path& package, const std::filesystem::path& source,
+                       uint32_t offset);
+std::shared_ptr<const rex::filesystem::HostFileTail> StreamedAudio(const std::filesystem::path& package);
+
 // Bytes from unambiguous metadata candidates in one validated mount.
 class ValidatedSongMetadata {
  public:

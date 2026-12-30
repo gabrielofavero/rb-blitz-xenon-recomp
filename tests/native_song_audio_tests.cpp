@@ -275,6 +275,16 @@ int main() {
   Write(legacy_source, legacy);
   CHECK_TRUE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, normalized_legacy, error));
   CHECK_TRUE(Read(normalized_legacy) == wrapped);
+  BeginCase("a rebuilt prefix and the original payload equal the fully normalized MOGG");
+  const auto prefix = root / "stream-prefix.mogg";
+  uint32_t offset = 0;
+  CHECK_TRUE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, prefix, error, {}, &offset));
+  auto combined = Read(prefix);
+  CHECK_EQ(offset, WordAt(legacy, 4));
+  CHECK_EQ(combined.size(), WordAt(wrapped, 4));
+  if (offset < legacy.size()) combined.insert(combined.end(), legacy.begin() + offset, legacy.end());
+  CHECK_TRUE(combined == wrapped);
+  fs::remove(prefix);
   StoreWord(legacy, 8, 15);
   Write(legacy_source, legacy);
   CHECK_FALSE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, root / "invalid-map.mogg", error));

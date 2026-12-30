@@ -31,6 +31,60 @@ through cold, warm and deep-refresh discovery. See
 [RB4 add-on coverage](../../scripts/acceptance/rb4_addons_coverage.json) for the
 separate live library/playback qualification.
 
+## Experimental indexed loader
+
+Launch with `--dlc_yarg_scan=true --dlc_scan_threads=8`. Omit the first flag or
+pass `--dlc_yarg_scan=false` to select the default loader on the next launch.
+Keep the thread setting the same when comparing loaders. One thread keeps
+preparation serial. Zero selects hardware concurrency. Native preparation uses
+up to eight workers and catalog inspection uses up to four.
+
+The design follows [YARG.Core's cache and scan flow](https://github.com/YARC-Official/YARG.Core/blob/3beb94e526558134145bcd3e409428f759001a40/YARG.Core/Song/Cache/CacheHandler.cs#L42)
+and its [source-backed audio streams](https://github.com/YARC-Official/YARG.Core/blob/3beb94e526558134145bcd3e409428f759001a40/YARG.Core/Song/Entries/RBCON/SongEntry.UnpackedConsolePackage.cs#L105).
+Blitz still enumerates live roots at boot to detect additions and removals,
+checks source stamps and validates the prepared layout. Guest enumeration,
+content validation, stable song IDs and the native progress UI remain in use.
+
+- Cold discovery starts alongside graphics setup. The container and song scans
+  share directory listings when available. Recognized loose assets go directly
+  to format adapters. Xbox packages with unknown names, including extensionless
+  containers, still receive header checks. Validated paths feed menu discovery.
+- Independent RB4, chart folder and archive jobs prepare concurrently and merge
+  in source order. PS3 folders and PKGs resolve shared licenses and multi-song
+  collisions in order. These and Clone Hero sources retain their converters.
+- RB4 still reads and validates the full Vorbis stream on first import. Only
+  the rebuilt seek table occupies the prepared MOGG. Read-only menu and XAM
+  mounts append the original payload on demand. Keep the original folder
+  accessible. If the source changes, refresh before playing it again.
+- The experiment uses `dlc-yarg-identities.cache`, `yarg-song-catalog.cache`
+  and a separate 4 GiB preparation budget under `ny/`. Its checksummed
+  `index.bin` groups immutable completion records. A missing or corrupt index
+  falls back to the individual files. Deep refresh bypasses the index and
+  promotes initial RB4 stamp fingerprints to full content digests. The first
+  deep refresh can therefore create new generations even for unchanged songs.
+
+### Comparison procedure
+
+Use the same staged fixtures, edition, renderer, thread count and storage
+for each loader. Keep the original DLC directory untouched because discovery
+can update `badsongs.txt`. Start each loader with a separate empty cache, then
+reuse its cache for a second run. Compare package counts, rejections,
+`scan_ms`, time to usable menu, first advancing DLC stream and cache size.
+The indexed log includes `dlc: YARG scan` and `dlc: YARG preparation index hits=`.
+Verify rollback against the original profile and check scores and Refresh Songs.
+
+The host import probe accepts `ADDCONT EMPTY_CACHE EXPECTED_COUNT --yarg-scan`
+for a read-only cold, warm, corrupt-index and deep-refresh check. For live
+Windows testing use a small ten-song fixture with unique titles and an
+existing matching binary. The [acceptance route](../../scripts/acceptance/acceptance_rb4_addons.py)
+captures menu and library views on both launches and enters gameplay on the second.
+
+```powershell
+python scripts/acceptance/acceptance_rb4_addons.py --addons ADDCONT --evidence EVIDENCE --yarg-scan
+```
+
+## Default discovery
+
 **Current behavior (2026-10-28):** every boot scans the flat DLC library using
 `dlc_scan_threads`. The persisted `dlc_library.cache` and Cache Song Library
 setting were retired after matched boots showed no meaningful menu-load gain.

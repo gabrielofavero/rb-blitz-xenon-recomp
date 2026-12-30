@@ -14,10 +14,14 @@ namespace rb_blitz::fs {
 struct NativeSongScanObserver {
   std::function<void(uint32_t scanned, uint32_t total)> progress;
   std::function<void(const std::filesystem::path&)> prepared;
+  const DlcInventory* inventory = nullptr;
+  uint32_t workers = 1;
+  std::function<bool(const std::filesystem::path&, const std::filesystem::path&, uint32_t)> bind_audio;
+  std::function<void(size_t)> index_hits;
 };
 
-// Cheap filter for speculative Xbox music discovery. The content scan still
-// checks container headers independently of filenames.
+// Used by speculative music discovery and indexed format dispatch. The
+// default container scanner always checks headers independently of names.
 bool IsNativeSongAssetPath(const std::filesystem::path& path);
 
 // Prepared packages have stable guest names and immutable asset generations.

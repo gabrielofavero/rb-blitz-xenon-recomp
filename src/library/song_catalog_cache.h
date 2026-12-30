@@ -139,8 +139,10 @@ class SongCatalogCache {
     return package;
   }
 
-  void Add(PackageFileStamp stamp, const Package& package) {
-    if (!stamp.size || !stamp.write_time || package.extracted ||
+  // Only an immutable, scanner-owned generation has a completion stamp.
+  // Ordinary extracted folders remain ineligible for file-stamp reuse.
+  void Add(PackageFileStamp stamp, const Package& package, bool prepared = false) {
+    if (!stamp.size || !stamp.write_time || package.extracted != prepared ||
         !package.original_folder.empty() || package.songs.empty()) return;
     entries_.insert_or_assign(fs::LibraryRootKey(package.path), Record{stamp, package});
   }

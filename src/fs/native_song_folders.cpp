@@ -5,6 +5,8 @@
 #include <array>
 #include <charconv>
 #include <fstream>
+#include <future>
+#include <mutex>
 #include <limits>
 #include <map>
 #include <optional>
@@ -110,35 +112,47 @@ struct SourceFiles {
   bool ambiguous = false;
 };
 
-SourceFiles InspectDirectory(const fs::path& directory, size_t& entries_left) {
+SourceFiles InspectDirectory(const fs::path& directory, size_t& entries_left,
+                             const DlcInventory* inventory = nullptr) {
   SourceFiles files;
-  std::error_code ec;
-  fs::directory_iterator entry(directory, fs::directory_options::skip_permission_denied, ec);
-  const fs::directory_iterator end;
-  for (; !ec && entry != end && entries_left != 0; entry.increment(ec)) {
+  const auto inspect = [&](const fs::directory_entry& entry) {
     --entries_left;
     std::error_code status_error;
-    const auto status = entry->symlink_status(status_error);
-    if (status_error || IsLink(*entry, status)) continue;
-    const auto name = LowerAscii(Utf8FileName(entry->path()));
+    const auto status = entry.symlink_status(status_error);
+    if (status_error || IsLink(entry, status)) return;
+    const auto name = LowerAscii(Utf8FileName(entry.path()));
     if (fs::is_directory(status)) {
-      if (!IsStoreStagingEntryName(name)) files.children.push_back(entry->path());
+      if (!IsStoreStagingEntryName(name)) files.children.push_back(entry.path());
     } else if (fs::is_regular_file(status)) {
-      const auto ext = LowerAscii(PathUtf8(entry->path().extension()));
-      if (IsNativeSongAudioName(name)) files.audio.push_back(entry->path());
-      if (ext == ".sng" || ext == ".yargsong" || ext == ".pkg") files.archives.push_back(entry->path());
-      if (ext == ".rap" && entry->file_size(status_error) == 16 && !status_error) {
-        files.raps.push_back(entry->path());
+      const auto ext = LowerAscii(PathUtf8(entry.path().extension()));
+      if (IsNativeSongAudioName(name)) files.audio.push_back(entry.path());
+      if (ext == ".sng" || ext == ".yargsong" || ext == ".pkg") files.archives.push_back(entry.path());
+      if (ext == ".rap" && entry.file_size(status_error) == 16 && !status_error) {
+        files.raps.push_back(entry.path());
       }
-      if (ext == ".songdta_ps4") files.rb4_metadata.push_back(entry->path());
+      if (ext == ".songdta_ps4") files.rb4_metadata.push_back(entry.path());
       if (name == "song.ini" || name == "notes.mid" || name == "notes.midi" ||
           name == "notes.chart" || name == "album.png" || name == "album.jpg" ||
           name == "album.jpeg" || ext == ".songdta_ps4" || ext == ".rbmid_ps4" ||
           ext == ".mogg" || ext == ".png_ps4" || name.ends_with(".mogg.dta")) {
-        if (!files.known.emplace(name, entry->path()).second) files.ambiguous = true;
+        if (!files.known.emplace(name, entry.path()).second) files.ambiguous = true;
       }
     }
+  };
+  if (inventory) {
+    const auto found = inventory->listings.find(directory);
+    if (found != inventory->listings.end()) {
+      for (const auto& entry : found->second) {
+        if (!entries_left) break;
+        inspect(entry);
+      }
+      return files;
+    }
   }
+  std::error_code ec;
+  fs::directory_iterator entry(directory, fs::directory_options::skip_permission_denied, ec);
+  const fs::directory_iterator end;
+  for (; !ec && entry != end && entries_left != 0; entry.increment(ec)) inspect(*entry);
   return files;
 }
 
@@ -480,6 +494,7 @@ struct PackageSize {
   std::string manifest;
   std::vector<uint32_t> song_ids;
   std::string source_hash;
+  uint32_t streamed_offset = 0;
   std::vector<std::string> rejected;
 };
 
@@ -521,8 +536,92 @@ std::optional<PackageSize> PreparedFiles(const fs::path& directory) {
   return size;
 }
 
-std::optional<PackageSize> ReadPrepared(const fs::path& directory) {
-  const auto manifest = ReadBounded(directory / "complete", 128 * 1024);
+// Keep the small immutable completion records together for quick starts. The
+// live walk still owns discovery, file stamps and generation selection. Never
+// turn a record key into a path or let an index hit bypass asset validation.
+class PreparationIndex {
+ public:
+  explicit PreparationIndex(const fs::path& root, bool load) : file_(root / "index.bin") {
+    if (!load) return;
+    const auto bytes = ReadBounded(file_, kLimit);
+    if (!bytes || bytes->size() < util::kSha256HexSize + kVersion.size()) return;
+    const std::string_view all(*bytes);
+    const auto body = all.substr(util::kSha256HexSize);
+    if (!body.starts_with(kVersion) || util::HashHex(body) != all.substr(0, util::kSha256HexSize)) return;
+    size_t pos = kVersion.size();
+    Records records;
+    while (pos < body.size()) {
+      uint32_t size;
+      uint64_t stamp;
+      if (!detail::TakeU64(body, &pos, &stamp) || !detail::TakeU32(body, &pos, &size) ||
+          !size || size > kManifestLimit || records.size() >= kDirectoryBudget ||
+          body.size() - pos < util::kSha256HexSize + size) return;
+      const auto key = body.substr(pos, util::kSha256HexSize);
+      pos += key.size();
+      if (!records.emplace(key, Record{stamp, std::string(body.substr(pos, size))}).second) return;
+      pos += size;
+    }
+    saved_ = std::move(records);
+  }
+
+  std::optional<std::string> Read(const fs::path& marker) {
+    std::error_code ec;
+    const auto time = fs::last_write_time(marker, ec);
+    if (ec) return {};
+    const uint64_t stamp = static_cast<uint64_t>(time.time_since_epoch().count());
+    const auto key = util::HashHex(PathUtf8(marker));
+    std::optional<std::string> bytes;
+    const auto match = saved_.find(key);
+    const bool hit = match != saved_.end() && match->second.stamp == stamp &&
+                     fs::file_size(marker, ec) == match->second.bytes.size() && !ec;
+    if (hit) bytes = match->second.bytes;
+    else bytes = ReadBounded(marker, kManifestLimit);
+    if (bytes && fs::last_write_time(marker, ec) == time && !ec) {
+      const std::lock_guard lock(mutex_);
+      if (hit) ++hits_;
+      const auto cost = bytes->size() + key.size() + 12;
+      if (cost <= remaining_ && current_.size() < kDirectoryBudget &&
+          current_.try_emplace(key, Record{stamp, *bytes}).second) remaining_ -= cost;
+    }
+    return bytes;
+  }
+
+  size_t Hits() const { return hits_; }
+
+  void Save() const {
+    if (current_ == saved_) return;
+    std::string body(kVersion);
+    for (const auto& [key, record] : current_) {
+      detail::AppendU64(&body, record.stamp);
+      detail::AppendU32(&body, static_cast<uint32_t>(record.bytes.size()));
+      body += key;
+      body += record.bytes;
+    }
+    FileLock lock;
+    std::string error;
+    if (lock.Acquire(file_, &error)) WriteAtomic(file_, util::HashHex(body) + body, &error);
+  }
+
+ private:
+  static constexpr size_t kLimit = 32 * 1024 * 1024;
+  static constexpr size_t kManifestLimit = 128 * 1024;
+  static constexpr std::string_view kVersion = "RBBPREP1";
+  struct Record {
+    uint64_t stamp;
+    std::string bytes;
+    bool operator==(const Record&) const = default;
+  };
+  using Records = std::map<std::string, Record>;
+  fs::path file_;
+  Records saved_, current_;
+  std::mutex mutex_;
+  size_t hits_ = 0;
+  size_t remaining_ = kLimit - kVersion.size() - util::kSha256HexSize;
+};
+
+std::optional<PackageSize> ReadPrepared(const fs::path& directory, PreparationIndex* index = nullptr) {
+  const auto manifest = index ? index->Read(directory / "complete")
+                              : ReadBounded(directory / "complete", 128 * 1024);
   if (!manifest) return {};
   auto size = PreparedFiles(directory);
   if (!size || !manifest->starts_with(size->manifest)) return {};
@@ -532,6 +631,15 @@ std::optional<PackageSize> ReadPrepared(const fs::path& directory) {
   size->source_hash = fields.substr(7, 24);
   if (size->source_hash.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
   fields.remove_prefix(32);
+  if (fields.starts_with("stream ")) {
+    fields.remove_prefix(7);
+    const auto end = fields.find('\n');
+    if (end == fields.npos) return {};
+    const auto parsed = std::from_chars(fields.data(), fields.data() + end, size->streamed_offset);
+    if (parsed.ec != std::errc{} || parsed.ptr != fields.data() + end || size->streamed_offset < 28)
+      return {};
+    fields.remove_prefix(end + 1);
+  }
   while (!fields.empty()) {
     const auto newline = fields.find('\n');
     if (!fields.starts_with("reject ") || newline == fields.npos) return {};
@@ -571,7 +679,15 @@ struct StagingDirectory {
   }
 };
 
+// Staging can overlap, but a successful rename must debit the same budget
+// that the next publisher checks, even when several workers finish together.
+struct PreparationBudget {
+  std::mutex mutex;
+  std::optional<uint64_t> used;
+};
+
 struct GenerationTarget {
+  PreparationBudget& budget;
   fs::path path;
   std::string source_hash;
   const PackageSize* retain = nullptr;
@@ -579,7 +695,7 @@ struct GenerationTarget {
 
 std::optional<uint64_t> PublishGeneration(StagingDirectory& staging, const GenerationTarget& target,
                                            uint64_t remaining_bytes, std::string& error,
-                                           std::span<const std::string> rejected = {}) {
+                                           std::span<const std::string> rejected = {}, uint32_t streamed_offset = 0) {
   const auto size = PreparedFiles(staging.path);
   if (!size || size->bytes > remaining_bytes) {
     error = "incomplete cache generation or native song cache budget exhausted";
@@ -592,6 +708,7 @@ std::optional<uint64_t> PublishGeneration(StagingDirectory& staging, const Gener
        (size->song_ids == target.retain->song_ids && !rejected.empty()))) return 0;
 
   auto manifest = size->manifest + "source " + target.source_hash + "\n";
+  if (streamed_offset) manifest += "stream " + std::to_string(streamed_offset) + "\n";
   for (const auto& reason : rejected) {
     if (manifest.size() >= 120 * 1024) break;
     auto line = reason.substr(0, 512);
@@ -599,7 +716,9 @@ std::optional<uint64_t> PublishGeneration(StagingDirectory& staging, const Gener
     std::ranges::replace(line, '\r', ' ');
     manifest += "reject " + line + "\n";
   }
-  if (manifest.size() > remaining_bytes - size->bytes) {
+  const std::lock_guard lock(target.budget.mutex);
+  auto& used = *target.budget.used;
+  if (size->bytes + manifest.size() > kCacheBudget - used) {
     error = "native song cache budget exhausted";
     return {};
   }
@@ -616,6 +735,7 @@ std::optional<uint64_t> PublishGeneration(StagingDirectory& staging, const Gener
     return {};
   }
   staging.path.clear();
+  used += size->bytes + manifest.size();
   return size->bytes + manifest.size();
 }
 
@@ -636,13 +756,14 @@ fs::path ExtraGeneration(const fs::path& parent, std::string_view generation) {
 
 // Rebuild beside an invalid generation so an existing mount keeps its path.
 std::optional<GenerationLocation> FindGeneration(const fs::path& parent,
-                                                  const std::string& generation) {
+                                                  const std::string& generation,
+                                                  PreparationIndex* index = nullptr) {
   if (const auto selected = ReadBounded(GenerationSelector(parent, generation), 48);
       selected && selected->find_first_not_of("0123456789abcdef-") == std::string::npos) {
     const auto name = fs::path(*selected);
     if (native_cache::IsGenerationName(name)) {
       const auto path = parent / name;
-      if (auto prepared = ReadPrepared(path)) return GenerationLocation{path, std::move(prepared)};
+      if (auto prepared = ReadPrepared(path, index)) return GenerationLocation{path, std::move(prepared)};
       return GenerationLocation{ExtraGeneration(parent, generation), {}};
     }
   }
@@ -651,7 +772,7 @@ std::optional<GenerationLocation> FindGeneration(const fs::path& parent,
                                           : generation + "-" + std::to_string(repair));
     std::error_code ec;
     if (!fs::exists(path, ec) && !ec) return GenerationLocation{path, {}};
-    if (auto prepared = ReadPrepared(path)) {
+    if (auto prepared = ReadPrepared(path, index)) {
       return GenerationLocation{path, std::move(prepared)};
     }
   }
@@ -814,7 +935,7 @@ struct Rb4Source {
 
 template <typename CheckSource>
 std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarget& target,
-                                  const std::string& key, uint32_t id, CheckSource check_source,
+                                  const std::string& key, uint32_t id, bool stream_audio, CheckSource check_source,
                                   uint64_t remaining_bytes, std::string& error, std::stop_token stop) {
   if (stop.stop_requested()) return {};
   const auto metadata_bytes = ReadBounded(source.metadata, 4096);
@@ -835,7 +956,7 @@ std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarg
   if (!audio) return {};
   std::error_code ec;
   const auto audio_size = fs::file_size(source.mogg, ec);
-  if (ec || audio_size == 0 || audio_size > kSourceAudioLimit || audio_size > remaining_bytes) {
+  if (ec || audio_size == 0 || audio_size > kSourceAudioLimit || (!stream_audio && audio_size > remaining_bytes)) {
     error = "RB4 audio is unreadable or exceeds cache space";
     return {};
   }
@@ -857,6 +978,8 @@ std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarg
   normalized.midi = input / "notes.mid";
   normalized.mogg = source.mogg;
   normalized.unencrypted_audio = true;
+  uint32_t streamed_offset = 0;
+  if (stream_audio) normalized.streamed_offset = &streamed_offset;
   if (!WriteFile(normalized.midi, {reinterpret_cast<const char*>(midi->data()), midi->size()})) {
     error = "cannot stage RB4 MIDI";
     return {};
@@ -884,7 +1007,7 @@ std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarg
     error = "RB4 song changed or preparation was canceled";
     return {};
   }
-  return PublishGeneration(staging, target, remaining_bytes, error);
+  return PublishGeneration(staging, target, remaining_bytes, error, {}, streamed_offset);
 }
 
 template <typename CheckSource>
@@ -1204,7 +1327,9 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
     }
   };
   std::ranges::sort(pending, std::greater<>{}, &DlcScanDirectory::path);
-  std::optional<uint64_t> cache_bytes;
+  PreparationBudget budget;
+  std::unique_ptr<PreparationIndex> index;
+  if (observer.inventory) index = std::make_unique<PreparationIndex>(cache, !deep_refresh);
   size_t entries_left = kEntryBudget;
   std::set<fs::path> visited;
   std::set<uint32_t> song_ids;
@@ -1213,21 +1338,24 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
     if (item.title_id == kIdentity.title_id && item.content_type == kIdentity.content_type)
       package_names.insert(LowerAscii(item.GuestFileName()));
   }
-  const auto append = [&](const fs::path& path, const std::string& generation, bool archive,
+  const auto append = [&](LibraryScanResult& output, std::set<uint32_t>& ids,
+                          std::set<std::string>& names, const fs::path& path,
+                          const std::string& generation, bool archive,
                           auto hash_source, auto prepare, std::vector<std::string>* pack_rejected = nullptr,
-                          const fs::path& loose_ini = {}, const fs::path& original_folder = {}) {
+                          const fs::path& loose_ini = {}, const fs::path& original_folder = {},
+                          const fs::path& stream = {}, const std::function<bool()>& still_current = {}) {
     const auto display = PathUtf8(path);
     const auto identity = util::HashHex(display);
     const auto key = "ns_" + identity.substr(0, 24);
     const auto package_name = key + std::string(kGuestPackageSuffix);
     const uint32_t id = NativeSongId(identity);
-    if (package_names.contains(package_name)) {
-      library.rejected.push_back({display, "native song identity collides"});
+    if (names.contains(package_name)) {
+      output.rejected.push_back({display, "native song identity collides"});
       return;
     }
-    auto prepared = FindGeneration(cache / key, generation);
+    auto prepared = FindGeneration(cache / key, generation, index.get());
     if (!prepared) {
-      library.rejected.push_back({display, "cannot allocate a cache generation"});
+      output.rejected.push_back({display, "cannot allocate a cache generation"});
       return;
     }
     const bool partial = prepared->assets && !prepared->assets->rejected.empty();
@@ -1248,43 +1376,51 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
     const bool changed = deep_refresh && prepared->assets && source_hash &&
                          *source_hash != prepared->assets->source_hash;
     if (deep_refresh && !source_hash) {
-      if (!stop.stop_requested()) library.rejected.push_back({display, "cannot read source for deep refresh"});
-      if (!prepared->assets || stop.stop_requested()) return;
+      if (!stop.stop_requested()) output.rejected.push_back({display, "cannot read source for deep refresh"});
+      if (!prepared->assets || !stream.empty() || stop.stop_requested()) return;
     }
     if (!prepared->assets || changed || upgrade_legacy || (retry_pack && source_hash)) {
       if (!retry_rejected && !deep_refresh) {
         const auto rejection = cache / key / ("rejected-" + generation);
         if (auto reason = ReadBounded(rejection, 2048)) {
           if (reason->starts_with("current: ")) {
-            library.rejected.push_back({display, reason->substr(9)});
+            output.rejected.push_back({display, reason->substr(9)});
             return;
           }
           if (!archive || !NativeSongArchiveNeedsRepreparation(path)) {
-            library.rejected.push_back({display, std::move(*reason)});
+            output.rejected.push_back({display, std::move(*reason)});
             return;
           }
         }
       }
-      if (!cache_bytes) {
-        cache_bytes = UsedCacheBytes(cache);
-        if (*cache_bytes >= kCachePressure) MarkNativeSongCachePressure(cache);
+      uint64_t available;
+      {
+        const std::lock_guard lock(budget.mutex);
+        if (!budget.used) budget.used = std::min(kCacheBudget, UsedCacheBytes(cache));
+        if (*budget.used >= kCachePressure) MarkNativeSongCachePressure(cache);
+        available = kCacheBudget - *budget.used;
       }
+      // A streamed source is already read in full for Vorbis validation. Its
+      // first explicit deep refresh upgrades the stamp to a content digest.
+      if (!source_hash && !stream.empty()) source_hash = generation;
       if (!source_hash) source_hash = hash_source();
       if (!source_hash) {
-        if (!stop.stop_requested()) library.rejected.push_back({display, "cannot read source for preparation"});
+        if (!stop.stop_requested()) output.rejected.push_back({display, "cannot read source for preparation"});
         return;
       }
       const auto parent = prepared->path.parent_path();
       const auto* retain = retry_pack && *source_hash == prepared->assets->source_hash
                                ? &*prepared->assets : nullptr;
-      GenerationTarget target{prepared->assets ? ExtraGeneration(parent, generation) : prepared->path,
+      GenerationTarget target{budget, prepared->assets ? ExtraGeneration(parent, generation) : prepared->path,
                               *source_hash, retain};
       std::string error;
-      const auto added_bytes = prepare(target, key, id, kCacheBudget - *cache_bytes, error);
+      const auto added_bytes = prepare(target, key, id, available, error);
       if (added_bytes) {
-        *cache_bytes = std::min<uint64_t>(kCacheBudget, *cache_bytes + *added_bytes);
-        if (*cache_bytes >= kCachePressure) MarkNativeSongCachePressure(cache);
-        auto completed = ReadPrepared(target.path);
+        {
+          const std::lock_guard lock(budget.mutex);
+          if (*budget.used >= kCachePressure) MarkNativeSongCachePressure(cache);
+        }
+        auto completed = ReadPrepared(target.path, index.get());
         if (completed && completed->source_hash == target.source_hash) {
           if (auto selected = SelectGeneration(parent, generation,
                                                {std::move(target.path), std::move(completed)}, error)) {
@@ -1298,10 +1434,13 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
       } else if (error.empty()) {
         error = "cannot prepare native song assets";
       }
-      if (!error.empty()) library.rejected.push_back({display, std::move(error)});
+      if (!error.empty()) output.rejected.push_back({display, std::move(error)});
       if (stop.stop_requested()) return;
     }
     if (!prepared->assets) return;
+    // A previous normalized copy remains playable if refresh fails. A stale
+    // seek map cannot safely refer to the changed bytes of a live stream.
+    if (!stream.empty() && changed && prepared->assets->source_hash != *source_hash) return;
     if (pack_rejected) {
       pack_rejected->insert(pack_rejected->end(), prepared->assets->rejected.begin(),
                             prepared->assets->rejected.end());
@@ -1309,15 +1448,21 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
       const auto duplicates = std::ranges::unique(*pack_rejected);
       pack_rejected->erase(duplicates.begin(), duplicates.end());
     }
-    if (std::ranges::any_of(prepared->assets->song_ids, [&](uint32_t song) { return song_ids.contains(song); })) {
-      library.rejected.push_back({display, "prepared song identity collides"});
+    if (std::ranges::any_of(prepared->assets->song_ids, [&](uint32_t song) { return ids.contains(song); })) {
+      output.rejected.push_back({display, "prepared song identity collides"});
       return;
     }
-    package_names.insert(package_name);
-    song_ids.insert(prepared->assets->song_ids.begin(), prepared->assets->song_ids.end());
-    library.items.push_back({prepared->path, package_name, kIdentity.title_id, kIdentity.content_type,
+    if (!stream.empty() && (!prepared->assets->streamed_offset ||
+        !observer.bind_audio(prepared->path, stream, prepared->assets->streamed_offset) ||
+        !still_current())) {
+      output.rejected.push_back({display, "cannot bind streamed song audio"});
+      return;
+    }
+    names.insert(package_name);
+    ids.insert(prepared->assets->song_ids.begin(), prepared->assets->song_ids.end());
+    output.items.push_back({prepared->path, package_name, kIdentity.title_id, kIdentity.content_type,
                              original_folder});
-    if (observer.prepared) observer.prepared(prepared->path);
+    if (&output == &library && observer.prepared) observer.prepared(prepared->path);
   };
   // Inventory once so preparation has a stable denominator without rescanning the
   // tree. One source can be a loose song, a multi-song pack, or an archive.
@@ -1344,7 +1489,7 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
       scan_root = root->second.configured_root;
     }
 
-    auto files = InspectDirectory(directory, entries_left);
+    auto files = InspectDirectory(directory, entries_left, observer.inventory);
     if (entries_left == 0) break;
     const bool loose_song = files.known.contains("song.ini");
     std::optional<NativePs3Pack> ps3;
@@ -1369,6 +1514,17 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
     if (!count) continue;
     total += static_cast<uint32_t>(count);
     files.children.clear();
+    if (observer.workers > 1 && !ps3 && !loose_song && files.rb4_metadata.empty() &&
+        files.archives.size() > 1) {
+      // A flat collection of archives still has one work item per source.
+      std::ranges::sort(files.archives);
+      for (auto& archive : files.archives) {
+        SourceFiles single;
+        single.archives.push_back(std::move(archive));
+        sources.push_back({directory, std::move(single), {}, {}});
+      }
+      continue;
+    }
     auto stamp = ps3 ? metadata_stamp(ps3->metadata) : std::nullopt;
     sources.push_back({std::move(directory), std::move(files), std::move(ps3), std::move(stamp)});
   }
@@ -1377,11 +1533,17 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
 
   uint32_t scanned = 0;
   if (observer.progress) observer.progress(scanned, total);
+  std::mutex progress_mutex;
   const auto scan_source = [&](auto prepare) {
     prepare();
-    if (!stop.stop_requested() && observer.progress) observer.progress(++scanned, total);
+    if (!stop.stop_requested() && observer.progress) {
+      const std::lock_guard lock(progress_mutex);
+      observer.progress(++scanned, total);
+    }
   };
-  for (auto& [directory, files, pack, ps3_metadata_stamp] : sources) {
+  const auto process = [&](SongDirectory& work, LibraryScanResult& output,
+                           std::set<uint32_t>& ids, std::set<std::string>& names) {
+    auto& [directory, files, pack, ps3_metadata_stamp] = work;
     if (stop.stop_requested()) return;
     std::ranges::sort(files.rb4_metadata);
     for (const auto& metadata : files.rb4_metadata) {
@@ -1389,7 +1551,7 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
       scan_source([&] {
         const auto display = PathUtf8(metadata);
         if (files.ambiguous) {
-          library.rejected.push_back({display, "case-duplicate RB4 song files"});
+          output.rejected.push_back({display, "case-duplicate RB4 song files"});
           return;
         }
         const auto stem = LowerAscii(PathUtf8(metadata.stem()));
@@ -1399,32 +1561,34 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
         };
         const Rb4Source source{metadata, find(".rbmid_ps4"), find(".mogg"), find(".mogg.dta"), find(".png_ps4")};
         if (source.midi.empty() || source.mogg.empty() || source.audio.empty()) {
-          library.rejected.push_back({display, "extracted RB4 song requires matching .rbmid_ps4, .mogg and .mogg.dta files"});
+          output.rejected.push_back({display, "extracted RB4 song requires matching .rbmid_ps4, .mogg and .mogg.dta files"});
           return;
         }
         const std::array dependencies{source.metadata, source.midi, source.mogg, source.audio, source.artwork};
         const auto fingerprint = [&](bool deep = false) {
-          return Fingerprint(dependencies, kSourceAudioLimit, deep, stop, false, "native-song-rb4-1");
+          return Fingerprint(dependencies, kSourceAudioLimit, deep, stop, false,
+                             observer.bind_audio ? "native-song-rb4-stream-1" : "native-song-rb4-1");
         };
         const auto generation = fingerprint();
         if (!generation) {
-          library.rejected.push_back({display, "cannot fingerprint RB4 song assets"});
+          output.rejected.push_back({display, "cannot fingerprint RB4 song assets"});
           return;
         }
-        append(metadata, *generation, false, [&] { return fingerprint(true); },
+        append(output, ids, names, metadata, *generation, false, [&] { return fingerprint(true); },
                [&](const GenerationTarget& target, const auto& key, uint32_t id,
                    uint64_t remaining, std::string& reason) {
-          return PrepareRb4(source, target, key, id, [&] {
+          return PrepareRb4(source, target, key, id, bool(observer.bind_audio), [&] {
             return fingerprint() == generation &&
                    (!deep_refresh || fingerprint(true) == target.source_hash);
           }, remaining, reason, stop);
-        }, nullptr, {}, directory);
+        }, nullptr, {}, directory, observer.bind_audio ? source.mogg : fs::path{},
+           [&] { return fingerprint() == generation; });
       });
     }
     if (pack) {
       scan_source([&] {
         for (auto& rejected : pack->rejected) {
-          library.rejected.push_back({PathUtf8(directory), std::move(rejected)});
+          output.rejected.push_back({PathUtf8(directory), std::move(rejected)});
         }
         const auto pack_identity = directory / ".ps3";
         std::vector<Ps3Record> records;
@@ -1436,8 +1600,8 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
         for (auto& song : pack->songs) {
           const auto identity = util::HashHex(PathUtf8(pack_identity / song.key));
           const auto id = NativeSongId(identity);
-          if (song_ids.contains(id) || !pack_ids.insert(id).second) {
-            library.rejected.push_back({PathUtf8(directory), song.key + ": song identity collides"});
+          if (ids.contains(id) || !pack_ids.insert(id).second) {
+            output.rejected.push_back({PathUtf8(directory), song.key + ": song identity collides"});
             continue;
           }
           records.push_back({&song, "ns_" + identity.substr(0, 24), id});
@@ -1463,15 +1627,15 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
           };
           const auto generation = fingerprint();
           if (!generation) {
-            library.rejected.push_back({PathUtf8(directory), "cannot fingerprint PS3 assets"});
+            output.rejected.push_back({PathUtf8(directory), "cannot fingerprint PS3 assets"});
             return;
           }
           if (!ps3_metadata_stamp || metadata_stamp(pack->metadata) != ps3_metadata_stamp) {
-            library.rejected.push_back({PathUtf8(directory), "PS3 metadata changed during discovery"});
+            output.rejected.push_back({PathUtf8(directory), "PS3 metadata changed during discovery"});
             return;
           }
           std::vector<std::string> rejected;
-          append(pack_identity, *generation, false, [&] { return fingerprint(true); },
+          append(output, ids, names, pack_identity, *generation, false, [&] { return fingerprint(true); },
                  [&](const GenerationTarget& target, const auto&, uint32_t,
                      uint64_t remaining, std::string& reason) {
             return PreparePs3(records, target, *generation, [&] {
@@ -1480,11 +1644,11 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
             }, remaining, rejected, reason, stop);
           }, &rejected, {}, directory);
           for (auto& entry : rejected) {
-            library.rejected.push_back({PathUtf8(directory), std::move(entry)});
+            output.rejected.push_back({PathUtf8(directory), std::move(entry)});
           }
         }
       });
-      continue;
+      return;
     }
     if (!files.known.contains("song.ini")) {
       std::sort(files.archives.begin(), files.archives.end());
@@ -1495,12 +1659,12 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
             std::string error;
             auto pkg = NativeSongPkg::Open(archive, error, stop);
             if (!pkg) {
-              library.rejected.push_back({PathUtf8(archive), std::move(error)});
+              output.rejected.push_back({PathUtf8(archive), std::move(error)});
               return;
             }
             const auto groups = Ps3PkgGroups(*pkg);
             if (groups.empty()) {
-              library.rejected.push_back({PathUtf8(archive), "PS3 package has no Rock Band song groups"});
+              output.rejected.push_back({PathUtf8(archive), "PS3 package has no Rock Band song groups"});
               return;
             }
             auto pkg_rap = archive;
@@ -1527,34 +1691,34 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
             }
             const auto generation = PkgGeneration(archive, *pkg, licenses);
             if (!generation) {
-              library.rejected.push_back({PathUtf8(archive), "cannot fingerprint PS3 package"});
+              output.rejected.push_back({PathUtf8(archive), "cannot fingerprint PS3 package"});
               return;
             }
             std::vector<std::string> rejected;
-            append(archive, *generation, false, [&] { return PkgGeneration(archive, *pkg, licenses, true, stop); },
+            append(output, ids, names, archive, *generation, false, [&] { return PkgGeneration(archive, *pkg, licenses, true, stop); },
                    [&](const GenerationTarget& target, const auto& key, uint32_t,
                        uint64_t remaining, std::string& reason) {
-              return PreparePs3Pkg(*pkg, archive, groups, target, key, rap_fallbacks, licenses, song_ids,
+              return PreparePs3Pkg(*pkg, archive, groups, target, key, rap_fallbacks, licenses, ids,
                                    *generation, remaining, rejected, reason, stop, deep_refresh);
             }, &rejected);
             for (auto& reason : rejected) {
-              library.rejected.push_back({PathUtf8(archive), std::move(reason)});
+              output.rejected.push_back({PathUtf8(archive), std::move(reason)});
             }
             return;
           }
           const auto generation = ArchiveGeneration(archive);
           if (!generation) {
-            library.rejected.push_back({PathUtf8(archive), "cannot fingerprint song archive"});
+            output.rejected.push_back({PathUtf8(archive), "cannot fingerprint song archive"});
             return;
           }
-          append(archive, *generation, true, [&] { return ArchiveGeneration(archive, true, stop); },
+          append(output, ids, names, archive, *generation, true, [&] { return ArchiveGeneration(archive, true, stop); },
                  [&](const GenerationTarget& target, const auto& key, uint32_t id,
                      uint64_t remaining, std::string& error) {
             return PrepareArchive(archive, target, key, id, *generation, remaining, error, stop, deep_refresh);
           });
         });
       }
-      continue;
+      return;
     }
     scan_source([&] {
       std::string error;
@@ -1562,17 +1726,78 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
       std::optional<std::string> generation;
       if (source) generation = GenerationKey(*source);
       if (!source || !generation) {
-        library.rejected.push_back({PathUtf8(directory),
+        output.rejected.push_back({PathUtf8(directory),
                                     error.empty() ? "cannot fingerprint native song files" : error});
         return;
       }
 
-      append(directory, *generation, false, [&] { return GenerationKey(*source, true, stop); },
+      append(output, ids, names, directory, *generation, false, [&] { return GenerationKey(*source, true, stop); },
              [&](const GenerationTarget& target, const auto& key, uint32_t id,
                  uint64_t remaining, std::string& reason) {
         return PrepareFolder(*source, target, key, id, *generation, remaining, reason, stop, deep_refresh);
       }, nullptr, source->ini, directory);
     });
+  };
+
+  // Packs resolve shared licenses and filter individual records against earlier
+  // IDs. Drain independent work before processing one of these in source order.
+  const auto independent = [](const SongDirectory& source) {
+    return !source.ps3 && std::ranges::none_of(source.files.archives, [](const auto& file) {
+      return LowerAscii(PathUtf8(file.extension())) == ".pkg";
+    });
+  };
+  const auto workers = std::clamp(observer.workers, 1u, 8u);
+  for (size_t first = 0; first < sources.size() && !stop.stop_requested();) {
+    if (workers == 1 || !independent(sources[first])) {
+      process(sources[first++], library, song_ids, package_names);
+      continue;
+    }
+    // Bound completed-but-unpublished work, especially before the first menu track.
+    size_t end = first + 1;
+    while (end < sources.size() && end - first < workers * 2 && independent(sources[end])) ++end;
+    std::vector<LibraryScanResult> results(end - first);
+    std::atomic<size_t> next{first};
+    const auto run = [&] {
+      while (!stop.stop_requested()) {
+        const size_t index = next.fetch_add(1, std::memory_order_relaxed);
+        if (index >= end) return;
+        std::set<uint32_t> ids;
+        std::set<std::string> names;
+        process(sources[index], results[index - first], ids, names);
+      }
+    };
+    std::vector<std::future<void>> helpers;
+    for (size_t i = 1; i < workers && i < results.size(); ++i) {
+      try {
+        helpers.push_back(std::async(std::launch::async, run));
+      } catch (const std::system_error&) {
+        break;
+      }
+    }
+    run();
+    for (auto& helper : helpers) helper.get();
+    if (stop.stop_requested()) return;
+    for (auto& result : results) {
+      for (auto& rejected : result.rejected) library.rejected.push_back(std::move(rejected));
+      for (auto& item : result.items) {
+        // Each independent package has one song with the same ns_ key as its parent.
+        const auto key = Utf8FileName(item.host_path.parent_path());
+        const auto id = NativeSongId(std::string_view(key).substr(3));
+        if (package_names.contains(item.file_name) || song_ids.contains(id)) {
+          library.rejected.push_back({PathUtf8(item.host_path), "prepared song identity collides"});
+          continue;
+        }
+        song_ids.insert(id);
+        package_names.insert(item.file_name);
+        if (observer.prepared) observer.prepared(item.host_path);
+        library.items.push_back(std::move(item));
+      }
+    }
+    first = end;
+  }
+  if (index && !stop.stop_requested()) {
+    index->Save();
+    if (observer.index_hits) observer.index_hits(index->Hits());
   }
 }
 

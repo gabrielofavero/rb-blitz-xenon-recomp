@@ -3,6 +3,15 @@
   "runner": "acceptance_rb4_addons.py",
   "cases": [
     {
+      "id": "DLC-YARG-01",
+      "edition": ["Retail", "Ultimate"],
+      "targets": ["Windows", "Linux", "macOS", "Xbox", "iOS", "Android"],
+      "fixture": "Ten compatible extracted RB4 songs with unique titles. Two isolated profiles share one initially empty cache.",
+      "expected": "Zero Xbox candidates, zero cold index hits and ten warm hits. All titles appear, imported menu music advances on both launches and the warm selection reaches gameplay.",
+      "windows": "Run acceptance_rb4_addons.py --addons ADDCONT --evidence EVIDENCE --yarg-scan for each edition and renderer. Compare the default path via DLC-RB4-01 and DLC-RB4-03.",
+      "remaining": "Live tests pending on every target. Repeat DLC-MUSIC-01 with the indexed switch, check rollback and refresh, and qualify audible channel output separately."
+    },
+    {
       "id": "DLC-RB4-01",
       "edition": ["Retail", "Ultimate"],
       "targets": ["Windows", "Linux", "macOS", "Xbox", "iOS", "Android"],

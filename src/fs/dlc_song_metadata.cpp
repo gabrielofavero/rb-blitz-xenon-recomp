@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <system_error>
 #include <vector>
 
@@ -20,11 +22,50 @@
 namespace rb_blitz::fs {
 namespace {
 
+// A detached startup worker can still be winding down during title shutdown.
+// Bindings have the same lifetime as the prepared-generation leases.
+struct AudioBindings {
+  std::mutex mutex;
+  std::map<std::filesystem::path, std::shared_ptr<const rex::filesystem::HostFileTail>> streams;
+};
+
+AudioBindings& Bindings() {
+  static auto* const registry = new AudioBindings;
+  return *registry;
+}
+
+
 // Candidates in lookup order. Every metadata node still goes through validation.
 constexpr std::string_view kMetadataPaths[] = {
     "songs\\songs.dta", "songs\\songs.dtb", "songs\\gen\\songs.dtb"};
 
 }  // namespace
+
+bool BindStreamedAudio(const std::filesystem::path& package, const std::filesystem::path& source,
+                       uint32_t offset) {
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(source, ec);
+  if (ec || offset < 28 || offset >= size || size > 256ull * 1024 * 1024) return false;
+  const auto modified = std::filesystem::last_write_time(source, ec);
+  if (ec || std::filesystem::canonical(source, ec) != source || ec) return false;
+  const auto key = package.parent_path().filename();
+  auto file = key;
+  file += ".mogg";
+  auto tail = std::make_shared<const rex::filesystem::HostFileTail>(
+      rex::filesystem::HostFileTail{"songs" / key / file, source, offset, size, modified});
+  auto& bindings = Bindings();
+  const std::lock_guard lock(bindings.mutex);
+  bindings.streams.insert_or_assign(package.lexically_normal(), std::move(tail));
+  return true;
+}
+
+std::shared_ptr<const rex::filesystem::HostFileTail> StreamedAudio(const std::filesystem::path& package) {
+  auto& bindings = Bindings();
+  const std::lock_guard lock(bindings.mutex);
+  if (bindings.streams.empty()) return {};
+  const auto found = bindings.streams.find(package.lexically_normal());
+  return found == bindings.streams.end() ? nullptr : found->second;
+}
 
 void ValidatedSongMetadata::Remember(std::string_view path, std::vector<uint8_t> bytes) {
   const auto matches = [path](std::string_view other) {
@@ -82,6 +123,7 @@ std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
       ? rex::filesystem::ProviderType::kHostDirectory : rex::filesystem::ProviderType::kSTFS;
   if (ec) return {};
   mount.source = package;
+  if (directory) mount.tail = StreamedAudio(package);
   auto nodes = std::make_shared<std::vector<rex::filesystem::MountValidationNode>>();
   auto metadata = directory ? nullptr : std::make_shared<ValidatedSongMetadata>();
   mount.validator = std::make_shared<const rex::filesystem::MountValidator>(

@@ -354,6 +354,11 @@ rex::Setting<std::string> rb_blitz::settings::title::dlc_library_content_type{
                       "playable; the other packages keep their own type.",
     rex::kRestart};
 
+rex::Setting<bool> rb_blitz::settings::title::dlc_yarg_scan{
+    &rb_blitz::settings::TitleSettingOwner("blitz.runtime"), "dlc_yarg_scan", false,
+    "Experimental indexed DLC discovery, parallel preparation and source-backed RB4 audio.",
+    rex::kRestart};
+
 rex::Setting<uint32_t> rb_blitz::settings::title::dlc_scan_threads{
     &rb_blitz::settings::TitleSettingOwner("blitz.runtime"), "dlc_scan_threads",
 0,

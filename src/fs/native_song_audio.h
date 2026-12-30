@@ -64,9 +64,12 @@ std::optional<NativeSongAudioInfo> PrepareNativeSongAudio(
     std::string& error, std::stop_token stop = {});
 
 // Rebuilds the seek map of an unencrypted v10 MOGG while preserving its Vorbis payload.
+// When streamed_offset is supplied only the map is written and the caller must
+// append the source bytes starting at the returned offset on every guest read.
 std::optional<NativeSongAudioInfo> PrepareNativeSongMogg(const std::filesystem::path& source,
                                                         const std::filesystem::path& destination,
                                                         std::string& error,
-                                                        std::stop_token stop = {});
+                                                        std::stop_token stop = {},
+                                                        uint32_t* streamed_offset = nullptr);
 
 }  // namespace rb_blitz::fs

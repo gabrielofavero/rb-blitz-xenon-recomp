@@ -221,6 +221,22 @@ int main() {
     CHECK_TRUE(warm.depth_limited_roots == limited);
   }
 
+  BeginCase("indexed scan shares listings while probing only package candidates");
+  {
+    Scratch s;
+    const auto root = fs::canonical(s.base);
+    WritePackage(root / "extensionless", "CON ", kRb3TitleId, kSavedGame);
+    WriteFile(root / "loose" / "song.mogg", "audio");
+    DlcHeaderScanProgress scan;
+    scan.inventory = std::make_unique<DlcInventory>();
+    scan.inventory->native_asset = [](const fs::path& path) { return path.extension() == ".mogg"; };
+    const auto result = ScanDlcLibraries({root}, 0, 2, {}, nullptr, &scan);
+    CHECK_EQ(result.items.size(), 1);
+    CHECK_EQ(result.files_seen, 1);
+    CHECK_EQ(scan.inventory->listings.at(root / "loose").size(), 1);
+    CHECK_EQ(ScanDlcLibraries({root}).files_seen, 2);
+  }
+
   BeginCase("extracted Xbox songs work in flat libraries and alongside structured content");
   {
     Scratch s;

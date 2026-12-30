@@ -33,13 +33,37 @@ bool IsHostName(std::string_view name) {
 
 class HostStream final : public NodeStream {
  public:
-  HostStream(HostNode& node, Access access, std::unique_ptr<HostFile> file)
-      : node_(node), access_(access), file_(std::move(file)) {}
+  HostStream(HostNode& node, Access access, std::unique_ptr<HostFile> file,
+             std::unique_ptr<HostFile> tail = {}, u64 prefix_size = 0, u64 tail_offset = 0,
+             u64 length = 0)
+      : node_(node), access_(access), file_(std::move(file)), tail_(std::move(tail)),
+        prefix_size_(prefix_size), tail_offset_(tail_offset), length_(length) {}
 
   [[nodiscard]] Result<size_t> Read(std::span<u8> buffer, u64 offset) override {
     if (!CanRead(access_)) {
       return Err<size_t>(
           BuildError(FileSystemError::kAccessDenied, "the file was opened without read"));
+    }
+    if (tail_) {
+      if (buffer.empty()) return size_t{0};
+      if (offset >= length_) {
+        return Err<size_t>(BuildError(FileSystemError::kEndOfFile, "past end of composite file"));
+      }
+      buffer = buffer.first(static_cast<size_t>(std::min<u64>(buffer.size(), length_ - offset)));
+      size_t prefix = 0;
+      if (offset < prefix_size_) {
+        prefix = static_cast<size_t>(std::min<u64>(buffer.size(), prefix_size_ - offset));
+        REX_TRY(const size_t read, file_->Read(offset, buffer.first(prefix)));
+        if (read != prefix) return Err<size_t>(BuildError(FileSystemError::kIO, "short prefix"));
+        if (read == buffer.size()) return read;
+        offset += read;
+      }
+      REX_TRY(const size_t read, tail_->Read(tail_offset_ + (offset - prefix_size_),
+                                             buffer.subspan(prefix)));
+      if (read + prefix != buffer.size()) {
+        return Err<size_t>(BuildError(FileSystemError::kIO, "short source file"));
+      }
+      return prefix + read;
     }
     REX_TRY(const size_t count, file_->Read(offset, buffer));
     if (count == 0 && !buffer.empty()) {
@@ -50,7 +74,7 @@ class HostStream final : public NodeStream {
   }
 
   [[nodiscard]] Result<size_t> Write(std::span<const u8> buffer, u64 offset) override {
-    if (!CanWrite(access_)) {
+    if (tail_ || !CanWrite(access_)) {
       return Err<size_t>(
           BuildError(FileSystemError::kAccessDenied, "the file was opened without write"));
     }
@@ -58,7 +82,7 @@ class HostStream final : public NodeStream {
   }
 
   [[nodiscard]] Result<void> SetLength(u64 length) override {
-    if (!CanSetLength(access_)) {
+    if (tail_ || !CanSetLength(access_)) {
       return Err(BuildError(FileSystemError::kAccessDenied, "the file was opened without write"));
     }
     return file_->SetLength(length);
@@ -67,6 +91,17 @@ class HostStream final : public NodeStream {
   [[nodiscard]] Result<void> Flush() override { return file_->Flush(); }
 
   [[nodiscard]] Result<std::span<const u8>> View() override {
+    if (tail_) {
+      if (view_.empty()) {
+        std::vector<u8> bytes(static_cast<size_t>(length_));
+        REX_TRY(const size_t count, Read(bytes, 0));
+        if (count != length_) {
+          return Err<std::span<const u8>>(BuildError(FileSystemError::kIO, "short composite file"));
+        }
+        view_ = std::move(bytes);
+      }
+      return std::span<const u8>(view_);
+    }
     if (!map_) {
       const std::filesystem::path host_path = node_.GetHostPath();
       map_ = memory::MappedMemory::Open(host_path, memory::MappedMemory::Mode::kRead);
@@ -82,6 +117,9 @@ class HostStream final : public NodeStream {
   HostNode& node_;
   Access access_;
   std::unique_ptr<HostFile> file_;
+  std::unique_ptr<HostFile> tail_;
+  u64 prefix_size_, tail_offset_, length_;
+  std::vector<u8> view_;
   std::unique_ptr<memory::MappedMemory> map_;
 };
 
@@ -100,8 +138,23 @@ Result<std::unique_ptr<Provider>> HostProvider::Create(const MountEntry& entry) 
     }
     std::filesystem::create_directories(entry.source, ec);
   }
+  if (const auto& tail = entry.tail) {
+    if (!provider->IsReadOnly() || tail->offset >= tail->source_size ||
+        tail->relative_path.empty() || tail->relative_path.has_root_path() ||
+        tail->source.empty() || std::ranges::find(tail->relative_path, "..") != tail->relative_path.end()) {
+      return Err<std::unique_ptr<Provider>>(BuildError(FileSystemError::kAccessDenied,
+                                                       "invalid host file tail"));
+    }
+  }
   auto root = std::make_unique<HostNode>(*provider, nullptr, std::string(), entry.source);
   root->Populate();
+  if (entry.tail) {
+    const auto* node = root->ResolvePath(string::PathToUTF8(entry.tail->relative_path));
+    if (!node || !static_cast<const HostNode*>(node)->HasTail()) {
+      return Err<std::unique_ptr<Provider>>(BuildError(FileSystemError::kNotFound,
+                                                       "missing host file prefix"));
+    }
+  }
   provider->root_ = std::move(root);
   return std::unique_ptr<Provider>(std::move(provider));
 }
@@ -170,7 +223,14 @@ std::unique_ptr<HostNode> HostNode::Create(HostProvider& provider, HostNode& par
       node->info_.attributes |= FileAttributes::kReadOnly;
     }
     node->info_.size = info.size;
-    node->info_.allocation_size = RoundUpNonZero(info.size, u64{kBytesPerSector});
+    const auto& entry = provider.GetEntry();
+    if (entry.tail && node->host_path_ == entry.source / entry.tail->relative_path &&
+        entry.tail->source_size - entry.tail->offset <= SIZE_MAX - info.size) {
+      node->prefix_size_ = info.size;
+      node->tail_ = entry.tail;
+      node->info_.size += entry.tail->source_size - entry.tail->offset;
+    }
+    node->info_.allocation_size = RoundUpNonZero(node->info_.size, u64{kBytesPerSector});
   }
   return node;
 }
@@ -206,6 +266,21 @@ Result<std::unique_ptr<NodeStream>> HostNode::Open(Access access) {
                    std::format("'{}' is on a read only mount", info_.absolute_path)));
   }
   REX_TRY(std::unique_ptr<HostFile> file, HostFile::OpenExisting(host_path_, access));
+  if (tail_) {
+    std::error_code ec;
+    const auto& path = tail_->source;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec)) || ec ||
+        std::filesystem::canonical(path, ec) != path || ec ||
+        std::filesystem::file_size(path, ec) != tail_->source_size || ec ||
+        std::filesystem::last_write_time(path, ec) != tail_->modified || ec ||
+        std::filesystem::file_size(host_path_, ec) != prefix_size_ || ec) {
+      return Err<std::unique_ptr<NodeStream>>(BuildError(FileSystemError::kIO,
+                                                         "composite file changed since discovery"));
+    }
+    REX_TRY(std::unique_ptr<HostFile> source, HostFile::OpenExisting(path, Access::kReadAccess));
+    return std::unique_ptr<NodeStream>(std::make_unique<HostStream>(
+        *this, access, std::move(file), std::move(source), prefix_size_, tail_->offset, info_.size));
+  }
   return std::unique_ptr<NodeStream>(std::make_unique<HostStream>(*this, access, std::move(file)));
 }
 
@@ -230,6 +305,7 @@ Result<void> HostNode::Truncate() {
 }
 
 void HostNode::Refresh() {
+  if (tail_) return;
   const std::optional<HostFileStat> info = HostStat(GetHostPath());
   if (!info || info->directory) {
     return;

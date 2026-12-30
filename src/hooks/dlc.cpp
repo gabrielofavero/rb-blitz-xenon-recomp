@@ -287,6 +287,7 @@ struct BootScanResult {
 struct NativeFolderScan {
   std::vector<std::filesystem::path> roots;
   std::filesystem::path cache;
+  bool indexed = false;
   bool operator==(const NativeFolderScan&) const = default;
 };
 
@@ -297,8 +298,23 @@ struct LibraryScanState {
   uint32_t total = 0;
   std::vector<std::filesystem::path> ready;
 
-  fs::NativeSongScanObserver Observe(bool publish_music) {
+  void Begin(const NativeFolderScan& config) {
+    if (config.indexed) {
+      headers.inventory = std::make_unique<fs::DlcInventory>();
+      headers.inventory->native_asset = fs::IsNativeSongAssetPath;
+    }
+  }
+
+  fs::NativeSongScanObserver Observe(bool publish_music, uint32_t threads) {
     fs::NativeSongScanObserver observer;
+    if (headers.inventory) {
+      observer.inventory = headers.inventory.get();
+      observer.workers = threads ? threads : fs::DefaultDlcScanThreads();
+      observer.bind_audio = fs::BindStreamedAudio;
+      observer.index_hits = [](size_t hits) {
+        REXLOG_INFO("dlc: YARG preparation index hits={}", hits);
+      };
+    }
     observer.progress = [this](uint32_t current, uint32_t expected) {
       const std::lock_guard lock(mutex);
       scanned = current;
@@ -346,7 +362,8 @@ struct LibraryScanState {
 NativeFolderScan NativeFolderConfig(const std::vector<std::filesystem::path>& library_roots,
                                     const std::filesystem::path& root, bool has_root,
                                     const std::filesystem::path& cache_root) {
-  NativeFolderScan config{library_roots, cache_root / "ns"};
+  const bool indexed = rb_blitz::settings::title::dlc_yarg_scan.Get();
+  NativeFolderScan config{library_roots, cache_root / (indexed ? "ny" : "ns"), indexed};
   if (has_root && std::ranges::find(config.roots, root) == config.roots.end()) {
     config.roots.push_back(root);
   }
@@ -454,13 +471,22 @@ void StartBootScan(BootScanJob& job, bool use_cache = true) {
     try {
       const auto started = std::chrono::steady_clock::now();
       fs::LibraryScanCacheStats cache;
+      scan_state->Begin(native_folders);
       auto library = use_cache
           ? fs::ScanDlcLibrariesCached(roots, cache_path, content_type, threads, &cache,
                                        extracted_root, &scan_state->headers)
           : fs::ScanDlcLibraries(roots, content_type, threads, extracted_root, &cache,
                                  &scan_state->headers);
       LogLibraryTiming("boot", library, cache);
-      ScanNativeFolders(native_folders, library, false, stop, false, scan_state->Observe(true));
+      auto observer = scan_state->Observe(true, threads);
+      if (native_folders.indexed) {
+        for (const auto& item : library.items) observer.prepared(item.host_path);
+        REXLOG_INFO("dlc: YARG scan directories={} package_candidates={} cached={} native_workers={}",
+                    observer.inventory->listings.size(), library.files_seen, cache.reused,
+                    std::min(observer.workers, 8u));
+      }
+      ScanNativeFolders(native_folders, library, false, stop, false, observer);
+      scan_state->headers.inventory.reset();
       const double scan_ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - started).count();
       promise.set_value({std::move(library), cache, scan_ms});
@@ -563,13 +589,14 @@ fs::LibraryScanResult ScanLibrary(const std::vector<std::filesystem::path>& root
                                   const char* when, bool deep_refresh, LibraryScanState& scan_state) {
   const auto start = std::chrono::steady_clock::now();
   fs::LibraryScanCacheStats stats;
+  scan_state.Begin(native_folders);
   fs::LibraryScanResult result = deep_refresh
       ? fs::RescanDlcLibraries(roots, identity_cache, force_content_type, scan_threads, &stats,
                                extracted_root, store::LegacyPackageCheck(), &scan_state.headers)
       : fs::ScanDlcLibrariesCached(roots, identity_cache, force_content_type, scan_threads, &stats,
                                    extracted_root, &scan_state.headers);
   LogLibraryTiming(when, result, stats);
-  ScanNativeFolders(native_folders, result, true, stop, deep_refresh, scan_state.Observe(false));
+  ScanNativeFolders(native_folders, result, true, stop, deep_refresh, scan_state.Observe(false, scan_threads));
   REXLOG_INFO("dlc: {} scanned roots='{}' content_type={:08X} packages={} files={} scan_ms={:.3f}",
               when, JoinLibraryRoots(roots), force_content_type, result.items.size(),
               result.files_seen,
@@ -608,6 +635,7 @@ std::filesystem::path g_structured_root;
 
 bool PublishSources(rex::xam::IContentSources* service, std::vector<rex::xam::ContentSourceItem> items) {
   if (!service) return false;
+  for (auto& item : items) item.tail = fs::StreamedAudio(item.host_path);
   auto result = service->ReplaceContentSources({g_structured_root, std::move(items)});
   if (!result) REXLOG_ERROR("dlc: content sources could not be published: {}", result.error().message);
   return result.has_value();
@@ -835,16 +863,20 @@ void PrepareBootLibraryScan(const std::filesystem::path& game_data_root,
   BootScanJob job;
   job.roots = roots;
   if (structured) job.extracted_root = root;
-  job.cache_path = identity_cache_path;
+  job.cache_path = native_folders.indexed
+      ? identity_cache_path.parent_path() / "dlc-yarg-identities.cache" : identity_cache_path;
   job.content_type = ForceContentTypeFromCvar();
   job.threads = rb_blitz::settings::title::dlc_scan_threads.Get();
   job.native_folders = std::move(native_folders);
-  // A first scan opens every package. Start it when the title reaches its own
-  // content-discovery screen, so cold I/O cannot hold up the first guest frame.
-  // A known cache is cheap to validate and can overlap graphics setup here.
-  if (std::filesystem::is_regular_file(identity_cache_path, ec) && !ec) {
+  // Only the indexed route overlaps a cold inventory with graphics setup.
+  // The default route defers cold header I/O until native discovery.
+  if (job.native_folders.indexed || (std::filesystem::is_regular_file(job.cache_path, ec) && !ec)) {
     StartBootScan(job);
-    REXLOG_INFO("dlc: started cached boot library scan during graphics setup");
+    if (job.native_folders.indexed) {
+      REXLOG_INFO("dlc: started YARG scan during graphics setup");
+    } else {
+      REXLOG_INFO("dlc: started cached boot library scan during graphics setup");
+    }
   } else {
     REXLOG_INFO("dlc: identity cache absent; first header scan will start on the "
                 "title's content-discovery screen");
@@ -1044,7 +1076,8 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   fs::LibraryScanResult library;
   bool scan_deferred = false;
   bool early_scan_failed = false;
-  const auto identity_cache_path = REX_PATHS().cache_root.Get() / "dlc-library-identities.cache";
+  const auto identity_cache_path = REX_PATHS().cache_root.Get() /
+      (g_native_folders.indexed ? "dlc-yarg-identities.cache" : "dlc-library-identities.cache");
   g_identity_cache_path = identity_cache_path;
   if (g_boot_scan && g_boot_scan->roots == library_roots &&
       g_boot_scan->extracted_root == g_extracted_root &&
@@ -1102,7 +1135,9 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     const bool measure = diag::dlc_timing::Enabled();
     const auto candidates_started = measure ? std::chrono::steady_clock::now()
                                             : std::chrono::steady_clock::time_point{};
-    const auto candidates = WalkLibraryCandidates(library_roots, g_extracted_root);
+    // The indexed worker supplies validated paths as soon as headers finish.
+    const auto candidates = g_native_folders.indexed ? std::vector<std::filesystem::path>{}
+        : WalkLibraryCandidates(library_roots, g_extracted_root);
     if (measure) {
       REXLOG_INFO("dlc_timing: boot_candidates files={} walk_ms={:.3f}", candidates.size(),
                   diag::dlc_timing::Milliseconds(std::chrono::steady_clock::now() - candidates_started));

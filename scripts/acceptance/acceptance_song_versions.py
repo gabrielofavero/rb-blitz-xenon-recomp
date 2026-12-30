@@ -120,8 +120,9 @@ class Run:
         frame.unlink()
         return text
 
-    def start(self, edition, backend, group, dlc, timeout, toggle=False):
+    def start(self, edition, backend, group, dlc, timeout, toggle=False, *, indexed=False, cache=None):
         profile = self.scratch / "profile"
+        cache = cache or profile / "cache"
         env = dict(os.environ, RBBLITZ_SHADER_RUN="1", SDL_AUDIODRIVER="dummy",
                    RBBLITZ_PROBE_PAD_FILE=str(self.pad), RBBLITZ_PROBE_CAPTURE_FILE=str(self.capture_file))
         command = [
@@ -129,12 +130,15 @@ class Run:
             "--control-dir", str(self.control), "--working-directory", str(BUILD),
             "--timeout", str(timeout), "--", str(BUILD / "rb_blitz.exe"),
             f"--game_data_root={ROOT / 'game'}", f"--launcher_profile={profile / 'settings.toml'}",
-            f"--user_data_root={profile}", f"--cache_root={profile / 'cache'}", f"--dlc_root={dlc}",
+            f"--user_data_root={profile}", f"--cache_root={cache}", f"--dlc_root={dlc}",
             f"--log_file={self.log}", f"--gpu_backend={backend}", f"--ultimate_mode={int(edition == 'ultimate')}",
             "--window_width=1280", "--window_height=720", "--fullscreen=false", "--audio_mute=true",
             "--input_backend=none", "--no_mouse_ui_nav", "--enhancements_skip_offline_dialog=true",
             "--enhancements_refresh_music_library=true", "--log_level=info", "--log_flush_interval=1",
         ]
+        if indexed:
+            command.extend(["--dlc_yarg_scan=true", "--dlc_scan_threads=8",
+                            "--enhancements_menu_dlc_songs=true"])
         if not group:
             command.append("--group_song_versions=false")
         if toggle:

@@ -108,6 +108,7 @@ extern rex::Setting<bool> audio_stream_catchup;
 extern rex::Setting<std::string> dlc_root;
 extern rex::Setting<std::string> dlc_library;
 extern rex::Setting<std::string> dlc_library_content_type;
+extern rex::Setting<bool> dlc_yarg_scan;
 extern rex::Setting<uint32_t> dlc_scan_threads;
 extern rex::Setting<bool> hud_reanchor;
 extern rex::Setting<bool> hud_reanchor_apply;

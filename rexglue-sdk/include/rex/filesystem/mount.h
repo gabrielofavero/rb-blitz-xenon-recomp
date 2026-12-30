@@ -58,6 +58,16 @@ struct OverlayMountOptions {
   void (*observe)(std::string_view path, bool open, Access access, FileSystemError error) = nullptr;
 };
 
+/** Append a slice of a host file to one read-only file in a directory mount.
+ * Both paths are supplied by the host. The guest cannot redirect the slice. */
+struct HostFileTail {
+  std::filesystem::path relative_path;
+  std::filesystem::path source;
+  u64 offset;
+  u64 source_size;
+  std::filesystem::file_time_type modified;
+};
+
 struct MountEntry {
   std::string path; /**< Guest mount path, such as \\Device\\Cdrom0. */
   ProviderType type = ProviderType::kHostDirectory;
@@ -66,6 +76,7 @@ struct MountEntry {
   std::vector<std::string> null_paths; /**< Paths the null provider answers. */
   std::shared_ptr<const OverlayMountOptions> overlay = {}; /**< Required for kOverlay. */
   std::shared_ptr<const MountValidator> validator = {}; /**< Runs before this mount is published. */
+  std::shared_ptr<const HostFileTail> tail = {};
 };
 
 }  // namespace rex::filesystem
