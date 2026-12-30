@@ -826,7 +826,7 @@ bool PublishPackage(PreparedPackage& prepared) {
   }
   const bool probe = g_catalog_pending && g_probing_package == prepared.index;
   const bool boot_probe = probe && prepared.index < g_packages.size();
-  if (probe) g_probing_package.reset();
+  if (g_probing_package == prepared.index) g_probing_package.reset();
   if (g_session.PackageRetired(prepared.index)) return true;
   if (!prepared.device) {
     g_session.BlockPackage(prepared.index);
@@ -893,6 +893,11 @@ bool PublishPackage(PreparedPackage& prepared) {
 }
 
 size_t ReadyNextPositionLocked() {
+  // A native-only scan may first reach the queue on the very frame of Load.
+  // Let the normal asynchronous start path finish that one opening probe.
+  // A failed probe releases the bundled fallback on the next poll.
+  if (g_packages.empty() && g_probing_package && g_session.Cursor() == rb_blitz::shell_music::kNoIndex)
+    return rb_blitz::shell_music::kNoIndex;
   UpdateSongVisibilityLocked();
   g_session.PlanAhead(g_rng);
   const size_t position = g_session.NextPosition();
@@ -977,7 +982,15 @@ void SchedulePreparationLocked() {
     }
   }
   if (!g_native_discovery.empty()) {
-    if (g_queue.Request(g_native_discovery.front())) g_native_discovery.pop_front();
+    const auto package = g_native_discovery.front();
+    if (g_queue.Request(package)) {
+      g_native_discovery.pop_front();
+      if (g_packages.empty() && !g_opening_selected && !g_probed_scanned_package &&
+          g_session.Cursor() == rb_blitz::shell_music::kNoIndex) {
+        g_probing_package = package;
+        g_probed_scanned_package = true;
+      }
+    }
     return;
   }
   if (g_session.NeedsDiscovery() && g_next_package < g_packages.size()) {
@@ -1855,6 +1868,7 @@ void StartQueuedPool() {
 }
 
 void PublishQueuedPool(bool during_loading) {
+  if (during_loading) rb_blitz::dlc::PublishPreparingMusic();
   std::lock_guard lock(g_mutex);
   UpdateSongVisibilityLocked();
   // This also runs before the queue starts and on the final loading query.

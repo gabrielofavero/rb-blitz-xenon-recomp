@@ -162,6 +162,18 @@ int main() {
     CHECK_TRUE(reason.find("title id") != std::string::npos);
   }
 
+  BeginCase("the scan report distinguishes roots and separates recoveries from failures");
+  {
+    LibraryScanResult scan;
+    CHECK_TRUE(BadSongReport(scan).empty());
+    scan.rejected = {{"D:/A/song.con", "bad header"}, {"E:/B/song.con", "missing\nMIDI"},
+                     {"D:/A/song.con", "bad header"}};
+    scan.recovered_tails = {"E:/B/song.songdta_ps4"};
+    CHECK_TRUE(BadSongReport(scan) ==
+               "D:/A/song.con: bad header\nE:/B/song.con: missing MIDI\n"
+               "E:/B/song.songdta_ps4: [recovered] damaged final Ogg page omitted from cached audio\n");
+  }
+
   BeginCase("a library is walked recursively");
   {
     Scratch s;

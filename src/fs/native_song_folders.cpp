@@ -495,6 +495,7 @@ struct PackageSize {
   std::vector<uint32_t> song_ids;
   std::string source_hash;
   uint32_t streamed_offset = 0;
+  bool recovered_tail = false;
   std::vector<std::string> rejected;
 };
 
@@ -631,6 +632,10 @@ std::optional<PackageSize> ReadPrepared(const fs::path& directory, PreparationIn
   size->source_hash = fields.substr(7, 24);
   if (size->source_hash.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
   fields.remove_prefix(32);
+  if (fields == "recovered-eos\n") {
+    size->recovered_tail = true;
+    return size;
+  }
   if (fields.starts_with("stream ")) {
     fields.remove_prefix(7);
     const auto end = fields.find('\n');
@@ -695,7 +700,8 @@ struct GenerationTarget {
 
 std::optional<uint64_t> PublishGeneration(StagingDirectory& staging, const GenerationTarget& target,
                                            uint64_t remaining_bytes, std::string& error,
-                                           std::span<const std::string> rejected = {}, uint32_t streamed_offset = 0) {
+                                           std::span<const std::string> rejected = {}, uint32_t streamed_offset = 0,
+                                           bool recovered_tail = false) {
   const auto size = PreparedFiles(staging.path);
   if (!size || size->bytes > remaining_bytes) {
     error = "incomplete cache generation or native song cache budget exhausted";
@@ -708,6 +714,7 @@ std::optional<uint64_t> PublishGeneration(StagingDirectory& staging, const Gener
        (size->song_ids == target.retain->song_ids && !rejected.empty()))) return 0;
 
   auto manifest = size->manifest + "source " + target.source_hash + "\n";
+  if (recovered_tail) manifest += "recovered-eos\n";
   if (streamed_offset) manifest += "stream " + std::to_string(streamed_offset) + "\n";
   for (const auto& reason : rejected) {
     if (manifest.size() >= 120 * 1024) break;
@@ -728,10 +735,19 @@ std::optional<uint64_t> PublishGeneration(StagingDirectory& staging, const Gener
   }
   std::error_code ec;
   fs::rename(staging.path, target.path, ec);
+#ifdef _WIN32
+  // A newly closed staging file can briefly have an external reader that
+  // denies deletion, preventing the directory rename on Windows.
+  for (unsigned retry = 0; ec && retry < 5 &&
+       (ec.value() == ERROR_SHARING_VIOLATION || ec.value() == ERROR_ACCESS_DENIED); ++retry) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5 << retry));
+    fs::rename(staging.path, target.path, ec);
+  }
+#endif
   if (ec) {
     if (const auto concurrent = ReadPrepared(target.path);
         concurrent && concurrent->source_hash == target.source_hash) return 0;
-    error = "cannot publish native song cache generation";
+    error = "cannot publish native song cache generation: " + ec.message();
     return {};
   }
   staging.path.clear();
@@ -952,8 +968,6 @@ std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarg
   if (!metadata) return {};
   const auto midi = ReadNativeRb4Midi(bytes(*midi_bytes), error);
   if (!midi) return {};
-  const auto audio = NormalizeNativeRb4AudioDta(*audio_text, error);
-  if (!audio) return {};
   std::error_code ec;
   const auto audio_size = fs::file_size(source.mogg, ec);
   if (ec || audio_size == 0 || audio_size > kSourceAudioLimit || (!stream_audio && audio_size > remaining_bytes)) {
@@ -977,7 +991,9 @@ std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarg
   normalized.key = key;
   normalized.midi = input / "notes.mid";
   normalized.mogg = source.mogg;
-  normalized.unencrypted_audio = true;
+  normalized.rb4_layout = *audio_text;
+  bool recovered_tail = false;
+  normalized.recovered_tail = &recovered_tail;
   uint32_t streamed_offset = 0;
   if (stream_audio) normalized.streamed_offset = &streamed_offset;
   if (!WriteFile(normalized.midi, {reinterpret_cast<const char*>(midi->data()), midi->size()})) {
@@ -993,7 +1009,7 @@ std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarg
   }
   normalized.record = "(source (name " + DtaString(metadata->title) + ") (artist " +
       DtaString(metadata->artist) + ") (album_name " + DtaString(metadata->album) +
-      ") (encoding utf8) (song (name songs/source/source) " + *audio + ")" +
+      ") (encoding utf8) (song (name songs/source/source))" +
       " (year_released " + std::to_string(metadata->year) + ") (preview " +
       std::to_string(metadata->preview_start_ms) + " " + std::to_string(metadata->preview_end_ms) + ") (rank";
   constexpr std::array names{"guitar", "bass", "vocals", "drum", "band", "keys"};
@@ -1007,7 +1023,7 @@ std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarg
     error = "RB4 song changed or preparation was canceled";
     return {};
   }
-  return PublishGeneration(staging, target, remaining_bytes, error, {}, streamed_offset);
+  return PublishGeneration(staging, target, remaining_bytes, error, {}, streamed_offset, recovered_tail);
 }
 
 template <typename CheckSource>
@@ -1452,12 +1468,13 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
       output.rejected.push_back({display, "prepared song identity collides"});
       return;
     }
-    if (!stream.empty() && (!prepared->assets->streamed_offset ||
+    if (!stream.empty() && !prepared->assets->recovered_tail && (!prepared->assets->streamed_offset ||
         !observer.bind_audio(prepared->path, stream, prepared->assets->streamed_offset) ||
         !still_current())) {
       output.rejected.push_back({display, "cannot bind streamed song audio"});
       return;
     }
+    if (prepared->assets->recovered_tail) output.recovered_tails.push_back(display);
     names.insert(package_name);
     ids.insert(prepared->assets->song_ids.begin(), prepared->assets->song_ids.end());
     output.items.push_back({prepared->path, package_name, kIdentity.title_id, kIdentity.content_type,
@@ -1779,6 +1796,7 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
     if (stop.stop_requested()) return;
     for (auto& result : results) {
       for (auto& rejected : result.rejected) library.rejected.push_back(std::move(rejected));
+      for (auto& path : result.recovered_tails) library.recovered_tails.push_back(std::move(path));
       for (auto& item : result.items) {
         // Each independent package has one song with the same ns_ key as its parent.
         const auto key = Utf8FileName(item.host_path.parent_path());

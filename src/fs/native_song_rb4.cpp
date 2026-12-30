@@ -45,7 +45,9 @@ class Reader {
   }
   void FixedArray(size_t stride) { Skip(size_t(Count()) * stride); }
   std::string String() {
-    const auto data = Take(Count(65536));
+    auto data = Take(Count(65536));
+    // Some exports include the C terminator in the length of a lyric.
+    if (!data.empty() && data.back() == 0) data = data.first(data.size() - 1);
     if (std::ranges::find(data, 0) != data.end()) throw std::runtime_error("NUL in RB4 string");
     return {reinterpret_cast<const char*>(data.data()), data.size()};
   }
@@ -121,7 +123,7 @@ std::vector<uint8_t> ReadMidiResource(Reader& r) {
     const auto count = r.Count();
     const auto events = r.Take(size_t(count) * 8);
     std::vector<std::string> strings;
-    r.Array([&] { strings.push_back(r.String()); }, 32768);
+    r.Array([&] { strings.push_back(r.String()); }, 65536);
     std::vector<uint8_t> track;
     Reader e(events);
     uint32_t previous = 0;
@@ -136,11 +138,13 @@ std::vector<uint8_t> ReadMidiResource(Reader& r) {
       const auto kind = e.U8(), a = e.U8(), b = e.U8(), c = e.U8();
       if (kind == 1) {
         const auto type = a >> 4;
-        if (type < 8 || type > 14 || b > 127 || c > 127) {
+        // Some harmony charts use 0xff for unspecified note-off velocity.
+        const uint8_t velocity = type == 8 && c == 0xff ? 0 : c;
+        if (type < 8 || type > 14 || b > 127 || velocity > 127) {
           throw std::runtime_error("invalid RB4 MIDI channel event");
         }
         track.insert(track.end(), {a, b});
-        if (type != 12 && type != 13) track.push_back(c);
+        if (type != 12 && type != 13) track.push_back(velocity);
       } else if (kind == 2) {
         if ((a | b | c) == 0) throw std::runtime_error("zero RB4 MIDI tempo");
         track.insert(track.end(), {0xff, 0x51, 3, a, c, b});

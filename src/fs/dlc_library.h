@@ -321,6 +321,7 @@ struct LibraryScanResult {
     std::string reason;
   };
   std::vector<Rejected> rejected;
+  std::vector<std::string> recovered_tails;
   std::set<std::string> depth_limited_roots;  // normalized UTF-8 paths
 
   std::size_t files_seen = 0;    // regular files sent for container identification
@@ -329,6 +330,23 @@ struct LibraryScanResult {
 };
 
 inline constexpr char kBadSongsReportName[] = "badsongs.txt";
+
+// A single UTF-8 report spans all roots. Preserve the full path to distinguish
+// packages with identical names and keep each diagnostic on one line.
+inline std::string BadSongReport(const LibraryScanResult& library) {
+  std::set<std::string> lines;
+  const auto append = [&](std::string line) {
+    std::ranges::replace_if(line, [](unsigned char c) { return c < 32 || c == 127; }, ' ');
+    lines.insert(std::move(line));
+  };
+  for (const auto& rejected : library.rejected) append(rejected.entry + ": " + rejected.reason);
+  for (const auto& path : library.recovered_tails) {
+    append(path + ": [recovered] damaged final Ogg page omitted from cached audio");
+  }
+  std::string contents;
+  for (const auto& line : lines) contents += line + '\n';
+  return contents;
+}
 
 // Counts the work a persistent identity scan did. A hit avoids opening the package;
 // the directory entry still has to be visited so added and removed files are noticed.

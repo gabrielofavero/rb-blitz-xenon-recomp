@@ -29,6 +29,8 @@ class MappedMemory;
 
 namespace rex::filesystem {
 
+class HostFile;
+
 /**
  * Reads the package header from the first bytes of a package.
  *
@@ -45,7 +47,7 @@ namespace rex::filesystem {
  */
 [[nodiscard]] Result<XContentPackageHeader> ReadSTFSHeader(const std::filesystem::path& path);
 
-/** A mapped and parsed container image. Move only. */
+/** A parsed container image. Move only. */
 class Container final : public IContainerImage, public MoveOnly {
  public:
   Container(Container&& other) noexcept;
@@ -61,6 +63,9 @@ class Container final : public IContainerImage, public MoveOnly {
    *         validation.
    */
   [[nodiscard]] static Result<Container> Open(const std::filesystem::path& path);
+
+  /** Open a single STFS package using positional reads without a whole-file mapping. */
+  [[nodiscard]] static Result<Container> OpenUnmappedSTFS(const std::filesystem::path& path);
 
   [[nodiscard]] ContainerType GetType() const override { return type_; }
   [[nodiscard]] const XContentPackageHeader* GetHeader() const override { return header_.get(); }
@@ -82,6 +87,7 @@ class Container final : public IContainerImage, public MoveOnly {
   std::filesystem::path path_;
   std::unique_ptr<XContentPackageHeader> header_;
   std::vector<std::unique_ptr<memory::MappedMemory>> files_;
+  std::unique_ptr<HostFile> stfs_file_;
   std::vector<ContainerNode> nodes_;
   u64 total_size_ = 0;
 };

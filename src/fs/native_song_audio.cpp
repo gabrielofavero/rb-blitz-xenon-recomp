@@ -127,10 +127,13 @@ bool ValidateComment(std::span<const uint8_t> bytes) {
 
 class VorbisSeekMap {
  public:
-  explicit VorbisSeekMap(uint32_t max_channels) : max_channels_(max_channels) {}
+  VorbisSeekMap(uint32_t max_channels, bool rb4) : max_channels_(max_channels), rb4_(rb4) {}
 
   const NativeSongAudioInfo& Audio() const { return audio_; }
   const std::vector<SeekEntry>& Entries() const { return entries_; }
+
+  uint64_t FinalPageOffset() const { return final_page_offset_; }
+  const std::vector<uint8_t>& FinalPage() const { return final_page_; }
 
   bool Read(std::istream& input, uint64_t size, std::string& error, std::stop_token stop) {
     std::array<uint8_t, kMaxOggPageBytes> storage{};
@@ -159,8 +162,28 @@ class VorbisSeekMap {
         return false;
       }
 
+      // Some RB4 exports have an incomplete or damaged EOS page. Never
+      // publish its bytes. Close the preceding verified page in staging only.
+      const auto recover_tail = [&] {
+        if (!rb4_ || !(flags & kLast) || continued || !audio_.samples ||
+            size - offset > kMaxOggPageBytes || input.bad() ||
+            offset <= final_page_offset_ || offset - final_page_offset_ > kMaxOggPageBytes) return false;
+        input.clear();
+        input.seekg(-static_cast<std::streamoff>(size - final_page_offset_), std::ios::end);
+        final_page_.resize(offset - final_page_offset_);
+        if (!ReadBytes(input, final_page_) ||
+            PageChecksum(final_page_) != ReadLittleEndian(std::span(final_page_).subspan(22, 4)) ||
+            ReadLittleEndian(std::span(final_page_).subspan(6, 8)) != audio_.samples) return false;
+        final_page_[5] |= kLast;
+        const auto checksum = PageChecksum(final_page_);
+        for (int i = 0; i < 4; ++i) final_page_[22 + i] = uint8_t(checksum >> (8 * i));
+        audio_.recovered_tail = true;
+        AppendEntries(audio_.samples);
+        return true;
+      };
       const auto lacing = page.subspan(kOggHeaderBytes, page[26]);
       if (!ReadBytes(input, lacing)) {
+        if (input.eof() && recover_tail()) return true;
         error = "truncated Ogg lacing table";
         return false;
       }
@@ -170,6 +193,7 @@ class VorbisSeekMap {
       const size_t page_size = kOggHeaderBytes + lacing.size() + body.size();
       if (page_size > size - offset || !ReadBytes(input, body) ||
           PageChecksum(page.first(page_size)) != ReadLittleEndian(page.subspan(22, 4))) {
+        if (page_size >= size - offset && !input.fail() && recover_tail()) return true;
         error = "truncated or corrupt Ogg page";
         return false;
       }
@@ -177,6 +201,7 @@ class VorbisSeekMap {
       const uint64_t granule = ReadLittleEndian(page.subspan(6, 8));
       if (!ReadPackets(lacing, body, continued, granule, offset, flags & kLast, error)) return false;
       continued = lacing.empty() ? continued : lacing.back() == 255;
+      final_page_offset_ = offset;
       offset += page_size;
       ++sequence;
       if (flags & kLast) {
@@ -216,7 +241,8 @@ class VorbisSeekMap {
         return false;
       }
       if (audio_.channels < 1 || audio_.channels > max_channels_ ||
-          (audio_.sample_rate != 44100 && audio_.sample_rate != 48000)) {
+          (audio_.sample_rate != 44100 && audio_.sample_rate != 48000 &&
+           !(rb4_ && audio_.sample_rate == 36000))) {
         error = "Vorbis channel count or sample rate is unsupported";
         return false;
       }
@@ -311,6 +337,9 @@ class VorbisSeekMap {
 
   NativeSongAudioInfo audio_;
   uint32_t max_channels_;
+  bool rb4_;
+  uint64_t final_page_offset_ = 0;
+  std::vector<uint8_t> final_page_;
   size_t header_count_ = 0;
   std::vector<uint8_t> header_packet_;
   std::array<uint32_t, 2> block_sizes_{};
@@ -325,7 +354,7 @@ class VorbisSeekMap {
 
 std::optional<NativeSongAudioInfo> PrepareVorbis(const std::filesystem::path& source,
                                                  const std::filesystem::path& destination,
-                                                 bool wrapped, uint32_t max_channels, uint32_t* streamed_offset,
+                                                 bool wrapped, uint32_t max_channels, uint32_t* streamed_offset, bool rb4,
                                                  std::string& error, std::stop_token stop) {
   error.clear();
   std::error_code ec;
@@ -351,9 +380,9 @@ std::optional<NativeSongAudioInfo> PrepareVorbis(const std::filesystem::path& so
       return std::nullopt;
     }
     const auto map_version = ReadLittleEndian(bytes.subspan(8, 4));
-    // Older RB1/RB2 exports use revision 14 with the same bounded eight-byte
-    // anchors. Discard either source map and rebuild revision 16 from Ogg pages.
-    if (map_version != 14 && map_version != 16) {
+    // Revisions 14 through 17 have the same bounded eight-byte anchors.
+    // Rebuild revision 16 from verified Ogg pages, ignoring the source anchors.
+    if (map_version < 14 || map_version > 17) {
       error = "unsupported source MOGG seek map revision";
       return std::nullopt;
     }
@@ -367,7 +396,7 @@ std::optional<NativeSongAudioInfo> PrepareVorbis(const std::filesystem::path& so
     input.seekg(payload_start);
   }
 
-  VorbisSeekMap map(max_channels);
+  VorbisSeekMap map(max_channels, rb4);
   const auto payload_size = file_size - payload_start;
   if (!map.Read(input, static_cast<uint64_t>(payload_size), error, stop)) return std::nullopt;
   input.clear();
@@ -395,24 +424,30 @@ std::optional<NativeSongAudioInfo> PrepareVorbis(const std::filesystem::path& so
     WriteWord(output, entry.sample);
   }
   std::array<char, 65536> buffer{};
-  auto remaining = streamed_offset ? 0 : payload_size;
+  const bool recovered = map.Audio().recovered_tail;
+  auto remaining = recovered ? static_cast<std::streamoff>(map.FinalPageOffset())
+                             : (streamed_offset ? 0 : payload_size);
   while (remaining > 0 && output && !stop.stop_requested()) {
     const auto count = std::min<std::streamoff>(remaining, buffer.size());
     if (!input.read(buffer.data(), count)) break;
     output.write(buffer.data(), count);
     remaining -= count;
   }
+  if (recovered && remaining == 0) {
+    const auto& page = map.FinalPage();
+    output.write(reinterpret_cast<const char*>(page.data()), page.size());
+  }
   output.close();
   const auto final_source_time = std::filesystem::last_write_time(source, ec);
   if (remaining != 0 || !output || input.bad() || stop.stop_requested() ||
-      (!streamed_offset && input.peek() != std::char_traits<char>::eof()) ||
+      (!streamed_offset && !recovered && input.peek() != std::char_traits<char>::eof()) ||
       ec || source_time != final_source_time) {
     std::filesystem::remove(destination, ec);
     error = stop.stop_requested() ? "audio preparation cancelled"
                                  : "failed while copying Vorbis audio into the MOGG staging file";
     return std::nullopt;
   }
-  if (streamed_offset) *streamed_offset = payload_start;
+  if (streamed_offset) *streamed_offset = recovered ? 0 : payload_start;
   return map.Audio();
 }
 
@@ -422,14 +457,14 @@ std::optional<NativeSongAudioInfo> WrapNativeSongVorbis(const std::filesystem::p
                                                        const std::filesystem::path& destination,
                                                        std::string& error, uint32_t max_channels,
                                                        std::stop_token stop) {
-  return PrepareVorbis(source, destination, false, max_channels, nullptr, error, stop);
+  return PrepareVorbis(source, destination, false, max_channels, nullptr, false, error, stop);
 }
 
 std::optional<NativeSongAudioInfo> PrepareNativeSongMogg(const std::filesystem::path& source,
                                                         const std::filesystem::path& destination,
                                                         std::string& error, std::stop_token stop,
-                                                        uint32_t* streamed_offset) {
-  return PrepareVorbis(source, destination, true, 16, streamed_offset, error, stop);
+                                                        uint32_t* streamed_offset, bool rb4) {
+  return PrepareVorbis(source, destination, true, 16, streamed_offset, rb4, error, stop);
 }
 
 }  // namespace rb_blitz::fs

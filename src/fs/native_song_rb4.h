@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 
+#include "fs/native_song_chart.h"
+
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -31,6 +33,7 @@ std::optional<std::string> ReadNativeRb4Artwork(std::span<const uint8_t> bytes,
 // Normalizes repeated drum groups and backing/crowd channels from .mogg.dta.
 // Implemented alongside the shared static DTA and audio-layout validation.
 std::optional<std::string> NormalizeNativeRb4AudioDta(std::string_view text,
-                                                     std::string& error);
+                                                     std::string& error,
+                                                     NativeSongParts parts = {});
 
 }  // namespace rb_blitz::fs

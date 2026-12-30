@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "check.h"
 #include "fs/dlc_song_metadata.h"
+#include "fs/dlc_library.h"
 #include "hooks/menu_music_package.h"
 #include "library/song_management_runtime.h"
 
@@ -18,6 +19,27 @@ int main(int argc, char** argv) {
   CHECK_TRUE(app.Init(rex::CLIArgList::Parse(std::span<const std::string>{})).has_value());
   auto* factory=REX_INTERFACE(rex::filesystem::IFileSystemFactory);
   CHECK_TRUE(factory); if(!factory)return rb_blitz::test::Finish();
+  // Opt-in, read-only audit of actual package mounts and metadata reads.
+  if (argc == 4 && std::string_view(argv[1]) == "--audit") {
+    const auto scan = rb_blitz::fs::ScanDlcLibraries({std::filesystem::path(argv[2])});
+    size_t songs = 0, failed = scan.rejected.size();
+    for (const auto& issue : scan.rejected) {
+      std::fprintf(stderr, "%s: %s\n", issue.entry.c_str(), issue.reason.c_str());
+    }
+    for (const auto& item : scan.items) {
+      std::error_code ec;
+      auto package = rb_blitz::fs::MountPackage("\\Device\\SongSafetyProbe", item.host_path, ec);
+      const auto count = package ? rb_blitz::fs::ReadDeviceSongMetadata(*package).size() : 0;
+      if (!count) {
+        ++failed;
+        std::fprintf(stderr, "%s: %s\n", rb_blitz::fs::LibraryRootKey(item.host_path).c_str(),
+                     package ? "no readable song metadata" : "mount failed");
+      }
+      songs += count;
+    }
+    std::fprintf(stderr, "%zu containers, %zu songs, %zu failures\n", scan.items.size(), songs, failed);
+    return failed || scan.items.size() != std::stoul(argv[3]) ? 1 : 0;
+  }
   if (argc == 2) {
     std::error_code ec;
     const auto package=rb_blitz::fs::MountPackage("\\Device\\SongSafetyProbe",argv[1],ec);

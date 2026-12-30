@@ -94,6 +94,10 @@ bool RefreshArmed();
 // candidate list can contain files the title has yet to validate or register.
 bool LibrarySourcesReady();
 
+// Offer validated songs during splash preparation, before the guest asks for
+// its first music stream or starts content enumeration.
+void PublishPreparingMusic();
+
 // Registered flat and structured package count, for diagnostics. The progress
 // model reads the actual guest enumerators, which also contain writable/user content.
 std::size_t ContentItemCount();

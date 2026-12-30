@@ -285,10 +285,33 @@ int main() {
   if (offset < legacy.size()) combined.insert(combined.end(), legacy.begin() + offset, legacy.end());
   CHECK_TRUE(combined == wrapped);
   fs::remove(prefix);
-  StoreWord(legacy, 8, 15);
+  for (uint32_t version : {15u, 17u}) {
+    StoreWord(legacy, 8, version);
+    Write(legacy_source, legacy);
+    CHECK_TRUE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, prefix, error));
+    CHECK_TRUE(Read(prefix) == wrapped);
+    fs::remove(prefix);
+  }
+  StoreWord(legacy, 8, 18);
   Write(legacy_source, legacy);
   CHECK_FALSE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, root / "invalid-map.mogg", error));
   CHECK_FALSE(fs::exists(root / "invalid-map.mogg"));
+  BeginCase("Only RB4 may close a verified page before a damaged final page");
+  auto damaged = wrapped;
+  damaged.back() ^= 1;
+  Write(legacy_source, damaged);
+  CHECK_FALSE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, prefix, error));
+  const auto repaired = rb_blitz::fs::PrepareNativeSongMogg(legacy_source, prefix, error, {}, &offset, true);
+  CHECK_TRUE(repaired && repaired->recovered_tail && repaired->samples == 40640);
+  CHECK_EQ(offset, 0);
+  CHECK_TRUE(Read(legacy_source) == damaged);
+  auto verified = rb_blitz::fs::PrepareNativeSongMogg(prefix, root / "verified.mogg", error);
+  CHECK_TRUE(verified && !verified->recovered_tail && verified->samples == 40640);
+  fs::remove(prefix);
+  damaged[WordAt(damaged, 4) + fixture.second_audio_page + 22] ^= 1;
+  Write(legacy_source, damaged);
+  CHECK_FALSE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, prefix, error, {}, &offset, true));
+  CHECK_FALSE(fs::exists(prefix));
   fs::remove(legacy_source);
   fs::remove(normalized_legacy);
   CHECK_FALSE(WrapNativeSongVorbis(source, destination, error).has_value());

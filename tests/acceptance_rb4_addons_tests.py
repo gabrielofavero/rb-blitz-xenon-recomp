@@ -10,7 +10,10 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/acceptance"))
-from acceptance_rb4_addons import selected_song_crop, stage_addons, verify_indexed_scan, verify_startup
+from acceptance_rb4_addons import (
+    A, enter_selected_song, selected_song_crop, stage_addons, verify_indexed_scan, verify_startup,
+)
+from unittest.mock import patch
 
 
 class AddonRunnerTests(unittest.TestCase):
@@ -69,6 +72,33 @@ class AddonRunnerTests(unittest.TestCase):
         Image.new("RGB", (1280, 720)).save(frame)
         with self.assertRaisesRegex(RuntimeError, "highlight"):
             selected_song_crop(frame, 1280, 720)
+
+    def test_fresh_profile_confirms_loading_prompt_then_stops_input(self):
+        class Run:
+            taps = []
+            captures = []
+
+            def tap(self, button):
+                self.taps.append(button)
+
+            def screen(self, pattern):
+                self.prompt = "loading_screen/loading_panel//stable"
+
+            def context(self):
+                return self.prompt if len(self.taps) < 2 else "game_screen/game_panel//stable"
+
+            def until(self, condition, *args):
+                if not any(condition() for _ in range(3)):
+                    raise RuntimeError("Tutorial prompt was never confirmed")
+
+            def capture(self, name):
+                self.captures.append(name)
+
+        run = Run()
+        with patch("acceptance_rb4_addons.time.sleep"):
+            enter_selected_song(run)
+        self.assertEqual(run.taps, [A, A])
+        self.assertEqual(run.captures, ["gameplay-start", "gameplay-advancing"])
 
     def test_indexed_receipts_require_correct_loader_hits_and_music(self):
         log = (

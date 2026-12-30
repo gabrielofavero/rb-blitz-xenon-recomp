@@ -9,7 +9,8 @@
       "fixture": "Ten compatible extracted RB4 songs with unique titles. Two isolated profiles share one initially empty cache.",
       "expected": "Zero Xbox candidates, zero cold index hits and ten warm hits. All titles appear, imported menu music advances on both launches and the warm selection reaches gameplay.",
       "windows": "Run acceptance_rb4_addons.py --addons ADDCONT --evidence EVIDENCE --yarg-scan for each edition and renderer. Compare the default path via DLC-RB4-01 and DLC-RB4-03.",
-      "remaining": "Live tests pending on every target. Repeat DLC-MUSIC-01 with the indexed switch, check rollback and refresh, and qualify audible channel output separately."
+      "status": "Windows AMD64 D3D12 on 2026-12-30, isolated diagnostic runs. Ten prepared songs, zero Xbox probes, zero cold hits and ten warm hits. Imported menu playback advanced on both launches. A selected imported track reached advancing gameplay. The large PS4 library opened with bundled music and later rotated to DLC.",
+      "remaining": "Verify all ten titles by OCR, run both editions on Vulkan and qualify other targets. Repeat DLC-MUSIC-01 with mixed sources, refresh and check audible channel output separately."
     },
     {
       "id": "DLC-RB4-01",

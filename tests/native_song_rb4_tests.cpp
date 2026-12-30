@@ -2,6 +2,7 @@
 #include "check.h"
 #include "assets/texture_codec.h"
 #include "fs/native_song_chart.h"
+#include "fs/atomic_file.h"
 #include "fs/native_song_folders.h"
 #include "fs/native_song_rb4.h"
 
@@ -142,6 +143,55 @@ int main(int argc, char** argv) {
   }
   CHECK_FALSE(IsNativeSongAssetPath("flat-dlc"));
   CHECK_FALSE(IsNativeSongAssetPath("import.CON"));
+
+  BeginCase("RB4 wide backing pans and an authored lane without an isolated stem");
+  NativeSongParts parts{};
+  parts[static_cast<size_t>(NativeSongPart::kBass)] = true;
+  const auto routed = NormalizeNativeRb4AudioDta(
+      "(tracks ((drum (0)) (fake (1 2 3))))(pans (0 0 -2.5 2.5))(vols (0 0 0 0))", error, parts);
+  CHECK_TRUE(routed && routed->find("(bass (1 ))") != std::string::npos &&
+             routed->find("(pans (0 0 -1.0 1.0 ") != std::string::npos);
+  CHECK_FALSE(NormalizeNativeRb4AudioDta("(tracks ((drum (0))))(pans (0))(vols (0))", error, parts));
+
+  // Audit an explicit UTF-8 list of read-only song directories with a fresh cache.
+  if (argc == 5 && std::string_view(argv[4]) == "--audit") {
+    BeginCase("Cold and warm indexed package audit");
+    std::ifstream list(argv[1]);
+    std::vector<fs::path> roots;
+    for (std::string path; std::getline(list, path);) {
+      if (!path.empty()) roots.emplace_back(std::u8string(path.begin(), path.end()));
+    }
+    const fs::path cache(argv[2]);
+    const auto expected = static_cast<size_t>(std::stoul(argv[3]));
+    if (!list.eof() || roots.empty() || !expected || fs::exists(cache)) return 1;
+    std::string report;
+    for (int pass = 0; pass < 2; ++pass) {
+      DlcInventory inventory;
+      NativeSongScanObserver observer;
+      observer.inventory = &inventory;
+      observer.workers = 8;
+      std::atomic<size_t> streams{0};
+      observer.bind_audio = [&](const auto&, const auto& file, uint32_t offset) {
+        if (offset < 28 || offset >= fs::file_size(file)) return false;
+        ++streams;
+        return true;
+      };
+      LibraryScanResult result;
+      AppendNativeSongFolders(roots, cache, result, false, {}, false, observer);
+      std::fprintf(stderr, "pass %d: %zu imported, %zu streamed, %zu recovered, %zu rejected\n",
+                   pass, result.items.size(), streams.load(), result.recovered_tails.size(), result.rejected.size());
+      const auto contents = BadSongReport(result);
+      if (pass == 0) {
+        report = contents;
+        CHECK_TRUE(WriteAtomic(cache / kBadSongsReportName, report, &error));
+      }
+      CHECK_TRUE(contents == report);
+      CHECK_TRUE(result.rejected.empty());
+      CHECK_EQ(result.items.size(), expected);
+      CHECK_EQ(streams.load() + result.recovered_tails.size(), expected);
+    }
+    return Finish();
+  }
 
   // Opt-in import probe: rb_blitz_native_song_rb4_tests ADDCONT EMPTY_CACHE EXPECTED_COUNT.
   // Source songs stay read-only; caller owns and cleans the isolated cache.

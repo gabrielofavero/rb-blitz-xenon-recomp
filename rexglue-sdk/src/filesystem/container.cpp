@@ -103,7 +103,7 @@ Result<Container> Container::Open(const std::filesystem::path& path) {
     if (volume_type == XContentVolumeType::kSTFS) {
       container.type_ = ContainerType::kSTFS;
       container.files_.push_back(std::move(map));
-      REX_TRY_VOID(detail::ParseSTFS(stored, BytesOf(*container.files_[0]), container.nodes_));
+      REX_TRY_VOID(detail::ParseSTFS(stored, {BytesOf(*container.files_[0])}, container.nodes_));
     } else if (volume_type == XContentVolumeType::kSVOD) {
       container.type_ = ContainerType::kSVOD;
       if (data_file_count <= 1) {

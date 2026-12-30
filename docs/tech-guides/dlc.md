@@ -67,7 +67,12 @@ content validation, stable song IDs and the native progress UI remain in use.
 
 Use the same staged fixtures, edition, renderer, thread count and storage
 for each loader. Keep the original DLC directory untouched because discovery
-can update `badsongs.txt`. Start each loader with a separate empty cache, then
+can update `badsongs.txt`. On Windows desktop, a diagnostic run with
+`RBBLITZ_PROBE_READ_ONLY_DLC=1` suppresses creation, replacement and removal of
+these reports. For a read-only scan on exFAT, also point `--dlc_root` at an
+empty disposable directory and use `--dlc_library` for the source tree. Keep
+the profile and cache isolated and avoid install and delete actions.
+Start each loader with a separate empty cache, then
 reuse its cache for a second run. Compare package counts, rejections,
 `scan_ms`, time to usable menu, first advancing DLC stream and cache size.
 The indexed log includes `dlc: YARG scan` and `dlc: YARG preparation index hits=`.

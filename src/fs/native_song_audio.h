@@ -41,6 +41,7 @@ struct NativeSongAudioInfo {
   uint32_t channels = 0;
   uint32_t sample_rate = 0;
   uint64_t samples = 0;
+  bool recovered_tail = false;
   std::array<int, static_cast<size_t>(NativeSongAudioRole::kCount)> first_channel{
       -1, -1, -1, -1, -1, -1, -1};
 
@@ -66,10 +67,13 @@ std::optional<NativeSongAudioInfo> PrepareNativeSongAudio(
 // Rebuilds the seek map of an unencrypted v10 MOGG while preserving its Vorbis payload.
 // When streamed_offset is supplied only the map is written and the caller must
 // append the source bytes starting at the returned offset on every guest read.
+// RB4 can opt into a cached copy ending at the last verified packet boundary
+// when only the EOS page is damaged. In that case streamed_offset returns 0.
 std::optional<NativeSongAudioInfo> PrepareNativeSongMogg(const std::filesystem::path& source,
                                                         const std::filesystem::path& destination,
                                                         std::string& error,
                                                         std::stop_token stop = {},
-                                                        uint32_t* streamed_offset = nullptr);
+                                                        uint32_t* streamed_offset = nullptr,
+                                                        bool rb4 = false);
 
 }  // namespace rb_blitz::fs

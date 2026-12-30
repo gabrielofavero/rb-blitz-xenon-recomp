@@ -101,6 +101,7 @@
 
 #include "diag/dlc_timing.h"
 #include "hooks/menu_music_package.h"
+#include "fs/atomic_file.h"
 #include "fs/dlc_layout.h"
 #include "fs/dlc_library.h"
 #include "fs/dlc_song_metadata.h"
@@ -288,6 +289,7 @@ struct NativeFolderScan {
   std::vector<std::filesystem::path> roots;
   std::filesystem::path cache;
   bool indexed = false;
+  std::filesystem::path report;
   bool operator==(const NativeFolderScan&) const = default;
 };
 
@@ -364,67 +366,44 @@ NativeFolderScan NativeFolderConfig(const std::vector<std::filesystem::path>& li
                                     const std::filesystem::path& cache_root) {
   const bool indexed = rb_blitz::settings::title::dlc_yarg_scan.Get();
   NativeFolderScan config{library_roots, cache_root / (indexed ? "ny" : "ns"), indexed};
+  const std::filesystem::path log_name(rb_blitz::settings::ReadSdkSetting<std::string>("log.file_name"));
+  const auto logs = log_name.is_absolute() ? log_name.parent_path()
+      : rb_blitz::settings::ReadSdkSetting<std::filesystem::path>("app.log_root");
+  auto name = fs::Utf8FileName(log_name);
+  for (auto& c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  if (!logs.empty() && name != fs::kBadSongsReportName) {
+    config.report = logs / fs::kBadSongsReportName;
+  }
   if (has_root && std::ranges::find(config.roots, root) == config.roots.end()) {
     config.roots.push_back(root);
   }
   return config;
 }
 
-void WriteBadSongReports(const NativeFolderScan& config, const fs::LibraryScanResult& library,
-                         std::stop_token stop) {
-  for (const auto& root : config.roots) {
-    if (stop.stop_requested()) return;
-    std::error_code ec;
-    if (!std::filesystem::is_directory(root, ec)) continue;
-    const auto canonical_root = std::filesystem::canonical(root, ec);
-    const auto root_key = fs::LibraryRootKey(root);
-    const auto canonical_key = ec ? root_key : fs::LibraryRootKey(canonical_root);
-    const auto relative_to = [](std::string_view entry, std::string_view base) -> std::string_view {
-      if (entry == base) return ".";
-      if (!entry.starts_with(base)) return {};
-      entry.remove_prefix(base.size());
-      if (base.ends_with('/')) return entry;
-      return entry.starts_with('/') ? entry.substr(1) : std::string_view{};
-    };
-
-    std::set<std::string> lines;
-    for (const auto& rejected : library.rejected) {
-      auto relative = relative_to(rejected.entry, root_key);
-      if (relative.empty()) relative = relative_to(rejected.entry, canonical_key);
-      if (relative.empty()) continue;
-      std::string line = std::string(relative) + ": " + rejected.reason;
-      std::replace_if(line.begin(), line.end(), [](char c) {
-        return c == '\r' || c == '\n' || c == '\t';
-      }, ' ');
-      lines.insert(std::move(line));
-    }
-    const auto report = root / fs::kBadSongsReportName;
-    if (lines.empty()) {
-      ec.clear();
-      if (std::filesystem::is_regular_file(std::filesystem::symlink_status(report, ec))) {
-        std::filesystem::remove(report, ec);
-      }
-      if (ec == std::errc::no_such_file_or_directory) ec.clear();
-      if (ec) REXLOG_WARN("dlc: cannot clear {} ({})", fs::LibraryRootKey(report), ec.message());
-      continue;
-    }
-    std::string contents;
-    for (const auto& line : lines) contents += line + '\n';
-    if (const auto written = rex::platform::WriteHostFile(report, contents); !written) {
-      REXLOG_WARN("dlc: cannot write {} ({})", fs::LibraryRootKey(report), written.error().message);
-    }
+void WriteBadSongReport(const NativeFolderScan& config, const fs::LibraryScanResult& library,
+                        std::stop_token stop) {
+  if (stop.stop_requested()) return;
+  if (config.report.empty()) {
+    REXLOG_WARN("dlc: badsongs.txt requires a log directory and a distinct log filename");
+    return;
+  }
+  std::string error;
+  if (!fs::WriteAtomic(config.report, fs::BadSongReport(library), &error)) {
+    REXLOG_WARN("dlc: cannot write {} ({})", fs::LibraryRootKey(config.report), error);
+  } else {
+    REXLOG_INFO("dlc: {} rejected, {} recovered audio tails, report {}",
+                library.rejected.size(), library.recovered_tails.size(), fs::LibraryRootKey(config.report));
   }
 }
 
 void ScanNativeFolders(const NativeFolderScan& config, fs::LibraryScanResult& library,
                        bool retry_rejected, std::stop_token stop, bool deep_refresh,
                        const fs::NativeSongScanObserver& observer) {
-  if (config.roots.empty()) return;
   const auto start = std::chrono::steady_clock::now();
   const auto before = library.items.size();
   fs::AppendNativeSongFolders(config.roots, config.cache, library, retry_rejected, stop,
                              deep_refresh, observer);
-  WriteBadSongReports(config, library, stop);
+  WriteBadSongReport(config, library, stop);
   REXLOG_INFO("dlc: native song scan found {} package(s) from {} root(s) in {:.3f} ms",
               library.items.size() - before, config.roots.size(),
               std::chrono::duration<double, std::milli>(
@@ -1445,6 +1424,12 @@ bool RefreshReadyForDiscovery(bool needs_install_catalog) {
   if ((needs_install_catalog || deletion) && !DiscoveryCatalogReady()) return false;
   content_progress::ObserveDiscoveryGate(Phase::kEnumerating);
   return true;
+}
+
+void PublishPreparingMusic() {
+  std::unique_lock lock(g_initial_scan_mutex, std::try_to_lock);
+  if (lock && g_initial_scan_pending && g_boot_scan && g_boot_scan->scan_state)
+    g_boot_scan->scan_state->PublishReadyMusic();
 }
 
 bool LibrarySourcesReady() {

@@ -22,6 +22,8 @@
 #include <rex/result.h>
 #include <rex/types.h>
 
+#include "filesystem/host_file.h"
+
 namespace rex::filesystem::detail {
 
 /**
@@ -48,15 +50,31 @@ inline rex::Error Corrupt(std::string message) {
   return BuildError(FileSystemError::kCorrupt, std::move(message));
 }
 
+// STFS parsing needs only directory and hash blocks. Both sources use the
+// same chain traversal, bounds checks and extent construction.
+struct STFSInput {
+  std::span<const u8> mapped;
+  HostFile* file = nullptr;
+
+  template <typename T>
+  std::optional<T> Read(u64 offset) const {
+    if (!file) return ReadAt<T>(mapped, offset);
+    T value;
+    auto read = file->Read(offset, {reinterpret_cast<u8*>(&value), sizeof(T)});
+    if (!read || *read != sizeof(T)) return std::nullopt;
+    return value;
+  }
+};
+
 /**
  * Parses an STFS package into nodes. nodes holds the root on entry.
  *
  * @param header The package header.
- * @param file The whole package file.
+ * @param file Mapped package bytes or an open package handle.
  * @param nodes The node list to fill.
  * @return kCorrupt when a table, a chain or an index is out of range.
  */
-[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, std::span<const u8> file,
+[[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, STFSInput file,
                                      std::vector<ContainerNode>& nodes);
 
 /**

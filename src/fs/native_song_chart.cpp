@@ -20,7 +20,7 @@ using Bytes = std::vector<uint8_t>;
 constexpr size_t kMaxChartBytes = 8 * 1024 * 1024;
 constexpr size_t kMaxTrackCount = 256;
 constexpr size_t kMaxEvents = 300000;
-constexpr size_t kMaxTextEvents = 4096;
+constexpr size_t kMaxTextEvents = 8192;
 constexpr uint32_t kMaxTick = 0x0FFFFFFF;
 constexpr std::array<std::string_view, 5> kParts = {
     "PART DRUMS", "PART BASS", "PART GUITAR", "PART VOCALS", "PART KEYS"};
@@ -704,13 +704,17 @@ bool Normalize(Song song, uint32_t audio_duration, NativeSongChart& result, std:
   const auto authored_end = std::ranges::find_if(events.events, [](const Event& event) {
     return HasText(event, "[end]");
   });
-  const bool has_end = authored_end != events.events.end();
+  // An early export marker can precede the last note-off. Use the same
+  // bounded ending as a chart without an authored end and emit it only once.
+  const bool has_end = authored_end != events.events.end() && authored_end->tick > last_gem;
+  if (!has_end && authored_end != events.events.end()) {
+    std::erase_if(events.events, [](const Event& event) { return HasText(event, "[end]"); });
+  }
   if (last_gem > kMaxTick - 2 * song.ppq) return Fail(error, "unrepresentable MIDI end time");
   const uint32_t end_tick = has_end
                               ? authored_end->tick
                               : std::max(last_gem + 2 * song.ppq,
                                          timing.TickAt(static_cast<uint64_t>(audio_duration) * 1000));
-  if (!end_tick || end_tick <= last_gem) return Fail(error, "MIDI end precedes playable notes");
   if (std::ranges::none_of(events.events, [](const Event& event) {
         return HasText(event, "[music_start]");
       })) {

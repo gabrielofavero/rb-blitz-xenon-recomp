@@ -410,7 +410,8 @@ std::string ConvertPs3Artwork(const fs::path& source, uint32_t song_id) {
 }  // namespace
 
 std::optional<std::string> NormalizeNativeRb4AudioDta(std::string_view text,
-                                                     std::string& error) {
+                                                     std::string& error,
+                                                     NativeSongParts parts) {
   error.clear();
   const auto fail = [&]() -> std::optional<std::string> {
     error = "invalid RB4 MOGG channel layout";
@@ -447,6 +448,21 @@ std::optional<std::string> NormalizeNativeRb4AudioDta(std::string_view text,
       mapped[name].push_back(*index);
     }
   }
+  // A chart can have one more playable lane than the export has stems.
+  // Route it to an explicitly declared backing channel or stereo pair.
+  const auto& backing = mapped["fake"];
+  size_t next = 0;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (!parts[i] || mapped.contains(kPartNames[i])) continue;
+    if (next == backing.size()) return fail();
+    auto& lane = mapped[kPartNames[i]];
+    const int first = backing[next++];
+    lane.push_back(first);
+    if (next < backing.size() && backing[next] == first + 1 &&
+        (*pan_values)[first].starts_with('-') && !(*pan_values)[first + 1].starts_with('-')) {
+      lane.push_back(backing[next++]);
+    }
+  }
   std::string normalized = " (tracks (";
   for (const auto part : kPartNames) {
     if (!mapped.contains(part)) continue;
@@ -455,7 +471,19 @@ std::optional<std::string> NormalizeNativeRb4AudioDta(std::string_view text,
     normalized += "))";
   }
   normalized += "))\n";
-  AddField(normalized, *fields, "pans"); AddField(normalized, *fields, "vols");
+  // RB4 exports use wide pan values on backing channels. Blitz accepts
+  // stereo endpoints only. Keep authored instrument routing strict.
+  normalized += " (pans (";
+  for (size_t i = 0; i < channels; ++i) {
+    auto value = (*pan_values)[i];
+    if (!Decimal(value, 1)) {
+      if (!Decimal(value, 3) || std::ranges::find(backing, int(i)) == backing.end()) return fail();
+      value = value.starts_with('-') ? "-1.0" : "1.0";
+    }
+    normalized += std::string(value) + " ";
+  }
+  normalized += "))\n";
+  AddField(normalized, *fields, "vols");
   normalized += " (cores (";
   for (uint32_t i = 0; i < channels; ++i) normalized += "-1 ";
   normalized += "))\n";
@@ -579,15 +607,25 @@ bool PrepareNativePs3Song(const NativePs3Song& song, const std::filesystem::path
   if (!fs::create_directories(song_directory, ec)) return fail("cannot create PS3 staging directory");
   const auto midi = ReadNativePs3Midi(song.midi, song.group, song.rap_directory, error, song.fallback_raps);
   if (!midi) return false;
-  auto audio = song.unencrypted_audio
+  auto audio = song.rb4_layout
       ? PrepareNativeSongMogg(song.mogg, song_directory / (key + ".mogg"), error, stop,
-                              song.streamed_offset)
+                              song.streamed_offset, true)
       : PrepareNativePs3Mogg(song.mogg, song_directory / (key + ".mogg"), error, stop);
   if (!audio) return false;
+  if (song.recovered_tail) *song.recovered_tail = audio->recovered_tail;
   const auto duration = static_cast<uint32_t>(audio->DurationMs());
   auto chart = ReadNativeSongMidi(*midi, error, duration);
   if (!chart) return false;
-  if (!AudioFields(*song_fields, audio->channels, chart->parts)) {
+  std::optional<std::string> layout;
+  std::optional<Fields> routing;
+  if (song.rb4_layout) {
+    layout = NormalizeNativeRb4AudioDta(*song.rb4_layout, error, chart->parts);
+    if (!layout) return false;
+    const auto tokens = DtaTokens(*layout);
+    if (!tokens || !(routing = IndexFields(*tokens))) return fail("invalid normalized RB4 audio layout");
+  }
+  const auto& audio_fields = routing ? *routing : *song_fields;
+  if (!AudioFields(audio_fields, audio->channels, chart->parts)) {
     return fail("unsafe or unsupported MOGG channel mapping");
   }
   if (!Write(song_directory / (key + ".mid"), chart->midi)) return fail("cannot write PS3 chart");
@@ -603,7 +641,7 @@ bool PrepareNativePs3Song(const NativePs3Song& song, const std::filesystem::path
   std::string dta = "(" + key + "\n (name " + Quote(metadata.front().title) + ")\n (artist " +
       Quote(metadata.front().artist) + ")\n (song (name \"songs/" + key + "/" + key + "\")\n";
   for (auto name : {"tracks", "tracks_count", "pans", "vols", "cores", "crowd_channels"}) {
-    AddField(dta, *song_fields, name);
+    AddField(dta, audio_fields, name);
   }
   dta += " (vocal_parts " + std::to_string(chart->vocal_parts) + ")"
          " (drum_solo (seqs (kick.cue snare.cue tom1.cue tom2.cue crash.cue)))"

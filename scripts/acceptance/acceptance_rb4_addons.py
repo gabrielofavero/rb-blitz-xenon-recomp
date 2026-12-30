@@ -114,14 +114,21 @@ def verify_library(run, titles):
 def enter_selected_song(run):
     run.tap(A)
     run.screen(NEXT)
-    for _ in range(6):
+    next_button = 0.0
+
+    def playing():
+        nonlocal next_button
         context = run.context()
         if context.startswith("game_screen/"):
-            break
-        if context.startswith("powerup_select_screen/"):
+            return True
+        # A fresh profile can wait on the tutorial's "Press A to begin"
+        # prompt after song loading. Stop input as soon as the screen changes.
+        if re.fullmatch(NEXT, context) and time.monotonic() >= next_button:
             run.tap(A)
-        time.sleep(1)
-    run.until(lambda: run.context().startswith("game_screen/"), "RB4 song gameplay", 100)
+            next_button = time.monotonic() + 1.0
+        return False
+
+    run.until(playing, "RB4 song gameplay", 100)
     run.capture("gameplay-start")
     time.sleep(3)
     run.capture("gameplay-advancing")
@@ -177,6 +184,17 @@ def verify_indexed_scan(log, count, warm):
         raise RuntimeError("Expected advancing imported menu music without mount errors")
 
 
+def verify_bad_song_report(run, fixture, evidence):
+    report = run.log.with_name("badsongs.txt")
+    if not report.is_file() or (fixture / report.name).exists():
+        raise RuntimeError("Expected badsongs.txt only beside the game log")
+    shutil.copyfile(report, evidence / report.name)
+    errors = [line for line in report.read_text(encoding="utf-8").splitlines()
+              if ": [recovered] " not in line]
+    if errors:
+        raise RuntimeError(f"Unexpected package rejection {errors[0]}")
+
+
 def indexed_round_trip(args, scratch, fixture, titles):
     cache = scratch / "shared-cache"
     for phase in ("cold", "warm"):
@@ -193,6 +211,7 @@ def indexed_round_trip(args, scratch, fixture, titles):
             run.start(args.edition, args.backend, False, fixture, args.timeout, indexed=True, cache=cache)
             run.enter_library(menu_timeout=args.menu_timeout, before_library=check_menu)
             seen = verify_library(run, titles)
+            verify_bad_song_report(run, fixture, evidence)
             if phase == "warm":
                 enter_selected_song(run)
             (evidence / "summary.json").write_text(json.dumps({
@@ -250,6 +269,7 @@ def main():
                 enter_selected_song(run)
             if args.refresh:
                 refresh_library(run, args.expected_count)
+            verify_bad_song_report(run, fixture, args.evidence)
             (args.evidence / "summary.json").write_text(json.dumps({
                 "case": case,
                 "edition": args.edition, "backend": args.backend,

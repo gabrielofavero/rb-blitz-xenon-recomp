@@ -69,6 +69,7 @@ namespace rb_blitz::graphics { bool GraphicsLoadingPending() { return native_loa
 namespace rb_blitz::dlc {
 bool RefreshArmed() { return false; }
 void PublishPendingRefresh() {}
+void PublishPreparingMusic() {}
 std::vector<std::filesystem::path> LibraryPackagePaths() { return {}; }
 std::vector<std::filesystem::path> BootCandidatePackagePaths() { return {}; }
 }
@@ -1002,6 +1003,17 @@ void TestColdOpeningPublication() {
   g_file_system = &vfs;
   g_session = MusicSession{};
   g_cache = MusicMountCache<MountedPackage>{};
+  g_session.Discover(kBasePackage, {{"", "songs/base/base", "BundledSong"}});
+  g_session.DiscoveryComplete();
+  g_packages.clear();
+  g_probing_package = 0;
+  CHECK_EQ(ReadyNextPositionLocked(), kNoIndex);
+  PreparedPackage failed;
+  failed.index = 0;
+  CHECK_TRUE(PublishPackage(failed));
+  CHECK_FALSE(g_probing_package.has_value());
+  CHECK_TRUE(ReadyNextPositionLocked() != kNoIndex);
+  g_session = MusicSession{};
   g_session.Discover(kBasePackage, {{"", "songs/base/base", "BundledSong"}});
   g_session.RequireCompleteDiscovery();
   g_packages = {root, root};
