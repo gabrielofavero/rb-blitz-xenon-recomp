@@ -25,6 +25,7 @@
 #include "fs/native_song_chart.h"
 #include "fs/native_song_edat.h"
 #include "fs/native_song_ps3_mogg.h"
+#include "fs/native_song_rb4.h"
 #include "hooks/menu_music_metadata.h"
 
 namespace rb_blitz::fs {
@@ -408,6 +409,67 @@ std::string ConvertPs3Artwork(const fs::path& source, uint32_t song_id) {
 
 }  // namespace
 
+std::optional<std::string> NormalizeNativeRb4AudioDta(std::string_view text,
+                                                     std::string& error) {
+  error.clear();
+  const auto fail = [&]() -> std::optional<std::string> {
+    error = "invalid RB4 MOGG channel layout";
+    return {};
+  };
+  if (text.size() > 65536) return fail();
+  const auto tokens = DtaTokens(text);
+  const auto fields = tokens ? IndexFields(*tokens) : std::optional<Fields>{};
+  if (!fields) return fail();
+  // Reject paths, expressions and unrecognized fields; only audio routing is imported.
+  for (const auto& [name, value] : *fields) {
+    if (name != "tracks" && name != "pans" && name != "vols") return fail();
+  }
+  const auto pans = fields->find("pans"), vols = fields->find("vols"), tracks = fields->find("tracks");
+  if (pans == fields->end() || vols == fields->end() || tracks == fields->end() ||
+      pans->second.size() != 2 || vols->second.size() != 2 || tracks->second.size() != 2) return fail();
+  const auto pan_values = Group(pans->second[1]), vol_values = Group(vols->second[1]);
+  const auto groups = Group(tracks->second[1]);
+  if (!pan_values || !vol_values || !groups || pan_values->empty() || pan_values->size() > 16 ||
+      pan_values->size() != vol_values->size()) return fail();
+  const auto channels = static_cast<uint32_t>(pan_values->size());
+  std::map<std::string_view, std::vector<int>> mapped;
+  std::set<int> used;
+  for (const auto group : *groups) {
+    const auto pair = Group(group);
+    if (!pair || pair->size() != 2) return fail();
+    const auto name = Atom((*pair)[0]);
+    if (std::ranges::find(kPartNames, name) == kPartNames.end() && name != "fake" && name != "crowd") return fail();
+    const auto indices = Group((*pair)[1]);
+    if (!indices || indices->empty()) return fail();
+    for (const auto token : *indices) {
+      const auto index = Number(token, 0, static_cast<int>(channels) - 1);
+      if (!index || !used.insert(*index).second) return fail();
+      mapped[name].push_back(*index);
+    }
+  }
+  std::string normalized = " (tracks (";
+  for (const auto part : kPartNames) {
+    if (!mapped.contains(part)) continue;
+    normalized += " (" + std::string(part) + " (";
+    for (const auto index : mapped[part]) normalized += std::to_string(index) + " ";
+    normalized += "))";
+  }
+  normalized += "))\n";
+  AddField(normalized, *fields, "pans"); AddField(normalized, *fields, "vols");
+  normalized += " (cores (";
+  for (uint32_t i = 0; i < channels; ++i) normalized += "-1 ";
+  normalized += "))\n";
+  if (mapped.contains("crowd")) {
+    normalized += " (crowd_channels (";
+    for (const auto index : mapped["crowd"]) normalized += std::to_string(index) + " ";
+    normalized += "))\n";
+  }
+  const auto validated = DtaTokens(normalized);
+  const auto indexed = validated ? IndexFields(*validated) : std::optional<Fields>{};
+  if (!indexed || !AudioFields(*indexed, channels, {})) return fail();
+  return normalized;
+}
+
 std::optional<NativePs3Pack> ReadNativePs3Pack(const std::filesystem::path& package_root,
                                              std::string& error, std::string_view group,
                                              const std::filesystem::path& rap_directory) {
@@ -517,7 +579,9 @@ bool PrepareNativePs3Song(const NativePs3Song& song, const std::filesystem::path
   if (!fs::create_directories(song_directory, ec)) return fail("cannot create PS3 staging directory");
   const auto midi = ReadNativePs3Midi(song.midi, song.group, song.rap_directory, error, song.fallback_raps);
   if (!midi) return false;
-  auto audio = PrepareNativePs3Mogg(song.mogg, song_directory / (key + ".mogg"), error, stop);
+  auto audio = song.unencrypted_audio
+      ? PrepareNativeSongMogg(song.mogg, song_directory / (key + ".mogg"), error, stop)
+      : PrepareNativePs3Mogg(song.mogg, song_directory / (key + ".mogg"), error, stop);
   if (!audio) return false;
   const auto duration = static_cast<uint32_t>(audio->DurationMs());
   auto chart = ReadNativeSongMidi(*midi, error, duration);

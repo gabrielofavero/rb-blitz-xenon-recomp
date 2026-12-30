@@ -267,6 +267,20 @@ int main() {
 
   BeginCase("an existing destination is preserved");
   const auto wrapped = Read(destination);
+  BeginCase("Legacy plain MOGG seek maps normalize without changing Ogg bytes");
+  auto legacy = wrapped;
+  StoreWord(legacy, 8, 14);
+  const auto legacy_source = root / "legacy.mogg";
+  const auto normalized_legacy = root / "legacy-normalized.mogg";
+  Write(legacy_source, legacy);
+  CHECK_TRUE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, normalized_legacy, error));
+  CHECK_TRUE(Read(normalized_legacy) == wrapped);
+  StoreWord(legacy, 8, 15);
+  Write(legacy_source, legacy);
+  CHECK_FALSE(rb_blitz::fs::PrepareNativeSongMogg(legacy_source, root / "invalid-map.mogg", error));
+  CHECK_FALSE(fs::exists(root / "invalid-map.mogg"));
+  fs::remove(legacy_source);
+  fs::remove(normalized_legacy);
   CHECK_FALSE(WrapNativeSongVorbis(source, destination, error).has_value());
   CHECK_TRUE(Read(destination) == wrapped);
 

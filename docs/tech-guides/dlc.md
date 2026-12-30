@@ -4,6 +4,33 @@ The v0.11 title registers a fresh per-title snapshot through public [IContentSou
 
 Where downloadable content goes, and what the guest does with it.
 
+Extracted RB4 PS4 add-ons use the native-song adapter as well. Discovery walks
+ordinary directories under the configured roots (including
+`addcont/CUSA02084/<collection>/<addon>/songs/<song>/`) and pairs
+`.songdta_ps4`, `.rbmid_ps4`, `.mogg.dta` and `.mogg` by their case-insensitive
+basename. Links and case-duplicate assets are refused. The adapter reads the
+fixed song metadata and structurally skips the compiled RBMid tables before
+converting its trailing MIDI resource to SMF at 480 ticks per quarter note.
+The existing chart validator then prepares guest-compatible tracks.
+
+RB4 audio routing is parsed as static DTA, combines repeated instrument groups,
+validates channel ownership/pan/volume limits, and leaves fake/backing channels
+outside the playable tracks. Audio uses only the unencrypted version-10 MOGG
+reader, accepting source seek-map revisions 14 and 16 and rebuilding revision 16
+from the validated Ogg pages. BC1 `.png_ps4` artwork is converted through the
+existing texture codec.
+Every source dependency participates in generation fingerprints, including the
+audio routing sidecar and optional artwork. Prepared generations retain stable
+song IDs and use the same atomic publication, cache budget, cancellation and
+deep-refresh path as other native songs. No PS4 package installation is involved.
+
+`native_song_rb4` covers synthetic metadata, packed MIDI, artwork and routing
+rejections without launching the game. Its executable also accepts
+`ADDCONT EMPTY_CACHE EXPECTED_COUNT` for an opt-in read-only source import probe
+through cold, warm and deep-refresh discovery. See
+[RB4 add-on coverage](../../scripts/acceptance/rb4_addons_coverage.json) for the
+separate live library/playback qualification.
+
 **Current behavior (2026-10-28):** every boot scans the flat DLC library using
 `dlc_scan_threads`. The persisted `dlc_library.cache` and Cache Song Library
 setting were retired after matched boots showed no meaningful menu-load gain.

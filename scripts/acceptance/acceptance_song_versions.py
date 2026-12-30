@@ -83,7 +83,7 @@ class Run:
         self.until(lambda: receipt in self.read_log(), receipt, 12)
         time.sleep(0.28)
 
-    def capture(self, name, retain=True, song_card=False):
+    def capture(self, name, retain=True, song_card=False, crop=None):
         self.capture_serial += 1
         write_request(self.capture_file, f"{self.capture_serial}\n")
         frame = self.scratch / f"frame-{self.capture_serial}.png"
@@ -104,7 +104,11 @@ class Run:
             "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
             str(DIAGNOSTICS / "ocr_image.ps1"), "-Path", str(frame),
         ]
-        if song_card:
+        if callable(crop):
+            crop = crop(frame, width, height)
+        if crop is not None:
+            command.extend(["-Crop", ",".join(map(str, crop))])
+        elif song_card:
             crop = (width // 2, height // 7, width // 2, 5 * height // 7)
             command.extend(["-Crop", ",".join(map(str, crop))])
         elif width > 2000 or height > 2000:
@@ -158,7 +162,7 @@ class Run:
                     if re.search(r"shader_trace: ui_context=|song_versions:|hot_apply:|ultimate: payload|fatal", line, re.I)]
         (self.evidence / "route.log").write_text("\n".join(relevant) + "\n", encoding="utf-8")
 
-    def enter_library(self):
+    def enter_library(self, menu_timeout=180):
         initial = self.until(
             lambda: self.context() if re.fullmatch(
                 TITLE + r"|autosave_warning_screen/[^/ ]+/[^/ ]*/stable|" + MENU, self.context()) else "",
@@ -168,7 +172,7 @@ class Run:
             self.screen(TITLE)
         if initial != MENU:
             self.tap(A)
-        self.screen(MENU, 180)
+        self.screen(MENU, menu_timeout)
         receipt = json.loads((self.control / "background.json").read_text(encoding="utf-8"))
         if receipt["input_desktop_before"] != receipt["input_desktop_after_launch"]:
             raise RuntimeError("The active Windows desktop changed")

@@ -346,9 +346,15 @@ std::optional<NativeSongAudioInfo> PrepareVorbis(const std::filesystem::path& so
   if (wrapped) {
     std::array<uint8_t, kMoggHeaderBytes> header{};
     const auto bytes = std::span{header};
-    if (!ReadBytes(input, bytes) || ReadLittleEndian(bytes.first(4)) != 10 ||
-        ReadLittleEndian(bytes.subspan(8, 4)) != 16) {
-      error = "PS3 audio requires an unencrypted version-10 MOGG";
+    if (!ReadBytes(input, bytes) || ReadLittleEndian(bytes.first(4)) != 10) {
+      error = "audio requires an unencrypted version-10 MOGG";
+      return std::nullopt;
+    }
+    const auto map_version = ReadLittleEndian(bytes.subspan(8, 4));
+    // Older RB1/RB2 exports use revision 14 with the same bounded eight-byte
+    // anchors. Discard either source map and rebuild revision 16 from Ogg pages.
+    if (map_version != 14 && map_version != 16) {
+      error = "unsupported source MOGG seek map revision";
       return std::nullopt;
     }
     payload_start = static_cast<uint32_t>(ReadLittleEndian(bytes.subspan(4, 4)));
@@ -419,8 +425,8 @@ std::optional<NativeSongAudioInfo> WrapNativeSongVorbis(const std::filesystem::p
 
 std::optional<NativeSongAudioInfo> PrepareNativeSongMogg(const std::filesystem::path& source,
                                                         const std::filesystem::path& destination,
-                                                        std::string& error) {
-  return PrepareVorbis(source, destination, true, 16, error, {});
+                                                        std::string& error, std::stop_token stop) {
+  return PrepareVorbis(source, destination, true, 16, error, stop);
 }
 
 }  // namespace rb_blitz::fs

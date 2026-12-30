@@ -206,6 +206,7 @@ set(RBBLITZ_SOURCES
     src/fs/native_song_pkg.cpp
     src/fs/native_song_ps3.cpp
     src/fs/native_song_ps3_mogg.cpp
+    src/fs/native_song_rb4.cpp
     src/hooks/dlc_refresh.cpp
     src/loading/load_guard.cpp
     src/loading/load_trace.cpp
@@ -1671,6 +1672,27 @@ if(BUILD_TESTING)
     target_include_directories(rb_blitz_native_song_ps3_assets_tests PRIVATE src tests)
     target_link_libraries(rb_blitz_native_song_ps3_assets_tests PRIVATE ${RBBLITZ_SONG_CRYPTO})
     add_test(NAME native_song_ps3_assets COMMAND rb_blitz_native_song_ps3_assets_tests)
+
+    add_executable(rb_blitz_native_song_rb4_tests
+        tests/native_song_rb4_tests.cpp
+        src/fs/native_song_rb4.cpp src/fs/native_song_folders.cpp
+        src/fs/native_song_ps3.cpp src/fs/native_song_ps3_mogg.cpp src/fs/native_song_edat.cpp
+        src/fs/native_song_audio.cpp src/fs/native_song_audio_decode.cpp
+        src/fs/native_song_chart.cpp src/fs/native_song_archive.cpp src/fs/native_song_pkg.cpp
+        src/assets/texture_codec.cpp src/hooks/menu_music_metadata.cpp
+        src/ui/dtb_author.cpp src/ui/menu_options.cpp src/util/sha256.cpp)
+    target_include_directories(rb_blitz_native_song_rb4_tests PRIVATE src tests)
+    target_link_libraries(rb_blitz_native_song_rb4_tests PRIVATE
+        ${RBBLITZ_SONG_CRYPTO} rb_blitz_native_song_codecs)
+    if(WIN32)
+        target_sources(rb_blitz_native_song_rb4_tests PRIVATE src/platform/image_decode_wic.cpp)
+        target_link_libraries(rb_blitz_native_song_rb4_tests PRIVATE windowscodecs ole32)
+    else()
+        target_sources(rb_blitz_native_song_rb4_tests PRIVATE src/platform/image_decode_stb.cpp)
+        target_include_directories(rb_blitz_native_song_rb4_tests PRIVATE
+            "${REXSDK_DIR}/thirdparty/stb")
+    endif()
+    add_test(NAME native_song_rb4 COMMAND rb_blitz_native_song_rb4_tests)
 
     add_executable(rb_blitz_content_progress_tests tests/content_progress_tests.cpp)
     target_include_directories(rb_blitz_content_progress_tests PRIVATE src)

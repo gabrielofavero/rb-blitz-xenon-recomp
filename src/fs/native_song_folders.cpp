@@ -21,6 +21,7 @@
 #include "fs/native_song_edat.h"
 #include "fs/native_song_pkg.h"
 #include "fs/native_song_ps3.h"
+#include "fs/native_song_rb4.h"
 #include "platform/image_decode.h"
 #include "util/sha256.h"
 
@@ -105,6 +106,7 @@ struct SourceFiles {
   std::vector<fs::path> children;
   std::vector<fs::path> archives;
   std::vector<fs::path> raps;
+  std::vector<fs::path> rb4_metadata;
   bool ambiguous = false;
 };
 
@@ -128,9 +130,11 @@ SourceFiles InspectDirectory(const fs::path& directory, size_t& entries_left) {
       if (ext == ".rap" && entry->file_size(status_error) == 16 && !status_error) {
         files.raps.push_back(entry->path());
       }
+      if (ext == ".songdta_ps4") files.rb4_metadata.push_back(entry->path());
       if (name == "song.ini" || name == "notes.mid" || name == "notes.midi" ||
           name == "notes.chart" || name == "album.png" || name == "album.jpg" ||
-          name == "album.jpeg") {
+          name == "album.jpeg" || ext == ".songdta_ps4" || ext == ".rbmid_ps4" ||
+          ext == ".mogg" || ext == ".png_ps4" || name.ends_with(".mogg.dta")) {
         if (!files.known.emplace(name, entry->path()).second) files.ambiguous = true;
       }
     }
@@ -804,6 +808,85 @@ struct Ps3Record {
   uint32_t id;
 };
 
+struct Rb4Source {
+  fs::path metadata, midi, mogg, audio, artwork;
+};
+
+template <typename CheckSource>
+std::optional<uint64_t> PrepareRb4(const Rb4Source& source, const GenerationTarget& target,
+                                  const std::string& key, uint32_t id, CheckSource check_source,
+                                  uint64_t remaining_bytes, std::string& error, std::stop_token stop) {
+  if (stop.stop_requested()) return {};
+  const auto metadata_bytes = ReadBounded(source.metadata, 4096);
+  const auto midi_bytes = ReadBounded(source.midi, 32 * 1024 * 1024);
+  const auto audio_text = ReadBounded(source.audio, 65536);
+  if (!metadata_bytes || !midi_bytes || !audio_text) {
+    error = "cannot read extracted RB4 song metadata, chart or audio layout";
+    return {};
+  }
+  const auto bytes = [](const std::string& text) {
+    return std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  };
+  const auto metadata = ReadNativeRb4Metadata(bytes(*metadata_bytes), error);
+  if (!metadata) return {};
+  const auto midi = ReadNativeRb4Midi(bytes(*midi_bytes), error);
+  if (!midi) return {};
+  const auto audio = NormalizeNativeRb4AudioDta(*audio_text, error);
+  if (!audio) return {};
+  std::error_code ec;
+  const auto audio_size = fs::file_size(source.mogg, ec);
+  if (ec || audio_size == 0 || audio_size > kSourceAudioLimit || audio_size > remaining_bytes) {
+    error = "RB4 audio is unreadable or exceeds cache space";
+    return {};
+  }
+  fs::create_directories(target.path.parent_path(), ec);
+  const auto scratch = target.path.parent_path().parent_path() /
+                       (".rb4-" + std::to_string(std::random_device{}()));
+  if (ec || !fs::create_directory(scratch, ec) || ec) {
+    error = "cannot allocate RB4 song staging path";
+    return {};
+  }
+  StagingDirectory staging{scratch};
+  const auto input = scratch / "source";
+  if (!fs::create_directory(input, ec) || ec) {
+    error = "cannot create RB4 conversion staging";
+    return {};
+  }
+  NativePs3Song normalized;
+  normalized.key = key;
+  normalized.midi = input / "notes.mid";
+  normalized.mogg = source.mogg;
+  normalized.unencrypted_audio = true;
+  if (!WriteFile(normalized.midi, {reinterpret_cast<const char*>(midi->data()), midi->size()})) {
+    error = "cannot stage RB4 MIDI";
+    return {};
+  }
+  if (const auto art_bytes = ReadBounded(source.artwork, kImageLimit)) {
+    std::string ignored;
+    if (const auto art = ReadNativeRb4Artwork(bytes(*art_bytes), ignored)) {
+      const auto path = input / "album.png_ps3";
+      if (WriteFile(path, *art)) normalized.artwork = path;
+    }
+  }
+  normalized.record = "(source (name " + DtaString(metadata->title) + ") (artist " +
+      DtaString(metadata->artist) + ") (album_name " + DtaString(metadata->album) +
+      ") (encoding utf8) (song (name songs/source/source) " + *audio + ")" +
+      " (year_released " + std::to_string(metadata->year) + ") (preview " +
+      std::to_string(metadata->preview_start_ms) + " " + std::to_string(metadata->preview_end_ms) + ") (rank";
+  constexpr std::array names{"guitar", "bass", "vocals", "drum", "band", "keys"};
+  for (size_t i = 0; i < names.size(); ++i) {
+    normalized.record += " (" + std::string(names[i]) + " " + std::to_string(metadata->ranks[i]) + ")";
+  }
+  normalized.record += "))";
+  if (!PrepareNativePs3Song(normalized, scratch, key, id, error, stop)) return {};
+  fs::remove_all(input, ec);
+  if (ec || stop.stop_requested() || !check_source()) {
+    error = "RB4 song changed or preparation was canceled";
+    return {};
+  }
+  return PublishGeneration(staging, target, remaining_bytes, error);
+}
+
 template <typename CheckSource>
 std::optional<uint64_t> PreparePs3(std::span<const Ps3Record> records, const GenerationTarget& target,
                                   const std::string& generation, CheckSource check_source,
@@ -1236,6 +1319,41 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
 
     auto files = InspectDirectory(directory, entries_left);
     if (entries_left == 0) break;
+    std::ranges::sort(files.rb4_metadata);
+    for (const auto& metadata : files.rb4_metadata) {
+      const auto display = PathUtf8(metadata);
+      if (files.ambiguous) {
+        library.rejected.push_back({display, "case-duplicate RB4 song files"});
+        continue;
+      }
+      const auto stem = LowerAscii(PathUtf8(metadata.stem()));
+      const auto find = [&](const std::string& suffix) {
+        const auto found = files.known.find(stem + suffix);
+        return found == files.known.end() ? fs::path{} : found->second;
+      };
+      const Rb4Source source{metadata, find(".rbmid_ps4"), find(".mogg"), find(".mogg.dta"), find(".png_ps4")};
+      if (source.midi.empty() || source.mogg.empty() || source.audio.empty()) {
+        library.rejected.push_back({display, "extracted RB4 song requires matching .rbmid_ps4, .mogg and .mogg.dta files"});
+        continue;
+      }
+      const std::array dependencies{source.metadata, source.midi, source.mogg, source.audio, source.artwork};
+      const auto fingerprint = [&](bool deep = false) {
+        return Fingerprint(dependencies, kSourceAudioLimit, deep, stop, false, "native-song-rb4-1");
+      };
+      const auto generation = fingerprint();
+      if (!generation) {
+        library.rejected.push_back({display, "cannot fingerprint RB4 song assets"});
+        continue;
+      }
+      append(metadata, *generation, false, [&] { return fingerprint(true); },
+             [&](const GenerationTarget& target, const auto& key, uint32_t id,
+                 uint64_t remaining, std::string& reason) {
+        return PrepareRb4(source, target, key, id, [&] {
+          return fingerprint() == generation &&
+                 (!deep_refresh || fingerprint(true) == target.source_hash);
+        }, remaining, reason, stop);
+      }, nullptr, {}, directory);
+    }
     if (!files.known.contains("song.ini")) {
       const bool has_songs = std::ranges::any_of(files.children, [](const auto& child) {
         return LowerAscii(Utf8FileName(child)) == "songs";

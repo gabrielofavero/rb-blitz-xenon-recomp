@@ -40,9 +40,15 @@ Keep `song.ini`, the chart, and the audio together in one folder, or drop in an 
 
 Audio can be WAV, MP3, FLAC, Ogg Vorbis, Opus, or mono/stereo PCM AIFF at 44.1 or 48 kHz. Blitz mixes `rhythm` into the backing and combines numbered stems such as `drums_1.ogg` and `vocals_1.ogg` into their instrument mixes. Song list previews use the authored `preview_start_time` and `preview_end_time` from `song.ini` when valid. A stereo mix plays as backing audio at a steady level through lane changes, hits, and misses. Independent instrument muting requires separate stems.
 
+### Rock Band 4 (extracted PS4 add-ons)
+
+Point the DLC library at RB4PC's `addcont` folder or an individual extracted add-on. Keep each song's files together; you don't need to reorganize the folders.
+
+This support targets RB4PC add-ons. Original PS4, base Rock Band 4 add-ons haven't been tested. Encrypted audio and PS4 `.pkg` files aren't supported.
+
 ## What Blitz skips
 
-* Wii, PS4, and Xbox One Rock Band DLC packages.
+* Wii and Xbox One Rock Band DLC packages.
 * Packages from games other than Rock Band (Guitar Hero, for example).
 * Unsupported PS3 audio versions. We cover MOGG versions 10, 11, 12, 13, 14, and 16, but your package might use a different version.
 * `.chart` files with open notes, 2× kick, or a fifth drum pad.

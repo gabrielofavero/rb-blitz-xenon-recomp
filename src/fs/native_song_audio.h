@@ -66,6 +66,7 @@ std::optional<NativeSongAudioInfo> PrepareNativeSongAudio(
 // Rebuilds the seek map of an unencrypted v10 MOGG while preserving its Vorbis payload.
 std::optional<NativeSongAudioInfo> PrepareNativeSongMogg(const std::filesystem::path& source,
                                                         const std::filesystem::path& destination,
-                                                        std::string& error);
+                                                        std::string& error,
+                                                        std::stop_token stop = {});
 
 }  // namespace rb_blitz::fs
