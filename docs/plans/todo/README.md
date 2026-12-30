@@ -4,6 +4,7 @@ Plans awaiting work, including plans paused after an initial investigation. Each
 
 | Plan | What it covers |
 | --- | --- |
+| [Finish the opt-in DLC loader](2026-12-30-indexed-dlc-loader-plan.md) | Large-library startup, cache reuse, menu playback, package diagnostics and rollback qualification. |
 | [iOS and iPadOS performance and thermal optimization](2026-12-26-ios-performance-thermal-plan.md) | Matched thermal and cadence captures, GPU ring waits, adaptive resize work, Vulkan copies, audio contention and Metal profiling. |
 | [`2026-12-13-end-to-end-testing-plan.md`](2026-12-13-end-to-end-testing-plan.md) | Automated gameplay, settings, input, and release qualification on every supported target. |
 | [`2026-12-05-portable-desktop-plan.md`](2026-12-05-portable-desktop-plan.md) | Windows ZIP, Linux tarball, and macOS DMG with portable data, first-launch import, and an Advanced launcher. |
