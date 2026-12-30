@@ -21,6 +21,7 @@
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
+#include <rex/platform/thread.h>
 #include "gpu/xenos/host/d3d12/d3d12_presenter.h"
 #include "gpu/xenos/host/d3d12/present_result.h"
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
@@ -40,15 +41,15 @@ namespace shaders {
 
 bool D3D12Presenter::CaptureGuestOutput(CaptureImage& image_out) {
   Microsoft::WRL::ComPtr<ID3D12Resource> guest_output_resource;
-  {
-    uint32_t guest_output_mailbox_index;
-    std::unique_lock<std::mutex> guest_output_consumer_lock(
-        ConsumeGuestOutput(guest_output_mailbox_index, nullptr, nullptr));
-    if (guest_output_mailbox_index != UINT32_MAX) {
-      guest_output_resource = guest_output_resources_[guest_output_mailbox_index].second;
-    }
-    // Incremented the reference count of the guest output resource - safe to
-    // leave the consumer critical section now.
+  u32 guest_output_mailbox_index;
+  auto guest_output_consumer_lock = ConsumeGuestOutput(guest_output_mailbox_index, nullptr, nullptr);
+  if (guest_output_mailbox_index != UINT32_MAX) {
+    guest_output_resource = guest_output_resources_[guest_output_mailbox_index].second;
+  }
+  // With a separate paint queue, keep painters out until the capture's COPY_SOURCE transition
+  // has been reversed on the guest queue. The acquired slot also excludes the refresh writer.
+  if (!isolated_paint_queue_) {
+    guest_output_consumer_lock.unlock();
   }
   if (!guest_output_resource) {
     return false;
@@ -130,6 +131,12 @@ bool D3D12Presenter::CaptureGuestOutput(CaptureImage& image_out) {
     if (!submission_tracker.Initialize(device, direct_queue)) {
       return false;
     }
+    if (isolated_paint_queue_ &&
+        FAILED(paint_context_.paint_submission_tracker.EnqueueWait(
+            direct_queue, guest_output_paint_submissions_[guest_output_mailbox_index].load(
+                              std::memory_order_acquire)))) {
+      return false;
+    }
     ID3D12CommandList* execute_command_list = command_list.Get();
     direct_queue->ExecuteCommandLists(1, &execute_command_list);
     if (!submission_tracker.NextSubmission()) {
@@ -140,6 +147,9 @@ bool D3D12Presenter::CaptureGuestOutput(CaptureImage& image_out) {
       REXLOG_ERROR("D3D12Presenter: Failed to await the guest output capturing fence");
       return false;
     }
+  }
+  if (guest_output_consumer_lock.owns_lock()) {
+    guest_output_consumer_lock.unlock();
   }
 
   D3D12_RANGE read_range;
@@ -262,7 +272,7 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
       swap_chain_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
     IDXGIFactory2* dxgi_factory = provider_.GetDXGIFactory();
-    ID3D12CommandQueue* direct_queue = provider_.GetDirectQueue();
+    ID3D12CommandQueue* paint_queue = GetPaintQueue();
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain_1;
     switch (surface_type) {
 #if REX_PLATFORM_XBOX_UWP
@@ -274,7 +284,7 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
         }
         swap_chain_desc.Scaling = DXGI_SCALING_STRETCH;
         const HRESULT result = dxgi_factory->CreateSwapChainForCoreWindow(
-            direct_queue, core_window, &swap_chain_desc, nullptr, &swap_chain_1);
+            paint_queue, core_window, &swap_chain_desc, nullptr, &swap_chain_1);
         if (FAILED(result)) {
           REXUI_FAIL(SurfacePaintConnectResult::kFailure,
                      "D3D12Presenter: Failed to create a CoreWindow swap chain: 0x{:08X}",
@@ -286,7 +296,7 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
         HWND surface_hwnd =
             static_cast<HWND>(static_cast<const gpu::NativeSurface&>(new_surface).GetHWND());
         if (FAILED(dxgi_factory->CreateSwapChainForHwnd(
-                direct_queue, surface_hwnd, &swap_chain_desc, nullptr, nullptr, &swap_chain_1))) {
+                paint_queue, surface_hwnd, &swap_chain_desc, nullptr, nullptr, &swap_chain_1))) {
           REXUI_FAIL(SurfacePaintConnectResult::kFailure,
                      "D3D12Presenter: Failed to create a swap chain for the HWND");
         }
@@ -611,14 +621,22 @@ bool D3D12Presenter::DriverRefreshGuestOutput(
     if (retirement != retired_guest_output_resources_.end())
       *retirement = std::move(guest_output_resource_ref);
     guest_output_resource_ref.second = std::move(replacement);
+    if (isolated_paint_queue_) {
+      guest_output_paint_submissions_[mailbox_index].store(0, std::memory_order_release);
+    }
+  } else if (isolated_paint_queue_ &&
+             FAILED(paint_context_.paint_submission_tracker.EnqueueWait(
+                 provider_.GetDirectQueue(),
+                 guest_output_paint_submissions_[mailbox_index].load(std::memory_order_acquire)))) {
+    return false;
   }
   D3D12GuestOutputRefreshContext context(is_8bpc_out_ref, guest_output_resource_ref.second.Get());
   bool refresher_succeeded = refresher(context);
   // The refresher may submit commands referencing the resource even when it returns false.
   guest_output_resource_ref.first =
       guest_output_resource_refresher_submission_tracker_.GetCurrentSubmission();
-  guest_output_resource_refresher_submission_tracker_.NextSubmission();
-  return refresher_succeeded;
+  const bool refresh_signaled = guest_output_resource_refresher_submission_tracker_.NextSubmission();
+  return refresher_succeeded && (refresh_signaled || !isolated_paint_queue_);
 }
 
 void D3D12Presenter::PaintContext::DestroySwapChain() {
@@ -631,6 +649,7 @@ void D3D12Presenter::PaintContext::DestroySwapChain() {
   }
   swap_chain.Reset();
   swap_chain_allows_tearing = false;
+  swap_chain_blocking_present_only = false;
   swap_chain_height = 0;
   swap_chain_width = 0;
 }
@@ -639,7 +658,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
 #if REX_PLATFORM_XBOX_UWP
   constexpr bool check_paint_errors = true;
 #else
-  constexpr bool check_paint_errors = false;
+  const bool check_paint_errors = bool(isolated_paint_queue_);
 #endif
   ID3D12Device* device = provider_.GetDevice();
   const auto fail_paint = [this](const char* operation, HRESULT result, HRESULT removal_reason) {
@@ -688,14 +707,16 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
   GuestOutputProperties guest_output_properties;
   GuestOutputPaintConfig guest_output_paint_config;
   Microsoft::WRL::ComPtr<ID3D12Resource> guest_output_resource;
-  {
-    u32 guest_output_mailbox_index;
-    std::unique_lock<std::mutex> guest_output_consumer_lock(ConsumeGuestOutput(
-        guest_output_mailbox_index, &guest_output_properties, &guest_output_paint_config));
-    if (guest_output_mailbox_index != UINT32_MAX) {
-      guest_output_resource = guest_output_resources_[guest_output_mailbox_index].second;
-    }
+  u32 guest_output_mailbox_index;
+  auto guest_output_consumer_lock = ConsumeGuestOutput(
+      guest_output_mailbox_index, &guest_output_properties, &guest_output_paint_config);
+  if (guest_output_mailbox_index != UINT32_MAX) {
+    guest_output_resource = guest_output_resources_[guest_output_mailbox_index].second;
   }
+  if (!isolated_paint_queue_) {
+    guest_output_consumer_lock.unlock();
+  }
+  bool samples_guest_output = false;
 
   if (provider_.GetSettings().device_lost_diagnostics.Get() && current_paint_submission < 32) {
     REXUI_INFO("gpu_fault: paint submission={} allocator={} backbuffer={} swap={}x{} overlays={} guest={}",
@@ -715,6 +736,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
     }
 
     if (guest_output_flow.has_effect) {
+      samples_guest_output = true;
       ID3D12DescriptorHeap* view_heap = paint_context_.view_heap.Get();
       D3D12_CPU_DESCRIPTOR_HANDLE view_heap_cpu_start =
           view_heap->GetCPUDescriptorHandleForHeapStart();
@@ -744,10 +766,14 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
               guest_output_resource_paint_ref_new_index = i;
             }
           }
-          paint_context_.paint_submission_tracker.AwaitSubmissionCompletion(
+          const bool resource_ready = paint_context_.paint_submission_tracker.AwaitSubmissionCompletion(
               paint_context_
                   .guest_output_resource_paint_refs[guest_output_resource_paint_ref_new_index]
                   .first);
+          if (check_paint_errors && !resource_ready) {
+            return fail_paint("waiting for the guest output descriptor", E_FAIL,
+                              device->GetDeviceRemovedReason());
+          }
         }
         guest_output_resource_paint_ref_index = guest_output_resource_paint_ref_new_index;
         paint_context_.guest_output_resource_paint_refs[guest_output_resource_paint_ref_index] =
@@ -941,11 +967,30 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
     return fail_paint("closing the paint command list", result, device->GetDeviceRemovedReason());
   }
   ID3D12CommandList* execute_command_list = command_list;
-  provider_.GetDirectQueue()->ExecuteCommandLists(1, &execute_command_list);
-  if (execute_ui_drawers && !ui_submission_tracker_.NextSubmission() && check_paint_errors) {
+  ID3D12CommandQueue* paint_queue = GetPaintQueue();
+  if (isolated_paint_queue_ && samples_guest_output) {
+    const HRESULT result = guest_output_resource_refresher_submission_tracker_.EnqueueWait(
+        paint_queue, guest_output_resources_[guest_output_mailbox_index].first);
+    if (FAILED(result)) {
+      return fail_paint("waiting for guest output on the paint queue", result,
+                        device->GetDeviceRemovedReason());
+    }
+  }
+  paint_queue->ExecuteCommandLists(1, &execute_command_list);
+  const bool ui_signaled = !execute_ui_drawers || ui_submission_tracker_.NextSubmission();
+  const bool paint_signaled = paint_context_.paint_submission_tracker.NextSubmission();
+  if (guest_output_consumer_lock.owns_lock()) {
+    if (samples_guest_output) {
+      guest_output_paint_submissions_[guest_output_mailbox_index].store(
+          paint_signaled ? current_paint_submission : UINT64_MAX, std::memory_order_release);
+    }
+    // DXGI Present can block. Keep the mailbox available throughout that call.
+    guest_output_consumer_lock.unlock();
+  }
+  if (!ui_signaled && check_paint_errors) {
     return fail_paint("signaling the UI submission fence", E_FAIL, device->GetDeviceRemovedReason());
   }
-  if (!paint_context_.paint_submission_tracker.NextSubmission() && check_paint_errors) {
+  if (!paint_signaled && check_paint_errors) {
     return fail_paint("signaling the paint fence", E_FAIL, device->GetDeviceRemovedReason());
   }
   const PresentSync present_sync =
@@ -962,7 +1007,37 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
     rex::diagnostics::compile_trace::Scope trace_present(
         rex::diagnostics::compile_trace::Event::kPresent, "d3d12.dxgi_present", 0, 0);
 
-    present_result = paint_context_.swap_chain->Present(present_sync.sync_interval, present_flags);
+    if (isolated_paint_queue_ && present_sync.sync_interval &&
+        !paint_context_.swap_chain_blocking_present_only) {
+      const DXGI_PRESENT_PARAMETERS no_dirty_rects{};
+      const auto begin = std::chrono::steady_clock::now();
+      const auto deadline = begin + std::chrono::milliseconds(110);
+      unsigned retries = 0;
+      do {
+        present_result = paint_context_.swap_chain->Present1(
+            present_sync.sync_interval, present_flags | DXGI_PRESENT_DO_NOT_WAIT, &no_dirty_rects);
+        if (present_result != DXGI_ERROR_WAS_STILL_DRAWING) break;
+        // Keep the current back buffer and sleep outside DXGI while it becomes available.
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        ++retries;
+        rex::platform::SleepFor(std::chrono::milliseconds(1));
+      } while (true);
+      if (present_result == DXGI_ERROR_INVALID_CALL) {
+        paint_context_.swap_chain_blocking_present_only = true;
+        REXUI_INFO("D3D12Presenter: DXGI nonblocking present unavailable for this swap chain");
+      }
+      const bool use_blocking_present = paint_context_.swap_chain_blocking_present_only ||
+                                        present_result == DXGI_ERROR_WAS_STILL_DRAWING;
+      if (retries && std::chrono::steady_clock::now() - begin >= std::chrono::milliseconds(16)) {
+        REXUI_INFO("D3D12 busy present: retries={} blocking_fallback={}", retries,
+                   use_blocking_present);
+      }
+      if (use_blocking_present) {
+        present_result = paint_context_.swap_chain->Present(present_sync.sync_interval, present_flags);
+      }
+    } else {
+      present_result = paint_context_.swap_chain->Present(present_sync.sync_interval, present_flags);
+    }
     trace_present.Success(SUCCEEDED(present_result));
   }
   // Present may enqueue work internally even when it fails.
@@ -982,6 +1057,33 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
   if (present_result == DXGI_STATUS_MODE_CHANGED)
     REXUI_INFO("D3D12Presenter: Display mode changed; refreshing swap chain");
   return detail::ClassifyPresentResult<PaintResult>(present_result);
+}
+
+bool D3D12Presenter::InitializePaintQueues() {
+  ID3D12Device* device = provider_.GetDevice();
+  const auto initialize_trackers = [&](ID3D12CommandQueue* queue) {
+    return paint_context_.paint_submission_tracker.Initialize(device, queue) &&
+           paint_context_.present_submission_tracker.Initialize(device, queue) &&
+           ui_submission_tracker_.Initialize(device, queue);
+  };
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP && REX_ARCH_AMD64
+  const bool isolation_requested = provider_.GetSettings().isolate_presentation_queue.Get();
+  if (isolation_requested) {
+    const auto desc = provider_.GetDirectQueue()->GetDesc();
+    if (SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&isolated_paint_queue_))) &&
+        initialize_trackers(isolated_paint_queue_.Get())) {
+      if (provider_.GetSettings().device_lost_diagnostics.Get()) {
+        isolated_paint_queue_->SetName(L"ReX paint and presentation queue");
+      }
+      REXUI_INFO("D3D12 presentation queue: requested=true isolated=true");
+      return true;
+    }
+    isolated_paint_queue_.Reset();
+    REXUI_WARN("D3D12Presenter: Failed to initialize an isolated paint queue, using the guest queue");
+  }
+  REXUI_INFO("D3D12 presentation queue: requested={} isolated=false", isolation_requested);
+#endif
+  return initialize_trackers(provider_.GetDirectQueue());
 }
 
 bool D3D12Presenter::InitializeSurfaceIndependent() {
@@ -1123,10 +1225,7 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
     }
   }
 
-  ID3D12CommandQueue* direct_queue = provider_.GetDirectQueue();
-
-  if (!paint_context_.paint_submission_tracker.Initialize(device, direct_queue) ||
-      !paint_context_.present_submission_tracker.Initialize(device, direct_queue)) {
+  if (!InitializePaintQueues()) {
     return false;
   }
 
@@ -1181,11 +1280,7 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
                view_heap_desc.NumDescriptors);
   }
 
-  if (!guest_output_resource_refresher_submission_tracker_.Initialize(device, direct_queue)) {
-    return false;
-  }
-
-  if (!ui_submission_tracker_.Initialize(device, direct_queue)) {
+  if (!guest_output_resource_refresher_submission_tracker_.Initialize(device, provider_.GetDirectQueue())) {
     return false;
   }
 

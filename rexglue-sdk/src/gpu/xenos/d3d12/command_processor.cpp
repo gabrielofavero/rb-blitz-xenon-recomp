@@ -13,6 +13,7 @@
 #include <bit>
 #include <algorithm>
 #include <cstdarg>
+#include <chrono>
 #include <cstring>
 #include <sstream>
 #include <utility>
@@ -1808,6 +1809,12 @@ bool D3D12CommandProcessor::SetupContext() {
   }
 
   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
+#if REX_PLATFORM_WIN32
+  REXGPU_INFO("render_path: backend=d3d12 path={} native_2x_attachments={}",
+              render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock
+                  ? "rov" : "rtv",
+              u32(render_target_cache_->IsMSAA2xSupported()));
+#endif
   InitializeGpuTiming();
 
   std::memset(&system_constants_, 0, sizeof(system_constants_));
@@ -2243,7 +2250,12 @@ void D3D12CommandProcessor::IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width
     display_height = std::max(u32{1}, frontbuffer_height);
   }
 
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+  // Keep extent changes visible in lightly instrumented desktop captures.
+  if (rex::log::core.IsEnabled(rex::log::Level::kInfo)) {
+#else
   if (rex::log::core.IsEnabled(rex::log::Level::kDebug)) {
+#endif
     static u32 swap_logged[10] = {};
     const u32 swap_now[10] = {guest_output_width, guest_output_height, frontbuffer_width,
                                    frontbuffer_height, frontbuffer_width_unscaled,
@@ -2257,7 +2269,11 @@ void D3D12CommandProcessor::IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width
       }
     }
     if (swap_changed) {
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+      REXLOG_INFO(
+#else
       REXLOG_DEBUG(
+#endif
           "swapdims d3d12: guest_output={}x{} packet={}x{} packet_unscaled={}x{} "
           "resolve_dest_scaled={}x{} display={}x{} draw_scale={}x{} source_is_scaled={}",
           swap_now[0], swap_now[1], swap_now[2], swap_now[3], swap_now[4], swap_now[5],
@@ -3337,16 +3353,76 @@ HRESULT D3D12CommandProcessor::WaitForFenceEvent(
     ID3D12Fence* fence, u64 value, const char* scope) {
   rex::diagnostics::compile_trace::Scope trace_wait(
       rex::diagnostics::compile_trace::Event::kGpuOperation, scope, value);
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+  using DiagnosticClock = std::chrono::steady_clock;
+  // Keep the receipt on the stack: short fence waits add no allocation or log.
+  struct WaitDiagnostic {
+    const char* scope;
+    u64 target;
+    DiagnosticClock::time_point begin = DiagnosticClock::now();
+    u64 first_observed_completed = 0, final_completed = 0;
+    bool have_completed_sample = false;
+    u32 signaled_waits = 0, timed_out_waits = 0;
+    DWORD last_wait_result = WAIT_FAILED;
+    int64_t max_wait_us = 0, max_completion_query_us = 0, max_removal_query_us = 0;
+
+    static int64_t ElapsedUs(DiagnosticClock::time_point begin) {
+      return std::chrono::duration_cast<std::chrono::microseconds>(
+          DiagnosticClock::now() - begin).count();
+    }
+
+    ~WaitDiagnostic() {
+      const auto total_us = ElapsedUs(begin);
+      if (total_us < 16'000) return;
+      // This is the existing query after the first wait, not a pre-wait sample.
+      REXGPU_INFO("d3d12_fence_wait: scope={} target={} has_completed_sample={} "
+                  "first_observed_completed={} final_completed={} signaled={} timeouts={} "
+                  "last_wait_result={} total_us={} max_wait_us={} max_completion_query_us={} "
+                  "max_removal_query_us={}",
+                  std::strcmp(scope, "out-of-submission") == 0 ? "out_of_submission" : scope,
+                  target, have_completed_sample, first_observed_completed, final_completed,
+                  signaled_waits, timed_out_waits, last_wait_result, total_us, max_wait_us,
+                  max_completion_query_us, max_removal_query_us);
+    }
+  } diagnostic{scope, value};
+#endif
   const ULONGLONG begin = GetTickCount64();
   ULONGLONG next_report_ms = 1000;
   while (true) {
     // A timed poll also detects device removal and stale/shared event signals;
     // a failed/removed device must not leave the command processor in INFINITE.
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+    const auto wait_begin = DiagnosticClock::now();
+#endif
     const DWORD waited = WaitForSingleObject(fence_completion_event_, 100);
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+    const DWORD wait_error = waited == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+    diagnostic.max_wait_us = std::max(diagnostic.max_wait_us, WaitDiagnostic::ElapsedUs(wait_begin));
+    diagnostic.last_wait_result = waited;
+    diagnostic.signaled_waits += waited == WAIT_OBJECT_0;
+    diagnostic.timed_out_waits += waited == WAIT_TIMEOUT;
+    if (waited == WAIT_FAILED) return HRESULT_FROM_WIN32(wait_error);
+    const auto removal_begin = DiagnosticClock::now();
+#else
     if (waited == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
+#endif
     const HRESULT removed = GetD3D12Provider().GetDevice()->GetDeviceRemovedReason();
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+    diagnostic.max_removal_query_us = std::max(
+        diagnostic.max_removal_query_us, WaitDiagnostic::ElapsedUs(removal_begin));
+#endif
     if (FAILED(removed)) return removed;
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+    const auto completion_begin = DiagnosticClock::now();
+#endif
     const u64 completed = fence->GetCompletedValue();
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP
+    diagnostic.max_completion_query_us = std::max(
+        diagnostic.max_completion_query_us, WaitDiagnostic::ElapsedUs(completion_begin));
+    if (!diagnostic.have_completed_sample) diagnostic.first_observed_completed = completed;
+    diagnostic.have_completed_sample = true;
+    diagnostic.final_completed = completed;
+#endif
     if (completed == UINT64_MAX) return DXGI_ERROR_DEVICE_REMOVED;
     if (completed >= value) {
       trace_wait.Success();

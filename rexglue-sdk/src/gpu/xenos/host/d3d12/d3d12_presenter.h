@@ -12,13 +12,13 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <utility>
 
 #include <rex/math.h>
 #include <rex/platform.h>
 #if REX_PLATFORM_XBOX_UWP
-#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -236,13 +236,20 @@ class D3D12Presenter final : public Presenter {
     u32 swap_chain_width = 0;
     u32 swap_chain_height = 0;
     bool swap_chain_allows_tearing = false;
+    bool swap_chain_blocking_present_only = false;
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kSwapChainBufferCount> swap_chain_buffers;
   };
 
   bool InitializeSurfaceIndependent();
+  bool InitializePaintQueues();
+
+  ID3D12CommandQueue* GetPaintQueue() const {
+    return isolated_paint_queue_ ? isolated_paint_queue_.Get() : provider_.GetDirectQueue();
+  }
 
   const D3D12Provider& provider_;
+  Microsoft::WRL::ComPtr<ID3D12CommandQueue> isolated_paint_queue_;
 
   /** True when DXGI supports DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, used for variable refresh rate. */
   bool dxgi_supports_tearing_ = false;
@@ -261,6 +268,9 @@ class D3D12Presenter final : public Presenter {
    */
   using GuestOutputResource = std::pair<UINT64, Microsoft::WRL::ComPtr<ID3D12Resource>>;
   std::array<GuestOutputResource, kGuestOutputMailboxSize> guest_output_resources_{};
+  // Published before allowing another consumer to release the acquired mailbox slot.
+  // UINT64_MAX marks paint work for which a fence signal could not be queued.
+  std::array<std::atomic<UINT64>, kGuestOutputMailboxSize> guest_output_paint_submissions_{};
   // Only the refresh thread mutates these references. Paint and capture hold
   // separate references until their own submissions stop using the image.
   std::array<GuestOutputResource, kGuestOutputMailboxSize> retired_guest_output_resources_{};

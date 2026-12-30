@@ -154,6 +154,9 @@ D3D12RenderTargetCache::~D3D12RenderTargetCache() {
 }
 
 bool D3D12RenderTargetCache::Initialize() {
+#if REX_PLATFORM_WIN32 && defined(REX_ARCH_AMD64)
+  reported_2x_backing_ = {};
+#endif
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
 
@@ -1805,6 +1808,16 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
         resource_desc.Height, allocation_bytes, full_height, full_allocation_bytes);
   }
 
+#if REX_PLATFORM_WIN32 && defined(REX_ARCH_AMD64)
+  if (key.msaa_samples == xenos::MSAASamples::k2X && !reported_2x_backing_[key.is_depth]) {
+    reported_2x_backing_[key.is_depth] = true;
+    const u64 bytes = device->GetResourceAllocationInfo(0, 1, &resource_desc).SizeInBytes;
+    REXGPU_INFO("msaa_2x_backing: backend=d3d12 attachment={} host_samples={} width={} height={} "
+                "format={} allocation_bytes={}",
+                key.is_depth ? "depth_stencil" : "color", resource_desc.SampleDesc.Count,
+                resource_desc.Width, resource_desc.Height, u32(resource_desc.Format), bytes);
+  }
+#endif
   return std::make_unique<D3D12RenderTarget>(
       key, physical_height, resource.Get(), std::move(descriptor_draw),
       std::move(descriptor_load_separate), std::move(descriptor_srv),

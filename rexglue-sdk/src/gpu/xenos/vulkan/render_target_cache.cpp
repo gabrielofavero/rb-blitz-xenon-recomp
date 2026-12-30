@@ -36,6 +36,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+#include "gpu/xenos/vulkan/framebuffer_msaa.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/transfer_render_area.h"
 #if REX_PLATFORM_MAC || REX_PLATFORM_ANDROID
@@ -185,6 +186,9 @@ VulkanRenderTargetCache::~VulkanRenderTargetCache() {
 }
 
 bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP && defined(REX_ARCH_AMD64)
+  reported_2x_backing_ = {};
+#endif
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanInstance::Functions& ifn =
       vulkan_device->GetVulkanInstance()->GetFunctions();
@@ -339,14 +343,12 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     REXGPU_WARN("VulkanRenderTargetCache: 4x integer sampled image support is unavailable");
   }
 
+  const VkSampleCountFlags attachment_samples =
+      device_properties.framebufferColorSampleCounts & device_properties.framebufferDepthSampleCounts &
+      device_properties.framebufferStencilSampleCounts & device_properties.sampledImageColorSampleCounts &
+      device_properties.sampledImageDepthSampleCounts & device_properties.sampledImageStencilSampleCounts;
   if (command_processor_.GetXenosSettings().native_2x_msaa.Get()) {
-    msaa_2x_attachments_supported_ =
-        (device_properties.framebufferColorSampleCounts &
-         device_properties.framebufferDepthSampleCounts &
-         device_properties.framebufferStencilSampleCounts &
-         device_properties.sampledImageColorSampleCounts &
-         device_properties.sampledImageDepthSampleCounts &
-         device_properties.sampledImageStencilSampleCounts & VK_SAMPLE_COUNT_2_BIT);
+    msaa_2x_attachments_supported_ = (attachment_samples & VK_SAMPLE_COUNT_2_BIT) != 0;
     msaa_2x_no_attachments_supported_ =
         (device_properties.framebufferNoAttachmentsSampleCounts & VK_SAMPLE_COUNT_2_BIT) != 0;
   } else {
@@ -362,10 +364,19 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   bool integer_transfer_sample_4x_supported =
       (device_properties.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT) == 0 ||
       (device_properties.sampledImageIntegerSampleCounts & VK_SAMPLE_COUNT_4_BIT) != 0;
-  bool bit_exact_host_color_transfer_supported =
+  const bool baseline_host_color_transfer_supported =
       color_16bit_transfer_uint_formats_supported_ &&
       color_32bit_transfer_uint_formats_supported_ && integer_transfer_sample_1x_supported &&
-      integer_transfer_sample_4x_supported &&
+      integer_transfer_sample_4x_supported;
+  if (path_ == Path::kHostRenderTargets && msaa_2x_attachments_supported_ &&
+      baseline_host_color_transfer_supported &&
+      ShouldUse4xBackingForIntegerTransfers(attachment_samples,
+                                           device_properties.sampledImageIntegerSampleCounts)) {
+    msaa_2x_attachments_supported_ = false;
+    REXGPU_INFO("Vulkan framebuffer: using 4x backing for guest 2x attachments because "
+                "2x integer sampled images are unavailable");
+  }
+  const bool bit_exact_host_color_transfer_supported = baseline_host_color_transfer_supported &&
       (!msaa_2x_attachments_supported_ || integer_transfer_sample_2x_supported);
   if (path_ == Path::kHostRenderTargets && !bit_exact_host_color_transfer_supported) {
     if (fsi_path_supported) {
@@ -567,7 +578,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
       direct_color_resolve_layout_ = VK_NULL_HANDLE;
     }
 
-    if (command_processor_.GetVulkanSettings().resolve_direct_to_texture.Get() &&
+    if (command_processor_.IsResolveWriteThroughEnabled() &&
         command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
       using TransientLayout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
       const VkDescriptorSetLayout storage_image_layout =
@@ -2177,6 +2188,16 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
       view_stencil, view_srgb, view_color_transfer_separate, descriptor_set_index_transfer_source);
 #if REX_PLATFORM_IOS
   target->TrackAllocation(allocation_bytes);
+#endif
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP && defined(REX_ARCH_AMD64)
+  if (key.msaa_samples == xenos::MSAASamples::k2X && !reported_2x_backing_[key.is_depth]) {
+    reported_2x_backing_[key.is_depth] = true;
+    REXGPU_INFO("msaa_2x_backing: backend=vulkan attachment={} host_samples={} width={} height={} "
+                "format={} allocation_bytes={}",
+                key.is_depth ? "depth_stencil" : "color", u32(image_create_info.samples),
+                image_create_info.extent.width, image_create_info.extent.height,
+                u32(image_create_info.format), allocation_bytes);
+  }
 #endif
   return target;
 }

@@ -250,6 +250,7 @@ class PerformanceTests(unittest.TestCase):
             self.assertAlmostEqual(result["gpu_engines"]["summed_engine_seconds"], .5)
             self.assertAlmostEqual(result["gpu_engines"]["summed_engine_ms_per_guest_draw"], 500/120)
             self.assertEqual(result["working_set_bytes_maximum"], 24)
+            self.assertEqual(result["windows_extents"]["status"], "unavailable")
             self.assertFalse(result["capture_quality"]["raw_capture_complete"])
             self.assertNotIn("presentmon", result)
             self.assertNotIn("gpu_timing", result)
@@ -377,6 +378,43 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(pacing["sleep_requested_ms"]["p95"], 4)
             self.assertEqual(pacing["wait_elapsed_ms"]["p95"], 4.05)
             self.assertEqual(pacing["wait_over_requested_ms"]["p95"], 1)
+
+    def test_windows_stalls_join_previous_draw_pacing_and_clip_trace_overlaps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            frames = root / "guest.csv"
+            log = root / "game.log"
+            self.make_csv(frames, [dict(anchor_unix_us=10_000_000, anchor_steady_us=0,
+                begin_us=begin, end_us=end, event="draw", draw_id=draw_id, fps_limit=60,
+                begin_route=route, end_route=route, begin_attempt=1, end_attempt=1,
+                pace_mode="sleep" if request else "no_wait", pace_sleep_requested_us=request,
+                pace_wait_elapsed_us=wait) for draw_id, begin, end, request, wait, route in (
+                    (1, 900_000, 925_000, 2000, 3000, "active_song"),
+                    (2, 1_000_000, 1_012_000, 3500, 48_000, "active_song"),
+                    (3, 1_066_000, 1_122_000, 0, 0, "active_song"),
+                    (4, 1_124_000, 1_128_000, 0, 0, "active_song"),
+                    (5, 1_130_000, 1_140_000, 0, 0, "paused"),
+                    (6, 1_300_000, 1_311_000, 0, 0, "active_song"),
+                    (7, 1_500_000, 1_512_000, 0, 0, "active_song"))])
+            log.write_text(
+                'shader_trace: event=gpu_idle phase=active_song end_phase=active_song '
+                'site="gpu.command_ring_empty" key=0 variant=0 '
+                'begin_us=1020000 end_us=1100000 duration_us=80000\n'
+                'shader_trace: event=present phase=active_song end_phase=active_song '
+                'site="d3d12.dxgi_present" key=0 variant=0 '
+                'begin_us=1000000 end_us=999999 duration_us=123\n', encoding="utf-8")
+            report = perf.analyze_guest_frame_window(frames, {"utc_begin": 11, "utc_end": 11.5}, log)
+
+        stalls = report["windows_stalls"]
+        self.assertTrue(stalls["trace_observed"])
+        self.assertEqual(stalls["omitted_intervals"], 1)
+        first, second = stalls["intervals"]
+        self.assertEqual((first["draw_id"], first["interval_us"], first["draw_us"]), (2, 66_000, 12_000))
+        self.assertEqual((first["pace_wait_us"], first["other_between_draws_us"]), (48_000, 6000))
+        self.assertEqual((second["draw_id"], second["interval_us"], second["draw_us"]), (3, 58_000, 56_000))
+        self.assertEqual(second["pace_wait_us"], 0)
+        self.assertEqual([item["overlap_us"] for item in first["trace_overlaps"]], [46_000])
+        self.assertEqual([item["overlap_us"] for item in second["trace_overlaps"]], [34_000])
 
     def test_guest_song_cli_reports_guest_and_gpu_domains_without_sampler(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -555,6 +593,55 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(receipt["scope_sum_ms"], {"attachment": 1.5, "draw": 2.0, "resolve": 2.0})
         self.assertEqual(report["pm4"]["totals"]["issued_draws"], 32)
         self.assertEqual(backend["attachment_work"]["status"], "unavailable")
+        self.assertNotIn("draw_pass_attribution", backend)
+
+    def test_native_draw_pass_attribution_requires_complete_frame_and_draw_coverage(self):
+        def frame(number, first, last, count):
+            return (f"gpu_timing_frame: backend=vulkan frame={number} first_submission={first} "
+                    f"last_submission={last} host_us={3000 + number * 100} draw_pass_starts={count}\n")
+
+        def span(frame, submission, scope, index, ms):
+            return (f"gpu_timing: backend=vulkan frame={frame} submission={submission} scope={scope} "
+                    f"span={index} begin_tick=0 end_tick={ms * 1000000} duration_ns={ms * 1000000}\n")
+
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            log.write_text(
+                "gpu_timing_config: backend=vulkan timestamp_bits=64 period_ns=1 draw_pass_timing=1\n"
+                + frame(0, 99, 99, 0)
+                + frame(1, 100, 101, 2)
+                + span(1, 100, "draw", 4, 3)
+                + span(1, 100, "submission", 0, 12)
+                + span(1, 100, "draw", 2, 5)
+                + span(1, 101, "submission", 0, 2)
+                + frame(2, 102, 102, 2)
+                + span(2, 102, "submission", 0, 14)
+                + span(2, 102, "draw", 3, 9)
+                + "gpu_timing_dropped: backend=vulkan frame=2 submission=102 scope=draw count=1\n"
+                + frame(3, 103, 103, 1)
+                + span(3, 103, "draw", 1, 5)
+                + frame(4, 104, 104, 1)
+                + span(4, 104, "submission", 0, 14)
+                + span(4, 104, "draw", 2, 10) * 2
+                + frame(5, 105, 105, 1)
+                + span(5, 105, "submission", 0, 11)
+                + frame(6, 106, 106, 0), encoding="utf-8")
+            report = perf.analyze_gpu_timing_window(
+                log, {"utc_begin": 10.0011, "utc_end": 10.0016},
+                {"clock_anchor": {"unix_us": 10_000_000, "steady_us": 2000}})
+
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["malformed_records"], 1)
+        attribution = report["backends"]["vulkan"]["draw_pass_attribution"]
+        self.assertEqual(attribution["status"], "partial")
+        self.assertEqual((attribution["complete_frames"], attribution["incomplete_frames"]), (1, 4))
+        first, second = (attribution["submission_positions"][ordinal] for ordinal in (1, 2))
+        self.assertEqual(first["submission_ms"]["median"], 12)
+        self.assertEqual(first["draw_ms"]["median"], 8)
+        self.assertEqual(first["pass_positions_ms"][1]["median"], 5)
+        self.assertEqual(first["pass_positions_ms"][2]["median"], 3)
+        self.assertEqual(second["pass_counts"]["maximum"], 0)
+        self.assertEqual(second["draw_ms"]["median"], 0)
 
     def test_draw_pass_exit_counters_preserve_zeros_and_legacy_samples(self):
         def frame(number, counters):
@@ -901,6 +988,143 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(result["working_set_bytes_maximum"], 20)
             self.assertEqual(result["peak_working_set_bytes_maximum"], 100)
 
+    def test_memory_io_window_keeps_gauges_inside_bounds_and_interpolates_counters(self):
+        rows = [dict(qpc=t, system_total_physical_bytes=16000,
+                     system_available_physical_bytes=available, system_memory_load_percent=load,
+                     working_set_bytes=working, private_bytes=working * 2,
+                     process_page_fault_count=faults, process_read_operations=reads,
+                     process_read_bytes=reads * 100, process_write_operations=reads * 2,
+                     process_write_bytes=reads * 200)
+                for t, available, load, working, faults, reads in (
+                    (0, 10, 99, 9000, 100, 10), (10, 4000, 75, 2000, 120, 20),
+                    (20, 3000, 80, 3000, 140, 30), (30, 1, 100, 9999, 160, 40))]
+        first, last = perf.bracket(rows, [0, 10, 20, 30], 5), perf.bracket(rows, [0, 10, 20, 30], 25)
+        result = perf.analyze_memory_io_window(rows, first, last, 5, 25)
+        available = result["gauges"]["system_available_physical_bytes"]
+        self.assertEqual((available["minimum"], available["maximum"], available["samples"]),
+                         (3000, 4000, 2))
+        self.assertEqual(result["gauges"]["working_set_bytes"]["maximum"], 3000)
+        self.assertEqual(result["gauges"]["private_bytes"]["minimum"], 4000)
+        self.assertEqual(result["counters"]["process_page_fault_count"]["delta"], 40)
+        self.assertEqual(result["counters"]["process_read_operations"]["delta"], 20)
+        self.assertEqual(result["counters"]["process_read_bytes"]["delta"], 2000)
+        exact = perf.analyze_memory_io_window(rows, (rows[1], rows[1], 0),
+                                             (rows[2], rows[2], 0), 10, 20)
+        self.assertEqual(exact["gauges"]["working_set_bytes"]["maximum"], 2000)
+        self.assertEqual(exact["counters"]["process_page_fault_count"]["delta"], 20)
+        self.assertIn("not specifically hard faults", result["scope"])
+        self.assertIn("logical I/O", result["scope"])
+
+    def test_memory_io_old_capture_stays_unavailable_and_zero_is_valid(self):
+        rows = [dict(qpc=0, working_set_bytes="0"), dict(qpc=10, working_set_bytes="5")]
+        result = perf.analyze_memory_io_window(rows, (rows[0], rows[0], 0),
+                                              (rows[1], rows[1], 0), 0, 10)
+        self.assertEqual(result["gauges"]["working_set_bytes"]["minimum"], 0)
+        self.assertEqual(result["gauges"]["system_available_physical_bytes"]["status"], "unavailable")
+        for metric in result["counters"].values():
+            self.assertEqual(metric["status"], "unavailable")
+            self.assertIsNone(metric["delta"])
+
+    def test_memory_io_rejects_counter_resets_and_missing_interior_samples(self):
+        for middle in (2, None, "", "nan", -1, 1.5):
+            with self.subTest(middle=middle):
+                rows = [dict(qpc=0, process_read_bytes=10),
+                        dict(qpc=10, process_read_bytes=middle),
+                        dict(qpc=20, process_read_bytes=30)]
+                result = perf.analyze_memory_io_window(rows, (rows[0], rows[0], 0),
+                                                      (rows[2], rows[2], 0), 0, 20)
+                metric = result["counters"]["process_read_bytes"]
+                self.assertEqual(metric["status"], "unavailable")
+                self.assertIsNone(metric["delta"])
+        rows = [dict(qpc=t, process_page_fault_count=0) for t in (0, 10)]
+        result = perf.analyze_memory_io_window(rows, (rows[0], rows[0], 0),
+                                              (rows[1], rows[1], 0), 0, 10)
+        self.assertEqual(result["counters"]["process_page_fault_count"]["delta"], 0)
+
+    def test_memory_io_invalid_gauges_and_empty_interior_remain_explicit(self):
+        rows = [dict(qpc=0, system_memory_load_percent=100),
+                dict(qpc=10, system_memory_load_percent=101),
+                dict(qpc=20, system_memory_load_percent=-1)]
+        result = perf.analyze_memory_io_window(rows, (rows[0], rows[0], 0),
+                                              (rows[2], rows[2], 0), 0, 20)
+        load = result["gauges"]["system_memory_load_percent"]
+        self.assertEqual((load["status"], load["minimum"], load["invalid_or_missing_samples"]),
+                         ("partial", 100, 1))
+        empty = perf.analyze_memory_io_window(rows, (rows[0], rows[1], .4),
+                                             (rows[0], rows[1], .6), 4, 6)
+        self.assertEqual(empty["gauges"]["system_memory_load_percent"]["status"], "unavailable")
+        self.assertIsNone(empty["gauges"]["system_memory_load_percent"]["minimum"])
+
+    def extent_receipt(self, stamp, backend="d3d12", size="1280x720", scale="1x1", scaled="false"):
+        display = " display=1920x1080" if backend == "d3d12" else ""
+        return (f"{stamp.strftime('%Y-%m-%d %H:%M:%S.%f')} I swapdims {backend}: "
+                f"guest_output={size} packet=1280x720 packet_unscaled=1280x720 "
+                f"resolve_dest_scaled={size}{display} draw_scale={scale} source_is_scaled={scaled}\n")
+
+    def test_windows_extent_carries_latest_state_and_excludes_startup_and_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            origin = datetime(2026, 12, 29, 12)
+            path.write_text(self.extent_receipt(origin, size="960x540") +
+                self.extent_receipt(origin + timedelta(seconds=4)) +
+                self.extent_receipt(origin + timedelta(seconds=10), size="1920x1080") +
+                self.extent_receipt(origin + timedelta(seconds=11), size="2560x1440"))
+            result = perf.analyze_windows_extent_window(path, dict(
+                utc_begin=(origin + timedelta(seconds=5)).timestamp(),
+                utc_end=(origin + timedelta(seconds=10)).timestamp()))
+            dx = result["backends"]["d3d12"]
+            self.assertEqual(dx["status"], "stable")
+            self.assertTrue(dx["covers_window_start"])
+            self.assertEqual([item["guest_output"] for item in dx["extents"]], [[1280, 720]])
+            self.assertEqual(len(dx["receipts"]), 1)
+            self.assertEqual(result["backends"]["vulkan"]["status"], "unavailable")
+            self.assertIn("logical metadata", result["scope"])
+            self.assertIn("display cadence are unmeasured", result["scope"])
+
+    def test_windows_extent_records_adaptive_changes_and_vulkan_lineage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            origin = datetime(2026, 12, 29, 12)
+            path.write_text(self.extent_receipt(origin, backend="vulkan") +
+                self.extent_receipt(origin + timedelta(seconds=5), backend="vulkan",
+                                    size="1920x1080", scale="2x2", scaled="true") +
+                self.extent_receipt(origin + timedelta(seconds=6), backend="vulkan"))
+            result = perf.analyze_windows_extent_window(path, dict(
+                utc_begin=(origin + timedelta(seconds=4)).timestamp(),
+                utc_end=(origin + timedelta(seconds=7)).timestamp()))["backends"]["vulkan"]
+            self.assertEqual(result["status"], "changed")
+            self.assertEqual(len(result["extents"]), 2)
+            self.assertEqual(len(result["receipts"]), 3)
+            self.assertEqual(result["extents"][1]["draw_scale"], [2, 2])
+            self.assertTrue(result["extents"][1]["source_is_scaled"])
+            self.assertNotIn("display", result["extents"][1])
+
+    def test_windows_extent_missing_or_malformed_receipts_cannot_establish_stability(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "game.log"
+            origin = datetime(2026, 12, 29, 12)
+            window = dict(utc_begin=origin.timestamp(), utc_end=origin.timestamp() + 10)
+            self.assertEqual(perf.analyze_windows_extent_window(path, window)["status"], "unavailable")
+            for text in ("old log without receipts\n", self.extent_receipt(origin, size="0x720"),
+                         self.extent_receipt(origin, scale="nanx2"),
+                         self.extent_receipt(origin, scaled="yes"),
+                         "swapdims d3d12: guest_output=1280x720\n"):
+                with self.subTest(text=text):
+                    path.write_text(text)
+                    result = perf.analyze_windows_extent_window(path, window)
+                    self.assertEqual(result["backends"]["d3d12"]["status"], "unavailable")
+            path.write_text(self.extent_receipt(origin + timedelta(seconds=1)))
+            result = perf.analyze_windows_extent_window(path, window)["backends"]["d3d12"]
+            self.assertEqual(result["status"], "unavailable")
+            self.assertFalse(result["covers_window_start"])
+            self.assertEqual(len(result["extents"]), 1)
+            path.write_text(self.extent_receipt(origin) +
+                            self.extent_receipt(origin + timedelta(seconds=5), scaled="invalid"))
+            result = perf.analyze_windows_extent_window(path, window)["backends"]["d3d12"]
+            self.assertEqual(result["status"], "unavailable")
+            self.assertEqual(result["invalid_or_unplaced_receipts"], 1)
+            self.assertEqual(len(result["extents"]), 1)
+
     def test_schedule_alternates_builds_and_seeds_warm_only_from_same_build(self):
         result = perf.schedule(5, ["d3d12", "vulkan"])
         self.assertEqual(len(result["runs"]), 40)
@@ -965,6 +1189,31 @@ class PerformanceTests(unittest.TestCase):
             with log.open("a", encoding="utf-8") as stream:
                 stream.write("Vulkan device 'Other adapter': API 1.3.0, vendor 0x1002, device 0x10\n")
             self.assertEqual(perf.windows_renderer_receipt(log, "vulkan-fbo")["status"], "mismatch")
+
+    def test_windows_2x_backing_receipt_requires_both_actual_attachments(self):
+        base = ("host_system: renderer_selected=vulkan\n"
+                "Vulkan device 'Integrated': API 1.3.0, vendor 0x1002, device 0x163f\n")
+
+        def allocation(attachment, samples):
+            return (f"msaa_2x_backing: backend=vulkan attachment={attachment} host_samples={samples} "
+                    "width=1920 height=1080 format=37 allocation_bytes=20971520\n")
+
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "game.log"
+            for enabled, color, depth, expected in (
+                    (1, 2, None, "unverified"), (1, 2, 2, "native"),
+                    (0, 4, 4, "emulated"), (1, 2, 4, "mismatch")):
+                with self.subTest(enabled=enabled, depth=depth):
+                    receipt = base + f"render_path: backend=vulkan path=fbo native_2x_attachments={enabled}\n"
+                    receipt += allocation("color", color) * 2
+                    if depth is not None:
+                        receipt += allocation("depth_stencil", depth)
+                    log.write_text(receipt, encoding="utf-8")
+                    backing = perf.windows_renderer_receipt(log, "vulkan-fbo")["guest_2x_backing"]
+                    self.assertEqual(backing["status"], expected)
+                    self.assertEqual(backing["allocations"][0], dict(attachment="color", host_samples=color,
+                        width=1920, height=1080, format=37, allocation_bytes=20971520))
+                    self.assertEqual(len(backing["allocations"]), 1 if depth is None else 2)
 
     def test_etw_lost_events_or_missing_frame_csv_prevent_acceptance(self):
         with tempfile.TemporaryDirectory() as folder:

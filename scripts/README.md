@@ -142,6 +142,66 @@ analysis commands leave input with the player. The Windows guest frame CSV
 also records requested frame sleep and elapsed wait, allowing the report to
 compare paced CPU work with independent display timing and audio receipts.
 
+For an authorized automated Retail run on an inactive Windows desktop:
+
+```powershell
+python scripts/acceptance/acceptance_windows_integrated_performance.py --name ally-d3d12-auto-cold --arm d3d12-auto --cache-root out/_scratch/windows-uma-caches/d3d12-auto
+```
+
+Run `--smoke-only` first to check isolated input and guest capture. The runner
+uses a disposable profile, the selected Performance adaptive mode, 1080p
+ceilings, FXAA, Native filtering, a 60 FPS limit and V-Sync. It verifies One
+Week through guest captures and analyzes song seconds 15 to 30. Use the same
+`--cache-root` for a warm repeat of that arm. `--height 720` selects a separate
+720p control; `--full-song --pause-resume` extends the journey through Results.
+Use `--height 1080 --fixed-resolution` for a locked 1080p test profile. The
+runner disables adaptation and rejects a timed window with another render extent.
+`--native-2x` requests native backing with the same FXAA post-effect. Keep the
+renderer arm and fixed extent matched across fresh run names. On Windows AMD64,
+`windows_renderer.guest_2x_backing` reports `native` or `emulated` only after
+both color and depth/stencil allocations agree with the startup receipt. A
+partially observed or older log leaves backing unverified. Compare allocation
+bytes only when the logged attachment type, extent and format match.
+`--isolated-presentation-queue` and `--no-isolated-presentation-queue` select
+and verify the two D3D12 queue configurations for matched Windows AMD64 runs.
+Keep `--gpu-timing` attribution separate from the first cadence comparison.
+Use `--vulkan-draw-pass-timing` on a short Vulkan FBO gameplay run to enable
+native timestamp queries and require complete first-submission draw receipts
+in the timed window. The song report's `gpu_timing.backends.vulkan.draw_pass_attribution`
+gives the submission time, summed ordinary draw-pass time, pass counts and
+per-pass times by their 1-based position. The totals use frames with a complete
+submission set and a timestamp pair for every reported draw-pass start. Pass
+times include attachment load/store and synchronization, and can overlap
+other GPU timing scopes. Keep draws from different pass sequences separate
+when comparing ordinal timings.
+
+On Windows AMD64, the normal Blitz startup enables upload batching and RGBA8
+write-through resolves on eligible integrated Vulkan FBO devices. For a
+default capture, omit both launch overrides. Check `Vulkan Windows upload batching`
+and `Vulkan Windows write-through resolve` in the startup log, and check the
+write-through dispatch count emitted at shutdown. Use
+`--game-arg=--gpu.vulkan.shared_memory_upload_batching_windows_integrated=false`
+or `--game-arg=--gpu.vulkan.resolve_direct_to_texture=false` for a control that
+rolls back one optimization at a time.
+Evidence is retained under `out/diagnostics/windows-integrated-performance/`.
+The process runs below normal priority and its mix is muted while real audio
+callbacks continue. Physical display timing and audible continuity remain
+unverified by this runner.
+
+Windows `song` and `guest-song` reports include `guest_frames.windows_stalls`
+when the CSV has pacing receipts. Draw intervals of at least 50 ms record
+draw wall time, the cap wait after that draw and any remaining time before the
+next draw. The report clips matching timestamped queue, present, empty-ring
+and audio callback spans to the same interval. Correlate these with ETW
+thread-state and GPU queue evidence to establish which thread was delayed.
+
+Windows capture also samples system available physical RAM, memory load,
+process page faults and logical read/write counters. The `memory_io` report
+keeps memory ranges and counter deltas scoped to the selected interval.
+Page-fault counts include soft faults; logical I/O includes cache hits. These
+receipts do not measure hard faults or physical storage traffic. Older captures
+without these fields remain readable and report unavailable measurements.
+
 For example, regenerate the Steam Deck pad diagrams with
 `python scripts/controllers/generate_steam_deck_pads.py`.
 Regenerate both Switch Pro generations with

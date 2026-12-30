@@ -839,6 +839,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   bool msaa_2x_attachments_supported_ = false;
   bool msaa_2x_no_attachments_supported_ = false;
+#if REX_PLATFORM_WIN32 && !REX_PLATFORM_XBOX_UWP && defined(REX_ARCH_AMD64)
+  std::array<bool, 2> reported_2x_backing_{};
+#endif
   bool color_16bit_transfer_uint_formats_supported_ = true;
   bool color_32bit_transfer_uint_formats_supported_ = true;
   bool color_rg16_draw_format_fallback_to_float_ = false;

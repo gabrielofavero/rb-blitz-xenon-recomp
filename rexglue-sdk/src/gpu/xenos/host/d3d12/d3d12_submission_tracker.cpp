@@ -11,6 +11,7 @@
 
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
+#include "gpu/xenos/d3d12/fence_sync.h"
 #include "gpu/xenos/host/d3d12/d3d12_submission_tracker.h"
 
 namespace rex::gpu::d3d12 {
@@ -63,6 +64,14 @@ bool D3D12SubmissionTracker::AwaitSubmissionCompletion(UINT64 submission_index) 
     }
   }
   return fence_value == submission_index;
+}
+
+HRESULT D3D12SubmissionTracker::EnqueueWait(ID3D12CommandQueue* consumer_queue,
+                                            UINT64 submission_index) const {
+  REX_ASSERT(fence_ && consumer_queue && consumer_queue != queue_.Get());
+  return EnqueueWaitForPublishedFence(
+      submission_index, [&] { return fence_->GetCompletedValue(); },
+      [&](UINT64 value) { return consumer_queue->Wait(fence_.Get(), value); });
 }
 
 bool D3D12SubmissionTracker::NextSubmission() {

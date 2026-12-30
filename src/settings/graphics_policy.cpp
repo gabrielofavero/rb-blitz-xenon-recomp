@@ -42,6 +42,11 @@ bool Contains(const std::vector<std::string>& values, std::string_view wanted) {
   return false;
 }
 
+bool SupportsNativeAntiAliasingRequest(const RendererCapability* renderer) {
+  return renderer != nullptr && renderer->usable &&
+         (renderer->token == "d3d12" || renderer->token == "vulkan" || !renderer->native_aa_label.empty());
+}
+
 // The filtering steps in presentation order with the token the store uses. A "16x" label is
 // never written as value 16 - the token's cvar value comes from FilteringToCvarValue.
 struct FilteringStep {
@@ -109,10 +114,9 @@ std::vector<std::string> AntiAliasingTokens(const CapabilitySnapshot& caps,
                                             std::string_view renderer_token) {
   std::vector<std::string> tokens{"none"};
   const RendererCapability* renderer = FindRenderer(caps, renderer_token);
-  // `native` is offered only when this device's sample semantics were actually verified. An
-  // empty label means "not proved on this device", and an unproved label does not ship
-  // (contracts §7.1), so the choice simply is not offered.
-  if (renderer != nullptr && renderer->usable && !renderer->native_aa_label.empty()) {
+  // The Xenos backends check the effective attachment path and use compatible
+  // backing if the device cannot provide native 2x attachments.
+  if (SupportsNativeAntiAliasingRequest(renderer)) {
     tokens.push_back("native");
   }
   // FXAA is a swap post-effect and does not depend on a verified sample count, so any

@@ -47,6 +47,21 @@ during the fused resolve. The dispatch also writes canonical guest bytes.
 Eligible paths are scaled D3D12 RTV and Vulkan FBO. Patch 0112 owns the
 write-through dispatch and exact texture watch retention.
 
+`gpu.xenos.native_2x_msaa` requests native host backing for guest 2× MSAA on
+capable attachment paths. In a backing comparison, keep `gpu.xenos.swap_post_effect`
+identical in both launches. The Windows AMD64 and Xbox Dev Mode
+`msaa_2x_backing` receipts show the actual host sample count and allocation
+for the first guest 2× color and depth/stencil targets. Vulkan FBO uses
+existing 4× emulation when 2× integer sampled views are unavailable and the
+corresponding 4× views are supported.
+
+`gpu.vulkan.resolve_direct_to_texture_windows_integrated` (Windows desktop,
+SDK default **false**, startup-only) selects automatic write-through resolves
+on an integrated adapter with the effective Vulkan framebuffer path. Normal
+Windows AMD64 Blitz startup enables this policy. An explicit
+`gpu.vulkan.resolve_direct_to_texture` value takes precedence. Direct host
+resolve, typed storage and texture eligibility still govern each dispatch.
+
 `gpu.vulkan.bounded_transfer_render_area` (SDK default **false**, startup-only)
 bounds Vulkan FBO ownership-transfer and resolve-clear render areas to the
 affected rectangles. Patch 0113 owns the pass bounds and pass reuse checks.
@@ -173,6 +188,12 @@ restart-scoped) adds ordinary draw-pass timestamp spans to
 separate from the inclusive draw, resolve and attachment spans. Use
 short captures because MoltenVK timestamp sampling can add Metal work.
 [SDK patch 0120](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/e4f430f0068bded110b31577ab79612a64f3dbe8)
+
+`gpu.vulkan.windows_time_draw_passes` (Windows desktop Vulkan, default
+**false**, restart-scoped) adds ordinary draw-pass timestamps to
+`gpu.xenos.gpu_timing` captures. Use short attribution runs. The Windows song
+report includes pass timing by guest submission position and reports
+incomplete timing coverage.
 
 `gpu.vulkan.apple_name_fragment_shaders` (Apple Vulkan, default
 **false**, restart-scoped) names MoltenVK guest fragment entry points
@@ -342,17 +363,25 @@ dependency-checked upload batching on MoltenVK and Android Vulkan. The SDK
 default is true on Apple and false on Android. Normal Android Blitz startup
 enables it. Android graphics recovery and explicit opt-out retain immediate
 ordered transfers. Windows integrated Vulkan also requires the startup opt-in
-below.
+below, which Blitz supplies as a title default on Windows AMD64.
 SDK patch 0070 and
 the same [performance study](vulkan-performance.md#root-cause-follow-up-rendering-cost-and-audio-rewind-2026-11-15)
 record its barriers, alias checks and measured limits.
 
 `gpu.vulkan.shared_memory_upload_batching_windows_integrated` (Windows desktop,
-default false, startup-only) admits a Vulkan framebuffer path on a selected
+SDK default false, restart-scoped) admits a Vulkan framebuffer path on a selected
 integrated adapter to the same upload batching. It requires the master setting
-above. The regular path applies when the device, renderer or draw is ineligible.
-The startup log records adapter, framebuffer and enablement checks for an
-explicit trial. [SDK patch 0070](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/5e46ff0b9b2bf761587f09756e0df4d72ed934a1).
+above. Normal Windows AMD64 Blitz startup enables it. The regular path
+applies when the device, renderer or draw is ineligible. The startup log
+records adapter, framebuffer and enablement checks. An explicit `false`
+restores ordered transfers on Windows. [SDK patch 0070](https://github.com/gabrielofavero/rexglue-sdk-blitz/commit/5e46ff0b9b2bf761587f09756e0df4d72ed934a1).
+
+`gpu.d3d12.isolate_presentation_queue` (Windows AMD64, default false,
+startup-only) gives swap-chain painting and DXGI presentation their own direct
+queue. Guest rendering and readback use the guest queue. With V-Sync, busy
+presents retry the same frame outside DXGI, with a blocking fallback. The shared queue
+is used if initialization of the second queue fails. The startup log reports
+the effective topology. [D3D12 presenter](../../rexglue-sdk/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp).
 
 The menu-return refresh is part of every boot and has no diagnostic toggle. After a durable
 settings commit, the guest rebuilds the splash rows and authored library header using current

@@ -53,26 +53,57 @@ void TestReadiness() {
   CHECK_TRUE(ReadbackCopyReady(6, 7, 1024, 512));
 }
 
+void TestPublishedQueueWait() {
+  BeginCase("cross-queue waits require a published signal on a live fence");
+  UINT64 completed = 7;
+  UINT64 waited = 0;
+  unsigned queries = 0;
+  const auto completion = [&] {
+    ++queries;
+    return completed;
+  };
+  const auto wait = [&](UINT64 value) {
+    waited = value;
+    return E_OUTOFMEMORY;
+  };
+  CHECK_EQ(EnqueueWaitForPublishedFence(0, completion, wait), S_OK);
+  CHECK_EQ(EnqueueWaitForPublishedFence(UINT64_MAX, completion, wait), E_FAIL);
+  CHECK_EQ(queries, 0u);
+  CHECK_EQ(EnqueueWaitForPublishedFence(7, completion, wait), S_OK);
+  completed = UINT64_MAX;
+  CHECK_EQ(EnqueueWaitForPublishedFence(8, completion, wait), DXGI_ERROR_DEVICE_REMOVED);
+  CHECK_EQ(waited, 0u);
+  completed = 7;
+  CHECK_EQ(EnqueueWaitForPublishedFence(8, completion, wait), E_OUTOFMEMORY);
+  CHECK_EQ(waited, 8u);
+}
+
 bool TestGpu() {
-  BeginCase("headless D3D12 queue signal/event and GPU readback");
+  BeginCase("headless D3D12 producer and consumer fences preserve GPU readback ordering");
   ComPtr<ID3D12Device> device;
   if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
     std::puts("SKIP: no usable D3D12 device for headless validation");
     return false;
   }
   auto ok = [](HRESULT result) { CHECK_TRUE(SUCCEEDED(result)); return SUCCEEDED(result); };
-  ComPtr<ID3D12CommandQueue> queue;
+  ComPtr<ID3D12CommandQueue> producer_queue, queue;
   D3D12_COMMAND_QUEUE_DESC queue_desc{};
   queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-  if (!ok(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)))) return true;
-  ComPtr<ID3D12Fence> fence, gate;
+  if (!ok(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&producer_queue))) ||
+      !ok(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)))) return true;
+  ComPtr<ID3D12Fence> fence, gate, published;
   if (!ok(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))) ||
-      !ok(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)))) return true;
-  ComPtr<ID3D12CommandAllocator> allocator;
-  ComPtr<ID3D12GraphicsCommandList> commands;
+      !ok(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate))) ||
+      !ok(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&published)))) return true;
+  ComPtr<ID3D12CommandAllocator> allocator, producer_allocator;
+  ComPtr<ID3D12GraphicsCommandList> commands, producer_commands;
   if (!ok(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) ||
       !ok(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr,
-                                    IID_PPV_ARGS(&commands)))) return true;
+                                    IID_PPV_ARGS(&commands))) ||
+      !ok(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                          IID_PPV_ARGS(&producer_allocator))) ||
+      !ok(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, producer_allocator.Get(),
+                                    nullptr, IID_PPV_ARGS(&producer_commands)))) return true;
   constexpr uint32_t bytes = 1024;
   D3D12_RESOURCE_DESC buffer{};
   buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -80,9 +111,12 @@ bool TestGpu() {
   buffer.MipLevels = 1; buffer.SampleDesc.Count = 1; buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
   D3D12_HEAP_PROPERTIES heap{};
   heap.Type = D3D12_HEAP_TYPE_UPLOAD; heap.CreationNodeMask = 1; heap.VisibleNodeMask = 1;
-  ComPtr<ID3D12Resource> upload, readback;
+  ComPtr<ID3D12Resource> upload, shared, readback;
   if (!ok(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
       D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload)))) return true;
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  if (!ok(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
+      D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&shared)))) return true;
   heap.Type = D3D12_HEAP_TYPE_READBACK;
   if (!ok(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
       D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback)))) return true;
@@ -93,24 +127,41 @@ bool TestGpu() {
   if (!ok(upload->Map(0, &no_reads, &data))) return true;
   std::memcpy(data, expected.data(), bytes);
   upload->Unmap(0, nullptr);
-  commands->CopyBufferRegion(readback.Get(), 0, upload.Get(), 0, bytes);
-  if (!ok(commands->Close())) return true;
+  producer_commands->CopyBufferRegion(shared.Get(), 0, upload.Get(), 0, bytes);
+  commands->CopyBufferRegion(readback.Get(), 0, shared.Get(), 0, bytes);
+  if (!ok(producer_commands->Close()) || !ok(commands->Close())) return true;
   HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   CHECK_TRUE(event != nullptr);
   if (!event) return true;
   // Delay actual GPU completion deterministically, rather than assume the GPU
   // will be slower than this test's CPU thread.
-  if (!ok(queue->Wait(gate.Get(), 1))) { CloseHandle(event); return true; }
+  if (!ok(producer_queue->Wait(gate.Get(), 1))) {
+    CloseHandle(event);
+    return true;
+  }
+  ID3D12CommandList* producer_lists[] = {producer_commands.Get()};
+  producer_queue->ExecuteCommandLists(1, producer_lists);
+  if (!ok(producer_queue->Signal(published.Get(), 1)) ||
+      !ok(EnqueueWaitForPublishedFence(1, [&] { return published->GetCompletedValue(); },
+          [&](UINT64 value) { return queue->Wait(published.Get(), value); }))) {
+    gate->Signal(1);
+    CloseHandle(event);
+    return true;
+  }
   ID3D12CommandList* lists[] = {commands.Get()};
   queue->ExecuteCommandLists(1, lists);
   const HRESULT queued = queue->Signal(fence.Get(), 1);
   ok(queued);
   CHECK_FALSE(ReadbackCopyReady(1, fence->GetCompletedValue(), bytes, bytes));
+  if (SUCCEEDED(queued)) {
+    ok(EnqueueWaitForPublishedFence(1, [&] { return fence->GetCompletedValue(); },
+        [&](UINT64 value) { return producer_queue->Wait(fence.Get(), value); }));
+  }
   ok(gate->Signal(1));
   bool armed = false;
   const HRESULT waited = SignalAndWaitForFence(
-      [&] { return queue->Signal(fence.Get(), 2); },
-      [&] { armed = true; return fence->SetEventOnCompletion(2, event); },
+      [&] { return producer_queue->Signal(published.Get(), 2); },
+      [&] { armed = true; return published->SetEventOnCompletion(2, event); },
       [&] {
         CHECK_TRUE(armed);
         const DWORD result = WaitForSingleObject(event, 5000);
@@ -119,7 +170,10 @@ bool TestGpu() {
       });
   CloseHandle(event);
   if (!ok(waited)) return true;
-  CHECK_TRUE(ReadbackCopyReady(1, fence->GetCompletedValue(), bytes, bytes));
+  if (!ReadbackCopyReady(1, fence->GetCompletedValue(), bytes, bytes)) {
+    CHECK_TRUE(false);
+    return true;
+  }
   D3D12_RANGE reads{0, bytes};
   if (!ok(readback->Map(0, &reads, &data))) return true;
   CHECK_MEM_EQ(data, static_cast<const void*>(expected.data()), bytes);
@@ -131,6 +185,7 @@ bool TestGpu() {
 int main() {
   TestSequence();
   TestReadiness();
+  TestPublishedQueueWait();
   const bool gpu = TestGpu();
   const int result = Finish();
   return result != 0 ? result : (gpu ? 0 : 77);
