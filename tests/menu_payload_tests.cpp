@@ -1874,6 +1874,8 @@ int CheckInstalledRuntimeHeaderRecords(const char* asset_root, bool offline_only
     const auto* bar = Method(roots, "server_connect_panel", "rbbz_discovery_poll");
     CHECK_TRUE(bar && Has(*bar, "rbbz-discovery/fill") && Has(*bar, "current_content") &&
                Has(*bar, "total_content") && Has(*bar, "rbbz_discovery_mounting"));
+    CHECK_TRUE(bar && Has(*bar, "rbbz-discovery/scanned") && Has(*bar, "rbbz-discovery/scan_total") &&
+               Has(*bar, "rbbz_discovery_scanning_count") && Has(*bar, "rbbz_discovery_checking_files"));
     const auto* graphics = Method(roots, "server_connect_panel", "rbbz_graphics_poll");
     CHECK_TRUE(graphics && !Has(*graphics, "current_content") && !Has(*graphics, "total_content"));
     // The packed bytes already contain the transitions; read alignment can no

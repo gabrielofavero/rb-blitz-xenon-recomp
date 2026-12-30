@@ -214,6 +214,19 @@ int main() {
   CHECK_TRUE(visibility.Usable(1));
   CHECK_EQ(visibility.SongAt(visibility.NextPosition()), 1u);
 
+  rb_blitz::test::BeginCase("the first prepared song can play next while bundled music is active");
+  MusicSession native_import;
+  Discover(native_import, 0);
+  Discover(native_import, 1);
+  native_import.DiscoveryComplete();
+  native_import.PlanAhead(rng);
+  CHECK_TRUE(native_import.Select(native_import.NextPosition()));
+  const auto current = native_import.SongAt(native_import.Cursor());
+  Discover(native_import, 2);
+  CHECK_TRUE(native_import.PlanSuccessorFromPackage(2, rng, /*play_next=*/true));
+  CHECK_EQ(native_import.SongAt(native_import.Cursor()), current);
+  CHECK_EQ(native_import.Package(native_import.SongAt(native_import.NextPosition())), 2u);
+
   rb_blitz::test::BeginCase("a sole song never spins through repeated passes or repeats itself");
   MusicSession sole;
   Discover(sole, 0);

@@ -506,18 +506,23 @@ int main() {
     WritePackage(two, "LIVE", kRb2TitleId, kMarketplace);
     WriteFile(library / "notes.txt", "not a package");
 
+    DlcHeaderScanProgress progress;
     LibraryScanCacheStats cold_stats;
-    const LibraryScanResult cold = ScanDlcLibrariesCached({library}, cache, 0, 4, &cold_stats);
+    const LibraryScanResult cold = ScanDlcLibrariesCached({library}, cache, 0, 4, &cold_stats, {}, &progress);
     CHECK_FALSE(cold_stats.loaded);
     CHECK_TRUE(cold_stats.saved);
     CHECK_EQ(cold_stats.read, 3);
     CHECK_EQ(cold.items.size(), 2);
+    CHECK_EQ(progress.checked.load(), 3u);
+    CHECK_EQ(progress.total.load(), 3u);
 
     LibraryScanCacheStats warm_stats;
-    const LibraryScanResult warm = ScanDlcLibrariesCached({library}, cache, 0, 4, &warm_stats);
+    const LibraryScanResult warm = ScanDlcLibrariesCached({library}, cache, 0, 4, &warm_stats, {}, &progress);
     CHECK_TRUE(warm_stats.loaded);
     CHECK_EQ(warm_stats.reused, 3);
     CHECK_EQ(warm_stats.read, 0);
+    CHECK_EQ(progress.checked.load(), 3u);
+    CHECK_EQ(progress.total.load(), 3u);
     CHECK_EQ(warm.items.size(), cold.items.size());
     CHECK_EQ(warm.other_files, cold.other_files);
     CHECK_TRUE(FindItem(warm, kRb3TitleId, kMarketplace, "song-one") != nullptr);

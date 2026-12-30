@@ -145,5 +145,24 @@ int main() {
   CHECK_EQ(model.Get().percent, -1);
   CHECK_TRUE(model.MenuReady());
   CHECK_EQ(model.Get().percent, 100);
+
+  BeginCase("checking packages and scanning native songs advance the same bar");
+  model.Begin();
+  model.CheckingFiles(80, 100);
+  CHECK_EQ(model.Get().phase, Phase::kCheckingFiles);
+  CHECK_EQ(model.Get().percent, 8);
+  model.WaitingForSources(false, 0, 500);
+  CHECK_EQ(model.Get().phase, Phase::kScanning);
+  CHECK_EQ(model.Get().percent, 10);
+  model.WaitingForSources(false, 200, 500);
+  CHECK_EQ(model.Get().scanned, 200u);
+  CHECK_EQ(model.Get().scan_total, 500u);
+  CHECK_EQ(model.Get().percent, 16);
+  model.WaitingForSources(false);
+  CHECK_EQ(model.Get().percent, 16);
+  model.StartEnumeration();
+  CHECK_EQ(model.Get().percent, 25);
+  model.Enumerated(7, 2, kSuccess);
+  CHECK_EQ(model.Get().percent, 35);
   return Finish();
 }

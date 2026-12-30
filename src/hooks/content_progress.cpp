@@ -224,6 +224,7 @@ void AbandonAttempt() {  // g_mutex held
 
 std::string_view PhaseName(Phase phase) {
   switch (phase) {
+    case Phase::kCheckingFiles: return "checking_files";
     case Phase::kScanning: return "scanning";
     case Phase::kIndexing: return "indexing";
     case Phase::kLoadingCache: return "cache";
@@ -329,12 +330,13 @@ void Configure() {
               g_uncap_enabled.load());
 }
 
-void ObserveDiscoveryGate(Phase phase) {
+void ObserveDiscoveryGate(Phase phase, uint32_t scanned, uint32_t scan_total) {
   if (!g_active.load()) return;
   std::lock_guard lock(g_mutex);
   if (!g_model.Get().active()) BeginAttempt();
   if (phase == Phase::kEnumerating) g_model.StartEnumeration();
-  else g_model.WaitingForSources(phase == Phase::kIndexing);
+  else if (phase == Phase::kCheckingFiles) g_model.CheckingFiles(scanned, scan_total);
+  else g_model.WaitingForSources(phase == Phase::kIndexing, scanned, scan_total);
 }
 
 void ObserveGraphics(uint64_t current, uint64_t total) {
@@ -360,12 +362,16 @@ bool ViewQuery(std::string_view path, uint32_t* answer) {
     if (!g_return_requested) AbandonAttempt();
   } else if (path == "phase") {
     if (g_view_open) *answer = static_cast<uint32_t>(g_model.Get().phase);
+  } else if (path == "scan_total" || path == "scanned") {
+    const auto& p = g_model.Get();
+    if (g_view_open && (p.phase == Phase::kScanning || p.phase == Phase::kCheckingFiles))
+      *answer = path == "scan_total" ? p.scan_total : p.scanned;
   } else if (path == "fill" && g_view_open) {
     const auto& p = g_model.Get();
     *answer = static_cast<uint32_t>(p.percent);
     if (p.percent != g_delivered_percent || p.phase != g_delivered_phase) {
-      REXLOG_INFO("content_pipeline: progress attempt={} phase={} percent={}",
-                  p.attempt, PhaseName(p.phase), p.percent);
+      REXLOG_INFO("content_pipeline: progress attempt={} phase={} percent={} scanned={}/{}",
+                  p.attempt, PhaseName(p.phase), p.percent, p.scanned, p.scan_total);
       g_delivered_percent = p.percent;
       g_delivered_phase = p.phase;
     }

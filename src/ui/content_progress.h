@@ -13,7 +13,7 @@ namespace rb_blitz::content_progress {
 // afterwards, or start another batch. Only the usable menu ends the attempt.
 enum class Phase {
   kIdle, kScanning, kIndexing, kLoadingCache, kEnumerating, kMounting,
-  kFinalizing, kGraphics, kComplete, kAbandoned
+  kFinalizing, kGraphics, kComplete, kAbandoned, kCheckingFiles
 };
 inline constexpr uint32_t kSuccess = 0;
 inline constexpr uint32_t kNoMoreFiles = 0x80070012;
@@ -25,6 +25,8 @@ struct Progress {
   uint32_t batch = 0;
   uint32_t current = 0;
   uint32_t total = 0;
+  uint32_t scanned = 0;
+  uint32_t scan_total = 0;
   uint64_t successful = 0;
   uint64_t failures = 0;
   int percent = -1;  // No measured work yet.
@@ -45,18 +47,38 @@ class Model {
     batches_.clear();
     next_batch_ = 0;
     mount_current_ = mount_total_ = 0;
+    scan_measured_ = false;
+    file_check_measured_ = false;
   }
 
   void LoadingCache() {
     if (progress_.phase == Phase::kScanning) progress_.phase = Phase::kLoadingCache;
   }
 
-  void WaitingForSources(bool indexing) {
-    if (progress_.active()) progress_.phase = indexing ? Phase::kIndexing : Phase::kScanning;
+  void WaitingForSources(bool indexing, uint32_t scanned = 0, uint32_t total = 0) {
+    if (!progress_.active()) return;
+    progress_.phase = indexing ? Phase::kIndexing : Phase::kScanning;
+    if (indexing) return;
+    if (total) scan_measured_ = true;
+    progress_.scanned = std::min(scanned, total);
+    progress_.scan_total = total;
+    const int start = file_check_measured_ ? 10 : 0;
+    Advance(start, 25 - start, progress_.scanned, total);
+  }
+
+  void CheckingFiles(uint32_t checked, uint32_t total) {
+    if (!progress_.active() || !total) return;
+    progress_.phase = Phase::kCheckingFiles;
+    scan_measured_ = file_check_measured_ = true;
+    progress_.scanned = std::min(checked, total);
+    progress_.scan_total = total;
+    Advance(0, 10, checked, total);
   }
 
   void StartEnumeration() {
-    if (progress_.active()) progress_.phase = Phase::kEnumerating;
+    if (!progress_.active()) return;
+    progress_.phase = Phase::kEnumerating;
+    if (scan_measured_) progress_.percent = std::max(progress_.percent, 25);
   }
 
   void Enumerated(uint32_t handle, uint32_t total, uint32_t result) {
@@ -80,7 +102,10 @@ class Model {
       ++progress_.failures;
     }
     progress_.current = batch.total ? std::min(batch.current, batch.total) : 0;
-    if (displaying_enumeration) Advance(0, 45, ItemsCounted(), ItemsExpected());
+    if (displaying_enumeration) {
+      const int start = scan_measured_ ? 25 : 0;
+      Advance(start, 45 - start, ItemsCounted(), ItemsExpected());
+    }
   }
 
   void SetMountTotal(int32_t total) {
@@ -148,6 +173,8 @@ class Model {
   uint32_t next_batch_ = 0;
   uint32_t mount_current_ = 0;
   uint32_t mount_total_ = 0;
+  bool scan_measured_ = false;
+  bool file_check_measured_ = false;
 };
 
 }  // namespace rb_blitz::content_progress

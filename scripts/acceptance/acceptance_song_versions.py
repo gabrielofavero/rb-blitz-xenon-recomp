@@ -162,7 +162,7 @@ class Run:
                     if re.search(r"shader_trace: ui_context=|song_versions:|hot_apply:|ultimate: payload|fatal", line, re.I)]
         (self.evidence / "route.log").write_text("\n".join(relevant) + "\n", encoding="utf-8")
 
-    def enter_library(self, menu_timeout=180):
+    def enter_library(self, menu_timeout=180, during_loading=None, before_library=None):
         initial = self.until(
             lambda: self.context() if re.fullmatch(
                 TITLE + r"|autosave_warning_screen/[^/ ]+/[^/ ]*/stable|" + MENU, self.context()) else "",
@@ -172,11 +172,15 @@ class Run:
             self.screen(TITLE)
         if initial != MENU:
             self.tap(A)
+        if during_loading:
+            during_loading()
         self.screen(MENU, menu_timeout)
         receipt = json.loads((self.control / "background.json").read_text(encoding="utf-8"))
         if receipt["input_desktop_before"] != receipt["input_desktop_after_launch"]:
             raise RuntimeError("The active Windows desktop changed")
         self.main_menu_text = self.capture("menu")
+        if before_library:
+            before_library()
         self.tap(A)
         self.screen(LIBRARY)
 

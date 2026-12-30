@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/acceptance"))
-from acceptance_rb4_addons import selected_song_crop, stage_addons
+from acceptance_rb4_addons import selected_song_crop, stage_addons, verify_startup
 
 
 class AddonRunnerTests(unittest.TestCase):
@@ -69,6 +69,31 @@ class AddonRunnerTests(unittest.TestCase):
         Image.new("RGB", (1280, 720)).save(frame)
         with self.assertRaisesRegex(RuntimeError, "highlight"):
             selected_song_crop(frame, 1280, 720)
+
+    def test_counted_scan_and_imported_music(self):
+        class Run:
+            log = (
+                "content_pipeline: attempt 1 started\n"
+                "content_pipeline: progress attempt=1 phase=scanning percent=10 scanned=0/10\n"
+                "content_pipeline: progress attempt=1 phase=scanning percent=17 scanned=5/10\n"
+                "content_pipeline: usable menu attempt=1 progress=100\n"
+                'shell_music: "Fixture" started playback 3 ms (R9) source_kind=dlc\n'
+            )
+
+            def read_log(self):
+                return self.log
+
+            def until(self, predicate, description, timeout):
+                if not predicate():
+                    raise RuntimeError(f"Timed out waiting for {description}")
+
+        run = Run()
+        verify_startup(run, 10, 1)
+        with self.assertRaisesRegex(ValueError, "expected 11 sources"):
+            verify_startup(run, 11, 1)
+        run.log += "shell_music: cannot mount song.mogg as DLC menu music (invalid argument)\n"
+        with self.assertRaisesRegex(RuntimeError, "Loose add-on assets"):
+            verify_startup(run, 10, 1)
 
 
 if __name__ == "__main__":

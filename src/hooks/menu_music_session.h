@@ -63,7 +63,9 @@ class MusicSession {
   }
   // During a cold catalog build, reserve one new song from the next randomly
   // probed package. This keeps Next usable before the complete index is ready.
-  bool PlanSuccessorFromPackage(size_t package, std::mt19937& rng) {
+  // A native-only import can offer its first ready song immediately after the
+  // current bundled track, ahead of the queued bundled rotation.
+  bool PlanSuccessorFromPackage(size_t package, std::mt19937& rng, bool play_next = false) {
     if (playlist_.empty()) return false;
     std::vector<size_t> candidates;
     for (size_t id = 0; id < sources_.size(); ++id) {
@@ -74,7 +76,9 @@ class MusicSession {
     }
     if (candidates.empty()) return false;
     const auto song = candidates[std::uniform_int_distribution<size_t>(0, candidates.size()-1)(rng)];
-    playlist_.push_back({song, pass_});
+    const auto position = cursor_ == kNoIndex ? 0 : cursor_ + 1;
+    if (play_next) playlist_.insert(playlist_.begin() + position, {song, pass_});
+    else playlist_.push_back({song, pass_});
     std::erase(remaining_, song);
     return true;
   }

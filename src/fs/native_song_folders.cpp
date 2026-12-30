@@ -1150,9 +1150,22 @@ std::optional<uint64_t> PreparePs3Pkg(NativeSongPkg& pkg, const fs::path& source
 
 }  // namespace
 
+bool IsNativeSongAssetPath(const fs::path& path) {
+  const auto name = LowerAscii(Utf8FileName(path));
+  const auto dot = name.rfind('.');
+  const auto ext = dot == name.npos ? std::string_view{} : std::string_view(name).substr(dot);
+  return name == "song.ini" || name == "param.sfo" || IsNativeSongAudioName(name) ||
+      ext.ends_with("_ps4") || ext.ends_with("_ps3") || ext.ends_with("_xbox") ||
+      ext == ".mogg" || ext == ".moggsong" || ext == ".rbsong" ||
+      ext == ".dta" || ext == ".dtb" || ext == ".mid" || ext == ".midi" || ext == ".chart" ||
+      ext == ".edat" || ext == ".rap" || ext == ".pkg" || ext == ".sng" || ext == ".yargsong" ||
+      ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp";
+}
+
 void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path& cache,
                              LibraryScanResult& library, bool retry_rejected,
-                             std::stop_token stop, bool deep_refresh) {
+                             std::stop_token stop, bool deep_refresh,
+                             const NativeSongScanObserver& observer) {
   if (roots.empty() || cache.empty() || stop.stop_requested()) return;
   if (!EnsureNativeSongCacheSession(cache, kCacheBudget, !retry_rejected, stop)) {
     library.rejected.push_back({"native song cache", "cannot lease the preparation cache"});
@@ -1304,7 +1317,21 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
     song_ids.insert(prepared->assets->song_ids.begin(), prepared->assets->song_ids.end());
     library.items.push_back({prepared->path, package_name, kIdentity.title_id, kIdentity.content_type,
                              original_folder});
+    if (observer.prepared) observer.prepared(prepared->path);
   };
+  // Inventory once so preparation has a stable denominator without rescanning the
+  // tree. One source can be a loose song, a multi-song pack, or an archive.
+  struct SongDirectory {
+    fs::path path;
+    SourceFiles files;
+    std::optional<NativePs3Pack> ps3;
+    std::optional<std::string> ps3_metadata_stamp;
+  };
+  const auto metadata_stamp = [&](const fs::path& file) {
+    return Fingerprint(std::span(&file, 1), kSourceAudioLimit, false, stop);
+  };
+  std::vector<SongDirectory> sources;
+  uint32_t total = 0;
   for (size_t seen = 0; !pending.empty() && seen < kDirectoryBudget && entries_left != 0;
        ++seen) {
     if (stop.stop_requested()) return;
@@ -1319,109 +1346,16 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
 
     auto files = InspectDirectory(directory, entries_left);
     if (entries_left == 0) break;
-    std::ranges::sort(files.rb4_metadata);
-    for (const auto& metadata : files.rb4_metadata) {
-      const auto display = PathUtf8(metadata);
-      if (files.ambiguous) {
-        library.rejected.push_back({display, "case-duplicate RB4 song files"});
-        continue;
-      }
-      const auto stem = LowerAscii(PathUtf8(metadata.stem()));
-      const auto find = [&](const std::string& suffix) {
-        const auto found = files.known.find(stem + suffix);
-        return found == files.known.end() ? fs::path{} : found->second;
-      };
-      const Rb4Source source{metadata, find(".rbmid_ps4"), find(".mogg"), find(".mogg.dta"), find(".png_ps4")};
-      if (source.midi.empty() || source.mogg.empty() || source.audio.empty()) {
-        library.rejected.push_back({display, "extracted RB4 song requires matching .rbmid_ps4, .mogg and .mogg.dta files"});
-        continue;
-      }
-      const std::array dependencies{source.metadata, source.midi, source.mogg, source.audio, source.artwork};
-      const auto fingerprint = [&](bool deep = false) {
-        return Fingerprint(dependencies, kSourceAudioLimit, deep, stop, false, "native-song-rb4-1");
-      };
-      const auto generation = fingerprint();
-      if (!generation) {
-        library.rejected.push_back({display, "cannot fingerprint RB4 song assets"});
-        continue;
-      }
-      append(metadata, *generation, false, [&] { return fingerprint(true); },
-             [&](const GenerationTarget& target, const auto& key, uint32_t id,
-                 uint64_t remaining, std::string& reason) {
-        return PrepareRb4(source, target, key, id, [&] {
-          return fingerprint() == generation &&
-                 (!deep_refresh || fingerprint(true) == target.source_hash);
-        }, remaining, reason, stop);
-      }, nullptr, {}, directory);
+    const bool loose_song = files.known.contains("song.ini");
+    std::optional<NativePs3Pack> ps3;
+    if (!loose_song && std::ranges::any_of(files.children, [](const auto& child) {
+          return LowerAscii(Utf8FileName(child)) == "songs";
+        })) {
+      std::string error;
+      ps3 = ReadNativePs3Pack(directory, error);
+      if (!error.empty()) library.rejected.push_back({PathUtf8(directory), std::move(error)});
     }
-    if (!files.known.contains("song.ini")) {
-      const bool has_songs = std::ranges::any_of(files.children, [](const auto& child) {
-        return LowerAscii(Utf8FileName(child)) == "songs";
-      });
-      if (has_songs) {
-        std::string error;
-        auto pack = ReadNativePs3Pack(directory, error);
-        if (!error.empty()) library.rejected.push_back({PathUtf8(directory), error});
-        if (pack) {
-          for (auto& rejected : pack->rejected) {
-            library.rejected.push_back({PathUtf8(directory), std::move(rejected)});
-          }
-          const auto pack_identity = directory / ".ps3";
-          std::vector<Ps3Record> records;
-          std::vector<fs::path> dependencies{pack->metadata};
-          std::set<fs::path> licenses;
-          std::set<uint32_t> pack_ids;
-          std::ranges::sort(files.raps);
-          const auto pack_rap_name = LowerAscii(Utf8FileName(directory)) + ".rap";
-          for (auto& song : pack->songs) {
-            const auto identity = util::HashHex(PathUtf8(pack_identity / song.key));
-            const auto id = NativeSongId(identity);
-            if (song_ids.contains(id) || !pack_ids.insert(id).second) {
-              library.rejected.push_back({PathUtf8(directory), song.key + ": song identity collides"});
-              continue;
-            }
-            records.push_back({&song, "ns_" + identity.substr(0, 24), id});
-            dependencies.insert(dependencies.end(), {song.midi, song.mogg, song.artwork});
-            if (const auto rap = NativePs3MidiRapPath(song.midi, song.rap_directory); !rap.empty()) {
-              licenses.insert(rap);
-              const auto id_name = LowerAscii(Utf8FileName(rap));
-              const auto song_rap_name = LowerAscii(Utf8FileName(song.midi.parent_path())) + ".rap";
-              for (const auto& local : files.raps) {
-                const auto name = LowerAscii(Utf8FileName(local));
-                if (files.raps.size() == 1 || name == id_name ||
-                    name == song_rap_name || name == pack_rap_name) {
-                  AddRapFallback(song.fallback_raps, rap, local);
-                }
-              }
-              add_shared_raps(rap, song.fallback_raps, licenses);
-              licenses.insert(song.fallback_raps.begin(), song.fallback_raps.end());
-            }
-          }
-          if (!records.empty()) {
-            const auto fingerprint = [&](bool deep = false) {
-              return WithLicenses(Fingerprint(dependencies, kSourceAudioLimit, deep, stop, true), licenses);
-            };
-            const auto generation = fingerprint();
-            if (!generation) {
-              library.rejected.push_back({PathUtf8(directory), "cannot fingerprint PS3 assets"});
-              continue;
-            }
-            std::vector<std::string> rejected;
-            append(pack_identity, *generation, false, [&] { return fingerprint(true); },
-                   [&](const GenerationTarget& target, const auto&, uint32_t,
-                       uint64_t remaining, std::string& reason) {
-              return PreparePs3(records, target, *generation, [&] {
-                return fingerprint() == generation &&
-                       (!deep_refresh || fingerprint(true) == target.source_hash);
-              }, remaining, rejected, reason, stop);
-            }, &rejected, {}, directory);
-            for (auto& entry : rejected) {
-              library.rejected.push_back({PathUtf8(directory), std::move(entry)});
-            }
-          }
-          continue;
-        }
-      }
+    if (!loose_song && !ps3) {
       if (depth < kMaxDlcFolderDepth) {
         std::sort(files.children.begin(), files.children.end(), std::greater<>{});
         for (auto& child : files.children) {
@@ -1430,91 +1364,216 @@ void AppendNativeSongFolders(const std::vector<fs::path>& roots, const fs::path&
       } else if (!files.children.empty()) {
         library.depth_limited_roots.insert(LibraryRootKey(*scan_root));
       }
+    }
+    const auto count = files.rb4_metadata.size() + (loose_song || ps3 ? 1 : files.archives.size());
+    if (!count) continue;
+    total += static_cast<uint32_t>(count);
+    files.children.clear();
+    auto stamp = ps3 ? metadata_stamp(ps3->metadata) : std::nullopt;
+    sources.push_back({std::move(directory), std::move(files), std::move(ps3), std::move(stamp)});
+  }
+  if (!pending.empty() || entries_left == 0)
+    library.rejected.push_back({"native song folders", "directory scan limit reached"});
+
+  uint32_t scanned = 0;
+  if (observer.progress) observer.progress(scanned, total);
+  const auto scan_source = [&](auto prepare) {
+    prepare();
+    if (!stop.stop_requested() && observer.progress) observer.progress(++scanned, total);
+  };
+  for (auto& [directory, files, pack, ps3_metadata_stamp] : sources) {
+    if (stop.stop_requested()) return;
+    std::ranges::sort(files.rb4_metadata);
+    for (const auto& metadata : files.rb4_metadata) {
+      if (stop.stop_requested()) return;
+      scan_source([&] {
+        const auto display = PathUtf8(metadata);
+        if (files.ambiguous) {
+          library.rejected.push_back({display, "case-duplicate RB4 song files"});
+          return;
+        }
+        const auto stem = LowerAscii(PathUtf8(metadata.stem()));
+        const auto find = [&](const std::string& suffix) {
+          const auto found = files.known.find(stem + suffix);
+          return found == files.known.end() ? fs::path{} : found->second;
+        };
+        const Rb4Source source{metadata, find(".rbmid_ps4"), find(".mogg"), find(".mogg.dta"), find(".png_ps4")};
+        if (source.midi.empty() || source.mogg.empty() || source.audio.empty()) {
+          library.rejected.push_back({display, "extracted RB4 song requires matching .rbmid_ps4, .mogg and .mogg.dta files"});
+          return;
+        }
+        const std::array dependencies{source.metadata, source.midi, source.mogg, source.audio, source.artwork};
+        const auto fingerprint = [&](bool deep = false) {
+          return Fingerprint(dependencies, kSourceAudioLimit, deep, stop, false, "native-song-rb4-1");
+        };
+        const auto generation = fingerprint();
+        if (!generation) {
+          library.rejected.push_back({display, "cannot fingerprint RB4 song assets"});
+          return;
+        }
+        append(metadata, *generation, false, [&] { return fingerprint(true); },
+               [&](const GenerationTarget& target, const auto& key, uint32_t id,
+                   uint64_t remaining, std::string& reason) {
+          return PrepareRb4(source, target, key, id, [&] {
+            return fingerprint() == generation &&
+                   (!deep_refresh || fingerprint(true) == target.source_hash);
+          }, remaining, reason, stop);
+        }, nullptr, {}, directory);
+      });
+    }
+    if (pack) {
+      scan_source([&] {
+        for (auto& rejected : pack->rejected) {
+          library.rejected.push_back({PathUtf8(directory), std::move(rejected)});
+        }
+        const auto pack_identity = directory / ".ps3";
+        std::vector<Ps3Record> records;
+        std::vector<fs::path> dependencies{pack->metadata};
+        std::set<fs::path> licenses;
+        std::set<uint32_t> pack_ids;
+        std::ranges::sort(files.raps);
+        const auto pack_rap_name = LowerAscii(Utf8FileName(directory)) + ".rap";
+        for (auto& song : pack->songs) {
+          const auto identity = util::HashHex(PathUtf8(pack_identity / song.key));
+          const auto id = NativeSongId(identity);
+          if (song_ids.contains(id) || !pack_ids.insert(id).second) {
+            library.rejected.push_back({PathUtf8(directory), song.key + ": song identity collides"});
+            continue;
+          }
+          records.push_back({&song, "ns_" + identity.substr(0, 24), id});
+          dependencies.insert(dependencies.end(), {song.midi, song.mogg, song.artwork});
+          if (const auto rap = NativePs3MidiRapPath(song.midi, song.rap_directory); !rap.empty()) {
+            licenses.insert(rap);
+            const auto id_name = LowerAscii(Utf8FileName(rap));
+            const auto song_rap_name = LowerAscii(Utf8FileName(song.midi.parent_path())) + ".rap";
+            for (const auto& local : files.raps) {
+              const auto name = LowerAscii(Utf8FileName(local));
+              if (files.raps.size() == 1 || name == id_name ||
+                  name == song_rap_name || name == pack_rap_name) {
+                AddRapFallback(song.fallback_raps, rap, local);
+              }
+            }
+            add_shared_raps(rap, song.fallback_raps, licenses);
+            licenses.insert(song.fallback_raps.begin(), song.fallback_raps.end());
+          }
+        }
+        if (!records.empty()) {
+          const auto fingerprint = [&](bool deep = false) {
+            return WithLicenses(Fingerprint(dependencies, kSourceAudioLimit, deep, stop, true), licenses);
+          };
+          const auto generation = fingerprint();
+          if (!generation) {
+            library.rejected.push_back({PathUtf8(directory), "cannot fingerprint PS3 assets"});
+            return;
+          }
+          if (!ps3_metadata_stamp || metadata_stamp(pack->metadata) != ps3_metadata_stamp) {
+            library.rejected.push_back({PathUtf8(directory), "PS3 metadata changed during discovery"});
+            return;
+          }
+          std::vector<std::string> rejected;
+          append(pack_identity, *generation, false, [&] { return fingerprint(true); },
+                 [&](const GenerationTarget& target, const auto&, uint32_t,
+                     uint64_t remaining, std::string& reason) {
+            return PreparePs3(records, target, *generation, [&] {
+              return fingerprint() == generation &&
+                     (!deep_refresh || fingerprint(true) == target.source_hash);
+            }, remaining, rejected, reason, stop);
+          }, &rejected, {}, directory);
+          for (auto& entry : rejected) {
+            library.rejected.push_back({PathUtf8(directory), std::move(entry)});
+          }
+        }
+      });
+      continue;
+    }
+    if (!files.known.contains("song.ini")) {
       std::sort(files.archives.begin(), files.archives.end());
       for (const auto& archive : files.archives) {
         if (stop.stop_requested()) return;
-        if (LowerAscii(PathUtf8(archive.extension())) == ".pkg") {
-          std::string error;
-          auto pkg = NativeSongPkg::Open(archive, error, stop);
-          if (!pkg) {
-            library.rejected.push_back({PathUtf8(archive), std::move(error)});
-            continue;
-          }
-          const auto groups = Ps3PkgGroups(*pkg);
-          if (groups.empty()) {
-            library.rejected.push_back({PathUtf8(archive), "PS3 package has no Rock Band song groups"});
-            continue;
-          }
-          auto pkg_rap = archive;
-          pkg_rap.replace_extension(".rap");
-          RapFallbacks rap_fallbacks;
-          std::set<fs::path> licenses;
-          std::array<uint8_t, kNativePs3EdatHeaderSize> header;
-          for (const auto& group : groups) {
-            for (const auto& asset : group.assets) {
-              if (stop.stop_requested()) return;
-              if (asset.entry->size < header.size() ||
-                  !LowerAscii(PathUtf8(asset.relative.extension())).ends_with(".edat") ||
-                  !pkg->Read(*asset.entry, 0, header, error)) continue;
-              if (const auto rap = NativePs3MidiRapPath(header, archive.parent_path()); !rap.empty()) {
-                const auto [fallbacks, added] = rap_fallbacks.try_emplace(rap);
-                if (!added) continue;
-                auto& candidates = fallbacks->second;
-                AddRapFallback(candidates, rap, pkg_rap);
-                add_shared_raps(rap, candidates, licenses);
-                licenses.insert(rap);
-                licenses.insert(candidates.begin(), candidates.end());
+        scan_source([&] {
+          if (LowerAscii(PathUtf8(archive.extension())) == ".pkg") {
+            std::string error;
+            auto pkg = NativeSongPkg::Open(archive, error, stop);
+            if (!pkg) {
+              library.rejected.push_back({PathUtf8(archive), std::move(error)});
+              return;
+            }
+            const auto groups = Ps3PkgGroups(*pkg);
+            if (groups.empty()) {
+              library.rejected.push_back({PathUtf8(archive), "PS3 package has no Rock Band song groups"});
+              return;
+            }
+            auto pkg_rap = archive;
+            pkg_rap.replace_extension(".rap");
+            RapFallbacks rap_fallbacks;
+            std::set<fs::path> licenses;
+            std::array<uint8_t, kNativePs3EdatHeaderSize> header;
+            for (const auto& group : groups) {
+              for (const auto& asset : group.assets) {
+                if (stop.stop_requested()) return;
+                if (asset.entry->size < header.size() ||
+                    !LowerAscii(PathUtf8(asset.relative.extension())).ends_with(".edat") ||
+                    !pkg->Read(*asset.entry, 0, header, error)) continue;
+                if (const auto rap = NativePs3MidiRapPath(header, archive.parent_path()); !rap.empty()) {
+                  const auto [fallbacks, added] = rap_fallbacks.try_emplace(rap);
+                  if (!added) continue;
+                  auto& candidates = fallbacks->second;
+                  AddRapFallback(candidates, rap, pkg_rap);
+                  add_shared_raps(rap, candidates, licenses);
+                  licenses.insert(rap);
+                  licenses.insert(candidates.begin(), candidates.end());
+                }
               }
             }
+            const auto generation = PkgGeneration(archive, *pkg, licenses);
+            if (!generation) {
+              library.rejected.push_back({PathUtf8(archive), "cannot fingerprint PS3 package"});
+              return;
+            }
+            std::vector<std::string> rejected;
+            append(archive, *generation, false, [&] { return PkgGeneration(archive, *pkg, licenses, true, stop); },
+                   [&](const GenerationTarget& target, const auto& key, uint32_t,
+                       uint64_t remaining, std::string& reason) {
+              return PreparePs3Pkg(*pkg, archive, groups, target, key, rap_fallbacks, licenses, song_ids,
+                                   *generation, remaining, rejected, reason, stop, deep_refresh);
+            }, &rejected);
+            for (auto& reason : rejected) {
+              library.rejected.push_back({PathUtf8(archive), std::move(reason)});
+            }
+            return;
           }
-          const auto generation = PkgGeneration(archive, *pkg, licenses);
+          const auto generation = ArchiveGeneration(archive);
           if (!generation) {
-            library.rejected.push_back({PathUtf8(archive), "cannot fingerprint PS3 package"});
-            continue;
+            library.rejected.push_back({PathUtf8(archive), "cannot fingerprint song archive"});
+            return;
           }
-          std::vector<std::string> rejected;
-          append(archive, *generation, false, [&] { return PkgGeneration(archive, *pkg, licenses, true, stop); },
-                 [&](const GenerationTarget& target, const auto& key, uint32_t,
-                     uint64_t remaining, std::string& reason) {
-            return PreparePs3Pkg(*pkg, archive, groups, target, key, rap_fallbacks, licenses, song_ids,
-                                 *generation, remaining, rejected, reason, stop, deep_refresh);
-          }, &rejected);
-          for (auto& reason : rejected) {
-            library.rejected.push_back({PathUtf8(archive), std::move(reason)});
-          }
-          continue;
-        }
-        const auto generation = ArchiveGeneration(archive);
-        if (!generation) {
-          library.rejected.push_back({PathUtf8(archive), "cannot fingerprint song archive"});
-          continue;
-        }
-        append(archive, *generation, true, [&] { return ArchiveGeneration(archive, true, stop); },
-               [&](const GenerationTarget& target, const auto& key, uint32_t id,
-                   uint64_t remaining, std::string& error) {
-          return PrepareArchive(archive, target, key, id, *generation, remaining, error, stop, deep_refresh);
+          append(archive, *generation, true, [&] { return ArchiveGeneration(archive, true, stop); },
+                 [&](const GenerationTarget& target, const auto& key, uint32_t id,
+                     uint64_t remaining, std::string& error) {
+            return PrepareArchive(archive, target, key, id, *generation, remaining, error, stop, deep_refresh);
+          });
         });
       }
       continue;
     }
-    std::string error;
-    const auto source = ClassifyFolder(files, error);
-    std::optional<std::string> generation;
-    if (source) generation = GenerationKey(*source);
-    if (!source || !generation) {
-      library.rejected.push_back({PathUtf8(directory),
-                                  error.empty() ? "cannot fingerprint native song files" : error});
-      continue;
-    }
+    scan_source([&] {
+      std::string error;
+      const auto source = ClassifyFolder(files, error);
+      std::optional<std::string> generation;
+      if (source) generation = GenerationKey(*source);
+      if (!source || !generation) {
+        library.rejected.push_back({PathUtf8(directory),
+                                    error.empty() ? "cannot fingerprint native song files" : error});
+        return;
+      }
 
-    append(directory, *generation, false, [&] { return GenerationKey(*source, true, stop); },
-           [&](const GenerationTarget& target, const auto& key, uint32_t id,
-               uint64_t remaining, std::string& reason) {
-      return PrepareFolder(*source, target, key, id, *generation, remaining, reason, stop, deep_refresh);
-    }, nullptr, source->ini, directory);
+      append(directory, *generation, false, [&] { return GenerationKey(*source, true, stop); },
+             [&](const GenerationTarget& target, const auto& key, uint32_t id,
+                 uint64_t remaining, std::string& reason) {
+        return PrepareFolder(*source, target, key, id, *generation, remaining, reason, stop, deep_refresh);
+      }, nullptr, source->ini, directory);
+    });
   }
-  if (!pending.empty() || entries_left == 0)
-    library.rejected.push_back({"native song folders", "directory scan limit reached"});
 }
 
 }  // namespace rb_blitz::fs

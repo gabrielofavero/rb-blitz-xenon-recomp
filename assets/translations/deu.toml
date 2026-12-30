@@ -34,6 +34,8 @@
 "recomp.credits.ultimate_developer" = "Entwickler von Ultimate 2.0"
 "recomp.credits.ultimate_heading" = "Rekompilierungsprojekt und Ultimate 2.0-Mod"
 "recomp.discovery.scanning" = "Suche nach Songs..."
+"recomp.discovery.checking_files" = "DLC-Dateien werden gepr?ft\n%i / %i"
+"recomp.discovery.scanning_count" = "Suche nach Songs\n%i / %i"
 "recomp.discovery.indexing" = "Songs werden indiziert..."
 "recomp.discovery.enumerating" = "Songs werden erfasst..."
 "recomp.discovery.mounting" = "Songs werden eingebunden..."

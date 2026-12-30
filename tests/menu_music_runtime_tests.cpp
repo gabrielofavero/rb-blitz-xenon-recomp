@@ -165,12 +165,12 @@ void TestNativeLibraryPublication() {
   rb_blitz::test::BeginCase("prepared native packages join and retire without replacing the open source");
 
   DrainQueuedPool();
-  QueueNativeLibraryPaths({"native-generation-one", "native-generation-one"});
+  QueueScannedLibraryPaths({"native-generation-one", "native-generation-one"});
   Configure(nullptr, {});
   CHECK_TRUE(g_pending_native_paths.has_value());
   g_packages = {"boot-package"};
   g_session.Discover(0, {{"menumusic0", "songs/xbox/xbox", "XboxSong"}});
-  ApplyNativeLibraryPathsLocked();
+  ApplyScannedLibraryPathsLocked();
   CHECK_EQ(g_native_packages.size(), 1u);
   CHECK_EQ(g_native_discovery.size(), 1u);
   const auto original = g_native_packages.at("native-generation-one");
@@ -179,13 +179,19 @@ void TestNativeLibraryPublication() {
   CHECK_TRUE(g_session.AdoptFirst(1));
   g_stream_song = 1;
 
-  QueueNativeLibraryPaths({"native-generation-two"});
-  ApplyNativeLibraryPathsLocked();
+  QueueScannedLibraryPaths({"native-generation-early"}, false);
+  ApplyScannedLibraryPathsLocked();
+  CHECK_TRUE(g_native_packages.contains("native-generation-one"));
+  CHECK_TRUE(g_native_packages.contains("native-generation-early"));
+  CHECK_TRUE(g_session.Usable(1));
+
+  QueueScannedLibraryPaths({"native-generation-two"});
+  ApplyScannedLibraryPathsLocked();
   CHECK_EQ(g_packages.size(), 1u);
   CHECK_EQ(g_native_packages.size(), 1u);
   CHECK_EQ(g_native_discovery.size(), 1u);
   const auto replacement = g_native_packages.at("native-generation-two");
-  CHECK_EQ(replacement, 2u);
+  CHECK_EQ(replacement, 3u);
   CHECK_TRUE(g_session.Usable(0));
   CHECK_FALSE(g_session.Usable(1));
   CHECK_TRUE(g_native_paths[0].empty());
@@ -197,14 +203,14 @@ void TestNativeLibraryPublication() {
   stale.songs = {{"menumusic1", "songs/pc/stale", "Stale"}};
   CHECK_TRUE(PublishPackage(stale));
   CHECK_EQ(g_session.Sources().size(), 2u);
-  CHECK_EQ(g_session.Discover(replacement, {{"menumusic2", "songs/pc/pc", "NativeSong"}}), 1u);
+  CHECK_EQ(g_session.Discover(replacement, {{"menumusic3", "songs/pc/pc", "NativeSong"}}), 1u);
 
   bool selected = true;
   g_play_selection.Audible(1);
   CHECK_TRUE(AnswerPlayQuery("rbbz-play/begin", &selected));
   CHECK_FALSE(selected);
 
-  QueueNativeLibraryPaths({"closing-title"});
+  QueueScannedLibraryPaths({"closing-title"});
   Configure(nullptr, {});
   CHECK_FALSE(g_pending_native_paths.has_value());
   g_stream_song = kNoIndex;
@@ -1018,15 +1024,27 @@ void TestColdOpeningPublication() {
   CHECK_TRUE(g_session.SongAt(0) >= 1);
   CHECK_TRUE(g_cache.Contains(0));
   CHECK_TRUE(!g_catalog_pending->at(0).songs.empty());
-  g_probing_package = 1;
+  QueueScannedLibraryPaths({root}, false);
+  ApplyScannedLibraryPathsLocked();
+  const auto native = g_native_packages.at(root);
+  g_queue.Reset();
+  g_queue.Start([](size_t) -> std::optional<PreparedPackage> { return {}; });
+  g_queue_started = true;
+  g_opening_packages = {1};
+  g_opening_cursor = 0;
+  g_probed_scanned_package = false;
+  SchedulePreparationLocked();
+  CHECK_TRUE(g_probing_package == native);
+  g_queue.Reset();
+  g_queue_started = false;
   PreparedPackage successor;
-  successor.index = 1;
-  successor.device = MakePreparedView(MountPath(1), root);
+  successor.index = native;
+  successor.device = MakePreparedView(MountPath(native), root);
   CHECK_TRUE(successor.device != nullptr);
-  successor.songs = {{"menumusic1", "songs/next/next", "NextSong"}};
+  successor.songs = {{"menumusic2", "songs/next/next", "NextSong"}};
   CHECK_TRUE(PublishPackage(successor));
   CHECK_EQ(g_session.Playlist().size(), 2u);
-  CHECK_TRUE(g_cache.Contains(1));
+  CHECK_TRUE(g_cache.Contains(native));
   CHECK_TRUE(NextPathLocked().starts_with("menumusic0:"));
   rb_blitz::test::BeginCase("Next works before a cold catalog finishes");
   std::array<uint8_t, 65536> memory{};
@@ -1048,7 +1066,7 @@ void TestColdOpeningPublication() {
   Store(base, kOldStream + kPositionOffset, 100);
   ApplyNavigatorCommand(base, ctx, kMusic);
   CHECK_EQ(g_session.Cursor(), 1u);
-  CHECK_TRUE(loaded.starts_with("menumusic1:"));
+  CHECK_TRUE(loaded.starts_with("menumusic2:"));
   CHECK_TRUE(g_nav_started);
   g_nav_request.reset();
   g_nav_started = false;
@@ -1057,7 +1075,9 @@ void TestColdOpeningPublication() {
   g_catalog_pending.reset();
   g_cache = MusicMountCache<MountedPackage>{};
   CHECK_TRUE(vfs.Unmount(MountPath(0)).has_value());
-  CHECK_TRUE(vfs.Unmount(MountPath(1)).has_value());
+  CHECK_TRUE(vfs.Unmount(MountPath(native)).has_value());
+  QueueScannedLibraryPaths({});
+  ApplyScannedLibraryPathsLocked();
   g_session = MusicSession{};
   g_play_selection.Stop();
   g_current_index = g_pending_index = -1;

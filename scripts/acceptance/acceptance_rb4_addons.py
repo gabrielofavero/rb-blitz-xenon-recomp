@@ -16,6 +16,7 @@ import tempfile
 import time
 
 from acceptance_song_versions import Run, ROOT, MENU, NEXT, A, B, DOWN
+from check_dlc_progress import DLC_PLAYBACK, NATIVE_SCAN, verify, verify_native_scan
 
 
 SUFFIXES = (".songdta_ps4", ".rbmid_ps4", ".mogg", ".mogg.dta", ".png_ps4")
@@ -144,6 +145,26 @@ def refresh_library(run, expected):
     run.capture("refreshed-menu")
 
 
+def capture_counted_scan(run, expected):
+    def scanning():
+        latest = list(NATIVE_SCAN.finditer(run.read_log()))
+        return latest and int(latest[-1][4]) == expected and int(latest[-1][3]) < expected
+
+    run.until(scanning, "counted native song scan", 90)
+    text = run.capture("scanning-songs")
+    if not re.search(rf"\b\d+\s*/\s*{expected}\b", text):
+        raise RuntimeError(f"Native scan count was missing from the guest frame: {text}")
+
+
+def verify_startup(run, expected, timeout):
+    run.until(lambda: DLC_PLAYBACK.search(run.read_log()), "advancing RB4 menu music", timeout)
+    log = run.read_log()
+    verify(log, ["menu"])
+    verify_native_scan(log, expected)
+    if re.search(r"shell_music: cannot mount .* as DLC menu music", log):
+        raise RuntimeError("Loose add-on assets reached the Xbox package music worker")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--addons", type=Path, required=True)
@@ -156,6 +177,7 @@ def main():
     route = parser.add_mutually_exclusive_group()
     route.add_argument("--play", action="store_true", help="Enter the final discovered song")
     route.add_argument("--refresh", action="store_true", help="Exercise native Refresh Songs")
+    route.add_argument("--startup", action="store_true", help="Verify the cold scan count and advancing menu music")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("This runner requires Windows")
@@ -168,19 +190,26 @@ def main():
         fixture = scratch / "dlc"
         titles = stage_addons(args.addons.resolve(strict=True), fixture, args.expected_count)
         run = Run(scratch, args.evidence.resolve())
+        case = "DLC-RB4-03" if args.startup else "DLC-RB4-02" if args.refresh else "DLC-RB4-01"
         try:
             run.start(args.edition, args.backend, False, fixture, args.timeout)
-            run.enter_library(menu_timeout=args.menu_timeout)
+            if args.startup:
+                run.enter_library(menu_timeout=args.menu_timeout,
+                                  during_loading=lambda: capture_counted_scan(run, args.expected_count),
+                                  before_library=lambda: verify_startup(run, args.expected_count, args.menu_timeout))
+            else:
+                run.enter_library(menu_timeout=args.menu_timeout)
             seen = verify_library(run, titles)
             if args.play:
                 enter_selected_song(run)
             if args.refresh:
                 refresh_library(run, args.expected_count)
             (args.evidence / "summary.json").write_text(json.dumps({
-                "case": "DLC-RB4-02" if args.refresh else "DLC-RB4-01",
+                "case": case,
                 "edition": args.edition, "backend": args.backend,
                 "songs": seen, "entered_gameplay": args.play,
                 "refreshed_library": args.refresh,
+                "verified_counted_scan_and_menu_music": args.startup,
                 "audio": "silent sink; audible output is not qualified",
             }, indent=2) + "\n", encoding="utf-8")
         except Exception as error:
@@ -189,7 +218,7 @@ def main():
             except Exception:
                 pass
             (args.evidence / "blocked.json").write_text(json.dumps({
-                "case": "DLC-RB4-02" if args.refresh else "DLC-RB4-01",
+                "case": case,
                 "edition": args.edition, "backend": args.backend,
                 "context": run.context(), "error": str(error),
             }, indent=2) + "\n", encoding="utf-8")
@@ -198,7 +227,7 @@ def main():
             run.stop()
             (args.evidence / "discovery.log").write_text(
                 "\n".join(line for line in run.read_log().splitlines()
-                          if re.search(r"dlc:|content_pipeline:|native.song|fatal|error", line, re.I)) + "\n",
+                          if re.search(r"dlc:|content_pipeline:|shell_music:|native.song|fatal|error", line, re.I)) + "\n",
                 encoding="utf-8")
 
 

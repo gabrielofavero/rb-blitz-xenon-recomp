@@ -20,6 +20,15 @@
       "host": "native_song_rb4 covers synthetic parsing/routing rejection. Run rb_blitz_native_song_rb4_tests ADDCONT EMPTY_CACHE 10 for cold, warm and deep-refresh import without game navigation.",
       "status": "Windows AMD64 host import passed: ten songs across cold, warm and deep refresh, 66 checks. All nine relevant CTest suites passed.",
       "remaining": "The --refresh route is available but was not run. Add/edit/remove fixtures, preserved scores and gameplay after native refresh remain unverified on every target."
+    },
+    {
+      "id": "DLC-RB4-03",
+      "edition": ["Retail", "Ultimate"],
+      "targets": ["Windows", "Linux", "macOS", "Xbox", "iOS", "Android"],
+      "fixture": "Extracted PS4 add-ons in an otherwise empty library with a cold cache. Use enough compatible songs to capture the active scan, within the preparation cache budget.",
+      "expected": "The scanning count advances within the single discovery bar, the menu plays an imported DLC stream, and loose add-on assets produce no Xbox package mount attempts.",
+      "windows": "Run acceptance_rb4_addons.py --addons ADDCONT --expected-count COUNT --evidence EVIDENCE --startup on each renderer. It saves a guest scan frame and verifies advancing playback with the silent audio sink.",
+      "remaining": "Live qualification is pending on every target. Check the active scan on Windows, then repeat with platform capture adapters and verify audible output."
     }
   ]
 }

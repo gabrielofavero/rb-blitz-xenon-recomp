@@ -1892,6 +1892,8 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool por
   const auto content_status = Node::Property({sym("rbbz_discovery_status")});
   const auto last_phase = Node::Property({sym("rbbz_discovery_last_phase")});
   const auto last_fill = Node::Property({sym("rbbz_discovery_last_fill")});
+  const auto last_scanned = Node::Property({sym("rbbz_discovery_last_scanned")});
+  const auto last_scan_total = Node::Property({sym("rbbz_discovery_last_scan_total")});
   auto* enter = PanelMethod(&staged, "server_connect_panel", "enter");
   auto* update = PanelMethod(&staged, "server_connect_panel", "update_state");
   if (!enter || !update || update->kids.size() < 3 ||
@@ -1911,8 +1913,12 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool por
   panel->kids.push_back(Node::Array({sym("rbbz_discovery_status"), Node::Int(0)}));
   panel->kids.push_back(Node::Array({sym("rbbz_discovery_last_phase"), Node::Int(-1)}));
   panel->kids.push_back(Node::Array({sym("rbbz_discovery_last_fill"), Node::Int(-1)}));
+  panel->kids.push_back(Node::Array({sym("rbbz_discovery_last_scanned"), Node::Int(-1)}));
+  panel->kids.push_back(Node::Array({sym("rbbz_discovery_last_scan_total"), Node::Int(0)}));
   const auto phase = Node::Var("rbbz_discovery_phase");
   const auto fill = Node::Var("rbbz_discovery_fill");
+  const auto scanned = Node::Var("rbbz_discovery_scanned");
+  const auto scan_total = Node::Var("rbbz_discovery_scan_total");
   const auto phase_label = [&](content_progress::Phase p, const char* token) {
     return Node::Array({Node::Int(static_cast<int>(p)), sym(token)});
   };
@@ -1924,8 +1930,18 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool por
       cmd({sym("if"), cmd({sym("&&"), content_status, cmd({sym("!"), pending})}),
           cmd({sym("do"),
               Node::Array({phase, discovery("phase")}),
-              cmd({sym("unless"), cmd({sym("=="), phase, last_phase}),
+              Node::Array({scanned, discovery("scanned")}),
+              Node::Array({scan_total, discovery("scan_total")}),
+              cmd({sym("unless"), cmd({sym("&&"), cmd({sym("=="), phase, last_phase}),
+                                           cmd({sym("&&"), cmd({sym("=="), scanned, last_scanned}),
+                                                cmd({sym("=="), scan_total, last_scan_total})})}),
                   set(last_phase, phase),
+                  set(last_scanned, scanned), set(last_scan_total, scan_total),
+                  cmd({sym("if_else"), cmd({sym("!"), is(scan_total, 0)}),
+                  cmd({sym("status.lbl"), sym("set_token_fmt"), cmd({sym("if_else"),
+                       is(phase, static_cast<int>(content_progress::Phase::kCheckingFiles)),
+                       sym("rbbz_discovery_checking_files"), sym("rbbz_discovery_scanning_count")}),
+                       scanned, scan_total}),
                   cmd({sym("status.lbl"), sym("set"), sym("text_token"),
                       cmd({sym("switch"), phase,
                           phase_label(content_progress::Phase::kScanning, "rbbz_discovery_scanning"),
@@ -1933,7 +1949,7 @@ bool AddGraphicsLoadingGate(std::vector<Node>* roots, std::string* why, bool por
                           phase_label(content_progress::Phase::kEnumerating, "rbbz_discovery_enumerating"),
                           phase_label(content_progress::Phase::kMounting, "rbbz_discovery_mounting"),
                           phase_label(content_progress::Phase::kFinalizing, "rbbz_discovery_finalizing"),
-                          sym(menu_options::kEnumeratingContentKey)})})})})})})}));
+                          sym(menu_options::kEnumeratingContentKey)})})})})})})})}));
   panel->kids.push_back(Node::Array({sym("rbbz_graphics_pending"),sym("FALSE")}));
   panel->kids.push_back(Node::Array({sym("rbbz_finish_graphics"),continuation}));
   panel->kids.push_back(Node::Array({sym("rbbz_begin_graphics"),cmd({sym("unless"),pending,
@@ -5435,6 +5451,8 @@ bool BuildMenuRecords(const RecordReader& read, const std::vector<std::string>& 
       }
       for (const auto& [token, key] : {
                std::pair{"rbbz_discovery_scanning", "recomp.discovery.scanning"},
+               std::pair{"rbbz_discovery_checking_files", "recomp.discovery.checking_files"},
+               std::pair{"rbbz_discovery_scanning_count", "recomp.discovery.scanning_count"},
                std::pair{"rbbz_discovery_indexing", "recomp.discovery.indexing"},
                std::pair{"rbbz_discovery_enumerating", "recomp.discovery.enumerating"},
                std::pair{"rbbz_discovery_mounting", "recomp.discovery.mounting"},

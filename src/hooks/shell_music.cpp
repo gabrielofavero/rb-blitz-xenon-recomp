@@ -44,6 +44,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -387,6 +388,7 @@ std::map<size_t, PackageVisibilityIdentity> g_visibility_identities;
 // Native packages are assigned IDs after the boot package range. Retired slots
 // are never reused because guest streams and navigation history keep their IDs.
 std::optional<std::vector<std::filesystem::path>> g_pending_native_paths;
+std::vector<std::filesystem::path> g_pending_native_additions;
 std::vector<std::filesystem::path> g_native_paths;
 std::map<std::filesystem::path, size_t> g_native_packages;
 std::deque<size_t> g_native_discovery;
@@ -497,6 +499,7 @@ constexpr size_t kPreloadJob = rb_blitz::shell_music::kNoIndex - 1;
 std::vector<size_t> g_opening_packages;
 size_t g_opening_cursor = 0;
 bool g_opening_selected = false;
+bool g_probed_scanned_package = false;
 std::optional<size_t> g_probing_package;
 
 // Bundled songs stay in the game's ARK and use native relative paths. They
@@ -745,31 +748,34 @@ void RetireColdLocked() {
                            retired, g_cache.Size(), g_session.Sources().size());
 }
 
-void ApplyNativeLibraryPathsLocked() {
-  if (!g_pending_native_paths) return;
-  std::set<std::filesystem::path> paths(g_pending_native_paths->begin(),
-                                        g_pending_native_paths->end());
-  g_pending_native_paths.reset();
-  paths.erase(std::filesystem::path{});
+void ApplyScannedLibraryPathsLocked() {
+  auto additions = std::exchange(g_pending_native_additions, {});
+  if (g_pending_native_paths) {
+    const std::set<std::filesystem::path> paths(g_pending_native_paths->begin(), g_pending_native_paths->end());
+    additions.insert(additions.begin(), std::make_move_iterator(g_pending_native_paths->begin()),
+                     std::make_move_iterator(g_pending_native_paths->end()));
+    g_pending_native_paths.reset();
+    std::set<size_t> retired;
+    std::erase_if(g_native_packages, [&](const auto& entry) {
+      if (paths.contains(entry.first)) return false;
+      g_native_paths[entry.second - g_packages.size()].clear();
+      retired.insert(entry.second);
+      return true;
+    });
+    g_session.RetirePackages(retired);
+    if (g_probing_package && retired.contains(*g_probing_package)) g_probing_package.reset();
+    std::erase_if(g_native_discovery, [&](size_t index) { return retired.contains(index); });
+  }
 
-  std::set<size_t> retired;
-  std::erase_if(g_native_packages, [&](const auto& entry) {
-    if (paths.contains(entry.first)) return false;
-    g_native_paths[entry.second - g_packages.size()].clear();
-    retired.insert(entry.second);
-    return true;
-  });
-  g_session.RetirePackages(retired);
-  std::erase_if(g_native_discovery, [&](size_t index) { return retired.contains(index); });
-
-  for (const auto& path : paths) {
+  for (auto& path : additions) {
+    if (path.empty()) continue;
     const size_t index = g_packages.size() + g_native_paths.size();
     if (!g_native_packages.emplace(path, index).second) continue;
     {
       std::lock_guard lock(g_package_prepare_mutex);
       g_deleting_paths.erase(path);
     }
-    g_native_paths.push_back(path);
+    g_native_paths.push_back(std::move(path));
     g_native_discovery.push_back(index);
   }
 }
@@ -818,28 +824,29 @@ bool PublishPackage(PreparedPackage& prepared) {
                 g_session.Sources().size());
     return true;
   }
-  if (g_session.PackageRetired(prepared.index)) return true;
   const bool probe = g_catalog_pending && g_probing_package == prepared.index;
+  const bool boot_probe = probe && prepared.index < g_packages.size();
   if (probe) g_probing_package.reset();
+  if (g_session.PackageRetired(prepared.index)) return true;
   if (!prepared.device) {
     g_session.BlockPackage(prepared.index);
     return true;
   }
-  auto probe_songs = probe ? prepared.songs : std::vector<PoolEntry>{};
+  auto probe_songs = boot_probe ? prepared.songs : std::vector<PoolEntry>{};
   if (prepared.visibility_identity) {
     g_visibility_identities.insert_or_assign(prepared.index, std::move(*prepared.visibility_identity));
     prepared.visibility_identity.reset();
     UpdateSongVisibilityLocked(prepared.index);
   }
   DiscoverSessionSongs(prepared.index, std::move(prepared.songs));
-  if (probe) {
-    if (prepared.index < g_catalog_pending->size()) {
-      auto& record = (*g_catalog_pending)[prepared.index];
-      if (!record.identity && record.songs.empty()) {
-        record.identity = prepared.catalog_identity;
-        record.songs = std::move(probe_songs);
-      }
+  if (boot_probe) {
+    auto& record = (*g_catalog_pending)[prepared.index];
+    if (!record.identity && record.songs.empty()) {
+      record.identity = prepared.catalog_identity;
+      record.songs = std::move(probe_songs);
     }
+  }
+  if (probe) {
     const bool opening = !g_opening_selected;
     const bool selected = opening
         ? g_session.PlanOpeningFromPackage(prepared.index, g_rng)
@@ -848,10 +855,13 @@ bool PublishPackage(PreparedPackage& prepared) {
     if (opening) g_opening_selected = true;
     const auto position = g_session.Playlist().size() - 1;
     const auto id = g_session.SongAt(position);
-    REXLOG_INFO("shell_music: cold {} draw: package {} of {}, song \"{}\" "
-                "(uniform package draw; full song catalog continues in background)",
-                opening ? "opening" : "successor", prepared.index, g_packages.size(),
-                PoolSongKey(g_session.Sources()[id]));
+    REXLOG_INFO("shell_music: cold {} draw: package {}, song \"{}\" ({} catalog source)",
+                opening ? "opening" : "successor", prepared.index,
+                PoolSongKey(g_session.Sources()[id]), boot_probe ? "boot" : "scanned");
+  }
+  if (!g_catalog_pending && g_packages.empty() && !g_opening_selected && !g_nav_request) {
+    g_opening_selected = g_session.PlanOpeningFromPackage(prepared.index, g_rng) ||
+        g_session.PlanSuccessorFromPackage(prepared.index, g_rng, /*play_next=*/true);
   }
   g_session.PlanAhead(g_rng);
   if (!WarmPackagesLocked().contains(prepared.index)) return true;
@@ -919,17 +929,21 @@ void SchedulePreparationLocked() {
     return;
   }
   if (g_catalog_pending) {
-    // Keep a small navigable window from randomly ordered DLC packages before
-    // the full metadata scan finishes. A priority probe can queue behind the
-    // catalog's current batch without waiting for all 1,777 packages.
+    // Alternate between boot candidates and newly prepared packages while the
+    // playlist needs tracks. Priority probes can queue between catalog batches.
     while (g_opening_cursor < g_opening_packages.size() &&
            g_session.PackageRetired(g_opening_packages[g_opening_cursor])) ++g_opening_cursor;
-    if (g_session.NeedsDiscovery() && g_opening_cursor < g_opening_packages.size()) {
+    const bool has_boot = g_opening_cursor < g_opening_packages.size();
+    const bool has_scanned = !g_native_discovery.empty();
+    if (g_session.NeedsDiscovery() && (has_boot || has_scanned)) {
       if (!g_probing_package) {
-        const auto package = g_opening_packages[g_opening_cursor];
+        const bool from_scan = has_scanned && (!has_boot || !g_probed_scanned_package);
+        const auto package = from_scan ? g_native_discovery.front() : g_opening_packages[g_opening_cursor];
         if (g_queue.Request(package, true)) {
           g_probing_package = package;
-          ++g_opening_cursor;
+          g_probed_scanned_package = from_scan;
+          if (from_scan) g_native_discovery.pop_front();
+          else ++g_opening_cursor;
         }
       }
       return;
@@ -1644,6 +1658,7 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_opening_packages.clear();
   g_opening_cursor = 0;
   g_opening_selected = false;
+  g_probed_scanned_package = false;
   g_probing_package.reset();
   g_play_selection.Stop();
   g_library_initialized = false;
@@ -1660,9 +1675,15 @@ void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   if (g_menu_music_enabled) EnableLibraryPool(true);
 }
 
-void QueueNativeLibraryPaths(std::vector<std::filesystem::path> paths) {
+void QueueScannedLibraryPaths(std::vector<std::filesystem::path> paths, bool complete) {
   std::lock_guard lock(g_mutex);
-  g_pending_native_paths = std::move(paths);
+  if (complete) {
+    g_pending_native_paths = std::move(paths);
+    g_pending_native_additions.clear();
+  } else {
+    g_pending_native_additions.insert(g_pending_native_additions.end(),
+        std::make_move_iterator(paths.begin()), std::make_move_iterator(paths.end()));
+  }
 }
 
 std::set<size_t> MenuPackageIndices(const std::filesystem::path& path) {
@@ -1842,7 +1863,7 @@ void PublishQueuedPool(bool during_loading) {
   const bool active = g_enabled && (during_loading || g_watch || g_watch_title || g_waiting_for_pool);
   g_catalog_io_allowed = !g_closing && active;
   if (g_closing || !g_queue_started || g_setting_up_music) return;
-  ApplyNativeLibraryPathsLocked();
+  ApplyScannedLibraryPathsLocked();
   g_queue.Pause(!active);
   if (!active) return;  // no new speculative I/O while gameplay owns audio
   if (!g_ready_package) g_ready_package = g_queue.Take();
@@ -1854,7 +1875,10 @@ void CloseQueuedPool() {
   std::lock_guard lock(g_mutex);
   // DLC may stage the next title's publication before Configure drains this
   // already closed queue. Discard only the closing title's pending snapshot.
-  if (!g_closing.exchange(true) && g_configured) g_pending_native_paths.reset();
+  if (!g_closing.exchange(true) && g_configured) {
+    g_pending_native_paths.reset();
+    g_pending_native_additions.clear();
+  }
   g_catalog_io_allowed = false;
   BootMusicHandoff().Stop();
   NowPlaying().Reset();
@@ -1882,7 +1906,7 @@ bool HasPool() {
   std::lock_guard<std::mutex> lock(g_mutex);
   const bool has_base = !g_session.Sources().empty() && g_session.Package(0) == kBasePackage;
   return MenuMusicEnabled() && g_file_system && g_mount_diagnostics && !g_buffers.empty() &&
-      (has_base || !g_packages.empty() || !g_native_packages.empty() ||
+      (has_base || !g_packages.empty() || !g_native_packages.empty() || !g_pending_native_additions.empty() ||
                        (g_pending_native_paths && !g_pending_native_paths->empty()));
 }
 

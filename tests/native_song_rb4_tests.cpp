@@ -132,6 +132,15 @@ int main(int argc, char** argv) {
   }
   texture.pop_back(); CHECK_FALSE(ReadNativeRb4Artwork(texture, error));
 
+  BeginCase("only container candidates enter the speculative music boot walk");
+  for (const char* asset : {"title.SONGDTA_PS4", "chart.rbmid_ps4", "audio.mogg.dta",
+                            "covers.png_ps4", "param.sfo", "fuzz.rbsong", "album.png",
+                            "guitar.ogg", "disc.pkg", "dlc.sng"}) {
+    CHECK_TRUE(IsNativeSongAssetPath(asset));
+  }
+  CHECK_FALSE(IsNativeSongAssetPath("flat-dlc"));
+  CHECK_FALSE(IsNativeSongAssetPath("import.CON"));
+
   // Opt-in import probe: rb_blitz_native_song_rb4_tests ADDCONT EMPTY_CACHE EXPECTED_COUNT.
   // Source songs stay read-only; caller owns and cleans the isolated cache.
   if (argc == 4) {
@@ -145,7 +154,17 @@ int main(int argc, char** argv) {
     CHECK_FALSE(fs::exists(cache));
     if (fs::exists(cache)) return 1;
     LibraryScanResult cold;
-    AppendNativeSongFolders({root}, cache, cold);
+    uint32_t samples = 0;
+    std::vector<fs::path> music_paths;
+    NativeSongScanObserver observer{
+        [&](uint32_t scanned, uint32_t total) {
+          CHECK_EQ(total, expected);
+          CHECK_EQ(scanned, samples++);
+        },
+        [&](const fs::path& path) { music_paths.push_back(path); }};
+    AppendNativeSongFolders({root}, cache, cold, false, {}, false, observer);
+    CHECK_EQ(samples, expected + 1);
+    CHECK_EQ(music_paths.size(), expected);
     for (const auto& rejection : cold.rejected) {
       std::fprintf(stderr, "%s: %s\n", rejection.entry.c_str(), rejection.reason.c_str());
     }
@@ -158,6 +177,7 @@ int main(int argc, char** argv) {
     CHECK_TRUE(refreshed.rejected.empty()); CHECK_EQ(refreshed.items.size(), expected);
     for (size_t i = 0; i < std::min(cold.items.size(), warm.items.size()); ++i) {
       CHECK_TRUE(cold.items[i].host_path == warm.items[i].host_path);
+      if (i < music_paths.size()) CHECK_TRUE(cold.items[i].host_path == music_paths[i]);
       if (i < refreshed.items.size()) CHECK_TRUE(cold.items[i].host_path == refreshed.items[i].host_path);
       CHECK_TRUE(fs::is_regular_file(cold.items[i].host_path / "songs/songs.dta"));
     }

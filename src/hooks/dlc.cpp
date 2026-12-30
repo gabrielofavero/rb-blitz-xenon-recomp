@@ -74,6 +74,7 @@
 #include <exception>
 #include <future>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -289,6 +290,59 @@ struct NativeFolderScan {
   bool operator==(const NativeFolderScan&) const = default;
 };
 
+struct LibraryScanState {
+  fs::DlcHeaderScanProgress headers;
+  std::mutex mutex;
+  uint32_t scanned = 0;
+  uint32_t total = 0;
+  std::vector<std::filesystem::path> ready;
+
+  fs::NativeSongScanObserver Observe(bool publish_music) {
+    fs::NativeSongScanObserver observer;
+    observer.progress = [this](uint32_t current, uint32_t expected) {
+      const std::lock_guard lock(mutex);
+      scanned = current;
+      total = expected;
+    };
+    if (publish_music) {
+      observer.prepared = [this](const auto& path) {
+        const std::lock_guard lock(mutex);
+        ready.push_back(path);
+      };
+    }
+    return observer;
+  }
+
+  void ShowProgress() {
+    uint32_t current, expected;
+    {
+      const std::lock_guard lock(mutex);
+      current = scanned;
+      expected = total;
+    }
+    if (!expected) {
+      const auto files = headers.total.load(std::memory_order_relaxed);
+      if (files) {
+        const auto checked = headers.checked.load(std::memory_order_relaxed);
+        content_progress::ObserveDiscoveryGate(content_progress::Phase::kCheckingFiles,
+            static_cast<uint32_t>(std::min<size_t>(checked, UINT32_MAX)),
+            static_cast<uint32_t>(std::min<size_t>(files, UINT32_MAX)));
+        return;
+      }
+    }
+    content_progress::ObserveDiscoveryGate(content_progress::Phase::kScanning, current, expected);
+  }
+
+  void PublishReadyMusic() {
+    std::vector<std::filesystem::path> paths;
+    {
+      const std::lock_guard lock(mutex);
+      paths.swap(ready);
+    }
+    if (!paths.empty()) shell_music::QueueScannedLibraryPaths(std::move(paths), false);
+  }
+};
+
 NativeFolderScan NativeFolderConfig(const std::vector<std::filesystem::path>& library_roots,
                                     const std::filesystem::path& root, bool has_root,
                                     const std::filesystem::path& cache_root) {
@@ -346,12 +400,13 @@ void WriteBadSongReports(const NativeFolderScan& config, const fs::LibraryScanRe
 }
 
 void ScanNativeFolders(const NativeFolderScan& config, fs::LibraryScanResult& library,
-                       bool retry_rejected, std::stop_token stop, bool deep_refresh = false) {
+                       bool retry_rejected, std::stop_token stop, bool deep_refresh,
+                       const fs::NativeSongScanObserver& observer) {
   if (config.roots.empty()) return;
   const auto start = std::chrono::steady_clock::now();
   const auto before = library.items.size();
   fs::AppendNativeSongFolders(config.roots, config.cache, library, retry_rejected, stop,
-                             deep_refresh);
+                             deep_refresh, observer);
   WriteBadSongReports(config, library, stop);
   REXLOG_INFO("dlc: native song scan found {} package(s) from {} root(s) in {:.3f} ms",
               library.items.size() - before, config.roots.size(),
@@ -368,6 +423,7 @@ struct BootScanJob {
   NativeFolderScan native_folders;
   std::future<BootScanResult> result;
   std::stop_source stop;
+  std::shared_ptr<LibraryScanState> scan_state;
 };
 
 // Only the app setup thread owns this slot. The worker owns its paths and
@@ -386,26 +442,25 @@ void LogLibraryTiming(std::string_view route, const fs::LibraryScanResult& libra
               stats.walk_ms, stats.header_ms);
 }
 
-std::future<BootScanResult> StartBootScan(const std::vector<std::filesystem::path>& roots,
-                                          const std::filesystem::path& extracted_root,
-                                          const std::filesystem::path& cache_path,
-                                          uint32_t content_type, uint32_t threads,
-                                          NativeFolderScan native_folders,
-                                          std::stop_token stop,
-                                          bool use_cache = true) {
+void StartBootScan(BootScanJob& job, bool use_cache = true) {
   std::promise<BootScanResult> promise;
-  auto result = promise.get_future();
-  std::thread([roots, extracted_root, cache_path, content_type, threads, use_cache, stop,
-               native_folders = std::move(native_folders),
+  job.result = promise.get_future();
+  job.scan_state = std::make_shared<LibraryScanState>();
+  std::thread([roots = job.roots, extracted_root = job.extracted_root, cache_path = job.cache_path,
+               content_type = job.content_type, threads = job.threads, use_cache,
+               stop = job.stop.get_token(), native_folders = job.native_folders,
+               scan_state = job.scan_state,
                promise = std::move(promise)]() mutable {
     try {
       const auto started = std::chrono::steady_clock::now();
       fs::LibraryScanCacheStats cache;
       auto library = use_cache
-          ? fs::ScanDlcLibrariesCached(roots, cache_path, content_type, threads, &cache, extracted_root)
-          : fs::ScanDlcLibraries(roots, content_type, threads, extracted_root, &cache);
+          ? fs::ScanDlcLibrariesCached(roots, cache_path, content_type, threads, &cache,
+                                       extracted_root, &scan_state->headers)
+          : fs::ScanDlcLibraries(roots, content_type, threads, extracted_root, &cache,
+                                 &scan_state->headers);
       LogLibraryTiming("boot", library, cache);
-      ScanNativeFolders(native_folders, library, false, stop);
+      ScanNativeFolders(native_folders, library, false, stop, false, scan_state->Observe(true));
       const double scan_ms = std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - started).count();
       promise.set_value({std::move(library), cache, scan_ms});
@@ -413,7 +468,6 @@ std::future<BootScanResult> StartBootScan(const std::vector<std::filesystem::pat
       promise.set_exception(std::current_exception());
     }
   }).detach();
-  return result;
 }
 
 // A first-time library has no identity cache. Collect candidates without opening
@@ -455,7 +509,8 @@ std::vector<std::filesystem::path> WalkLibraryCandidates(
             if (depth < fs::kMaxDlcFolderDepth && !fs::IsStoreStagingEntryName(fs::Utf8FileName(path))) {
               pending.push_back({path, depth + 1, root});
             }
-          } else if (!extracted_only && fs::Utf8FileName(path) != fs::kBadSongsReportName) {
+          } else if (!extracted_only && fs::Utf8FileName(path) != fs::kBadSongsReportName &&
+                     !fs::IsNativeSongAssetPath(path)) {
             paths.push_back(path);
           }
         }
@@ -479,7 +534,8 @@ std::vector<std::filesystem::path> WalkLibraryCandidates(
           pending.push_back({entry.path(), depth + 1, root});
         }
         ec.clear();
-      } else if (!extracted_only && std::filesystem::is_regular_file(status)) {
+      } else if (!extracted_only && std::filesystem::is_regular_file(status) &&
+                 !fs::IsNativeSongAssetPath(entry.path())) {
         paths.push_back(entry.path());
       }
     }
@@ -504,16 +560,16 @@ fs::LibraryScanResult ScanLibrary(const std::vector<std::filesystem::path>& root
                                   const std::filesystem::path& identity_cache,
                                   uint32_t force_content_type, uint32_t scan_threads,
                                   const NativeFolderScan& native_folders, std::stop_token stop,
-                                  const char* when, bool deep_refresh) {
+                                  const char* when, bool deep_refresh, LibraryScanState& scan_state) {
   const auto start = std::chrono::steady_clock::now();
   fs::LibraryScanCacheStats stats;
   fs::LibraryScanResult result = deep_refresh
       ? fs::RescanDlcLibraries(roots, identity_cache, force_content_type, scan_threads, &stats,
-                               extracted_root, store::LegacyPackageCheck())
+                               extracted_root, store::LegacyPackageCheck(), &scan_state.headers)
       : fs::ScanDlcLibrariesCached(roots, identity_cache, force_content_type, scan_threads, &stats,
-                                   extracted_root);
+                                   extracted_root, &scan_state.headers);
   LogLibraryTiming(when, result, stats);
-  ScanNativeFolders(native_folders, result, true, stop, deep_refresh);
+  ScanNativeFolders(native_folders, result, true, stop, deep_refresh, scan_state.Observe(false));
   REXLOG_INFO("dlc: {} scanned roots='{}' content_type={:08X} packages={} files={} scan_ms={:.3f}",
               when, JoinLibraryRoots(roots), force_content_type, result.items.size(),
               result.files_seen,
@@ -586,10 +642,16 @@ bool IsPreparedSongPath(const std::filesystem::path& path) {
       path.parent_path().parent_path() == g_native_folders.cache;
 }
 
-void PublishNativeMusicPaths() {
-  auto paths = LibraryPackagePaths();
-  std::erase_if(paths, [](const auto& path) { return !IsPreparedSongPath(path); });
-  shell_music::QueueNativeLibraryPaths(std::move(paths));
+void PublishScannedMusicPaths() {
+  std::vector<std::filesystem::path> paths;
+  {
+    const std::lock_guard lock(g_package_paths_mutex);
+    const std::set<std::filesystem::path> boot(g_boot_candidate_paths.begin(), g_boot_candidate_paths.end());
+    for (const auto& path : g_package_paths) {
+      if (!boot.contains(path)) paths.push_back(path);
+    }
+  }
+  shell_music::QueueScannedLibraryPaths(std::move(paths));
 }
 
 void RebuildPackagePaths(const std::vector<fs::LibraryItem>& library) {
@@ -635,6 +697,7 @@ std::atomic<bool> g_refresh_publishing{false};
 struct RefreshWorker {
   std::thread thread;
   std::stop_source stop;
+  std::shared_ptr<LibraryScanState> scan_state;
   ~RefreshWorker() {
     stop.request_stop();
     if (thread.joinable()) {
@@ -657,7 +720,7 @@ struct RefreshScan {
   std::map<std::filesystem::path, LibraryPackageSource> sources;
 };
 
-RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
+RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh, LibraryScanState& scan_state) {
   const std::lock_guard lock(g_library_io_mutex);
   auto roots = g_library_roots;
   auto native_folders = g_native_folders;
@@ -670,7 +733,7 @@ RefreshScan ScanLibraryForRefresh(std::stop_token stop, bool deep_refresh) {
   }
   const fs::LibraryScanResult library =
       ScanLibrary(roots, g_extracted_root, g_identity_cache_path, g_force_content_type, g_scan_threads,
-                  native_folders, stop, "the refresh", deep_refresh);
+                  native_folders, stop, "the refresh", deep_refresh, scan_state);
 
   RefreshScan scan;
   scan.deletion = store::PendingDeletionRefresh();
@@ -708,8 +771,10 @@ void StartRefreshWorker(const char* why, bool deep_refresh) {
               "the frame keeps drawing",
               why, g_library_roots.size());
   g_refresh_worker.stop = std::stop_source();
-  g_refresh_worker.thread = std::thread([stop = g_refresh_worker.stop.get_token(), deep_refresh] {
-    RefreshScan scan = ScanLibraryForRefresh(stop, deep_refresh);
+  g_refresh_worker.scan_state = std::make_shared<LibraryScanState>();
+  g_refresh_worker.thread = std::thread([stop = g_refresh_worker.stop.get_token(), deep_refresh,
+                                         scan_state = g_refresh_worker.scan_state] {
+    RefreshScan scan = ScanLibraryForRefresh(stop, deep_refresh, *scan_state);
     if (stop.stop_requested()) {
       g_refresh_state.Reset();
       return;
@@ -778,9 +843,7 @@ void PrepareBootLibraryScan(const std::filesystem::path& game_data_root,
   // content-discovery screen, so cold I/O cannot hold up the first guest frame.
   // A known cache is cheap to validate and can overlap graphics setup here.
   if (std::filesystem::is_regular_file(identity_cache_path, ec) && !ec) {
-    job.result = StartBootScan(job.roots, job.extracted_root, identity_cache_path,
-                               job.content_type, job.threads, job.native_folders,
-                               job.stop.get_token());
+    StartBootScan(job);
     REXLOG_INFO("dlc: started cached boot library scan during graphics setup");
   } else {
     REXLOG_INFO("dlc: identity cache absent; first header scan will start on the "
@@ -866,7 +929,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   g_extracted_root = structured ? root : std::filesystem::path{};
   g_native_folders = NativeFolderConfig(library_roots, root, is_directory,
                                         REX_PATHS().cache_root.Get());
-  shell_music::QueueNativeLibraryPaths({});
+  shell_music::QueueScannedLibraryPaths({});
   g_force_content_type = force_content_type;
   g_scan_threads = rb_blitz::settings::title::dlc_scan_threads.Get();
 
@@ -1010,7 +1073,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
   } else if (!g_extracted_root.empty() || !g_native_folders.roots.empty()) {
     if (g_boot_scan) g_boot_scan->stop.request_stop();
     g_boot_scan.emplace(BootScanJob{library_roots, g_extracted_root, identity_cache_path, force_content_type,
-                                    g_scan_threads, g_native_folders, {}, {}});
+                                    g_scan_threads, g_native_folders, {}, {}, {}});
     scan_deferred = true;
   } else {
     // A setup-time configuration mismatch is exceptional. Read the resolved
@@ -1132,7 +1195,7 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
                        rex::kernel::XContentType(item.content_type)});
     }
     if (!PublishSources(content_manager, std::move(items))) return false;
-    PublishNativeMusicPaths();
+    PublishScannedMusicPaths();
     // Starts with the count the way the structured line does, so the acceptance
     // harness's `dlc: (\d+) package\(s\)` reads either source.
     REXLOG_INFO("dlc: {} package(s), {} not a container, in {} file(s) walked ({}) in {} "
@@ -1155,17 +1218,17 @@ bool PublishInitialScanIfReady() {
   }
   if (!g_boot_scan->result.valid()) {
     const bool use_cache = g_initial_scan_failures == 0;
-    g_boot_scan->result = StartBootScan(g_boot_scan->roots, g_boot_scan->extracted_root, g_boot_scan->cache_path,
-                                       g_boot_scan->content_type, g_boot_scan->threads,
-                                       g_boot_scan->native_folders,
-                                       g_boot_scan->stop.get_token(),
-                                       use_cache);
+    StartBootScan(*g_boot_scan, use_cache);
+    g_boot_scan->scan_state->ShowProgress();
     REXLOG_INFO("dlc: initial header scan started behind the native discovery screen "
                 "(cache={})", use_cache ? "enabled" : "disabled after error");
     return false;
   }
-  if (g_boot_scan->result.wait_for(std::chrono::milliseconds(0)) !=
-      std::future_status::ready) return false;
+  g_boot_scan->scan_state->ShowProgress();
+  if (g_boot_scan->result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+    g_boot_scan->scan_state->PublishReadyMusic();
+    return false;
+  }
 
   BootScanResult completed;
   try {
@@ -1173,16 +1236,13 @@ bool PublishInitialScanIfReady() {
   } catch (const std::exception& error) {
     if (++g_initial_scan_failures <= 1) {
       REXLOG_WARN("dlc: initial scan failed ({}); retrying without cache", error.what());
-      g_boot_scan->result = StartBootScan(g_boot_scan->roots, g_boot_scan->extracted_root, g_boot_scan->cache_path,
-                                         g_boot_scan->content_type, g_boot_scan->threads,
-                                         g_boot_scan->native_folders,
-                                         g_boot_scan->stop.get_token(),
-                                         false);
+      StartBootScan(*g_boot_scan, false);
       return false;
     }
     REXLOG_ERROR("dlc: initial scan failed twice ({}); continuing without flat DLC", error.what());
     ui::notifications::Post("dlc.discovery", ui::notifications::Level::kError,
         std::string(localization::Text("recomp.library.discovery.title")), std::string(localization::Text("recomp.library.discovery.failed")));
+    PublishScannedMusicPaths();
     g_boot_scan.reset();
     g_initial_scan_pending = false;
     return true;
@@ -1205,12 +1265,13 @@ bool PublishInitialScanIfReady() {
   if (!published) {
     ui::notifications::Post("dlc.discovery", ui::notifications::Level::kError,
         std::string(localization::Text("recomp.library.discovery.title")), std::string(localization::Text("recomp.library.discovery.unavailable")));
+    PublishScannedMusicPaths();
     g_boot_scan.reset();
     g_initial_scan_pending = false;
     return true;
   }
   RebuildPackagePaths(completed.library.items);
-  PublishNativeMusicPaths();
+  PublishScannedMusicPaths();
   LogLibraryScanWarnings(completed.library);
   g_content_count = g_structured_paths.size() + completed.library.items.size();
   rb_blitz::store::InvalidateLibrary();
@@ -1297,7 +1358,7 @@ void PublishPendingRefresh() {
     g_package_paths = std::move(paths);
     g_package_sources = std::move(sources);
   }
-  if (content_changed || deletion) PublishNativeMusicPaths();
+  if (content_changed || deletion) PublishScannedMusicPaths();
   // The list just changed, so the store's Downloaded index (Ã‚Â§3.2) is stale: drop it rather than
   // letting a page keep marking songs the library no longer (or newly) holds.
   rb_blitz::store::InvalidateLibrary(deep_refresh);
@@ -1325,10 +1386,17 @@ bool RefreshReadyForDiscovery(bool needs_install_catalog) {
     return false;
   };
   if (store::PackageDeletionInProgress()) return scanning();
-  if (!PublishInitialScanIfReady()) return scanning();
+  if (!PublishInitialScanIfReady()) return false;
   // Check running first: Finish() publishes pending before clearing running.
   // A scan that finishes during this check is picked up on the next frame.
-  if (g_refresh_state.Running()) return scanning();
+  if (g_refresh_state.Running()) {
+    const std::lock_guard worker_lock(g_refresh_worker_mutex);
+    if (g_refresh_worker.scan_state) {
+      g_refresh_worker.scan_state->ShowProgress();
+      return false;
+    }
+    return scanning();
+  }
   PublishPendingRefresh();
   {
     const std::lock_guard worker_lock(g_refresh_worker_mutex);

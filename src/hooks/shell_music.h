@@ -28,14 +28,13 @@ void PrepareBootCatalog(const std::filesystem::path& cache_path);
 // Hooks the engine's shell-music loader (0x82757F50) so that, with R9 on, every track
 // the menu asks for is a bundled or loaded DLC song rather than the title's own
 // three shell tracks. Bundled songs stream natively from the game archive.
-// DLC packages are mounted read-only from the boot's stable path candidates, so
-// nothing is copied and nothing under game/ is written. Cold boot validation may
-// complete later; a candidate that is not a package fails background preparation.
+// DLC audio streams from read-only package mounts. The worker validates boot
+// candidates and accepts additional packages as the library imports them.
 //
 // Call once from RbBlitzApp::OnPostLoadXexImage(), after dlc::Configure(): it reads the
 // bundled catalog and the DLC layer's early path candidates. Cached metadata supplies
-// uniform song selection independently of mount readiness; a cold catalog is built in
-// bounded worker batches only after the main menu is ready. Native music covers the wait.
+// uniform song selection independently of mount readiness. A cold catalog is built
+// in bounded worker batches alongside playback from available packages.
 // A small rolling cache is prepared during native cache loading and menu playback. With the toggle off
 // it leaves the title's tracks in control; the independent navigator can still move them.
 void Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& game_data_root);
@@ -45,10 +44,10 @@ void QueueMusicSettings(bool library, bool navigation, bool player);
 bool NavigationEnabled();
 bool MusicPlayerEnabled();
 
-// Post the complete set of published native package paths. Each path identifies
-// immutable prepared assets. The next guest poll reconciles this set with the
-// session, keeping active file leases and the existing Xbox package indices.
-void QueueNativeLibraryPaths(std::vector<std::filesystem::path> paths);
+// Post packages outside the boot catalog. A running import can append immutable
+// prepared packages as they become ready. A completed scan reconciles the full
+// set while preserving active file leases and boot catalog indices.
+void QueueScannedLibraryPaths(std::vector<std::filesystem::path> paths, bool complete = true);
 
 // Reserves an idle package while the deletion worker operates on its host path.
 // A nonempty reason means audio holds a lease and the package was left active.

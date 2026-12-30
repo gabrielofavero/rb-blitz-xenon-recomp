@@ -34,6 +34,8 @@
 "recomp.credits.ultimate_developer" = "Desenvolvedor do Ultimate 2.0"
 "recomp.credits.ultimate_heading" = "Projeto de recompilação e mod Ultimate 2.0"
 "recomp.discovery.scanning" = "Procurando músicas..."
+"recomp.discovery.checking_files" = "Verificando arquivos de DLC\n%i / %i"
+"recomp.discovery.scanning_count" = "Procurando m?sicas\n%i / %i"
 "recomp.discovery.indexing" = "Indexando músicas..."
 "recomp.discovery.enumerating" = "Identificando músicas..."
 "recomp.discovery.mounting" = "Montando músicas..."

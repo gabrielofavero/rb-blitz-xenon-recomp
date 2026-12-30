@@ -4,7 +4,9 @@ This project supports multiple formats, including Xbox 360 DLC, PlayStation 3 DL
 
 In terms of organization, you have many options. You can put all packages directly into the dir or organize them into multiple folders and subfolders. We search up to 32 folders deep, so go nuts.
 
-Blitz looks for compatible songs at startup, when you use **Refresh Songs**, and when you refresh after a store download. The loading panel names the current work and uses one progress bar as songs are discovered and mounted. The first scan of new songs can take longer. Blitz saves the prepared files in its cache for later scans.
+Blitz looks for compatible songs at startup, when you use **Refresh Songs**, and when you refresh after a store download. The loading panel uses one progress bar and shows how many files or import sources it has checked once the total is known. A pack or archive can contain several songs and counts as one import source. The first scan of new songs can take longer. Blitz saves the prepared files in its cache for later scans.
+
+With **Background Music** set to **Library**, compatible DLC can play regardless of its source format. Blitz can queue imported songs as soon as it prepares them.
 
 Blitz also caches song details for unchanged Xbox 360 packages when it can
 verify their file information. Use **Refresh Songs** after editing or replacing

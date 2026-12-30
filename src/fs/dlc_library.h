@@ -768,6 +768,11 @@ inline bool SaveIdentityCache(const std::filesystem::path& path, const IdentityC
 // song catalog to prove that a legacy package may keep its guest filename.
 using ConfirmLegacyDlcPackage = std::function<bool(const std::filesystem::path&)>;
 
+struct DlcHeaderScanProgress {
+  std::atomic<std::size_t> checked{0};
+  std::atomic<std::size_t> total{0};
+};
+
 // Walks real directories in each root up to kMaxDlcFolderDepth, skipping directory
 // symlinks, and returns one item per mountable container. A missing root is reported.
 //
@@ -785,7 +790,12 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
                                               const std::filesystem::path& cache_path,
                                               LibraryScanCacheStats* cache_stats,
                                               const std::filesystem::path& structured_root,
-                                              const ConfirmLegacyDlcPackage* revalidate = nullptr) {
+                                              const ConfirmLegacyDlcPackage* revalidate = nullptr,
+                                              DlcHeaderScanProgress* progress = nullptr) {
+  if (progress) {
+    progress->total.store(0, std::memory_order_relaxed);
+    progress->checked.store(0, std::memory_order_relaxed);
+  }
   LibraryScanCacheStats stats;
   detail::IdentityCache cached;
   if (!cache_path.empty()) stats.loaded = detail::LoadIdentityCache(cache_path, &cached);
@@ -958,6 +968,11 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
     outcome.guest_revision = unchanged ? previous->guest_revision : outcome.header_fingerprint;
   };
 
+  if (progress) progress->total.store(jobs.size(), std::memory_order_relaxed);
+  const auto check_one = [&](std::size_t index) {
+    read_one(index);
+    if (progress) progress->checked.fetch_add(1, std::memory_order_relaxed);
+  };
   uint32_t threads = scan_threads == 0 ? DefaultDlcScanThreads() : scan_threads;
   if (jobs.size() < kMinParallelScanFiles) {
     threads = 1;
@@ -965,7 +980,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
 
   if (threads <= 1) {
     for (std::size_t i = 0; i < jobs.size(); ++i) {
-      read_one(i);
+      check_one(i);
     }
   } else {
     std::atomic<std::size_t> next{0};
@@ -978,7 +993,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
           if (index >= jobs.size()) {
             break;
           }
-          read_one(index);
+          check_one(index);
         }
       });
     }
@@ -1069,8 +1084,10 @@ inline LibraryScanResult ScanDlcLibraries(const std::vector<std::filesystem::pat
                                           const uint32_t force_content_type = 0,
                                           const uint32_t scan_threads = 0,
                                           const std::filesystem::path& structured_root = {},
-                                          LibraryScanCacheStats* stats = nullptr) {
-  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, {}, stats, structured_root);
+                                          LibraryScanCacheStats* stats = nullptr,
+                                          DlcHeaderScanProgress* progress = nullptr) {
+  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, {}, stats, structured_root,
+                             nullptr, progress);
 }
 
 // A boot scan reuses raw header identities for files whose path, size and mtime have
@@ -1080,8 +1097,10 @@ inline LibraryScanResult ScanDlcLibrariesCached(const std::vector<std::filesyste
                                                 const uint32_t force_content_type = 0,
                                                 const uint32_t scan_threads = 0,
                                                 LibraryScanCacheStats* stats = nullptr,
-                                                const std::filesystem::path& structured_root = {}) {
-  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, cache_path, stats, structured_root);
+                                                const std::filesystem::path& structured_root = {},
+                                                DlcHeaderScanProgress* progress = nullptr) {
+  return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, cache_path, stats, structured_root,
+                             nullptr, progress);
 }
 
 inline LibraryScanResult RescanDlcLibraries(const std::vector<std::filesystem::path>& roots,
@@ -1089,9 +1108,10 @@ inline LibraryScanResult RescanDlcLibraries(const std::vector<std::filesystem::p
                                            uint32_t force_content_type, uint32_t scan_threads,
                                            LibraryScanCacheStats* stats,
                                            const std::filesystem::path& structured_root,
-                                           const ConfirmLegacyDlcPackage& confirm_legacy) {
+                                           const ConfirmLegacyDlcPackage& confirm_legacy,
+                                           DlcHeaderScanProgress* progress = nullptr) {
   return ScanDlcLibrariesImpl(roots, force_content_type, scan_threads, cache_path, stats,
-                             structured_root, &confirm_legacy);
+                             structured_root, &confirm_legacy, progress);
 }
 
 }  // namespace rb_blitz::fs

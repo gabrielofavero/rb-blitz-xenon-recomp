@@ -9,7 +9,7 @@ void Configure();
 // Retire queued pacing writes and restore the player value before title unload.
 void Close();
 bool IsFramerateUncapped();
-void ObserveDiscoveryGate(Phase phase);
+void ObserveDiscoveryGate(Phase phase, uint32_t scanned = 0, uint32_t scan_total = 0);
 void ObserveGraphics(uint64_t current, uint64_t total);
 bool ViewQuery(std::string_view path, uint32_t* answer);
 // UIManager::Poll supplies the focused panel and transition state.

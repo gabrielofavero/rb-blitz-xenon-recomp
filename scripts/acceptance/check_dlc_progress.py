@@ -10,6 +10,8 @@ FILL = re.compile(r"content_pipeline: progress attempt=(\d+) phase=(\w+) percent
 END = re.compile(r"content_pipeline: (usable menu|abandoned) attempt=(\d+)\b.*\bprogress=(-?\d+)\b")
 CATALOG_PENDING = "dlc: native discovery started; catalog_ready=false"
 DLC_PLAYBACK = re.compile(r"shell_music: .* started playback .* source_kind=dlc\b")
+NATIVE_SCAN = re.compile(r"content_pipeline: progress attempt=(\d+) phase=scanning "
+                         r"percent=(\d+) scanned=(\d+)/(\d+)\b")
 
 
 def verify_early_dlc_music(log):
@@ -24,6 +26,24 @@ def verify_early_dlc_music(log):
                 END.search(line)):
             break
     raise ValueError("no cold DLC opener advanced before the music catalog and guest mounting finished")
+
+
+def verify_native_scan(log, expected_total):
+    previous = None
+    moved = False
+    for match in NATIVE_SCAN.finditer(log):
+        attempt, percent, current, total = map(int, match.groups())
+        if total == 0:
+            continue
+        if total != expected_total or not 0 <= current <= total:
+            raise ValueError(f"attempt {attempt} reported {current}/{total}, expected {expected_total} sources")
+        if previous and previous[0] == attempt:
+            if current < previous[2] or percent < previous[1]:
+                raise ValueError(f"attempt {attempt} regressed in the native song scan")
+            moved |= previous[2] < current and previous[1] < percent and previous[2] < total
+        previous = attempt, percent, current
+    if not moved:
+        raise ValueError("no measured native song scan advanced the loading bar")
 
 
 def verify(log, expected, require_mount=False, require_catalog_overlap=False):
@@ -87,12 +107,16 @@ def main():
                         help="require native discovery to start before the catalog in a completed attempt")
     parser.add_argument("--require-early-dlc-music", action="store_true",
                         help="require a cold DLC opener to advance before the catalog and mounting finish")
+    parser.add_argument("--native-scan-total", type=int,
+                        help="verify the native song scan advances with this source count")
     args = parser.parse_args()
     try:
         log = args.log.read_text(encoding="utf-8", errors="replace")
         count = verify(log, args.expect, args.require_mount, args.require_catalog_overlap)
         if args.require_early_dlc_music:
             verify_early_dlc_music(log)
+        if args.native_scan_total is not None:
+            verify_native_scan(log, args.native_scan_total)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(f"Verified monotonic discovery progress for {count} attempt(s).")
