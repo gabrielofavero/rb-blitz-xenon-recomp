@@ -5,6 +5,24 @@ covers upstream ReXGlue.
 
 ## Unreleased
 
+- All targets read package headers directly and retry failed STFS
+  mappings with positional reads. Both paths parse the same directory and
+  hash chains. A file-backed image supports reads and extraction without
+  a contiguous memory view. STFS metadata scans can defer block chains
+  of files at least 1 MiB until the first read or view. Validated external
+  content mounts use this path. Read-ahead and playback share each resolved
+  chain for the lifetime of the mount.
+
+- Mount validators can supply a same-size, immutable copy of an exact
+  read-only file before publication. Reads, views and overlay opens use
+  that copy for the lifetime of the mount. The source stays unchanged.
+
+- Xbox Dev Mode D3D12 uses two CoreWindow buffers above 1080p on Series S
+  to reduce GPU stalls at 1440p. The three paint allocators, output
+  dimensions, V-Sync and guest render settings are unchanged. Xbox V-Sync
+  changes reuse same-size buffers unless presentation requested a refresh.
+  CoreWindow logs focus transitions for Guide and resume diagnostics.
+
 - Windows AMD64 D3D12 RTV submits two adjacent rectangles for full-width partial
   clears of guest 2x floating-point depth on Intel Iris Xe (8086:9A49). This
   prevents stale depth from hiding later draws.

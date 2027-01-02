@@ -1,10 +1,13 @@
 #include "filesystem/container.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <format>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <ranges>
 #include <system_error>
 
@@ -64,12 +67,43 @@ bool IsSafeName(std::string_view name) {
 
 }  // namespace
 
+struct Container::DeferredFiles {
+  std::map<size_t, STFSDirectoryEntry> entries;
+  std::mutex mutex;
+  // Map references remain stable when another stream resolves its chain.
+  std::map<size_t, ContainerNode> resolved;
+};
+
 Container::Container() = default;
 Container::Container(Container&& other) noexcept = default;
 Container& Container::operator=(Container&& other) noexcept = default;
 Container::~Container() = default;
 
-Result<Container> Container::Open(const std::filesystem::path& path) {
+Result<Container> Container::OpenUnmappedSTFS(const std::filesystem::path& path, bool metadata_scan) {
+  REX_TRY(auto file, HostFile::OpenExisting(path, Access::kReadAccess));
+  const auto info = HostStat(path);
+  if (!info || info->directory) {
+    return Err<Container>(BuildError(FileSystemError::kIO, "cannot stat STFS package"));
+  }
+  Container container;
+  container.path_ = path;
+  container.total_size_ = info->size;
+  container.header_ = std::make_unique<XContentPackageHeader>();
+  auto& header = *container.header_;
+  REX_TRY(auto count, file->Read(0, {reinterpret_cast<u8*>(&header), sizeof(header)}));
+  if (count != sizeof(header) || !header.header.IsMagicValid() ||
+      header.metadata.volume_type != XContentVolumeType::kSTFS) {
+    return Err<Container>(detail::Corrupt("expected a complete STFS header"));
+  }
+  container.nodes_.emplace_back().info.attributes = FileAttributes::kDirectory;
+  if (metadata_scan) container.deferred_ = std::make_unique<DeferredFiles>();
+  REX_TRY_VOID(detail::ParseSTFS(header, {{}, file.get()}, container.nodes_,
+                                 metadata_scan ? &container.deferred_->entries : nullptr));
+  container.stfs_file_ = std::move(file);
+  return container;
+}
+
+Result<Container> Container::Open(const std::filesystem::path& path, bool metadata_scan) {
   std::error_code ec;
   std::filesystem::path file = path;
   if (std::filesystem::is_directory(path, ec)) {
@@ -83,8 +117,16 @@ Result<Container> Container::Open(const std::filesystem::path& path) {
   }
   auto map = memory::MappedMemory::Open(file, memory::MappedMemory::Mode::kRead);
   if (!map) {
-    return Err<Container>(BuildError(FileSystemError::kNotFound,
-                                     std::format("cannot map '{}'", string::PathToUTF8(file))));
+    // Large libraries can exhaust the space for simultaneous whole-package
+    // views. Keep the same directory and hash-chain parser on a read handle.
+    auto opened = OpenUnmappedSTFS(file, metadata_scan);
+    if (opened) {
+      static std::atomic<unsigned> recovered{0};
+      const auto count = ++recovered;
+      if (count == 1 || count % 100 == 0)
+        REXFS_INFO("STFS positional reads recovered {} failed package mappings", count);
+    }
+    return opened;
   }
 
   Container container;
@@ -103,7 +145,9 @@ Result<Container> Container::Open(const std::filesystem::path& path) {
     if (volume_type == XContentVolumeType::kSTFS) {
       container.type_ = ContainerType::kSTFS;
       container.files_.push_back(std::move(map));
-      REX_TRY_VOID(detail::ParseSTFS(stored, {BytesOf(*container.files_[0])}, container.nodes_));
+      if (metadata_scan) container.deferred_ = std::make_unique<DeferredFiles>();
+      REX_TRY_VOID(detail::ParseSTFS(stored, {BytesOf(*container.files_[0])}, container.nodes_,
+                                     metadata_scan ? &container.deferred_->entries : nullptr));
     } else if (volume_type == XContentVolumeType::kSVOD) {
       container.type_ = ContainerType::kSVOD;
       if (data_file_count <= 1) {
@@ -200,15 +244,38 @@ std::string Container::GetNodePath(const ContainerNode& node) const {
   return result;
 }
 
+Result<std::span<const ContainerExtent>> Container::ResolveExtents(const ContainerNode& node) const {
+  // Keep the tree immutable. Playback and read-ahead share a validated chain
+  // for this mount, without holding the lock while streaming the data.
+  if (node.extents.empty() && deferred_) {
+    for (const auto& [index, entry] : deferred_->entries) {
+      if (&nodes_[index] != &node) continue;
+      std::lock_guard lock(deferred_->mutex);
+      auto it = deferred_->resolved.find(index);
+      if (it == deferred_->resolved.end()) {
+        ContainerNode resolved;
+        resolved.info = node.info;
+        detail::STFSInput input{{}, stfs_file_.get()};
+        if (!input.file) input.mapped = BytesOf(*files_[0]);
+        REX_TRY_VOID(detail::ResolveSTFSFile(*header_, input, entry, resolved));
+        it = deferred_->resolved.emplace(index, std::move(resolved)).first;
+      }
+      return std::span<const ContainerExtent>(it->second.extents);
+    }
+  }
+  return std::span<const ContainerExtent>(node.extents);
+}
+
 Result<size_t> Container::Read(const ContainerNode& node, u64 offset, std::span<u8> buffer) const {
   if (offset >= node.info.size) {
     return Err<size_t>(
         BuildError(FileSystemError::kEndOfFile, "read starts at or past the end of the file"));
   }
   u64 remaining = std::min<u64>(buffer.size(), node.info.size - offset);
+  REX_TRY(auto extents, ResolveExtents(node));
   u64 source = 0;
   size_t copied = 0;
-  for (const ContainerExtent& extent : node.extents) {
+  for (const ContainerExtent& extent : extents) {
     if (remaining == 0) {
       break;
     }
@@ -218,8 +285,17 @@ Result<size_t> Container::Read(const ContainerNode& node, u64 offset, std::span<
     }
     const u64 skip = offset > source ? offset - source : 0;
     const u64 length = std::min(extent.length - skip, remaining);
-    const std::span<const u8> file = BytesOf(*files_[extent.file]);
     const u64 start = extent.offset + skip;
+    if (stfs_file_) {
+      if (start > total_size_ || length > total_size_ - start) break;
+      REX_TRY(auto count, stfs_file_->Read(start, buffer.subspan(copied, length)));
+      copied += count;
+      if (count != length) break;
+      remaining -= length;
+      source += extent.length;
+      continue;
+    }
+    const std::span<const u8> file = BytesOf(*files_[extent.file]);
     if (!detail::IsInBounds(file, start, length)) {
       REXFS_WARN("container read of '{}' stops at the end of the data file", node.info.name);
       break;
@@ -233,10 +309,12 @@ Result<size_t> Container::Read(const ContainerNode& node, u64 offset, std::span<
 }
 
 std::span<const u8> Container::View(const ContainerNode& node) const {
-  if (node.extents.size() != 1 || node.extents.front().length < node.info.size) {
+  if (stfs_file_) return {};
+  const auto extents = ResolveExtents(node);
+  if (!extents || extents->size() != 1 || extents->front().length < node.info.size) {
     return {};
   }
-  const ContainerExtent& extent = node.extents.front();
+  const ContainerExtent& extent = extents->front();
   const std::span<const u8> file = BytesOf(*files_[extent.file]);
   if (!detail::IsInBounds(file, extent.offset, node.info.size)) {
     return {};
@@ -331,12 +409,13 @@ Result<XContentPackageHeader> ReadSTFSHeader(std::span<const u8> bytes) {
 }
 
 Result<XContentPackageHeader> ReadSTFSHeader(const std::filesystem::path& path) {
-  auto map = memory::MappedMemory::Open(path, memory::MappedMemory::Mode::kRead);
-  if (!map) {
-    return Err<XContentPackageHeader>(BuildError(
-        FileSystemError::kNotFound, std::format("cannot open '{}'", string::PathToUTF8(path))));
+  REX_TRY(auto file, HostFile::OpenExisting(path, Access::kReadAccess));
+  XContentPackageHeader header;
+  REX_TRY(auto count, file->Read(0, {reinterpret_cast<u8*>(&header), sizeof(header)}));
+  if (count != sizeof(header) || !header.header.IsMagicValid()) {
+    return Err<XContentPackageHeader>(detail::Corrupt("incomplete or invalid package header"));
   }
-  return ReadSTFSHeader(std::span<const u8>(map->GetData(), map->GetSize()));
+  return header;
 }
 
 }  // namespace rex::filesystem

@@ -83,7 +83,7 @@ endings and orphaned documents. Auditing without editing is the read-only `docs-
 
 ### Current settings delivery
 
-[Mobile auto-orientation plan](plans/in-progress/2026-12-05-mobile-auto-orientation-plan.md) covers live
+[Mobile auto-orientation plan](plans/finished/2026-12-05-mobile-auto-orientation-plan.md) covers live
 iOS and Android rotation, gameplay and interface layout, and resize memory validation.
 
 [Portrait gameplay rendering and recovery dialogs](plans/finished/2026-11-26-portrait-gameplay-rendering.md)
@@ -156,9 +156,21 @@ budget, and the row-text budget — are a skill:
 
 ### Plans
 
+#### Public test program · Planning, 2027-01-02
+
+| Plan | Deliverable |
+| --- | --- |
+| [Public test readiness](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-1-public-test-readiness.md) | Start here. Evidence rules, the GTX 970 reference PC, acceptance budgets and the public test decision. |
+| [Engine boundaries and rollback](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-2-engine-boundaries.md) | SDK maintenance, graphics policy ownership, allocation recovery and rollback tests. |
+| [Rhythm, audio and frame delivery](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-3-rhythm-and-frame-delivery.md) | Frame stalls, audio continuity, input timing, library previews and first-note reliability. |
+| [Renderer replacement trial](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-4-renderer-replacement-trial.md) | Profile one costly operation group and prove parity and whole-frame savings before adoption. |
+| [Device efficiency and recovery](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md) | Independent integrated GPU, Xbox, iOS, Android and Quest qualification. |
+
+#### Platform and feature records
+
 The [Xbox Dev Mode port record](plans/finished/2026-11-25-xbox-dev-mode-release-plan.md)
 covers the UWP probe, runtime port, private bundle, DLC storage, and native
-compilation research. The [first-launch importer plan](plans/in-progress/2026-12-03-xbox-first-launch-importer-plan.md)
+compilation research. The [first-launch importer plan](plans/finished/2026-12-03-xbox-first-launch-importer-plan.md)
 tracks the separate importer AppX, first-run setup, and hardware acceptance.
 
 The [iOS importer plan](plans/finished/2026-11-16-ios-importer-plan.md) tracks
@@ -169,30 +181,30 @@ IPA build; the original bundled-assets route remains available.
 | --- | --- |
 | [Xbox live resize and graphics preparation](plans/finished/2026-12-26-xbox-resize-and-preparation.md) | Delivered. Importer 1.0.15.0 installed. Console promotion, overlap, and post-content timings remain open. |
 | [Xbox render memory and adaptive resize](plans/finished/2026-12-27-xbox-render-memory-and-resize.md) | Code and host validation complete. Xbox crash, resize cadence, and sustained resolution remain to be verified on hardware. |
-| [Xbox Results recovery, resize cadence, and 4K headroom](plans/in-progress/2026-12-27-xbox-results-and-4k-headroom.md) | Tracks importer 1.0.21.0 Results recovery, resize publication, and memory work. |
+| [Xbox Results recovery, resize cadence, and 4K headroom](plans/cancelled/2026-12-27-xbox-results-and-4k-headroom.md) | Cancelled 2027-01-02. Measurements retained for [device qualification](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md). |
 | [Xbox Dev Mode startup and settings](plans/finished/2026-12-26-xbox-dev-mode-startup-and-settings.md) | Delivered. Importer 1.0.14.0 installed. Console mode switching, DLC timings, and startup appearance remain open. |
 | [Live Achievements & Unlocks](plans/finished/2026-12-13-live-achievements-and-unlocks.md) | Delivered. Same-session settings in Retail and Ultimate, Windows release and 19 focused host suites. Game acceptance remains open. |
 | [Gameplay settings without a game restart](plans/finished/2026-12-13-gameplay-settings-live-apply.md) | Delivered. Timing, camera, track and scenery settings apply on the next song or retry. Windows Release and focused suites passed. |
-| [Graphics and display settings without a game restart](plans/in-progress/2026-12-13-graphics-display-live-apply.md) | Active. Renderer options, Force 16:9 and desktop orientation. |
-| [Windows song-selection performance](plans/in-progress/2026-12-28-windows-song-selection-performance-plan.md) | In progress. Desktop cadence safeguard, archive read-ahead and matched library captures. |
-| [DLC startup and progress](plans/in-progress/2026-12-26-dlc-startup-and-progress-plan.md) | In progress. Faster discovery, one native progress bar, and format parity for any scanner replacement. |
+| [Graphics and display settings without a game restart](plans/finished/2026-12-13-graphics-display-live-apply.md) | Historical. Renderer options, Force 16:9 and desktop orientation. |
+| [Windows song-selection performance](plans/finished/2026-12-28-windows-song-selection-performance-plan.md) | Historical. Desktop cadence safeguard, archive read-ahead and matched library captures. |
+| [DLC startup and progress](plans/finished/2026-12-26-dlc-startup-and-progress-plan.md) | Historical. Faster discovery, one native progress bar, and format parity for any scanner replacement. |
 | [End-to-end testing](plans/todo/2026-12-13-end-to-end-testing-plan.md) | Planning. Automated full-song, settings, and input coverage for every target, with opt-in execution. |
-| [Portable desktop packages](plans/todo/2026-12-05-portable-desktop-plan.md) | Planning. Windows ZIP, Linux tarball, macOS DMG, portable data, first-launch import, and Advanced recovery. |
+| [Portable desktop packages](plans/todo/2026-12-28-portable-builds-and-auto-update-plan.md) | Planning. Windows ZIP, Linux tarball, macOS DMG, portable data, first-launch import, and Advanced recovery. |
 | [Windows x64 performance](plans/finished/2026-12-02-windows-performance-plan.md) | Delivered. Automatic upload cache and stencil settings, matched D3D12 and Vulkan measurements, rollback, and Retail validation. |
-| [Windows integrated graphics performance](plans/in-progress/2026-12-25-windows-integrated-performance-plan.md) | Active. Integrated GPU renderer comparison, memory use and Windows scheduling. |
-| [Core game performance](plans/in-progress/2026-11-29-cross-platform-performance-plan.md) | Shared Vulkan/D3D12 refactors, renderer experiments, and remaining platform qualification. |
-| [RhythmVerse download queue](plans/in-progress/2026-12-03-rhythmverse-download-queue-plan.md) | Planned concurrent downloads, persistent queue and history, deferred song refresh, and gameplay scheduling. |
+| [Windows integrated graphics performance](plans/cancelled/2026-12-25-windows-integrated-performance-plan.md) | Cancelled 2027-01-02. Measurements retained for [device qualification](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md). |
+| [Core game performance](plans/finished/2026-11-29-cross-platform-performance-plan.md) | Shared Vulkan/D3D12 refactors, renderer experiments, and remaining platform qualification. |
+| [RhythmVerse download queue](plans/finished/2026-12-03-rhythmverse-download-queue-plan.md) | Planned concurrent downloads, persistent queue and history, deferred song refresh, and gameplay scheduling. |
 | [Mobile installer parity](plans/finished/2026-12-04-mobile-installer-parity-plan.md) | Mobile Ultimate menus, Android setup, and launcher recovery. Device acceptance is pending. |
 | [Mobile performance modes](plans/finished/2026-12-04-mobile-performance-modes-plan.md) | Live iOS and Android rendering targets, performance overlay, and launcher recovery. Device acceptance is pending. |
 | [iOS adaptive resize admission](plans/finished/2026-12-04-ios-adaptive-resize-admission-plan.md) | Vulkan memory accounting, promotion cadence and thermal settling. Signed-device acceptance is pending. |
-| [Android and Quest performance](plans/in-progress/2026-12-21-android-quest-performance-plan.md) | Physical device timings, Vulkan presentation queue isolation, shader preparation and sustained gameplay qualification. |
+| [Android and Quest performance](plans/cancelled/2026-12-21-android-quest-performance-plan.md) | Cancelled 2027-01-02. Measurements retained for [device qualification](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md). |
 | [Android release](plans/finished/2026-11-29-android-release-plan.md) | Native runtime, first-launch asset import, emulator testing, and signed ARM64 APK qualification. |
 | [Android runtime optimization](plans/finished/2026-12-12-android-runtime-optimization-plan.md) | On-demand Vulkan resolve storage, cached startup work, fewer GPU copies, and Android audio and scheduling. The ARM64 importer APK is available for device testing. |
-| [Ultimate and recomp translations](plans/in-progress/2026-11-29-translation-plan.md) | Six catalogs, automatic system language, the Startup selector, and the remaining coverage and acceptance checks. |
+| [Ultimate and recomp translations](plans/finished/2026-11-29-translation-plan.md) | Six catalogs, automatic system language, the Startup selector, and the remaining coverage and acceptance checks. |
 | [`plans/finished/2026-11-28-shader-run-plan.md`](plans/finished/2026-11-28-shader-run-plan.md) | Windows shader discovery pilot, deterministic Point Doubler, and verified Vulkan startup replay. |
 | [`plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md`](plans/finished/2026-11-27-mobile-adaptive-render-scale-plan.md) | iOS Render Scale modes, Manual confirmation, frame capture and device rollout gates. |
 | [Apple performance](plans/finished/2026-11-26-apple-performance-plan.md) | MoltenVK upload, attachment and frame-cadence measurements on macOS and iOS. |
-| [iOS and iPadOS performance and thermal optimization](plans/todo/2026-12-26-ios-performance-thermal-plan.md) | Planning. Reduce CPU and GPU work during sustained play at the selected graphics settings. |
+| [iOS and iPadOS performance and thermal optimization](plans/cancelled/2026-12-26-ios-performance-thermal-plan.md) | Cancelled 2027-01-02. Measurements retained for [device qualification](plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md). |
 | [Mobile workload optimizations](plans/finished/2026-12-15-mobile-workload-plan.md) | Equivalent-output Vulkan, ARM64 guest, shader and audio work on iOS and Android. |
 | [`plans/in-progress/2026-11-17-rexglue-v0.11-migration-plan.md`](plans/finished/2026-11-17-rexglue-v0.11-migration-plan.md) | In progress: production adopts ReXGlue v0.11.0 at `a3e1d826` with 65 patches and promoted title integration. Production rebuild is pending; native platform/package and formal performance gates remain open. Limited Windows comparisons establish no universal gain or regression. |
 | [Custom loading texts](plans/in-progress/2026-11-17-custom-loading-texts-plan.md) | In progress. Loading-message inventory and guest tip selection, followed by selective JSON replacements with inline action images and live input variants. |

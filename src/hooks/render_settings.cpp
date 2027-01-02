@@ -449,6 +449,9 @@ void SetRunningMobileMode(MobileRenderScaleMode mode) {
   for (auto& window : g_mobile_windows) {
 #if defined(RB_BLITZ_IOS)
     window.controller.SetIOSMode(mode);
+#elif defined(RB_BLITZ_XBOX_UWP)
+    window.controller.Reset(mode, MobileModeTiers(g_native, false, window.controller.ceiling()),
+                            window.controller.tier());
 #else
     window.controller.SetMode(mode);
 #endif
@@ -524,6 +527,16 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
 #endif
     g_previous_gameplay = game;
   }
+#if defined(RB_BLITZ_XBOX_UWP)
+  // Replacing Xbox attachments can interrupt presentation even in a static
+  // menu. Only a different video preset should start a resize.
+  const int target = XboxRenderModeTier({g_mobile_ceiling.xbox_performance_tier, ceiling},
+                                        g_mobile_mode.load());
+  if (tier == target || !gate.empty() || now < window.settle_until) return {};
+  auto proposal = window.controller.RequestFixedTier(target);
+  if (!proposal) return {};
+  const auto budget = CurrentMobileRenderBudget();
+#else
   // Count ordinary rendering hitches against the cadence. A long gap likely
   // crosses a suspension or load and would otherwise look like a slow tier.
   const bool continuous = now - window.last_frame <= std::chrono::seconds(2);
@@ -589,14 +602,9 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
   const auto budget = CurrentMobileRenderBudget();
   const bool thermal_restricts_resize = budget.thermal_limited;
 #endif
-#if defined(RB_BLITZ_XBOX_UWP)
-  // Let cadence drive downshifts. Shared app headroom gates promotion below.
-  constexpr bool memory_pressure = false;
-#else
   constexpr uint64_t low_headroom = 256ull * 1024 * 1024;
   const auto low = [](uint64_t available) { return available && available < low_headroom; };
   const bool memory_pressure = low(budget.app_headroom_bytes) || low(budget.gpu_headroom_bytes);
-#endif
   const bool thermal_changed = window.thermal_restricts_resize != thermal_restricts_resize;
   window.thermal_restricts_resize = thermal_restricts_resize;
   const double seconds = std::chrono::duration<double>(elapsed).count();
@@ -637,13 +645,7 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
   }
 #endif
   bool estimate_density = false;
-#if defined(RB_BLITZ_XBOX_UWP)
-  // A slow menu can return to the adjacent tier that recently held cadence.
-  // Gameplay can still shed load quickly if it falls far below its target.
-  const bool allow_cadence_floor = game;
-#else
   constexpr bool allow_cadence_floor = true;
-#endif
 #if defined(RB_BLITZ_IOS)
   estimate_density = drawable.width < drawable.height &&
       g_mobile_mode == MobileRenderScaleMode::kPerformance;
@@ -680,6 +682,7 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
                 cadence.longest_ms, delivery_steady);
 #endif
   }
+#endif
   const auto initial_proposal = proposal;
 #if defined(RB_BLITZ_IOS)
   if (proposal) LogIOSResizeMemory(memory);
@@ -771,6 +774,7 @@ std::optional<int> SampleMobileTier(bool game, std::string_view gate, uint64_t r
       const auto output = game ? extents.gameplay_pixels : extents.interface_pixels;
       RequestXboxResizeReclaim(game, route, *proposal, output.width, output.height);
     }
+    window.settle_until = now + std::chrono::milliseconds(1500);
 #endif
     proposal.reset();
 #endif
@@ -1312,7 +1316,12 @@ void rb_blitz::settings::UpdateResolutionProfile(PPCContext& caller, uint8_t* ba
 #if defined(RB_BLITZ_IOS) || defined(RB_BLITZ_ANDROID) || defined(RB_BLITZ_XBOX_UWP)
   std::optional<int> mobile_trial;
   const auto requested_mode = g_requested_mobile_mode.load();
+#if defined(RB_BLITZ_XBOX_UWP)
+  // Route every fixed Xbox preset through the same resize preflight.
+  const bool adaptive = requested_mode != MobileRenderScaleMode::kInactive;
+#else
   const bool adaptive = IsAdaptiveMobileMode(requested_mode);
+#endif
   std::string_view gate;
   if (adaptive) {
     if (content_progress::IsFramerateUncapped() || input::MenuScreenIs("loading_screen"))

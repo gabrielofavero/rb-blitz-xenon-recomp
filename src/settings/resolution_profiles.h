@@ -172,6 +172,8 @@ constexpr XboxResolutionPolicy XboxAdaptiveRenderPolicy(XboxModel model, Display
                                                          uint64_t memory_limit_mib) {
   if (memory_limit_mib < 4096) return {720, 720};
   const auto policy = XboxRenderPolicy(model);
+  // Series S downsamples into its 1080p CoreWindow even on a 1080p display.
+  if (model == XboxModel::kSeriesS && output.height >= 1080) return policy;
   const int ceiling = std::clamp(output.height, 720, policy.adaptive_ceiling);
   return {std::min(policy.recommended_height, ceiling), ceiling};
 }

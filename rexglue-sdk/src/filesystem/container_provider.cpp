@@ -220,7 +220,8 @@ ContainerProvider::ContainerProvider(Key, MountEntry entry, Container container)
     : Provider(MakeReadOnly(std::move(entry))), container_(std::move(container)) {}
 
 Result<std::unique_ptr<Provider>> ContainerProvider::Create(const MountEntry& entry) {
-  REX_TRY(Container container, Container::Open(entry.source));
+  REX_TRY(Container container, Container::Open(entry.source,
+                                               HasFlags(entry.flags, MountFlags::kMetadataScan)));
   if (!TypeMatches(entry.type, container.GetType())) {
     return Err<std::unique_ptr<Provider>>(
         BuildError(FileSystemError::kCorrupt,

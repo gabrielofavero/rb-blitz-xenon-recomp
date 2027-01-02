@@ -1,5 +1,7 @@
 # Xbox Results recovery, resize cadence, and 4K headroom
 
+> **Cancelled 2027-01-02.** [DEVICE-02](../todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md) replaces the remaining work. Preserve Results, allocation and Guide recovery as Xbox blockers. Qualify 4K separately. Earlier status and tasks below are historical.
+
 **Status (2026-12-27)** — Code, Windows Release, and isolated validation are
 complete. Console qualification is pending. This follow-up
 supersedes the pending console qualification in the

@@ -299,6 +299,9 @@ struct LibraryScanState {
   uint32_t scanned = 0;
   uint32_t total = 0;
   std::vector<std::filesystem::path> ready;
+  std::vector<std::filesystem::path> candidates;
+  bool candidates_taken = false;
+  bool candidates_published = false;
 
   void Begin(const NativeFolderScan& config) {
     if (config.indexed) {
@@ -451,6 +454,17 @@ void StartBootScan(BootScanJob& job, bool use_cache = true) {
       const auto started = std::chrono::steady_clock::now();
       fs::LibraryScanCacheStats cache;
       scan_state->Begin(native_folders);
+      scan_state->headers.walked = [state = scan_state.get()](const auto& jobs) {
+        std::vector<std::filesystem::path> paths;
+        for (const auto& job : jobs) {
+          if (job.extracted || !fs::IsNativeSongAssetPath(job.path)) paths.push_back(job.path);
+        }
+        const std::lock_guard lock(state->mutex);
+        if (!state->candidates_taken) {
+          state->candidates = std::move(paths);
+          state->candidates_published = true;
+        }
+      };
       auto library = use_cache
           ? fs::ScanDlcLibrariesCached(roots, cache_path, content_type, threads, &cache,
                                        extracted_root, &scan_state->headers)
@@ -458,8 +472,13 @@ void StartBootScan(BootScanJob& job, bool use_cache = true) {
                                  &scan_state->headers);
       LogLibraryTiming("boot", library, cache);
       auto observer = scan_state->Observe(true, threads);
+      {
+        const std::lock_guard lock(scan_state->mutex);
+        if (!scan_state->candidates_published) {
+          for (const auto& item : library.items) scan_state->ready.push_back(item.host_path);
+        }
+      }
       if (native_folders.indexed) {
-        for (const auto& item : library.items) observer.prepared(item.host_path);
         REXLOG_INFO("dlc: YARG scan directories={} package_candidates={} cached={} native_workers={}",
                     observer.inventory->listings.size(), library.files_seen, cache.reused,
                     std::min(observer.workers, 8u));
@@ -473,79 +492,6 @@ void StartBootScan(BootScanJob& job, bool use_cache = true) {
       promise.set_exception(std::current_exception());
     }
   }).detach();
-}
-
-// A first-time library has no identity cache. Collect candidates without opening
-// STFS headers so menu music can restore its path-keyed catalog
-// before launch. False positives are not registered as DLC; the full scan below
-// validates every item before the title creates an aggregate enumerator.
-std::vector<std::filesystem::path> WalkLibraryCandidates(
-    const std::vector<std::filesystem::path>& roots,
-    const std::filesystem::path& extracted_root) {
-  std::vector<std::filesystem::path> paths;
-  auto pending = fs::LibraryWalkRoots(roots, extracted_root);
-  std::set<std::filesystem::path> extracted_paths;
-  while (!pending.empty()) {
-    auto [directory, depth, root] = std::move(pending.back());
-    pending.pop_back();
-    const bool extracted_only = root == &extracted_root;
-    const bool structured_area = fs::IsStructuredDlcArea(directory, extracted_root);
-    if (extracted_only && structured_area) continue;
-    std::error_code ec;
-    if (!structured_area && fs::LooksLikeExtractedXboxDlc(directory)) {
-      auto canonical = std::filesystem::canonical(directory, ec);
-#if defined(RB_BLITZ_XBOX_UWP)
-      if (ec && fs::IsDlcSourceDirectory(directory)) {
-        canonical = directory.lexically_normal();
-        ec.clear();
-      }
-#endif
-      if (!ec && extracted_paths.insert(canonical).second) paths.push_back(canonical);
-      continue;
-    }
-    std::filesystem::directory_iterator entries(directory,
-        std::filesystem::directory_options::none, ec);
-#if defined(RB_BLITZ_XBOX_UWP)
-    if (ec) {
-      if (const auto external = rex::platform::ListXboxFiles(directory)) {
-        for (const auto& item : *external) {
-          const auto path = directory / item.name;
-          if (item.directory) {
-            if (depth < fs::kMaxDlcFolderDepth && !fs::IsStoreStagingEntryName(fs::Utf8FileName(path))) {
-              pending.push_back({path, depth + 1, root});
-            }
-          } else if (!extracted_only && fs::Utf8FileName(path) != fs::kBadSongsReportName &&
-                     !fs::IsNativeSongAssetPath(path)) {
-            paths.push_back(path);
-          }
-        }
-      }
-      continue;
-    }
-#endif
-    if (ec) continue;
-    const std::filesystem::directory_iterator end;
-    while (entries != end) {
-      const auto entry = *entries;
-      entries.increment(ec);
-      if (ec) break;
-      if (fs::Utf8FileName(entry.path()) == fs::kBadSongsReportName) continue;
-      const auto status = entry.status(ec);
-      if (ec) { ec.clear(); continue; }
-      if (std::filesystem::is_directory(status)) {
-        if (depth < fs::kMaxDlcFolderDepth &&
-            !fs::IsStoreStagingEntryName(fs::Utf8FileName(entry.path())) &&
-            !entry.is_symlink(ec)) {
-          pending.push_back({entry.path(), depth + 1, root});
-        }
-        ec.clear();
-      } else if (!extracted_only && std::filesystem::is_regular_file(status) &&
-                 !fs::IsNativeSongAssetPath(entry.path())) {
-        paths.push_back(entry.path());
-      }
-    }
-  }
-  return paths;
 }
 
 void LogLibraryScanWarnings(const fs::LibraryScanResult& library) {
@@ -847,18 +793,12 @@ void PrepareBootLibraryScan(const std::filesystem::path& game_data_root,
   job.content_type = ForceContentTypeFromCvar();
   job.threads = rb_blitz::settings::title::dlc_scan_threads.Get();
   job.native_folders = std::move(native_folders);
-  // Only the indexed route overlaps a cold inventory with graphics setup.
-  // The default route defers cold header I/O until native discovery.
-  if (job.native_folders.indexed || (std::filesystem::is_regular_file(job.cache_path, ec) && !ec)) {
-    StartBootScan(job);
-    if (job.native_folders.indexed) {
-      REXLOG_INFO("dlc: started YARG scan during graphics setup");
-    } else {
-      REXLOG_INFO("dlc: started cached boot library scan during graphics setup");
-    }
+  const bool cached = std::filesystem::is_regular_file(job.cache_path, ec) && !ec;
+  StartBootScan(job);
+  if (job.native_folders.indexed) {
+    REXLOG_INFO("dlc: started YARG scan during graphics setup");
   } else {
-    REXLOG_INFO("dlc: identity cache absent; first header scan will start on the "
-                "title's content-discovery screen");
+    REXLOG_INFO("dlc: started {} boot library scan during graphics setup", cached ? "cached" : "cold");
   }
   if (g_boot_scan) g_boot_scan->stop.request_stop();
   g_boot_scan.emplace(std::move(job));
@@ -1114,9 +1054,15 @@ bool Configure(rex::kernel::TitleRuntime* runtime, const std::filesystem::path& 
     const bool measure = diag::dlc_timing::Enabled();
     const auto candidates_started = measure ? std::chrono::steady_clock::now()
                                             : std::chrono::steady_clock::time_point{};
-    // The indexed worker supplies validated paths as soon as headers finish.
-    const auto candidates = g_native_folders.indexed ? std::vector<std::filesystem::path>{}
-        : WalkLibraryCandidates(library_roots, g_extracted_root);
+    // Take the worker's candidate list without another directory walk. A slow
+    // walk publishes its validated paths through the discovery queue instead.
+    std::vector<std::filesystem::path> candidates;
+    if (g_boot_scan && g_boot_scan->scan_state && !early_scan_failed) {
+      auto& state = *g_boot_scan->scan_state;
+      const std::lock_guard lock(state.mutex);
+      candidates.swap(state.candidates);
+      state.candidates_taken = true;
+    }
     if (measure) {
       REXLOG_INFO("dlc_timing: boot_candidates files={} walk_ms={:.3f}", candidates.size(),
                   diag::dlc_timing::Milliseconds(std::chrono::steady_clock::now() - candidates_started));

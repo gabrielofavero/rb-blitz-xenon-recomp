@@ -501,6 +501,68 @@ extern "C" REX_FUNC(sub_827593C8) {
   }
   __imp__sub_827593C8(ctx, base);
 }
+REX_EXTERN(__imp__sub_8236FE10);
+REX_EXTERN(__imp__sub_82725E98);
+namespace {
+// Only ContentMgr's state-2 poll issues these one-record aggregate reads.
+// The first requests, other XAM jobs, mounting and UI ticks stay independent.
+struct EnumerationBatch {
+  unsigned completed = 0;
+  static inline thread_local EnumerationBatch* current = nullptr;
+  EnumerationBatch() { current = this; }
+  ~EnumerationBatch() { current = nullptr; }
+};
+}
+
+REX_HOOK_RAW(__imp__XamTaskSchedule) {
+  const uint32_t message = ctx.r4.u32;
+  if (!EnumerationBatch::current || ctx.r3.u32 != 0x82725E98 || !message ||
+      ctx.r6.u32 != message + 24 || !Be32(base + message + 8)) {
+    Forward("__imp__XamTaskSchedule", ctx, base);
+    return;
+  }
+  // The SDK launches a new guest thread per task. This callback reads the
+  // published in-memory list and completes its own XOVERLAPPED. Keep its
+  // 512-byte scratch space, object references and 312-byte reply intact.
+  rex::memory::store_and_swap<uint32_t>(base + message + 24, 12345);  // SDK stub handle
+  PPCContext task = ctx;
+  task.r3.u64 = message;
+  __imp__sub_82725E98(task, base);
+  ++EnumerationBatch::current->completed;
+  ctx.r3.u64 = 0;
+}
+
+REX_HOOK_RAW(sub_8236FE10) {
+  const uint32_t manager = ctx.r3.u32;
+  constexpr uint32_t kEnumerating = 2;
+  if (!manager || Be32(base + manager + 44) != kEnumerating || EnumerationBatch::current ||
+      !g_active.load()) {
+    __imp__sub_8236FE10(ctx, base);
+    return;
+  }
+  bool discovering;
+  {
+    std::lock_guard lock(g_mutex);
+    discovering = g_view_open && g_model.Get().active();
+  }
+  if (!discovering) {
+    __imp__sub_8236FE10(ctx, base);
+    return;
+  }
+  // Poll again only after a synchronous completion. A pending request
+  // yields immediately. Never poll the next manager state in this loop.
+  const auto deadline = NowMicros() + 2000;
+  const PPCContext caller = ctx;
+  EnumerationBatch batch;
+  do {
+    const auto before = batch.completed;
+    ctx = caller;
+    __imp__sub_8236FE10(ctx, base);
+    if (before == batch.completed) break;
+  } while (batch.completed < 32 && Be32(base + manager + 44) == kEnumerating &&
+           NowMicros() < deadline);
+}
+
 extern "C" REX_FUNC(__imp__XMsgStartIORequestEx) {
   WatchXmsg(ctx, base, "__imp__XMsgStartIORequestEx", true);
 }

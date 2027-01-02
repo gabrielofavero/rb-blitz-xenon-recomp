@@ -216,6 +216,10 @@ class Node : public NonCopyable {
    */
   [[nodiscard]] virtual Result<std::unique_ptr<NodeStream>> Open(Access access) = 0;
 
+  /** Mount-time copy, immutable after publication and scoped to this exact node. */
+  [[nodiscard]] bool SetReadOnlyCopy(std::span<const u8> bytes);
+  [[nodiscard]] Result<std::unique_ptr<NodeStream>> OpenValidated(Access access);
+
   /**
    * Replaces the attribute bits.
    *
@@ -271,6 +275,7 @@ class Node : public NonCopyable {
 
  private:
   Provider* provider_;
+  std::unique_ptr<const std::vector<u8>> validated_;
   Node* parent_;
   u32 open_count_ = 0;
   bool delete_on_close_ = false;

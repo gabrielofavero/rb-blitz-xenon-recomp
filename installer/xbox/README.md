@@ -164,17 +164,30 @@ folder for previously downloaded DLC. Reconnect a disconnected drive and
 relaunch Blitz to use its library again. Remove `dlc-path.txt` while the game is
 closed to restore the default permanently.
 
-**Video → Mode** defaults to **Performance**, which targets 60 FPS.
-**Quality** lowers the internal resolution when the game falls below its 30 FPS target.
-Both modes adapt independently in menus and gameplay, and use a lower target
-when the selected FPS limit is lower. The console model, HDMI mode, and Game
-memory budget determine the available resolution range. The presentation surface
-stays at its boot size as the render resolution changes.
+### Video presets
 
-**Performance+** uses the 720p tier. During normal play, changes between all
-three modes apply in the current session. The renderer admits adaptive capacity
-at startup even if Performance+ is selected by graphics recovery. Select
-Quality or Performance to resume adaptive rendering in the same session.
+**Video → Resolution** selects a fixed internal resolution for menus and gameplay.
+The caption shows the requested dimensions. Manual choices survive upgrades.
+Changing modes takes effect during play when the new resources fit in memory.
+Frame rate changes alone never trigger a resolution switch.
+
+| Console | Default | Other internal heights |
+| --- | ---: | --- |
+| Series X | 1440p | 1080p, 2160p (Test), 720p (Safe) |
+| Series S | 1440p | 1080p, 720p (Safe) |
+| One X | 1080p | 720p (Safe) |
+| One, One S and unidentified models | 720p | 1080p |
+
+These are the maximum preset heights with a Game memory allowance of at
+least 4 GiB. Lower allowances use 720p. Display limits apply except that
+Series S supports 1440p supersampling on 1080p displays. Each height appears
+once. The importer's **Restore Performance+** action still selects 720p.
+
+Series S uses a 1080p presentation surface even on a 4K signal. At 1440p,
+the game downsamples the image into that surface to smooth edges. The overlay
+shows the internal and HDMI heights, so it can read 1440p / 2160p in this
+configuration. See the [model review](../../docs/performance/xbox-video-presets.md)
+for measured results and limits on other consoles.
 
 **Video → Display** contains **FPS Limit**, **Overlay**, **V-Sync**, and
 **Overscan**. The optional overlay shows FPS, the current internal render
@@ -182,6 +195,8 @@ resolution, the active HDMI output resolution, and application memory usage.
 The FPS limit applies live to menus and gameplay. The options are 30 FPS,
 recommended 60 FPS, 120 FPS, and Unlocked. Turn V-Sync off to exceed the standard
 60 Hz guest pacing.
+
+### Package and renderer diagnostics
 
 Rock Band Blitz reports game version **0.1.0** from the shared release pin.
 The importer and private bundle have independent AppX identities and versions

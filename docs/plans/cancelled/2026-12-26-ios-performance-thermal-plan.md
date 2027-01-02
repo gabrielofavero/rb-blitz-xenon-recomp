@@ -1,5 +1,7 @@
 # iOS and iPadOS performance and thermal optimization
 
+> **Cancelled 2027-01-02.** [DEVICE-03](../todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md) replaces the remaining work. Separate cold launch heating from sustained energy and resize work. Earlier status and tasks below are historical.
+
 Status as of 2026-12-26. Initial log review and cache validation are complete.
 Implementation and matched device measurements are pending.
 
@@ -100,7 +102,7 @@ UI presents. Physical display cadence, GPU execution time and energy are open.
   unwritten attachment stores. Preserve alias invalidation, ownership,
   barriers and generic fallbacks. Check pixel/depth/stencil equivalence, CPU
   and GPU time, and headroom through rotation and song transitions.
-  [Android experiments](../in-progress/2026-12-21-android-quest-performance-plan.md)
+  [Android experiments](2026-12-21-android-quest-performance-plan.md)
 
 ### IOS-PERF-05 · Protect audio from startup and song-entry contention
 
@@ -109,7 +111,7 @@ UI presents. Physical display cadence, GPU execution time and energy are open.
   boot and warm song restart as separate comparisons. If optional preparation
   overlaps low audio queue depth, qualify the Android policy of deferring
   new speculative requests while letting required and live work run.
-  [Android audio-pressure implementation](../in-progress/2026-12-21-android-quest-performance-plan.md#2026-12-22--unsigned-vertex-texture-variant-and-audio-pressure-warmup)
+  [Android audio-pressure implementation](2026-12-21-android-quest-performance-plan.md#2026-12-22--unsigned-vertex-texture-variant-and-audio-pressure-warmup)
 - Compare underrun deltas, producer ready time and cold/warm preparation
   times. Preserve audio buffer sizes, song clock, calibration, seek and
   Pause/Resume behavior. Re-run `IOS-CACHE-01` for startup changes. Reserve
@@ -144,7 +146,7 @@ UI presents. Physical display cadence, GPU execution time and energy are open.
   replay. Validate shared changes on available macOS MoltenVK and Android,
   Linux and Windows Vulkan configurations, plus D3D12 when shared code
   changes. Record builds and hardware coverage separately.
-- Extend the [E2E inventory](2026-12-13-end-to-end-testing-plan.md) for any
+- Extend the [E2E inventory](../todo/2026-12-13-end-to-end-testing-plan.md) for any
   uncovered behavior. Reuse `IOS-CACHE-01`, `IOS-ADAPTIVE-01` and
   `IOS-DISPLAY-01` through `IOS-DISPLAY-04` where applicable. Add an opt-in
   sustained case for the full-song route and a clear accounting of device

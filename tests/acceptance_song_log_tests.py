@@ -304,6 +304,51 @@ class AcceptanceSongLogTests(unittest.TestCase):
                     self.assertEqual(result.returncode, exit_code, output)
                     self.assertIn(message, output)
 
+    def test_dta_upgrade_requires_recovery_and_full_warm_reuse(self):
+        menu = "content_pipeline: usable menu attempt=1 total_ms=5000.000\n"
+        upgrade = ("dlc_song_metadata: using validated static copy of songs/songs.dta\n"
+                   "store_library: Xbox song catalog packages=3 cache_hits=2 "
+                   "package_reads=1 indexed=3 saved=true\n" + menu)
+        warm = ("store_library: Xbox song catalog packages=3 cache_hits=3 "
+                "package_reads=0 indexed=3 saved=false\n" + menu)
+        with tempfile.TemporaryDirectory() as folder:
+            first, second = Path(folder) / "upgrade.log", Path(folder) / "warm.log"
+            command = [sys.executable, str(ROOT / "scripts/acceptance/check_xbox_warm_dlc.py"),
+                       str(first), str(second), "--recover-dta", "1"]
+            for before, after, expected in [
+                    (upgrade, warm, 0), (upgrade.replace("indexed=3", "indexed=2"), warm, 2),
+                    (upgrade.replace("validated", "unchecked"), warm, 2),
+                    (upgrade, warm.replace("cache_hits=3", "cache_hits=2"), 2),
+                    (upgrade, warm + "content package 'a' is not mounted, invalid DTA", 2)]:
+                first.write_text(before, encoding="utf-8")
+                second.write_text(after, encoding="utf-8")
+                result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def test_xbox_aggregate_requires_both_complete_handles(self):
+        header = ("store_library: Xbox song catalog packages=2045 cache_hits=0 "
+                  "package_reads=2045 indexed=2018 saved=true read_workers=4\n"
+                  "content_pipeline: enumeration attempt=1 batch=1 handle=F8000001 "
+                  "completed=1/2045 result=00000000 elapsed_ms=100.000\n")
+        end = ("content_pipeline: usable menu attempt=1 total_ms=5000.000 "
+               "successful=4090 failures=0 metadata_reads=1 progress=100\n")
+        passes = "".join(
+            f"content_pipeline: enumeration attempt=1 batch={i} handle=F800000{i} "
+            f"completed=2045/2045 result=80070012 elapsed_ms={i}000.000\n" for i in (1, 2))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cold.log"
+            command = [sys.executable, str(ROOT / "scripts/acceptance/check_xbox_warm_dlc.py"),
+                       str(path), "--expected-retries", "27", "--max-enumeration-ms", "2000"]
+            good = header + passes + end
+            for receipt in [good, good.replace("F8000002", "F8000001"),
+                            good.replace("2045/2045", "2044/2045"),
+                            good.replace("2000.000", "3000.000"),
+                            good.replace("4090", "4089"), good.replace("failures=0", "failures=1")]:
+                with self.subTest(receipt=receipt):
+                    path.write_text(receipt, encoding="utf-8")
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, 0 if receipt == good else 2, result.stderr)
+
     def test_xbox_catalog_log_verifier_requires_bounded_parallel_reads(self):
         summary = ("store_library: Xbox song catalog packages=40 cache_hits=0 "
                    "package_reads=40 indexed=40 saved=true")

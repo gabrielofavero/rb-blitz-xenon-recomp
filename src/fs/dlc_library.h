@@ -799,6 +799,8 @@ struct DlcInventory {
 
 struct DlcHeaderScanProgress {
   std::unique_ptr<DlcInventory> inventory;
+  // Called on the walking thread before any header reads. The list is borrowed.
+  std::function<void(const std::vector<detail::LibraryJob>&)> walked;
   std::atomic<std::size_t> checked{0};
   std::atomic<std::size_t> total{0};
 };
@@ -977,6 +979,7 @@ inline LibraryScanResult ScanDlcLibrariesImpl(const std::vector<std::filesystem:
 
   // Then the headers, on a pool when there is one. Every job writes only its own
   // outcome, so the workers share nothing but the queue.
+  if (progress && progress->walked) progress->walked(jobs);
   const auto headers_started = measure ? Clock::now() : Clock::time_point{};
   std::vector<detail::LibraryJobOutcome> outcomes(jobs.size());
   const detail::IdentityCache& reusable = cached;

@@ -270,8 +270,15 @@ inline bool EnsureNativeSongCacheSession(const std::filesystem::path& cache, uin
   std::error_code ec;
   disk::create_directories(cache, ec);
   if (ec || !IsPlain(cache, disk::file_type::directory)) return false;
+#if defined(RB_BLITZ_XBOX_UWP)
+  // The app's LocalCache path is absolute. Store builds can open this
+  // directory but cannot necessarily resolve its final volume name.
+  if (!cache.is_absolute()) return false;
+  const auto root = cache.lexically_normal();
+#else
   const auto root = disk::canonical(cache, ec);
   if (ec) return false;
+#endif
 
   auto lease = std::make_unique<Lease>();
   FileLock registration;

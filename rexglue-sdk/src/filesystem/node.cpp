@@ -60,6 +60,39 @@ Node::Node(Provider& provider, Node* parent, std::string path)
 
 Node::~Node() = default;
 
+namespace {
+class ValidatedStream final : public NodeStream {
+ public:
+  explicit ValidatedStream(std::span<const u8> bytes) : bytes_(bytes) {}
+  Result<size_t> Read(std::span<u8> buffer, u64 offset) override {
+    if (offset >= bytes_.size())
+      return Err<size_t>(BuildError(FileSystemError::kEndOfFile, "past validated file"));
+    const auto source = bytes_.subspan(static_cast<size_t>(offset));
+    const auto count = std::min(buffer.size(), source.size());
+    std::copy_n(source.begin(), count, buffer.begin());
+    return count;
+  }
+  Result<std::span<const u8>> View() override { return bytes_; }
+
+ private:
+  std::span<const u8> bytes_;  // NodeFile keeps this node alive.
+};
+}  // namespace
+
+bool Node::SetReadOnlyCopy(std::span<const u8> bytes) {
+  if (!IsReadOnly() || IsDirectory() || bytes.size() != info_.size || validated_) return false;
+  validated_ = std::make_unique<const std::vector<u8>>(bytes.begin(), bytes.end());
+  return true;
+}
+
+Result<std::unique_ptr<NodeStream>> Node::OpenValidated(Access access) {
+  if (!validated_) return Open(access);
+  if (CanWrite(access))
+    return Err<std::unique_ptr<NodeStream>>(BuildError(FileSystemError::kAccessDenied,
+                                                       "validated file is read only"));
+  return std::unique_ptr<NodeStream>(std::make_unique<ValidatedStream>(*validated_));
+}
+
 bool Node::IsReadOnly() const {
   return provider_->IsReadOnly();
 }

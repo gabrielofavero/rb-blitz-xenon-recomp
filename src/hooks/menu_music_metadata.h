@@ -29,6 +29,9 @@ std::vector<SongMetadata> ReadSongMetadata(std::span<const uint8_t> bytes, bool 
 // content; trusted game resources are not inspected here.
 bool IsStaticSongMetadata(std::span<const uint8_t> bytes, bool compiled,
                           std::string* error);
+// Retry rejected text with narrowly recognized compatibility fields. Returns
+// true only after full validation of the size-preserving, read-only copy.
+bool NormalizeSongDta(std::vector<uint8_t>& bytes, std::string* error);
 std::string StreamIdentity(std::string path);
 // Match the complete package-relative stream path, never just a possibly ambiguous basename.
 std::string SongKeyForStream(const std::vector<SongMetadata>& songs, const std::string& stream);

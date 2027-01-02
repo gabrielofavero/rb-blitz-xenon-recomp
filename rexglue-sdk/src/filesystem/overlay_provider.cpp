@@ -107,7 +107,7 @@ class OverlayNode final : public Node {
     if (!backing) return Err<std::unique_ptr<NodeStream>>(
         BuildError(FileSystemError::kNotFound, "overlay backing no longer exists"));
     std::lock_guard lock(backing->GetProvider().GetMutex());
-    auto opened = backing->Open(access);
+    auto opened = backing->OpenValidated(access);
     overlay_.Observe(GetPath(), true, access,
                      opened ? FileSystemError::kNone : CodeOf(opened.error()));
     if (!opened) return Err<std::unique_ptr<NodeStream>>(opened.error());

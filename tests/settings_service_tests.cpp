@@ -1588,7 +1588,7 @@ void TestVulkanOnlyReleaseSettings() {
 }
 
 void TestXboxReleaseSettings() {
-  BeginCase("Xbox offers adaptive video modes and preserves existing mode requests");
+  BeginCase("Xbox accepts fixed resolution tokens and preserves existing mode requests");
   Scratch scratch;
   const auto paths = Paths(scratch);
   WriteFile(paths.settings_file, "schema_version = 1\n[graphics]\ndisplay = 'windowed'\n"
@@ -1617,9 +1617,10 @@ void TestXboxReleaseSettings() {
   CHECK_TRUE(service.EffectiveValue(mode).text == "performance");
   CHECK_TRUE(service.DescriptorFor(mode)->compiled_default.text == "performance");
   CHECK_TRUE(service.DescriptorFor(mode)->strategy == ApplicationStrategy::kHot);
-  CHECK_EQ(service.DescriptorFor(mode)->choices.size(), 3u);
+  CHECK_EQ(service.DescriptorFor(mode)->choices.size(), 4u);
   auto edit = service.BeginEdit(service.revision());
   CHECK_FALSE(service.Set(edit, mode, EnumV("manual"), service.capability_revision()).ok);
+  CHECK_TRUE(service.Set(edit, mode, EnumV("xbox_1080"), service.capability_revision()).ok);
   CHECK_TRUE(service.Set(edit, mode, EnumV("performance_plus"), service.capability_revision()).ok);
   CHECK_TRUE(service.RequestedValue(SettingId::kButtonScheme).text == "xbox-series");
   CHECK_TRUE(service.DescriptorFor(SettingId::kTarget)->compiled_default.text == "ultimate");

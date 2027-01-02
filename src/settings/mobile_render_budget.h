@@ -82,6 +82,7 @@ struct MobileModeCeiling {
   int interface_tier = 720;
   int gameplay_tier = 720;
   int capacity = 1;
+  int xbox_performance_tier = 720;
 };
 
 constexpr MobileModeCeiling XboxRecoveryModeCeiling(
@@ -91,14 +92,38 @@ constexpr MobileModeCeiling XboxRecoveryModeCeiling(
   return admitted;
 }
 
-constexpr int XboxRenderModeStartupTier(XboxResolutionPolicy policy, MobileRenderScaleMode mode) {
-  return IsAdaptiveMobileMode(mode) ? policy.recommended_height : 720;
+constexpr int XboxRenderModeTier(XboxResolutionPolicy policy, MobileRenderScaleMode mode) {
+  if (mode == MobileRenderScaleMode::kQuality) return policy.adaptive_ceiling;
+  if (mode == MobileRenderScaleMode::kPerformance) return policy.recommended_height;
+  if (mode == MobileRenderScaleMode::kXbox1080) return std::min(1080, policy.adaptive_ceiling);
+  return 720;
+}
+
+// Preserve a saved alias when HDMI or the memory budget collapses several
+// presets onto one height. Only Series X needs the additional 1080p token.
+inline std::vector<Choice> XboxResolutionChoices(XboxResolutionPolicy policy,
+                                                 MobileRenderScaleMode selected) {
+  using enum MobileRenderScaleMode;
+  std::vector<Choice> choices;
+  int previous = 0;
+  for (const auto mode : {kQuality, kPerformance, kXbox1080, kPerformancePlus}) {
+    if (mode == kXbox1080 && policy.recommended_height <= 1080) continue;
+    const int height = XboxRenderModeTier(policy, mode);
+    if (height == previous) continue;
+    previous = height;
+    const auto token = selected != kInactive && XboxRenderModeTier(policy, selected) == height
+        ? selected : mode;
+    const auto suffix = height == 2160 ? "p (Test)" :
+        height == 720 && policy.recommended_height > 720 ? "p (Safe)" : "p";
+    choices.push_back({std::string(MobileRenderScaleModeToken(token)), std::to_string(height) + suffix});
+  }
+  return choices;
 }
 
 inline MobileModeCeiling XboxMobileModeCeiling(XboxResolutionPolicy policy) {
   const auto extent = DeviceRenderScalePixels(kXboxRenderScaleBasis, false, policy.adaptive_ceiling);
   return {policy.adaptive_ceiling, policy.adaptive_ceiling,
-          SelectedResolutionProfileDrawScale(extent, extent)};
+          SelectedResolutionProfileDrawScale(extent, extent), policy.recommended_height};
 }
 
 // Sample available host memory for the adaptive controller.

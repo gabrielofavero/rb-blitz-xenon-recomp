@@ -31,6 +31,10 @@
 
 #include "gpu/xenos/host/present_policy.h"
 
+#if REX_PLATFORM_XBOX_UWP
+#include <GamingDeviceInformation.h>
+#endif
+
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
@@ -213,6 +217,17 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
   u32 new_swap_chain_height =
       std::min(new_surface_height, static_cast<u32>(D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION));
 
+  u32 buffer_count = PaintContext::kMaxSwapChainBufferCount;
+#if REX_PLATFORM_XBOX_UWP
+  // Three 1440p CoreWindow buffers on Series S can stall the direct queue
+  // even during UI-only paints. Keep all three paint allocators in rotation.
+  GAMING_DEVICE_MODEL_INFORMATION model{};
+  if (new_swap_chain_height > 1080 && SUCCEEDED(GetGamingDeviceModelInformation(&model)) &&
+      model.deviceId == GAMING_DEVICE_DEVICE_ID_XBOX_SERIES_S) {
+    buffer_count = 2;
+  }
+#endif
+
   if (paint_context_.swap_chain) {
     if (was_paintable && paint_context_.swap_chain_width == new_swap_chain_width &&
         paint_context_.swap_chain_height == new_swap_chain_height) {
@@ -227,11 +242,11 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
       swap_chain_buffer_ref.Reset();
     }
     bool swap_chain_resized = SUCCEEDED(paint_context_.swap_chain->ResizeBuffers(
-        0, static_cast<UINT>(new_swap_chain_width), static_cast<UINT>(new_swap_chain_height),
+        buffer_count, static_cast<UINT>(new_swap_chain_width), static_cast<UINT>(new_swap_chain_height),
         DXGI_FORMAT_UNKNOWN,
         paint_context_.swap_chain_allows_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0));
     if (swap_chain_resized) {
-      for (u32 i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
+      for (u32 i = 0; i < buffer_count; ++i) {
         if (FAILED(paint_context_.swap_chain->GetBuffer(
                 i, IID_PPV_ARGS(&paint_context_.swap_chain_buffers[i])))) {
           swap_chain_resized = false;
@@ -259,7 +274,7 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
     swap_chain_desc.SampleDesc.Count = 1;
     swap_chain_desc.SampleDesc.Quality = 0;
     swap_chain_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    swap_chain_desc.BufferCount = static_cast<UINT>(PaintContext::kSwapChainBufferCount);
+    swap_chain_desc.BufferCount = buffer_count;
     // DXGI_SCALING_STRETCH makes content shake while resizing, so stretch only when needed.
     swap_chain_desc.Scaling =
         (new_swap_chain_width == new_surface_width && new_swap_chain_height == new_surface_height)
@@ -320,11 +335,11 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
     paint_context_.swap_chain_height = new_swap_chain_height;
     paint_context_.swap_chain_allows_tearing =
         (swap_chain_desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
-    for (u32 i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
+    for (u32 i = 0; i < buffer_count; ++i) {
       if (FAILED(paint_context_.swap_chain->GetBuffer(
               i, IID_PPV_ARGS(&paint_context_.swap_chain_buffers[i])))) {
         REXUI_ERROR("D3D12Presenter: Failed to get buffer {} of a {}-buffer swap chain", i,
-                    PaintContext::kSwapChainBufferCount);
+                    buffer_count);
         paint_context_.DestroySwapChain();
         return SurfacePaintConnectResult::kFailure;
       }
@@ -339,7 +354,11 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
   rtv_desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
   rtv_desc.Texture2D.MipSlice = 0;
   rtv_desc.Texture2D.PlaneSlice = 0;
-  for (u32 i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
+#if REX_PLATFORM_XBOX_UWP
+  REXUI_INFO("Xbox D3D12 swap chain: {}x{} buffers={}", new_swap_chain_width, new_swap_chain_height,
+             buffer_count);
+#endif
+  for (u32 i = 0; i < buffer_count; ++i) {
     ID3D12Resource* swap_chain_buffer = paint_context_.swap_chain_buffers[i].Get();
     if (provider_.GetSettings().device_lost_diagnostics.Get()) {
       swap_chain_buffer->SetName((L"ReX swapchain buffer " + std::to_wstring(i)).c_str());

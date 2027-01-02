@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstring>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -75,7 +76,11 @@ struct STFSInput {
  * @return kCorrupt when a table, a chain or an index is out of range.
  */
 [[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, STFSInput file,
-                                     std::vector<ContainerNode>& nodes);
+                                     std::vector<ContainerNode>& nodes,
+                                     std::map<size_t, STFSDirectoryEntry>* deferred = nullptr);
+
+[[nodiscard]] Result<void> ResolveSTFSFile(const XContentPackageHeader& header, STFSInput file,
+                                           const STFSDirectoryEntry& entry, ContainerNode& node);
 
 /**
  * Parses an SVOD package into nodes. nodes holds the root on entry.

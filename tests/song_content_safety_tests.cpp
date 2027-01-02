@@ -210,6 +210,36 @@ int main(int argc, char** argv) {
     }
   }
 
+  BeginCase("every open serves the validated song copy without changing its source");
+  {
+    const std::string source = "(demo ('song_id' demo#) (song (name songs/demo/demo)) "
+        "(context {do {$world iterate PostProc $p {$p set saturation 40}}}))";
+    std::ofstream(candidate_path, std::ios::binary | std::ios::trunc) << source;
+    std::error_code ec;
+    auto package = rb_blitz::fs::MountPackage("\\Device\\StaticCopy", candidates, ec);
+    CHECK_TRUE(package);
+    if (package) {
+      std::vector<uint8_t> normalized;
+      CHECK_EQ(rb_blitz::fs::ReadDeviceSongMetadata(*package, &normalized).size(), 1u);
+      const std::string text(normalized.begin(), normalized.end());
+      CHECK_TRUE(text.size() == source.size() && text.find("context") == std::string::npos);
+      CHECK_TRUE(text.find("'demo#'") != std::string::npos);
+      auto opened = package->Files().Open(package->Path("songs\\songs.dta"), {});
+      CHECK_TRUE(opened);
+      if (opened) {
+        std::vector<uint8_t> actual(source.size());
+        CHECK_TRUE(opened->file->Read(std::span(actual).subspan(7), 7));
+        CHECK_TRUE(opened->file->Read(std::span(actual).first(7), 0));
+        CHECK_TRUE(actual == normalized);
+        CHECK_FALSE(opened->file->Write(actual, 0));
+      }
+    }
+    std::ifstream file(candidate_path, std::ios::binary);
+    std::string disk;
+    std::getline(file, disk);
+    CHECK_TRUE(disk == source);
+  }
+
   BeginCase("a mounted package snapshot covers every declared song and survives a rename");
   const auto pack = root / "Management Pack";
   const auto renamed = root / "Moved Pack";

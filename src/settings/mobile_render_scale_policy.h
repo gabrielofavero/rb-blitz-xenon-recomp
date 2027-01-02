@@ -11,12 +11,13 @@
 
 namespace rb_blitz::settings {
 
-enum class MobileRenderScaleMode { kInactive, kQuality, kPerformance, kPerformancePlus };
+enum class MobileRenderScaleMode { kInactive, kQuality, kPerformance, kPerformancePlus, kXbox1080 };
 
 constexpr MobileRenderScaleMode ParseMobileRenderScaleMode(std::string_view token) {
   if (token == "quality") return MobileRenderScaleMode::kQuality;
   if (token == "performance") return MobileRenderScaleMode::kPerformance;
   if (token == "performance_plus") return MobileRenderScaleMode::kPerformancePlus;
+  if (token == "xbox_1080") return MobileRenderScaleMode::kXbox1080;
   return MobileRenderScaleMode::kInactive;
 }
 
@@ -29,6 +30,7 @@ constexpr std::string_view MobileRenderScaleModeToken(MobileRenderScaleMode mode
     case MobileRenderScaleMode::kQuality: return "quality";
     case MobileRenderScaleMode::kPerformance: return "performance";
     case MobileRenderScaleMode::kPerformancePlus: return "performance_plus";
+    case MobileRenderScaleMode::kXbox1080: return "xbox_1080";
     case MobileRenderScaleMode::kInactive: return "manual";
   }
   return "manual";
@@ -127,6 +129,17 @@ class MobileScaleController {
   std::optional<int> EnforceFixedTier() {
     if (mode_ != MobileRenderScaleMode::kPerformancePlus || !applied_ || pending_) return {};
     return Propose(0);
+  }
+
+  // A player-selected preset can skip intermediate tiers. A failed allocation
+  // stays refused until the player changes modes.
+  std::optional<int> RequestFixedTier(int tier) {
+    if (pending_ || tiers_.empty() || tiers_[applied_] == tier) return {};
+    const auto it = std::find(tiers_.begin(), tiers_.end(), tier);
+    if (it == tiers_.end()) return {};
+    const auto index = std::size_t(it - tiers_.begin());
+    if (refused_[index]) return {};
+    return Propose(index);
   }
 
   std::optional<int> ReduceForThermalPressure() {

@@ -64,13 +64,13 @@
     },
     {
       "id": "XBOX-MODE-01",
-      "scenario": "In the main menu, switch between Performance, Performance+ and Quality without quitting. Wait for 720p in Performance+ and for promotion above 720p when adaptive headroom permits. Repeat from Pause in a pinned song and confirm that the HDMI output is stable. Quit with Performance+ selected, relaunch and switch back to an adaptive mode in the same process.",
-      "targets": ["xbox-series-s-d3d12", "xbox-series-x-d3d12"],
+      "scenario": "Cycle Video > Resolution in the menu and Pause. Match the dimension caption and the applied height. Check one entry per height, 720p recovery, Series S supersampling on 1080p HDMI, and the Series X 2160p test label. Restore an older manual preference and relaunch.",
+      "targets": ["xbox-series-s-d3d12", "xbox-series-x-d3d12", "xbox-one-x-d3d12", "xbox-one-s-d3d12", "xbox-one-d3d12"],
       "automation": {
-        "logs": "python3 scripts/acceptance/check_adaptive_resume.py GAME_LOG interface quality (repeat with gameplay and performance)"
+        "logs": "python scripts/acceptance/check_xbox_frame_pacing.py GAME_LOG --phase menu --fixed-height 1440 (repeat with active_song and the selected height after relaunch)"
       },
-      "host_checks": ["settings_graphics", "mobile_render_scale_policy"],
-      "pending": "Run the console controller route with the FPS overlay and capture 1080p and 4K output on both models."
+      "host_checks": ["settings_graphics", "mobile_render_scale_policy", "settings_screen"],
+      "pending": "Qualify all models with controller input, Pause and display captures. Include the low-memory and reduced HDMI cases."
     },
     {
       "id": "XBOX-RENDER-01",
@@ -87,7 +87,7 @@
     },
     {
       "id": "XBOX-RENDER-02",
-      "scenario": "Play a named song through repeated adaptive increases and decreases, Pause, Video settings, resume and Results in Quality and Performance. Pair a frame recording with resize timestamps and check for corrupt geometry, textures and bands. Confirm internal dimensions and per-mode cadence, and compare the active replacement estimate with 75 percent of shared headroom on deferred promotions.",
+      "scenario": "Change presets during a pinned song from Pause, resume, finish and return to the library. Check the first complete frame, memory admission, and steady dimensions before and after each switch. Compare deferred replacements with 75 percent of shared headroom.",
       "targets": [
         "xbox-series-s-d3d12",
         "xbox-series-x-d3d12"
@@ -136,10 +136,10 @@
     },
     {
       "id": "XBOX-RENDER-03",
-      "scenario": "With the importer configured for Game mode and a 2160p HDMI signal, warm a large library and let the menu adapt toward the model ceiling. On Series X, exercise promotions above 1440p and record a 2160p result if steady cadence and headroom allow it. Include the 1980p to 2070p menu trial on Series X. When merging a scaled resolve exceeds its quota, verify the compact allocation succeeds and the same or higher tier continues to present without corruption or graphics recovery. Enter a pinned song using native AA and verify the first gameplay frames, full song, Results, and a second song. Repeat in Quality and Performance. If a D3D12 render target allocation needs a retry, verify that the same dimensions and sample count render after completed textures are reclaimed.",
+      "scenario": "Exercise the highest fixed Quality preset with a warmed library on a 2160p HDMI signal. On a scaled resolve quota failure, verify compact allocation succeeds and the selected tier keeps presenting. Play two songs with native AA, compare Performance and Quality and check texture reclaim on allocation retries.",
       "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
       "automation": {
-        "logs": "Check a Series X menu capture with python scripts/acceptance/check_d3d12_resize.py GAME_LOG --xbox-compact-minimum-height 2070. A run that never hits the resolve quota does not qualify the retry. Use a reached adaptive tier at or below 1440 on Series S. On a Series X run with enough headroom, resume Quality from Performance+ in the menu and run check_adaptive_resume.py GAME_LOG interface quality --minimum-height 1530. Use 2160 for a qualified UHD run."
+        "logs": "Check a Series X menu capture with python scripts/acceptance/check_d3d12_resize.py GAME_LOG --xbox-compact-minimum-height 2070. A run that never hits the resolve quota does not qualify the retry. Use the 1440p preset on Series S. On a Series X run with enough headroom, resume Quality from Performance+ in the menu and run check_adaptive_resume.py GAME_LOG interface quality --minimum-height 1530. Use 2160 for a qualified UHD run."
       },
       "host_checks": ["mobile_render_scale_policy", "scaled_resolve_segments"],
       "pending": "Series X importer 1.0.17.0 shut down after a 2070p menu trial caused a 29 MiB scaled resolve to request a 398 MiB merged allocation above its quota. A previous Series X capture showed allocation failures on song entry. Compact retry, continued presentation, and full-song play remain pending on both consoles. A qualified console input and capture adapter is pending."
@@ -166,7 +166,7 @@
     },
     {
       "id": "XBOX-RENDER-06",
-      "scenario": "With native AA and a warm library, play two songs through Results in Performance in one process. On Series X exercise the 1440p to 1530p in-song change. On Series S use an admitted in-song change within its ceiling. Repeat in Quality and from Pause when switching out of Performance+. Check the first complete frame, HDMI cadence, and memory headroom through the tier change.",
+      "scenario": "With native AA and a warm library, play two songs through Results. Change Performance to Quality from Pause, then repeat from Performance+. Verify the first complete frame, HDMI cadence and memory headroom at the selected tier.",
       "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
       "automation": {
         "logs": "With shader compile tracing enabled, run python scripts/acceptance/check_xbox_song_entry.py GAME_LOG --menu-height 1620 --gameplay-height 1530 on Series X. Use the corresponding tested tiers on Series S. Include rotated logs in chronological order. Pair the log check with synchronized HDMI capture for display cadence."
@@ -176,7 +176,7 @@
     },
     {
       "id": "XBOX-RENDER-07",
-      "scenario": "With a warmed library, Xbox Series controller glyphs, and native AA, play two songs through the Results breakdown on Series X. Exercise both directions of a live gameplay resize, the staged return to interface resolution at Results, and a live resize in the song library afterward. Confirm adjacent menu downshifts and check HDMI for black frames or repeats beyond the steady cadence of the selected mode. Separately hold the menu at 2160p in Quality if admitted, and record the app headroom under the same HDMI mode. Repeat the Results route on Series S at an admitted tier.",
+      "scenario": "Use Xbox Series controller glyphs and native AA. Play two songs, changing modes from Pause and the library. Inspect HDMI for black frames or repeats during loading, Results and the next song. Verify no spontaneous resizing in either context.",
       "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
       "automation": {
         "logs": "With shader compile tracing enabled, run python scripts/acceptance/check_xbox_song_entry.py GAME_LOG --menu-height 2160 --menu-samples 3 --gameplay-height 1530 for the Series X path. On Series S, use the admitted menu and gameplay tiers. Run python scripts/acceptance/check_d3d12_resize.py GAME_LOG --require-gameplay-trial --require-xbox-preflight --xbox-max-publication-ms BUDGET_MS to check native attachment reuse, adjacent menu downshifts, and commit-to-publication timing. Add --frame-timing GUEST_CSV --max-frame-ms FRAME_BUDGET_MS to check guest cadence through preparation and commit. Pair with synchronized HDMI capture to detect black or repeated frames beyond steady cadence."
@@ -196,13 +196,42 @@
     },
     {
       "id": "XBOX-RENDER-09",
-      "scenario": "Use a warm shader cache and a large Xbox song library at an interface tier above the gameplay tier. Enter the first song in the session and verify the loading screen requests graphics reclaim before gameplay. Capture the first complete frame and the first second of guest and HDMI cadence. Complete the song through Results, then close the title to save the timing receipt.",
+      "scenario": "After a live preset change in the menu, start the first song with the previous gameplay profile. Check reclaim when the replacement needs different dimensions. Capture the first complete frame and the first second of guest and HDMI cadence, then finish through Results.",
       "targets": ["xbox-series-x-d3d12", "xbox-series-s-d3d12"],
       "automation": {
         "logs": "Enable shader compile tracing and guest frame timing. Run python scripts/acceptance/check_d3d12_resize.py GAME.1.LOG GAME.LOG --xbox-song-entry --frame-timing GUEST_CSV --max-frame-ms FRAME_BUDGET_MS. Pair with synchronized HDMI capture."
       },
       "host_checks": [],
       "pending": "Series X importer 1.0.25.0 recorded a 335.49 ms guest frame and allocation retries at the first song entry. Loading-screen reclaim, resize publication and visual cadence need qualification on both console models."
+    },
+    {
+      "id": "XBOX-RENDER-10",
+      "scenario": "Hold the title screen and warmed main menu for 30 seconds each. Repeat with Fast Boot, then play a song through Results. Verify stable dimensions, no V-Sync buffer rebuild and no recurring guest frame or presentation stalls.",
+      "targets": ["xbox-series-s-d3d12", "xbox-series-x-d3d12"],
+      "automation": {
+        "logs": "Run python scripts/acceptance/check_xbox_frame_pacing.py GAME_LOG for pre_a and repeat with --phase menu and --phase active_song. For Fast Boot check --phase post_a_loading. Pass rotated logs in order. Check Series S uses three buffers at 1080p and two above it. Series X uses three. Keep screenshots outside timing windows."
+      },
+      "host_checks": ["d3d12_fence_sync", "present_resize"],
+      "pending": "Repeat normal startup, a 1080p display and Series X. Verify suspend, resume and synchronized HDMI cadence."
+    },
+    {
+      "id": "XBOX-RENDER-11",
+      "scenario": "Fast Boot at 1080p on a UHD display. After the first menu snapshot, open and close the Xbox Guide three times, then leave the game focused for 50 seconds. Repeat during a song and at 1440p. Check both HDMI and guest timing. Test a controller reconnect separately.",
+      "targets": ["xbox-series-s-d3d12", "xbox-series-x-d3d12"],
+      "automation": {
+        "logs": "Run python scripts/acceptance/check_xbox_frame_pacing.py GAME_LOG --phase menu --fixed-height 1080 --guide-cycles 3. Repeat with --after-guide to isolate recovery and report earlier gaps. Use --phase active_song in gameplay. Adjust the expected height to the preset. Keep manual switches outside a fixed-height run."
+      },
+      "host_checks": ["mobile_render_scale_policy", "d3d12_fence_sync", "present_resize"],
+      "pending": "Verify physical HDMI capture and Series X. Record Guide input because other system actions can also change focus."
+    },
+    {
+      "id": "XBOX-RENDER-12",
+      "scenario": "Launch in Game mode with a Series controller connected. Repeat with it disconnected, then reconnect in the menu and during gameplay. Switch layouts and return to Series. Verify the pad and button artwork, and compare texture preparation time against a 60 Hz frame.",
+      "targets": ["xbox-series-s-d3d12", "xbox-series-x-d3d12"],
+      "automation": {
+        "logs": "Run python scripts/acceptance/check_xbox_frame_pacing.py GAME_LOG --phase menu --series-pad. Repeat with --phase active_song. The checker requires all four pad textures and rejects selections taking 17 ms or longer."
+      },
+      "pending": "Series S startup selection measured 0 ms on importer 1.0.36.0. Physical reconnect, repeated layout changes, visual inspection of the Controls screen and Series X remain pending."
     },
     {
       "id": "STFS-PLAYBACK-01",
@@ -226,7 +255,7 @@
     },
     {
       "id": "OVERLAY-01",
-      "scenario": "In Video > Display from the menu and Pause, cycle Off and all four corners. Verify three lines of FPS, internal/display pixel heights, and application memory usage/limit. In gameplay and during rotation, compare the changing render and display heights with platform telemetry and check placement. On Xbox, compare the first height with the adaptive tier and the second with active HDMI on 2160p and 1080p signals. Include a 2160p signal with a 1080p CoreWindow and a sub-2160p render height. Check that the second value follows a signal change and shows a dash if no mode is reported.",
+      "scenario": "In Video > Display from the menu and Pause, cycle Off and all four corners. Verify three lines of FPS, internal/display pixel heights, and application memory usage/limit. In gameplay and during rotation, compare the changing render and display heights with platform telemetry and check placement. On Xbox, compare the first height with the applied preset and the second with active HDMI on 2160p and 1080p signals. Include a 2160p signal with a 1080p CoreWindow and a sub-2160p render height. Check that the second value follows a signal change and shows a dash if no mode is reported.",
       "targets": [
         "windows-x86_64-d3d12",
         "windows-x86_64-vulkan",

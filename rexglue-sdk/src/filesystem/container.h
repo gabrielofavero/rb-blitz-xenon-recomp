@@ -62,10 +62,12 @@ class Container final : public IContainerImage, public MoveOnly {
    * @return The container, kNotFound when nothing can be opened, kCorrupt when the image fails
    *         validation.
    */
-  [[nodiscard]] static Result<Container> Open(const std::filesystem::path& path);
+  [[nodiscard]] static Result<Container> Open(const std::filesystem::path& path,
+                                              bool metadata_scan = false);
 
   /** Open a single STFS package using positional reads without a whole-file mapping. */
-  [[nodiscard]] static Result<Container> OpenUnmappedSTFS(const std::filesystem::path& path);
+  [[nodiscard]] static Result<Container> OpenUnmappedSTFS(const std::filesystem::path& path,
+                                                          bool metadata_scan = false);
 
   [[nodiscard]] ContainerType GetType() const override { return type_; }
   [[nodiscard]] const XContentPackageHeader* GetHeader() const override { return header_.get(); }
@@ -82,12 +84,15 @@ class Container final : public IContainerImage, public MoveOnly {
 
  private:
   Container();
+  [[nodiscard]] Result<std::span<const ContainerExtent>> ResolveExtents(const ContainerNode& node) const;
 
   ContainerType type_ = ContainerType::kSTFS;
   std::filesystem::path path_;
   std::unique_ptr<XContentPackageHeader> header_;
   std::vector<std::unique_ptr<memory::MappedMemory>> files_;
   std::unique_ptr<HostFile> stfs_file_;
+  struct DeferredFiles;
+  std::unique_ptr<DeferredFiles> deferred_;
   std::vector<ContainerNode> nodes_;
   u64 total_size_ = 0;
 };

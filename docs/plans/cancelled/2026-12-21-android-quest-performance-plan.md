@@ -1,5 +1,7 @@
 # Android and Quest performance
 
+> **Cancelled 2027-01-02.** [DEVICE-04](../todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md) replaces the remaining work. Measure sustained compositor delivery and heat before further shader variants. Earlier status and tasks below are historical.
+
 **Status (2026-12-22)** — Implementation in progress. The 60 FPS goal remains open. Current native GPU bottleneck is the fourth ordinary gameplay draw pass.
 
 ## Current handoff

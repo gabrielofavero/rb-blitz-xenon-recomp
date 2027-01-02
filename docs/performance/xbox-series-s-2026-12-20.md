@@ -113,3 +113,88 @@ The deployment-size metadata still showed zero immediately before that successfu
 launch, so a zero-byte record alone is not conclusive evidence of missing files.
 The latest receipts use the `reinstalled-` prefix and the screenshot is
 `reinstalled-launch-screen.png` in the same local evidence directory.
+
+## January 2 Series S frame pacing
+
+The repeated pauses reproduced before the first guest draw on a Series S
+with 3840×2160 HDMI output and a 2560×1440 CoreWindow swap chain. Changing
+the guest render tier did not change the swap-chain allocation. The console
+used a 5120 MiB Game budget throughout the comparison.
+
+| Importer | Presentation | Observation |
+| --- | --- | --- |
+| 1.0.26.0 | Three 1440p buffers | About 30 FPS in the warmed menu with 20 guest intervals of at least 250 ms in 40.9 seconds. Turning off DRED did not resolve it. |
+| 1.0.27.0 | Separate paint queue | Paint allocator waits also stalled before guest output. |
+| 1.0.28.0 | Waitable, three buffers | At 1440p the title averaged 30.70 FPS. Overriding just the window to 1080p stopped the repeated waits. The device still reset on entering discovery. Restoring 1440p reproduced a reset on the first paint. |
+| 1.0.29.0 | Waitable, two 1440p buffers | Sustained over 120 guest FPS during discovery, with stalls on entering and leaving discovery. |
+| 1.0.30.0 | Ordinary, two 1440p buffers | Both discovery V-Sync changes rebuilt identical buffers. Returning to the menu blocked DXGI Present for 2.00 seconds. |
+| 1.0.31.0 | Ordinary, two 1440p buffers, reuse on V-Sync changes | One swap-chain setup through discovery, menu and song entry. Fast Boot discovery averaged 122.21 guest FPS over 60.0 seconds and the menu averaged 57.49 over 40.1 seconds. Neither window had a guest interval or present span of 250 ms or a submission fence warning. |
+
+The Series S buffer count applies above 1080p. Frame allocators, the guest
+mailbox, V-Sync choice and dynamic resolution policy are unchanged. Discovery
+temporarily turns V-Sync off and restores it when the menu is usable. Both
+changes previously marked a working surface outdated, which forced a resize
+even though DXGI takes the sync interval at each Present. Only a V-Sync
+change can reuse that connection without reallocation. Real mode changes
+and size changes retain their recovery paths.
+
+During 150.1 seconds of a DLC song, guest frames averaged 57.53 FPS with no
+intervals of 250 ms or longer. Over the entire 242-second song, one 477 ms
+interval coincided with the gameplay screenshot. The session completed
+Results and returned to the library with 36 adaptive increases, 12 decreases,
+48 retirement follow-ups and no submission fence warnings or device resets.
+A 1260p trial fell to 45.85 FPS. The existing adaptive policy selected 720p
+and then promoted back through 1080p.
+
+Use XBOX-RENDER-10 with separate captures for each interval. Device Portal
+screenshots coincided with 0.4–0.5 second pauses and must be taken outside
+the measured interval. Opening the large library and reading new menu music
+also produced isolated UI-thread stalls. The measurements establish guest
+and presenter timing. HDMI cadence and the internal driver failure mechanism
+remain unverified.
+
+## Guide and fixed presets, 2027-01-02
+
+The earlier timing windows missed a separate failure when the Xbox Guide
+opened. Importer 1.0.31.0 had 141 submission waits after a controller
+connected and the Guide opened. The waits continued at 720p internally.
+With the controller already connected, opening the Guide again on a fresh
+launch reset D3D12 with 0x887A0007. The swap chain had two 2560×1440
+buffers. Changing only the backing to the native 1920×1080 CoreWindow
+path survived the Guide while adaptive rendering was still active.
+A 3840×2160 backing reset on the first paint. These observations isolate
+the presentation configuration as a trigger, without identifying the
+driver's internal cause.
+
+Xbox now selects one internal preset for both contexts. There are no
+cadence-driven promotions or downshifts. Manual changes still use the
+staged resize and memory admission paths. On Series S with a UHD signal,
+Performance starts at 1080p and Quality at 1440p. Performance+ remains
+available at 720p for explicit selection and graphics recovery. The
+Series S uses its native 1080p CoreWindow for both presets, including
+cold Quality launches. Quality supersamples into those same buffers.
+The HDMI signal size is independent of both. Explicit SDK window size
+overrides still take precedence and can reproduce the failure.
+
+| Importer | Test | Observation |
+| --- | --- | --- |
+| 1.0.32.0 | Three 1080p buffers, fixed Performance | Discovery averaged 119.55 FPS. Three Guide cycles caused one 457 ms interval at first open and no submission warnings. |
+| 1.0.32.0 | Switch live to Quality, then play Lycanthrope through Results | 14,188 frames over 243.37 s. One 491 ms gap at the screenshot and one 525 ms gap at Guide entry. After returning, 180.2 s at 58.67 FPS without another interval of 250 ms or longer. |
+| 1.0.33.0 | Two 1080p buffers | The first Guide opening still took 428 ms. Discovery fell to about 60 FPS, so the three-buffer path was restored at 1080p. |
+| 1.0.34.0 | Three 1080p buffers with Performance selected, no overrides | Four menu and three gameplay Guide cycles. First Guide open in each group took 456 and 476 ms respectively. After the last focus return, the menu averaged 58.82 FPS over 30 s and the song 58.82 FPS over 90.1 s without a 250 ms gap or submission warning. |
+| 1.0.35.0 | Cold Quality with three 1080p buffers | Started both contexts at 1440p. The menu recovered to 58.82 FPS for 40.1 s after three Guide cycles. The first opening took 467 ms. |
+| 1.0.36.0 | Performance with a connected Series controller | Fast Boot averaged 119.48 FPS during a 50 s discovery sample. Three menu Guide cycles caused one 445 ms hitch. After the last return, 30 s at 58.82 FPS with no intervals of 250 ms or longer, device resets or submission warnings. |
+
+XBOX-RENDER-11 checks the entire sampled phase and reports first-open
+hitches as failures. Run it again with `--after-guide` to isolate sustained
+recovery. The Portal screenshot endpoint returned 0x887A0005 during the
+1.0.34.0 song. Two additional frame gaps accompanied capture retries.
+The game kept submitting and presenting, with no device loss in its log.
+
+A subsequent controller connection during the same song spent 626 ms
+encoding the four Series pad mip chains on the graphics thread. A cold
+launch with the controller present took 559 ms for the same operation.
+Importer 1.0.36.0 prepares the Series layout on the existing font worker
+and retains the encoded textures across layout switches. Selection with
+the controller already present took less than 1 ms. XBOX-RENDER-12 also
+covers the physical reconnect path and Controls artwork.

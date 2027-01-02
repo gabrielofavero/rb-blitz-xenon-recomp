@@ -1,5 +1,7 @@
 # Windows integrated graphics performance
 
+> **Cancelled 2027-01-02.** [DEVICE-01](../todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md) replaces the remaining work. Separate GPU saturation from scheduling stalls and repeat Intel with an idle host. Earlier status and tasks below are historical.
+
 Status as of 2026-12-29. The three implementation steps are in place. The
 Windows Release build and focused suite passed on the Ryzen Z2 A ROG Xbox
 Ally. Blitz now supplies integrated Vulkan FBO defaults for upload batching

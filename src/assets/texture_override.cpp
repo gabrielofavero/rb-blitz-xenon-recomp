@@ -215,6 +215,29 @@ std::string_view DetectedControllerLayout(rex::hid::IInputSystem* input) {
 }
 
 class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
+  using Pads = std::map<uint64_t, Levels>;
+  static void PrepareLayout(const controller_schemes::Scheme& scheme, Pads& pads, Levels& icons) {
+    for (const auto& [hash, id] : kPadFingerprints) {
+      if (const auto* image = scheme.Pad(id))
+        pads[hash] = controller_schemes::ComposePad(*image, 7);
+    }
+    if (scheme.has_icons) icons = controller_schemes::ComposeIcons(scheme.icons, 11);
+  }
+
+#if defined(RB_BLITZ_XBOX_UWP)
+  // Encoding the Series pads on the graphics thread stalls a live reconnect.
+  // After publication only Poll touches the cached mip chains.
+  void PrepareSeriesLayout() {
+    std::call_once(series_ready_, [this] {
+      if (const auto* scheme = registry_.Find("xbox-series"))
+        PrepareLayout(*scheme, series_pads_, series_icons_);
+    });
+  }
+  std::once_flag series_ready_;
+  Pads series_pads_;
+  Levels series_icons_;
+#endif
+
  public:
   explicit SchemeOverride(controller_schemes::Registry registry)
       : registry_(std::move(registry)) {
@@ -274,6 +297,9 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
     has_pending_hints_ = true;
   }
   void PrepareFonts(std::stop_token stop) {
+#if defined(RB_BLITZ_XBOX_UWP)
+    PrepareSeriesLayout();
+#endif
     while (!stop.stop_requested()) {
       FontJob job;
       {
@@ -376,6 +402,12 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
     }
     const bool scheme_changed = !next.empty() && next != selected_;
     if (scheme_changed) {
+#if defined(RB_BLITZ_XBOX_UWP)
+      if (selected_ == "xbox-series") {
+        series_pads_.swap(pads_);
+        series_icons_.swap(icons_);
+      }
+#endif
       selected_ = std::move(next);
       buttons_.clear();
       for (auto& levels : header_buttons_) levels.clear();
@@ -385,11 +417,16 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
       const auto* scheme = registry_.Find(selected_);
       if (scheme) {
         const auto start = std::chrono::steady_clock::now();
-        for (const auto& [hash, id] : kPadFingerprints) {
-          if (const auto* image = scheme->Pad(id))
-            pads_[hash] = controller_schemes::ComposePad(*image, 7);
+#if defined(RB_BLITZ_XBOX_UWP)
+        if (selected_ == "xbox-series") {
+          PrepareSeriesLayout();
+          series_pads_.swap(pads_);
+          series_icons_.swap(icons_);
+        } else
+#endif
+        {
+          PrepareLayout(*scheme, pads_, icons_);
         }
-        if (scheme->has_icons) icons_ = controller_schemes::ComposeIcons(scheme->icons, 11);
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start);
         REXLOG_INFO("controller_schemes: selected '{}' with {} prepared pad texture(s) in {} ms",
@@ -698,7 +735,7 @@ class SchemeOverride final : public rex::gpu::ITextureOverrideProvider {
   uint64_t font_revision_ = 0;
   uint64_t queued_font_revision_ = 0;
   uint64_t installed_font_revision_ = 0;
-  std::map<uint64_t, std::vector<std::vector<uint8_t>>> pads_;
+  Pads pads_;
   std::unordered_set<uint64_t> logged_;
   std::mutex pending_mutex_;
   std::string pending_;

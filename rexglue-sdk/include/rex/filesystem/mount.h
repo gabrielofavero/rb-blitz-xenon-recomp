@@ -43,6 +43,7 @@ enum class ProviderType : u8 {
 enum class MountFlags : u8 {
   kNone = 0,     /**< Read only. */
   kWritable = 1, /**< Writes, creation and deletion are allowed. */
+  kMetadataScan = 2, /**< Resolve large STFS files on first read or view. */
 };
 
 /** Immutable composition policy, copied when mounted. Paths use guest case and separators.

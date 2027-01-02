@@ -190,12 +190,12 @@ class D3D12Presenter final : public Presenter {
   struct PaintContext : public rex::NonCopyable {
     explicit PaintContext() = default;
 
-    static constexpr u32 kSwapChainBufferCount = 3;
+    static constexpr u32 kMaxSwapChainBufferCount = 3;
 
     enum RTVIndex : u8 {
       kRTVIndexSwapChainBuffer0,
 
-      kRTVCount = kRTVIndexSwapChainBuffer0 + kSwapChainBufferCount,
+      kRTVCount = kRTVIndexSwapChainBuffer0 + kMaxSwapChainBufferCount,
     };
 
     enum ViewIndex : u8 {
@@ -216,7 +216,7 @@ class D3D12Presenter final : public Presenter {
     /** Signaled after presenting. */
     D3D12SubmissionTracker present_submission_tracker;
 
-    std::array<Microsoft::WRL::ComPtr<ID3D12CommandAllocator>, kSwapChainBufferCount>
+    std::array<Microsoft::WRL::ComPtr<ID3D12CommandAllocator>, kMaxSwapChainBufferCount>
         command_allocators;
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list;
 
@@ -238,7 +238,7 @@ class D3D12Presenter final : public Presenter {
     bool swap_chain_allows_tearing = false;
     bool swap_chain_blocking_present_only = false;
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain;
-    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kSwapChainBufferCount> swap_chain_buffers;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kMaxSwapChainBufferCount> swap_chain_buffers;
   };
 
   bool InitializeSurfaceIndependent();

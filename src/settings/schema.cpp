@@ -969,6 +969,7 @@ ReleaseSettings SettingsForRelease(HostPlatform platform, std::string_view versi
     mode.default_value = EnumValue("performance");
     mode.choices = Choices({{"quality", "Quality"}, {"performance", "Performance"},
                             {"performance_plus", "Performance+"}});
+    if (platform == HostPlatform::kXbox) mode.choices->push_back({"xbox_1080", "1080p"});
     for (const auto id : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
       release.rules[id].hidden = true;
     if (IsMobile(platform)) release.rules[SettingId::kVsync].hidden = true;

@@ -102,7 +102,7 @@ std::string PackageView::Path(std::string_view relative) const {
 
 std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
                                          const std::filesystem::path& package,
-                                         std::error_code& ec) {
+                                         std::error_code& ec, bool metadata_scan) {
   ec.clear();
   auto* factory = REX_INTERFACE(rex::filesystem::IFileSystemFactory);
   if (!factory) { ec = std::make_error_code(std::errc::not_supported); return {}; }
@@ -123,6 +123,7 @@ std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
       ? rex::filesystem::ProviderType::kHostDirectory : rex::filesystem::ProviderType::kSTFS;
   if (ec) return {};
   mount.source = package;
+  if (metadata_scan && !directory) mount.flags = rex::filesystem::MountFlags::kMetadataScan;
   if (directory) mount.tail = StreamedAudio(package);
   auto nodes = std::make_shared<std::vector<rex::filesystem::MountValidationNode>>();
   auto metadata = directory ? nullptr : std::make_shared<ValidatedSongMetadata>();
@@ -141,6 +142,7 @@ std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
     return {};
   }
   // The publication callback retains only validation policy, not this discovery snapshot.
+  mount.flags = rex::filesystem::MountFlags::kNone;
   mount.validator = std::make_shared<const rex::filesystem::MountValidator>(
       [](const rex::filesystem::IMountValidationView& view) -> rex::Result<void> {
         std::string reason;
@@ -175,7 +177,11 @@ bool IsSafeSongContent(const rex::filesystem::IMountValidationView& view, std::s
     const auto read = view.Read(index, 0, bytes);
     if (!read || *read != bytes.size()) return reject("cannot read metadata completely");
     std::string error;
-    if (!shell_music::IsStaticSongMetadata(bytes, name == "songs.dtb", &error)) return reject(error);
+    if (!shell_music::IsStaticSongMetadata(bytes, name == "songs.dtb", &error)) {
+      if (name != "songs.dta" || !shell_music::NormalizeSongDta(bytes, &error)) return reject(error);
+      if (!view.SetReadOnlyCopy(index, bytes)) return reject("cannot publish static DTA copy");
+      REXLOG_INFO("dlc_song_metadata: using validated static copy of {}", info.path);
+    }
     if (metadata) verified.Remember(info.path, std::move(bytes));
   }
   if (metadata) *metadata = std::move(verified);

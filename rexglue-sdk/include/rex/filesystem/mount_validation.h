@@ -27,6 +27,11 @@ class IMountValidationView {
   virtual ~IMountValidationView() = default;
   [[nodiscard]] virtual std::span<const MountValidationNode> GetNodes() const = 0;
   [[nodiscard]] virtual Result<size_t> Read(size_t node, u64 offset, std::span<u8> buffer) const = 0;
+  /** Serve a same-size, validated copy from this read-only node. The source is unchanged.
+   * Unsupported providers must refuse the replacement. */
+  [[nodiscard]] virtual bool SetReadOnlyCopy(size_t, std::span<const u8>) const {
+    return false;
+  }
 };
 
 /** Synchronous, read-only validation. A refusal leaves no guest mount or link.

@@ -691,7 +691,7 @@ std::optional<PreparedPackage> PreparePackage(const std::filesystem::path& packa
     const auto before = fingerprint ? rb_blitz::shell_music::catalog::Identity(package)
                                     : std::nullopt;
     std::error_code ec;
-    prepared.device = MountPackage(MountPath(index), package, ec);
+    prepared.device = MountPackage(MountPath(index), package, ec, /*metadata_scan=*/true);
     if (!prepared.device) {
       REXLOG_WARN("shell_music: cannot mount {} as DLC menu music ({})", package.string(),
                   ec ? ec.message() : "not a mountable package");

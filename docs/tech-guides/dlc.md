@@ -45,6 +45,26 @@ Blitz still enumerates live roots at boot to detect additions and removals,
 checks source stamps and validates the prepared layout. Guest enumeration,
 content validation, stable song IDs and the native progress UI remain in use.
 
+All targets accelerate ordinary STFS libraries with the switch off.
+Both paths start cold header checks alongside graphics setup. The worker
+shares its directory walk with menu music so the saved music catalog can
+be used while headers are pending. If that walk is still running, discovery
+publishes validated paths later. Catalog, music and validated external
+mounts defer STFS chains for members at least 1 MiB until a read or view.
+Playback and read-ahead
+reuse the resolved chain for the life of that mount. Song IDs still include
+chart bytes and the guest mount validates the content independently. When
+an STFS mapping fails, the same parser can read from the open file by offset.
+
+During the discovery panel, ContentMgr state 2 can consume up to 32
+completed requests per tick with a 2 ms time budget. The aggregate worker
+runs on the polling thread for these requests. The original one-record
+buffer, overlap completion and end-of-list handling remain intact. The
+first requests still dispatch asynchronously. A pending request or a new
+manager state ends the batch. Mounts and UI transitions run at normal cadence.
+Use `check_xbox_warm_dlc.py` with `--check-aggregate` for a two-pass STFS
+fixture. Add `--max-enumeration-ms 3000` for the 2,045-package Series S case.
+
 - Cold discovery starts alongside graphics setup. The container and song scans
   share directory listings when available. Recognized loose assets go directly
   to format adapters. Xbox packages with unknown names, including extensionless
@@ -399,9 +419,21 @@ since the snapshot. Custom payload edits that retain the STFS header can still
 require a new file modification time for guest cache invalidation.
 The short name fits the title's playback reopen as well as its enumeration.
 Existing flat STFS entries are reread once when upgrading from the old filenames.
-Older official DLC can include the fixed `(fake {== $SONG_VERSION 0})` comparison
-in text metadata. The package validator recognizes that field and continues to
-reject other executable metadata.
+
+Older official DLC can include the fixed `(fake {== $SONG_VERSION 0})` comparison.
+If a text DTA fails static validation, the package reader can retry a small
+set of complete, recognized fields in a same-length copy. It converts the
+legacy fake/downloaded comparisons to static flags for external DLC, quotes
+symbolic song IDs ending in `#`, selects the standard source and non-real-guitar
+format for known conditional pairs, and drops optional PostProc context
+commands for saturation, contrast, hue and bloom intensity. Unknown commands
+and malformed fields fail validation. This path does not interpret DTA code.
+
+The entire copy must pass static validation before the mount is published.
+The catalog and guest read the same bytes, including partial reads and
+reopens. Each duplicate metadata node is checked separately. Source packages
+are never edited, and compiled DTB files still use the existing validator.
+See the [Series S recovery run](../performance/xbox-dlc-2027-01-02.md#metadata-recovery).
 The retail Download Content row remains independently available through its
 main-menu visibility setting. See [main-menu.md](../engine/main-menu.md) §7.1.
 

@@ -17,8 +17,7 @@ namespace rex::kernel { class TitleRuntime; }
 struct PPCContext;
 
 namespace rb_blitz::dlc {
-// Start a cached flat-library scan while graphics presentation is set up. A
-// first-time scan starts after the guest reaches its native discovery screen.
+// Start flat-library scanning during graphics setup, including the first launch.
 // Configure() uses the result when ready and otherwise arms that screen's
 // nonblocking scan barrier.
 void PrepareBootLibraryScan(const std::filesystem::path& game_data_root,

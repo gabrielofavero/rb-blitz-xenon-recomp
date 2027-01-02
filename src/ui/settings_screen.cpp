@@ -53,6 +53,9 @@ constexpr VideoModeCaption kVideoModeCaptions[] = {
     {"quality", "settings_video_mode_quality", "Lower resolution only below 30 FPS."},
     {"performance", "settings_video_mode_performance", "Lower resolution only below 60 FPS."},
     {"performance_plus", "settings_video_mode_performance_plus", "Fixed 720p for the highest FPS."},
+#if defined(RB_BLITZ_XBOX_UWP)
+    {"xbox_1080", "settings_video_mode_xbox_1080", "1920 x 1080"},
+#endif
 };
 constexpr char kInterfaceScale[] = "settings_interface_scale";
 constexpr char kGameplayScale[] = "settings_gameplay_scale";
@@ -3073,6 +3076,9 @@ std::string HelpTextFor(std::string_view symbol) {
   if (g_configuration.mobile_video_modes) {
     for (const auto& mode : kVideoModeCaptions) {
       if (symbol != mode.symbol) continue;
+      const auto height = g_configuration.fixed_video_heights.find(mode.token);
+      if (height != g_configuration.fixed_video_heights.end())
+        return std::to_string(height->second * 16 / 9) + " x " + std::to_string(height->second);
       const auto key = std::string("recomp.settings.caption.") + mode.symbol;
       const auto translated = localization::Find(localization::ActiveLocale(), key);
       return std::string(translated.empty() ? std::string_view(mode.description) : translated);
@@ -4408,8 +4414,10 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
       }
       const bool scale_on_display = g_configuration.render_scales_in_display &&
                                     (row.symbol == kInterfaceScale || row.symbol == kGameplayScale);
-      const std::string label = translate("label", scale_on_display ? row.symbol + "_inline"
-                                                                    : row.LocaleSymbol(), row.label);
+      const bool fixed_resolution = row.symbol == kVideoModeRow && !g_configuration.fixed_video_heights.empty();
+      const std::string label = fixed_resolution
+          ? translate("label", "settings_resolution_menu", "Resolution")
+          : translate("label", scale_on_display ? row.symbol + "_inline" : row.LocaleSymbol(), row.label);
       if (row.kind == Kind::kBool) {
         const bool visibility = row.visibility != Row::Visibility::kToggle;
         const bool shows_when_on = row.visibility == Row::Visibility::kShowWhenOn;
@@ -4439,7 +4447,8 @@ std::vector<std::pair<std::string, std::string>> Labels(std::string_view locale)
           const bool auto_resolution = g_configuration.desktop_dynamic_resolution &&
               choice.token == "native" &&
               (row.setting == "graphics.interface_resolution" || row.setting == "graphics.gameplay_resolution");
-          add(symbol, label + separator + translate("choice", symbol, auto_resolution ? "Auto" : choice.label));
+          add(symbol, label + separator + (fixed_resolution ? choice.label :
+              translate("choice", symbol, auto_resolution ? "Auto" : choice.label)));
         }
       } else if (row.mark_selected) {
         add(row.symbol + "_selected", "* " + label);

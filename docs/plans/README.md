@@ -16,6 +16,10 @@ placement rules are part of the `documentation` skill
 ([`.github/skills/documentation/SKILL.md`](../../.github/skills/documentation/SKILL.md)), which also
 re-points the references in code comments when a plan moves.
 
+## Public testing
+
+Start with [public test readiness](todo/2027-01-02-major-refactoring-plan/2027-01-02-1-public-test-readiness.md). It orders the engineering plans and defines the evidence needed for a preview. The [cancelled plans](cancelled/README.md) retain earlier device measurements.
+
 ## Other plans
 
 Two programs outgrew the plan format and now live with their subject instead:

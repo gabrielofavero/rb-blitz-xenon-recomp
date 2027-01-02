@@ -116,7 +116,7 @@ std::optional<Package> ReadPackage(const std::filesystem::path& path, PackageRea
   auto view = [&] {
     const diag::dlc_timing::Timer mount(timing ? &timing->mount : nullptr);
     if (timing) ++timing->package_opens;
-    return fs::MountPackage("\\Device\\BlitzSongManagement", path, ec);
+    return fs::MountPackage("\\Device\\BlitzSongManagement", path, ec, /*metadata_scan=*/true);
   }();
   if (!view) return std::nullopt;
   std::vector<uint8_t> source_bytes;

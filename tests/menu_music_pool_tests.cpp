@@ -594,6 +594,42 @@ void TestStaticSongMetadataGate() {
   check_text("(song (fake {== $SONG_VERSION0}))", false);
   check_text("(song (fake {== $SONG_VERSION 0 1}))", false);
   check_text("(song (fake {== $SONG_VERSION 0}) (name {computed}))", false);
+  BeginCase("static replacements match complete known fields and preserve byte length");
+  const auto normalize = [](std::string_view input, std::string_view expected) {
+    std::vector<uint8_t> bytes(input.begin(), input.end());
+    const auto original = bytes;
+    std::string reason;
+    const bool ok = NormalizeSongDta(bytes, &reason);
+    CHECK_TRUE(ok == !expected.empty());
+    CHECK_EQ(bytes.size(), original.size());
+    if (!ok) {
+      CHECK_TRUE(bytes == original);
+      return;
+    }
+    CHECK_TRUE(IsStaticSongMetadata(bytes, false, &reason));
+    const std::string result(bytes.begin(), bytes.end());
+    CHECK_TRUE(result.find(expected) != std::string::npos);
+    CHECK_TRUE(result.find_first_of("{}$") == std::string::npos);
+  };
+  normalize("(a (fake {== $SONG_VERSION 0})(downloaded {> $SONG_VERSION 0}))", "(downloaded TRUE)");
+  normalize("(a ('fake' {'==' $SONG_VERSION 0}))", "(fake FALSE)");
+  normalize("(a ('song_id' demo_v#))", "(song_id 'demo_v#')");
+  normalize("(a (game_origin #ifdef CUSTOMSOURCE 3rs #else ugc_plus #endif))", "(game_origin ugc_plus)");
+  normalize("(a ('game_origin' #ifdef CUSTOMSOURCE ugc_rv #else rb3_dlc #endif))", "(game_origin rb3_dlc)");
+  normalize("(a #ifndef kControllerRealGuitar (version 0) (format 4) #endif "
+            "#ifdef kControllerRealGuitar (version 30) (format 10) #endif)", "(version 0) (format 4)");
+  normalize("(a ('context' {do {$world iterate PostProc $p {$p set saturation 40} {$p set hue -20}}}"
+            " {do {$world iterate PostProc $p {$p set contrast 30}}}) (song_id 1))", "(song_id 1)");
+  normalize("(a (downloaded {> $OTHER 0}))", "");
+  normalize("(a (downloaded {> $SONG_VERSION 0 1}))", "");
+  normalize("(a (downloaded {> $SONG_VERSION 0}) (name {computed}))", "");
+  normalize("(a ('song_id' #autorun))", "");
+  normalize("(a ('song_id' demo#) #include other)", "");
+  normalize("(a (game_origin #ifdef CUSTOMSOURCE 3rs #else {run} #endif))", "");
+  normalize("(a (context {do {$world iterate PostProc $p {$p set saturation 40} {run}}}))", "");
+  normalize("(a (context {do {$world iterate PostProc $p {$p set contrast $evil}}}))", "");
+  normalize("(a (name \"('song_id' demo#)\") ; (downloaded {> $SONG_VERSION 0})\n)", "");
+  normalize("(a ('song_id' demo#)", "");
   BeginCase("external song metadata rejects executable or malformed text");
   check_text("(song (name {run exploit}))", false);
   check_text("#autorun {run exploit}", false);

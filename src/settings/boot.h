@@ -123,6 +123,12 @@ class SettingsBoot {
   bool MobileRenderScaleAutomatic() const {
     return mobile_render_scale_mode_ != MobileRenderScaleMode::kInactive;
   }
+#if defined(RB_BLITZ_XBOX_UWP)
+  int XboxModeHeight(MobileRenderScaleMode mode) const {
+    return XboxRenderModeTier(xbox_render_policy_, mode);
+  }
+  XboxResolutionPolicy XboxVideoPolicy() const { return xbox_render_policy_; }
+#endif
   void MenuFrame();
   // Restore the player's shader compilation preference after the native
   // startup and content discovery have reached the usable menu.

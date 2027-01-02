@@ -13,6 +13,7 @@
 
 #include <rex/driver_module.h>
 #include <rex/driver_registration.h>
+#include <rex/logging/log_category.h>
 #include <rex/ui/ui_driver.h>
 #include <rex/utility.h>
 
@@ -64,6 +65,7 @@ class CoreWindowDriver final : public IUIDriver {
       });
       activation_ = window_.Activated(winrt::auto_revoke, [this](auto&&, auto const& args) {
         focused_ = args.WindowActivationState() != CoreWindowActivationState::Deactivated;
+        REXUI_INFO("Xbox CoreWindow focus={}", focused_);
         EmitSetup(UIEvent::Type::kFocus);
       });
       close_ = window_.Closed(winrt::auto_revoke, [this](auto&&, auto&&) {

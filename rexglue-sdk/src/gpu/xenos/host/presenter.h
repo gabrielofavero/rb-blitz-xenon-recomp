@@ -586,6 +586,11 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    */
   SurfacePaintConnectionState surface_paint_connection_state_ =
       SurfacePaintConnectionState::kUnconnectedRetryAtStateChange;
+#if REX_PLATFORM_XBOX_UWP
+  // Owned by the painting thread along with the connection state. A sync
+  // interval change leaves the current CoreWindow buffers paintable.
+  bool vsync_only_reconnect_ = false;
+#endif
   /** Reconnects only when a connection optimal at the last paint became suboptimal. */
   bool surface_paint_connection_was_optimal_at_successful_paint_ = false;
 

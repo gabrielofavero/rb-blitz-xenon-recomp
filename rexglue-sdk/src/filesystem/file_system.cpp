@@ -51,8 +51,14 @@ class MountValidationView final : public IMountValidationView {
     std::lock_guard lock(provider_.GetMutex());
     if (nodes_[node]->IsDirectory()) return Err<size_t>(BuildError(
         FileSystemError::kIsDirectory, "a validation directory cannot be read as bytes"));
-    REX_TRY(std::unique_ptr<NodeStream> stream, nodes_[node]->Open(Access::kReadAccess | Access::kReadData));
+    REX_TRY(std::unique_ptr<NodeStream> stream, nodes_[node]->OpenValidated(Access::kReadAccess | Access::kReadData));
     return stream->Read(buffer, offset);
+  }
+
+  bool SetReadOnlyCopy(size_t node, std::span<const u8> bytes) const override {
+    if (node >= nodes_.size()) return false;
+    std::lock_guard lock(provider_.GetMutex());
+    return nodes_[node]->SetReadOnlyCopy(bytes);
   }
 
  private:
@@ -304,7 +310,7 @@ Result<Opened> FileSystem::OpenFrom(Node* root, std::string_view requested,
     node = *created;
   }
 
-  REX_TRY(std::unique_ptr<NodeStream> stream, node->Open(access));
+  REX_TRY(std::unique_ptr<NodeStream> stream, node->OpenValidated(access));
   return Opened{std::make_unique<NodeFile>(*node, access, std::move(stream)), action};
 }
 

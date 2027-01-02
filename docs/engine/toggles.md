@@ -98,7 +98,7 @@ Physical-device qualification is tracked in the
 uses a second graphics-family queue for WSI presentation when available. Game and paint
 submissions still use queue 0. Same-build comparisons can turn the option off.
 Patch 0145 owns queue admission, semaphore lifetime and presentation retirement.
-See the [Android performance plan](../plans/in-progress/2026-12-21-android-quest-performance-plan.md).
+See the [Android performance plan](../plans/cancelled/2026-12-21-android-quest-performance-plan.md).
 
 `gpu.vulkan.android_display_timing_capture` (Android Vulkan, restart-scoped) writes a bounded host paint and surface-presentation CSV. The setting is activated by `blitz.diagnostics.probe_frame_timing` with the diagnostics directory path, and can be explicitly configured. It admits `VK_GOOGLE_display_timing` only where exposed. SDK patch 0147 owns the Android capture.
 

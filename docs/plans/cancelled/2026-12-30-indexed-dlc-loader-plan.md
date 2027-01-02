@@ -1,11 +1,15 @@
 # Finish the opt-in DLC loader
 
-**Paused on 2026-12-30.** Keep the indexed loader opt-in. The next task is to
-measure where a warm scan spends its time after the preparation index hits.
-Use a known-good large library for performance tests and account for broken
-conversions separately. Repairing those source packages is outside this plan.
+> **Cancelled 2027-01-02.** The former scope below is historical. Use READY-03 and DEVICE-02 for release checks.
 
-## Where to resume
+**Scope revised 2027-01-02.** The independent speed work in steps 1–3 is
+cancelled. Keep the indexed loader opt-in. Retain step 4, package parity,
+correct playback, diagnostics, source safety and rollback checks. Use
+[READY-03](../todo/2027-01-02-major-refactoring-plan/2027-01-02-1-public-test-readiness.md) and
+[DEVICE-02](../todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md) for release evidence. Existing
+timing results and proposed experiments below are historical.
+
+## Implementation history
 
 Start with the [DLC guide](../../tech-guides/dlc.md) and compare the working
 revision against these checkpoints.
@@ -29,6 +33,10 @@ The indexed path uses `ny/index.bin`, `dlc-yarg-identities.cache` and
 Never delete a player's cache or profile to simulate a cold start.
 
 ## Evidence and open questions
+
+The [Series S comparison](../../performance/xbox-dlc-2027-01-02.md) covers
+a separate 2,045-package STFS fixture. The Xbox index and default scanner
+both found 2,020 accepted packages. The results below cover extracted inputs.
 
 Windows AMD64, D3D12. Times are seconds. Scan time is included in elapsed
 launch time. The menu and music measurements have different endpoints.
@@ -58,7 +66,7 @@ established. Preserve any local receipts in
 `out/_scratch/yarg-915f5a45-evidence/` while useful. The table is sufficient
 to resume without that ignored directory.
 
-## Implementation order
+## Previous implementation order
 
 ### 1. Instrument the existing path
 
@@ -120,7 +128,7 @@ to resume without that ignored directory.
   and distinguish checking files from preparing songs. Test zero sources,
   cancellation, restart and refresh without adding a host overlay.
 
-### 4. Finish diagnostics and verify package support
+### 4. Retained diagnostics and package verification
 
 - [ ] Verify `NativeFolderConfig`, `WriteBadSongReport` and `BadSongReport`
   together. Each completed scan should replace one UTF-8 `badsongs.txt` in
@@ -134,10 +142,9 @@ to resume without that ignored directory.
   failures separately because they occur after the scan report is written.
   Reconcile the older source-directory reporting advice in the DLC guide.
 - [ ] Audit known-good CON and LIVE packages through the actual SDK mount and
-  metadata reader before changing STFS behavior. At `f8b99301`,
-  `Container::OpenUnmappedSTFS` is declared but has no implementation or
-  caller. Either remove unused scaffolding or finish and benchmark it against
-  mapped reads. Verify identical directory trees, metadata and seek results
+  metadata reader. Xbox uses `Container::OpenUnmappedSTFS` on a failed mapping
+  and defers large streams until first read during external song discovery.
+  Compare both paths for identical directory trees, metadata and seek results
   for contiguous and fragmented packages, including multi-song packs.
   Follow [SDK maintenance](../../../rexglue-sdk/AGENTS.md) for SDK changes.
 - [ ] Review the unqualified importer changes separately. In particular, a
@@ -180,7 +187,7 @@ Keep the large source library read-only. Apply mutations to scratch copies.
 | Rollback | Restart with the flag disabled and the same player profile. Verify normal discovery, playback and saved progress without moving files or clearing caches. |
 
 Update [coverage](../../../scripts/acceptance/rb4_addons_coverage.json) and the
-[E2E plan](2026-12-13-end-to-end-testing-plan.md) for `DLC-YARG-01`,
+[E2E plan](../todo/2026-12-13-end-to-end-testing-plan.md) for `DLC-YARG-01`,
 `DLC-RB4-01/02/03`, `DLC-PROGRESS-01`, `DLC-MUSIC-01`, `DLC-DISCOVERY-01`,
 `DLC-SHARED-01`, `DLC-REPLACE-01` and `DLC-ERROR-01`. Start with Windows
 D3D12 and Vulkan in Retail and Ultimate. Record outstanding Linux, macOS,

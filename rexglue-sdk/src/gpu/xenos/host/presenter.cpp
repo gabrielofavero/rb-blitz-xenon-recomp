@@ -167,6 +167,9 @@ void Presenter::PaintFromUIThread(bool force_paint) {
     }
     if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable &&
         IsPaintConnectionVsyncStale(surface_paint_connection_vsync_, driver_.IsVSyncEnabled())) {
+#if REX_PLATFORM_XBOX_UWP
+      vsync_only_reconnect_ = true;
+#endif
       surface_paint_connection_state_ = SurfacePaintConnectionState::kConnectedOutdated;
     }
     if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated ||
@@ -642,6 +645,9 @@ void Presenter::DisconnectPaintingFromSurfaceFromUIThread(SurfacePaintConnection
     DriverDisconnectPaintingFromSurface();
   }
   surface_paint_connection_state_ = new_state;
+#if REX_PLATFORM_XBOX_UWP
+  vsync_only_reconnect_ = false;
+#endif
   surface_paint_connection_has_implicit_vsync_ = false;
   surface_width_in_paint_connection_ = 0;
   surface_height_in_paint_connection_ = 0;
@@ -668,10 +674,16 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
       bool is_reconnect = IsConnectedSurfacePaintConnectionState(surface_paint_connection_state_);
       bool is_vsync_implicit = false;
       surface_paint_connection_vsync_ = driver_.IsVSyncEnabled();
+      bool was_paintable =
+          surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable;
+#if REX_PLATFORM_XBOX_UWP
+      // DXGI selects the sync interval per Present. Preserve real mode-change
+      // recovery while avoiding a same-size ResizeBuffers on a V-Sync toggle.
+      was_paintable |= vsync_only_reconnect_;
+      vsync_only_reconnect_ = false;
+#endif
       SurfacePaintConnectResult connect_result = ConnectOrReconnectPaintingToSurfaceFromUIThread(
-          *surface_, surface_width, surface_height,
-          surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable,
-          is_vsync_implicit);
+          *surface_, surface_width, surface_height, was_paintable, is_vsync_implicit);
       switch (connect_result) {
         case SurfacePaintConnectResult::kSuccess:
           if (repaint_needed_out) {
@@ -783,6 +795,9 @@ Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
   REX_ASSERT(!(execute_ui_drawers && !is_in_ui_thread_paint_));
   REX_ASSERT(surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable);
   if (IsPaintConnectionVsyncStale(surface_paint_connection_vsync_, driver_.IsVSyncEnabled())) {
+#if REX_PLATFORM_XBOX_UWP
+    vsync_only_reconnect_ = true;
+#endif
     surface_paint_connection_state_ = SurfacePaintConnectionState::kConnectedOutdated;
     return PaintResult::kNotPresentedConnectionOutdated;
   }

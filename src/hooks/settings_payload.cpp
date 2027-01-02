@@ -411,6 +411,17 @@ bool InstallMenuPayload(rex::kernel::TitleRuntime* runtime, fs::MenuArchiveCache
       if (boot->service()->IsOverridden(descriptor.id))
         configuration.disabled[token] = "External";
     }
+#if defined(RB_BLITZ_XBOX_UWP)
+    auto& resolutions = configuration.choices["graphics.mobile_render_scale_mode"];
+    resolutions.clear();
+    const auto selected = ParseMobileRenderScaleMode(
+        boot->service()->EffectiveValue(SettingId::kMobileRenderScaleMode).text);
+    for (const auto& choice : XboxResolutionChoices(boot->XboxVideoPolicy(), selected)) {
+      resolutions.emplace_back(choice.token, choice.label);
+      configuration.fixed_video_heights[choice.token] =
+          boot->XboxModeHeight(ParseMobileRenderScaleMode(choice.token));
+    }
+#endif
     const auto renderer = boot->service()->EffectiveValue(SettingId::kRenderer).text;
     for (const auto& [key, tokens] : std::map<std::string, std::vector<std::string>>{
         {"graphics.anti_aliasing", AntiAliasingTokens(boot->capabilities(), renderer)},

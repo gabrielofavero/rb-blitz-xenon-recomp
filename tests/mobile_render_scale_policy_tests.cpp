@@ -233,17 +233,18 @@ void IOSResumeAdaptiveMode() {
 }
 
 void XboxLiveModeChanges() {
-  BeginCase("Xbox Performance+ recovery starts at 720p with the same-session adaptive ladder");
+  BeginCase("Xbox Performance+ recovery keeps live access to fixed presets");
   const auto policy = XboxAdaptiveRenderPolicy(XboxModel::kSeriesX, {3840, 2160}, 5120);
   const auto admitted = XboxMobileModeCeiling(policy);
   const auto ceiling = XboxRecoveryModeCeiling(admitted, 1, true);
   CHECK_EQ(ceiling.interface_tier, 2160);
   CHECK_EQ(ceiling.gameplay_tier, 2160);
   CHECK_EQ(ceiling.capacity, 3);
-  CHECK_EQ(XboxRenderModeStartupTier(policy, kQuality), 1440);
-  CHECK_EQ(XboxRenderModeStartupTier(policy, kPerformance), 1440);
+  CHECK_EQ(XboxRenderModeTier(policy, kQuality), 2160);
+  CHECK_EQ(XboxRenderModeTier(policy, kPerformance), 1440);
+  CHECK_EQ(ceiling.xbox_performance_tier, 1440);
 
-  const auto startup = XboxRenderModeStartupTier(policy, kPerformancePlus);
+  const auto startup = XboxRenderModeTier(policy, kPerformancePlus);
   const auto pixels = DeviceRenderScalePixels(kXboxRenderScaleBasis, false, startup);
   const auto frame = ProfileGuestFrame(pixels, ceiling.capacity);
   CHECK_TRUE(frame.supported);
@@ -254,10 +255,10 @@ void XboxLiveModeChanges() {
   CHECK_FALSE(controller.EnforceFixedTier());
   for (const auto mode : {kQuality, kPerformance}) {
     controller.SetMode(mode);
-    const int fps = MobileModeFrameTarget(mode);
-    for (int i = 0; i < 2; ++i) CHECK_FALSE(controller.Observe(fps, false));
-    CHECK_EQ(controller.Observe(fps, false).value_or(0), 810);
-    controller.Acknowledge(810, true);
+    const int target = XboxRenderModeTier(policy, mode);
+    CHECK_EQ(controller.RequestFixedTier(target).value_or(0), target);
+    controller.Acknowledge(target, true);
+    CHECK_FALSE(controller.RequestFixedTier(target));
     controller.SetMode(kPerformancePlus);
     CHECK_EQ(controller.EnforceFixedTier().value_or(0), 720);
     controller.Acknowledge(720, true);
@@ -1015,20 +1016,42 @@ void BudgetPresetChoices() {
       true, true, true, plenty).performance_tier, 720);
 }
 
-void XboxCadenceDownshift() {
-  BeginCase("Xbox menu cadence tries the previous tier before the floor");
+void XboxFixedPresets() {
+  BeginCase("Series S menu and gameplay use the selected preset without intermediate trials");
+  const auto policy = XboxAdaptiveRenderPolicy(XboxModel::kSeriesS, {3840, 2160}, 5120);
+  CHECK_EQ(XboxRenderModeTier(policy, kPerformance), 1080);
+  CHECK_EQ(XboxRenderModeTier(policy, kQuality), 1440);
+  CHECK_EQ(XboxRenderModeTier(XboxAdaptiveRenderPolicy(XboxModel::kSeriesS, {1920, 1080}, 5120),
+                              kQuality), 1440);
+  const auto series = XboxResolutionChoices(policy, kQuality);
+  CHECK_EQ(series.size(), 3u);
+  CHECK_TRUE(series[0].label == "1440p" && series[1].label == "1080p");
+  const auto x = XboxResolutionChoices(XboxRenderPolicy(XboxModel::kSeriesX), kPerformance);
+  CHECK_EQ(x.size(), 4u);
+  CHECK_TRUE(x[0].label == "2160p (Test)" && x[2].token == "xbox_1080");
+  CHECK_EQ(XboxRenderModeTier(XboxRenderPolicy(XboxModel::kSeriesX),
+                              ParseMobileRenderScaleMode(x[2].token)), 1080);
+  for (const auto model : {XboxModel::kOneX, XboxModel::kOther}) {
+    for (const auto saved : {kQuality, kPerformance, kPerformancePlus}) {
+      const auto choices = XboxResolutionChoices(XboxRenderPolicy(model), saved);
+      CHECK_EQ(choices.size(), 2u);
+      CHECK_TRUE(choices[0].label == "1080p");
+      CHECK_TRUE(choices[0].token == MobileRenderScaleModeToken(saved) ||
+                 choices[1].token == MobileRenderScaleModeToken(saved));
+    }
+  }
+  CHECK_EQ(XboxResolutionChoices({720, 720}, kPerformancePlus).size(), 1u);
   MobileScaleController controller;
-  controller.Reset(kPerformance, {720, 810, 900, 1440, 1530, 1620, 1710}, 1710);
-  const auto sample = [&](double fps) {
-    return controller.Observe(fps, false, 1.0 / 1.5, 120, true, true, false, false);
-  };
-  CHECK_FALSE(sample(45.67));
-  CHECK_EQ(sample(47.32).value_or(0), 1620);
-  controller.Acknowledge(1620, true);
-  CHECK_FALSE(sample(89.71));
-  CHECK_EQ(controller.tier(), 1620);
-  CHECK_FALSE(sample(36));
-  CHECK_EQ(sample(37).value_or(0), 1530);
+  controller.Reset(kPerformance, MobileModeTiers(kXboxRenderScaleBasis, false, 1440), 1080);
+  CHECK_FALSE(controller.RequestFixedTier(1080));
+  CHECK_FALSE(controller.RequestFixedTier(2160));
+  CHECK_EQ(controller.RequestFixedTier(1440).value_or(0), 1440);
+  CHECK_FALSE(controller.RequestFixedTier(1440));
+  controller.Defer();
+  CHECK_EQ(controller.RequestFixedTier(1440).value_or(0), 1440);
+  controller.Acknowledge(1440, false);
+  CHECK_FALSE(controller.RequestFixedTier(1440));
+  CHECK_EQ(controller.tier(), 1080);
 }
 
 }  // namespace
@@ -1042,7 +1065,7 @@ int main() {
   LiveModeChanges();
   IOSResumeAdaptiveMode();
   XboxLiveModeChanges();
-  XboxCadenceDownshift();
+  XboxFixedPresets();
   XboxD3D12LiveResizeBudget();
   ThermalReduction();
   IOSInterfaceReturn();

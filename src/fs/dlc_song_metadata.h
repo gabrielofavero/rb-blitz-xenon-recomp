@@ -60,7 +60,7 @@ class PackageView {
 
 std::unique_ptr<PackageView> MountPackage(const std::string& mount_path,
                                          const std::filesystem::path& package,
-                                         std::error_code& ec);
+                                         std::error_code& ec, bool metadata_scan = false);
 
 std::vector<shell_music::SongMetadata> ReadDeviceSongMetadata(
     PackageView& package, std::vector<uint8_t>* source_bytes = nullptr);

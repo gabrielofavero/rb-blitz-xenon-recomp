@@ -22,7 +22,7 @@ identified in their text. The Button Layout route audit was updated with a
 ## Open
 
 **Windows song-selection stalls (2026-12-28).** Main-archive, preview-audio and
-artwork reads blocked guest frames even at 720p. The [song-selection performance plan](../plans/in-progress/2026-12-28-windows-song-selection-performance-plan.md)
+artwork reads blocked guest frames even at 720p. The [song-selection performance plan](../plans/finished/2026-12-28-windows-song-selection-performance-plan.md)
 tracks qualification of archive read-ahead and the remaining preview and pacing work.
 
 **Mobile rotation and open panels (2026-12-05).** The guest renderer and
@@ -238,7 +238,7 @@ The measured in-song resize commits were below 1 ms while publication took
 209–248 ms. The allocation-free probe, staged output, and compact multisampled
 targets require console qualification for Results, visible cadence, and
 sustained 2160p. See the
-[Xbox Results and 4K headroom follow-up](../plans/in-progress/2026-12-27-xbox-results-and-4k-headroom.md).
+[Xbox Results evidence](../plans/cancelled/2026-12-27-xbox-results-and-4k-headroom.md) and [DEVICE-02](../plans/todo/2027-01-02-major-refactoring-plan/2027-01-02-5-device-efficiency.md).
 
 Series X importer 1.0.25.0 reached Results on six songs at 1440p gameplay.
 The first entry still had a 335 ms guest frame during allocation retries.

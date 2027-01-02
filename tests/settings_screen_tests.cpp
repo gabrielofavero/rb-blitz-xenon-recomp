@@ -4406,11 +4406,20 @@ void TestResolutionProfileRows() {
   xbox.mobile_video_modes = true;
   xbox.video_vsync = true;
   xbox.manual_restart = true;
+  xbox.fixed_video_heights = {{"quality", 1440}, {"performance", 1080}, {"performance_plus", 720}};
+  xbox.choices["graphics.mobile_render_scale_mode"] =
+      {{"quality", "1440p"}, {"performance", "1080p"}, {"performance_plus", "720p (Safe)"}};
   xbox.hidden = {"graphics.display", "graphics.interface_resolution",
                  "graphics.gameplay_resolution", "graphics.force_16_by_9",
                  "graphics.interface_orientation", "graphics.gameplay_orientation",
                  "graphics.interface_render_scale", "graphics.gameplay_render_scale"};
   ConfigureMenu(std::move(xbox));
+  CHECK_TRUE(HelpTextFor("settings_video_mode_quality") == "2560 x 1440");
+  CHECK_TRUE(HelpTextFor("settings_video_mode_performance") == "1920 x 1080");
+  const auto xbox_labels = Labels();
+  CHECK_TRUE(std::any_of(xbox_labels.begin(), xbox_labels.end(), [](const auto& pair) {
+    return pair.first == "settings_video_mode_quality" && pair.second == "Resolution: 1440p";
+  }));
   for (const bool pause : {false, true}) {
     const auto panel = [&](const char* name) { return pause ? PausePanel(name) : std::string(name); };
     CHECK_TRUE(PanelRowSymbols(panel("settings_video_panel")) == std::vector<std::string>({

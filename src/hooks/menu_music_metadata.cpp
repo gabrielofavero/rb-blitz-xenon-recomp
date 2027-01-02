@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "hooks/menu_music_metadata.h"
 
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <string_view>
@@ -128,7 +129,107 @@ size_t LegacyFakeFieldSize(std::string_view text) {
   return text.size() - remaining.size();
 }
 
-bool StaticText(std::string_view text) {
+// Consume complete tokens only. No expression from a rejected field is
+// evaluated or copied into the replacement.
+struct CompatibilityField {
+  std::string_view text;
+  size_t pos = 0;
+
+  std::string_view Next() {
+    pos = text.find_first_not_of(" \r\n\t", pos);
+    if (pos == std::string_view::npos) {
+      pos = text.size();
+      return {};
+    }
+    const size_t start = pos++;
+    if (text[start] == '\'') {
+      const auto end = text.find('\'', pos);
+      if (end == std::string_view::npos) return {};
+      pos = end + 1;
+    } else if (std::string_view("(){}").find(text[start]) == std::string_view::npos) {
+      while (pos < text.size() && std::string_view(" \t\r\n(){}").find(text[pos]) ==
+                                  std::string_view::npos) ++pos;
+    }
+    return text.substr(start, pos - start);
+  }
+
+  bool Take(std::string_view token) {
+    const auto saved = pos;
+    if (Next() == token) return true;
+    pos = saved;
+    return false;
+  }
+
+  bool Effect() {
+    if (!Take("{") || !Take("do") || !Take("{") || !Take("$world") ||
+        !Take("iterate") || !Take("PostProc") || !Take("$p")) return false;
+    do {
+      if (!Take("{") || !Take("$p") || !Take("set")) return false;
+      const auto parameter = Next();
+      if (parameter != "saturation" && parameter != "contrast" &&
+          parameter != "hue" && parameter != "bloom_intensity") return false;
+      auto value = Next();
+      if (value.starts_with('-')) value.remove_prefix(1);
+      if (value.empty() || value.size() > 12 || value == "." ||
+          value.find('.') != value.rfind('.') ||
+          value.find_first_not_of("0123456789.") != std::string_view::npos ||
+          !Take("}")) return false;
+    } while (!Take("}"));
+    return Take("}");
+  }
+
+  bool Match(std::string& replacement) {
+    if (Take("#ifndef")) {
+      // Blitz has no real-guitar controller. Keep only the legacy format.
+      if (!Take("kControllerRealGuitar") || !Take("(") || !Take("version") ||
+          !Take("0") || !Take(")") || !Take("(") || !Take("format") || !Take("4") ||
+          !Take(")") || !Take("#endif") || !Take("#ifdef") ||
+          !Take("kControllerRealGuitar") || !Take("(") || !Take("version") ||
+          !Take("30") || !Take(")") || !Take("(") || !Take("format") ||
+          !Take("10") || !Take(")") || !Take("#endif")) return false;
+      replacement = "(version 0) (format 4)";
+      return true;
+    }
+    if (!Take("(")) return false;
+    const auto key = Next();
+    if (key == "downloaded" || key == "'downloaded'") {
+      if (!Take("{") || !Take(">") || !Take("$SONG_VERSION") || !Take("0") ||
+          !Take("}")) return false;
+      replacement = "(downloaded TRUE)";
+    } else if (key == "fake" || key == "'fake'") {
+      if (!Take("{") || (!Take("'=='") && !Take("==")) || !Take("$SONG_VERSION") ||
+          !Take("0") || !Take("}")) return false;
+      replacement = "(fake FALSE)";
+    } else if (key == "song_id" || key == "'song_id'") {
+      auto id = Next();
+      if (!id.ends_with('#') || id.size() < 2 || id.size() > 128) return false;
+      id.remove_suffix(1);
+      if (id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+          != std::string_view::npos) return false;
+      replacement = "(song_id '" + std::string(id) + "#')";
+    } else if (key == "game_origin" || key == "'game_origin'") {
+      if (!Take("#ifdef") || !Take("CUSTOMSOURCE")) return false;
+      const auto source = Next();
+      if (!Take("#else")) return false;
+      const auto fallback = Next();
+      if (!Take("#endif") || !((source == "3rs" && fallback == "ugc_plus") ||
+                                (source == "ugc_rv" && fallback == "rb3_dlc"))) return false;
+      replacement = "(game_origin " + std::string(fallback) + ")";
+    } else if (key == "context" || key == "'context'") {
+      // Drop only the known optional post-processing recipe, never arbitrary commands.
+      do {
+        if (!Effect()) return false;
+      } while (!Take(")"));
+      replacement.clear();
+      return true;
+    } else {
+      return false;
+    }
+    return Take(")");
+  }
+};
+
+bool StaticText(std::string_view text, std::string* error, std::string* normalized = nullptr) {
   // Treat comments and quoted values as inert. Apart from the legacy fake
   // field, refuse scripting tokens. The structural parser checks the rest.
   for (size_t i = 0; i < text.size();) {
@@ -139,7 +240,10 @@ bool StaticText(std::string_view text) {
     }
     if (text.substr(i, 2) == "/*") {
       const auto end = text.find("*/", i + 2);
-      if (end == std::string_view::npos) return false;
+      if (end == std::string_view::npos) {
+        if (error) *error = "unterminated DTA comment at byte " + std::to_string(i);
+        return false;
+      }
       i = end + 2;
       continue;
     }
@@ -152,8 +256,21 @@ bool StaticText(std::string_view text) {
             (text[i + 1] == quote || text[i + 1] == '\\')) { i += 2; continue; }
         if (text[i++] == quote) { closed = true; break; }
       }
-      if (!closed) return false;
+      if (!closed) {
+        if (error) *error = "unterminated DTA quote";
+        return false;
+      }
       continue;
+    }
+    if (normalized && (c == '(' || c == '#')) {
+      CompatibilityField field{text.substr(i)};
+      std::string replacement;
+      if (field.Match(replacement) && replacement.size() <= field.pos) {
+        replacement.resize(field.pos, ' ');
+        normalized->replace(i, field.pos, replacement);
+        i += field.pos;
+        continue;
+      }
     }
     if (c == '(') {
       if (const auto legacy_field = LegacyFakeFieldSize(text.substr(i))) {
@@ -163,8 +280,13 @@ bool StaticText(std::string_view text) {
     }
     if (c == '{' || c == '}' || c == '[' || c == ']' ||
         c == '$' || c == '#' || c == '@' || c == '\0' ||
-        (static_cast<unsigned char>(c) < 0x20 && c != '\t' && c != '\r' && c != '\n'))
+        (static_cast<unsigned char>(c) < 0x20 && c != '\t' && c != '\r' && c != '\n')) {
+      if (error) {
+        *error = "unsupported DTA byte " + std::to_string(static_cast<unsigned char>(c)) +
+                 " at offset " + std::to_string(i);
+      }
       return false;
+    }
     ++i;
   }
   return true;
@@ -201,8 +323,9 @@ bool IsStaticSongMetadata(std::span<const uint8_t> bytes, bool compiled, std::st
     if (!ui::dtb::Parse(bytes.data(), bytes.size(), &nodes, &header, error)) return false;
   } else {
     const auto text = std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    if (!StaticText(text) || !TextReader(text).Read(&nodes)) {
-      if (error) *error = "executable or malformed text DTA";
+    if (!StaticText(text, error)) return false;
+    if (!TextReader(text).Read(&nodes)) {
+      if (error) *error = "malformed or over-limit text DTA";
       return false;
     }
   }
@@ -210,6 +333,17 @@ bool IsStaticSongMetadata(std::span<const uint8_t> bytes, bool compiled, std::st
     if (error) *error = "executable nodes in song metadata";
     return false;
   }
+  return true;
+}
+
+bool NormalizeSongDta(std::vector<uint8_t>& bytes, std::string* error) {
+  if (bytes.empty() || bytes.size() > 2 * 1024 * 1024) return false;
+  const std::string_view original(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  std::string copy(original);
+  if (!StaticText(original, error, &copy) || copy == original) return false;
+  const std::span normalized(reinterpret_cast<const uint8_t*>(copy.data()), copy.size());
+  if (!IsStaticSongMetadata(normalized, false, error)) return false;
+  std::copy(normalized.begin(), normalized.end(), bytes.begin());
   return true;
 }
 

@@ -76,6 +76,9 @@ ContentPackage::ContentPackage(filesystem::IFileSystem& file_system, u32 device_
   entry.tail = std::move(tail);
   entry.flags = folder && !read_only ? filesystem::MountFlags::kWritable
                                     : filesystem::MountFlags::kNone;
+  // Discovery mounts every uncached package to read small metadata files.
+  // Resolve large streams only if the validator or guest opens their data.
+  if (external && !folder && entry.validator) entry.flags |= filesystem::MountFlags::kMetadataScan;
   if (auto mounted = fs->Mount(entry); !mounted) {
     REXSYS_WARN("content package '{}' is not mounted, {}", rex::string::PathToUTF8(package_path),
                 mounted.error().message);

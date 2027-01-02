@@ -3,6 +3,24 @@
   "runner": "acceptance_rb4_addons.py",
   "cases": [
     {
+      "id": "DLC-DTA-01",
+      "edition": ["Retail", "Ultimate"],
+      "targets": ["Windows", "Linux", "macOS", "Xbox", "iOS", "Android"],
+      "fixture": "An existing STFS catalog with rejected version checks, symbolic IDs ending in #, source and controller branches, and PostProc context fields.",
+      "expected": "Unchanged sources gain the recovered records, both handles finish, and a second launch reuses the full catalog. Check one recovered song in gameplay.",
+      "automation": "python scripts/acceptance/check_xbox_warm_dlc.py UPGRADE_LOG WARM_LOG --check-aggregate --recover-dta N",
+      "remaining": "Check each target, both editions, refresh, and the negative fixtures in song_content_safety and menu_music_pool."
+    },
+    {
+      "id": "XBOX-DLC-03",
+      "edition": ["Retail", "Ultimate"],
+      "targets": ["Xbox"],
+      "fixture": "Two populated STFS enumerators over the same external library with more than 2000 packages. Empty host identity and song catalogs, then an unchanged relaunch.",
+      "expected": "Both handles finish every package once. The usable menu reports zero enumeration failures, the same indexed count and only expected retries.",
+      "automation": "python scripts/acceptance/check_xbox_warm_dlc.py COLD_LOG WARM_LOG --require-parallel-reads --max-enumeration-ms 3000 --expected-retries N",
+      "remaining": "Check mixed sources, refresh, damaged streams and gameplay on all models."
+    },
+    {
       "id": "DLC-YARG-01",
       "edition": ["Retail", "Ultimate"],
       "targets": ["Windows", "Linux", "macOS", "Xbox", "iOS", "Android"],

@@ -512,7 +512,7 @@ Value SettingsBoot::BootResolutionProfile(SettingId id) const {
 bool SettingsBoot::MobileRenderScaleHighRisk([[maybe_unused]] SettingId id,
                                             [[maybe_unused]] const Value& candidate) const {
 #if defined(RB_BLITZ_XBOX_UWP)
-  // Xbox changes tiers through the adaptive controller.
+  // Xbox changes tiers through the video mode setting.
   return false;
 #else
   const auto release = schema::CurrentReleaseSettings();
@@ -632,6 +632,10 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
   } else {
     // The service is created *here*, once the paths are known: it holds a copy of them, so building
     // it before the identity was resolved would have it write to the wrong file.
+#if defined(RB_BLITZ_XBOX_UWP)
+    if (DetectXboxModel() == XboxModel::kSeriesS)
+      release.rules.at(SettingId::kMobileRenderScaleMode).default_value->text = "quality";
+#endif
     service_ = std::make_unique<Service>(paths_, std::move(release));
     sink_ = std::make_unique<ServiceSink>(service_.get());
     service_->SetSongVisibilityActions(library::HiddenCount, [] {
@@ -755,7 +759,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
 #elif defined(RB_BLITZ_IOS)
     constexpr int kPolicyVersion = kIOSPolicyVersion;
 #elif defined(RB_BLITZ_XBOX_UWP)
-    constexpr int kPolicyVersion = 5;
+    constexpr int kPolicyVersion = 6;
 #else
     constexpr int kPolicyVersion = 4;
 #endif
@@ -863,9 +867,8 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
       mobile_render_scale_mode_ = MobileRenderScaleMode::kPerformance;
 #endif
 #if defined(RB_BLITZ_XBOX_UWP)
-    // The D3D12 multiplier is chosen once at startup. Admit the adaptive ceiling
-    // even when the initial guest frame is the fixed Performance+ tier.
-    const int start = XboxRenderModeStartupTier(xbox_render_policy_, mobile_render_scale_mode_);
+    // Reserve the multiplier for Quality so player-selected modes can change live.
+    const int start = XboxModeHeight(mobile_render_scale_mode_);
     mobile_mode_ceiling_ = XboxMobileModeCeiling(xbox_render_policy_);
     mobile_presets = {start, start, start};
     REXLOG_INFO("render: Xbox startup={}p ceiling={}p capacity={}x expected memory={} MiB",
@@ -1093,7 +1096,7 @@ PathRoots SettingsBoot::ConfigurePaths(const std::filesystem::path& executable_d
         profile_draw_scale_ = SelectedResolutionProfileDrawScale(pixels, gameplay_pixels);
 #if defined(RB_BLITZ_XBOX_UWP)
         // Resolve backing follows the active frame. Keep the admitted multiplier
-        // so the 720p recovery frame can resume adaptive modes live.
+        // so the 720p recovery frame can switch to higher presets live.
         mobile_mode_ceiling_ = XboxRecoveryModeCeiling(
             mobile_mode_ceiling_, profile_draw_scale_, !forced_safe && MobileRenderScaleAutomatic());
         profile_draw_scale_ = mobile_mode_ceiling_.capacity;
@@ -1502,8 +1505,10 @@ void SettingsBoot::ApplyWindowPolicy() {
 #if defined(RB_BLITZ_XBOX_UWP)
   const auto hdmi = XboxHdmiDisplaySize();
   if (!title::settings_safe_graphics.Get() && service_ && !graphics_recovered_) {
-    // Keep the output surface stable while the internal resolution moves between tiers.
-    const auto backing = XboxSwapChainSize(hdmi, mobile_mode_ceiling_.interface_tier);
+    // The Guide can reset D3D12 with a 1440p CoreWindow on Series S.
+    // Keep its native 1080p surface and supersample Quality into it.
+    const auto backing = DetectXboxModel() == XboxModel::kSeriesS
+        ? DisplayMode{} : XboxSwapChainSize(hdmi, mobile_mode_ceiling_.interface_tier);
     if (backing.height) {
       WriteWindowCvar("window_width", std::to_string(backing.width));
       WriteWindowCvar("window_height", std::to_string(backing.height));
@@ -2540,7 +2545,7 @@ bool SettingsBoot::BeginResolutionProfileFrame(SettingId id, const Value& value,
     requested[SettingId::kMobileRenderScaleMode].text = MobileRenderScaleModeToken(running_mode);
 #if defined(RB_BLITZ_XBOX_UWP)
     // Attribute a live refusal to the same request a cold start would try.
-    const int startup_tier = XboxRenderModeStartupTier(xbox_render_policy_, running_mode);
+    const int startup_tier = XboxModeHeight(running_mode);
     for (const auto profile : {SettingId::kInterfaceRenderScale, SettingId::kGameplayRenderScale})
       requested.at(profile).integer = startup_tier;
 #endif

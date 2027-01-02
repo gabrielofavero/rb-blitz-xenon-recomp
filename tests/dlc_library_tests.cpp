@@ -242,7 +242,14 @@ int main() {
     DlcHeaderScanProgress scan;
     scan.inventory = std::make_unique<DlcInventory>();
     scan.inventory->native_asset = [](const fs::path& path) { return path.extension() == ".mogg"; };
+    unsigned walks = 0;
+    scan.walked = [&](const auto& jobs) {
+      ++walks;
+      CHECK_EQ(scan.checked.load(), 0u);
+      CHECK_TRUE(jobs.size() == 1 && jobs.front().path == root / "extensionless");
+    };
     const auto result = ScanDlcLibraries({root}, 0, 2, {}, nullptr, &scan);
+    CHECK_EQ(walks, 1u);
     CHECK_EQ(result.items.size(), 1);
     CHECK_EQ(result.files_seen, 1);
     CHECK_EQ(scan.inventory->listings.at(root / "loose").size(), 1);

@@ -150,10 +150,44 @@ void AppendExtent(ContainerNode& node, u64 offset, u64 length) {
   node.extents.push_back({.file = 0, .offset = offset, .length = length});
 }
 
+Result<void> ResolveChain(STFSReader& reader, const STFSDirectoryEntry& entry, ContainerNode& node) {
+  u32 block = entry.GetStartBlockNumber();
+  u64 remaining = entry.length;
+  u32 blocks = 0;
+  while (remaining && block != kEndOfChain) {
+    const u64 length = std::min(static_cast<u64>(kSTFSBlockSize), remaining);
+    AppendExtent(node, reader.BlockToOffset(block), length);
+    ++blocks;
+    remaining -= length;
+    const STFSHashEntry* hash = reader.GetBlockHash(block);
+    if (!hash) {
+      return Err(Corrupt(
+          std::format("STFS hash of block {} of '{}' is missing", block, node.info.name)));
+    }
+    block = hash->GetLevel0NextBlock();
+  }
+  if (remaining) {
+    REXFS_WARN("STFS file {} holds {} of {} bytes", node.info.name,
+               static_cast<u64>(entry.length) - remaining, static_cast<u32>(entry.length));
+  }
+  if (blocks != entry.GetAllocatedDataBlocks()) {
+    REXFS_WARN("STFS file {} chains {} blocks, the entry lists {}", node.info.name, blocks,
+               entry.GetAllocatedDataBlocks());
+  }
+  return Ok();
+}
+
 }  // namespace
 
+Result<void> ResolveSTFSFile(const XContentPackageHeader& header, STFSInput file,
+                             const STFSDirectoryEntry& entry, ContainerNode& node) {
+  STFSReader reader(header, file);
+  return ResolveChain(reader, entry, node);
+}
+
 [[nodiscard]] Result<void> ParseSTFS(const XContentPackageHeader& header, STFSInput file,
-                                     std::vector<ContainerNode>& nodes) {
+                                     std::vector<ContainerNode>& nodes,
+                                     std::map<size_t, STFSDirectoryEntry>* deferred) {
   STFSReader reader(header, file);
   const auto& descriptor = header.metadata.volume_descriptor.stfs;
   const u32 table_blocks = descriptor.file_table_block_count;
@@ -195,28 +229,12 @@ void AppendExtent(ContainerNode& node, u64 offset, u64 length) {
         node.info.attributes = FileAttributes::kDirectory;
       } else {
         node.info.attributes = FileAttributes::kNormal | FileAttributes::kReadOnly;
-        u32 block = entry.GetStartBlockNumber();
-        u64 remaining = entry.length;
-        u32 blocks = 0;
-        while (remaining && block != kEndOfChain) {
-          const u64 length = std::min(static_cast<u64>(kSTFSBlockSize), remaining);
-          AppendExtent(node, reader.BlockToOffset(block), length);
-          ++blocks;
-          remaining -= length;
-          const STFSHashEntry* hash = reader.GetBlockHash(block);
-          if (!hash) {
-            return Err(Corrupt(
-                std::format("STFS hash of block {} of '{}' is missing", block, node.info.name)));
-          }
-          block = hash->GetLevel0NextBlock();
-        }
-        if (remaining) {
-          REXFS_WARN("STFS file {} holds {} of {} bytes", node.info.name,
-                     static_cast<u64>(entry.length) - remaining, static_cast<u32>(entry.length));
-        }
-        if (blocks != entry.GetAllocatedDataBlocks()) {
-          REXFS_WARN("STFS file {} chains {} blocks, the entry lists {}", node.info.name, blocks,
-                     entry.GetAllocatedDataBlocks());
+        // Inspection uses names and lengths for large streams. Resolve their
+        // original chains only if the validator or catalog actually reads them.
+        if (deferred && node.info.size >= 1024 * 1024) {
+          deferred->emplace(nodes.size(), entry);
+        } else {
+          REX_TRY_VOID(ResolveChain(reader, entry, node));
         }
       }
       const auto index = static_cast<u32>(nodes.size());

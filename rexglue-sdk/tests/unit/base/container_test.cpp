@@ -78,7 +78,7 @@ std::vector<rex::u8> ReadNode(const fs::Container& container, const fs::Containe
   return bytes;
 }
 
-void CheckTree(const fs::Container& container) {
+void CheckTree(const fs::Container& container, bool mapped = true) {
   const fs::ContainerNode& root = container.GetRoot();
   REQUIRE(root.children.size() == 3);
   const fs::ContainerNode* a = container.Find("a.txt");
@@ -113,6 +113,10 @@ void CheckTree(const fs::Container& container) {
   CHECK(fs::CodeOf(end.error()) == fs::FileSystemError::kEndOfFile);
 
   const auto view = container.View(*big);
+  if (!mapped) {
+    CHECK(view.empty());
+    return;
+  }
   REQUIRE(view.size() == expected.size());
   CHECK(std::equal(view.begin(), view.end(), expected.begin()));
 }
@@ -168,6 +172,44 @@ REX_TEST_CASE("Container opens the STFS fixture", "[base][container]") {
   CHECK(container->GetType() == fs::ContainerType::kSTFS);
   REQUIRE(container->GetHeader());
   CheckTree(*container);
+}
+
+REX_TEST_CASE("Positional STFS reads preserve paths and cross-block reads", "[base][container]") {
+  auto container = fs::Container::OpenUnmappedSTFS(GetFixtureFolder() / "stfs_con.bin");
+  REQUIRE(container);
+  CheckTree(*container, false);
+  CHECK_FALSE(fs::Container::OpenUnmappedSTFS(GetFixtureFolder() / "gdfx.iso"));
+  CHECK_FALSE(fs::Container::OpenUnmappedSTFS(GetFixtureFolder() / "missing.bin"));
+}
+
+REX_TEST_CASE("STFS inspection resolves deferred chains on demand", "[base][container]") {
+  // Advertise a long stream on the short fixture. The real chain still ends
+  // after two blocks, so a positional read must stop there just as eager reads do.
+  TempFolder temp;
+  auto bytes = Fixture("stfs_con.bin");
+  constexpr std::string_view name = "big.bin";
+  auto entry = std::search(bytes.begin(), bytes.end(), name.begin(), name.end());
+  REQUIRE(bytes.end() - entry >= sizeof(fs::STFSDirectoryEntry));
+  const auto length = entry + offsetof(fs::STFSDirectoryEntry, length);
+  length[0] = 0;
+  length[1] = 0x10;
+  length[2] = 0;
+  length[3] = 0;
+  const auto path = WriteVariant(temp, "deferred.bin", bytes);
+  for (const bool mapped : {true, false}) {
+    auto package = mapped ? fs::Container::Open(path, true)
+                          : fs::Container::OpenUnmappedSTFS(path, true);
+    REQUIRE(package);
+    const auto* big = package->Find(name);
+    REQUIRE(big);
+    CHECK(big->extents.empty());
+    std::vector<rex::u8> middle(32);
+    auto read = package->Read(*big, 0xFF0, middle);
+    REQUIRE(read);
+    REQUIRE(*read == middle.size());
+    const auto expected = BigBin();
+    CHECK(std::equal(middle.begin(), middle.end(), expected.begin() + 0xFF0));
+  }
 }
 
 REX_TEST_CASE("Container opens the GDFX fixture", "[base][container]") {
