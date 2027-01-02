@@ -4407,10 +4407,29 @@ bool D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
             D3D12_RESOURCE_STATE_DEPTH_WRITE);
         command_processor_.SubmitBarriers();
+        D3D12_RECT clear_rectangles[2] = {clear_rect};
+        UINT clear_rectangle_count = 1;
+#if REX_PLATFORM_WIN32 && defined(REX_ARCH_AMD64)
+        constexpr u32 kTigerLakeIrisXeDeviceId = 0x9A49;
+        if (provider.GetAdapterVendorID() == gpu::GraphicsProvider::GPUVendorID::kIntel &&
+            provider.GetAdapterDeviceID() == kTigerLakeIrisXeDeviceId &&
+            dest_rt_key.GetDepthFormat() == xenos::DepthRenderTargetFormat::kD24FS8 &&
+            dest_rt_key.msaa_samples == xenos::MSAASamples::k2X && clear_rect.left == 0 &&
+            clear_rect.right == static_cast<LONG>(dest_rt_key.GetWidth() * GetDrawResolutionScaleX()) &&
+            clear_rect.bottom - clear_rect.top <
+                static_cast<LONG>(dest_d3d12_rt.GetPhysicalHeight() * GetDrawResolutionScaleY())) {
+          // This driver can leave stale depth after a single full-width partial clear.
+          // Two adjacent rectangles clear the same pixels and samples in one call.
+          clear_rectangles[1] = clear_rect;
+          clear_rectangles[0].right = clear_rect.right / 2;
+          clear_rectangles[1].left = clear_rectangles[0].right;
+          clear_rectangle_count = 2;
+        }
+#endif
         command_list.D3DClearDepthStencilView(
             dest_d3d12_rt.GetDescriptorDraw().GetHandle(),
             D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth_host_clear_value,
-            static_cast<UINT>(clear_value) & 0xFF, 1, &clear_rect);
+            static_cast<UINT>(clear_value) & 0xFF, clear_rectangle_count, clear_rectangles);
         if (IsKnownZeroStencilTrackingEnabled()) {
           RecordStencilClear(dest_rt_key, *resolve_clear_rectangle, static_cast<u8>(clear_value));
         }

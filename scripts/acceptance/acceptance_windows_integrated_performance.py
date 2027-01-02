@@ -34,6 +34,22 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
+def preparation_background_coverage(path):
+    """Measure the purple backdrop above the skyline and to the right of the logo."""
+    from PIL import Image
+
+    with Image.open(path) as frame:
+        width, height = frame.size
+        region = frame.crop((3 * width // 4, height // 6, 9 * width // 10, height // 3)).convert("RGB")
+        pixels = region.load()
+        colored = 0
+        for y in range(region.height):
+            for x in range(region.width):
+                pixel = pixels[x, y]
+                colored += max(pixel) >= 32 and max(pixel) - min(pixel) >= 18
+        return colored / (region.width * region.height)
+
+
 def selected_song_crop(path):
     """Locate the wide yellow selected row, excluding other titles and stars."""
     from PIL import Image
@@ -170,6 +186,15 @@ class PerformanceRun(Run):
             stream.write(json.dumps(dict(checkpoint=name, **self.client_extents())) + "\n")
         print(f"{name}: {self.context()}", flush=True)
         return text
+
+    def check_preparation_background(self):
+        self.until(lambda: "owns generation" in self.read_log(),
+                   "graphics preparation generation on a cold cache", 160)
+        self.checkpoint("graphics-preparation")
+        coverage = preparation_background_coverage(self.evidence / "graphics-preparation.png")
+        if coverage < 0.70:
+            raise RuntimeError(f"Graphics preparation backdrop is missing on the right ({coverage:.1%} coverage)")
+        return coverage
 
     def client_extents(self):
         """Read the test windows on their own desktop without activating them."""
@@ -440,6 +465,8 @@ def main():
     parser.add_argument("--full-song", action="store_true")
     parser.add_argument("--pause-resume", action="store_true", help="exercise Pause/Resume after the timed window")
     parser.add_argument("--smoke-only", action="store_true", help="verify isolation, input and guest capture through the library")
+    parser.add_argument("--verify-preparation-background", action="store_true",
+                        help="check the right-side graphics preparation backdrop with a fresh shader cache")
     parser.add_argument("--gpu-timing", action="store_true")
     parser.add_argument("--vulkan-draw-pass-timing", action="store_true",
                         help="enable Vulkan draw-pass and submission timestamps in a gameplay capture")
@@ -493,7 +520,13 @@ def main():
             run.start()
             manifest["command"] = run.command
             run.attach()
-            run.enter_library()
+            if args.verify_preparation_background:
+                def check_preparation():
+                    manifest["preparation_background_coverage"] = run.check_preparation_background()
+
+                run.enter_library(menu_timeout=270, during_loading=check_preparation)
+            else:
+                run.enter_library()
             run.verify_isolation()
             if args.isolated_presentation_queue is not None:
                 queue_receipts = re.findall(

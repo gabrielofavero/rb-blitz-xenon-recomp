@@ -137,6 +137,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
       SUCCEEDED(factory4->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) &&
       SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
     adapter_vendor_id_ = static_cast<GPUVendorID>(adapter_desc.VendorId);
+    adapter_device_id_ = adapter_desc.DeviceId;
   }
 #else
   library_dxgi_ = LoadLibraryW(L"dxgi.dll");
@@ -302,6 +303,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
     return false;
   }
   adapter_vendor_id_ = static_cast<GPUVendorID>(adapter_desc.VendorId);
+  adapter_device_id_ = adapter_desc.DeviceId;
   int adapter_name_mb_size =
       WideCharToMultiByte(CP_UTF8, 0, adapter_desc.Description, -1, nullptr, 0, nullptr, nullptr);
   if (adapter_name_mb_size != 0) {

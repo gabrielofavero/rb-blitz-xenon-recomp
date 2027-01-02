@@ -5,6 +5,9 @@ covers upstream ReXGlue.
 
 ## Unreleased
 
+- Windows AMD64 D3D12 RTV submits two adjacent rectangles for full-width partial
+  clears of guest 2x floating-point depth on Intel Iris Xe (8086:9A49). This
+  prevents stale depth from hiding later draws.
 - Read-only host directory mounts and external XAM content sources can
   append a host file slice to one file. Reads, size queries and views expose
   the combined file. The source is checked for changes at open.

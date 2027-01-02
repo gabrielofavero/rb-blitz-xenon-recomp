@@ -3,6 +3,15 @@
   "scope": "Opt-in Windows desktop renderer, attachment and scheduling qualification on integrated graphics.",
   "cases": [
     {
+      "id": "WIN-UMA-RTV-DEPTH-CLEAR",
+      "scenario": "On Tiger Lake Iris Xe (8086:9A49), force D3D12 RTV and open the cold graphics preparation screen at fixed 720p and 1080p. Continue through the library and exercise gameplay with the same attachment path.",
+      "targets": ["windows-x86_64-intel-iris-xe"],
+      "expected": "The backdrop fills the right side of the preparation screen. The runner retains its guest capture and verifies the right-side background coverage. Render-target receipts identify the requested D3D12 path.",
+      "automation": {
+        "windows_retail": "python scripts/acceptance/acceptance_windows_integrated_performance.py --name RUN --arm d3d12-rtv --height 720 --fixed-resolution --smoke-only --verify-preparation-background (repeat at 1080 with a fresh run name and a cold cache; run WIN-UMA-01 for gameplay)"
+      }
+    },
+    {
       "id": "WIN-UMA-01",
       "scenario": "Launch the same Windows release through D3D12 Auto, explicit D3D12 RTV and Vulkan FBO. Complete a pinned song in Retail and Ultimate. Compare the timed window with the same effective extent, AA, filtering, FPS/V-Sync, input route and cache warmth.",
       "targets": ["windows-x86_64-intel-iris-xe", "windows-x86_64-amd-rog-ally"],
