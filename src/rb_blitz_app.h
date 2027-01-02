@@ -245,6 +245,9 @@ class RbBlitzApp final : public rex::app::TitleApp, public rex::ui::IUIEventList
     while (RunFrame()) {
       const auto now = Clock::now();
       if (now >= next_layout_check) {
+#if defined(RB_BLITZ_XBOX_UWP)
+        rb_blitz::graphics::PollBootPreparation();
+#endif
         rb_blitz::assets::RefreshAutomaticControllerLayout(input);
 #if defined(_WIN32) && !defined(RB_BLITZ_XBOX_UWP)
         rb_blitz::screenshots::PollCaptureProbe();

@@ -5,6 +5,16 @@ covers upstream ReXGlue.
 
 ## Unreleased
 
+- Xbox UWP AMD64 D3D12 preparation uses up to six below-normal creation
+  workers, reserving two logical processors in the worker budget. Queueing
+  at most one extra batch lets synchronous startup draws request later
+  pipelines directly. A draw that races an already queued pipeline waits
+  for that state to finish. Compile tracing records first draw demand by
+  phase separately from speculative creation. Early draws and demand after
+  cancellation reuse matching stored descriptions without appending a
+  duplicate portable recipe. Translation, gameplay pools,
+  desktop D3D12 and Vulkan keep their existing budgets.
+
 - All targets read package headers directly and retry failed STFS
   mappings with positional reads. Both paths parse the same directory and
   hash chains. A file-backed image supports reads and extraction without

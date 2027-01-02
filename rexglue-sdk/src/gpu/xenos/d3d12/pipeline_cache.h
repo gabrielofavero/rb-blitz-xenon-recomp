@@ -386,6 +386,9 @@ class PipelineCache {
   std::vector<u8> depth_only_pixel_shader_;
 
   struct Pipeline {
+#if REX_PLATFORM_XBOX_UWP
+    bool demand_recorded = false;  // Command processor thread only.
+#endif
     /** Null if creation failed. */
     std::atomic<ID3D12PipelineState*> state{nullptr};
     std::atomic<ID3D12RootSignature*> root_signature{nullptr};
@@ -397,6 +400,10 @@ class PipelineCache {
     // Processor-thread state for a preload entry removed before a worker claimed it.
     bool preload_creation_abandoned = false;
   };
+#if REX_PLATFORM_XBOX_UWP
+  void RecordPipelineDemand(Pipeline& pipeline);
+  std::condition_variable preparation_result_cond_;
+#endif
   struct PipelineCreationPriorityComparator {
     bool operator()(const Pipeline* a, const Pipeline* b) const {
       u8 priority_a = a ? a->priority : 0;

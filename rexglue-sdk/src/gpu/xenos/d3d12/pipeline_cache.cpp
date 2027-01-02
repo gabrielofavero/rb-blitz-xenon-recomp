@@ -816,7 +816,19 @@ bool PipelineCache::ServiceShaderStoragePreparation() {
 
   if (preparation.phase() == GraphicsPreparationPhase::kCreating) {
     if (!preparation_cancelled_) {
-      EnqueuePreparationPipelines(kPreparationEnqueueBatch);
+      size_t batch = kPreparationEnqueueBatch;
+#if REX_PLATFORM_XBOX_UWP
+      // Keep one batch ahead of the workers. An early synchronous draw can
+      // claim any later description normally instead of waiting behind the
+      // entire catalogue for a handle that doesn't yet have a driver state.
+      if (!preparation_creation_threads_.empty()) {
+        std::lock_guard lock(preparation_creation_lock_);
+        const size_t queued = preparation_creation_queue_.size();
+        const size_t workers = preparation_creation_threads_.size();
+        batch = queued < workers ? std::min(batch, workers - queued) : 0;
+      }
+#endif
+      EnqueuePreparationPipelines(batch);
     }
     {
       // The processor thread participates in creation (it is the owner of the
@@ -864,6 +876,15 @@ void PipelineCache::StartPreparationWorkers(size_t logical_processor_count) {
   // pool is created here, sized once to the whole batch.
   size_t creation_thread_count =
       PreparationWorkerCount(preparation_descriptions_.size(), logical_processor_count);
+#if REX_PLATFORM_XBOX_UWP
+  // Driver creation dominates Xbox startup. Leave two logical processors
+  // for guest/UI/audio and keep translation and gameplay pools unchanged.
+  if (logical_processor_count > 6) {
+    creation_thread_count = std::min({preparation_descriptions_.size(),
+                                      logical_processor_count - 2, size_t(6)});
+  }
+  REXLOG_INFO("xbox_pso: preparation workers={}", creation_thread_count);
+#endif
   {
     std::lock_guard<std::mutex> lock(preparation_creation_lock_);
     while (!preparation_creation_queue_.empty()) {
@@ -945,6 +966,10 @@ size_t PipelineCache::CreatePreparationPipelinesOnProcessorThread(size_t max_cou
     {
       std::lock_guard<std::mutex> lock(preparation_creation_lock_);
       --preparation_creation_busy_;
+#if REX_PLATFORM_XBOX_UWP
+      pipeline_to_create->preload_identity = kNoPreloadIdentity;
+      preparation_result_cond_.notify_one();
+#endif
     }
     ++created_count;
   }
@@ -997,6 +1022,10 @@ void PipelineCache::PreparationCreationThread(size_t thread_index) {
     {
       std::lock_guard<std::mutex> lock(preparation_creation_lock_);
       --preparation_creation_busy_;
+#if REX_PLATFORM_XBOX_UWP
+      pipeline_to_create->preload_identity = kNoPreloadIdentity;
+      preparation_result_cond_.notify_one();
+#endif
     }
   }
 }
@@ -1009,6 +1038,9 @@ void PipelineCache::ShutdownPreparationWorkers() {
     while (!preparation_creation_queue_.empty()) {
       // Deferred draws may hold these handles. Keep the entries and let a later
       // draw or preparation attempt request creation again.
+#if REX_PLATFORM_XBOX_UWP
+      preparation_creation_queue_.top()->preload_identity = kNoPreloadIdentity;
+#endif
       preparation_creation_queue_.top()->preload_creation_abandoned = true;
       preparation_creation_queue_.pop();
     }
@@ -1341,6 +1373,18 @@ bool PipelineCache::ConfigurePipeline(
     creation_request_cond_.notify_one();
   };
   const auto use_cached_pipeline = [&](Pipeline* pipeline) {
+#if REX_PLATFORM_XBOX_UWP
+    if (!pipeline->demand_recorded) RecordPipelineDemand(*pipeline);
+    // Preserve synchronous startup draws even if preparation won the race
+    // to enqueue this exact state. Only independent prep workers own it.
+    if (!use_async && !pipeline->preload_creation_abandoned &&
+        !pipeline->state.load(std::memory_order_acquire)) {
+      std::unique_lock lock(preparation_creation_lock_);
+      preparation_result_cond_.wait(lock, [&] {
+        return pipeline->preload_identity == kNoPreloadIdentity;
+      });
+    }
+#endif
     if (pipeline->preload_creation_abandoned) {
       pipeline->preload_creation_abandoned = false;
       if (use_async) {
@@ -1374,6 +1418,9 @@ bool PipelineCache::ConfigurePipeline(
   auto new_pipeline_owner = std::make_unique<Pipeline>();
   Pipeline* new_pipeline = new_pipeline_owner.get();
   std::memcpy(&new_pipeline->description, &runtime_description, sizeof(runtime_description));
+#if REX_PLATFORM_XBOX_UWP
+  RecordPipelineDemand(*new_pipeline);
+#endif
   new_pipeline->root_signature.store(runtime_description.root_signature, std::memory_order_release);
   pipelines_.emplace(hash, std::move(new_pipeline_owner));
   REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
@@ -1393,7 +1440,18 @@ bool PipelineCache::ConfigurePipeline(
     new_pipeline->state.store(CreateD3D12Pipeline(runtime_description), std::memory_order_release);
   }
 
-  if (storage_.pipeline_file.is_open()) {
+  bool write_recipe = storage_.pipeline_file.is_open();
+#if REX_PLATFORM_XBOX_UWP
+  // A boot draw (or demand after Skip) may precede enqueue of its stored
+  // description. This is a live object miss, not a new portable recipe.
+  if (write_recipe && (preparation_running_.load() || preparation_cancelled_)) {
+    write_recipe = std::none_of(preparation_descriptions_.begin(), preparation_descriptions_.end(),
+                                [&](const PipelineStoredDescription& stored) {
+      return stored.description_hash == hash && stored.description == description;
+    });
+  }
+#endif
+  if (write_recipe) {
     REX_ASSERT(storage_.write_thread != nullptr || preparation_running_.load());
     storage_.pipeline_file_flush_needed = true;
     {
@@ -1411,6 +1469,18 @@ bool PipelineCache::ConfigurePipeline(
   *root_signature_out = new_pipeline->root_signature.load(std::memory_order_acquire);
   return true;
 }
+
+#if REX_PLATFORM_XBOX_UWP
+void PipelineCache::RecordPipelineDemand(Pipeline& pipeline) {
+  pipeline.demand_recorded = true;
+  namespace trace = rex::diagnostics::compile_trace;
+  if (!trace::Enabled()) return;
+  const auto& desc = pipeline.description.description;
+  REXLOG_INFO("xbox_pso: first_request key={:016X} phase={} ready={}",
+              XXH3_64bits(&desc, sizeof(desc)), u32(trace::CurrentPhase()),
+              pipeline.state.load(std::memory_order_acquire) != nullptr);
+}
+#endif
 
 bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                             D3D12Shader::D3D12Translation& translation,

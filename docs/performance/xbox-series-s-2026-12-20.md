@@ -198,3 +198,74 @@ Importer 1.0.36.0 prepares the Series layout on the existing font worker
 and retains the encoded textures across layout switches. Selection with
 the controller already present took less than 1 ms. XBOX-RENDER-12 also
 covers the physical reconnect path and Controls artwork.
+
+## Graphics preparation on 2027-01-02
+
+Xbox Series S, Dev Mode Game, OS 10.0.26100.9691, D3D12 RTV, Ultimate
+importer, fast boot, 1440p internal and the same installed DLC library.
+The installed console reported a 5120 MiB app limit. The graphics-only
+interval starts at the native content-ready boundary. The last column
+starts at the first module log and ends at the usable-menu log. It excludes
+package activation before logging.
+
+| Process launch | Required | Generation (s) | Graphics-only wait (s) | First log to menu (s) |
+| --- | ---: | ---: | ---: | ---: |
+| 1.0.44.0 portable control, mount start | 437 | 44.733 | 42.510 | 59.922 |
+| 1.0.45.0 six creation workers, mount fallback | 437 | 41.063 | 39.332 | 56.633 |
+| 1.0.48.0 boot start, duplicate repair | 438 | 45.456 | 30.865 | 49.566 |
+| 1.0.48.0 warm restart | 438 | 42.963 | 27.689 | 46.657 |
+| 1.0.48.0 cold graphics cache | 437 | 45.015 | 30.082 | 49.095 |
+| 1.0.48.0 restored warm restart | 438 | 43.993 | 30.177 | 48.016 |
+
+Cold means the shader file, four portable recipe stores and ledger were
+absent. The DLC caches remained warm. Restoring and verifying the original
+graphics files preceded the last restart. The RTV file stayed at 31,548
+bytes on the warm runs.
+
+The generation clock can now include D3D12 startup before the first
+creation worker runs. The benefit comes primarily from overlapping work.
+The driver still builds live pipeline objects on each process launch.
+The five-second graphics-only target remains open. This small sample
+measures startup on this console, with no inference about frame pacing,
+Series X, Retail or other platforms.
+
+The portable control followed a failed persistence experiment. The driver
+advertised library support (flags 0x63 and ID3D12Device1), but creating a
+pipeline library returned 0x887A0005 and the device removal reason was
+0x887A0020. There is no library call in the delivered importer. Native
+blob extraction also remains off on Xbox.
+
+Seeding starts after the title mounts its validated files. The host frame
+loop submits preparation after renderer attachment. The guest takes over
+that generation on its first connect attempt, or uses the existing mount
+path if seeding ran late. Discovery's temporary VSync change affects only
+presentation. Other graphics values and the content epoch still invalidate
+the generation. The native content gate and full success check remain in
+place. A synchronous draw can request a future entry directly or wait for
+its exact state in the bounded worker queue.
+
+In 1.0.47.0, early draws appended descriptions already present on disk.
+Two restarts reported 451 then 463 required entries for 438 unique recipes.
+The on-disk RTV file grew to 34,212 bytes (475 entries). The final importer
+compacted this to 31,548 bytes (438 entries), preserving learned descriptions.
+The title's shared recipe validator now checks physical and unique counts.
+Xbox D3D12 suppresses repeated writes during preparation and after Skip.
+
+### Acceptance
+
+- XBOX-PREP-01 and XBOX-PREP-02 use
+  `python scripts/acceptance/check_xbox_graphics_overlap.py GAME_LOG --require-boot`.
+  The stricter mode checks generation adoption, the active D3D12 path and
+  agreement between unique recipes, required entries and successes.
+  Use `--max-wait-ms 5000` separately for the latency target.
+- A temporary diagnostic input build (1.0.46.0) reached Play Current Song,
+  selected no power-ups, started a DLC track and paused and resumed.
+  `--require-boot --require-song` passed. First requests were ready for
+  14 menu, 11 song-loading, 108 active-song and one pause pipeline through
+  the logged sample. This does not establish full song or library coverage.
+- A separate `--skip` run on that build reached the menu after B. The
+  renderer accounted for 194 successes and 244 cancellations, with no
+  unresolved work or certified readiness. The temporary diagnostic input
+  path was removed before packaging 1.0.47.0 and 1.0.48.0.
+- Delayed manual A, a real settings change mid-preparation, failure and
+  retry, and a full song to Results remain unverified on this build.

@@ -52,6 +52,13 @@ rex::gpu::IGraphicsPreparation* PreparationService() {
 std::jthread extraction;
 std::mutex extraction_mutex; // guards the join, never held by the worker while ending
 std::mutex result_mutex;     // guards inputs/seed_report between the worker and the UI
+#if defined(RB_BLITZ_XBOX_UWP)
+// One handoff from the host UI thread to the first connect attempt. Never
+// hold this lock while joining extraction. Later attempts stay UI-owned.
+std::mutex boot_mutex;
+bool boot_open = false;
+uint64_t boot_generation = 0;
+#endif
 std::atomic<bool> closing{false};
 std::atomic<int> extraction_state{0}; // 0 idle, 1 working, 2 complete, 3 failed
 std::atomic<uint64_t> content_epoch{0}; // bumped by DLC/store refreshes (P7)
@@ -109,7 +116,7 @@ uint64_t ExecutableIdentity() {
 // One epoch for the whole requirement set. A change to any input above, to the
 // settings list, or to the content epoch yields a different value, which is what
 // makes an older generation's result unusable instead of silently trusted.
-uint64_t CurrentConfiguration() {
+uint64_t CurrentConfiguration(uint64_t fingerprint = PipelineSettingFingerprint()) {
   PreparationInputs copy;
   {
     std::lock_guard lock(result_mutex);
@@ -124,7 +131,7 @@ uint64_t CurrentConfiguration() {
   put(copy.executable);
   put(copy.d3d12_version);
   put(copy.vulkan_version);
-  put(PipelineSettingFingerprint());
+  put(fingerprint);
   put(content_epoch.load());
   return XXH3_64bits(identity.data(), identity.size());
 }
@@ -332,9 +339,43 @@ void ConfigureLoading(rex::kernel::TitleRuntime* value) {
     REXLOG_WARN("graphics_loading: the cache root {} is not writable; graphics can still be prepared for this session, but a later launch will have to prepare again",rex::string::PathToUTF8(cache_root));
   REXLOG_INFO("graphics_loading: post-A native loading gate configured settings={:016X} ({} pipeline-affecting setting(s), cache writable={})",
               settings_fingerprint,REX_SETTINGS().Enumerate("gpu").size(),cache_writable);
+#if defined(RB_BLITZ_XBOX_UWP)
+  // The executable, mounted provider and renderer are now installed. Start
+  // the same validated seed while the guest boots, without waiting for A.
+  boot_open = true;
+  boot_generation = 0;
+  StartExtraction();
+#endif
 }
+#if defined(RB_BLITZ_XBOX_UWP)
+void PollBootPreparation() {
+  // OnTitleLaunch precedes D3D12 device attachment. Only the host frame
+  // loop can start work here, after attachment and successful seeding.
+  if (closing.load() || extraction_state.load() != 2) return;
+  std::lock_guard lock(boot_mutex);
+  if (!boot_open || boot_generation) return;
+  const auto key = CurrentConfiguration(settings_fingerprint);
+  if (auto* gpu = PreparationService();
+      gpu && gpu->BeginShaderStoragePreparation(cache_root, 0x5841122D, key)) {
+    boot_generation = gpu->QueryShaderStoragePreparation().generation;
+    REXLOG_INFO("graphics_loading: boot started generation {} for configuration {:016X}",
+                boot_generation, key);
+  }
+}
+#endif
 void BeginLoadingAttempt() {
   rb_blitz::shell_music::StartQueuedPool();
+  bool adopting = false;
+#if defined(RB_BLITZ_XBOX_UWP)
+  {
+    std::lock_guard lock(boot_mutex);
+    if (boot_open) {
+      boot_open = false;
+      generation = boot_generation;
+      adopting = true;  // Also keep extraction if it is still running.
+    }
+  }
+#endif
   // Reuse only a live ready generation that was prepared for this exact
   // configuration, never a disk-file existence test.
   if (runtime && generation) {
@@ -342,13 +383,17 @@ void BeginLoadingAttempt() {
     else progress = {};
   }
   const bool ready = generation && progress.generation == generation && progress.ready();
-  if (!ready && !ignored) Cancel();
+  if (!adopting && !ready && !ignored) Cancel();
   content_phase = ContentPhase::kWaitingForMount;
   pending = released = failed = recorded = false;
   failure_reason = GraphicsFailure::kNone;
   ++attempt;
   retries = 0;
   REXLOG_INFO("graphics_loading: attempt {} started (live generation ready={}, ignored={}, content epoch={})",attempt,ready,ignored,content_epoch.load());
+  if (adopting && generation && progress.generation == generation) {
+    REXLOG_INFO("graphics_loading: attempt {} owns generation {} for configuration {:016X} (content=boot)",
+                attempt,generation,progress.key.configuration);
+  }
 }
 void ContentLoadingReady() {
   if (ContentReady()) return;

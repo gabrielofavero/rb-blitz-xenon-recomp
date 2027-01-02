@@ -198,6 +198,17 @@ int main(int argc, char** argv) {
     CHECK_TRUE(again.recipes_reused[0]);
     CHECK_EQ(uint64_t(reads),0);
 
+    BeginCase("duplicate records are compacted even when the unique count matches the ledger");
+    {
+      std::ofstream append(store,std::ios::binary|std::ios::app);
+      append.write(reinterpret_cast<const char*>(written.data()+12),72);
+    }
+    const auto compacted = SeedPreparation(with_path.dump(),root,
+        [&](const std::string&) { ++reads; return Bytes{}; },{},[] {return false;},inputs,0);
+    CHECK_FALSE(compacted.recipes_reused[0]);
+    CHECK_TRUE(Read(store) == written);
+    CHECK_EQ(uint64_t(reads),0);
+
     BeginCase("a catalogue update merges with compatible local discoveries");
     // Simulate a locally learned recipe, then install a catalogue that doesn't
     // know it. A changed catalogue identity must merge rather than overwrite.

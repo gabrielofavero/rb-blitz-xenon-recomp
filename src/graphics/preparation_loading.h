@@ -20,6 +20,9 @@ enum class GraphicsFailure : uint32_t {
 };
 
 void ConfigureLoading(rex::kernel::TitleRuntime* runtime);
+#if defined(RB_BLITZ_XBOX_UWP)
+void PollBootPreparation(); // host UI thread after title launch
+#endif
 void BeginLoadingAttempt(); // guest/UI owner thread
 void ContentLoadingReady();
 void ObserveContentLoading(uint8_t* base, uint32_t panel);

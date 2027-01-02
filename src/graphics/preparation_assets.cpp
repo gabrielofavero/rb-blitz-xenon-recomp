@@ -352,7 +352,10 @@ SeedReport SeedPreparation(const std::string& text, const std::filesystem::path&
     const Bytes previous = ReadCache(plan.file);
     if (!previous.empty()) {
       const bool parsed = ParseRecipes(previous,plan.header,plan.stride,&plan.records);
-      const bool counted = parsed && plan.records.size() == ledger.recipes[index].entries;
+      // ParseRecipes coalesces matching hashes. A file with repeated recipes
+      // can match the ledger's unique count but still queue duplicate work.
+      const bool counted = parsed && plan.records.size() == ledger.recipes[index].entries &&
+          previous.size() == plan.header.size() + plan.stride * plan.records.size();
       if (recorded && counted) plan.reuse = true;
       else { if (!parsed) plan.records.clear(); ++report.repaired_layers; }
     } else if (recorded) ++report.repaired_layers;

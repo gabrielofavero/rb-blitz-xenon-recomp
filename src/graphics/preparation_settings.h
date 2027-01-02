@@ -25,6 +25,11 @@ inline std::string PreparationSettingsIdentity(std::string_view resolved_driver)
   for (const auto& name : names) {
     const auto setting = settings::InspectRuntimeSetting(name);
     if (!setting.registered) continue;
+#if defined(RB_BLITZ_XBOX_UWP)
+    // Content discovery temporarily turns off VSync after boot. This changes
+    // presentation timing only, never the D3D12 pipeline description.
+    if (setting.canonical_name == "gpu.vsync") continue;
+#endif
     append(setting.canonical_name);
     append(setting.active_value);
   }
